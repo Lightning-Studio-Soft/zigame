@@ -131,7 +131,7 @@ fn checkFile(allocator: Allocator, arena: Allocator, list: *std.ArrayList(Diagno
     }
     if (wrong > max_told) try ui_validate.add(allocator, list, .warn, file, "and {d} more lines like that", .{wrong - max_told});
     for (lines.rows()) |*row| {
-        if (!languages.isAbout(row.key) and own.find(row.key) == null) strange.add(row.key);
+        if (!languages.isAbout(row.key) and own.find(row.key) == null and !isEngines(row.key)) strange.add(row.key);
     }
     if (missing.count != 0) {
         try ui_validate.add(allocator, list, .warn, file, "it lacks {d} of the {d} lines of {s}, which are said in the game's own language: {f}", .{ missing.count, countOf(own), strings_mod.file_name, missing });
@@ -139,6 +139,14 @@ fn checkFile(allocator: Allocator, arena: Allocator, list: *std.ArrayList(Diagno
     if (strange.count != 0) {
         try ui_validate.add(allocator, list, .warn, file, "it has keys that {s} does not have, so nothing says their lines: {f}", .{ strings_mod.file_name, strange });
     }
+}
+
+/// A line the engine says by itself, in English until a game's file has it: a translation
+/// has it though the game's own lines need not.
+fn isEngines(key: []const u8) bool {
+    for ([_][]const u8{ "keyboard.", "settings.", "options.", "controls.", "lost_controller." }) |head| if (std.mem.startsWith(u8, key, head)) return true;
+    for ([_][]const u8{ "ask.yes", "ask.no", "talk.go_on", "talk.waiting", "talk.hold", "quest.optional", "quest.done", "quest.failed", "touch.skip" }) |known| if (std.mem.eql(u8, key, known)) return true;
+    return false;
 }
 
 fn countOf(own: *const Table) usize {
@@ -291,7 +299,7 @@ fn isLetter(letter: u21) bool {
 }
 
 /// The first few of many, for a message.
-const Few = struct {
+pub const Few = struct {
     first: [most][]const u8 = undefined,
     count: usize = 0,
     is_quoted: bool = false,
@@ -305,7 +313,7 @@ const Few = struct {
     }
 
     /// A line that says something, once.
-    fn look(self: *Few, line: []const u8) void {
+    pub fn look(self: *Few, line: []const u8) void {
         if (!hasWords(line)) return;
         for (self.first[0..@min(self.count, most)]) |before| if (std.mem.eql(u8, before, line)) return;
         self.add(line);

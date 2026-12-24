@@ -81,6 +81,9 @@ const Family = enum {
     scene,
     prefab,
     screen,
+    timeline,
+    talk,
+    quest,
     other,
 
     fn of(path: []const u8) Family {
@@ -89,6 +92,9 @@ const Family = enum {
         if (std.mem.startsWith(u8, path, "scenes/")) return .scene;
         if (std.mem.startsWith(u8, path, "prefabs/")) return .prefab;
         if (std.mem.startsWith(u8, path, "ui/")) return .screen;
+        if (std.mem.startsWith(u8, path, "timelines/")) return .timeline;
+        if (std.mem.startsWith(u8, path, "talks/")) return .talk;
+        if (std.mem.startsWith(u8, path, "quests/")) return .quest;
         return .other;
     }
 
@@ -100,6 +106,9 @@ const Family = enum {
             .scene => if (many) "scenes" else "scene",
             .prefab => if (many) "prefabs" else "prefab",
             .screen => if (many) "screens" else "screen",
+            .timeline => if (many) "time lines" else "time line",
+            .talk => if (many) "conversations" else "conversation",
+            .quest => if (many) "quests" else "quest",
             .other => if (many) "files" else "file",
         };
     }
@@ -133,7 +142,7 @@ fn headline(arena: Allocator, files: []const FileDiff, scenes: []const SceneDiff
     }
 
     // Files, by family. A modified scene is already told by its entities.
-    inline for (.{ Family.script, Family.asset, Family.scene, Family.prefab, Family.screen, Family.other }) |family| {
+    inline for (comptime std.enums.values(Family)) |family| {
         inline for (.{ FileDiff.Change.added, FileDiff.Change.modified, FileDiff.Change.removed }) |change| {
             if (!(family == .scene and change == .modified)) {
                 if (try filesPhrase(arena, files, family, change)) |phrase| try phrases.append(arena, phrase);

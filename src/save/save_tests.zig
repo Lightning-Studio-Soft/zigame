@@ -549,6 +549,73 @@ test "a save with no Variables in the scene is still a save" {
     try expectEqual(@as(u32, 1), applied.restored);
 }
 
+test "a save holds how far each quest is, in its order, and a scene without quests says nothing of them" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.build();
+    const quests_mod = components.quests_mod;
+    const world = &fixture.world;
+    const plain = try save.write(allocator, world, &fixture.registry, .{});
+    defer allocator.free(plain);
+    try expect(std.mem.indexOf(u8, plain, "quests") == null);
+
+    var table: components.Quests = .{};
+    for ([_][]const u8{ "harbour", "lamp" }) |name| _ = table.take(name).?;
+    table.quests[0].state = .on;
+    table.quests[0].setStep(0, quests_mod.step_done);
+    table.quests[0].setStep(1, 2);
+    table.quests[1].state = .done;
+    table.setTracked("harbour");
+    const game = components.variables_mod.owner(world).?;
+    try world.setComponent(game, components.Quests, table);
+    const text = try save.write(allocator, world, &fixture.registry, .{});
+    defer allocator.free(text);
+
+    // The next version of the game lists one more, first, that is on from the start,
+    // and has no tracker of the engine's. It was played before the load.
+    var scene: components.Quests = .{ .tracker = false };
+    for ([_][]const u8{ "cellar", "lamp", "harbour" }) |name| _ = scene.take(name).?;
+    scene.quests[0].state = .on;
+    scene.setTracked("cellar");
+    var newer = scene;
+    for (newer.quests[0..3]) |*quest| quest.state = .failed;
+    // One that a script started, and no scene lists.
+    newer.quests[newer.take("errand").?].state = .on;
+    try world.setComponent(game, components.Quests, newer);
+    _ = try save.readBy(allocator, world, &fixture.registry, text, .{ .start_quests = &scene });
+    const loaded = quests_mod.table(world).?;
+    try expectEqual(@as(u8, 4), loaded.quest_count);
+    try std.testing.expectEqualDeep(table.quests[0], loaded.quests[0]);
+    try std.testing.expectEqualDeep(table.quests[1], loaded.quests[1]);
+    try expectEqualStrings("cellar", loaded.quests[2].getName());
+    try expectEqual(quests_mod.State.on, loaded.quests[2].state);
+    try expectEqualStrings("errand", loaded.quests[3].getName());
+    try expectEqual(quests_mod.State.off, loaded.quests[3].state);
+    try expectEqualStrings("harbour", loaded.getTracked());
+    try expect(!loaded.tracker);
+
+    // A scene without any gets them on an entity of their own, and writes the same.
+    _ = world.removeComponent(game, components.Quests);
+    _ = try save.read(allocator, world, &fixture.registry, text);
+    try expectEqualStrings("Quests", world.getName(quests_mod.owner(world).?).?);
+    const again = try save.write(allocator, world, &fixture.registry, .{});
+    defer allocator.free(again);
+    try expectEqualStrings(text, again);
+
+    // A save from before the game had quests: they are as a new game has them.
+    _ = try save.readBy(allocator, world, &fixture.registry, plain, .{ .start_quests = &scene });
+    const begun = quests_mod.table(world).?;
+    try expectEqual(@as(u8, 3), begun.quest_count);
+    for (scene.all(), begun.all()) |*wanted, *quest| try std.testing.expectEqualDeep(wanted.*, quest.*);
+    try expectEqualStrings("cellar", begun.getTracked());
+
+    for ([_][]const u8{ "3", "[]", "{\"quests\": [{\"state\": \"lost\"}]}" }) |wrong| {
+        const broken = try std.fmt.allocPrint(allocator, "{{\"zigame_save\": 1, \"quests\": {s}}}", .{wrong});
+        defer allocator.free(broken);
+        try std.testing.expectError(error.Malformed, save.read(allocator, world, &fixture.registry, broken));
+    }
+}
+
 test "a save naming an entity past the scene format's id bound is refused, not re-created" {
     // A save re-creates the entities it names, so the fuzz harness's 16 GiB
     // scene (docs/TESTING.md -> "Fuzzing") was a 16 GiB save too.

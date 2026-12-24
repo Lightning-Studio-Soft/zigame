@@ -256,6 +256,40 @@ test "words in a box of one width grow down, a line at a time" {
     for (story.runs) |run| try testing.expect(run.w <= 200);
 }
 
+test "words beside something in a row have room for every line, wherever their pixels fall" {
+    var page = try Page.init(1280, 720);
+    defer page.deinit();
+    var panel = corner(.{ 420, 0, 0, 0 });
+    panel.layout = .column;
+    panel.height_mode = .fit;
+    panel.padding = 14;
+    const box = try page.add("Box", page.root, panel);
+    const row = try page.add("Row", box, Panel{ .layout = .row, .gap = 12, .padding = 0, .size = .{ 100, 0, 0, 0 }, .height_mode = .fit });
+    _ = try page.add("Mark", row, corner(.{ 14, 30, 0, 0 }));
+    var text = Text{ .size = .{ 0, 0, 0, 0 }, .width_mode = .fill, .height_mode = .fit, .text_size = 22 };
+    text.setText("Walk all day to the other side of the island, over the bridge and through the wood, and be back before the lamps go out.");
+    _ = try page.add("Words", row, text);
+    var short: usize = 0;
+    var spare: usize = 0;
+    // A width of a part of a pixel is drawn in whole ones, and the box stands between two.
+    for (0..600) |index| {
+        const panel_now = page.instance.world.getComponentMut(box, Panel).?;
+        panel_now.size[0] = 260 + @as(f32, @floatFromInt(index)) * 0.23;
+        panel_now.offset[0] = @as(f32, @floatFromInt(index % 7)) * 0.4;
+        page.instance.view.touch();
+        _ = try page.layOut();
+        const words = try page.node("Words");
+        try testing.expect(words.runs.len >= 3);
+        const tall = words.runs[1].y - words.runs[0].y;
+        if (words.runs[words.runs.len - 1].y + tall > words.rect.h + 1) short += 1;
+        // Nor is there a line of nothing, in the words' own box or in the one round them.
+        const round = try page.node("Box");
+        if (words.runs[0].y > tall / 2 or words.rect.h > tall * (@as(f32, @floatFromInt(words.runs.len)) + 0.5) or round.content.h > words.rect.h + tall / 2) spare += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), short);
+    try testing.expectEqual(@as(usize, 0), spare);
+}
+
 test "a line that does not fit its box ends in dots when it says so" {
     var page = try Page.init(1920, 1080);
     defer page.deinit();

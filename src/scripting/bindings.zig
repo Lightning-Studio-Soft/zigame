@@ -556,6 +556,9 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     pushReadOnlyProxy(lua);
     lua.setField(-2, "cloth");
 
+    // `zigame.timeline.*` (docs/SCRIPTING.md -> "Stories").
+    @import("story_bindings.zig").install(lua);
+
     pushReadOnlyProxy(lua);
 }
 

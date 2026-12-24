@@ -8,6 +8,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const screen_ops = @import("screen_ops.zig");
 const hands_ops = @import("hands_ops.zig");
+const talk_ops = @import("talk_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const join_ops = @import("join_ops.zig");
 const typing_ops = @import("typing_ops.zig");
@@ -198,6 +199,9 @@ pub fn captureInputPages(self: *Session, slot: u8, out: []input_frame_mod.InputF
     applyMap(self, slot, controller_ops.matchPlayer(self) orelse slot, &scratch);
     if (injector) |found| found.applyActions(&scratch);
     holdBack(self, &scratch);
+    // A frame carries no mouse: over the answers of a conversation it goes as
+    // the presses that lead there.
+    talk_ops.addPointer(self, slot, &scratch);
     if (self.input_source == .network) noteActions(self, slot, &scratch);
     input_frame_mod.capturePages(&self.input_map, &scratch, out);
 }
@@ -423,6 +427,7 @@ pub fn useLocalInput(self: *Session) void {
     self.screen_state.is_shared = false;
     self.input_source = .local;
     self.net_frame_count = 0;
+    self.net_present = 0;
 }
 
 /// The network frames into every slot's snapshot — the same call on every
@@ -441,6 +446,12 @@ pub fn applyNetworkInputs(self: *Session) void {
 /// input: a menu's own six and `pause`, and those of a `menus` context.
 fn reachesMenus(self: *const Session, action: *const action_map_mod.Action) bool {
     return screen_ops.isUiAction(action.getName()) or self.input_map.contexts.isForMenus(action.contexts);
+}
+
+/// Whether the game's own actions read up now: a screen has the input, or a
+/// time line that films (docs/STORY.md).
+fn gameIsDeaf(self: *const Session) bool {
+    return screen_ops.hasActions(self) or self.stories.takes_input;
 }
 
 /// A screen with the input takes the game's own actions away from one
@@ -478,8 +489,8 @@ pub fn actionIsDownSlot(ctx: *anyopaque, slot: u8, action: []const u8) bool {
     const snapshot = playerInput(self, slot) orelse return false;
     const found = self.input_map.find(action) orelse return false;
     // A menu with the input has it: the same `fire` that shoots does
-    // nothing while the pause screen is up (docs/UI.md).
-    if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return false;
+    // nothing while the pause screen is up (docs/UI.md), nor under a film.
+    if (gameIsDeaf(self) and !reachesMenus(self, found)) return false;
     // What the map wrote this frame, never the buttons behind it: a press a
     // menu took stays latched until it is let go, a hold is not down before
     // its time, and a player on another machine has no buttons here at all.
@@ -508,7 +519,7 @@ pub fn actionValueSlot(ctx: *anyopaque, slot: u8, action: []const u8) f32 {
     const self = from(ctx);
     const snapshot = playerInput(self, slot) orelse return 0;
     const found = self.input_map.find(action) orelse return 0;
-    if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return 0;
+    if (gameIsDeaf(self) and !reachesMenus(self, found)) return 0;
     return switch (found.kind) {
         .digital => if (snapshot.actionDown(found.getName())) 1 else 0,
         .axis => snapshot.ownAxis(found.getName()),
@@ -591,7 +602,7 @@ fn requestRumbleAs(self: *Session, rumble: haptics_mod.Rumble, entity: ?Entity, 
     var detail: [haptics_mod.max_detail_len]u8 = undefined;
     self.event_log.record(.rumble, entity, name, haptics_mod.writeDetail(&detail, request, source, muted));
     const device = self.haptics orelse return result;
-    if (muted) {
+    if (muted or self.stories.hurrying) {
         result.connected = @intCast(@min(device.count(), std.math.maxInt(u8)));
         return result;
     }

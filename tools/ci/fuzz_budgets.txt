@@ -52,6 +52,7 @@ old_script 2000
 prefab_file 2000
 prefab_scene 2000
 procgen_graph 2000
+quest 2000
 save 2000
 scene 2000
 ui_data 2000
@@ -69,5 +70,7 @@ net_packet 1000
 old_script_play 1000
 packed_model 1000
 shader 1000
+talk 1000
+timeline 1000
 ui_screen 1000
 webp 1000

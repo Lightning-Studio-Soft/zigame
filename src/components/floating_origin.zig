@@ -47,6 +47,9 @@ pub const FloatingOrigin = struct {
     origin_z: i32 = 0,
     /// How many times the origin has moved.
     shifts: u32 = 0,
+    /// Runtime only (never serialised): where the origin was in the scene's file,
+    /// kept the first time it moves (`procgen/floating_origin.zig` → `driftOf`).
+    home: ?[3]i32 = null,
 };
 
 pub const fields = [_]FieldDescriptor{

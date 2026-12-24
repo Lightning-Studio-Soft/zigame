@@ -520,8 +520,9 @@ Four widgets hold a value the player sets: a settings page, a character's hair, 
 the same match there, and a screen is one player's: what it wrote would be true for that player only,
 and the match would go apart. So a widget bound to a variable or a component's field changes nothing
 in such a match and says no `change`, and a row's `set_variable`, `add_to_variable`, `set_field`,
-`enable`, `disable`, `destroy` and `show_text` reach only the screen itself (the log says so once).
-`setting.…` and `screen.…` work as ever.
+`enable`, `disable`, `destroy` and `show_text` reach only the screen itself, and one that starts or stops
+a film, a conversation or a quest does nothing (the log says so once). `setting.…` and `screen.…` work as
+ever.
 
 Two things are yours to keep in mind there. `load_scene`, `start_level`, `complete_level`,
 `leave_level` and `load_game` still act on this machine alone: in a match use them only together with
@@ -1198,6 +1199,10 @@ base's ids are the lowest). Only a `replace` takes the screens down, as above. T
 (`gpu/screen_overlay.zig`), so the HUD fades with the level rather than hanging over black.
 `src/ops/scene_ops_tests.zig` walks a player through a door with the HUD up.
 
+**A film has the picture for itself**: while a time line or a conversation has the camera, a
+screen that was up when it began, takes no input and pauses nothing is not drawn. It stays
+up and goes on, and is back when the film is over (docs/STORY.md → "The picture").
+
 ### Pausing and capturing
 
 | flag | while the screen is up |
@@ -1336,6 +1341,7 @@ rows against are all lines with names in them:
 "{screen.page}"               a name the widgets of this screen share ("Values")
 "{link}"                      in a row that hears one: the link that was pressed ("Rich text")
 "{level.name}"                what the engine says of the game (below)
+"{quest.step}"                a quest: its title, step, progress ("2/4") and more (docs/STORY.md)
 "{time}"                      the seconds the game has run, as zigame.time.elapsed() says them
 "{item.price * Amount.value}" a sum of any of them
 ```
@@ -1348,7 +1354,8 @@ item.price} >= 0"`, `effect: "enable"`) or to take the price (`{ "on": "click", 
 whole of it nothing.
 
 A `Bar.source` needs no braces: `coins`, `Player/Health.current`. `@key` is resolved first, so a
-translated line may itself hold `{name}` bindings. What a value holds is written as it is and
+translated line may itself hold `{name}` bindings. A variable the game declares comes before a quest:
+`{quest.step}` is the game's own where it has one called so. What a value holds is written as it is and
 never read as a line again: a player called `{gold}` is shown by that name. Say how a number is
 written after a colon:
 
@@ -1543,6 +1550,15 @@ the host hands them to the bindings as `ui.bindings.Extra`.
 the options over the title or over the pause menu, the level select, the credits — and the menu
 behind has the input again. On the pause menu it backs out of the pause as before; on the title,
 game over or level complete (nothing behind them takes input) it does nothing.
+
+## The screens of a story
+
+What is said in a conversation, its answers and how to skip a film are on the engine's screen `talk`;
+the quest that is followed is on `tracker`. Nobody lists them: they come up while there is something to
+say, on the `screen` layer, over what takes no input and under every menu that does. They take no place
+among the game's screens and no key from it; only a conversation's answers can be pointed at. A game
+that lists a screen of that name gets its own filled instead, whatever its widgets are; their names are in
+docs/STORY.md → "The words on the screen" and "The tracker".
 
 ## The join screen
 
@@ -2087,6 +2103,7 @@ in `web/zigame-ui.js` with the canvas's own blur and `drawImage`.
 | `src/components/tooltip.zig`, `src/ui/{tips,tip_input}.zig` | a tooltip: the component, what it is about and where it stands, when it comes and how it is kept |
 | `src/components/context_menu.zig`, `src/ui/{menus,popup}.zig` | a right-click menu: the component, its lines and where it stands |
 | `src/ops/question_ops.zig`, `src/ui/ask_screen.json` | a yes/no question: who asks, who is told, and the dialog |
+| `src/ops/{story_screen,talk_ops,quest_ops}.zig`, `src/ui/{talk,quest}_screen.json`, `src/ui/enlarge.zig` | the two screens of a story: when they are up, what is on them, and how large |
 | `src/components/{draggable,drop_slot}.zig`, `src/ui/{carry,carry_layout}.zig`, `src/ops/carry_ops.zig` | dragging: the components, what may go where and what that does to the tables, how it looks, and the hand between the screens |
 | `src/components/window.zig`, `src/ui/{windows,window_layout,window_input,window_places,marks}.zig`, `src/ops/window_ops.zig` | a window a player arranges: the component, where it goes, its bar and corner as rectangles, how it is taken, where it was left as a file has it, the lines of its cross and lock, and the player's file |
 | `src/ui/interact.zig`, `src/ops/hands_ops.zig` | what the pointer, the wheel, a pad and the keys do to a screen; whose press it is, a window's or the game's |

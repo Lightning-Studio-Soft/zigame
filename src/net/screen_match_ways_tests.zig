@@ -26,8 +26,16 @@ const panel_json =
     \\{"id":7,"name":"Enable","parent":0,"components":{"Button":{"label":"C","anchor":"top_left","pivot":"top_left","offset":[700,300],"size":[200,60],"reactions":[{"on":"click","do":"enable","target":"Fan/Spinner"}]}}},
     \\{"id":8,"name":"Destroy","parent":0,"components":{"Button":{"label":"D","anchor":"top_left","pivot":"top_left","offset":[1000,300],"size":[200,60],"reactions":[{"on":"click","do":"destroy","target":"Crate"}]}}},
     \\{"id":9,"name":"ShowText","parent":0,"components":{"Button":{"label":"E","anchor":"top_left","pivot":"top_left","offset":[1300,300],"size":[200,60],"reactions":[{"on":"click","do":"show_text","target":"Sign","value":"mine"}]}}},
-    \\{"id":10,"name":"SetVariable","parent":0,"components":{"Button":{"label":"F","anchor":"top_left","pivot":"top_left","offset":[100,400],"size":[200,60],"reactions":[{"on":"click","do":"set_variable","target":"power","value":"8"}]}}}]}
+    \\{"id":10,"name":"SetVariable","parent":0,"components":{"Button":{"label":"F","anchor":"top_left","pivot":"top_left","offset":[100,400],"size":[200,60],"reactions":[{"on":"click","do":"set_variable","target":"power","value":"8"}]}}},
+    \\{"id":11,"name":"PlayFilm","parent":0,"components":{"Button":{"label":"G","anchor":"top_left","pivot":"top_left","offset":[400,400],"size":[200,60],"reactions":[{"on":"click","do":"play_timeline","target":"dawn"}]}}},
+    \\{"id":12,"name":"StartTalk","parent":0,"components":{"Button":{"label":"H","anchor":"top_left","pivot":"top_left","offset":[700,400],"size":[200,60],"reactions":[{"on":"click","do":"start_talk","target":"gate"}]}}},
+    \\{"id":13,"name":"StartQuest","parent":0,"components":{"Button":{"label":"I","anchor":"top_left","pivot":"top_left","offset":[1000,400],"size":[200,60],"reactions":[{"on":"click","do":"start_quest","target":"harbour"}]}}}]}
 ;
+const stories = [_][2][]const u8{
+    .{ "timelines/dawn.timeline.json", "{\"length\":9,\"fades\":[{\"at\":0,\"for\":1,\"from\":1,\"to\":0}]}" },
+    .{ "talks/gate.talk.json", "{\"aside\":true,\"lines\":[{\"say\":\"Halt!\"}]}" },
+    .{ "quests/harbour.quest.json", "{\"title\":\"The harbour\",\"steps\":[{\"text\":\"Go there\",\"on\":\"there\"}]}" },
+};
 /// What the screen could change of the game, in one number.
 fn stateOf(session: *Session) u64 {
     var hash = std.hash.Wyhash.init(0);
@@ -35,7 +43,8 @@ fn stateOf(session: *Session) u64 {
     const power: f64 = components.variables_mod.getNumber(world, "power") orelse -1;
     hash.update(std.mem.asBytes(&power));
     var iter = world.entityIterator();
-    var seen: [3]u64 = @splat(0);
+    var seen: [4]u64 = @splat(0);
+    seen[3] = world.entitiesWith(components.Timeline).len + world.entitiesWith(components.Talk).len + world.entitiesWith(components.Quests).len;
     while (iter.next()) |entity| {
         const name = world.getName(entity) orelse continue;
         // Under state sync a machine that is not the host has not every part of them.
@@ -125,6 +134,7 @@ fn play(model: sim_harness.Model, widget: []const u8, share: f32) !Went {
         var project = try Project.createWithOptions(allocator, root, "empty", "Match", .{ .git = false });
         defer project.deinit();
         try project.writeFile("ui/panel.json", panel_json);
+        for (stories) |file| try project.writeFile(file[0], file[1]);
         const session = try Session.open(allocator, std.testing.io, root);
         defer session.deinit();
         try session.loadDefaultScene();
@@ -161,6 +171,10 @@ const ways = [_]Way{
     .{ "Destroy", 0.5, false },
     .{ "ShowText", 0.5, true },
     .{ "SetVariable", 0.5, true },
+    // The host starts a match's stories, and a client's own goes in the tick it came.
+    .{ "PlayFilm", 0.5, false },
+    .{ "StartTalk", 0.5, false },
+    .{ "StartQuest", 0.5, false },
 };
 
 test "net.screens: the same presses change this machine's game under state sync, so they land" {

@@ -63,6 +63,7 @@ pub const ui_font = @import("targets/ui_font.zig");
 pub const ui_screen = @import("targets/ui_screen.zig");
 pub const ui_text = @import("targets/ui_text.zig");
 pub const nav_level = @import("targets/nav_level.zig");
+pub const story = @import("targets/story.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -122,6 +123,9 @@ pub const all = [_]*const fuzz.Target{
     &ui_screen.target,
     &ui_text.target,
     &nav_level.target,
+    &story.timeline,
+    &story.talk,
+    &story.quest,
 };
 
 /// The target called `name`, or null.

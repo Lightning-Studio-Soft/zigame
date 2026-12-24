@@ -51,6 +51,31 @@ test "a looping clip walks its frames and starts again" {
     try expectEqual(@as(usize, 1), fixture.recorder.count(.clip_end));
 }
 
+test "shown at a moment, a clip is on the cell it would have played to, and goes on from there" {
+    for ([_]bool{ true, false }) |loops| {
+        var fixture = try support.Fixture.init();
+        defer fixture.deinit();
+        const clips = [_]Clip{ clip("idle", 0, 1, 10, true), clip("walk", 2, 4, 10, loops) };
+        const played = try animated(&fixture, "walk", &clips);
+        const shown = try animated(&fixture, "idle", &clips);
+        fixture.run(1);
+        var steps: usize = 0;
+        for ([_]usize{ 8, 9, 5, 30 }) |more| {
+            // The first step of all settled on the first cell; these play.
+            fixture.run(more);
+            steps += more;
+            // Shown before, it has played on beside the other.
+            if (steps > more) try expectEqual(frameOf(&fixture, played), frameOf(&fixture, shown));
+            sprite_animator_mod.showAt(&fixture.world, shown, "walk", @as(f64, @floatFromInt(steps)) * support.dt);
+            try expectEqual(frameOf(&fixture, played), frameOf(&fixture, shown));
+        }
+        const left = fixture.world.getComponent(played, SpriteAnimator).?.*;
+        const right = fixture.world.getComponent(shown, SpriteAnimator).?.*;
+        try expectEqual(left.finished, right.finished);
+        try std.testing.expectEqualStrings("walk", right.state[0..right.state_len]);
+    }
+}
+
 test "a clip that does not loop stops on its last frame and ends once" {
     var fixture = try support.Fixture.init();
     defer fixture.deinit();

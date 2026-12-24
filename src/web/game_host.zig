@@ -23,6 +23,7 @@
 //!      a `quit_game` row ends the game.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const story_ops = @import("../ops/story_ops.zig");
 const api = @import("../ops/api.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const input_map = @import("../runtime/input_map.zig");
@@ -453,10 +454,11 @@ pub const Host = struct {
         json.clearRetainingCapacity();
         // A change since the last step is not in the player's map yet.
         if (!self.session.input_rows.known) input_ops.lendRows(self.session);
-        const layout = touch_layout.fromManifestJson(allocator, self.session.project.manifest_text, player_ops.mapOf(self.session, 1), null) catch {
+        var layout = touch_layout.fromManifestJson(allocator, self.session.project.manifest_text, player_ops.mapOf(self.session, 1), null) catch {
             log.err("the touch controls were not written: out of memory", .{});
             return "";
         };
+        if (self.session.strings.lookup("touch.skip")) |own| layout.skip = .init(own, touch_layout.max_label_len);
         // What a prompt calls a button is what is written on it.
         self.session.players.glass = layout;
         const look: touch.Look = .{
@@ -469,6 +471,15 @@ pub const Host = struct {
             json.clearRetainingCapacity();
         };
         return json.written();
+    }
+
+    /// **What the touch controls' Skip button presses now** (`touch.codeOf`), 0 while
+    /// there is no film its player may skip: the film says which action it is.
+    pub fn touchSkip(self: *Host) u32 {
+        const name = story_ops.skipAction(self.session) orelse return 0;
+        const action = player_ops.mapOf(self.session, 1).find(name) orelse return 0;
+        const send = touch_layout.sendFor(action) orelse return 0;
+        return touch.codeOf(&send);
     }
 
     pub const RecordError = error{
@@ -502,10 +513,7 @@ pub const Host = struct {
         });
         errdefer recording.deinit();
         var names: [harness.replay.max_initial_screens][]const u8 = @splat("");
-        for (self.session.screens.shown(), 0..) |screen, index| {
-            if (index == names.len) break;
-            names[index] = screen.name();
-        }
+        self.session.screens.namesOfGame(&names);
         try recording.setInitialScreens(names);
         recording.header.viewport = .{ self.session.ui_width, self.session.ui_height };
         window_ops.record(self.session, recording);

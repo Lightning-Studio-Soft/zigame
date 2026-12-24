@@ -388,7 +388,7 @@ pub const ClientRoster = struct {
     /// client was not told of, or has no more.
     pub fn ofEntry(self: *const ClientRoster, client: *const Client, host_id: Entity, tick: u64, reference: u64) ?*Remote {
         // While the host does not know that it is here, it says which it means.
-        const named = reference > sync.host.max_baseline_age;
+        const named = sync.host.ageOf(reference) == null;
         if (client.remotes.getPtr(host_id)) |remote| {
             if (if (named) isNamed(remote, reference) else tick >= remote.from) return remote;
         }
@@ -478,10 +478,8 @@ pub const ClientRoster = struct {
         remote.mode = if (owned) .owned else .proxy;
         remote.player = slot != 0;
         remote.dynamic = if (world.getComponent(local, components.RigidBody)) |body| body.motion == .dynamic else false;
-        // How it was when it was told of: what the first snapshot with news of
-        // it is drawn from.
-        var first = try replication.capture(self.allocator, remote.layout, world, local, null, client.entityMap());
-        if (!remote.insert(self.allocator, null, remote.from, first)) first.deinit(self.allocator);
+        const first = try replication.capture(self.allocator, remote.layout, world, local, null, client.entityMap());
+        try remote.begin(self.allocator, first, try client.defaultFor(remote.layout));
         self.allocator.free(bytes);
         remote.spawned_as = null;
         if (owned) return client.own(host_id);
@@ -496,14 +494,14 @@ pub const ClientRoster = struct {
     /// Keep how the host's was when it was told of, for one that is here
     /// already and may differ: a thing that stays as it was is in no snapshot,
     /// so this is all there ever is to compare it with and draw it from.
-    fn recordAsTold(self: *ClientRoster, session: *Session, remote: *Remote, json: []const u8) error{OutOfMemory}!void {
+    fn recordAsTold(self: *ClientRoster, client: *Client, session: *Session, remote: *Remote, json: []const u8) error{OutOfMemory}!void {
         const world = &session.world;
         const sample = world.createEntity() catch return error.OutOfMemory;
         defer world.destroyEntity(sample);
         try dress(session, sample, "", null, json);
         // Whom it names is by the host's ids, in a record too.
-        var first = try replication.capture(self.allocator, remote.layout, world, sample, null, .{});
-        if (!remote.insert(self.allocator, null, remote.from, first)) first.deinit(self.allocator);
+        const first = try replication.capture(self.allocator, remote.layout, world, sample, null, .{});
+        try remote.begin(self.allocator, first, try client.defaultFor(remote.layout));
     }
 
     /// Components, name and parent onto a new entity.
@@ -573,7 +571,7 @@ pub const ClientRoster = struct {
         try client.to_host.put(self.allocator, local, host_id);
         remote.player = sync.ownerSlot(world, local) != 0;
         remote.dynamic = if (world.getComponent(local, components.RigidBody)) |body| body.motion == .dynamic else false;
-        try self.recordAsTold(session, remote, told.json);
+        try self.recordAsTold(client, session, remote, told.json);
         // Both were made of the same prefab, so its parts are in one order.
         var found = description.Parts{};
         found.of(world, local);

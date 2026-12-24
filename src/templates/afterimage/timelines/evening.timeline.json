@@ -1,0 +1,52 @@
+{
+  "bars": 2.39,
+  "shots": [
+    { "at": 0, "name": "hill", "note": "The shrine from the way up, coming closer", "points": [[-7.5, 6.6, 21], [-4.2, 4.4, 15.5], [-1.4, 2.7, 11.6]], "look_point": [0, 2.3, 0], "travel": "in_out", "fov": 42 },
+    { "at": 7.5, "name": "steps", "note": "Rei on the last steps", "frame": ["Rei"], "size": "full", "side": 40, "handheld": 0.4, "focus": "Rei", "blur": 0.5 },
+    { "at": 11, "name": "both", "note": "The two of them, while she stops", "frame": ["Rei", "Kai"], "size": "full", "side": -110, "blend": 1.4 },
+    { "at": 13.8, "name": "gate", "note": "The gate opens, seen from the ground", "position": [1.7, 0.55, 5.6], "look_point": [0, 2.1, 0], "fov": 52, "handheld": 1.2 },
+    { "at": 19.2, "note": "And the game is hers", "camera": "game", "blend": 2.6 }
+  ],
+  "keys": [
+    { "at": 1.5, "entity": "Rei", "field": "Transform.position", "value": [0.1, 0, 15] },
+    { "at": 12, "entity": "Rei", "field": "Transform.position", "value": [-0.3, 0, 3.5], "ease": "linear" },
+    { "at": 14, "entity": "Kai", "field": "Transform.position", "value": [0.75, 0, 1.35] },
+    { "at": 15.1, "entity": "Kai", "field": "Transform.position", "value": [2.15, 0, 1.8], "ease": "linear" },
+    { "at": 13.8, "entity": "Kai", "field": "Transform.rotation", "value": [0, -12, 0] },
+    { "at": 14.1, "entity": "Kai", "field": "Transform.rotation", "value": [0, 72, 0] },
+    { "at": 15.1, "entity": "Kai", "field": "Transform.rotation", "value": [0, 72, 0] },
+    { "at": 15.6, "entity": "Kai", "field": "Transform.rotation", "value": [0, -52, 0] },
+    { "at": 15.2, "entity": "Gate Left", "field": "Transform.rotation", "value": [0, 0, 0] },
+    { "at": 18.2, "entity": "Gate Left", "field": "Transform.rotation", "value": [0, 104, 0], "ease": "in_out" },
+    { "at": 15.2, "entity": "Gate Right", "field": "Transform.rotation", "value": [0, 0, 0] },
+    { "at": 18.2, "entity": "Gate Right", "field": "Transform.rotation", "value": [0, -104, 0], "ease": "in_out" },
+    { "at": 15.2, "entity": "Yard Glow", "field": "Light.intensity", "value": 0 },
+    { "at": 17.6, "entity": "Yard Glow", "field": "Light.intensity", "value": 9 },
+    { "at": 0, "entity": "Game", "field": "Variables.vars.gate_open.flag", "value": false },
+    { "at": 18.2, "entity": "Game", "field": "Variables.vars.gate_open.flag", "value": true }
+  ],
+  "clips": [
+    { "at": 0, "entity": "Rei", "clip": "idle", "loop": true, "fade": 0 },
+    { "at": 1.5, "entity": "Rei", "clip": "walk_forward", "loop": true, "speed": 0.53, "fade": 0.3 },
+    { "at": 12, "entity": "Rei", "clip": "idle", "loop": true, "fade": 0.35 },
+    { "at": 0, "entity": "Kai", "clip": "idle", "loop": true, "fade": 0 },
+    { "at": 14, "entity": "Kai", "clip": "walk_forward", "loop": true, "speed": 0.75, "fade": 0.2 },
+    { "at": 15.1, "entity": "Kai", "clip": "idle", "loop": true, "fade": 0.3 }
+  ],
+  "lines": [
+    { "at": 1.8, "for": 4, "text": "The evening before the fight. The shrine is shut until sunrise." }
+  ],
+  "talks": [ { "at": 13.8, "talk": "talks/gate.talk.json" } ],
+  "sounds": [
+    { "at": 0.4, "sound": "assets/sounds/bell.wav", "volume": 0.8 },
+    { "at": 15.1, "sound": "assets/sounds/gate.wav", "entity": "Gate Left" },
+    { "at": 18.1, "sound": "assets/sounds/thud.wav", "entity": "Gate Right" }
+  ],
+  "effects": [
+    { "at": 15.2, "entity": "Dust", "burst": 24, "for": 0.2 },
+    { "at": 18.1, "entity": "Dust", "burst": 70, "for": 0.2 }
+  ],
+  "shakes": [ { "at": 18.1, "strength": 0.05, "for": 0.6 } ],
+  "events": [ { "at": 18.2, "event": "gate_open" } ],
+  "fades": [ { "at": 0, "for": 1.8, "from": 1, "to": 0 } ]
+}

@@ -61,6 +61,10 @@ pub const Animator = struct {
     from_loop: bool = true,
     from_speed: f32 = 1.0,
     fade_elapsed: f32 = 0,
+    /// Runtime only: seconds the running fade takes, or the one the next change
+    /// of `clip` starts, when whoever asked for it has a length of its own (a
+    /// clip of a time line, docs/STORY.md). 0 is the character's own `fade`.
+    fade_over: f32 = 0,
     /// Runtime only: true once a non-looping clip has reached its end.
     finished: bool = false,
     /// Runtime only: how long a looping clip is, known once `time` has left
@@ -85,6 +89,11 @@ pub const Animator = struct {
         return self.from_clip[0..self.from_clip_len];
     }
 
+    /// Seconds the running cross-fade takes, or one that starts now.
+    pub fn fadeSeconds(self: *const Animator) f32 {
+        return if (self.fade_over > 0) self.fade_over else self.fade;
+    }
+
     /// **`time` inside the field's range, at the same moment of the clip.** The
     /// clock of a looping clip runs on for ever, and falls below 0 when the clip
     /// plays backwards; the network has no number for either.
@@ -101,8 +110,9 @@ pub const Animator = struct {
     /// How far the running cross-fade has come, 0 (all the old clip) to 1
     /// (all the new one); 1 when none is running.
     pub fn fadeWeight(self: *const Animator) f32 {
-        if (self.from_clip_len == 0 or !(self.fade > 0)) return 1;
-        return std.math.clamp(self.fade_elapsed / self.fade, 0, 1);
+        const seconds = self.fadeSeconds();
+        if (self.from_clip_len == 0 or !(seconds > 0)) return 1;
+        return std.math.clamp(self.fade_elapsed / seconds, 0, 1);
     }
 };
 

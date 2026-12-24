@@ -468,5 +468,6 @@ test {
     _ = @import("rollback_tests.zig");
     _ = @import("rollback_silence_tests.zig");
     _ = @import("rollback_sound_tests.zig");
+    _ = @import("rollback_story_tests.zig");
     _ = @import("rollback_physics_tests.zig");
 }

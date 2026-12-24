@@ -105,6 +105,10 @@ pub const Command = enum {
     /// `zigame texture <dir> <shape> [size]` — a small PNG drawn by the engine,
     /// credited as made (the `make_texture` op, docs/ASSETS.md → "Made assets").
     texture,
+    /// `zigame timeline <dir> ls|show|fields|shots|set|add|rm|strip|play` — a
+    /// scene on a time line: read, changed, and looked at (docs/STORY.md →
+    /// "From the command line and the agent").
+    timeline,
     /// `zigame remove-file <dir> <path>` — one file nothing uses, out of the
     /// project (the `remove_file` op, docs/PROJECT_FORMAT.md → "Removing a file").
     remove_file,
@@ -382,6 +386,9 @@ pub const ScreenAction = enum { ls, layout, check };
 pub const ThemeAction = enum { ls, set, fonts };
 /// `zigame planet <dir> <action>`: stats, regenerate, or one of the three edits.
 pub const PlanetAction = enum { stats, regenerate, dig, fill, smooth };
+/// `zigame timeline <dir> <action>`: read a time line's file, change it, or play it
+/// with nobody watching and look at the pictures.
+pub const TimelineAction = enum { ls, show, fields, shots, set, add, rm, strip, play };
 pub const WindowAction = enum { ls, set };
 pub const PhysicsAction = enum { ls, set };
 pub const AudioAction = enum { ls, set };
@@ -621,6 +628,7 @@ pub const Invocation = struct {
     screen_action: ?ScreenAction = null,
     theme_action: ?ThemeAction = null,
     planet_action: ?PlanetAction = null,
+    timeline_action: ?TimelineAction = null,
     window_action: ?WindowAction = null,
     physics_action: ?PhysicsAction = null,
     audio_action: ?AudioAction = null,
@@ -1163,6 +1171,7 @@ pub const ParseError = error{
     UnknownStringsAction,
     UnknownSubtitlesAction,
     UnknownFighterAction,
+    UnknownTimelineAction,
     UnknownTripoAction,
     UnknownDocsWhat,
     UnknownSigningAction,
@@ -1744,6 +1753,23 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .layout => .{ .min = 0, .max = 1 },
                 // With none, every screen the game has.
                 .check => .{ .min = 0, .max = 1 },
+            });
+        },
+        // `zigame timeline <dir> ls | show <name> [second|list] | …`.
+        .timeline => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(TimelineAction, found[2]) orelse return error.UnknownTimelineAction;
+            invocation.timeline_action = action;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, switch (action) {
+                .ls => .{ .min = 0, .max = 0 },
+                .fields => .{ .min = 0, .max = 1 },
+                .show => .{ .min = 1, .max = 2 },
+                .play => .{ .min = 1, .max = 1 },
+                .strip => .{ .min = 1, .max = max_positionals },
+                .shots, .rm => .{ .min = 2, .max = max_positionals },
+                .set, .add => .{ .min = 3, .max = max_positionals },
             });
         },
         // `zigame planet <dir> stats | regenerate <id> | dig|fill|smooth <id>`.
@@ -2976,7 +3002,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame asset <dir> ls [--json]", .tool = "list_assets" },
     .{ .syntax = "zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]", .tool = "render_asset" },
     .{ .syntax = "zigame remove-file <dir> <path> [--json]", .tool = "remove_file" },
-    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, material file or script names it — --force deletes it anyway. That is the person's alone: the agent's `remove_file` takes only what nothing uses, and Undo brings it back." },
+    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, screen, time line, conversation, material file or script names it — --force deletes it anyway. That is the person's alone: the agent's `remove_file` takes only what nothing uses, and Undo brings it back." },
     .{ .syntax = "zigame prefab <dir> ls [--json]", .tool = "list_prefabs" },
     .{ .syntax = "zigame prefab <dir> make <id> [--out prefabs/<name>.json]", .tool = "make_prefab" },
     .{ .syntax = "zigame prefab <dir> instantiate <prefabs/x.json> [--at x,y,z] [--standing] [--parent <id>] [--name N]", .tool = "instantiate" },
@@ -3022,6 +3048,9 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame input <dir> lost_controller pause|go_on", .text = "What happens when the controller of somebody who plays is gone (project.json input.lost_controller): pause holds the game and says whose is missing until it is back; go_on, the default, plays on." },
     .{ .syntax = "zigame input <dir> drop_in on|off", .text = "Whether a controller nobody holds takes a free seat while the game plays, by the press that takes one on the join screen (project.json input.drop_in; off by default)." },
     .{ .syntax = "zigame input <dir> haptics on|off", .text = "The project's rumble switch (project.json input.haptics). Off turns every rumble into a recorded no-op: reaction rows, zigame.input.rumble and the rumble tool still write their trace rows, and no controller moves." },
+    .{ .syntax = "zigame timeline <dir> ls | show <name> [second|list] [--from N] [--detail] | fields [list] [--json]", .tool = "get_timeline" },
+    .{ .syntax = "zigame timeline <dir> shots <name> <words>... | set <name> <path> <value>... | add <name> <list> <row>... | rm <name> <path>... [--json]", .tool = "set_timeline" },
+    .{ .syntax = "zigame timeline <dir> strip <name> [second]... [--frames N] [--size WxH] [--out p.png] | play <name> [--json]", .tool = "timeline_strip" },
     .{ .syntax = "zigame screen <dir> ls [--json]", .text = "Every screen this game has: its name, its file, whether it comes up when the game starts, and whether it pauses the world and captures input while it is up (docs/UI.md)." },
     .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--language <tag>|long] [--detail] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows (of a list, its first row in sight; --detail for them all), a line for each list (its rows, how many are in sight, what it is sorted by), then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture. --language says it in one of the game's languages; long is its own lines, longer, for before there is a translation." },
     .{ .syntax = "zigame screen <dir> check [name] [--size WxH]... [--language <tag>|long] [--json]", .text = "Look at every screen (or one) as a player meets it, at 800x600, 1920x1080, 3440x1440 and 3840x2160 and in every language of the game, and name what is wrong with what to write instead: words cut off or on top of each other, a widget outside its panel, words that do not stand out, a target too small for a finger, letters the font lacks, a widget a pad never comes to, a screen with no way out. The game runs in a copy of its own from its start: nothing is saved. --size, as often as you like, looks at those windows instead. Exit 1 when there is an error." },
@@ -3240,6 +3269,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",
         error.UnknownSubtitlesAction => "subtitles action must be ls, set, rm, speaker or place (`zigame subtitles . set assets/voice/gate.wav \"The gate is open.\" speaker=Mira`)",
         error.UnknownFighterAction => "fighter action must be frames (`zigame fighter . frames assets/fighters/rei.moves.json`)",
+        error.UnknownTimelineAction => "timeline action must be ls, show, fields, shots, set, add, rm, strip or play (`zigame timeline . strip intro`)",
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
         error.UnknownDocsWhat => "docs takes one subject, components or features (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",

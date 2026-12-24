@@ -703,6 +703,24 @@ test "fuzz: ui_text, corpus mode" {
 test "fuzz: ui_text, coverage-guided" {
     try coverageGuided("ui_text");
 }
+test "fuzz: timeline, corpus mode" {
+    try corpusMode("timeline");
+}
+test "fuzz: timeline, coverage-guided" {
+    try coverageGuided("timeline");
+}
+test "fuzz: talk, corpus mode" {
+    try corpusMode("talk");
+}
+test "fuzz: talk, coverage-guided" {
+    try coverageGuided("talk");
+}
+test "fuzz: quest, corpus mode" {
+    try corpusMode("quest");
+}
+test "fuzz: quest, coverage-guided" {
+    try coverageGuided("quest");
+}
 
 test "fuzz: engine_list, corpus mode" {
     try corpusMode("engine_list");

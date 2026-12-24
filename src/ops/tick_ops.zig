@@ -49,6 +49,10 @@ const screen_ops = @import("screen_ops.zig");
 const typing_ops = @import("typing_ops.zig");
 const transform_ops = @import("transform_ops.zig");
 const script_ops = @import("script_ops.zig");
+const quest_ops = @import("quest_ops.zig");
+const film_ops = @import("film_ops.zig");
+const story_ops = @import("story_ops.zig");
+const talk_ops = @import("talk_ops.zig");
 const input_map = @import("../runtime/input_map.zig");
 const ui = @import("../ui/mod.zig");
 const log = @import("../util/log.zig").scoped(.ops);
@@ -123,7 +127,8 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
         }
     }
     if (self.steps_owed < 0) self.steps_owed = 0;
-    return steps;
+    // What is left of a skipped time line, as much as fits in this frame.
+    return steps + story_ops.playSkipped(self, null);
 }
 
 /// The steps `advance` runs for `real_seconds`, when nothing ends play among them: a host asks
@@ -156,7 +161,7 @@ pub fn windowScale(self: *const Session) f32 {
 
 /// Whether the world of a game that plays stands still, and only its menus
 /// go on: a screen pauses it, or the match it opened does not run.
-fn worldWaits(self: *const Session) bool {
+pub fn worldWaits(self: *const Session) bool {
     return screen_ops.stopsWorld(self) or net_ops.holdsWorld(self);
 }
 
@@ -258,6 +263,8 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     player_ops.showAs(self);
     pad_ops.tick(self);
     lost_pad_ops.tick(self);
+    // A film takes the players' actions, and reads who holds its skip button.
+    story_ops.takeInput(self, dt);
     controller_ops.tick(self);
     join_ops.tick(self);
     self.timings.beginFrame(self.frame, &frame_clock);
@@ -292,6 +299,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         const began = timing.begin(self.world.entitiesWith(components.Mover).len != 0);
         components.behaviours.beforePhysics(&behaviour_ctx, dt);
         timing.end(.movers, "", began);
+        // The time lines' clocks with them, and what they put where: a gate a key
+        // opens carries who stands on it (docs/STORY.md -> "Playing one").
+        story_ops.beforePhysics(self, dt);
     }
     // The procedural worlds' chunks right before the camera are built now,
     // and their ground is there for the step: under whatever moves, whoever
@@ -388,6 +398,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     components.behaviours.resolveLabels(&behaviour_ctx);
     // The screens read the world as it now is, so a health bar is this
     // frame's health and not the last one's.
+    // The tracker first: it gives way to a conversation.
+    quest_ops.tendScreen(self, dt);
+    talk_ops.tendScreen(self);
     screen_ops.resolveScreenBindings(self);
     timing.end(.texts, "", texts_began);
     for (behaviour_ctx.requestedScenes()) |*request| queueScene(self, request);
@@ -431,6 +444,8 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         components.spinner_mod.tick(&self.world, dt);
         timing.end(.spinners, "", began);
     }
+    // Everybody is where they are this step: a film's camera looks now.
+    if (!world_frozen) story_ops.film(self, dt);
     // The mixer's side of it is next: what starts there has its words here.
     if (!world_frozen) subtitle_ops.tick(self);
     if (self.audio) |sound| {
@@ -440,8 +455,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         sound.occluder = audio_ops.audioOccluder(self);
         sound.setWorldPaused(world_frozen);
         // The mixer plays in real time, and a tick that runs again takes none:
-        // it hears the world as the last of them leaves it.
-        if (!self.resimulating) sound.update(&self.world, dt);
+        // it hears the world as the last of them leaves it. So it is with the
+        // steps a skipped film's rest is run in.
+        if (!self.resimulating and !self.stories.hurrying) sound.update(&self.world, dt);
     }
     lapSystem(self, .audio, &clock);
     if (!world_frozen) self.elapsed += dt;
@@ -560,14 +576,25 @@ fn loadRequestedScene(self: *Session) void {
 }
 
 /// **How dark the picture is right now, and in which colour**: the
-/// furthest-along `SceneLoader` fading out, or the session fading back
-/// in, whichever is darker. Zero while stopped — a fade is the running
-/// game's, and an editor that opened a scene must see it.
+/// furthest-along `SceneLoader` fading out, the session fading back
+/// in or a time line's own fade, whichever is darkest. Zero while stopped — a
+/// fade is the running game's, and an editor that opened a scene must see it.
 pub fn sceneFade(self: *const Session) SceneLoaderFade {
+    const most = curtain(self);
+    if (self.play_state == .stopped) return most;
+    const film = film_ops.colour(self);
+    return if (film.alpha > most.alpha) film else most;
+}
+
+/// The part of `sceneFade` that is over the screens too: a scene transition, and
+/// the unseen rest of a skipped time line. A time line's own fade is under them.
+pub fn curtain(self: *const Session) SceneLoaderFade {
     if (self.play_state == .stopped) return .{};
-    const out = components.scene_loader_mod.fadeOf(&self.world);
-    const back = self.scene_fade.current();
-    return if (back.alpha > out.alpha) back else out;
+    var most = components.scene_loader_mod.fadeOf(&self.world);
+    for ([_]SceneLoaderFade{ self.scene_fade.current(), film_ops.curtain(self) }) |fade| {
+        if (fade.alpha > most.alpha) most = fade;
+    }
+    return most;
 }
 
 /// One collision as two trace rows a reader can filter on: the pair, the

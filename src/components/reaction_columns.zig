@@ -57,6 +57,7 @@ pub fn targetKind(action: Action) TargetKind {
     return switch (action) {
         // (Of a field on the screen: `targetLabel` says so.)
         .destroy, .show_text, .type_text, .type_key => .entity,
+        .play_timeline, .stop_timeline, .skip_timeline, .start_talk, .stop_talk => .entity,
         .set_field => .component_field,
         .add_to_variable, .set_variable => .variable,
         .play_sound => .sound,
@@ -70,7 +71,7 @@ pub fn targetKind(action: Action) TargetKind {
         .host_game, .join_game, .ask => .event_name,
         .enter_context, .leave_context => .context,
         // A name of the project's own, typed like an event's.
-        .cue => .event_name,
+        .cue, .start_quest => .event_name,
     };
 }
 
@@ -84,6 +85,7 @@ pub fn targetLabel(action: Action) []const u8 {
     if (action == .cue) return "Cue";
     if (typesInField(action)) return "Field";
     if (action == .ask) return "Name";
+    if (action == .start_quest) return "Quest";
     return switch (targetKind(action)) {
         .entity => "Entity",
         .variable => "Variable",
@@ -114,6 +116,7 @@ pub fn valueKind(action: Action) ValueKind {
         .destroy, .enable, .disable, .save_game, .load_game => .none,
         .show_screen, .hide_screen, .toggle_screen, .quit_game => .none,
         .start_level, .complete_level, .leave_level, .leave_game => .none,
+        .play_timeline, .stop_timeline, .skip_timeline, .start_talk, .stop_talk, .start_quest => .none,
         .add_to_variable, .play_sound, .emit_event => .number,
         // `low, high, seconds` is up to three numbers, so it is typed as text.
         .set_variable, .set_field, .show_text, .rumble, .pad_light, .host_game, .join_game, .type_text, .type_key, .ask => .text,
@@ -195,6 +198,12 @@ pub fn actionLabel(action: Action) []const u8 {
         .type_text => "type text",
         .type_key => "type key",
         .ask => "ask",
+        .play_timeline => "play time line",
+        .stop_timeline => "stop time line",
+        .skip_timeline => "skip time line",
+        .start_talk => "start talk",
+        .stop_talk => "stop talk",
+        .start_quest => "start quest",
     };
 }
 

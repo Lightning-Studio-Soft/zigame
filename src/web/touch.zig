@@ -8,6 +8,7 @@
 //!  "stick":{"kind":"axes","side":"left"},
 //!  "buttons":[{"action":"jump","label":"Jump","pad":0},{"action":"dash","label":"Dash","key":56}],
 //!  "top":[{"action":"pause","label":"Pause","pad":9}],
+//!  "skip":"Skip",
 //!  "theme":{"accent":"#528df1","surface":"#212534","text":"#eceff6"}}
 //! ```
 //!
@@ -17,6 +18,8 @@
 //! - a button sends `pad` (a **Standard Gamepad** button index, as
 //!   `zigame_web_gamepad` takes it), `trigger` (`"left"`/`"right"`, pulled all
 //!   the way) or `key` (a `keys.table` index, as `zigame_web_key` takes it);
+//! - `skip`: what the button says that is there while a film can be skipped;
+//!   what it sends is the film's to say, frame by frame (`codeOf`);
 //! - `theme`: the game's own colours (`project.json` -> `theme`), so the
 //!   controls look like its screens;
 //! - `size` (1.5), `opacity` (0.6) and `mirrored` (true): how the player has
@@ -89,6 +92,8 @@ pub fn write(layout: *const Layout, look: Look, theme: *const theme_mod.Theme, o
     try writeButtons(&json, layout.mainButtons());
     try json.objectField("top");
     try writeButtons(&json, layout.topButtons());
+    try json.objectField("skip");
+    try json.write(layout.skip.slice());
 
     inline for (.{ "size", "opacity" }) |field| {
         const value: f32 = @field(look, field);
@@ -114,6 +119,22 @@ pub fn write(layout: *const Layout, look: Look, theme: *const theme_mod.Theme, o
     try json.endObject();
 }
 
+/// **What a control sends, as one number**, for the button that comes and goes
+/// (`zigame_web_touch_skip`): 1 more than its Standard Gamepad button, 101 for the
+/// left and 102 for the right trigger, 1001 more than its place in the key table;
+/// 0 for what no page can send.
+pub fn codeOf(send: *const touch_layout.Send) u32 {
+    return switch (send.*) {
+        .button => 1 + standardIndex(send.name()),
+        .trigger => if (isLeft(send.name())) 101 else 102,
+        .key => if (keys.indexOfName(send.name())) |index| 1001 + index else 0,
+    };
+}
+
+fn isLeft(trigger: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(trigger, "left");
+}
+
 fn writeButtons(json: *std.json.Stringify, buttons: []const touch_layout.Button) Writer.Error!void {
     try json.beginArray();
     for (buttons) |*button| {
@@ -137,7 +158,7 @@ fn writeButtons(json: *std.json.Stringify, buttons: []const touch_layout.Button)
             },
             .trigger => {
                 try json.objectField("trigger");
-                try json.write(if (std.ascii.startsWithIgnoreCase(send.name(), "left")) "left" else "right");
+                try json.write(if (isLeft(send.name())) "left" else "right");
             },
             .key => {
                 try json.objectField("key");

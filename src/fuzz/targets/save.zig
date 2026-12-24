@@ -37,7 +37,7 @@ pub const target = Target{
     .name = "save",
     .format = .json,
     .run = runSave,
-    .dictionary = &(common.component_dictionary ++ [_][]const u8{ "zigame_save", "engine", "project", "scene", "playtime", "variables", "entities", "key", "script_states", "procgen", "entity", "edits", "crowds", "version" }),
+    .dictionary = &(common.component_dictionary ++ [_][]const u8{ "zigame_save", "engine", "project", "scene", "playtime", "variables", "entities", "key", "script_states", "procgen", "entity", "edits", "crowds", "version", "agents", "arrived", "waiting", "stood", "place", "goal", "point" }),
 };
 
 fn runSave(allocator: Allocator, input: []const u8) anyerror!void {
@@ -124,7 +124,7 @@ fn lost(allocator: Allocator, registry: *const registry_mod.ComponentRegistry, r
 
 /// What `readWith` handed back, as `writeWith` takes it.
 fn extrasOf(restored: *const save.RestoredExtras) save.Extras {
-    return .{ .script_states_json = restored.script_states_json, .procgen = restored.procgen, .crowds_b64 = restored.crowds_b64 };
+    return .{ .script_states_json = restored.script_states_json, .procgen = restored.procgen, .crowds_b64 = restored.crowds_b64, .agents = restored.agents };
 }
 
 /// The save's `crowds`, decoded as `load_game` decodes it and restored into

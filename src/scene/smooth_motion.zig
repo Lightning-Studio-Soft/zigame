@@ -273,6 +273,13 @@ pub const Motion = struct {
         self.generation +%= 1;
     }
 
+    /// Inside a step: `entity` comes from nowhere, and is drawn where the step
+    /// leaves it. For one that is put somewhere for another reason than moving
+    /// there, however near that is: a camera that takes over the picture.
+    pub fn forget(self: *Motion, entity: Entity) void {
+        if (self.phase == .begun and entity < self.before.len) self.before[entity] = .{};
+    }
+
     /// Record the world as a step is about to change it. On running out of
     /// memory the record is reset and the frames draw the world as it is.
     pub fn beginStep(self: *Motion, world: *const World) void {
@@ -468,6 +475,16 @@ pub const Presentation = struct {
         if (index >= motion.limit or motion.smooth[index] == 0) return current;
         if (!samePose(current, motion.after[index])) return current;
         return blend(motion.before[index], motion.after[index], self.alpha);
+    }
+
+    /// How far between the two ends of the last step `entity` is drawn: 1, the step's own
+    /// end, for one that `pose` leaves where it is. What belongs to a place and is kept
+    /// beside it (`story/film_lens.zig`) is blended by this.
+    pub fn alphaOf(self: Presentation, world: *const World, entity: Entity) f32 {
+        const motion = self.motion;
+        const index: usize = entity;
+        if (index >= motion.limit or motion.smooth[index] == 0) return 1;
+        return if (samePose(currentPose(world, entity), motion.after[index])) self.alpha else 1;
     }
 
     /// **`live` as this frame samples its pose**: its clocks between the

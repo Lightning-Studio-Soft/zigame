@@ -7,6 +7,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const reactions_mod = @import("../components/reactions.zig");
 const variables_mod = @import("../components/variables.zig");
+const quests_mod = @import("../components/quests.zig");
 const environment_mod = @import("../components/environment.zig");
 const save_mod = @import("../save/save.zig");
 const sample = @import("../save/sample.zig");
@@ -14,6 +15,9 @@ const save_paths = @import("../save/paths.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const behaviour = @import("../project/behaviour.zig");
+const story_ops = @import("story_ops.zig");
+const nav_ops = @import("nav_ops.zig");
+const Told = @import("../nav/told.zig").Told;
 const manifest_engine_version = @import("../project/manifest.zig").engine_version;
 const project_mod = @import("../project/project.zig");
 const newer_file = @import("../project/newer_file.zig");
@@ -264,6 +268,10 @@ pub fn saveText(self: *Session) api.Error![]u8 {
         }
     }
 
+    var agents: std.ArrayList(Told) = .empty;
+    defer agents.deinit(self.allocator);
+    try nav_ops.tell(self, &agents);
+
     return save_mod.writeWith(self.allocator, &self.world, &self.registry, .{
         .engine = manifest_engine_version,
         .project = self.project.manifest().name,
@@ -274,6 +282,7 @@ pub fn saveText(self: *Session) api.Error![]u8 {
         .script_states_json = script_states,
         .procgen = procgen_list.items,
         .crowds_b64 = crowds_b64,
+        .agents = agents.items,
     });
 }
 
@@ -341,11 +350,17 @@ fn moveToSavedOrigin(self: *Session, text: []const u8) void {
 pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *save_mod.RestoredExtras, lost: ?*sample.Losses) api.Error!save_mod.Applied {
     const way = behaviour.of(self.project.manifest());
     const before = floating_origin.placeOf(&self.world);
+    var rounds: std.ArrayList(Told) = .empty;
+    defer rounds.deinit(self.allocator);
+    try nav_ops.roundsOfOthers(self, &rounds);
+    const born_before = self.world.write_revision;
     if (way.saves_follow_origin) moveToSavedOrigin(self, text);
     const applied = save_mod.readBy(self.allocator, &self.world, &self.registry, text, .{
         .strict_keys = way.strict_save_keys,
         .keep_new_variables = way.keep_new_variables,
         .start = if (self.start_variables) |*start| &start.table else null,
+        // A game whose scene has none began with none: a script started what is on.
+        .start_quests = if (self.start_quests) |*start| &start.table else if (self.play_state == .stopped) null else &.{},
         .extras = restored,
         .lost = lost,
     }) catch |err| {
@@ -359,13 +374,14 @@ pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *sa
     };
     // The load may have made the entity the variables are on anew.
     if (self.start_variables) |*start| start.owner = variables_mod.owner(&self.world) orelse start.owner;
+    if (self.start_quests) |*start| start.owner = quests_mod.owner(&self.world) orelse start.owner;
     self.elapsed = @floatCast(applied.playtime);
     // Nobody lived the hours between the two: they are no dawn and no dusk.
     if (environment_mod.owner(&self.world)) |sky| self.world.getComponentMut(sky, environment_mod.Environment).?.sun_was = .unknown;
+    story_ops.wasLoaded(self);
     // Reset physics so stale body positions/velocities from before load never persist.
     if (self.physics) |sim| sim.reset();
-    // The agents set out again from where the save has them.
-    self.nav.reset();
+    try nav_ops.wasLoaded(self, rounds.items, restored, born_before);
     self.procgen.bodies_stale = true;
 
     // Restore procgen edit logs if saved.

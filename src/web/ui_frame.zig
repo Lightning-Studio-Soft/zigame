@@ -276,7 +276,7 @@ pub fn writeWith(
     const arena = arena_state.allocator();
     var items: std.ArrayList(hud.Item) = .empty;
     defer items.deinit(scratch);
-    try hud.collect(scratch, &session.world, width, height, &items);
+    if (!session.hidesLabels()) try hud.collect(scratch, &session.world, width, height, &items);
     var nodes: std.ArrayList(ui_layout.Node) = .empty;
     defer nodes.deinit(session.allocator);
     try session.presentationNodes(width, height, &nodes);

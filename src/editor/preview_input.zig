@@ -692,7 +692,7 @@ pub fn gameHasKeys(self: *const PreviewPane, ctx: *const Context) bool {
 /// used up here, before the game or the Esc stack can see it.
 fn stepPointerLock(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, rect: dvui.Rect.Physical, viewport: dvui.Rect.Physical) void {
     const session = self.scene.session;
-    const wanted = session.play_state == .playing and session.cursor_locked and !session.screens.capturesInput();
+    const wanted = session.play_state == .playing and session.cursor_locked and !session.screens.wantsCursor();
     var clicked: ?u16 = null;
     var escape: ?*dvui.Event = null;
     for (dvui.events()) |*event| {

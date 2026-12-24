@@ -4,6 +4,7 @@ const components = @import("../components/mod.zig");
 const harness = @import("../harness/harness.zig");
 const kit_mod = @import("screen_test_kit.zig");
 const log = @import("../util/log.zig");
+const timeline_control = @import("../story/timeline_control.zig");
 const typing_ops = @import("typing_ops.zig");
 
 const Kit = kit_mod.Kit;
@@ -159,6 +160,28 @@ test "ops.typing: while somebody types, the keyboard is the field's and not the 
     try expectEqualStrings("w x", text(&kit, "chat", "Line"));
     try key(&kit, "Space");
     try expectEqual(@as(f64, 1), number(&kit, "jumps"));
+}
+
+test "ops.typing: a film that hides the chat ends the typing in it, and what was written waits there" {
+    var kit = try Kit.init(&files);
+    defer kit.deinit();
+    try kit.show("chat");
+    try kit.step(2);
+    try click(&kit, 100, 1050);
+    try write(&kit, "so");
+    try expect(kit.session.isTyping());
+    const film = try kit.film();
+    try expect(!kit.session.isTyping() and kit.shown("chat"));
+    try write(&kit, "x");
+    try click(&kit, 100, 1050);
+    try expect(!kit.session.isTyping());
+    try expectEqualStrings("so", text(&kit, "chat", "Line"));
+    timeline_control.stop(&kit.session.world, film);
+    try kit.step(2);
+    try expect(!kit.session.isTyping());
+    try click(&kit, 100, 1050);
+    try expect(kit.session.isTyping());
+    try expectEqualStrings("so", text(&kit, "chat", "Line"));
 }
 
 test "ops.typing: a script opens a chat to be typed in, and the key that did types nothing" {

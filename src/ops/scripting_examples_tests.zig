@@ -66,6 +66,7 @@ const caller =
     \\  zigame.emit("collect", { source = coin, value = 5 })
     \\  zigame.emit("coin:collected", { id = coin.id, value = 10 })
     \\  zigame.emit("variable", { event = "coins", value = 12 })
+    \\  zigame.emit("talk_choice", { value = 1 })
     \\  zigame.emit("animation_finished", { entity = example, layer = "Arms" })
     \\  zigame.emit("animation_event", { entity = example, name = "hit", state = "Attack" })
     \\  assert(zigame.cue("boom", { at = { x = 3, y = 0, z = 0 } }))
@@ -149,6 +150,16 @@ const Game = struct {
         );
         try project.writeFile("prefabs/sparks.json", emptyScene("Sparks"));
         for ([_][]const u8{ "cues/thud.cue.json", "cues/boom.cue.json" }) |path| try project.writeFile(path, "{\"effect\": \"prefabs/sparks.json\"}");
+        // A film, a conversation, and a quest that is done by what `caller` sends.
+        try project.writeFile("timelines/opening.timeline.json",
+            \\{ "length": 0.5, "events": [ { "at": 0.2, "event": "gate_open" } ] }
+        );
+        try project.writeFile("talks/gate.talk.json",
+            \\{ "lines": [ { "say": "Who is there?", "choices": [ { "say": "Me." }, { "say": "Nobody." } ] } ] }
+        );
+        try project.writeFile("quests/harbour.quest.json",
+            \\{ "title": "The harbour", "steps": [ { "id": "land", "text": "Go ashore", "on": "landed" } ] }
+        );
         try project.writeFile("ui/title.json", screen("title", "Heading"));
         try project.writeFile("ui/pause.json", screen("pause", "Hint"));
         try project.writeFile("ui/keys.json", screen("keys", "Notice"));

@@ -71,8 +71,9 @@ pub const magic: u32 = 0x544E475A;
 /// number of its own. 8 (2026-12-22), all of it state sync's: a client sends
 /// what its player started (`actions.zig`) and the snapshot header answers;
 /// cues ride beside the snapshots (`cues.zig`); what appears and what goes is
-/// one stream (`roster.zig`) in place of a message each; and a number with a
-/// range travels in steps of a power of two (`quantize.boundedStep`).
+/// one stream (`roster.zig`) in place of a message each; a number with a range
+/// travels in steps of a power of two (`quantize.boundedStep`); and a state too
+/// big for a snapshot goes in parts (`state_sync_part.zig`).
 /// ⚠ The header and the message framing are what every version since 1
 /// reads alike, and what that answer is written in: keep them.
 pub const protocol_version: u16 = 8;

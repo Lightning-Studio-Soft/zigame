@@ -1,0 +1,8 @@
+{ "title": "The way to the harbour", "text": "The gate is shut. You have {coins} coins.", "when": "coins >= 5", "fail": "coins > 40",
+  "steps": [
+    { "id": "first", "text": "Find the key", "when": "has_key or coins > 6", "do": "has_key = true" },
+    { "id": "coins", "text": "Pick up three coins", "on": "collect", "times": 3 },
+    { "text": "Save up", "count": "coins", "to": 12 },
+    { "id": "gate", "text": "Open the gate", "on": "bell", "do": ["coins -= 3", "emit gate_open"] },
+    { "id": "quiet", "text": "Wake nobody", "fail_on": "alarm", "optional": true } ],
+  "do": ["emit harbour_open", "coins += 1"] }

@@ -19,6 +19,7 @@ const tools_settings = @import("tools_settings.zig");
 const tools_publish = @import("tools_publish.zig");
 const tools_systems = @import("tools_systems.zig");
 const tools_authoring = @import("tools_authoring.zig");
+const tools_story = @import("tools_story.zig");
 const tools_lanes = @import("tools_lanes.zig");
 
 /// One entry per capability, in the order the CLI and the MCP tool list present
@@ -60,6 +61,7 @@ pub const tools = tools_scene.rows ++
     tools_publish.rows ++
     tools_systems.rows ++
     tools_authoring.rows ++
+    tools_story.rows ++
     tools_lanes.rows ++
     tools_lanes.session_rows;
 

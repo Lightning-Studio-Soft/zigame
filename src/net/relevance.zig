@@ -16,8 +16,10 @@
 //! that, so a player's purse can be theirs alone. Nothing goes by a thing that
 //! is there for its **parts** (`Audience.parts`: a ragdoll's root, which stays
 //! where it began): each of them is judged by itself, and it is told to whoever
-//! is told of one. A client's own things are always told to it, and one with no
-//! player yet has all that is not for others.
+//! is told of one; when it is `always` as well, it is told to everyone, and its
+//! parts are judged by themselves still (a film, `story_share.zig`). A client's
+//! own things are always told to it, and one with no player yet has all that is
+//! not for others.
 //!
 //! An entity leaves a client's relevance only past `leave_factor` × its
 //! radius, so one standing at the edge does not leave and come back every
@@ -71,6 +73,13 @@ pub fn rootOf(world: *const World, entity: Entity) Entity {
 pub fn isForParts(world: *const World, entity: Entity) bool {
     const replicated = world.getComponent(entity, components.Replicated) orelse return false;
     return replicated.audience == .parts;
+}
+
+/// Whether what is told of its parts says who is told of `entity` too: not of
+/// what everybody has anyway.
+fn goesByParts(world: *const World, entity: Entity) bool {
+    const replicated = world.getComponent(entity, components.Replicated) orelse return false;
+    return replicated.audience == .parts and !replicated.always;
 }
 
 /// **The told things under an entity**, of each branch the first: what is under
@@ -321,7 +330,7 @@ pub const Question = union(enum) {
 /// `was_in`: it has its tree now, and leaves it a little later than it would
 /// come to it. Of one told of for its parts: what says most of any of them.
 pub fn question(scene: *const Scene, viewer: *const Viewer, entity: Entity, was_in: bool) Question {
-    if (!isForParts(scene.world, entity)) return questionOf(scene, viewer, entity, was_in);
+    if (!goesByParts(scene.world, entity)) return questionOf(scene, viewer, entity, was_in);
     var found: ?Question = null;
     var parts = Parts.under(scene.world, entity);
     while (parts.next()) |part| {
@@ -339,7 +348,7 @@ fn questionOf(scene: *const Scene, viewer: *const Viewer, entity: Entity, was_in
     const root = rootOf(world, entity);
     const replicated = world.getComponent(root, components.Replicated) orelse return .told;
     // Of its parts none is left: who had it keeps it.
-    if (replicated.audience == .parts) return if (was_in) .told else .{ .kept = .audience };
+    if (replicated.audience == .parts) return if (was_in or replicated.always) .told else .{ .kept = .audience };
     if (replicated.always or world.getComponent(root, components.Transform) == null) return .told;
     const at = viewer.anchor orelse return .told;
     if (radiusOf(world, root, scene.radius)) |radius| {
@@ -359,7 +368,7 @@ fn questionOf(scene: *const Scene, viewer: *const Viewer, entity: Entity, was_in
 /// The answer to it, or null: the client is told of `entity`. Of what a player
 /// sees it says what the host's rays found up to now (`sight_turns.zig`).
 pub fn decide(scene: *const Scene, viewer: *const Viewer, entity: Entity, was_in: bool) ?Kept {
-    if (!isForParts(scene.world, entity)) return decideOf(scene, viewer, entity, was_in);
+    if (!goesByParts(scene.world, entity)) return decideOf(scene, viewer, entity, was_in);
     var found: ?Kept = null;
     var parts = Parts.under(scene.world, entity);
     while (parts.next()) |part| {
@@ -379,7 +388,7 @@ fn decideOf(scene: *const Scene, viewer: *const Viewer, entity: Entity, was_in: 
 
 /// The same for who cannot wait for a turn: it looks now, as far as `rays` go.
 pub fn decideNow(scene: *const Scene, viewer: *Viewer, entity: Entity, was_in: bool, rays: *u32) error{OutOfMemory}!?Kept {
-    if (!isForParts(scene.world, entity)) return decideNowOf(scene, viewer, entity, was_in, rays);
+    if (!goesByParts(scene.world, entity)) return decideNowOf(scene, viewer, entity, was_in, rays);
     var found: ?Kept = null;
     var parts = Parts.under(scene.world, entity);
     while (parts.next()) |part| {

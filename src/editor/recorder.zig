@@ -101,7 +101,7 @@ pub const Recorder = struct {
         if (self.replay != null) return error.AlreadyRecording;
         const scene = session.scene_path orelse session.project.defaultScenePath();
         var screens: [harness.replay.max_initial_screens][]const u8 = @splat("");
-        for (session.screens.shown(), 0..) |screen, index| screens[index] = screen.name();
+        session.screens.namesOfGame(&screens);
         self.replay = harness.Replay.init(allocator, .{
             .project = session.project.manifest().name,
             .project_hash = harness.replay.hashProject(session.io, session.project.root, scene),

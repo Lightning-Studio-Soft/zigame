@@ -81,6 +81,7 @@ test "two clients join a host: each gets its slot, everyone hears of everyone" {
     try expect(alice.local_slot != bob.local_slot);
     try expect(alice.local_slot >= 2 and alice.local_slot <= 3);
     try expect(alice.local_id != bob.local_id);
+    for (table.sessions[0..table.count]) |*side| try expectEqual(@as(u32, 0b111), side.seated());
 
     var host_events: std.ArrayList(session_mod.Event) = .empty;
     defer host_events.deinit(allocator);
@@ -674,4 +675,7 @@ test "a player who has stopped taking messages keeps no one out, and nobody's le
     const gone = host.nextEvent() orelse return error.TheHostHeardNothing;
     try expectEqual(session_mod.LeaveReason.bye, gone.peer_left.reason);
     try expectEqual(@as(u8, 3), host.playerCount());
+    // Whose place is free now, both of them know.
+    const left = @as(u32, 1) << @intCast(newcomer.local_slot - 1) | @as(u32, 1) << @intCast(silent.local_slot - 1) | 1;
+    for ([_]*const NetSession{ host, newcomer }) |side| try expectEqual(left, side.seated());
 }

@@ -30,7 +30,7 @@ import { repoRoot } from "./zig.mjs";
 import { serveFolder, launchChrome } from "./chrome.mjs";
 import { nativeDigests } from "./replay.mjs";
 import { connectInput } from "../../web/zigame.js";
-import { readTouchLayout, stickVector, stickDirections, buttonPlaces, touchUnit, TouchPad, connectTouch, dpadButtons, stickReach } from "../../web/zigame-touch.js";
+import { readTouchLayout, stickVector, stickDirections, buttonPlaces, touchUnit, skipSend, TouchPad, connectTouch, dpadButtons, stickReach } from "../../web/zigame-touch.js";
 
 const args = process.argv.slice(2);
 const option = (name, fallback = null) => {
@@ -339,10 +339,12 @@ async function logic() {
     assert.equal(phone.overlay(), before);
     assert.equal(touch.pad.held.size, 1);
     // Another button for the jump, on the other side.
-    layout = { ...defaultLayout(), buttons: [{ action: "jump", label: "Jump", pad: 3 }], mirrored: true };
+    layout = { ...defaultLayout(), buttons: [{ action: "jump", label: "Jump", pad: 3 }], mirrored: true, skip: "Passer" };
     revision++;
+    phone.exports.zigame_web_touch_skip = () => 2;
     touch.beforeFrame();
     assert.notEqual(phone.overlay(), before);
+    assert.ok(!phone.byAction("skip").hidden && phone.byAction("skip").textContent === "Passer", "a film goes on: its button is drawn again too");
     assert.equal(phone.document.body.children.length, 1);
     assert.equal(touch.pad.held.size, 0);
     assert.equal(phone.byAction("fire"), null);
@@ -412,6 +414,43 @@ async function logic() {
     zone.dispatch("touchend", touchAt(7, 98, 268));
     touch.beforeFrame();
     assert.deepEqual(phone.calls.at(-1), ["pad", 4, 1, 0, 0, 0, 0, 0, 0]);
+  });
+
+  await test("logic: while a film can be skipped there is a button for it, which presses what the film says and goes with it", () => {
+    assert.equal(skipSend(0), null);
+    assert.deepEqual([skipSend(2), skipSend(101), skipSend(102), skipSend(1042)], [{ pad: 1 }, { trigger: "left" }, { trigger: "right" }, { key: 41 }]);
+    const phone = fakePage({ coarse: true });
+    let code = 0;
+    phone.exports.zigame_web_touch_skip = () => code;
+    const touch = connectTouch({ exports: phone.exports, layout: { ...defaultLayout(), skip: "Passer" }, document: phone.document, window: phone.view });
+    const button = phone.byAction("skip");
+    touch.beforeFrame();
+    assert.ok(button.hidden && button.textContent === "Passer", "no film: no button");
+    code = 2;
+    touch.beforeFrame();
+    assert.ok(!button.hidden);
+    button.dispatch("touchstart", touchAt(5, 10, 10));
+    touch.beforeFrame();
+    assert.deepEqual(phone.calls.at(-1), ["pad", 4, 1 << 1, 0, 0, 0, 0, 0, 0]);
+    touch.afterFrame(1);
+    // The film is over with the finger still down: nothing stays pressed.
+    const told = phone.calls.length;
+    code = 0;
+    touch.beforeFrame();
+    assert.ok(button.hidden && phone.calls.length === told, "the pad is at rest");
+    // Another film with a key of its own, and a finger that comes back.
+    code = 1042;
+    touch.beforeFrame();
+    button.dispatch("touchend", touchAt(5, 10, 10));
+    button.dispatch("touchstart", touchAt(6, 10, 10));
+    assert.deepEqual(phone.calls.at(-1), ["key", 41, 1]);
+    code = 0;
+    touch.beforeFrame();
+    assert.deepEqual(phone.calls.at(-1), ["key", 41, 0]);
+    // A module that does not know of it (an older build) has none.
+    const old = fakePage({ coarse: true });
+    connectTouch({ exports: old.exports, layout: defaultLayout(), document: old.document, window: old.view }).beforeFrame();
+    assert.ok(old.byAction("skip").hidden);
   });
 
   await test("logic: touchcancel, the window's blur and a hidden tab let go of everything; a key puts the controls away", () => {

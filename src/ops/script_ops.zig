@@ -16,6 +16,7 @@ const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const cue_ops = @import("cue_ops.zig");
 const question_ops = @import("question_ops.zig");
+const quest_ops = @import("quest_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const prompt_ops = @import("prompt_ops.zig");
 const scripting = @import("../scripting/scripting.zig");
@@ -379,6 +380,7 @@ fn noteGameEvent(ctx: *anyopaque, event: *const components.GameEvent) void {
         .stay => {},
         else => self.event_log.recordFmt(.script_event, event.source, name, "{{\"event\":{f},\"other\":{d},\"value\":{d}}}", .{ std.json.fmt(event.topic(), .{}), event.other, event.number }),
     }
+    quest_ops.hear(self, event);
     // A script's own `zigame.emit` is already on the Lua bus; handing it
     // back would deliver it twice.
     if (event.from_script) return;

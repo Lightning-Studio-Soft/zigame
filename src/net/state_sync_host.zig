@@ -37,6 +37,8 @@ const roster = @import("roster.zig");
 const HostRoster = @import("host_roster.zig").HostRoster;
 const scene_record = @import("scene_record.zig");
 const SceneRecord = scene_record.SceneRecord;
+const state_sync_part = @import("state_sync_part.zig");
+const story_share = @import("story_share.zig");
 const actions = @import("actions.zig");
 const host_actions = @import("host_actions.zig");
 const host_cues = @import("host_cues.zig");
@@ -59,9 +61,15 @@ pub const sent_ring: usize = 64;
 pub const digest_ring: usize = 4096;
 /// Player slots.
 pub const max_players: usize = session_mod.max_peers;
-/// A baseline older than this many snapshots is not used (the client's
-/// per-entity history is shorter).
+/// A client keeps the last 32 records of a thing. One it said it has is a baseline
+/// however old it is, until it was sent so many newer ones that it may have let it go.
+pub const max_newer_records: u32 = 30;
+
+/// An entry names its baseline by its age, how many snapshots ago it was sent; 0 is
+/// none. An older one than this is written `tellings` higher: the numbers between say
+/// which thing is meant (`referenceTo`).
 pub const max_baseline_age: u32 = 30;
+const tellings: u32 = 90;
 
 /// What an entry says in place of a baseline's age while the client has not
 /// said that it has the thing: a full state, and of which thing it is, the
@@ -69,7 +77,18 @@ pub const max_baseline_age: u32 = 30;
 /// is then never taken for the one before it on the same id.
 pub fn referenceTo(number: u32) u64 {
     std.debug.assert(number != 0);
-    return max_baseline_age + 1 + (number - 1) % 90;
+    return max_baseline_age + 1 + (number - 1) % tellings;
+}
+
+pub fn referenceOf(age: u32) u64 {
+    return if (age <= max_baseline_age) age else @as(u64, age) + tellings;
+}
+
+/// The other way; null for one that says which thing is meant.
+pub fn ageOf(reference: u64) ?u32 {
+    if (reference <= max_baseline_age) return @intCast(reference);
+    if (reference <= max_baseline_age + tellings) return null;
+    return std.math.cast(u32, reference - tellings);
 }
 /// Of the budget, what the client may be told of who appeared.
 const roster_share: usize = 750;
@@ -92,6 +111,10 @@ const Entry = struct {
     /// it was told: what it acknowledges is a baseline.
     sure: bool,
     number: u32,
+    /// Which one of the records of it that this client was sent.
+    nth: u32,
+    /// `Baseline.next`.
+    next: ?u16,
 };
 
 /// One snapshot as sent: what it carried, for the acknowledgement.
@@ -112,6 +135,14 @@ const Sent = struct {
 const Baseline = struct {
     seq: u32,
     record: Record,
+    nth: u32,
+    /// It was a part of a state that no snapshot carries (`state_sync_part.zig`), and this
+    /// is where the next one begins; null for a whole state.
+    next: ?u16,
+
+    fn isWhole(self: *const Baseline) bool {
+        return self.next == null;
+    }
 };
 
 /// When a thing with a `Replicated.rate` was sent last, and in which snapshot.
@@ -148,6 +179,8 @@ pub const Link = struct {
     sent: [sent_ring]Sent = @splat(.{}),
     acked: std.AutoHashMapUnmanaged(Entity, Baseline) = .empty,
     accumulators: std.AutoHashMapUnmanaged(Entity, f32) = .empty,
+    /// How many records of each it was sent.
+    records: std.AutoHashMapUnmanaged(Entity, u32) = .empty,
     rated: std.AutoHashMapUnmanaged(Entity, Rated) = .empty,
     /// What it has of the world, and what it is told of it.
     roster: HostRoster,
@@ -171,6 +204,7 @@ pub const Link = struct {
         while (baselines.next()) |baseline| baseline.record.deinit(allocator);
         self.acked.deinit(allocator);
         self.accumulators.deinit(allocator);
+        self.records.deinit(allocator);
         self.rated.deinit(allocator);
         self.roster.deinit();
         self.viewer.deinit(allocator);
@@ -205,6 +239,7 @@ pub const Link = struct {
             record.deinit(allocator);
         }
         _ = self.accumulators.remove(entity);
+        _ = self.records.remove(entity);
         _ = self.rated.remove(entity);
     }
 
@@ -215,6 +250,7 @@ pub const Link = struct {
         while (baselines.next()) |baseline| baseline.record.deinit(allocator);
         self.acked.clearRetainingCapacity();
         self.accumulators.clearRetainingCapacity();
+        self.records.clearRetainingCapacity();
         self.rated.clearRetainingCapacity();
         self.roster.startAgain();
         self.began = 0;
@@ -427,6 +463,7 @@ pub const Host = struct {
     /// (`scanWorld`).
     fn turn(self: *Host, session: *Session) error{OutOfMemory}!void {
         if (self.local_slot == 0) try sync.tellOfRoots(&session.world);
+        try story_share.tend(&session.stories.marks, session.allocator, &session.world);
         const record = try SceneRecord.of(self.allocator, session);
         if (self.next) |*skipped| skipped.deinit(self.allocator);
         self.next = record;
@@ -497,6 +534,7 @@ pub const Host = struct {
             self.applied_lags[link.slot - 1] = @min(link.last_view_lag, self.rewindCap());
         }
         session.setNetworkFrames(frames[0 .. @as(usize, self.players) * pages], pages);
+        session.net_present = self.present();
         try self.runStep(session);
         try self.scanWorld(session);
         try self.takeInThose(session);
@@ -513,6 +551,17 @@ pub const Host = struct {
         }
         if (due) try self.sendSnapshots(session);
         return true;
+    }
+
+    /// The slots with somebody on them, a bit each: the rest are the game's own
+    /// to play, and no story waits for them.
+    fn present(self: *const Host) u32 {
+        var slots: u32 = 0;
+        for (self.links.items) |*link| {
+            if (link.slot >= 1 and link.slot <= max_players) slots |= @as(u32, 1) << @intCast(link.slot - 1);
+        }
+        if (self.local_slot >= 1 and self.local_slot <= max_players) slots |= @as(u32, 1) << @intCast(self.local_slot - 1);
+        return slots;
     }
 
     /// Take what the clients sent without running a tick (the run is over).
@@ -592,6 +641,8 @@ pub const Host = struct {
         self.cues.radius = self.project.relevance;
         self.epoch = scene_record.epochOf(&session.world);
         if (self.local_slot == 0) try sync.tellOfRoots(&session.world);
+        session.stories.marks.reset();
+        try story_share.tend(&session.stories.marks, session.allocator, &session.world);
         try self.lookAround(session);
         try self.history.record(&session.world, self.tick);
         self.first = try .of(self.allocator, session);
@@ -695,11 +746,11 @@ pub const Host = struct {
                 if (@as(i32, @bitCast(seq -% baseline.seq)) <= 0) continue;
                 const copy = try entry.record.clone(self.allocator);
                 baseline.record.deinit(self.allocator);
-                baseline.* = .{ .seq = seq, .record = copy };
+                baseline.* = .{ .seq = seq, .record = copy, .nth = entry.nth, .next = entry.next };
             } else {
                 var copy = try entry.record.clone(self.allocator);
                 errdefer copy.deinit(self.allocator);
-                try link.acked.put(self.allocator, entry.entity, .{ .seq = seq, .record = copy });
+                try link.acked.put(self.allocator, entry.entity, .{ .seq = seq, .record = copy, .nth = entry.nth, .next = entry.next });
             }
         }
     }
@@ -1016,7 +1067,8 @@ pub const Host = struct {
         const last = link.rated.get(entry.entity) orelse return true;
         const since = self.tick - last.tick;
         if (since >= entry.interval) return true;
-        const heard = if (link.acked.getPtr(entry.entity)) |known| @as(i32, @bitCast(known.seq -% last.seq)) >= 0 else false;
+        // All of it: the rest of what came in parts does not wait for the next turn.
+        const heard = if (link.acked.getPtr(entry.entity)) |known| known.isWhole() and @as(i32, @bitCast(known.seq -% last.seq)) >= 0 else false;
         return !heard and since >= answered_within;
     }
 
@@ -1061,7 +1113,8 @@ pub const Host = struct {
                 // told of it.
                 if (baseline == null and thing.number != 0 and thing.state == null) thing.state = try entry.record.clone(self.allocator);
                 const known: ?*const Record = if (baseline) |found| &found.record else if (thing.state) |*told| told else null;
-                if (known != null and known.?.eql(&entry.record)) {
+                const has_all = if (baseline) |found| found.isWhole() else true;
+                if (has_all and known != null and known.?.eql(&entry.record)) {
                     try link.accumulators.put(self.allocator, entry.entity, 0);
                     continue;
                 }
@@ -1106,26 +1159,39 @@ pub const Host = struct {
         for (candidates.items) |candidate| {
             const entry = &current[candidate.index];
             const thing = link.roster.things.get(entry.entity) orelse continue;
+            const records = (try link.records.getOrPutValue(self.allocator, entry.entity, 0)).value_ptr;
             // Not said to be there yet: it says which one told of it is meant.
             var reference: u64 = if (thing.here) 0 else referenceTo(thing.number);
             var baseline: *const Record = try self.defaultFor(entry.layout);
+            var from: usize = 0;
             if (link.acked.getPtr(entry.entity)) |known| {
-                const age = seq -% known.seq;
-                if (age >= 1 and age <= max_baseline_age) {
-                    reference = age;
+                from = known.next orelse 0;
+                if (records.* -% known.nth < max_newer_records) {
+                    reference = referenceOf(seq -% known.seq);
                     baseline = &known.record;
                 }
             }
+            const limit = if (candidate.forced) room * 8 else budget_bits;
             var payload = quantize.BitWriter.init(&scratch_buffer);
+            payload.flag(false);
             replication.encode(&payload, entry.layout, &entry.record, baseline);
-            if (payload.overflow) continue;
+            var part: ?state_sync_part.Part = null;
+            defer if (part) |*piece| piece.record.deinit(self.allocator);
+            if (payload.overflow or payload.bit + entry_head > limit) {
+                // No snapshot carries it whole: what this one has room for.
+                const free = @min(limit, budget_bits) -| body.bit -| entry_head;
+                part = try state_sync_part.cut(self.allocator, entry.layout, &entry.record, baseline, from, free -| 1, free * 2 >= budget_bits) orelse continue;
+                payload = quantize.BitWriter.init(&scratch_buffer);
+                payload.flag(true);
+                replication.encode(&payload, entry.layout, &part.?.record, baseline);
+            }
+            const told: *const Record = if (part) |*piece| &piece.record else &entry.record;
             const mark = body.bit;
             body.varint(entry.entity);
             body.varint(reference);
             body.varint(payload.bit);
             appendBits(&body, &scratch_buffer, payload.bit);
-            const over = body.bit > (if (candidate.forced) room * 8 else budget_bits);
-            if (body.overflow or over) {
+            if (body.overflow or body.bit > limit) {
                 // Undo it: this entry waits for the next snapshot.
                 body = truncated(&body_buffer, mark);
                 continue;
@@ -1133,11 +1199,12 @@ pub const Host = struct {
             count += 1;
             try link.accumulators.put(self.allocator, entry.entity, 0);
             if (entry.interval > 0) try link.rated.put(self.allocator, entry.entity, .{ .tick = self.tick, .seq = seq });
-            var copy = try entry.record.clone(self.allocator);
+            var copy = try told.clone(self.allocator);
             errdefer copy.deinit(self.allocator);
-            try sent.entries.append(self.allocator, .{ .entity = entry.entity, .record = copy, .sure = thing.here, .number = thing.number });
+            records.* +%= 1;
+            try sent.entries.append(self.allocator, .{ .entity = entry.entity, .record = copy, .sure = thing.here, .number = thing.number, .nth = records.*, .next = if (part) |piece| piece.next else null });
             digest.update(std.mem.asBytes(&entry.entity));
-            const record_digest = entry.record.digest();
+            const record_digest = told.digest();
             digest.update(std.mem.asBytes(&record_digest));
         }
 
@@ -1164,6 +1231,8 @@ pub const Host = struct {
 /// The largest message the channel takes, and the room the header needs.
 const message_limit: usize = @import("channel.zig").max_message_len;
 const header_room: usize = 24;
+/// The bits an entry says before its state: which entity, which baseline, how long.
+const entry_head: usize = 96;
 
 /// Copy the first `count` bits of `source` onto `writer`.
 fn appendBits(writer: *quantize.BitWriter, source: []const u8, count: usize) void {
@@ -1192,8 +1261,9 @@ fn truncated(buffer: []u8, bits: usize) quantize.BitWriter {
 /// world's new poses are written down as tick `tick + 1`. `players_actions`
 /// is what the clients' players started: it answers `zigame.net.act` in the
 /// step, and runs what is due. `cues` passes on what the step plays (null: a
-/// replay has nobody to tell). The host and its replay (`sim_harness`) run it
-/// alike, so their hits are the same.
+/// replay has nobody to tell). The stories there are, and those the step brings,
+/// are everybody's (`story_share.tend`). The host and its replay (`sim_harness`)
+/// run it alike, so their hits are the same.
 pub fn stepWithHistory(
     history: *lag_comp.History,
     players_actions: *host_actions.HostActions,
@@ -1202,6 +1272,8 @@ pub fn stepWithHistory(
     lags: []const u8,
     tick: u64,
 ) error{OutOfMemory}!void {
+    const marks = &session.stories.marks;
+    try story_share.tend(marks, session.allocator, &session.world);
     history.setLags(lags);
     history.log = &session.actions.shots;
     defer history.log = null;
@@ -1226,6 +1298,7 @@ pub fn stepWithHistory(
     players_actions.history = null;
     if (scripts) |runtime| runtime.lag_comp = null;
     if (session.scripts) |runtime| runtime.lag_comp = null;
+    try story_share.tend(marks, session.allocator, &session.world);
     try history.record(&session.world, tick + 1);
 }
 

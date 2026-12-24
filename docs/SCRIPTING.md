@@ -289,6 +289,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `FootIk` | `left_foot`, `right_foot` (joint names), `ray_up`, `ray_down` (metres), `weight` (0..1), `enabled` (bool) — plants a skinned character's feet on the ground under them, docs/RENDERING.md → "Animation" → "Foot IK" |
 | `BlendTree` | `name` (string: what `Animator.clip` plays it by, `"Blend"`), `mode` (`"one_d"`/`"two_d"`), `x`, `y` (the parameters), `sync` (bool), `phase` (0..1) + a `motions` table (`clip`, `x`, `y`, `speed`) — blends clips by a speed or a stick, docs/RENDERING.md → "Animation" → "Blend trees" |
 | `AnimationLayers` | a `layers` table of up to 8 (`name`, `clip` (a clip or a tree's name), `weight` (0..1), `bones` (`"Spine, -Head"`), `mode` (`"override"`/`"additive"`), `reference`, `speed`, `loop`, `fade`, `playing`, `time`, `root_motion`) — clips over the `Animator`'s; change one with `zigame.animation.set_layer`, docs/RENDERING.md → "Animation" → "Layers" |
+| `Timeline` | `file` (a `.timeline.json` under `timelines/`), `state` (`"stopped"`/`"playing"`/`"paused"`/`"done"`), `time`, `speed` (numbers), `loop`, `hold`, `takes_input` (bools), `skip` (`"no"`/`"run"`/`"jump"`), `skip_by` (`"any"`/`"all"`/`"host"`), `skip_action`, `skip_seconds`, `priority`: a scene on a time line (docs/STORY.md) |
 | `AnimationStates` | `machine` (a `.states.json` under `assets/`) + a `parameters` table (`name`, `value`) and a `layers` table (`layer`, `state`, `time`, a running transition's `from`, `from_time`, `fade`, `fade_time`) the engine writes — the character's half of a state machine; set a parameter with `zigame.animation.set_param`, docs/RENDERING.md → "Animation" → "State machines" |
 | `LimbIk` | a `limbs` table of up to 8 (`name`, `bone` (the end bone), `bends`, `mode` (`"free"`/`"reach"`/`"find"`), `target`, `normal`, `cast`, `weight`, `fade`, `pole`, `sole`, `pad`, `turn`, `bend`, `fingers` (`"Index1, Middle1"`), `curl`, `grip`, `plant`, `step`, `step_time`, `step_height`, `radius`, and the state `planted`, `goal`, `stand_in`…), `body`, `body_reach`, `body_speed`, `look_bones` (`"Neck 30, Head 50"`), `look_target`, `look_entity`, `look_weight`, `enabled` — hands and feet that reach and hold, the head that looks; change a limb with `zigame.animation.reach`, `find`, `plant`, `release` or `set_limb`, docs/RENDERING.md → "Animation" → "Limb IK" |
 | `ParticleEmitter` | `rate`, `burst` (int), `lifetime`, `lifetime_jitter`, `speed`, `speed_jitter`, `direction` (vec3), `spread_deg`, `gravity` (vec3), `drag`, `size_start`, `size_end`, `color_start`/`color_end` (colors), `shape` (`"point"`/`"sphere"`/`"box"`), `shape_size` (vec3), `local_space`, `looping`, `playing` (bools), `max_particles` (int), `blend` (`"alpha"`/`"additive"`), `texture` (string), `seed` (int), `rotation_deg`, `rotation_jitter_deg`, `spin_deg`, `spin_jitter_deg`, `sub_emitter` (entity), `sub_emit_on` (`"death"`/`"collision"`), `sub_emit_count` (int), `collision` (`"none"`/`"ground"`/`"physics"`), `ground_height`, `bounce`, `friction`, `die_on_collision` (bool), `render` (`"billboard"`/`"mesh"`/`"ribbon"`/`"trail"`), `mesh` (string), `spin_axis` (vec3), `trail_seconds`, `simulation` (`"cpu"`/`"gpu"`) — a particle fountain/burst, docs/RENDERING.md → "Particles" |
@@ -1621,6 +1622,85 @@ unloads scenes); a locked level is refused with a warning in the log. `time` is 
 play in the level, a pause not counted. `best_time` and `best_score` are nil until the
 player has one. The `custom` events `level_started`, `level_completed` and `game_completed`
 reach `zigame.on` with the level's number as the event's `value`.
+
+## Time lines
+
+A scene that plays by itself: cameras, moves, sounds, lines and events in one file
+(docs/STORY.md). A script starts it and hears what it tells:
+
+```lua
+zigame.timeline.play("opening")                            -- timelines/opening.timeline.json
+zigame.on("gate_open", function() print("it is open") end) -- an event of the file
+zigame.on("timeline_end", function(event)
+  print(event.value == 1 and "skipped" or "watched")
+end)
+```
+
+| | |
+| --- | --- |
+| `zigame.timeline.play(who [, options])` | play it from the start, or on from where it was paused; one that plays is left alone. `options`: `from` (seconds, or a shot's name), `speed`, `loop`, `hold`. Answers its entity |
+| `zigame.timeline.pause(who)`, `.resume(who)` | its clock stands still, and goes on |
+| `zigame.timeline.stop(who)` | its camera, screens, sounds and actors go; what its keys set stays |
+| `zigame.timeline.skip(who)` | the rest is played unseen: the world is what it would have been |
+| `zigame.timeline.seek(who, moment)` | put its clock at a number of seconds, or at a shot by its name |
+| `zigame.timeline.state(who)` | `"stopped"`, `"playing"`, `"paused"` or `"done"`, and the name of the shot that is on; nil when there is none |
+| `zigame.timeline.playing(who)` | whether it is on, a paused one included |
+| `zigame.timeline.time(who)`, `.length(who)` | seconds into it, and how long it is |
+
+`who` is an entity with a `Timeline`, its name, or the name of its file (`"opening"`, or the
+whole path). A file nobody plays yet gets an entity of its own.
+
+## Conversations
+
+What a conversation is, and its file, is docs/STORY.md → "Talk".
+
+```lua
+zigame.talk.start("gate")                                  -- talks/gate.talk.json
+zigame.on("talk_choice", function(event)
+  print("answer " .. event.value)                          -- which one, from 1
+end)
+```
+
+| | |
+| --- | --- |
+| `zigame.talk.start(who [, { from = "ask" }])` | speak it, from the top or from the line with that `id`. One that is on goes on, unless `from` says where. Answers its entity |
+| `zigame.talk.stop([who])` | end it where it is |
+| `zigame.talk.hurry([who])` | on to the next question, or its end, everything on the way done |
+| `zigame.talk.answer(who, number [, player])` | give a player's answer, by its number in `now().choices`; `nil` for the number says that they are done with a line. Answers whether it was taken |
+| `zigame.talk.speaking([who])` | whether it is on; with no name, whether any is |
+| `zigame.talk.now([who])` | what is said now, or nil: `entity`, `file`, `line` (from 1), `id`, `who`, `name`, `text`, `time` (seconds it has been on) and `choices`, an array of `{ number, text }` |
+
+`who` is an entity with a `Talk`, its name or the name of its file; left out, it is the
+conversation that is on. A mind may answer for a player who is not there, and a screen of your
+own can be made from `now()` alone.
+
+## Quests
+
+What a quest is, and its file, is docs/STORY.md → "Quests". A quest is called by its file's name.
+
+```lua
+zigame.quest.start("harbour")                              -- quests/harbour.quest.json
+zigame.on("quest_done", function(event)                    -- also quest_start, quest_step, quest_fail
+  print(zigame.quest.get(event.value).title)
+end)
+```
+
+| | |
+| --- | --- |
+| `zigame.quest.start(name [, { again = true }])` | start it. One that is on goes on, and one that is over stays so unless its file `repeats`; `again` takes it from its first step whatever it is |
+| `zigame.quest.done(name [, step])`, `.fail(name [, step])` | the quest is done, or lost, whatever its file waits for; or one step of it, by its `id` or its number from 1. Answers whether it was taken: not for a quest or a step that is over, or for a step of a quest that is not on |
+| `zigame.quest.state(name [, step])` | `"off"`, `"on"`, `"done"` or `"failed"` |
+| `zigame.quest.track([name])` | the quest the tracker shows; nil shows none |
+| `zigame.quest.get([name])` | a table of `name`, `state`, `title`, `text`, `tracked` and `steps` (each `id`, `text`, `state`, `hidden`, `optional`, and `count` and `to` while it counts), or nil. A number is a row of the scene's list, and nothing the tracked one |
+| `zigame.quest.list()` | every quest of the scene, as `get` has them, without their steps |
+
+What a script asks is done at the start of the next step of the game, and reads as done at once.
+A quest that is to begin again right after its end is started when `quest_done` was heard.
+
+In a match the host decides over time lines, conversations and quests, and everybody has them.
+All of these can be asked on any machine; what they tell (`timeline_end`, `talk_end`,
+`quest_done`, an event of a file) is told to the host's scripts (docs/NETWORKING.md → "Stories
+in a match").
 
 ## The camera
 

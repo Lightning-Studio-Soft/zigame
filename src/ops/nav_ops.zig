@@ -17,6 +17,7 @@ const layers = @import("../physics/layers.zig");
 const tile_colliders = @import("../physics/tile_colliders.zig");
 const tilemap_asset = @import("../assets/tilemap.zig");
 const navmesh = @import("../nav/navmesh.zig");
+const RestoredExtras = @import("../save/save.zig").RestoredExtras;
 const height_ground = navmesh.height_ground;
 const world_mod = @import("../ecs/world.zig");
 const bench_mod = @import("../harness/bench.zig");
@@ -28,12 +29,15 @@ const Shown = navmesh.shown.Shown;
 const Reader = navmesh.sources.Reader;
 const Navigation = navmesh.system.Navigation;
 const Questions = navmesh.questions.Questions;
+const Told = navmesh.told.Told;
+const Stood = navmesh.told.Stood;
 
 /// One tick of the level's ground and everybody who walks on it. A level
 /// nobody walks in costs a look at one list.
 pub fn tick(session: *Session, ctx: *reactions.Context, dt: f32) void {
     if (!session.nav.isNeeded(&session.world)) return;
-    const reader = readerOf(session);
+    var reader = readerOf(session);
+    reader.engaged = .{ .moved = session.stories.moved.items, .speaking = session.stories.speaking.items };
     const pool = session.crowds.ensurePool() catch |err| return log.warn("navigation skipped ({s})", .{@errorName(err)});
     var clock = bench_mod.Stopwatch.startOn(session.perfClock());
     session.nav.tick(ctx, &reader, pool, dt) catch |err| log.warn("navigation cut short ({s})", .{@errorName(err)});
@@ -45,6 +49,54 @@ pub fn tick(session: *Session, ctx: *reactions.Context, dt: f32) void {
 pub fn goBack(session: *Session, moment: ?*const navmesh.rewind.Moment) void {
     const reader = readerOf(session);
     navmesh.rewind.goBack(&session.nav, moment, &session.world, &reader);
+}
+
+/// What the agents have told, for a save: by entity id, so that the same game writes
+/// the same one. Of whom it does not hold itself it says where they stood.
+pub fn tell(session: *const Session, out: *std.ArrayList(Told)) error{OutOfMemory}!void {
+    for (session.nav.agents.walkers.items) |*walker| {
+        var told = Told.of(walker) orelse continue;
+        if (!isSaved(session, walker.entity)) told.stood = Stood.of(&session.world, walker.entity) orelse continue;
+        try out.append(session.allocator, told);
+    }
+    std.mem.sort(Told, out.items, {}, struct {
+        fn before(_: void, one: Told, other: Told) bool {
+            return one.entity < other.entity;
+        }
+    }.before);
+}
+
+fn isSaved(session: *const Session, entity: Entity) bool {
+    const mark = session.world.getComponent(entity, components.Persist) orelse return false;
+    return mark.active;
+}
+
+/// Before a load: how far those are with their round whom no save holds. They stay
+/// where they are, and go on with it.
+pub fn roundsOfOthers(session: *const Session, out: *std.ArrayList(Told)) error{OutOfMemory}!void {
+    for (session.nav.agents.walkers.items) |*walker| {
+        const stop = walker.trip.stop;
+        if (isSaved(session, walker.entity) or !(stop.reverse or stop.finished)) continue;
+        try out.append(session.allocator, .{ .entity = walker.entity, .reverse = stop.reverse, .finished = stop.finished });
+    }
+}
+
+/// After a load: all set out again from where they stand now, and what they had told
+/// when the game was saved they do not tell twice. What they told since is not told
+/// yet, as the quests and the variables have it. The world was at `before` until then.
+pub fn wasLoaded(session: *Session, rounds: []Told, restored: *RestoredExtras, before: u64) error{OutOfMemory}!void {
+    const world = &session.world;
+    session.nav.reset();
+    if (session.play_state == .stopped) return;
+    // An id that the load gave to somebody new is theirs.
+    for (rounds) |*told| if (world.bornAfter(told.entity, before)) {
+        told.entity = world_mod.null_entity;
+    };
+    for (restored.agents) |*told| {
+        told.entity = restored.by_saved.get(told.entity) orelse if (world.bornAfter(told.entity, before)) world_mod.null_entity else told.entity;
+    }
+    try session.nav.recall(world, rounds);
+    try session.nav.recall(world, restored.agents);
 }
 
 /// What `Session` keeps for those who ask about the ground.

@@ -9,12 +9,16 @@
 //! is a claim about that loop and not about the op.
 const std = @import("std");
 const player_ops = @import("../ops/player_ops.zig");
+const replay_watch = @import("../ops/replay_watch.zig");
 const standalone = @import("standalone.zig");
+const frame_steps = @import("frame_steps.zig");
 const sdl_keys = @import("sdl_keys.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const api = @import("../ops/api.zig");
 const audio = @import("../audio/audio.zig");
+const museum_paths = @import("museum_paths");
+const tree = @import("../package/tree.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -171,16 +175,18 @@ test "a watched recording steps the same game the replay op re-runs, to the same
     const result = try game.session.ops().replay(allocator, .{ .path = "replays/walk.replay" });
     defer Session.freeReplayResult(allocator, result);
 
-    // What the window does with --watch, tick by tick (`runWindowed`): the
+    // What the window does with --watch, frame by frame (`runWindowed`): the
     // recording's scene and screens, then each frame's rows and one step. It
     // flashes as much as whoever looks at it wants.
     const theirs = try game.session.ops().playerSettings(allocator, .{ .option = "flash", .value = "0" });
     theirs.deinit();
     try standalone.startWatching(game.session, &recording);
     const start_x = try game.playerX();
-    while (game.session.frame <= recording.lastFrame()) {
-        standalone.injectRecorded(game.session, &recording, game.session.frame);
-        try game.session.ops().step(1);
+    var watching: frame_steps.Watching = .{ .recording = &recording };
+    var seconds: f64 = 0;
+    while (!watching.over) {
+        var owed: f64 = 0;
+        _ = try frame_steps.watch(game.session, &watching, Session.fixed_dt, &owed, &seconds);
     }
     try std.testing.expectEqual(result.frames, game.session.frame);
     try std.testing.expectEqual(result.final_digest, game.session.stateDigest());
@@ -222,7 +228,7 @@ test "a watched recording is played with the keys and the options its player had
 
     try standalone.startWatching(session, &recording);
     while (session.frame < 90) {
-        standalone.injectRecorded(session, &recording, session.frame);
+        replay_watch.inject(session, &recording, session.frame);
         try ops.step(1);
     }
     try std.testing.expectApproxEqAbs(walked, try game.playerX() - start_x, 1e-4);
@@ -389,4 +395,34 @@ test "the game window loads assets in the background; the frame never waits on a
     // their `Graphics` the same way and stay synchronous; only `runWindowed`
     // switches, right after building its own.
     try std.testing.expectEqual(@import("../assets/cache.zig").Loading.background, standalone.window_asset_loading);
+}
+
+test "a headless run takes a step a turn, whatever speed the game asks for: a game of 1.0.0 did, and one of today does" {
+    for ([_]bool{ true, false }) |old| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const root = try std.fs.path.join(allocator, &.{ buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)], "game" });
+        defer allocator.free(root);
+        const frozen = try std.fs.path.join(allocator, &.{ std.fs.path.dirname(museum_paths.games_file).?, "1.0.0", "empty" });
+        defer allocator.free(frozen);
+        _ = try tree.copyDir(allocator, std.testing.io, frozen, root);
+        const session = try Session.open(allocator, std.testing.io, root);
+        defer session.deinit();
+        if (!old) try session.project.setManifestKey(allocator, "engine", null);
+        try session.loadDefaultScene();
+        // A quarter of the speed, from the first step on. A person sees that in the
+        // window; a run with none of its own (CI, a server) counts its steps.
+        try session.project.writeFile("scripts/slow.lua", "function on_start(self) zigame.time.set_scale(0.25) end\n");
+        _ = try session.ops().spawn(.{ .name = "Slow", .components_json = "{\"Script\":{\"path\":\"scripts/slow.lua\"}}" });
+        const summary = try standalone.runSession(session, .{
+            .allocator = allocator,
+            .io = std.testing.io,
+            .project_dir = root,
+            .headless = true,
+            .seconds = 0.5,
+        });
+        errdefer std.debug.print("a game of {s}: {d} steps in half a second, at speed {d}\n", .{ if (old) "1.0.0" else "today", summary.steps, session.time_scale });
+        try std.testing.expectApproxEqAbs(30, @as(f64, @floatFromInt(summary.steps)), 1);
+    }
 }

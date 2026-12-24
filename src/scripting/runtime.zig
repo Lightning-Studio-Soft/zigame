@@ -277,6 +277,9 @@ pub const ScriptRuntime = struct {
     /// `zigame.levels.*` (docs/SCRIPTING.md -> "Levels"); null in a runtime
     /// with no session, where the calls answer false, nil and nothing.
     level_hook: ?LevelHook = null,
+    /// The files `zigame.timeline.*` asks about; null in a runtime with no
+    /// session, where a shot's name and a length are not known.
+    story_hook: ?StoryHook = null,
     /// `zigame.input.rumble` (docs/SCRIPTING.md -> "Input"); null in a runtime
     /// with no session, where the call does nothing at all.
     rumble_hook: ?RumbleHook = null,
@@ -564,6 +567,16 @@ pub const ScriptRuntime = struct {
         completed: bool,
         best_time: ?f64,
         best_score: ?f64,
+    };
+
+    /// What `zigame.timeline.*` and `zigame.talk.*` read beside the world
+    /// (docs/STORY.md): the time line, or the conversation, of a file; null for
+    /// one that does not read.
+    pub const StoryHook = struct {
+        ctx: *anyopaque,
+        plan: *const fn (ctx: *anyopaque, file: []const u8) ?*const @import("../story/timeline_plan.zig").Plan,
+        script: *const fn (ctx: *anyopaque, file: []const u8) ?*const @import("../story/talk_file.zig").Script,
+        quests: *@import("../story/quest_control.zig").Cache,
     };
 
     /// What `zigame.levels.*` reaches (docs/PROJECT_FORMAT.md -> "Levels and

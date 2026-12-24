@@ -159,6 +159,7 @@ fn takeSnapshot(self: *Session) api.Error!void {
     if (self.scene_path) |path| self.snapshot_scene_path = try self.allocator.dupe(u8, path);
     screen_ops.beginPlay(self);
     noteStartVariables(self);
+    if (components.quests_mod.owner(&self.world)) |owner| keepStartQuests(self, owner);
 }
 
 /// The game's variables as their scene has them, and the entity they are on.
@@ -168,13 +169,31 @@ pub const StartVariables = struct { owner: world_mod.Entity, table: components.V
 /// level: a save from before the game had one leaves it with this value
 /// (`save.Options.start`), whatever was played before the load. A table that
 /// is known stays as it was noted.
-pub fn noteStartVariables(self: *Session) void {
+fn noteStartVariables(self: *Session) void {
     const owner = components.variables_mod.owner(&self.world) orelse {
         self.start_variables = null;
         return;
     };
     if (self.start_variables) |known| if (known.owner == owner) return;
     self.start_variables = .{ .owner = owner, .table = self.world.getComponent(owner, components.Variables).?.* };
+}
+
+/// The game's quests as their scene has them, and the entity they are on.
+pub const StartQuests = struct { owner: world_mod.Entity, table: components.Quests };
+
+/// **What a level brought or took is what the game starts with now**: its variables, and
+/// its quests, for a save from before the game had one of them (`save.Options`).
+pub fn noteStartOfLevel(self: *Session) void {
+    noteStartVariables(self);
+    const owner = components.quests_mod.owner(&self.world);
+    if (self.start_quests) |known| if (known.owner == owner) return;
+    self.start_quests = null;
+    // The table of a quest that a script started is in no scene.
+    if (owner) |entity| if (self.world.hasComponent(entity, scene_set_mod.SceneMember)) keepStartQuests(self, entity);
+}
+
+fn keepStartQuests(self: *Session, owner: world_mod.Entity) void {
+    self.start_quests = .{ .owner = owner, .table = self.world.getComponent(owner, components.Quests).?.* };
 }
 
 /// Let go of what Play kept for Stop: another scene is open, or the run that
@@ -185,10 +204,11 @@ pub fn dropSnapshot(self: *Session) void {
     dropSceneSetSnapshot(self);
 }
 
-/// Forget what Play kept of the loaded scenes, of the open scene's path and of
-/// the variables.
+/// Forget what Play kept of the loaded scenes, of the open scene's path, of
+/// the variables and of the quests.
 pub fn dropSceneSetSnapshot(self: *Session) void {
     self.start_variables = null;
+    self.start_quests = null;
     if (self.scene_set_snapshot) |*captured| captured.deinit(self.allocator);
     self.scene_set_snapshot = null;
     if (self.snapshot_scene_path) |path| self.allocator.free(path);

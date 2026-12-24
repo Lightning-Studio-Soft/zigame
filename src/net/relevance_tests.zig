@@ -8,6 +8,7 @@ const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const math = @import("../math/vec.zig");
 const rooms_mod = @import("rooms.zig");
+const story_share = @import("story_share.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -210,6 +211,31 @@ test "relevance: what is there for its parts decides for none of them, and is to
         try expectEqual(cart, relevance.rootOf(&world, entity));
         try expectEqual(@as(Kept, .distance), try keptFrom(&world, entity, 2, false, 0));
     }
+}
+
+test "relevance: a film is everybody's wherever it stands, and what is under it is told as if it were not there" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const player = try thing(&world, "Two", 500, 0);
+    try world.setComponent(player, components.PlayerSlot, .{ .slot = 2 });
+    // The scene's root has the film; a chest and the score are under it.
+    const root = try world.createNamedEntity("Yard");
+    try world.setComponent(root, components.Transform, .{});
+    try world.setComponent(root, components.Timeline, .{});
+    const chest = try thing(&world, "Chest", 5, 20);
+    const score = try thing(&world, "Score", 0, 0);
+    world.getComponentMut(score, components.Replicated).?.audience = .owner;
+    for ([_]u32{ chest, score }) |entity| try world.setParent(entity, root);
+    try story_share.markScene(&world);
+    const Kept = ?relevance.Kept;
+    for ([_]bool{ false, true }) |was_in| {
+        try expectEqual(@as(Kept, null), try keptFrom(&world, root, 2, was_in, 30));
+        try expectEqual(@as(Kept, .distance), try keptFrom(&world, chest, 2, was_in, 30));
+        try expectEqual(@as(Kept, .audience), try keptFrom(&world, score, 2, was_in, 30));
+    }
+    world.getComponentMut(player, components.Transform).?.position = math.vec3(8, 0, 0);
+    try expectEqual(@as(Kept, null), try keptFrom(&world, chest, 2, false, 30));
+    try expectEqual(chest, relevance.rootOf(&world, chest));
 }
 
 test "relevance: when no part of it is left, who had what held them has it still, and nobody else" {

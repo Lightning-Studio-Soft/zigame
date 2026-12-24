@@ -88,6 +88,34 @@ test "volume multiplies the fade, and the bus is a name" {
     try expectEqualStrings("music", music.getBus());
 }
 
+test "the game's music goes quiet under a time line's and comes back where it was" {
+    var music = playing("assets/theme.ogg", 0, 1);
+    advance(&music, 0.1);
+    try expectEqual(@as(f32, 1), music.activeVolume());
+    // Asked again every step, as a time line does while its own music is on.
+    for (0..90) |_| {
+        music.quiet_steps = 2;
+        music_mod.step(&music, support.dt);
+    }
+    try expectEqual(@as(f32, 0), music.activeVolume());
+    // The track itself plays on, unheard: it does not start again after.
+    try expectEqual(@as(f32, 1), music.gain);
+    try expectEqualStrings("assets/theme.ogg", music.getActive());
+    advance(&music, 0.5);
+    try expect(music.activeVolume() > 0.4 and music.activeVolume() < 0.6);
+    advance(&music, 0.6);
+    try expectEqual(@as(f32, 1), music.activeVolume());
+}
+
+test "a track set in code is cut to the room there is" {
+    var music = Music{};
+    music.setTrack("assets/sounds/quiet.ogg");
+    try expectEqualStrings("assets/sounds/quiet.ogg", music.getTrack());
+    const long: [music_mod.max_track_len + 40]u8 = @splat('a');
+    music.setTrack(&long);
+    try expectEqual(music_mod.max_track_len, music.getTrack().len);
+}
+
 test "an empty track never plays anything" {
     var music = Music{ .fade_in = 0.1 };
     advance(&music, 1.0);

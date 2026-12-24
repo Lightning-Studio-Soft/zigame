@@ -24,6 +24,8 @@ pub fn holdup(why: walker_mod.Holdup) []const u8 {
     };
 }
 
+/// Said of who has its speed, and stands because it speaks (docs/STORY.md).
+pub const speaks = "it speaks in a conversation";
 /// Said of who can't get there when it is not looked for why.
 pub const no_way = "no way leads there";
 /// Said of a way longer than one question can look at.

@@ -4,6 +4,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const Timeline = @import("../components/mod.zig").Timeline;
 const ui = @import("../ui/mod.zig");
 const World = @import("../ecs/world.zig").World;
 
@@ -79,6 +80,21 @@ pub const Kit = struct {
 
     pub fn show(self: *Kit, name: []const u8) !void {
         try self.session.ops().showScreen(.{ .name = name });
+    }
+
+    /// A film begins that has the picture for itself, for longer than any test: the entity
+    /// that plays it (`timeline_control.stop` ends it).
+    pub fn film(self: *Kit) !api.Entity {
+        const path = "timelines/kit.timeline.json";
+        try self.session.project.writeFile(path,
+            \\{ "length": 600, "shots": [ { "at": 0, "position": [0, 2, 9], "look_point": [0, 0, 0] } ] }
+        );
+        const entity = try self.session.world.createNamedEntity("Kit film");
+        var line: Timeline = .{ .state = .playing };
+        line.setFile(path);
+        try self.session.world.setComponent(entity, Timeline, line);
+        try self.step(2);
+        return entity;
     }
 
     pub fn shown(self: *Kit, name: []const u8) bool {

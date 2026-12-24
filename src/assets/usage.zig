@@ -1,7 +1,7 @@
 //! **Who uses a file of the project** (docs/ASSETS.md → "Where-used"): the one
 //! answer that `/assets` → Delete unused, `zigame asset rm` and `remove_file`
 //! go by. One pass over the files that can name a path — the JSON of the
-//! scenes, prefabs, screens, cues and snapshots, of the game's own tables, of
+//! scenes, prefabs, screens, cues, time lines, conversations and snapshots, of the game's own tables, of
 //! its lines in every language, of the packages and of `assets/` itself
 //! (materials, state graphs, movesets), `project.json`, the Lua and the native
 //! code — producing who names each file, how often and where.
@@ -48,12 +48,16 @@ pub const scenes_dir = "scenes";
 pub const prefabs_dir = "prefabs";
 /// Directory reusable material files live in (docs/ASSETS.md → "Materials as files").
 pub const materials_dir = "assets/materials";
+/// Directories its time lines and its conversations live in (docs/STORY.md).
+const timelines_dir = "timelines";
+const talks_dir = "talks";
+const quests_dir = "quests";
 /// Directory Lua behaviour lives in.
 pub const scripts_dir = "scripts";
 
 /// Where JSON that names assets is, `assets/` itself among them: a material, a
 /// state graph and a moveset are files there.
-const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", cue_file.folder, asset_path.assets_dir, "data", "snapshots", "packages" };
+const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", cue_file.folder, timelines_dir, talks_dir, quests_dir, asset_path.assets_dir, "data", "snapshots", "packages" };
 
 /// Where code is that is no Lua, and what it ends in.
 const code_dirs = [_]struct { []const u8, []const u8 }{ .{ "src", ".zig" }, .{ "tools", ".py" }, .{ art.folder, ".py" } };
@@ -695,7 +699,8 @@ pub const ReferenceIndex = struct {
                 try walk.named(text);
                 continue;
             }
-            try walk.value(text, place.line);
+            place.of = "";
+            try walk.value(text, place);
             place.of = walk.setting;
             var names: built_names.Names = undefined;
             // A long one is no name of a file, and can have some in it.
@@ -764,12 +769,13 @@ const Walk = struct {
     /// The setting of `project.json` it is in, or "".
     setting: []const u8 = "",
 
-    const Key = enum { other, name, path, screens, components, prefab };
+    const Key = enum { other, name, path, screens, quests, components, prefab, do, target, timeline, talk, screen };
 
     const Frame = struct {
         is_object: bool,
-        /// It is what `screens` holds: the list, or a row of it.
-        is_screens: bool,
+        /// It is what `screens` or `quests` holds, the list or a row of it: of which kind
+        /// of file a row's `name` is the name.
+        lists: ?*const completed_names.Completion,
         /// The first note that is made in it.
         note: usize,
         /// What it calls itself, and on which line.
@@ -777,6 +783,9 @@ const Walk = struct {
         line: u32 = 0,
         is_entity: bool = false,
         has_path: bool = false,
+        /// What a row does, and to whom.
+        does: []const u8 = "",
+        target: []const u8 = "",
     };
 
     fn top(self: *Walk) ?*Frame {
@@ -787,9 +796,13 @@ const Walk = struct {
     fn step(self: *Walk, token: std.json.Token, place: Place) error{OutOfMemory}!void {
         switch (token) {
             .object_begin, .array_begin => {
-                const is_screens = if (self.top()) |outer| (if (outer.is_object) self.key == .screens else outer.is_screens) else false;
+                const lists: ?*const completed_names.Completion = if (self.top()) |outer| (if (!outer.is_object) outer.lists else switch (self.key) {
+                    .screens => &completed_names.screen,
+                    .quests => &completed_names.quest,
+                    else => null,
+                }) else null;
                 self.depth += 1;
-                if (self.top()) |frame| frame.* = .{ .is_object = token == .object_begin, .is_screens = is_screens, .note = self.index.notes.items.len };
+                if (self.top()) |frame| frame.* = .{ .is_object = token == .object_begin, .lists = lists, .note = self.index.notes.items.len };
             },
             .object_end, .array_end => {
                 if (self.top()) |frame| try self.leave(frame, place);
@@ -800,9 +813,14 @@ const Walk = struct {
     }
 
     fn leave(self: *Walk, frame: *const Frame, place: Place) error{OutOfMemory}!void {
+        if (frame.target.len > 0) if (completed_names.targetOf(frame.does)) |completion| {
+            try self.index.noteCompleted(completion, frame.target, frame.target, .{ .file = place.file, .line = place.line });
+        };
         if (!frame.is_object or frame.name.len == 0) return;
         // Nothing but a row of a `Screens` shows a screen by its name.
-        if (frame.is_screens and !frame.has_path) try self.index.noteCompleted(&completed_names.screen, frame.name, frame.name, .{ .file = place.file, .line = frame.line });
+        if (!frame.has_path) if (frame.lists) |completion| {
+            try self.index.noteCompleted(completion, frame.name, frame.name, .{ .file = place.file, .line = frame.line });
+        };
         if (!frame.is_entity) return;
         const name = try self.index.arena.allocator().dupe(u8, frame.name);
         for (self.index.notes.items[frame.note..]) |*note| if (note.place.of.len == 0) {
@@ -818,18 +836,30 @@ const Walk = struct {
         if (self.key == .components or self.key == .prefab) frame.is_entity = true;
     }
 
-    fn value(self: *Walk, text: []const u8, line: u32) error{OutOfMemory}!void {
+    fn value(self: *Walk, text: []const u8, place: Place) error{OutOfMemory}!void {
         const frame = self.top() orelse return;
+        // One thing a line of a story does, or one of a list of them.
+        if (completed_names.done(text)) |known| try self.index.noteCompleted(known[0], known[1], known[1], place);
         if (!frame.is_object or text.len == 0) return;
-        if (self.key == .path) frame.has_path = true;
-        if (self.key != .name) return;
-        frame.name = try self.index.arena.allocator().dupe(u8, text);
-        frame.line = line;
+        switch (self.key) {
+            .path => frame.has_path = true,
+            .name => {
+                frame.name = try self.index.arena.allocator().dupe(u8, text);
+                frame.line = place.line;
+            },
+            .do => frame.does = try self.index.arena.allocator().dupe(u8, text),
+            .target => frame.target = try self.index.arena.allocator().dupe(u8, text),
+            // The rows of a time line that bring another file.
+            .timeline => try self.index.noteCompleted(&completed_names.timeline, text, text, place),
+            .talk => try self.index.noteCompleted(&completed_names.talk, text, text, place),
+            .screen => try self.index.noteCompleted(&completed_names.screen, text, text, place),
+            else => {},
+        }
     }
 };
 
 /// The folders of a project whose files are no assets.
-const own_folders = [_][]const u8{ scripts_dir, prefabs_dir, scenes_dir, "ui", "data", "snapshots", "src", "tests", "tools", art.folder };
+const own_folders = [_][]const u8{ scripts_dir, prefabs_dir, scenes_dir, timelines_dir, talks_dir, quests_dir, "ui", "data", "snapshots", "src", "tests", "tools", art.folder };
 
 /// Whether `name` is any file's of the project: an asset's, or a script's, a
 /// prefab's, a screen's.

@@ -26,6 +26,9 @@ const screen_mod = @import("screen.zig");
 const input_context = @import("input_context.zig");
 const text_mod = @import("text.zig");
 const volume_mod = @import("volume.zig");
+const quest_control = @import("../story/quest_control.zig");
+const talk_control = @import("../story/talk_control.zig");
+const timeline_control = @import("../story/timeline_control.zig");
 const log = @import("../util/log.zig").scoped(.reactions);
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -153,6 +156,24 @@ pub const Action = enum(u8) {
     /// and questions"). The answer comes back as the event `yes` or `no` about whoever
     /// carries this row, with `target` as its name.
     ask = 29,
+    /// Play a time line (docs/STORY.md): `target` is the name of its entity or
+    /// of its file (`intro` is `timelines/intro.timeline.json`); empty is this
+    /// entity's own. A paused one goes on, and one that plays is left alone.
+    play_timeline = 30,
+    /// Take a time line off, named the same way: its camera, screens and sounds
+    /// go, and what its keys set stays.
+    stop_timeline = 31,
+    /// Skip a time line, named the same way: its rest is played unseen.
+    skip_timeline = 32,
+    /// Start a conversation (docs/STORY.md): `target` is the name of whoever has
+    /// it or of its file (`gate` is `talks/gate.talk.json`); empty is this
+    /// entity's own. One that is spoken already goes on.
+    start_talk = 33,
+    /// End a conversation where it is, named the same way.
+    stop_talk = 34,
+    /// Start a quest (docs/STORY.md): `target` is its file's name (`harbour` is
+    /// `quests/harbour.quest.json`). One that is on, or over, stays as it is.
+    start_quest = 35,
 };
 
 /// Whether a row that does this names a component in its `target`.
@@ -1109,6 +1130,45 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row, said: []const u8
         .enter_context, .leave_context => switchContext(ctx, event, row, row.do == .enter_context),
         .type_text, .type_key => if (ctx.typist) |hook| hook.call(hook.ctx, ctx.world, row.getTarget(), row.getValue(), row.do == .type_key),
         .ask => if (ctx.asker) |hook| hook.call(hook.ctx, ctx.world, event.source, event.row, row.getTarget(), said),
+        .play_timeline, .stop_timeline, .skip_timeline => timeline(ctx, event, row),
+        .start_talk, .stop_talk => talk(ctx, event, row),
+        .start_quest => {
+            if (isKeptOut(ctx, ctx.gameWorld(), row)) return;
+            quest_control.start(ctx.gameWorld(), quest_control.nameOf(row.getTarget()), false) catch |err| {
+                log.warn("the quest \"{s}\" was not started ({s})", .{ row.getTarget(), @errorName(err) });
+            };
+        },
+    }
+}
+
+/// The conversation a row means: the one its target names, or its own entity's.
+fn talk(ctx: *Context, event: *const Event, row: *const Row) void {
+    const world = ctx.gameWorld();
+    if (isKeptOut(ctx, world, row)) return;
+    const name = row.getTarget();
+    const own: ?Entity = if (name.len == 0 and ctx.game == null) event.source else null;
+    const entity = own orelse talk_control.find(world, name) orelse blk: {
+        if (row.do != .start_talk or name.len == 0) return;
+        break :blk talk_control.findOrMake(world, name) catch return;
+    };
+    if (row.do == .start_talk) talk_control.start(world, entity, null) else talk_control.stop(world, entity);
+}
+
+/// The time line a row means: the one its target names, or its own entity's.
+fn timeline(ctx: *Context, event: *const Event, row: *const Row) void {
+    const world = ctx.gameWorld();
+    if (isKeptOut(ctx, world, row)) return;
+    const name = row.getTarget();
+    const own: ?Entity = if (name.len == 0 and ctx.game == null) event.source else null;
+    const entity = own orelse timeline_control.find(world, name) orelse blk: {
+        if (row.do != .play_timeline or name.len == 0) return;
+        break :blk timeline_control.findOrMake(world, name) catch return;
+    };
+    switch (row.do) {
+        .play_timeline => timeline_control.play(world, entity, .{}),
+        .stop_timeline => timeline_control.stop(world, entity),
+        .skip_timeline => timeline_control.skip(world, entity),
+        else => unreachable,
     }
 }
 

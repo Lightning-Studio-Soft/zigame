@@ -3,7 +3,8 @@
 //!
 //! A save is the smallest honest answer to "put the game back where I was":
 //! the scene's **game variables** (score, lives, keys — the `Variables`
-//! component) and every entity carrying a **`Persist`** component, with all of
+//! component), how far its **quests** are (`Quests`, only written by a scene that
+//! has them) and every entity carrying a **`Persist`** component, with all of
 //! its components. Nothing else: a save is not a snapshot of the world
 //! (`snapshots/` is, and it is a scene file), it is the handful of facts the
 //! player earned.
@@ -16,6 +17,7 @@
 //!   "scene": "scenes/main.json",
 //!   "playtime": 91.4,
 //!   "variables": { "vars": [ { "name": "coins", "number": 7, ... } ] },
+//!   "quests": { "tracked": "harbour", "quests": [ { "name": "harbour", "state": "on", "steps": "ff02" } ] },
 //!   "entities": [ { "id": 3, "key": "player", "name": "Player", "parent": null,
 //!                   "components": { "Transform": { ... }, "Health": { ... } } } ]
 //! }
@@ -45,6 +47,7 @@ const components = @import("../components/mod.zig");
 const json_depth = @import("../util/json_depth.zig");
 const formats = @import("../project/formats.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
+const Told = @import("../nav/told.zig").Told;
 const device_names = @import("../package/name.zig");
 const sample = @import("sample.zig");
 
@@ -154,6 +157,8 @@ pub const Extras = struct {
     procgen: []const ProcgenSave = &.{},
     /// Base64-encoded `Crowds.serialize` bytes when the scene has active crowds.
     crowds_b64: ?[]const u8 = null,
+    /// What the agents among the saved entities have told, by entity id.
+    agents: []const Told = &.{},
 };
 
 /// Saved entity ID -> live entity ID resolved during `readWith`.
@@ -169,6 +174,8 @@ pub const RestoredExtras = struct {
     script_states_json: ?[]u8 = null,
     procgen: []ProcgenSave = &.{},
     crowds_b64: ?[]u8 = null,
+    /// By their saved ids.
+    agents: []Told = &.{},
     /// Saved ID -> the live ID of its first mapping, so `resolve` is one
     /// lookup rather than a walk of every mapping (filled by `readWith`).
     by_saved: std.AutoHashMapUnmanaged(Entity, Entity) = .empty,
@@ -180,6 +187,7 @@ pub const RestoredExtras = struct {
         for (self.procgen) |entry| self.allocator.free(entry.edits_json);
         if (self.procgen.len != 0) self.allocator.free(self.procgen);
         if (self.crowds_b64) |text| self.allocator.free(text);
+        if (self.agents.len != 0) self.allocator.free(self.agents);
         self.* = .{ .allocator = self.allocator };
     }
 
@@ -274,6 +282,10 @@ fn writeDocument(
     } else {
         try jws.write(null);
     }
+    if (components.quests_mod.table(world)) |quests| {
+        try jws.objectField("quests");
+        try serialization.writeComponent(jws, &components.quests_meta, @ptrCast(quests));
+    }
 
     try jws.objectField("entities");
     try jws.beginArray();
@@ -320,6 +332,10 @@ fn writeDocument(
             try jws.objectField("crowds");
             try jws.write(encoded);
         }
+    }
+    if (extras.agents.len > 0) {
+        try jws.objectField("agents");
+        try jws.write(extras.agents);
     }
     try jws.endObject();
 }
@@ -477,7 +493,7 @@ pub fn read(
 }
 
 /// `read`, also returning resolved entity ID mappings and optional extra state
-/// (`script_states`, `procgen`, `crowds`) into `out_extras`.
+/// (`script_states`, `procgen`, `crowds`, `agents`) into `out_extras`.
 pub fn readWith(
     allocator: std.mem.Allocator,
     world: *World,
@@ -503,6 +519,9 @@ pub const Options = struct {
     /// The variables as the scene has them; null when they still are as they
     /// were before the load.
     start: ?*const components.Variables = null,
+    /// The quests as the scene has them; null when they still are as they were
+    /// before the load.
+    start_quests: ?*const components.Quests = null,
     /// Where `readWith`'s extras go.
     extras: ?*RestoredExtras = null,
     /// Told what the load leaves out, and why (a check of a sample save).
@@ -602,7 +621,7 @@ pub fn readBy(
             .object => |entity_object| entity_object,
             else => return error.Malformed,
         };
-        const saved_id = entityId(entity_object) orelse return error.Malformed;
+        const saved_id = entityId(entity_object, "id") orelse return error.Malformed;
         const saved_key = entityKey(entity_object);
 
         // Resolve target entity:
@@ -693,6 +712,9 @@ pub fn readBy(
         }
     }
 
+    // After the entities, so a table made for it takes no saved one's id.
+    try applyQuests(world, registry, object.get("quests"), options.start_quests);
+
     if (options.extras) |extras| {
         extras.deinit();
         extras.mappings = mappings.toOwnedSlice(allocator) catch return error.OutOfMemory;
@@ -720,10 +742,7 @@ pub fn readBy(
                         .object => |m| m,
                         else => continue,
                     };
-                    const ent = switch (obj.get("entity") orelse continue) {
-                        .integer => |raw| if (raw >= 0 and raw <= serialization.max_entity_id) @as(Entity, @intCast(raw)) else continue,
-                        else => continue,
-                    };
+                    const ent = entityId(obj, "entity") orelse continue;
                     const edits_str = switch (obj.get("edits") orelse continue) {
                         .string => |s| s,
                         else => continue,
@@ -741,6 +760,18 @@ pub fn readBy(
         if (object.get("crowds")) |c_val| switch (c_val) {
             .string => |encoded| {
                 if (encoded.len > 0) extras.crowds_b64 = allocator.dupe(u8, encoded) catch return error.OutOfMemory;
+            },
+            else => {},
+        };
+        if (object.get("agents")) |value| switch (value) {
+            .array => |rows| {
+                var list: std.ArrayList(Told) = .empty;
+                errdefer list.deinit(allocator);
+                for (rows.items) |*row| switch (row.*) {
+                    .object => |*told| try list.append(allocator, .read(entityId(told.*, "entity") orelse continue, told)),
+                    else => {},
+                };
+                extras.agents = try list.toOwnedSlice(allocator);
             },
             else => {},
         };
@@ -777,8 +808,8 @@ fn playtimeOf(value: Value) f64 {
     return seconds;
 }
 
-fn entityId(object: std.json.ObjectMap) ?Entity {
-    const value = object.get("id") orelse return null;
+fn entityId(object: std.json.ObjectMap, key: []const u8) ?Entity {
+    const value = object.get(key) orelse return null;
     return switch (value) {
         // The scene format's bound: a save RE-CREATES the entities it names.
         .integer => |raw| if (raw >= 0 and raw <= serialization.max_entity_id) @intCast(raw) else null,
@@ -926,7 +957,7 @@ const Matcher = struct {
                 const count = self.saved_keys.getOrPut(allocator, key) catch return error.OutOfMemory;
                 count.value_ptr.* = if (count.found_existing) count.value_ptr.* +| 1 else 1;
             }
-            const id = entityId(object) orelse continue;
+            const id = entityId(object, "id") orelse continue;
             const seen = self.saved_ids.getOrPut(allocator, id) catch return error.OutOfMemory;
             if (!seen.found_existing) seen.value_ptr.* = false;
             if (key.len == 0) {
@@ -1022,6 +1053,48 @@ fn applyVariables(world: *World, registry: *const ComponentRegistry, value: Valu
         log.warn("save: variables not restored: {s}", .{diag.message()});
         return error.Malformed;
     };
+}
+
+/// The quests as they were, in their order, then the ones the save does not know as
+/// the scene has them (`start`): on, when a new game begins with them. All of them,
+/// and which is tracked, for a save from before the game had any. Where the one the
+/// save tracks is over, or it tracks none, the tracker goes on to a new one that is
+/// on, as it does in play. Whether it shows is the scene's.
+fn applyQuests(world: *World, registry: *const ComponentRegistry, value: ?Value, start: ?*const components.Quests) Error!void {
+    const quests_mod = components.quests_mod;
+    var saved: components.Quests = .{};
+    const given: Value = value orelse .null;
+    switch (given) {
+        .object => {
+            var diag = serialization.Diag{};
+            serialization.applyComponentJsonRegistryDiag(registry, &components.quests_meta, @ptrCast(&saved), given, &diag) catch {
+                log.warn("save: quests not restored: {s}", .{diag.message()});
+                return error.Malformed;
+            };
+        },
+        .null => if (quests_mod.table(world) == null) return,
+        else => return error.Malformed,
+    }
+    const live = quests_mod.tableOrMake(world) catch return error.OutOfMemory;
+    const scene = start orelse live;
+    var rows: components.Quests = .{ .tracker = live.tracker };
+    for (saved.all()) |*quest| rows.quests[rows.take(quest.getName()) orelse continue] = quest.*;
+    for (scene.all()) |*quest| {
+        if (rows.find(quest.getName()) == null) rows.quests[rows.take(quest.getName()) orelse continue] = quest.*;
+    }
+    // One that is in neither was begun since, and is not any more.
+    for (live.all()) |*quest| _ = rows.take(quest.getName());
+    rows.setTracked(if (saved.all().len > 0) saved.getTracked() else scene.getTracked());
+    if (!isOn(&rows, rows.getTracked())) {
+        for (scene.all()) |*quest| if (quest.state == .on and saved.find(quest.getName()) == null) rows.setTracked(quest.getName());
+        const first = scene.getTracked();
+        if (isOn(&rows, first) and saved.find(first) == null) rows.setTracked(first);
+    }
+    live.* = rows;
+}
+
+fn isOn(quests: *const components.Quests, name: []const u8) bool {
+    return quests.quests[quests.find(name) orelse return false].state == .on;
 }
 
 /// **A save's variables replace the scene's as a whole**, so one the game has

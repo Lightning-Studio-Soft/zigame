@@ -21,6 +21,7 @@ const SlowDisk = @import("environment_async_render_tests.zig").SlowDisk;
 const cloth = @import("../cloth/cloth.zig");
 const components = @import("../components/mod.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
+const film_stage = @import("../story/film_stage.zig");
 const prefab = @import("../scene/prefab.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const Transform = @import("../math/transform.zig").Transform;
@@ -257,6 +258,22 @@ test "first use: a scene, what it hides, the prefabs it names and its other came
         defer still.deinit();
         try expectEqual(0, shown.furthest(still));
     }
+}
+
+test "first use: a film's first blurred shot in a game without post-processing is drawn through what was made before the scene's first frame" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const world = &window.slab.world;
+    try window.slab.wear(deep(.{ .roughness = 0.2 }));
+    const film = try world.createNamedEntity("Film");
+    try world.setComponent(film, components.Timeline, .{});
+    try window.open();
+    const lacked = window.lacked();
+    try film_stage.take(world, film, .{ .position = .{ 0, 1, 2 }, .focus = 2, .blur = 0.6 }, 100, .comes_on);
+    try window.frame();
+    // The passes that blur are the first camera's that has them; the ground is drawn whole.
+    try expectEqual(lacked, window.lacked());
 }
 
 /// What a script throws.

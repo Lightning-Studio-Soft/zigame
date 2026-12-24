@@ -151,6 +151,7 @@ Each one cost a bug; the doc in brackets has the story and the detail.
 | The player's own controls and options, button prompts, controllers, accessibility | docs/CONTROLS.md | `src/runtime/player_*.zig`, `src/runtime/control_rows.zig`, `src/ops/player_ops.zig` |
 | Assets: import, sidecars, kits, credits, fetching, external files; the Blender art pipeline | docs/ASSETS.md | `src/assets/`, `src/blender/` |
 | The fighting kit | docs/FIGHTING.md | `src/fighting/` |
+| Scenes on a time line, film cameras, conversations, quests | docs/STORY.md | `src/story/`, `src/ops/story_ops.zig`, `film_ops.zig`, `talk_ops.zig`, `quest_ops.zig` |
 | Networking: lockstep, rollback, state sync, the wire, `net_simulate` | docs/NETWORKING.md | `src/net/` |
 | Crowds, scale, the job system | docs/SCALE.md | `src/crowd/`, `src/util/jobs.zig` |
 | Navigation: agents, the ground they walk on, links, ways, questions about them | docs/NAVIGATION.md | `src/nav/`, `src/ops/nav_ops.zig`, `src/ops/nav_report_ops.zig` |

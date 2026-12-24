@@ -188,11 +188,21 @@ pub const InputSnapshot = struct {
         return state.down;
     }
 
-    /// Whether the input behind the named action is down: also true while a
-    /// menu has it (`latchAction`).
+    /// Whether the input behind the named action is down: also true while a menu or a
+    /// film has it (`latchAction`).
     pub fn actionHeld(self: *const InputSnapshot, name: []const u8) bool {
         const state = self.findAction(name) orelse return false;
         return state.down or state.latched;
+    }
+
+    /// Whether any key, button or action at all went down this frame.
+    pub fn anyPressed(self: *const InputSnapshot) bool {
+        const tables = [_][]const KeyState{
+            self.keys[0..self.key_count],       self.more.keys[0..self.more_keys],
+            self.actions[0..self.action_count], self.more.actions[0..self.more_actions],
+        };
+        for (tables) |table| for (table) |*state| if (state.down and !state.was_down) return true;
+        return false;
     }
 
     /// Whether the named action went down this frame.

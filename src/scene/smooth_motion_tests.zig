@@ -184,6 +184,30 @@ test "a respawn snaps, and the next step's walk is smooth again" {
     try expectApprox(@as(f32, -10.95), motion.presentation(0.5).?.pose(fox, smooth_motion.currentPose(&world, fox)).position[0], 1e-5);
 }
 
+test "one that is put somewhere, however near, is drawn there at once, and moves evenly from then on" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    const camera = try spawn(&world, at(0, 0, 0), null);
+    const walker = try spawn(&world, at(0, 1, 0), null);
+    motion.beginStep(&world);
+    place(&world, camera, at(0.2, 0, 0));
+    place(&world, walker, at(0.2, 1, 0));
+    motion.forget(camera);
+    motion.endStep(&world);
+    const view = motion.presentation(0.5).?;
+    try std.testing.expectEqual(@as(f32, 0.2), view.pose(camera, smooth_motion.currentPose(&world, camera)).position[0]);
+    try expectApprox(@as(f32, 0.1), view.pose(walker, smooth_motion.currentPose(&world, walker)).position[0], 1e-6);
+    // Outside a step there is nothing to forget, nor of an entity made in it.
+    motion.forget(camera);
+    motion.beginStep(&world);
+    motion.forget(std.math.maxInt(Entity));
+    place(&world, camera, at(0.4, 0, 0));
+    motion.endStep(&world);
+    try expectApprox(@as(f32, 0.3), motion.presentation(0.5).?.pose(camera, smooth_motion.currentPose(&world, camera)).position[0], 1e-6);
+}
+
 test "a reset — a scene load, Stop, Play — draws the world as it is, even in the middle of a step" {
     var world = World.init(allocator);
     defer world.deinit();

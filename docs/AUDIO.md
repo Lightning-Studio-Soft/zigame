@@ -85,6 +85,9 @@ the position and the facing every spatial source is mixed against.
 With **no** active listener, spatial sources are still audible — from the origin,
 facing −Z — and one warning says so. Silence would be the more confusing failure.
 
+While a time line films (docs/STORY.md), the ears are its camera's, with the
+listener's own volume: a shot far from the player hears what it shows.
+
 ### Starting and stopping
 
 `play_on_start` doubles as the **play switch**, which is what makes a sound scriptable
@@ -776,6 +779,10 @@ the file counts.
 - They stand at the bottom of the window (`"place": "top"` is the other way), over the game's screens and
   under one that pauses it.
 - A recording that is not there yet has its words already: they are played as the sound would be.
+- **What a film says, and what somebody says in passing** (docs/STORY.md), is shown the same way, one line
+  nearest to the edge, and in the dark bar of a film when it has room there. The words of a recording a
+  film plays are seen as well. The box of a conversation is not a subtitle: it is there for everybody, and
+  the subtitles stand above it.
 
 **The player's own choices** are on the ready page `accessibility` (docs/CONTROLS.md → "The options"):
 none at all, how large, how dark the box, the names, the arrows. Subtitles are on unless they say

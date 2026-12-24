@@ -23,6 +23,10 @@ const publish_settings = @import("publish_settings.zig");
 const moves_format = @import("../fighting/moves_format.zig");
 const states_machine = @import("../animation/states_machine.zig");
 const frame_data = @import("../fighting/frame_data.zig");
+const quest_file = @import("../story/quest_file.zig");
+const story_json = @import("../story/story_json.zig");
+const talk_file = @import("../story/talk_file.zig");
+const timeline_file = @import("../story/timeline_file.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const agent_api = @import("../agent/api.zig");
 
@@ -58,7 +62,7 @@ test "the guide has a recipe for each feature the roadmap names, in order" {
     // step of (docs/GAME_QUALITY.md, the 2026-10-10 baseline's shortfall 9).
     // `finished_game` third: what a game played through is made of.
     // `art_style` last: the look a person picks by name.
-    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "weather", "crowds", "navigation", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
+    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "weather", "crowds", "navigation", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "story", "art_style" };
     // Lengths first: a missing recipe fails here at run time, not as a compile error.
     try std.testing.expectEqual(keys.len, recipes.all.len);
     for (keys, 0..) |key, index| {
@@ -309,6 +313,10 @@ test "every file an example writes loads as what its path says: a scene through 
                 files += 1;
                 continue;
             }
+            if (try readsAsStory(recipe.key, file.path, file.text)) {
+                files += 1;
+                continue;
+            }
             var world = world_mod.World.init(allocator);
             defer world.deinit();
             var diag = serialization.Diag{};
@@ -321,6 +329,23 @@ test "every file an example writes loads as what its path says: a scene through 
         }
     }
     try expect(files >= 1);
+}
+
+/// Whether `path` is a story file's; that it doesn't read is an error.
+fn readsAsStory(key: []const u8, path: []const u8, text: []const u8) !bool {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    inline for (.{ .{ ".talk.json", talk_file }, .{ ".quest.json", quest_file }, .{ ".timeline.json", timeline_file } }) |kind| {
+        if (std.mem.endsWith(u8, path, kind[0])) {
+            var diag: story_json.Diag = .{};
+            _ = kind[1].parse(arena.allocator(), text, &diag) catch |err| {
+                std.debug.print("recipe {s}: {s} does not read: {s}\n", .{ key, path, diag.message() });
+                return err;
+            };
+            return true;
+        }
+    }
+    return false;
 }
 
 test "every command line a recipe shows parses as the zigame command line" {

@@ -1,0 +1,5 @@
+{ "length": 2,
+  "lines": [ { "at": 1e-200, "for": 1, "who": "@guard", "text": "@halt" }, { "at": 1, "for": 1e-200, "text": "Halt!" } ],
+  "keys": [ { "at": 1e-200, "entity": "Gate", "field": "Light.intensity", "value": 1e-200 }, { "at": 1, "entity": "Gate", "field": "Light.intensity", "value": 2 } ],
+  "shots": [ { "at": 1e-200, "frame": ["Guard"], "blend": 1e-200 } ],
+  "events": [ { "at": 1e-200, "event": "soon", "number": 1e-200 } ] }

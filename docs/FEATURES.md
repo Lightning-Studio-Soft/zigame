@@ -59,7 +59,7 @@ Pickups, doors and switches, timers, moving platforms, damage, checkpoints and s
 
 Title screens, pause menus, health bars, options and credits, in one theme of colours and fonts for the whole game. [Read more](UI.md#screens)
 
-- **Where:** `/screens` opens one to edit: click a part of it and drag it. `/theme` changes the colours and the font of all of them, `/screen_check` names what is cut off or overlaps. A conversation with choices has no tool of its own: it is a screen and a small script.
+- **Where:** `/screens` opens one to edit: click a part of it and drag it. `/theme` changes the colours and the font of all of them, `/screen_check` names what is cut off or overlaps.
 - **Say:** “Give the game a title screen, a pause menu and a health bar.”
 
 ### Bags, shops and long lists
@@ -68,6 +68,20 @@ Lists and grids of thousands of things that scroll, sort and filter, things to d
 
 - **Where:** Ask for one. It is made of ready parts in the game's own look, and works with a mouse, a finger, the keyboard and a controller. Its rows come from a script's table or from a data file. `/screens` opens it to edit.
 - **Say:** “Make a bag with twenty slots, and let me drag the sword into my hand.”
+
+### Cutscenes with cameras, actors and sound
+
+Cameras that cut and glide from shot to shot, characters that act, sounds, subtitles and fades, all on one time line. The player can skip it, and in a match everybody sees it together. *New in 1.1.* [Read more](STORY.md#time-lines)
+
+- **Where:** Say it shot by shot, as you would tell a film: the agent writes the time line and looks at its pictures. `/play_timeline` and its name plays one, `/timeline_strip` shows its moments side by side. A scene, a trigger or a script starts it. The editor has no sheet to move a shot by hand.
+- **Say:** “Begin the level with a film: the gate opens, and the guard turns to me.”
+
+### Conversations with choices, and quests
+
+Somebody to talk to, with a picture of whoever speaks and answers that change the game; and quests that count their own steps and show the next one in a corner. *New in 1.1.* [Read more](STORY.md#talk)
+
+- **Where:** Ask for one: the agent writes a small file that says who speaks and where each answer leads. It comes up in the game's own look, and the keys, the mouse or a controller pick an answer. zigame check names an answer that leads nowhere.
+- **Say:** “Let me talk to the guard, and give me a quest to find the lost key.”
 
 ### A game in several languages
 
@@ -759,7 +773,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; and 13 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; and 15 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

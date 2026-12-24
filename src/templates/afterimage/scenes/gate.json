@@ -1,0 +1,1271 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0, "name": "Camera", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 2.2, 8.2], "rotation": [-0.0785, 0, 0, 0.9969] },
+        "Camera": { "fov": 46, "far": 200 },
+        "PostProcess": { "tonemap": "aces", "bloom": 0.25, "bloom_threshold": 1, "vignette": 0.28, "saturation": 1.08, "contrast": 1.04, "edges": 0.4, "edge_thickness": 1.2 },
+        "FollowCamera": { "target": 1, "preset": "free", "offset": [0, 2.2, 4.8], "damping": 5 }
+      }
+    },
+    {
+      "id": 1, "name": "Rei", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0, 3.6], "rotation": [0, 1, 0, 0] },
+        "MeshRenderer": { "mesh": "assets/fighters/rei.glb" },
+        "Tag": { "value": "player" },
+        "Script": { "path": "scripts/walk.lua" },
+        "Material": { "model": "toon", "base_color": [1, 1, 1, 1], "shadow_tint": [0.52, 0.42, 0.62, 1], "toon_bands": 2, "rim_width": 0.22, "rim_color": [1, 0.75, 0.7, 1] },
+        "Animator": { "clip": "idle", "fade": 0.25 },
+        "Outline": { "width": 3, "vertex_alpha_width": true },
+        "PlayerSlot": { "slot": 1 },
+        "Replicated": { "fields": "Transform,Animator" }
+      }
+    },
+    {
+      "id": 2, "name": "Kai", "parent": null,
+      "components": {
+        "Transform": { "position": [0.75, 0, 1.35], "rotation": [0, -0.1045, 0, 0.9945] },
+        "MeshRenderer": { "mesh": "assets/fighters/kai.glb" },
+        "Material": { "model": "toon", "base_color": [1, 1, 1, 1], "shadow_tint": [0.52, 0.42, 0.62, 1], "toon_bands": 2, "rim_width": 0.22, "rim_color": [1, 0.75, 0.7, 1] },
+        "Animator": { "clip": "idle", "fade": 0.25 },
+        "Switch": { "trigger": "interact", "size": [1.6, 1, 1.6], "action": "light", "reactions": [ { "on": "enter", "do": "start_talk" } ] },
+        "Outline": { "width": 3, "vertex_alpha_width": true },
+        "Talk": { "file": "talks/gate.talk.json" }
+      }
+    },
+    {
+      "id": 3, "name": "Game", "parent": null,
+      "components": {
+        "Variables": { "vars": [ { "name": "bold", "kind": "flag" }, { "name": "gate_open", "kind": "flag" } ] },
+        "Replicated": { "fields": "Variables" },
+        "Quests": { "quests": [ { "name": "evening" } ] }
+      }
+    },
+    {
+      "id": 4, "name": "Film", "parent": null,
+      "components": {
+        "Timeline": { "file": "timelines/evening.timeline.json", "state": "playing" }
+      }
+    },
+    {
+      "id": 5, "name": "Post", "parent": null,
+      "components": {
+        "Transform": { "position": [-2.5, 2.55, 0], "scale": [0.42, 5.1, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.15, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 6, "name": "Post", "parent": null,
+      "components": {
+        "Transform": { "position": [2.5, 2.55, 0], "scale": [0.42, 5.1, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.15, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 7, "name": "Top Beam", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 5.25, 0], "scale": [7.2, 0.34, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.17, 0.15, 0.18, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 8, "name": "Under Beam", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 4.96, 0], "scale": [6.6, 0.24, 0.5] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 9, "name": "Low Beam", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [6, 0.24, 0.32] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 10, "name": "Name Board", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 4.53, 0.06], "scale": [0.42, 0.62, 0.28] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.17, 0.15, 0.18, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 11, "name": "Gate Left", "parent": null,
+      "components": {
+        "Transform": { "position": [-2.26, 0, 0] }
+      }
+    },
+    {
+      "id": 12, "name": "Leaf", "parent": 11,
+      "components": {
+        "Transform": { "position": [1.12, 2.02, 0], "scale": [2.2, 3.84, 0.14] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.4, 0.24, 0.16, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 13, "name": "Rail", "parent": 11,
+      "components": {
+        "Transform": { "position": [1.12, 3.35, 0.09], "scale": [2.2, 0.2, 0.1] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.33, 0.35, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 14, "name": "Rail", "parent": 11,
+      "components": {
+        "Transform": { "position": [1.12, 0.65, 0.09], "scale": [2.2, 0.2, 0.1] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.33, 0.35, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 15, "name": "Knocker", "parent": 11,
+      "components": {
+        "Transform": { "position": [1.98, 1.75, 0.12], "scale": [0.2, 0.2, 0.12] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.75, 0.6, 0.3, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.2, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 16, "name": "Gate Right", "parent": null,
+      "components": {
+        "Transform": { "position": [2.26, 0, 0] }
+      }
+    },
+    {
+      "id": 17, "name": "Leaf", "parent": 16,
+      "components": {
+        "Transform": { "position": [-1.12, 2.02, 0], "scale": [2.2, 3.84, 0.14] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.4, 0.24, 0.16, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 18, "name": "Rail", "parent": 16,
+      "components": {
+        "Transform": { "position": [-1.12, 3.35, 0.09], "scale": [2.2, 0.2, 0.1] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.33, 0.35, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 19, "name": "Rail", "parent": 16,
+      "components": {
+        "Transform": { "position": [-1.12, 0.65, 0.09], "scale": [2.2, 0.2, 0.1] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.33, 0.35, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 20, "name": "Knocker", "parent": 16,
+      "components": {
+        "Transform": { "position": [-1.98, 1.75, 0.12], "scale": [0.2, 0.2, 0.12] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.75, 0.6, 0.3, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.2, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 21, "name": "Wall", "parent": null,
+      "components": {
+        "Transform": { "position": [-9.2, 1.25, 0], "scale": [13, 2.5, 0.5] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.78, 0.7, 0.62, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 22, "name": "Wall Foot", "parent": null,
+      "components": {
+        "Transform": { "position": [-9.2, 0.25, 0.04], "scale": [13, 0.5, 0.56] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.33, 0.35, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 23, "name": "Wall Roof", "parent": null,
+      "components": {
+        "Transform": { "position": [-9.2, 2.62, 0], "scale": [13.3, 0.26, 1.15] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.2, 0.19, 0.26, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 24, "name": "Wall Ridge", "parent": null,
+      "components": {
+        "Transform": { "position": [-9.2, 2.82, 0], "scale": [13.3, 0.2, 0.5] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.2, 0.19, 0.26, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 25, "name": "Wall", "parent": null,
+      "components": {
+        "Transform": { "position": [9.2, 1.25, 0], "scale": [13, 2.5, 0.5] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.78, 0.7, 0.62, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 26, "name": "Wall Foot", "parent": null,
+      "components": {
+        "Transform": { "position": [9.2, 0.25, 0.04], "scale": [13, 0.5, 0.56] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.33, 0.35, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 27, "name": "Wall Roof", "parent": null,
+      "components": {
+        "Transform": { "position": [9.2, 2.62, 0], "scale": [13.3, 0.26, 1.15] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.2, 0.19, 0.26, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 28, "name": "Wall Ridge", "parent": null,
+      "components": {
+        "Transform": { "position": [9.2, 2.82, 0], "scale": [13.3, 0.2, 0.5] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.2, 0.19, 0.26, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 29, "name": "Hill", "parent": null,
+      "components": {
+        "Transform": { "position": [0, -0.05, 4], "scale": [60, 0.1, 60] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.33, 0.36, 0.27, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 30, "name": "Path", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.01, 8], "scale": [3.4, 0.04, 17] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.47, 0.43, 0.41, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 31, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [-0.18, 0.04, 1.7], "scale": [2.3, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 32, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.04, 3.2], "scale": [2.66, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 33, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [0.18, 0.04, 4.7], "scale": [2.54, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 34, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [-0.09, 0.04, 6.2], "scale": [2.42, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 35, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [0.09, 0.04, 7.7], "scale": [2.3, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 36, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [-0.18, 0.04, 9.2], "scale": [2.66, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 37, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.04, 10.7], "scale": [2.54, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 38, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [0.18, 0.04, 12.2], "scale": [2.42, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 39, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [-0.09, 0.04, 13.7], "scale": [2.3, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 40, "name": "Stone", "parent": null,
+      "components": {
+        "Transform": { "position": [0.09, 0.04, 15.2], "scale": [2.66, 0.06, 1.18] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.6, 0.56, 0.53, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 41, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [-3.4, 0, 2.2] }
+      }
+    },
+    {
+      "id": 42, "name": "Lantern Base", "parent": 41,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 43, "name": "Lantern Post", "parent": 41,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 44, "name": "Lantern Box", "parent": 41,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 45, "name": "Lantern Roof", "parent": 41,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 46, "name": "Lantern Light", "parent": 41,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 4, "range": 6 }
+      }
+    },
+    {
+      "id": 47, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [3.4, 0, 2.2] }
+      }
+    },
+    {
+      "id": 48, "name": "Lantern Base", "parent": 47,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 49, "name": "Lantern Post", "parent": 47,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 50, "name": "Lantern Box", "parent": 47,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 51, "name": "Lantern Roof", "parent": 47,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 52, "name": "Lantern Light", "parent": 47,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 4, "range": 6 }
+      }
+    },
+    {
+      "id": 53, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [-6.6, 0, 4.6], "scale": [1.05, 1.05, 1.05] }
+      }
+    },
+    {
+      "id": 54, "name": "Trunk", "parent": 53,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 55, "name": "Blossom", "parent": 53,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 56, "name": "Blossom", "parent": 53,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 57, "name": "Blossom", "parent": 53,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 58, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [7.2, 0, 3.4], "scale": [1.15, 1.15, 1.15] }
+      }
+    },
+    {
+      "id": 59, "name": "Trunk", "parent": 58,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 60, "name": "Blossom", "parent": 58,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 61, "name": "Blossom", "parent": 58,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 62, "name": "Blossom", "parent": 58,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 63, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [-7.5, 0, -6.5], "scale": [1.2, 1.2, 1.2] }
+      }
+    },
+    {
+      "id": 64, "name": "Trunk", "parent": 63,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 65, "name": "Blossom", "parent": 63,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 66, "name": "Blossom", "parent": 63,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 67, "name": "Blossom", "parent": 63,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 68, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [6.4, 0, 12.5], "scale": [0.95, 0.95, 0.95] }
+      }
+    },
+    {
+      "id": 69, "name": "Trunk", "parent": 68,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 70, "name": "Blossom", "parent": 68,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 71, "name": "Blossom", "parent": 68,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 72, "name": "Blossom", "parent": 68,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 73, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [-13.5, 0, 9.5], "scale": [1.1, 1.1, 1.1] }
+      }
+    },
+    {
+      "id": 74, "name": "Trunk", "parent": 73,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 75, "name": "Blossom", "parent": 73,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 76, "name": "Blossom", "parent": 73,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 77, "name": "Blossom", "parent": 73,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 78, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [10.5, 0, 19], "scale": [1.2, 1.2, 1.2] }
+      }
+    },
+    {
+      "id": 79, "name": "Trunk", "parent": 78,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 80, "name": "Blossom", "parent": 78,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 81, "name": "Blossom", "parent": 78,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 82, "name": "Blossom", "parent": 78,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 83, "name": "Cherry Tree", "parent": null,
+      "components": {
+        "Transform": { "position": [-11, 0, 22], "scale": [1.25, 1.25, 1.25] }
+      }
+    },
+    {
+      "id": 84, "name": "Trunk", "parent": 83,
+      "components": {
+        "Transform": { "position": [0, 1.7, 0], "scale": [0.42, 3.4, 0.42] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.3, 0.18, 0.14, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 85, "name": "Blossom", "parent": 83,
+      "components": {
+        "Transform": { "position": [0, 4.1, 0], "scale": [3.6, 2.6, 3.4] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 86, "name": "Blossom", "parent": 83,
+      "components": {
+        "Transform": { "position": [1.5, 3.4, 0.8], "scale": [2.4, 1.9, 2.2] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 87, "name": "Blossom", "parent": 83,
+      "components": {
+        "Transform": { "position": [-1.4, 3.5, -0.5], "scale": [2.2, 1.7, 2.1] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.98, 0.62, 0.74, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.3, "rim_color": [1, 0.9, 0.95, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 88, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [-2.6, 0, 9.4] }
+      }
+    },
+    {
+      "id": 89, "name": "Lantern Base", "parent": 88,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 90, "name": "Lantern Post", "parent": 88,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 91, "name": "Lantern Box", "parent": 88,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 92, "name": "Lantern Roof", "parent": 88,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 93, "name": "Lantern Light", "parent": 88,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 3, "range": 6 }
+      }
+    },
+    {
+      "id": 94, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [2.6, 0, 9.4] }
+      }
+    },
+    {
+      "id": 95, "name": "Lantern Base", "parent": 94,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 96, "name": "Lantern Post", "parent": 94,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 97, "name": "Lantern Box", "parent": 94,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 98, "name": "Lantern Roof", "parent": 94,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 99, "name": "Lantern Light", "parent": 94,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 3, "range": 6 }
+      }
+    },
+    {
+      "id": 100, "name": "First Post", "parent": null,
+      "components": {
+        "Transform": { "position": [-2.3, 1.9, 18.5], "scale": [0.34, 3.8, 0.34] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.15, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 101, "name": "First Post", "parent": null,
+      "components": {
+        "Transform": { "position": [2.3, 1.9, 18.5], "scale": [0.34, 3.8, 0.34] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.15, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 102, "name": "First Top Beam", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 3.95, 18.5], "scale": [6.2, 0.3, 0.5] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.17, 0.15, 0.18, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 103, "name": "First Low Beam", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 3.2, 18.5], "scale": [5, 0.2, 0.26] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 104, "name": "Courtyard", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0, -10], "scale": [26, 0.06, 19.4] },
+        "MeshRenderer": { "mesh": "cube", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.44, 0.4, 0.38, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 105, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [-3.2, 0, -5] }
+      }
+    },
+    {
+      "id": 106, "name": "Lantern Base", "parent": 105,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 107, "name": "Lantern Post", "parent": 105,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 108, "name": "Lantern Box", "parent": 105,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 109, "name": "Lantern Roof", "parent": 105,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 110, "name": "Lantern Light", "parent": 105,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 3, "range": 6 }
+      }
+    },
+    {
+      "id": 111, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [3.2, 0, -5] }
+      }
+    },
+    {
+      "id": 112, "name": "Lantern Base", "parent": 111,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 113, "name": "Lantern Post", "parent": 111,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 114, "name": "Lantern Box", "parent": 111,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 115, "name": "Lantern Roof", "parent": 111,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 116, "name": "Lantern Light", "parent": 111,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 3, "range": 6 }
+      }
+    },
+    {
+      "id": 117, "name": "Yard Glow", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 2.4, -2.6] },
+        "Light": { "kind": "point", "color": [1, 0.58, 0.32, 1], "intensity": 0, "range": 11 }
+      }
+    },
+    {
+      "id": 118, "name": "Bell", "parent": null,
+      "components": {
+        "Transform": { "position": [4.6, 0, -9] },
+        "Switch": { "trigger": "interact", "size": [1.8, 1, 1.8], "action": "light", "reactions": [ { "on": "enter", "do": "cue", "target": "bell" } ] }
+      }
+    },
+    {
+      "id": 119, "name": "Bell Post", "parent": 118,
+      "components": {
+        "Transform": { "position": [-0.95, 1.3, 0], "scale": [0.2, 2.6, 0.2] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 120, "name": "Bell Post", "parent": 118,
+      "components": {
+        "Transform": { "position": [0.95, 1.3, 0], "scale": [0.2, 2.6, 0.2] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.62, 0.1, 0.07, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 121, "name": "Bell Beam", "parent": 118,
+      "components": {
+        "Transform": { "position": [0, 2.68, 0], "scale": [2.5, 0.2, 0.3] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.17, 0.15, 0.18, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 122, "name": "Bell Body", "parent": 118,
+      "components": {
+        "Transform": { "position": [0, 1.75, 0], "scale": [0.86, 1.05, 0.86] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.42, 0.34, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.25, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 123, "name": "Bell Crown", "parent": 118,
+      "components": {
+        "Transform": { "position": [0, 2.27, 0], "scale": [0.84, 0.36, 0.84] },
+        "MeshRenderer": { "mesh": "sphere" },
+        "Material": { "model": "toon", "base_color": [0.36, 0.42, 0.34, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "rim_width": 0.25, "rim_color": [1, 0.9, 0.8, 1] },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 124, "name": "Yard", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1, -3] },
+        "Trigger": { "size": [2.4, 1.5, 1], "filter_tag": "player", "once": true }
+      }
+    },
+    {
+      "id": 125, "name": "Ring Floor", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.07, -14.5], "scale": [7.6, 0.14, 7.6] },
+        "MeshRenderer": { "mesh": "cylinder", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.66, 0.61, 0.57, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 126, "name": "Ring Line", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.15, -14.5], "scale": [6.4, 0.02, 6.4] },
+        "MeshRenderer": { "mesh": "cylinder", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.5, 0.2, 0.16, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 127, "name": "Ring Middle", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.165, -14.5], "scale": [6, 0.02, 6] },
+        "MeshRenderer": { "mesh": "cylinder", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.66, 0.61, 0.57, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 }
+      }
+    },
+    {
+      "id": 128, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [-4.6, 0, -14.5] }
+      }
+    },
+    {
+      "id": 129, "name": "Lantern Base", "parent": 128,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 130, "name": "Lantern Post", "parent": 128,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 131, "name": "Lantern Box", "parent": 128,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 132, "name": "Lantern Roof", "parent": 128,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 133, "name": "Lantern Light", "parent": 128,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 3, "range": 6 }
+      }
+    },
+    {
+      "id": 134, "name": "Lantern", "parent": null,
+      "components": {
+        "Transform": { "position": [4.6, 0, -14.5] }
+      }
+    },
+    {
+      "id": 135, "name": "Lantern Base", "parent": 134,
+      "components": {
+        "Transform": { "position": [0, 0.12, 0], "scale": [0.7, 0.24, 0.7] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 136, "name": "Lantern Post", "parent": 134,
+      "components": {
+        "Transform": { "position": [0, 0.7, 0], "scale": [0.26, 0.95, 0.26] },
+        "MeshRenderer": { "mesh": "cylinder" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 137, "name": "Lantern Box", "parent": 134,
+      "components": {
+        "Transform": { "position": [0, 1.38, 0], "scale": [0.62, 0.48, 0.62] },
+        "MeshRenderer": { "mesh": "cube" },
+        "Material": { "model": "toon", "base_color": [1, 0.86, 0.55, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2, "emissive": [1, 0.62, 0.25, 1], "emissive_strength": 2.2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 138, "name": "Lantern Roof", "parent": 134,
+      "components": {
+        "Transform": { "position": [0, 1.82, 0], "scale": [1.05, 0.42, 1.05] },
+        "MeshRenderer": { "mesh": "cone" },
+        "Material": { "model": "toon", "base_color": [0.55, 0.53, 0.52, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 2 },
+        "Outline": { "width": 2 }
+      }
+    },
+    {
+      "id": 139, "name": "Lantern Light", "parent": 134,
+      "components": {
+        "Transform": { "position": [0, 1.4, 0.6] },
+        "Light": { "kind": "point", "color": [1, 0.62, 0.3, 1], "intensity": 3, "range": 6 }
+      }
+    },
+    {
+      "id": 140, "name": "Ring", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1, -14.5] },
+        "SceneLoader": { "scene": "scenes/main.json", "size": [3, 1.5, 1], "fade": 0.8, "fade_in": 0.6 }
+      }
+    },
+    {
+      "id": 141, "name": "Petals", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 5.4, 5] },
+        "ParticleEmitter": { "rate": 9, "lifetime": 7, "lifetime_jitter": 1.5, "speed": 0.35, "speed_jitter": 0.2, "direction": [1, -0.5, 0.2], "spread_deg": 50, "gravity": [0.05, -0.16, 0], "drag": 0.1, "size_start": 0.075, "size_end": 0.06, "color_start": [1, 0.72, 0.82, 1], "color_end": [1, 0.72, 0.82, 0], "shape": "box", "shape_size": [16, 1.6, 12], "seed": 7 }
+      }
+    },
+    {
+      "id": 142, "name": "Dust", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 0.15, 0.1] },
+        "ParticleEmitter": { "rate": 0, "playing": false, "lifetime": 1.7, "lifetime_jitter": 0.5, "speed": 1.1, "speed_jitter": 0.6, "direction": [0, 0.35, 1], "spread_deg": 62, "gravity": [0, -0.25, 0], "drag": 1.4, "size_start": 0.25, "size_end": 0.95, "color_start": [0.86, 0.74, 0.62, 0.55], "color_end": [0.86, 0.74, 0.62, 0], "shape": "box", "shape_size": [4.2, 0.1, 0.3], "max_particles": 160, "seed": 3 }
+      }
+    },
+    {
+      "id": 143, "name": "Sun", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 8, 2], "rotation": [-0.2628, 0.4192, 0.1282, 0.8595] },
+        "Light": { "kind": "directional", "color": [1, 0.78, 0.6, 1], "intensity": 2, "cast_shadows": true, "shadow_distance": 34 }
+      }
+    },
+    {
+      "id": 144, "name": "Sky", "parent": null,
+      "components": {
+        "Environment": { "sky": "gradient", "sky_color": [0.9, 0.5, 0.42, 1], "zenith_color": [0.16, 0.12, 0.34, 1], "horizon_color": [1, 0.62, 0.42, 1], "ground_color": [0.16, 0.11, 0.12, 1], "ambient_intensity": 0.55, "fog": "linear", "fog_color": [0.74, 0.44, 0.42, 1], "fog_start": 35, "fog_end": 190 }
+      }
+    },
+    {
+      "id": 145, "name": "Mountain", "parent": null,
+      "components": {
+        "Transform": { "position": [-25, 5.5, -60], "scale": [32, 14, 24] },
+        "MeshRenderer": { "mesh": "cone", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.3, 0.24, 0.42, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 1 }
+      }
+    },
+    {
+      "id": 146, "name": "Mountain", "parent": null,
+      "components": {
+        "Transform": { "position": [27, 6.5, -66], "scale": [36, 16, 26] },
+        "MeshRenderer": { "mesh": "cone", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.34, 0.27, 0.46, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 1 }
+      }
+    },
+    {
+      "id": 147, "name": "Mountain", "parent": null,
+      "components": {
+        "Transform": { "position": [-50, 7, -72], "scale": [40, 18, 28] },
+        "MeshRenderer": { "mesh": "cone", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.36, 0.28, 0.47, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 1 }
+      }
+    },
+    {
+      "id": 148, "name": "Mountain", "parent": null,
+      "components": {
+        "Transform": { "position": [-34, 5, 74], "scale": [44, 15, 26] },
+        "MeshRenderer": { "mesh": "cone", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.34, 0.27, 0.46, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 1 }
+      }
+    },
+    {
+      "id": 149, "name": "Mountain", "parent": null,
+      "components": {
+        "Transform": { "position": [14, 6, 86], "scale": [52, 19, 28] },
+        "MeshRenderer": { "mesh": "cone", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.3, 0.24, 0.42, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 1 }
+      }
+    },
+    {
+      "id": 150, "name": "Mountain", "parent": null,
+      "components": {
+        "Transform": { "position": [58, 5, 70], "scale": [40, 14, 26] },
+        "MeshRenderer": { "mesh": "cone", "cast_shadows": false },
+        "Material": { "model": "toon", "base_color": [0.36, 0.28, 0.47, 1], "shadow_tint": [0.5, 0.45, 0.68, 1], "toon_bands": 1 }
+      }
+    },
+    {
+      "id": 151, "name": "Setting Sun", "parent": null,
+      "components": {
+        "Transform": { "position": [0, 9, -110], "scale": [16, 16, 16] },
+        "MeshRenderer": { "mesh": "sphere", "cast_shadows": false },
+        "Material": { "base_color": [1, 0.72, 0.45, 1], "emissive": [1, 0.6, 0.35, 1], "emissive_strength": 2.5, "unlit": true }
+      }
+    }
+  ]
+}

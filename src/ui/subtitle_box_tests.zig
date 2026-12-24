@@ -308,3 +308,24 @@ test "the newest line is nearest to the edge, none covers another, and the oldes
     try expectEqual(@as(usize, 1), kept);
     try expect(boxes.find("Subtitle", 2) == null);
 }
+
+test "a line is in the dark beside a film's picture when it has room there, else whole on the picture, and never under who speaks" {
+    var boxes: Boxes = .{};
+    defer boxes.deinit();
+    const lines = [_]box.Line{.{ .text = "One night." }};
+    // In the middle of 138 dark pixels, below the picture or over it.
+    try boxes.make(&lines, .{ .width = 1920, .height = 1080, .dark = 138 });
+    var rect = boxes.find("Subtitle", 0).?.rect;
+    try expect(rect.y >= 1080 - 138 and @abs(rect.y + rect.h / 2 - (1080 - 69)) < 1);
+    try boxes.make(&lines, .{ .width = 1920, .height = 1080, .dark = 138, .place = .top });
+    rect = boxes.find("Subtitle", 0).?.rect;
+    try expect(rect.bottom() <= 138 and @abs(rect.y + rect.h / 2 - 69) < 1);
+    // Too thin a bar has none of it.
+    try boxes.make(&lines, .{ .width = 1920, .height = 1080, .dark = 40 });
+    try expect(boxes.find("Subtitle", 0).?.rect.bottom() <= 1080 - 40);
+    // Somebody speaks at that edge, over the bar and the picture.
+    try boxes.make(&lines, .{ .width = 1920, .height = 1080, .dark = 138, .taken = 300 });
+    try expect(boxes.find("Subtitle", 0).?.rect.bottom() <= 1080 - 300);
+    try boxes.make(&lines, .{ .width = 1920, .height = 1080, .taken = 300, .place = .top });
+    try expect(boxes.find("Subtitle", 0).?.rect.y >= 300);
+}

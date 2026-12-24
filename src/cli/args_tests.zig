@@ -1734,6 +1734,38 @@ test "update channel prints the channel, or takes stable or pre-release" {
     try expect(std.mem.indexOf(u8, out.written(), "zigame update channel [stable|pre-release]") != null);
 }
 
+test "timeline reads, changes and shows a scene on a time line, with seconds as plain words" {
+    const shown = try parse(&.{ "timeline", "demo", "show", "intro", "2.5", "--from", "12", "--detail" });
+    try expectEqual(args.Command.timeline, shown.command);
+    try expectEqual(args.TimelineAction.show, shown.timeline_action.?);
+    try expectEqualStrings("demo", shown.dir.?);
+    try expectEqual(@as(usize, 2), shown.rest().len);
+    try expectEqualStrings("2.5", shown.rest()[1]);
+    try expectEqualStrings("12", shown.from.?);
+    try expect(shown.detail);
+    // A value below zero is a value, not an option.
+    const set = try parse(&.{ "timeline", "demo", "set", "intro", "keys[3].value", "-5", "keys.4.at", "2" });
+    try expectEqual(@as(usize, 5), set.rest().len);
+    try expectEqualStrings("-5", set.rest()[2]);
+    const strip = try parse(&.{ "timeline", "demo", "strip", "intro", "0", "1.5", "--size", "320x180", "--out", "s.png", "--frames", "6" });
+    try expectEqual(@as(usize, 3), strip.rest().len);
+    try expectEqual(@as(u32, 320), strip.width.?);
+    try expectEqual(@as(u32, 6), strip.frames.?);
+
+    try expectError(error.MissingArgument, parse(&.{ "timeline", "demo" }));
+    try expectError(error.UnknownTimelineAction, parse(&.{ "timeline", "demo", "list" }));
+    for ([_][]const []const u8{ &.{"show"}, &.{ "shots", "intro" }, &.{ "set", "intro", "length" }, &.{ "add", "intro", "keys" }, &.{ "rm", "intro" }, &.{"strip"}, &.{"play"} }) |words| {
+        const line = try std.mem.concat(std.testing.allocator, []const u8, &.{ &.{ "timeline", "demo" }, words });
+        defer std.testing.allocator.free(line);
+        try expectError(error.MissingArgument, parse(line));
+    }
+    for ([_][]const []const u8{ &.{ "ls", "intro" }, &.{ "fields", "shots", "keys" }, &.{ "play", "intro", "2" } }) |words| {
+        const line = try std.mem.concat(std.testing.allocator, []const u8, &.{ &.{ "timeline", "demo" }, words });
+        defer std.testing.allocator.free(line);
+        try expectError(error.TooManyArguments, parse(line));
+    }
+}
+
 test "a line nobody can read is answered with what is wrong, how its command is written, and no more" {
     const Typed = struct { words: []const []const u8, says: []const []const u8, never: []const u8 };
     for ([_]Typed{

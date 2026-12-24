@@ -321,6 +321,25 @@ test "remove refuses while a scene names the package, then deletes it and its en
     try expectEqualStrings("edit: Remove package walkers", subject);
 }
 
+test "remove refuses while a film, a conversation or a quest names the package" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    try requireGit(&fixture);
+    var added = try fixture.ops().addPackage(allocator, .{ .url = "zigame:pickups" });
+    defer added.deinit();
+    for ([_][2][]const u8{
+        .{ "timelines/gate.timeline.json", "{ \"length\": 2, \"actors\": [ { \"at\": 0, \"name\": \"Coin\", \"prefab\": \"packages/pickups/prefabs/coin.json\" } ] }" },
+        .{ "talks/guard.talk.json", "{ \"lines\": [ { \"say\": \"Halt!\", \"voice\": \"packages/pickups/assets/halt.wav\" } ] }" },
+        .{ "quests/coins.quest.json", "{ \"title\": \"Coins\", \"note\": \"what packages/pickups/ lays out\", \"steps\": [ { \"id\": \"one\" } ] }" },
+    }) |user| {
+        try fixture.writeFile(user[0], user[1]);
+        var failure: api.PackageFailure = .{};
+        try std.testing.expectError(error.PackageInUse, fixture.ops().removePackage(allocator, .{ .name = "pickups", .failure = &failure }));
+        try expect(std.mem.indexOf(u8, failure.message(), user[0]) != null);
+        try fixture.writeFile(user[0], "{}");
+    }
+}
+
 test "add refuses, with the reason, what it may not do" {
     var fixture = try Fixture.init("empty");
     defer fixture.deinit();

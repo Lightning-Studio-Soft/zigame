@@ -26,6 +26,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const quest_ops = @import("quest_ops.zig");
 const play_ops = @import("play_ops.zig");
 const player_ops = @import("player_ops.zig");
 const prompt_ops = @import("prompt_ops.zig");
@@ -783,8 +784,8 @@ pub fn chooseFrameRate(session: *Session, rate: f32) bool {
 pub const binding_names = ui.bindings.host_names;
 pub const isBindingName = ui.bindings.isHostName;
 
-/// **The text `{level.<x>}`, `{setting.<x>}` or `{action:<x>}` shows**, written
-/// into `buffer`; null for a name that is none of them. Nothing playing reads as empty;
+/// **The text `{level.<x>}`, `{setting.<x>}`, `{quest.<x>}` or `{action:<x>}` shows**,
+/// written into `buffer`; null for a name that is none of them. Nothing playing reads as empty;
 /// a volume and the render scale read `70%`, the switch `On` or `Off`, the frame rate
 /// `60` or `Off`.
 pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const u8 {
@@ -802,7 +803,7 @@ pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const 
     }
     if (std.mem.startsWith(u8, name, "ask.")) return @import("question_ops.zig").wordsOf(session, name["ask.".len..]);
     if (std.mem.startsWith(u8, name, "drag.")) return @import("carry_ops.zig").wordsOf(session, name["drag.".len..], buffer);
-    if (!std.mem.startsWith(u8, name, "level.")) return null;
+    if (!std.mem.startsWith(u8, name, "level.")) return quest_ops.bindingText(session, name, buffer);
     const known = for (binding_names) |candidate| {
         if (std.mem.eql(u8, candidate, name)) break true;
     } else false;
@@ -847,10 +848,11 @@ fn copyInto(buffer: []u8, text: []const u8) []const u8 {
 
 /// **The number `{setting.<x>}` reads** for a `Bar`: a volume's share 0 … 1,
 /// how far the render scale is from the least to the most it may be, 0 … 1,
-/// the switch 1 or 0, the frame rate itself. Null for any other name.
+/// the switch 1 or 0, the frame rate itself. A quest's is how much of it is done.
+/// Null for any other name.
 pub fn bindingNumber(session: *Session, name: []const u8) ?f64 {
     if (std.mem.eql(u8, name, ui.bindings.still_name)) return if (motion_ops.isStill(session)) 1 else 0;
-    if (!std.mem.startsWith(u8, name, "setting.")) return null;
+    if (!std.mem.startsWith(u8, name, "setting.")) return quest_ops.bindingNumber(session, name);
     const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
     return switch (kind) {
         .fullscreen => if (fullscreen(session)) 1 else 0,

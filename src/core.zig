@@ -75,6 +75,8 @@ pub const nav = @import("nav/grid_nav.zig");
 pub const navmesh = @import("nav/navmesh.zig");
 /// Real-time XPBD cloth simulation for any garment with zero-interpenetration body & self collision.
 pub const cloth = @import("cloth/cloth.zig");
+/// Scenes that play on a time line, talk and quests (docs/STORY.md).
+pub const story = @import("story/story.zig");
 
 // ─── Scripting ───────────────────────────────────────────────────────────────
 
@@ -499,6 +501,10 @@ test {
     _ = @import("project/states_check.zig");
     _ = @import("project/limb_check.zig");
     _ = @import("project/nav_check.zig");
+    // `check` for the time lines and conversations a scene names.
+    _ = @import("project/story_check.zig");
+    // …and for the input actions its switches and films wait for.
+    _ = @import("project/action_check.zig");
     _ = @import("util/nearest_name.zig");
     // Where a text too long for its place is cut.
     _ = @import("util/letters.zig");
@@ -721,9 +727,11 @@ test {
     _ = @import("assets/posed_bounds.zig");
     _ = @import("ops/agent_model_ops.zig");
     _ = @import("ops/carry_ops.zig");
+    _ = @import("ops/film_ops.zig");
     _ = @import("ops/gpu_times.zig");
     _ = @import("ops/ground_chunks.zig");
     _ = @import("ops/budget_readings.zig");
+    _ = @import("ops/open_scenes.zig");
     _ = @import("ops/play_look_report.zig");
     _ = @import("ops/held_ground_ops.zig");
     _ = @import("ops/hillside_tests.zig");
@@ -748,6 +756,8 @@ test {
     _ = @import("ops/named_hands.zig");
     _ = @import("harness/screen_tests.zig");
     _ = @import("cli/screen_check_text.zig");
+    _ = @import("ops/quest_ops.zig");
+    _ = @import("ops/talk_ops.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
     _ = @import("project/doc_examples_tests.zig");
@@ -765,8 +775,13 @@ test {
     _ = @import("project/ui_validate_tips.zig");
     _ = @import("project/ui_validate_windows.zig");
     _ = @import("project/ui_validate_values.zig");
+    _ = @import("project/story_files.zig");
+    _ = @import("project/story_players.zig");
     _ = @import("scene/mesh/mesh.zig");
     _ = @import("scripting/ui_bindings.zig");
+    _ = @import("scripting/quest_bindings.zig");
+    _ = @import("scripting/story_bindings.zig");
+    _ = @import("scripting/talk_bindings.zig");
     _ = @import("terrain/height_map.zig");
     _ = @import("terrain/height_files.zig");
     _ = @import("terrain/height_tiles.zig");
@@ -777,4 +792,5 @@ test {
     _ = nav;
     _ = navmesh;
     _ = cloth;
+    _ = story;
 }

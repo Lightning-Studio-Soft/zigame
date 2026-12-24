@@ -1,9 +1,12 @@
-//! **What the project itself has**, as entries: its scripts, prefabs, screens
-//! and scenes by what is in them, its own components and tools. Read anew at
-//! each question (`ops/how_to_ops.zig` brings the files), so a script written a
-//! minute ago answers.
+//! **What the project itself has**, as entries: its scripts, prefabs, screens,
+//! scenes and stories by what is in them, its own components and tools. Read
+//! anew at each question (`ops/how_to_ops.zig` brings the files), so a script
+//! written a minute ago answers.
 const std = @import("std");
 const entry_mod = @import("entry.zig");
+const quest_file = @import("../story/quest_file.zig");
+const talk_file = @import("../story/talk_file.zig");
+const timeline_file = @import("../story/timeline_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Entry = entry_mod.Entry;
@@ -16,6 +19,9 @@ pub const folders = [_]struct { dir: []const u8, extension: []const u8 }{
     .{ .dir = "prefabs", .extension = ".json" },
     .{ .dir = "ui", .extension = ".json" },
     .{ .dir = "scenes", .extension = ".json" },
+    .{ .dir = timeline_file.folder, .extension = timeline_file.extension },
+    .{ .dir = talk_file.folder, .extension = talk_file.extension },
+    .{ .dir = quest_file.folder, .extension = quest_file.extension },
 };
 
 /// The most files one question reads, and the largest one.
@@ -31,6 +37,9 @@ pub fn file(arena: Allocator, path: []const u8, contents: []const u8) error{OutO
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
+    inline for (.{ .{ timeline_file, "time line" }, .{ talk_file, "conversation" }, .{ quest_file, "quest" } }) |kind| {
+        if (std.mem.endsWith(u8, path, kind[0].extension)) return try story(arena, path, path.len - kind[0].extension.len, value, kind[1]);
+    }
     var found: Contents = .{};
     try found.read(arena, value, 0);
     const what: []const u8 = if (std.mem.startsWith(u8, path, "prefabs/")) "prefab" else if (std.mem.startsWith(u8, path, "ui/")) "screen" else "scene";
@@ -46,6 +55,45 @@ pub fn file(arena: Allocator, path: []const u8, contents: []const u8) error{OutO
     if (found.components.count() != 0) try text.appendSlice(arena, "; components");
     for (found.components.keys(), 0..) |component, index| try text.print(arena, "{s} {s}", .{ if (index == 0) "" else ",", component });
     return .{ .kind = .project_file, .names = try names(arena, path), .text = text.items, .path = path };
+}
+
+/// A time line, a conversation or a quest by whom it is about and what is said in
+/// it, in the order its file has them. `stem_end` is where its extension begins.
+fn story(arena: Allocator, path: []const u8, stem_end: usize, value: Value, what: []const u8) error{OutOfMemory}!Entry {
+    var told: std.StringArrayHashMapUnmanaged(void) = .empty;
+    try tell(arena, value, false, &told, 0);
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(arena, what);
+    for (told.keys(), 0..) |words, index| {
+        if (text.items.len > max_story_text) {
+            try text.print(arena, " and {d} more", .{told.count() - index});
+            break;
+        }
+        try text.print(arena, "{s} {s}", .{ if (index == 0) " of" else ",", words });
+    }
+    const name = std.fs.path.basenamePosix(path[0..stem_end]);
+    return .{ .kind = .project_file, .names = try arena.dupe([]const u8, &.{ path, name }), .text = text.items, .path = path };
+}
+
+/// What `story` tells of a file: these members, wherever they are.
+const told_members = [_][]const u8{ "title", "name", "look_at", "frame", "entity", "who", "text", "say", "talk", "timeline", "event" };
+/// Letters after which the rest of a story is only counted.
+const max_story_text = 300;
+
+fn tell(arena: Allocator, value: Value, wanted: bool, told: *std.StringArrayHashMapUnmanaged(void), depth: usize) error{OutOfMemory}!void {
+    if (depth > 32) return;
+    switch (value) {
+        // `@guard.hello` is where the words are, not what they say.
+        .string => |text| if (wanted and text.len != 0 and text[0] != '@') try told.put(arena, text, {}),
+        .array => |array| for (array.items) |item| try tell(arena, item, wanted, told, depth + 1),
+        .object => |object| for (object.keys(), object.values()) |member, inner| {
+            const is_told = for (told_members) |each| {
+                if (std.mem.eql(u8, each, member)) break true;
+            } else false;
+            try tell(arena, inner, is_told, told, depth + 1);
+        },
+        else => {},
+    }
 }
 
 /// Entities an answer names of a scene.
@@ -135,5 +183,21 @@ test "a project's files answer with what is in them" {
         \\{"entities":[{"name":"Lamp","components":{"Light":{},"Transform":{}}}]}
     )).?;
     try std.testing.expectEqualStrings("scene of Lamp; components Light, Transform", scene.text);
+    const film = (try file(arena, "timelines/gate.timeline.json",
+        \\{ "length": 6, "shots": [ { "at": 0, "name": "wide", "look_at": "Gate" } ],
+        \\  "keys": [ { "at": 1, "entity": "Gate", "field": "Transform.position", "value": [0, 4, 0] } ],
+        \\  "talks": [ { "at": 2, "talk": "guard" } ] }
+    )).?;
+    try std.testing.expectEqualStrings("time line of wide, Gate, guard", film.text);
+    try std.testing.expectEqualStrings("gate", film.names[1]);
+    const talk = (try file(arena, "talks/guard.talk.json",
+        \\{ "speakers": [ { "id": "guard", "name": "The guard" } ], "lines": [ { "who": "guard", "say": "Halt!" }, { "say": "@guard.bye" } ] }
+    )).?;
+    try std.testing.expectEqualStrings("conversation of The guard, guard, Halt!", talk.text);
+    const quest = (try file(arena, "quests/harbour.quest.json",
+        \\{ "title": "The harbour", "steps": [ { "id": "talk", "text": "Talk to the guard" } ] }
+    )).?;
+    try std.testing.expectEqualStrings("quest of The harbour, Talk to the guard", quest.text);
+    try std.testing.expectEqualStrings("harbour", quest.names[1]);
     try std.testing.expectEqual(null, try file(arena, "scenes/broken.json", "{\"entities\":["));
 }

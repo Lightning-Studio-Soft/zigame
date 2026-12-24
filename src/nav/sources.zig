@@ -34,6 +34,7 @@ const hull_mod = @import("hull.zig");
 const jobs = @import("../util/jobs.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const Lay = @import("lay.zig").Lay;
+const Engaged = @import("engaged.zig").Engaged;
 
 const Allocator = std.mem.Allocator;
 pub const World = world_mod.World;
@@ -110,6 +111,8 @@ pub const Reader = struct {
     layers: layers_mod.Matrix = .init(),
     /// Where the level lies on the mesh.
     lay: Lay = .{},
+    /// Whom a film or a conversation has now.
+    engaged: Engaged = .{},
 };
 
 pub const Kind = enum(u8) { collider, terrain, area, planet, volume, tiles };

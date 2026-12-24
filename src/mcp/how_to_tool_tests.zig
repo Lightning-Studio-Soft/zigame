@@ -73,6 +73,16 @@ test "the how_to tool answers from the engine and from the project's own files" 
     try says(keeper, "scripts/lantern_keeper.lua");
     try says(keeper, "lights every lantern he passes");
 
+    // So is what somebody says in a conversation of the game's own.
+    try fixture.tmp.dir.createDirPath(std.testing.io, "talks");
+    try fixture.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "talks/ferryman.talk.json", .data =
+        \\{ "speakers": [ { "id": "ferryman", "name": "The ferryman" } ],
+        \\  "lines": [ { "who": "ferryman", "say": "Two coins for the crossing, and mind the wet boards." } ] }
+    });
+    const ferry, _ = try fixture.ask("{\"about\":\"what the ferryman wants for the crossing\"}");
+    try says(ferry, "talks/ferryman.talk.json");
+    try says(ferry, "mind the wet boards");
+
     const empty, const empty_failed = try fixture.ask("{\"about\":\"  \"}");
     try expect(!empty_failed);
     try says(empty, "Ask how to do something in plain words");

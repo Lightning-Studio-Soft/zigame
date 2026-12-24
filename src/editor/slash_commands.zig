@@ -763,6 +763,12 @@ pub const commands = [_]Command{
     .{ .name = "make_music", .tool = "make_music", .usage = "/make_music [mood] [--key K] [--tempo N] [--bars N] [--intro N] [--instruments melody,bass,pads,drums,arpeggio] [--lead W] [--seed N] [--volume V] [--params {json}] [--out assets/music/x.wav] [--from assets/music/x.wav] [--preview]", .positionals = &.{"mood"}, .options = &.{ opt(.music_key, "key"), opt(.tempo, "tempo"), opt(.bars, "bars"), opt(.intro_bars, "intro_bars"), opt(.instruments, "instruments"), opt(.lead, "lead"), opt(.seed, "seed"), opt(.volume, "volume"), opt(.params, "params"), opt(.out, "path"), opt(.from, "from"), opt(.preview, "preview") }, .checkpoint = .never },
     .{ .name = "make_texture", .tool = "make_texture", .usage = "/make_texture <dot|star|ring|gradient|puff> [size] [{\"color\":[1,0.8,0.2],\"softness\":0,\"points\":5}] [--seed N] [--out assets/textures/x.png]", .help = "Draw a small PNG (a particle's texture, a glow, a sparkle) under assets/textures/, credited as made for this game (make_texture).", .positionals = &.{ "shape", "size" }, .required = 1, .options = &.{ opt(.seed, "seed"), opt(.out, "path") }, .checkpoint = .never },
 
+    // ─── Scenes on a time line (docs/STORY.md) ────────────────────────────
+    .{ .name = "get_timeline", .tool = "get_timeline", .usage = "/get_timeline [intro] [{\"at\":2.5}]", .positionals = &.{"name"} },
+    .{ .name = "set_timeline", .tool = "set_timeline", .usage = "/set_timeline <intro> '<shots in words; one after another>' | {\"edits\":[{\"path\":\"keys[3].at\",\"value\":2}]}", .positionals = &.{ "name", "shots" }, .required = 1, .rest = true },
+    .{ .name = "timeline_strip", .tool = "timeline_strip", .usage = "/timeline_strip <intro> [seconds …] [--out strip.png]", .positionals = &.{ "name", "at" }, .required = 1, .rest = true, .options = &.{opt(.out, "out")}, .checkpoint = .never },
+    .{ .name = "play_timeline", .tool = "play_timeline", .usage = "/play_timeline <intro> [play|pause|resume|skip|stop|seek] [seconds] [{\"speed\":2}]", .positionals = &.{ "name", "action", "at" }, .required = 1, .checkpoint = .never },
+
     // ─── The art pipeline (docs/ASSETS.md → "The art pipeline") ───────
     // Renders and checks write only under .zigame/ (nothing to checkpoint);
     // an export writes assets/, which the row's `edit:` checkpoint carries;

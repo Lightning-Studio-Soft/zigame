@@ -10,6 +10,7 @@ const world_mod = @import("../ecs/world.zig");
 const World = world_mod.World;
 const serialization = @import("../scene/serialization.zig");
 const native_ops = @import("native_ops.zig");
+const story_ops = @import("story_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const window_ops = @import("window_ops.zig");
 const crowd_ops = @import("crowd_ops.zig");
@@ -71,6 +72,7 @@ pub fn resetHarness(self: *Session) void {
     self.frame_error = null;
     self.actions.reset();
     self.cues.reset();
+    story_ops.reset(self);
     native_ops.clearFault(self);
     gameflow_ops.reset(self);
 }

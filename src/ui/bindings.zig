@@ -26,6 +26,7 @@ const strings_mod = @import("strings.zig");
 const names_mod = @import("names.zig");
 const words = @import("words.zig");
 const button_prompt = @import("button_prompt.zig");
+const quest_name = @import("../story/quest_name.zig");
 const letters = @import("../util/letters.zig");
 
 pub const World = world_mod.World;
@@ -58,10 +59,10 @@ pub const host_names = [_][]const u8{
 };
 
 /// Whether a host answers to `name` (`{level.time}`, `{setting.volume.music}`,
-/// `{action:jump}`): what `check` takes beside the variables. Whether the game has
-/// that action is judged with the line it is in.
+/// `{action:jump}`, `{quest.title}`): what `check` takes beside the variables. Whether
+/// the game has that action or quest is judged with the line it is in.
 pub fn isHostName(name: []const u8) bool {
-    if (std.mem.eql(u8, name, time_name) or button_prompt.isPrompt(name)) return true;
+    if (std.mem.eql(u8, name, time_name) or button_prompt.isPrompt(name) or quest_name.read(name) != null) return true;
     for (host_names) |candidate| {
         if (std.mem.eql(u8, candidate, name)) return true;
     }

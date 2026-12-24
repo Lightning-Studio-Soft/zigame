@@ -260,6 +260,7 @@ test "engine_handover: the commands about zigame itself are never handed over" {
     try expectEqualStrings("game", (try dir_of(&.{ "animation", "game", "states", "3" })).?);
     try expectEqualStrings("game", (try dir_of(&.{ "limbs", "game" })).?);
     try expectEqualStrings("game", (try dir_of(&.{ "nav", "game", "report" })).?);
+    try expectEqualStrings("game", (try dir_of(&.{ "timeline", "game", "ls" })).?);
     // Standing in the project.
     try expectEqualStrings(".", (try dir_of(&.{"history"})).?);
     try expectEqualStrings(".", (try dir_of(&.{ "packages", "ls" })).?);

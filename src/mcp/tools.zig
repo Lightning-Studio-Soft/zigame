@@ -32,6 +32,7 @@ const history_tools = @import("history_tools.zig");
 const build_tools = @import("build_tools.zig");
 const package_tools = @import("package_tools.zig");
 const authoring_tools = @import("authoring_tools.zig");
+const timeline_tools = @import("timeline_tools.zig");
 const lane_tools = @import("lane_tools.zig");
 const merge_lane_tool = @import("merge_lane_tool.zig");
 pub const lane_route = @import("lane_route.zig");
@@ -177,7 +178,7 @@ pub const CheckpointReminder = struct {
         "set_physics_settings", "set_snap_settings", "set_metadata_settings", "set_net_settings",   "set_perf_settings",
         "set_camera_bookmark",  "set_tag_color",     "make_ragdoll",          "break_now",          "edit_planet",
         "blender_run",          "blender_export",    "save_scene",            "blender_stage",      "aim",
-        "edit_entities",        "unpack_spawner",    "remove_file",           "subtitles",
+        "edit_entities",        "unpack_spawner",    "remove_file",           "subtitles",          "set_timeline",
     };
 
     /// The call of a run whose answer names the batch tool, and every
@@ -696,6 +697,10 @@ const ToolName = enum {
     aim,
     place,
     make_texture,
+    get_timeline,
+    set_timeline,
+    timeline_strip,
+    play_timeline,
     lane_new,
     lane_ls,
     lane_stop,
@@ -707,7 +712,7 @@ const ToolName = enum {
 comptime {
     // One `mem.eql` per tool per handler name: the quota is a comptime budget,
     // not a runtime one, and it has to grow with the table.
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(200_000);
     const handled = @typeInfo(ToolName).@"enum".field_names;
     if (handled.len != api.tools.len) @compileError("mcp/tools.zig: handler count differs from api.tools");
     for (api.tools) |tool| {
@@ -1135,6 +1140,10 @@ fn callTool(
         .aim => try authoring_tools.aim(ctx, args, out),
         .place => try authoring_tools.place(ctx, args, out),
         .make_texture => try authoring_tools.makeTexture(ctx, args, out),
+        .get_timeline => try timeline_tools.getTimeline(ctx, args, out),
+        .set_timeline => try timeline_tools.setTimeline(ctx, args, out),
+        .timeline_strip => try timeline_tools.timelineStrip(ctx, args, out),
+        .play_timeline => try timeline_tools.playTimeline(ctx, args, out),
         .lane_new => try lane_tools.laneNew(ctx, args, out),
         .lane_ls => try lane_tools.laneLs(ctx, out),
         .lane_stop => try lane_tools.laneStop(ctx, args, out),
@@ -1435,6 +1444,7 @@ test {
     _ = @import("sound_design_tools_tests.zig");
     // aim, place and make_texture through the agent's door (run 6).
     _ = @import("authoring_tools_tests.zig");
+    _ = @import("timeline_tools.zig");
     // lane_new, lane_ls, lane_stop and `zigame lanes`.
     _ = @import("lane_tools_tests.zig");
     // Codex's lane sessions: lane_agent, lane_wait, a session pinned to its lane.

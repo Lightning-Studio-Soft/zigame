@@ -55,16 +55,22 @@ is not the end: it goes on trying, and looks again when the level changes.
 **What it is about** (`zigame.nav.state(agent)`, `nav_report`): `idle`, `finding`, `walking`, `crossing` a
 link, `arrived` or `stuck`, with a reason: `ground` (still being built), `off_ground` (none is under it, or it
 falls), `no_way`, `doorway` (it lets others through, or on or off a link), `blocked`, `waiting` (at a point of
-its patrol), `halted` (its `speed` is 0).
+its patrol), `halted` (its `speed` is 0, or it speaks in a conversation).
 
 A target that moves is followed without looking for a new way every tick: only once it is far enough
-from where it was. To move an agent yourself for a while (a knock-back, a cut scene) turn `enabled` off; one
-without a body is back on the ground as soon as it is on again. To hold one where it is (a stun, a freeze) set its
+from where it was. To move an agent yourself for a while (a knock-back) turn `enabled` off; one
+without a body is back on the ground as soon as it is on again. A film does that by itself for whoever it
+moves ([STORY.md](STORY.md)), and the agent takes up afterwards what it was about: it has not arrived or got
+stuck a second time where it had, unless the film put it more than a metre from there, and on a ladder or in a
+jump it goes on. To hold one where it is (a stun, a freeze) set its
 `speed` to 0: it keeps its way, stays on the ladder it is on, is not `stuck`, and the others go round it. What a
 script turns while it stands looks that way until it goes on.
 
-**A game that is loaded** goes on with the patrol at `next_point`. The rest is worked out again: a `ping_pong`
-patrol begins forwards, and who was on a ladder or in the air begins on the ground by it.
+**A game that is loaded** goes on with the patrol at `next_point`, the way round it was going, and who had
+arrived or was stuck when it was saved does not say so again. The rest is worked out again: who was on a ladder
+or in the air begins on the ground by it. An agent without `Persist` stays where it is, or begins where the
+scene has it in a game started anew: what it had told counts only while it stands where it did then, for the
+same goal. Somewhere else it says so again, so a quest that waits for it can be done after any load.
 
 ## What counts as ground
 

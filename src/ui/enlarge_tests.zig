@@ -178,3 +178,28 @@ test "a screen that changes with the window is asked for each size, and left as 
     try expectEqual(@as(f32, 1), try enlarge.fitting(allocator, &page.world, page.options(), 1, .{ .ctx = &asked, .call = Asked.call }));
     try expectEqual(@as(f32, 1), asked.last);
 }
+
+test "a box that has to stand in the window is as large as asked for a few lines, and smaller the more it says, down to half" {
+    // Four lines, so many pixels tall together, and 24 left free over and under them.
+    for ([_]struct { f32, f32 }{ .{ 400, 2 }, .{ 800, 1.25 }, .{ 1600, 0.65 }, .{ 4000, 0.5 } }) |case| {
+        const tall, const wanted = case;
+        var page = try Page.init();
+        defer page.deinit();
+        const panel = try page.world.createEntity();
+        try page.world.setParent(panel, page.root);
+        try page.world.setComponent(panel, components.Panel, .{ .layout = .column, .anchor = .center, .pivot = .center, .width_mode = .pixels, .height_mode = .fit, .size = .{ 900, 0, 0, 0 }, .padding = 0, .gap = 0 });
+        for (0..4) |_| {
+            const line = try page.world.createEntity();
+            try page.world.setParent(line, panel);
+            var widget: components.Text = .{ .width_mode = .percent, .height_mode = .pixels, .size = .{ 100, tall / 4, 0, 0 }, .text_size = 30 };
+            widget.setText("Said");
+            try page.world.setComponent(line, components.Text, widget);
+        }
+        // Wherever it begins to look, it finds the same.
+        for ([_]f32{ 0.5, 1, 2, 4 }) |before| {
+            const found = try enlarge.standing(allocator, &page.world, page.options(), .{ .entity = panel, .before = before }, 2, null);
+            errdefer std.debug.print("{d} pixels, from {d}: {d:.3} times as large, not {d}\n", .{ tall, before, found, wanted });
+            try std.testing.expectApproxEqAbs(wanted, found, 0.001);
+        }
+    }
+}

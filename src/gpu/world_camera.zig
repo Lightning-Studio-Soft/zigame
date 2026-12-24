@@ -16,6 +16,8 @@ const forward = @import("forward_pipeline.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
 const fight_camera = @import("../fighting/camera.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
+const film_lens = @import("../story/film_lens.zig");
+const film_stage = @import("../story/film_stage.zig");
 const material_file = @import("../assets/material_file.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
 const post_effects_mod = @import("post_effects.zig");
@@ -38,6 +40,8 @@ pub const EntityCamera = struct {
     far: f32,
     mode: components.ProjectionMode = .perspective,
     ortho_size: f32 = 10.0,
+    /// What a film's camera has besides: how much of its shot any window shows.
+    lens: film_lens.Lens = .{},
 
     /// The view of `camera` placed by `transform`, with presentation-only shake applied.
     pub fn fromTransform(transform: Transform, component: components.CameraComponent) EntityCamera {
@@ -85,15 +89,16 @@ pub const EntityCamera = struct {
     }
 
     pub fn projectionMatrix(self: *const EntityCamera, aspect: f32) Mat {
+        const half = self.ortho_size * self.lens.taller(aspect);
         return switch (self.mode) {
-            .perspective => math.perspectiveFovRh(self.fov_y, aspect, self.near, self.far),
+            .perspective => math.perspectiveFovRh(self.lens.angleIn(self.fov_y, aspect), aspect, self.near, self.far),
             // ⚠ `orthographicOffCenterRh` takes (left, right, TOP, BOTTOM) —
             // not glOrtho's (left, right, bottom, top). Passing them the other
             // way negates the y scale, and an orthographic scene renders
             // vertically MIRRORED with no error, no warning and nothing on
             // screen that says so (`editor/preview_scene.zig` pins the
             // convention with "the orthographic projection is not mirrored").
-            .orthographic => math.orthographicOffCenterRh(-self.ortho_size * aspect, self.ortho_size * aspect, self.ortho_size, -self.ortho_size, self.near, self.far),
+            .orthographic => math.orthographicOffCenterRh(-half * aspect, half * aspect, half, -half, self.near, self.far),
         };
     }
 
@@ -145,7 +150,28 @@ pub fn gameCameraAt(world: *const World, presentation: ?smooth_motion.Presentati
         cam.shake_intensity *= share;
         if (fight_camera.shownAt(world, entity, share)) |calmer| transform = calmer;
     }
-    return EntityCamera.fromTransform(transform, cam);
+    const film = film_lens.of(world, entity);
+    if (film) |lens| transform = lens.shownAt(transform, share, if (presentation) |between| between.alphaOf(world, entity) else 1);
+    var seen = EntityCamera.fromTransform(transform, cam);
+    const lens = film orelse return seen;
+    seen.lens = lens;
+    // A film's zoom is drawn between two steps as its travel is.
+    if (presentation) |between| switch (cam.mode) {
+        .perspective => seen.fov_y = math.toRadians(std.math.clamp(lens.before + (cam.fov - lens.before) * between.alpha, 1.0, 179.0)),
+        .orthographic => seen.ortho_size = lens.before + (cam.ortho_size - lens.before) * between.alpha,
+    };
+    return seen;
+}
+
+/// The camera whose look the picture has when `camera` is the active one, its
+/// `PostProcess` and its colours: that one, or under a film's camera the one the shot is
+/// seen through, else the player's own. A film looks like the game it is in.
+fn lookOf(world: *const World, camera: ?Entity) ?Entity {
+    const active = camera orelse return null;
+    const lens = film_lens.of(world, active) orelse return active;
+    if (world.hasComponent(active, components.PostProcess)) return active;
+    if (world.isAlive(lens.look) and world.hasComponent(lens.look, components.PostProcess)) return lens.look;
+    return film_stage.playersCamera(world) orelse active;
 }
 
 /// The active camera's `PostProcess`, converted for `post_pipeline.PostPipeline`,
@@ -161,15 +187,29 @@ pub fn activePostParams(world: *const World, time: f32) ?post_pipeline_mod.Param
 }
 
 /// A camera component overrides the whole project fallback, even when disabled.
-/// Without a camera component (or an active camera), use the saved defaults.
+/// Without a camera component (or an active camera), use the saved defaults. The
+/// focus of a film's camera is on top of either.
 pub fn activePostParamsWithSettings(world: *const World, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
     return postParamsOf(world, activeCameraEntity(world), time, settings);
 }
 
 /// The same when `camera` is the active one.
 pub fn postParamsOf(world: *const World, camera: ?Entity, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
-    var params = postParams(world, camera, time, settings) orelse return null;
+    var params = focused(world, camera, postParams(world, lookOf(world, camera), time, settings)) orelse return null;
     params.impact_share = std.math.clamp(finite(world.viewer.flash, 1), 0, 1);
+    return params;
+}
+
+/// `look` with the focus of a film's camera on top.
+fn focused(world: *const World, camera: ?Entity, look: ?post_pipeline_mod.Params) ?post_pipeline_mod.Params {
+    const lens = film_lens.of(world, camera orelse return look) orelse return look;
+    if (!(lens.blur > 0)) return look;
+    // Where nothing else is done to the picture, only the focus is: the defaults
+    // are the picture without a post pass.
+    var params: post_pipeline_mod.Params = look orelse .{};
+    params.depth_of_field = std.math.clamp(finite(lens.blur, 0), 0, 1);
+    params.focus_distance = std.math.clamp(finite(lens.focus, 10), 0.05, 10000);
+    params.focus_range = lens.depth();
     return params;
 }
 
@@ -317,7 +357,7 @@ pub fn styleBound(world: *const World) u32 {
 /// The active camera's `PostProcess.lut`, or "" (docs/RENDERING.md →
 /// "Stylized post"): the project fallback names no LUT.
 pub fn activeLutPath(world: *const World) []const u8 {
-    const entity = activeCameraEntity(world) orelse return "";
+    const entity = lookOf(world, activeCameraEntity(world)) orelse return "";
     const post = world.getComponent(entity, components.PostProcess) orelse return "";
     return post.getLut();
 }
@@ -379,4 +419,5 @@ const max_grain_seed: f32 = 1.0e6;
 
 test {
     _ = @import("world_camera_tests.zig");
+    _ = @import("world_camera_render_tests.zig");
 }

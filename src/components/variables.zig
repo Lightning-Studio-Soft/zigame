@@ -204,6 +204,12 @@ pub fn tableConst(world: *const World) ?*const Variables {
     return world.getComponent(entity, Variables);
 }
 
+/// Whether the scene declares a variable called `name`.
+pub fn isDeclared(world: *const World, name: []const u8) bool {
+    const vars = tableConst(world) orelse return false;
+    return vars.get(name) != null;
+}
+
 /// What a write did, for the caller to turn into a `variable` event.
 pub const Change = struct {
     /// The entity holding the table (the event's source).

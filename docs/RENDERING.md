@@ -707,14 +707,14 @@ one:
 
 - **What a scene is drawn through is made before its first frame** (`WorldRenderer.warmScene`,
   `gpu/world_warmup.zig`): for all it holds, shown or not, for the prefabs its spawners and the
-  fields of its scripts name, and for every camera and probe in it. The game window waits for that
-  with every scene it loads, the editor with the first of a project. Nothing is loaded for it but
-  material files, a few lines each: on the spot where the scene is waited for, beside the frames
-  where it is not. A model that is not there yet is left out, since its file says how it is drawn,
-  and the scene is gone over once more when all it shows is loaded. Where it has as many draws as
-  the GPU lays out, or as many triangles as hiding is tried with ("Kept draws"), what does that is
-  made too: a game that begins facing a wall turns to all of it without a stop. What draws the kept
-  shadow maps is made for every scene.
+  fields of its scripts name, and for every camera and probe in it, a film's blurred shots among
+  them. The game window waits for that with every scene it loads, the editor with the first of a
+  project. Nothing is loaded for it but material files, a few lines each: on the spot where the
+  scene is waited for, beside the frames where it is not. A model that is not there yet is left out,
+  since its file says how it is drawn, and the scene is gone over once more when all it shows is
+  loaded. Where it has as many draws as the GPU lays out, or as many triangles as hiding is tried
+  with ("Kept draws"), what does that is made too: a game that begins facing a wall turns to all of
+  it without a stop. What draws the kept shadow maps is made for every scene.
 - **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
   bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
   if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.
@@ -4423,7 +4423,9 @@ no vectors. What each thing keeps of the last frame:
 A new thing, one that was away or hidden on the last frame, one whose model was swapped, one that
 has the id of something gone (after a rollback too), a level of detail that just changed or a new
 world has no last frame and moves with the camera. On a window that has just been given another size
-nothing has one, nor has the camera: the same point was elsewhere on it. A mesh in the same pose, or
+nothing has one, nor has the camera: the same point was elsewhere on it. Across a cut of a film
+(`story/film_lens.zig` counts them; docs/STORY.md → "The picture") the camera has no last frame: the
+picture is neither smeared nor mixed with the shot before. A mesh in the same pose, or
 with the same morph weights, as on the last frame did not move. A frame without motion blur, TAA or a
 rebuilt picture keeps nothing and draws no vectors.
 

@@ -554,6 +554,8 @@ playing), and nothing while stopped — the editor shows the scene as authored.
 ⚠ So a world position kept across frames — in a script's state or a system's — is stale after
 a shift unless it is read with the origin (`origin_x/y/z × cell` + the position, as
 `floating_origin.worldOf` does). Keep positions relative to an entity, or read the origin.
+A film's file is read with it (`floating_origin.driftOf`; docs/STORY.md → "Places"): its
+camera, its keys and its actors are where the scene's own numbers are now.
 
 **A scene loaded on top** while the game plays (`load_scene` with `additive`, a `swap`) stands
 where its file says, as if it had been there from the start: its root entities come in moved by as

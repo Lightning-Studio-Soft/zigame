@@ -1,0 +1,1 @@
+{ "title": "@bread", "on": "enter Gate", "any_order": true, "repeats": true, "steps": [ { "text": "One", "on": "collect Coin" }, { "text": "Two", "fail": "quest.t.done", "hidden": true, "when": "not has_key" } ] }

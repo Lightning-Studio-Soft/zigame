@@ -398,3 +398,85 @@ test "the rows table is the same shape wherever it is declared" {
         for (table.fields) |field| try expect(field.tooltip.len > 0);
     }
 }
+
+test "play_timeline starts the time line its target names, stop and skip act on it, and an unknown one is made to play its file" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const world = &fixture.world;
+    const film = try world.createNamedEntity("Opening");
+    try world.setComponent(film, components.Timeline, .{});
+    const gate = try world.createNamedEntity("Gate");
+    const steps = [_]struct { do: reactions.Action, state: components.timeline_mod.State, skipping: bool }{
+        .{ .do = .play_timeline, .state = .playing, .skipping = false },
+        .{ .do = .skip_timeline, .state = .playing, .skipping = true },
+        .{ .do = .stop_timeline, .state = .stopped, .skipping = true },
+    };
+    for (steps) |step| {
+        try fixture.withRows(gate, &.{row(.enter, step.do, "Opening", "")});
+        var ctx = fixture.context();
+        fixture.bus.beginFrame();
+        fixture.bus.emitAbout(.enter, gate, event_bus.null_entity, 0);
+        reactions.run(&ctx);
+        const line = world.getComponent(film, components.Timeline).?;
+        try expect(line.state == step.state and line.skipping == step.skipping);
+    }
+    // With no target it is this entity's own; a name nobody has is a file.
+    try fixture.withRows(gate, &.{ row(.enter, .play_timeline, "", ""), row(.enter, .play_timeline, "ending", ""), row(.enter, .stop_timeline, "nothing", "") });
+    try world.setComponent(gate, components.Timeline, .{});
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.enter, gate, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+    try expect(world.getComponent(gate, components.Timeline).?.state == .playing);
+    try expectEqual(@as(usize, 3), world.entitiesWith(components.Timeline).len);
+    const ending = @import("../story/timeline_control.zig").find(world, "ending").?;
+    try expectEqualStrings("timelines/ending.timeline.json", world.getComponent(ending, components.Timeline).?.getFile());
+    try expect(world.getComponent(ending, components.Timeline).?.state == .playing);
+}
+
+test "start_talk starts the conversation its target names, or this entity's own, and stop_talk ends it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const world = &fixture.world;
+    const guard = try world.createNamedEntity("Guard");
+    try world.setComponent(guard, components.Talk, .{});
+    try fixture.withRows(guard, &.{ row(.enter, .start_talk, "", ""), row(.enter, .start_talk, "harbour", ""), row(.exit, .stop_talk, "Guard", ""), row(.exit, .stop_talk, "nobody", "") });
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.enter, guard, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+    const talk = world.getComponent(guard, components.Talk).?;
+    try expectEqual(components.talk_mod.State.on, talk.state);
+    // A name nobody has is a file: whoever says it is made.
+    try expectEqual(@as(usize, 2), world.entitiesWith(components.Talk).len);
+    const harbour = @import("../story/talk_control.zig").find(world, "harbour").?;
+    try expectEqualStrings("talks/harbour.talk.json", world.getComponent(harbour, components.Talk).?.getFile());
+    // Spoken to again it goes on where it is.
+    world.getComponentMut(guard, components.Talk).?.line = 4;
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.enter, guard, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+    try expectEqual(@as(i32, 4), world.getComponent(guard, components.Talk).?.line);
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.exit, guard, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+    try expectEqual(components.talk_mod.State.off, world.getComponent(guard, components.Talk).?.state);
+    try expectEqual(@as(usize, 2), world.entitiesWith(components.Talk).len);
+}
+
+test "start_quest asks for the quest its target names, by its file's name or its path" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const world = &fixture.world;
+    const quests_mod = components.quests_mod;
+    const guard = try world.createNamedEntity("Guard");
+    try fixture.withRows(guard, &.{ row(.enter, .start_quest, "harbour", ""), row(.enter, .start_quest, "quests/lamp.quest.json", ""), row(.enter, .start_quest, "", "") });
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.enter, guard, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+    const quests = quests_mod.table(world).?;
+    try expectEqual(@as(usize, 2), quests.all().len);
+    try expectEqualStrings("lamp", quests.quests[1].getName());
+    for (quests.all()) |*quest| try expectEqual(quests_mod.Wish.start, quest.wish);
+}

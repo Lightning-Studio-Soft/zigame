@@ -978,7 +978,8 @@ pub const Pass = struct {
         const window = if (kind == .panel) self.world.getComponent(entity, components.Window) else null;
         const raw_rect = if (window) |own| (try window_layout.placed(self, entity, own, raw.bounded())).bounded() else raw.bounded();
         const rect = raw_rect.snapped();
-        var node = try self.describe(entity, kind, raw_rect, rect);
+        const grows = (kind == .panel or kind == .text) and self.growsDown(entity);
+        var node = try self.describe(entity, kind, if (grows) roomIn(raw_rect, rect) else raw_rect, rect);
         node.parent = parent_index;
         node.depth = depth;
         node.clip = self.clip;
@@ -1020,6 +1021,12 @@ pub const Pass = struct {
         try self.walk(entity, index, self.out.items[index].content, flow, depth + 1);
         self.clip = seen;
         try window_layout.layoutGrip(self, own, index, depth + 1);
+    }
+
+    /// Whether a widget is as tall as what is in it, or as what a row gives it that is.
+    fn growsDown(self: *const Pass, entity: Entity) bool {
+        const box = boxOf(self.world, entity) orelse return false;
+        return box.height_mode == .fit or box.height_mode == .fill;
     }
 
     /// Whether a widget that is no list can be dragged, and what it says to what is.
@@ -1312,8 +1319,10 @@ pub const Pass = struct {
             if (box.height_mode == .pixels and box.size[1] <= 0) height = listHeight(listRowsOf(world, entity, theme), scale);
         }
         if (box.width_mode == .fit or box.height_mode == .fit) {
+            // In the whole pixels it is drawn in at the least: with the part of one more
+            // that is lost there, a line breaks earlier than it was measured to.
             const natural = try self.naturalSize(entity, .{
-                if (box.width_mode == .fit) parent.w else width,
+                if (box.width_mode == .fit) parent.w else @floor(width),
                 if (box.height_mode == .fit) parent.h else height,
             }, .{ box.width_mode == .fit, box.height_mode == .fit });
             if (box.width_mode == .fit) width = @max(width, natural[0]);
@@ -1358,7 +1367,9 @@ pub const Pass = struct {
                 const panel = self.world.getComponent(entity, components.Panel).?;
                 const padding = @max(try self.paddingOf(panel), 0) * self.scale;
                 const bar = if (self.world.getComponent(entity, components.Window)) |own| try window_layout.barSize(self, own) else .{ 0, 0 };
-                const inner = Rect{ .w = @max(room[0] - padding * 2, 0), .h = @max(room[1] - padding * 2 - bar[1], 0) };
+                // In whole pixels, as the drawn one has it (`roomIn`).
+                const whole = Rect{ .w = room[0], .h = room[1] };
+                const inner = Rect{ .w = insetWithin(whole, whole, padding).w, .h = @max(room[1] - padding * 2 - bar[1], 0) };
                 const children = try self.childrenOf(entity);
                 if (children.len == 0) return .{ @max(padding * 2, bar[0]), padding * 2 + bar[1] };
                 const flow = flowOf(panel);
@@ -1641,8 +1652,13 @@ pub const Pass = struct {
                 // something else, or a row keeps them: every other text is broken
                 // by the painter, as it always was.
                 const fits_words = text.width_mode == .fit or text.height_mode == .fit or text.overflow != .show;
+                if (text.height_mode == .fit or text.height_mode == .fill) {
+                    // Its lines were counted in this much room, and break there.
+                    node.content.w = @min(raw_rect.w, rect.w);
+                    node.content.x += @round((rect.w - node.content.w) * node.align_x);
+                }
                 if (purpose == .measuring or ((in_row or fits_words) and self.options.arena != null)) {
-                    try self.setRuns(&node, rect, if (purpose == .measuring) .show else text.overflow);
+                    try self.setRuns(&node, node.content, if (purpose == .measuring) .show else text.overflow);
                 }
             },
             // Its rows are buttons of their own; the widget draws only the
@@ -1830,6 +1846,14 @@ fn firstLine(own: []const u8, kind_default: []const u8) []const u8 {
 /// What is seen through `inner` when `outer` already limits it.
 pub fn seenThrough(outer: ?Rect, inner: Rect) Rect {
     return if (outer) |limit| limit.meet(inner) else inner;
+}
+
+/// **What something that grows with its content has for it**: the whole pixels `raw` is
+/// wide, which is what its lines were counted in (`sizeOf`). Where it stands it can be
+/// drawn one wider (`rect`); with that one more a line would break later than it was
+/// counted, and the box have a line of nothing.
+fn roomIn(raw: Rect, rect: Rect) Rect {
+    return .{ .x = rect.x, .y = raw.y, .w = @min(@floor(raw.w), rect.w), .h = raw.h };
 }
 
 /// The padded box of `raw`, on whole pixels and inside `rect`.

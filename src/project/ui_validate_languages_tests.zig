@@ -130,6 +130,25 @@ test "project.ui_validate: once a game has another language, the words written i
     );
 }
 
+test "project.ui_validate: once a game has another language, the words written in its conversations, films and quests are named" {
+    const story = [_]kit_mod.File{
+        // Somebody plays each of them.
+        .{ .path = "scenes/main.json", .text = kit_mod.gameScene("\"Variables\":{\"vars\":[{\"name\":\"gold\"}]},\"Label\":{\"text\":\"@find\"},\"Timeline\":{\"file\":\"timelines/dawn.timeline.json\"}," ++
+            "\"Talk\":{\"file\":\"talks/gate.talk.json\"},\"Quests\":{\"quests\":[{\"name\":\"harbour\",\"state\":\"on\"}]}") },
+        .{ .path = "talks/gate.talk.json", .text = "{\"speakers\":[{\"id\":\"guard\",\"name\":\"Mira\"}],\"lines\":[{\"who\":\"guard\",\"say\":\"Nobody goes through.\"},{\"who\":\"guard\",\"say\":\"@quit\",\"choices\":[{\"say\":\"Why?\",\"go\":\"end\"},{\"say\":\"@quit\",\"go\":\"end\"}]}]}" },
+        .{ .path = "timelines/dawn.timeline.json", .text = "{\"length\":3,\"lines\":[{\"at\":0,\"text\":\"Morning.\"},{\"at\":1,\"text\":\"@quit\"}]}" },
+        .{ .path = "quests/harbour.quest.json", .text = "{\"title\":\"To the harbour\",\"steps\":[{\"text\":\"@quit\",\"on\":\"gate_open\"}]}" },
+    };
+    try expectSaid(&story, "");
+    try expectSaid(&(story ++ .{
+        kit_mod.File{ .path = "strings.de.json", .text = "{\"buy\":\"{item.name} f\u{FC}r {item.price:,} Gold kaufen\",\"find\":\"Finde die {gold} [b]M\u{FC}nzen[/b]\",\"quit\":\"Ende\",\"talk.go_on\":\"{keys}: weiter\",\"quest.done\":\"Geschafft\",\"touch.skip\":\"Weiter\"}" },
+    }),
+        \\timelines/dawn.timeline.json: words are written in the file itself, where no translation reaches them: "Morning.". Put each line in strings.json and write its key in its place, like "@guard.halt"
+        \\talks/gate.talk.json: words are written in the file itself, where no translation reaches them: "Nobody goes through.", "Why?". Put each line in strings.json and write its key in its place, like "@guard.halt"
+        \\quests/harbour.quest.json: words are written in the file itself, where no translation reaches them: "To the harbour". Put each line in strings.json and write its key in its place, like "@guard.halt"
+    );
+}
+
 test "project.ui_validate: a choice of language that offers none, or one there is not" {
     const de = kit_mod.File{ .path = "strings.de.json", .text = "{\"buy\":\"{item.name} f\u{FC}r {item.price}\",\"find\":\"[b]Finde[/b] {gold}\",\"quit\":\"Ende\"}" };
     try expectSaid(&.{ de, .{ .path = "ui/page.json", .text = screen ++

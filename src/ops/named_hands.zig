@@ -441,7 +441,7 @@ const Named = struct {
         if (self.session.screens.popupIn()) |open| if (!found.node().over) {
             return self.refuse("a list or a menu is open over {s}, and the next press is for that: choose a line of it by what it says, or t.press(\"ui_back\")", .{open.name()});
         };
-        if (!instance.takesPointer()) return self.refuse("the screen {s} takes no pointer (\"interactive\": \"none\"), so nothing on it can be pressed", .{instance.name()});
+        if (!instance.takesPointer() and !instance.asks) return self.refuse("the screen {s} takes no pointer (\"interactive\": \"none\"), so nothing on it can be pressed", .{instance.name()});
         if (target.along) |share| return self.alongOf(found, target, share);
         for (places) |place| {
             const at = pointIn(self.seenOf(found.node()), place);
@@ -473,7 +473,7 @@ const Named = struct {
                 return try std.fmt.allocPrint(self.arena, "a press on \"{s}\" does nothing: it is a {s}{s}, and neither it nor what it is in can be pressed", .{ name, found.node().kind.componentName(), if (found.node().kind == .model) " that is not turnable" else "" });
             },
         };
-        if (use != .drop and isWithin(nodes, index, taker)) return null;
+        if (use != .drop and (isWithin(nodes, index, taker) or buttonUnder(nodes, index) == taker)) return null;
         // Over a button in a panel the pointer is over the panel.
         if (use == .point and isWithin(nodes, taker, index)) return null;
         const does = if (use == .drop) "is what a thing let go there comes to" else "takes the press";
@@ -888,10 +888,33 @@ fn isWithin(nodes: []const Node, index: usize, taker: usize) bool {
     return nodes[taker].entity == nodes[index].entity and nodes[taker].row == nodes[index].row and nodes[index].part == .none;
 }
 
-/// What has the focus when a pad has come to it: itself, or what it stands in.
+/// The button that something lies on without being in it: the words of a conversation's
+/// answer, in a box of their own over it. Both are in one box of the screen, and all of
+/// it is over the button.
+fn buttonUnder(nodes: []const Node, index: usize) ?usize {
+    const words = nodes[index].rect;
+    var inside = index;
+    while (nodes[inside].parent) |box| : (inside = box) {
+        // What fills the screen itself is a backdrop, not a button with words.
+        if (nodes[box].parent == null) return null;
+        var place = inside;
+        while (place > box + 1) {
+            place -= 1;
+            const node = &nodes[place];
+            if (!node.focusable or node.parent != box) continue;
+            const under = node.rect;
+            if (words.x >= under.x - 1 and words.y >= under.y - 1 and words.right() <= under.right() + 1 and words.bottom() <= under.bottom() + 1) return place;
+        }
+    }
+    return null;
+}
+
+/// What has the focus when a pad has come to it: itself, what it stands in, or the button
+/// it lies on.
 fn stopOf(nodes: []const Node, index: usize) ?usize {
     var at: ?usize = index;
     while (at) |place| : (at = nodes[place].parent) if (nodes[place].focusable) return place;
+    if (buttonUnder(nodes, index)) |place| return place;
     // The first thing in a box that is no stop itself.
     for (nodes[index + 1 ..], index + 1..) |*node, place| {
         if (node.depth <= nodes[index].depth) return null;

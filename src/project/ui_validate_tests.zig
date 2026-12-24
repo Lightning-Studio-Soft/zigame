@@ -206,6 +206,90 @@ test "a Bar source that names nothing real is an error, in every shape" {
     }
 }
 
+/// The findings with `old` in a screen's file changed for `"key": "value"`, and
+/// the file put back; the caller frees them.
+fn runWith(fixture: *Fixture, file: []const u8, old: []const u8, key: []const u8, value: []const u8) ![]ui_validate.Diagnostic {
+    const screen = try fixture.project.readFile(allocator, file, 1 << 20);
+    defer allocator.free(screen);
+    const new = try std.fmt.allocPrint(allocator, "\"{s}\": \"{s}\"", .{ key, value });
+    defer allocator.free(new);
+    const changed = try std.mem.replaceOwned(u8, allocator, screen, old, new);
+    defer allocator.free(changed);
+    try expect(!std.mem.eql(u8, screen, changed));
+    try fixture.project.writeFile(file, changed);
+    defer fixture.project.writeFile(file, screen) catch {};
+    return fixture.run();
+}
+
+test "a bar may show what the running game answers: how far a quest is, and the player's options" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.project.writeFile("quests/lamp.quest.json", "{ \"title\": \"The lamp\", \"steps\": [ { \"text\": \"Buy oil\" } ] }");
+    for ([_]struct { source: []const u8, finding: ?[]const u8 }{
+        .{ .source = "{quest.progress}", .finding = null },
+        .{ .source = "{quest.step}", .finding = null },
+        .{ .source = "{quest.lamp.steps.2.count}", .finding = null },
+        .{ .source = "{setting.volume.music}", .finding = null },
+        .{ .source = "{setting.fullscreen}", .finding = null },
+        .{ .source = "{quest.title}", .finding = "reads \"{quest.title}\", which is words, not a number" },
+        .{ .source = "{quest.progres}", .finding = "reads \"{quest.progres}\", and a quest has no such name (title, text, state, progress, step or steps.1, and of a step state, count, to or progress)" },
+        .{ .source = "{quest.lantern.progress}", .finding = "reads \"{quest.lantern.progress}\", and there is no quests/lantern.quest.json" },
+        .{ .source = "{setting.brightness}", .finding = "declares no variable" },
+    }) |case| {
+        const list = try runWith(&fixture, "ui/hud.json", "\"source\": \"{coins}\"", "source", case.source);
+        defer fixture.free(list);
+        try expectOnly(list, case.source, case.finding);
+    }
+}
+
+test "a text that names a quest nobody has, or a word a quest does not have, says so" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.project.writeFile("quests/lamp.quest.json", "{ \"title\": \"The lamp\", \"steps\": [ { \"text\": \"Buy oil\" } ] }");
+    try fixture.table.set("goal", "Now: {quest.lantern.step}");
+    for ([_]struct { words: []const u8, finding: ?[]const u8 }{
+        .{ .words = "{quest.title}: {quest.step} ({quest.step.progress})", .finding = null },
+        .{ .words = "{quest.lamp.title}, {coins} coins", .finding = null },
+        .{ .words = "{{quest.nothing}", .finding = null },
+        .{ .words = "Now {quest.steps}", .finding = "reads \"{quest.steps}\", and a quest has no such name" },
+        .{ .words = "@goal", .finding = "reads \"{quest.lantern.step}\", and there is no quests/lantern.quest.json" },
+    }) |case| {
+        const list = try runWith(&fixture, "ui/title.json", "\"label\": \"Play\"", "label", case.words);
+        defer fixture.free(list);
+        try expectOnly(list, case.words, case.finding);
+    }
+}
+
+test "a variable the game has may be called like something of a quest: it is the game's, and no mistake" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const owner = for (fixture.world.entitiesWith(components.Variables)) |entity| break entity else return error.NoVariables;
+    const table = fixture.world.getComponentMut(owner, components.Variables).?;
+    for ([_][]const u8{ "quest.gold", "quest.title" }) |name| _ = table.declare(name).?;
+    for ([_]struct { words: []const u8, finding: ?[]const u8 }{
+        .{ .words = "{quest.gold} {quest.title} {quest.progress}", .finding = null },
+        .{ .words = "{quest.silver}", .finding = "reads \"{quest.silver}\", and a quest has no such name" },
+    }) |case| {
+        const list = try runWith(&fixture, "ui/title.json", "\"label\": \"Play\"", "label", case.words);
+        defer fixture.free(list);
+        try expectOnly(list, case.words, case.finding);
+    }
+    for ([_][]const u8{ "{quest.gold}", "{quest.title}" }) |source| {
+        const list = try runWith(&fixture, "ui/hud.json", "\"source\": \"{coins}\"", "source", source);
+        defer fixture.free(list);
+        try expectOnly(list, source, null);
+    }
+}
+
+/// One finding that holds `needle`, or none at all.
+fn expectOnly(list: []const ui_validate.Diagnostic, about: []const u8, needle: ?[]const u8) !void {
+    const is_right = if (needle) |words| list.len == 1 and mentions(list, words) else list.len == 0;
+    if (is_right) return;
+    std.debug.print("\"{s}\": expected {s}; got {d}:\n", .{ about, needle orelse "nothing", list.len });
+    for (list) |diagnostic| std.debug.print("  {s}\n", .{diagnostic.message});
+    return error.WrongFindings;
+}
+
 test "a screen file with no Screen root cannot be shown, and check says so" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -426,4 +510,66 @@ test "a Label in the open scene naming a bundled font is told the same" {
     const list = try fixture.run();
     defer fixture.free(list);
     try expect(mentions(list, "names font \"Creepster\", which zigame bundles"));
+}
+
+test "a @key in a time line, a conversation or a quest that strings.json does not have is told by its place" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // One of its times is two hundred digits long, and is told like any other.
+    try fixture.project.writeFile("timelines/intro.timeline.json",
+        \\{ "lines": [ { "at": 1e-200, "text": "@hlat" }, { "at": 1.5, "who": "@guard", "text": "@halt" }, { "at": 1.75, "text": "@hlat" } ] }
+    );
+    try fixture.project.writeFile("talks/guard.talk.json",
+        \\{ "speakers": [ { "id": "guard", "name": "@gaurd" } ],
+        \\  "lines": [ { "who": "guard", "say": "@halt" }, { "say": "@long", "choices": [ { "say": "@bye" } ] } ] }
+    );
+    try fixture.project.writeFile("quests/lamp.quest.json", "{ \"title\": \"@lamp\", \"text\": \"To light @ dusk\", \"steps\": [ { \"text\": \"Buy oil\" }, { \"text\": \"@light\" } ] }");
+    try fixture.table.set("guard", "Guard");
+    try fixture.table.set("halt", "Halt!");
+    try fixture.table.set("light", "Light it");
+    const long: [192]u8 = @splat('x');
+    try fixture.table.set("long", &long);
+
+    const list = try fixture.run();
+    defer fixture.free(list);
+    const expected = [_][2][]const u8{
+        .{ "timelines/intro.timeline.json", "a line is \"@hlat\", and strings.json has no \"hlat\" (did you mean \"@halt\"?)" },
+        .{ "timelines/intro.timeline.json", "the line at 1.75 s is \"@hlat\", and strings.json has no \"hlat\" (did you mean \"@halt\"?)" },
+        .{ "talks/guard.talk.json", "speakers[0].name is \"@gaurd\", and strings.json has no \"gaurd\" (did you mean \"@guard\"?)" },
+        .{ "talks/guard.talk.json", "lines[1].say is \"@long\", which is 192 bytes long in strings.json; at most 191 are shown at once" },
+        .{ "talks/guard.talk.json", "lines[1].choices[0].say is \"@bye\", and strings.json has no \"bye\"" },
+        .{ "quests/lamp.quest.json", "title is \"@lamp\", and strings.json has no \"lamp\"" },
+    };
+    try expectEqual(expected.len, list.len);
+    for (expected, list) |wanted, diagnostic| {
+        try std.testing.expectEqualStrings(wanted[0], diagnostic.path.?);
+        try std.testing.expectEqualStrings(wanted[1], diagnostic.message);
+        try expect(diagnostic.severity == .err);
+    }
+}
+
+test "a button that plays a time line, starts a conversation or a quest nobody has says so" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.project.writeFile("timelines/intro.timeline.json", "{ \"length\": 2 }");
+    const title = try fixture.project.readFile(allocator, "ui/title.json", 1 << 20);
+    defer allocator.free(title);
+    for ([_]struct { do: []const u8, target: []const u8, finding: ?[]const u8 }{
+        .{ .do = "play_timeline", .target = "intro", .finding = null },
+        .{ .do = "play_timeline", .target = "outro", .finding = "PlayButton: Button reaction 1 names the time line \"outro\": no entity with a Timeline is called that, and there is no timelines/outro.timeline.json" },
+        .{ .do = "start_talk", .target = "guard", .finding = "PlayButton: Button reaction 1 names the conversation \"guard\": no entity with a Talk is called that, and there is no talks/guard.talk.json" },
+        .{ .do = "start_quest", .target = "lamp", .finding = "PlayButton: Button reaction 1 names the quest \"lamp\": there is no quests/lamp.quest.json" },
+    }) |case| {
+        const new = try std.fmt.allocPrint(allocator, "\"reactions\": [{{\"on\": \"click\", \"do\": \"{s}\", \"target\": \"{s}\"}}, {{", .{ case.do, case.target });
+        defer allocator.free(new);
+        const at = std.mem.indexOf(u8, title, "\"PlayButton\"") orelse return error.NoPlayButton;
+        const rows = std.mem.indexOfPos(u8, title, at, "\"reactions\"") orelse return error.NoRows;
+        const first = std.mem.indexOfPos(u8, title, rows, "{") orelse return error.NoRows;
+        const changed = try std.mem.concat(allocator, u8, &.{ title[0..rows], new, title[first + 1 ..] });
+        defer allocator.free(changed);
+        try fixture.project.writeFile("ui/title.json", changed);
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expectOnly(list, case.target, case.finding);
+    }
 }

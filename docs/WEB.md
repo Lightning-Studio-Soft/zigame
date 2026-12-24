@@ -397,6 +397,7 @@ Imports are WASI preview 1 and the `"wgpu"` functions; the COMMON contract reser
 | `zigame_web_finger(place u32, down u32)` | a finger is, or is no longer, on the game's picture (`place` 0) or on its touch controls (1). What it presses comes as the pointer's or the virtual pad's; this is for the prompts, which then show what is on the glass. The first call says the screen can be touched, and the player's settings get a page for it |
 | `zigame_web_touch_revision() u32` | moves when `zigame_web_touch` may answer something else: the player changed their controls or their options |
 | `zigame_web_touch() ptr`, `zigame_web_touch_len() u32` | the touch controls as JSON (`src/web/touch.zig`): the stick, each button's label and the Standard Gamepad button, trigger or key-table index it sends, the game's colours; `{"enabled":false}` for `"touch": false` (0 before a start; [Touch controls](#touch-controls)) |
+| `zigame_web_touch_skip() u32` | what the touch controls' Skip button presses now: 0 while no film is on that the player may skip (no button), else a Standard Gamepad button (its index and 1), 101 or 102 for the left or right trigger, or a key (its place in the key table and 1001). Ask before each frame ([Touch controls](#touch-controls)) |
 | `zigame_web_record() i32` | record what the page feeds the game from now on, as `zigame run --record` does (`Replay.recordHostInput`): 0 recording; -1 not started; -2 the game has already stepped (call it before the first frame: a replay starts from the scene as loaded); -3 out of memory |
 | `zigame_web_recording() ptr`, `zigame_web_recording_len() u32` | the recording so far as a `.replay` file, ending with a row of this frame's digest, so `zigame run <dir> --replay <file>` runs to here and checks it (0 when nothing is recording) |
 | `zigame_web_resize(width u32, height u32)` | the canvas is now that many physical pixels (the screens lay out for it) |
@@ -627,6 +628,10 @@ so the page needs no input map and the game no touch code.
   a first touch took on the join screen (docs/PROJECT_FORMAT.md → "The join screen"): a real controller and the overlay play together, and with two players at the
   machine the controllers can be players of their own (docs/PROJECT_FORMAT.md → "Gamepads"). A tap shorter than a frame is held in the
   report until a frame has stepped.
+- **Skip, while a film is on.** The top row then has one button more, first in the row, which
+  presses the film's own `skip_action` (`zigame_web_touch_skip()`, asked before each frame) and
+  goes when the film does or when nobody may skip it (docs/STORY.md → "Skipping"). It says
+  `touch.skip` of `strings.json`, or "Skip".
 - **Multi-touch:** the stick and any buttons at once, each finger tracked by its identifier. A
   touch anywhere else is the game's pointer (a menu's Play). A lifted finger stays where it
   was lifted: a touch's `pointerleave` comes straight after its `pointerup`, before the frame

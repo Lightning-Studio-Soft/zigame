@@ -27,6 +27,7 @@ const components = @import("../components/mod.zig");
 const reactions = @import("../components/reactions.zig");
 const scene_files = @import("../project/scene_files.zig");
 const log_buffer = @import("log_buffer.zig");
+const tick_ops = @import("tick_ops.zig");
 const ui_layout = @import("../ui/layout.zig");
 const procgen_ops = @import("procgen_ops.zig");
 
@@ -129,7 +130,7 @@ pub fn loadAdditive(session: *Session, path: []const u8) api.Error!usize {
             error.TooManyChildren => fail("load_scene: a parent has too many children", path, error.InvalidJson),
         };
     };
-    if (session.play_state != .stopped) play_ops.noteStartVariables(session);
+    if (session.play_state != .stopped) play_ops.noteStartOfLevel(session);
     session.event_log.recordFmt(.scene_load, null, "", "{{\"path\":{f},\"entities\":{d},\"mode\":\"additive\"}}", .{ std.json.fmt(path, .{}), added });
     log.info("scene loaded additively: {s} ({d} entities)", .{ path, added });
     return added;
@@ -151,7 +152,7 @@ pub fn unload(session: *Session, requested: []const u8) api.Error!void {
         const promoted = PathBuffer.of(session.scene_set.scenes[0].getPath());
         try session.rememberScenePath(promoted.slice());
     }
-    if (session.play_state != .stopped) play_ops.noteStartVariables(session);
+    if (session.play_state != .stopped) play_ops.noteStartOfLevel(session);
     session.event_log.recordFmt(.scene_load, null, "", "{{\"path\":{f},\"entities\":{d},\"mode\":\"unload\"}}", .{ std.json.fmt(path.slice(), .{}), gone });
     log.info("scene unloaded: {s} ({d} entities)", .{ path.slice(), gone });
 }
@@ -465,7 +466,7 @@ pub fn perform(session: *Session, request: *const reactions.SceneRequest) bool {
 /// editor's preview, `zigame run` and every screenshot draw it in front of
 /// the world, the HUD and every screen alike.
 pub fn fadeNode(session: *const Session, width: u32, height: u32) ?ui_layout.Node {
-    const fade = session.sceneFade();
+    const fade = tick_ops.curtain(session);
     if (fade.alpha <= 0) return null;
     const alpha = std.math.clamp(fade.alpha, 0, 1) * std.math.clamp(fade.color[3], 0, 1);
     return .{

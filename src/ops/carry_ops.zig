@@ -322,7 +322,7 @@ fn finish(self: *Session) void {
 }
 
 /// Nothing is in the hand any more, and nobody is told.
-fn letGo(self: *Session) void {
+pub fn letGo(self: *Session) void {
     finish(self);
     self.screen_state.hand.reset();
 }

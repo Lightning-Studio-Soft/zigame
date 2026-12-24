@@ -6,6 +6,7 @@ const components = @import("../components/mod.zig");
 const kit_mod = @import("screen_test_kit.zig");
 const layout = @import("../ui/layout.zig");
 const player_ops = @import("player_ops.zig");
+const timeline_control = @import("../story/timeline_control.zig");
 const ui = @import("../ui/mod.zig");
 
 const Kit = kit_mod.Kit;
@@ -388,4 +389,24 @@ test "ops.carry: a window that goes away takes what is in the hand with it, and 
     try expectRows(&kit, "worn", "name", "- -");
     try kit.step(1);
     try expectRows(&kit, "worn", "name", "Sword -");
+}
+
+test "ops.carry: a film takes the windows it hides out of the player's hands, with what is in them, and gives them back" {
+    var kit = try open(&.{ "bag", "hero" });
+    defer kit.deinit();
+    try pull(&kit, bagRow(0), wornRow(0));
+    try expect(carry_ops.isCarrying(kit.session));
+    const film = try kit.film();
+    try expect(!carry_ops.isCarrying(kit.session));
+    try letGo(&kit, wornRow(0));
+    // Nobody works a window that is not seen.
+    try drag(&kit, bagRow(1), wornRow(1));
+    try expect(!carry_ops.isCarrying(kit.session) and kit.shown("bag"));
+    try expectRows(&kit, "bag", "name", "Sword Boots Arrow -");
+    try expectRows(&kit, "worn", "name", "- -");
+    timeline_control.stop(&kit.session.world, film);
+    try kit.step(2);
+    try drag(&kit, bagRow(1), wornRow(1));
+    try expectRows(&kit, "bag", "name", "Sword - Arrow -");
+    try expectRows(&kit, "worn", "name", "- Boots");
 }

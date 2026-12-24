@@ -427,6 +427,15 @@ pub const AudioEngine = struct {
     /// Where the listener was last frame, for its own Doppler velocity.
     last_listener: math.Vec = math.vec3_zero,
     has_last_listener: bool = false,
+    /// Hear from this entity instead of the `AudioListener`'s own, whose volume
+    /// still counts: the camera of a film (`ops/story_ops.zig`). Null is the
+    /// listener itself.
+    ears: ?Entity = null,
+    /// Who was heard from last.
+    heard_from: Entity = null_entity,
+    /// Many steps are run at once to catch up (the rest of a skipped film):
+    /// what they fire is not heard.
+    hushed: bool = false,
     sounds: std.AutoHashMapUnmanaged(Entity, SoundRecord) = .empty,
     /// The world's `write_revision` when `update` last ran: a sound or a
     /// music player kept for an id born after it is the old entity's
@@ -957,9 +966,12 @@ pub const AudioEngine = struct {
         for (world.entitiesWith(AudioListener)) |entity| {
             const listener = (world.getComponent(entity, AudioListener) orelse continue).*;
             if (!listener.active) continue;
+            const heard_from = if (self.ears) |ears| (if (world.isAlive(ears)) ears else entity) else entity;
+            if (heard_from != self.heard_from) self.forgetMotion();
+            self.heard_from = heard_from;
             // The listener's WORLD transform: a listener parented to the
             // player's head has to travel with it.
-            const transform: Transform = world_matrices.transformOf(world, entity);
+            const transform: Transform = world_matrices.transformOf(world, heard_from);
             const position = transform.position;
             self.listener_position = position;
             self.listener_entity = entity;
@@ -984,6 +996,12 @@ pub const AudioEngine = struct {
         self.listener_position = math.vec3_zero;
         self.listener_entity = null_entity;
         return false;
+    }
+
+    /// The ears are about to be somewhere else at once, or already are (a cut
+    /// of a film): the way there is no speed, so nothing heard bends in pitch.
+    pub fn forgetMotion(self: *AudioEngine) void {
+        self.has_last_listener = false;
     }
 
     /// Whether the entity has a place in the world at all: its own
@@ -1207,7 +1225,7 @@ pub const AudioEngine = struct {
     /// This is `zigame.audio.play` / `play_at` in Lua. Failures are logged
     /// (once per clip) and swallowed.
     pub fn playOneShot(self: *AudioEngine, clip: []const u8, options: OneShotOptions) u32 {
-        if (clip.len == 0) return 0;
+        if (clip.len == 0 or self.hushed) return 0;
         self.reapOneShots();
         self.makeRoom();
         if (self.rerun.claim(clip, self.next_handle)) |playing| return self.takeUp(playing, options);

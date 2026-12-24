@@ -493,6 +493,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\- `assets/` — models, pictures, sounds and fonts, by project-relative path.
         \\- `prefabs/*.json` — a scene file with ONE root, used as instances (recipe **prefabs**).
         \\- `ui/*.json` — screens: a scene file with a `Screen` root (recipe **screens**).
+        \\- `talks/*.talk.json`, `quests/*.quest.json`, `timelines/*.timeline.json` — conversations,
+        \\  quests and films (recipe **story**).
         \\- `packages/<name>/` — shared behaviours and prefabs pinned in `project.json`
         \\  (`add_package`, `list_packages`); tune them through their Script fields, never edit them.
         \\- `tools/*.lua` — tools this project gives YOU (`.zigame/SCRIPTING.md`, "Project tools");

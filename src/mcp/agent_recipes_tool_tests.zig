@@ -478,6 +478,35 @@ test "the first-look recipe, run as printed: the fox walks into a mushroom and t
     }
 }
 
+test "the story recipe, run as printed: the guard is talked to, the gate opens in a film, the quest has its first step and check has nothing to say" {
+    var fresh = try Fresh.init("Story");
+    defer fresh.deinit();
+    var last = std.StringHashMap([]const u8).init(allocator);
+    defer last.deinit();
+    try runRecipe(&fresh, recipes.find("story") orelse return error.RecipeMissing, &last);
+    // One drive: talked to, asked, answered, filmed, and back.
+    const drive = try lastReply(&last, "play_look");
+    for ([_][]const u8{ "talk_start", "talk_choice", "quest_start", "timeline_start", "gate_open", "quest_step", "timeline_end", "[0, 4.6, 0]", "\"off\"" }) |needle| {
+        if (std.mem.indexOf(u8, drive, needle) == null) {
+            std.debug.print("the story recipe's drive has no {s}: {s}\n", .{ needle, drive });
+            return error.StoryNotTold;
+        }
+    }
+    const files = try lastReply(&last, "get_timeline");
+    for ([_][]const u8{ "timelines/gate.timeline.json", "talks/gate.talk.json", "quests/harbour.quest.json", "Guard" }) |needle| {
+        if (std.mem.indexOf(u8, files, needle) == null) {
+            std.debug.print("get_timeline does not name {s}: {s}\n", .{ needle, files });
+            return error.StoryFileMissing;
+        }
+    }
+    var checked = try std.json.parseFromSlice(std.json.Value, allocator, try lastReply(&last, "check"), .{});
+    defer checked.deinit();
+    for (checked.value.object.get("diagnostics").?.array.items) |diagnostic| {
+        std.debug.print("the story recipe's check: {f}\n", .{std.json.fmt(diagnostic, .{})});
+        return error.CheckNotClean;
+    }
+}
+
 /// The lowest-id entity called `name`.
 fn recipeEntity(world: *const world_mod.World, name: []const u8) ?world_mod.Entity {
     var iterator = world.entityIterator();
