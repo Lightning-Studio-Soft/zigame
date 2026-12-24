@@ -555,6 +555,8 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
         return;
     };
     const before: ?*planet.Instance = if (gone_on) |existing| planet.Registry.hold(existing) else null;
+    // The one before may go with it.
+    const window = if (set) |found| (if (found.made) found.window else found.window.hold()) else null;
     const instance = session.procgen.registry.create(entity, graph, spec, .{
         .pool = session.procgen.poolOf(session),
         // The workers' memory: the Session's own counts for one thread.
@@ -563,12 +565,12 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
         .io = session.io,
     }, signature) catch |err| {
         log.warn("entity {d}: no world ({s})", .{ entity, @errorName(err) });
-        if (set) |found| found.drop();
+        if (window) |held| held.destroy();
         if (before) |held| session.procgen.registry.letGo(held);
         return;
     };
     if (set) |found| {
-        instance.window = found.window;
+        instance.window = window;
         instance.terrain = found.terrain;
     }
     instance.setFallbackMaterial(material);
