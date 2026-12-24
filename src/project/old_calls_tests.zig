@@ -114,7 +114,7 @@ test "old_ways calls: a rule that names a tool by an old name is written anew" {
     try expectEqualStrings(rules, try old_names.rewrite(arena, rules, own));
 }
 
-test "old_ways calls: a tool that Codex's or Gemini CLI's settings name by an old name is listed, and stays" {
+test "old_ways calls: a tool that the settings of another agent CLI name by an old name is listed, and stays" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -144,6 +144,10 @@ test "old_ways calls: a tool that Codex's or Gemini CLI's settings name by an ol
         \\[[rule]]
         \\toolName = "mcp__zigame__advance_frames"
         },
+        .{ .lines = &.{ "1: " ++ said, "2: " ++ said }, .text =
+        \\{ "mcpServers": { "zigame": { "command": "zigame", "disabledTools": ["advance_frames"] } },
+        \\  "asks": { "PreToolUse": [{ "matcher": "call_mcp_tool|mcp_zigame_advance_frames", "hooks": [] }] } }
+        },
         // Another server's, in a file that never names zigame.
         .{ .lines = &.{}, .text = "enabled_tools = [\"advance_frames\"]\n" },
         .{ .lines = &.{}, .text = "prompt = \"With zigame, advance_frames plays on.\"\n" },
@@ -153,8 +157,8 @@ test "old_ways calls: a tool that Codex's or Gemini CLI's settings name by an ol
         for (found) |one| try expectEqualStrings(old_calls.left_others_rule, one.left);
         try expectEqualStrings(file.text, try old_names.rewrite(arena, file.text, found));
     }
-    for ([_][]const u8{ ".codex/config.toml", ".gemini/settings.json", ".gemini/policies/zigame.toml" }) |path| try expect(old_calls.isOthersRules(path));
-    for ([_][]const u8{ ".claude/settings.json", "scripts/.codex/config.toml", ".codexrc" }) |path| try expect(!old_calls.isOthersRules(path));
+    for ([_][]const u8{ ".codex/config.toml", ".gemini/settings.json", ".gemini/policies/zigame.toml", ".agents/hooks.json", ".agent/mcp_config.json", "_agents/agents/tester.md", "_agent/plugins/helper/mcp_config.json" }) |path| try expect(old_calls.isOthersRules(path));
+    for ([_][]const u8{ ".claude/settings.json", "scripts/.codex/config.toml", ".codexrc", ".agents", ".agents.md", "scripts/.agents/hooks.json" }) |path| try expect(!old_calls.isOthersRules(path));
 }
 
 test "old_ways calls: today nothing is looked for" {

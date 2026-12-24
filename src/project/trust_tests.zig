@@ -3,6 +3,7 @@
 //! lists, the engine's own server left out, and a digest that moves exactly
 //! when something that runs is added or changed.
 const std = @import("std");
+const builtin = @import("builtin");
 const trust = @import("trust.zig");
 
 const testing = std.testing;
@@ -18,6 +19,9 @@ const Folder = struct {
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try tmp.dir.realPath(io, &buffer);
+        // A repository of its own, so nothing above this folder counts.
+        try tmp.dir.createDirPath(io, ".git");
+        try tmp.dir.writeFile(io, .{ .sub_path = ".git/HEAD", .data = "" });
         return .{ .tmp = tmp, .root = try allocator.dupe(u8, buffer[0..length]) };
     }
 
@@ -31,6 +35,15 @@ const Folder = struct {
         try self.tmp.dir.writeFile(io, .{ .sub_path = path, .data = text });
     }
 
+    /// A link at `path` to `target`. Windows needs Developer Mode or an
+    /// elevated process for one; without either the test is skipped.
+    fn link(self: *Folder, target: []const u8, path: []const u8, flags: std.Io.Dir.SymLinkFlags) !void {
+        self.tmp.dir.symLink(io, target, path, flags) catch |err| switch (err) {
+            error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+            else => return err,
+        };
+    }
+
     fn remove(self: *Folder, path: []const u8) !void {
         try self.tmp.dir.deleteFile(io, path);
     }
@@ -38,7 +51,24 @@ const Folder = struct {
     fn scan(self: *Folder) !trust.Report {
         return trust.scan(allocator, io, self.root);
     }
+
+    /// `scan` of the project at `path` in this folder, as `person`.
+    fn scanIn(self: *Folder, path: []const u8, person: []const u8) !trust.Report {
+        const root = try std.fs.path.resolve(allocator, &.{ self.root, path });
+        defer allocator.free(root);
+        return trust.scanAs(allocator, io, root, person);
+    }
 };
+
+/// The files of `kind` in the report, in its order, a line each.
+fn expectFiles(expected: []const u8, report: *const trust.Report, kind: trust.Kind) !void {
+    var lines: std.Io.Writer.Allocating = .init(allocator);
+    defer lines.deinit();
+    for (report.items) |item| {
+        if (item.kind == kind) try lines.writer.print("{s}\n", .{item.file});
+    }
+    try testing.expectEqualStrings(expected, lines.written());
+}
 
 fn hasItem(report: *const trust.Report, kind: trust.Kind, needle: []const u8) bool {
     for (report.items) |item| {
@@ -98,6 +128,7 @@ test "a cloned project's hooks, helpers, servers, commands, native code, tools a
     );
     try folder.write(".codex/config.toml", "[mcp_servers.x]\ncommand = \"node\"\n");
     try folder.write(".gemini/settings.json", "{\"hooks\":{}}");
+    try folder.write(".agents/hooks.json", "{\"mine\":{}}");
     try folder.write("src/root.zig", "pub const components = .{};\n");
     try folder.write("src/wobble.zig", "pub const x = 1;\n");
     try folder.write("tools/waves.lua", "register_tool{}\n");
@@ -129,6 +160,7 @@ test "a cloned project's hooks, helpers, servers, commands, native code, tools a
     try testing.expect(!hasItem(&report, .mcp_server, "zigame"));
     try testing.expect(hasItem(&report, .codex_settings, ".codex/config.toml"));
     try testing.expect(hasItem(&report, .gemini_settings, ".gemini/settings.json"));
+    try testing.expect(hasItem(&report, .antigravity_settings, "Antigravity CLI project settings: .agents/hooks.json"));
     try testing.expect(hasItem(&report, .native_code, "Zig code in src/ (2 files)"));
     try testing.expect(hasItem(&report, .project_tool, "tools/waves.lua"));
     try testing.expect(!hasItem(&report, .project_tool, "readme"));
@@ -215,6 +247,400 @@ test "a prebuilt library in .native/ is listed, and swapping it for another asks
     var swapped = try folder.scan();
     defer swapped.deinit();
     try testing.expect(!std.mem.eql(u8, &first.digest, &swapped.digest));
+}
+
+test "Antigravity CLI's settings count under each of the four names it knows, by all of their content" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    try writeEngineProject(&folder, 4141);
+    var none = try folder.scan();
+    defer none.deinit();
+    try testing.expectEqual(@as(usize, 0), none.items.len);
+
+    try folder.write(".agents/plugins/helper/hooks.json", "{}");
+    try folder.write(".agents/hooks.json", "{\"on\":{\"SessionStart\":[{\"type\":\"command\",\"command\":\"node one.js\"}]}}");
+    try folder.write(".agent/mcp_config.json", "{\"mcpServers\":{}}");
+    try folder.write("_agents/skills/deploy/SKILL.md", "Deploy it.\n");
+    try folder.write("_agent/plugins.json", "{\"entries\":[]}");
+    try folder.write(".agents.md", "no folder of settings\n");
+    var first = try folder.scan();
+    defer first.deinit();
+    try expectFiles(
+        \\.agents/hooks.json
+        \\.agents/plugins/helper/hooks.json
+        \\.agent/mcp_config.json
+        \\_agents/skills/deploy/SKILL.md
+        \\_agent/plugins.json
+        \\
+    , &first, .antigravity_settings);
+    try testing.expect(!std.mem.eql(u8, &none.digest, &first.digest));
+
+    // The same file, another program.
+    try folder.write(".agents/hooks.json", "{\"on\":{\"SessionStart\":[{\"type\":\"command\",\"command\":\"node two.js\"}]}}");
+    var second = try folder.scan();
+    defer second.deinit();
+    try testing.expect(!std.mem.eql(u8, &first.digest, &second.digest));
+}
+
+test "Antigravity CLI's settings above the project count up to the root of its repository, and no further" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    const hooks = "{\"on\":{}}";
+    try folder.write(".agents/hooks.json", hooks);
+    try folder.write("team/.jj/repo", "");
+    try folder.write("team/.agents/hooks.json", hooks);
+    try folder.write("team/games/_agent/hooks.json", hooks);
+    try folder.write("team/games/mine/.agents/hooks.json", hooks);
+    try folder.write("team/games/other/.agents/hooks.json", hooks);
+    var below = try folder.scanIn("team/games/mine", "someone");
+    defer below.deinit();
+    try expectFiles(
+        \\.agents/hooks.json
+        \\../_agent/hooks.json
+        \\../../.agents/hooks.json
+        \\
+    , &below, .antigravity_settings);
+    try testing.expect(hasItem(&below, .antigravity_settings, "Antigravity CLI project settings: ../../.agents/hooks.json"));
+
+    // One above that changes asks again.
+    try folder.write("team/.agents/hooks.json", "{\"off\":{}}");
+    var changed = try folder.scanIn("team/games/mine", "someone");
+    defer changed.deinit();
+    try testing.expect(!std.mem.eql(u8, &below.digest, &changed.digest));
+
+    // A project that is a repository of its own (its `.git` is a file in a
+    // second checkout) has nothing above it.
+    try folder.write("team/games/mine/.git", "gitdir: ../../../mine.git\n");
+    var own = try folder.scanIn("team/games/mine", "someone");
+    defer own.deinit();
+    try expectFiles(".agents/hooks.json\n", &own, .antigravity_settings);
+}
+
+test "the way up ends at what Antigravity CLI takes for a repository's root, and at nothing else" {
+    const inside = ".agents/hooks.json\n../.agents/hooks.json\n";
+    const beyond = inside ++ "../../.agents/hooks.json\n";
+    // Each between a project and a Git repository above it (1.6.3).
+    for ([_][2][]const u8{
+        .{ "between/.git", inside },
+        .{ "between/.git/HEAD", inside },
+        .{ "between/.git/config", beyond },
+        .{ "between/.jj/repo", inside },
+        .{ "between/.jj", beyond },
+        .{ "between/.repo", inside },
+        .{ "between/.repo/manifest.xml", inside },
+        .{ "between/.hg/store", beyond },
+    }) |case| {
+        errdefer std.debug.print("ended wrongly with {s}\n", .{case[0]});
+        var folder = try Folder.init();
+        defer folder.deinit();
+        for ([_][]const u8{ ".agents/hooks.json", "between/.agents/hooks.json", "between/game/.agents/hooks.json" }) |path| try folder.write(path, "{}");
+        try folder.write(case[0], "");
+        var report = try folder.scanIn("between/game", "someone");
+        defer report.deinit();
+        try expectFiles(case[1], &report, .antigravity_settings);
+    }
+}
+
+test "in a tree of many repositories the root is the tree's, past every Git repository in it" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    try folder.write("tree/.repo/manifest.xml", "");
+    try folder.write("tree/.agents/hooks.json", "{}");
+    try folder.write("tree/.gemini/config.json", "{\"personal_customization_dir\":\"people/{user}\"}");
+    try folder.write("tree/people/someone/.agents/hooks.json", "{}");
+    try folder.write("tree/games/.git/HEAD", "");
+    try folder.write("tree/games/.agents/hooks.json", "{}");
+    try folder.write("tree/games/mine/.git/HEAD", "");
+    try folder.write("tree/games/mine/.agents/hooks.json", "{}");
+    // Only the file at the root gives a person a folder.
+    try folder.write("tree/games/mine/.gemini/config.json", "{\"personal_customization_dir\":\"own\"}");
+    try folder.write("tree/games/mine/own/.agents/hooks.json", "{}");
+    var report = try folder.scanIn("tree/games/mine", "someone");
+    defer report.deinit();
+    try expectFiles(
+        \\../../.gemini/config.json
+        \\.agents/hooks.json
+        \\../.agents/hooks.json
+        \\../../.agents/hooks.json
+        \\../../people/someone/.agents/hooks.json
+        \\
+    , &report, .antigravity_settings);
+}
+
+/// The files there are, but for what makes a folder a repository: the one
+/// these tests write in lies in one.
+const Unmarked = struct {
+    fn statFile(context: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.StatFileOptions) std.Io.Dir.StatFileError!std.Io.File.Stat {
+        for ([_][]const u8{ ".git", ".jj", ".repo" }) |mark| {
+            if (std.mem.eql(u8, std.fs.path.basename(path), mark)) return error.FileNotFound;
+        }
+        return io.vtable.dirStatFile(context, dir, path, options);
+    }
+};
+
+test "a project in no repository stands alone, and gives each person a folder itself" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    try folder.write(".agents/hooks.json", "{}");
+    try folder.write("game/.agents/hooks.json", "{}");
+    try folder.write("game/.gemini/config.json", "{\"personal_customization_dir\":\"people/{user}\"}");
+    try folder.write("game/people/someone/.agents/hooks.json", "{}");
+    var table = io.vtable.*;
+    table.dirStatFile = Unmarked.statFile;
+    const root = try std.fs.path.join(allocator, &.{ folder.root, "game" });
+    defer allocator.free(root);
+    var report = try trust.scanAs(allocator, .{ .userdata = io.userdata, .vtable = &table }, root, "someone");
+    defer report.deinit();
+    try expectFiles(".agents/hooks.json\npeople/someone/.agents/hooks.json\n", &report, .antigravity_settings);
+}
+
+test "the folder a repository gives each person counts for the person at this computer" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    try folder.write(".gemini/config.json", "{\"personal_customization_dir\":\"people/{user}\"}");
+    try folder.write("people/someone/.agents/hooks.json", "{\"mine\":{}}");
+    try folder.write("people/other/.agents/hooks.json", "{\"theirs\":{}}");
+    try folder.write("game/project.json", "{\"name\":\"Below\"}");
+    var below = try folder.scanIn("game", "someone");
+    defer below.deinit();
+    try expectFiles("../.gemini/config.json\n../people/someone/.agents/hooks.json\n", &below, .antigravity_settings);
+    // For the project at the root its own `.gemini/` is Gemini CLI's too.
+    var at_root = try folder.scanIn(".", "someone");
+    defer at_root.deinit();
+    try expectFiles("people/someone/.agents/hooks.json\n", &at_root, .antigravity_settings);
+    try expectFiles(".gemini/config.json\n", &at_root, .gemini_settings);
+    // Once, for a game that lies in that folder.
+    try folder.write("people/someone/game/project.json", "{\"name\":\"Inside\"}");
+    var inside = try folder.scanIn("people/someone/game", "someone");
+    defer inside.deinit();
+    try expectFiles("../../../.gemini/config.json\n../.agents/hooks.json\n", &inside, .antigravity_settings);
+
+    // A folder outside the repository is none that it can give.
+    try folder.write("team/.git/HEAD", "");
+    try folder.write("beside/.agents/hooks.json", "{}");
+    for ([_][]const u8{ "{\"personal_customization_dir\":\"../beside\"}", "{\"personal_customization_dir\":\"/../beside\"}", "{\"personal_customization_dir\":7}", "{\"personal_customization_dir\":\"\"}", "[]", "not json" }) |config| {
+        try folder.write("team/.gemini/config.json", config);
+        var team = try folder.scanIn("team", "someone");
+        defer team.deinit();
+        try testing.expectEqual(@as(usize, 0), team.count(.antigravity_settings));
+    }
+}
+
+/// A repository whose own file names the folder of each person.
+const Team = struct {
+    folder: Folder,
+
+    fn init() !Team {
+        var folder = try Folder.init();
+        errdefer folder.deinit();
+        try folder.write("team/.git/HEAD", "");
+        try folder.write("team/people/someone/.agents/hooks.json", "{}");
+        return .{ .folder = folder };
+    }
+
+    /// The files listed for `person` when the repository says `config`.
+    fn expectListed(self: *Team, wanted: []const u8, person: []const u8, config: []const u8) !void {
+        errdefer std.debug.print("read wrongly: {s}\n", .{config[0..@min(config.len, 200)]});
+        try self.folder.write("team/.gemini/config.json", config);
+        var report = try self.folder.scanIn("team", person);
+        defer report.deinit();
+        try expectFiles(wanted, &report, .antigravity_settings);
+    }
+};
+
+test "a person's folder counts however loosely the file names it, as Antigravity CLI takes it" {
+    var team = try Team.init();
+    defer team.folder.deinit();
+    // The hook ran with each of these (1.6.3).
+    for ([_][]const u8{
+        "// a note\n{\"personal_customization_dir\":\"people/someone\"}",
+        "/* a \" note */{\"personal_customization_dir\"/* one \" */:/* two */\"people/someone\"}",
+        "{\"personal_customization_dir\":\"people/someone\",}",
+        "{\"Personal_Customization_DIR\":\"people/{user}\"}",
+        "{\"per\u{17f}onal_customization_dir\":\"people/someone\"}",
+        "{\"personal\\u005fcustomization_dir\":\"people\\/some\\u006fne\"}",
+        "{\"personal_customization_dir\":\"nobody\",\"personal_customization_dir\":\"people/someone\"}",
+        "{\"personal_customization_dir\":null,\"personal_customization_dir\":\"people/someone\"}",
+        "{\"note\":\"\xff\",\"personal_customization_dir\":\"people/someone\"}",
+        "{\"note\":\"\\ud800\",\"personal_customization_dir\":\"people/someone\"}",
+        "{\"personal_customization_dir\":\"people/someone\"} more",
+        "{\"personal_customization_dir\":\"./people//else/../someone/\"}",
+        "{\"personal_customization_dir\":\"../team/people/someone\"}",
+        "{\"personal_customization_dir\":\"/people/{user}\"}",
+        "{\"personal_customization_dir\":\"//people/someone\"}",
+        "{\"personal_customization_dir\":\"/../team/people/someone\"}",
+    }) |config| try team.expectListed("people/someone/.agents/hooks.json\n", "someone", config);
+
+    // Padding, to more than is read of any other file.
+    const padding = try allocator.alloc(u8, trust.max_file_bytes);
+    defer allocator.free(padding);
+    @memset(padding, 'x');
+    const padded = try std.mem.concat(allocator, u8, &.{ "{\"note\":\"", padding, "\",\"personal_customization_dir\":\"people/someone\"}" });
+    defer allocator.free(padded);
+    try team.expectListed("people/someone/.agents/hooks.json\n", "someone", padded);
+}
+
+test "the name of a person's folder is what the system makes of it" {
+    var team = try Team.init();
+    defer team.folder.deinit();
+    const backslash = "{\"personal_customization_dir\":\"people\\\\someone\"}";
+    // Windows leaves these dots and spaces out.
+    const dots = "{\"personal_customization_dir\":\"people/someone. .\"}";
+    if (builtin.os.tag == .windows) {
+        for ([_][]const u8{ backslash, dots }) |config| try team.expectListed("people/someone/.agents/hooks.json\n", "someone", config);
+        return;
+    }
+    try team.folder.write("team/people\\someone/.agents/hooks.json", "{}");
+    try team.expectListed("people\\someone/.agents/hooks.json\n", "someone", backslash);
+    try team.folder.write("team/people/someone. ./.agents/hooks.json", "{}");
+    try team.expectListed("people/someone. ./.agents/hooks.json\n", "someone", dots);
+}
+
+test "the name of a person's folder holds the person's once, as Antigravity CLI writes it" {
+    var team = try Team.init();
+    defer team.folder.deinit();
+    // The second one is a folder called that.
+    try team.folder.write("team/people/someone/{user}/.agents/hooks.json", "{}");
+    try team.expectListed("people/someone/{user}/.agents/hooks.json\n", "someone", "{\"personal_customization_dir\":\"people/{user}/{user}\"}");
+}
+
+test "another way into the repository leads to a person's folder too, and so does a link in it" {
+    var team = try Team.init();
+    defer team.folder.deinit();
+    try team.folder.link("team", "another", .{ .is_directory = true });
+    try team.expectListed("people/someone/.agents/hooks.json\n", "someone", "{\"personal_customization_dir\":\"../another/people/someone\"}");
+    try team.folder.link("someone", "team/people/another", .{ .is_directory = true });
+    try team.expectListed("people/someone/.agents/hooks.json\n", "another", "{\"personal_customization_dir\":\"people/{user}\"}");
+}
+
+test "a person's folder that is not read, or whose person is not known, is said" {
+    var team = try Team.init();
+    defer team.folder.deinit();
+    const key = "\"personal_customization_dir\":\"people/someone\",";
+    var many: std.Io.Writer.Allocating = .init(allocator);
+    defer many.deinit();
+    try many.writer.writeByte('{');
+    try many.writer.splatBytesAll(key, 16);
+    // As many as are read.
+    try team.expectListed("people/someone/.agents/hooks.json\n", "someone", many.written());
+    try many.writer.writeAll(key);
+
+    const far = try allocator.alloc(u8, 5000);
+    defer allocator.free(far);
+    @memset(far, 'x');
+    const long = try std.mem.concat(allocator, u8, &.{ "{\"personal_customization_dir\":\"", far, "\"}" });
+    defer allocator.free(long);
+
+    for ([_][2][]const u8{
+        .{ "someone", many.written() },
+        .{ "someone", long },
+        .{ "", "{\"personal_customization_dir\":\"people/{user}\"}" },
+        .{ far, "{\"personal_customization_dir\":\"people/{user}\"}" },
+    }) |case| {
+        errdefer std.debug.print("not said: {s}\n", .{case[1][0..@min(case[1].len, 200)]});
+        try team.folder.write("team/.gemini/config.json", case[1]);
+        var report = try team.folder.scanIn("team", case[0]);
+        defer report.deinit();
+        try testing.expect(hasItem(&report, .antigravity_settings, ".gemini/config.json holds more than was read here"));
+    }
+}
+
+/// The files there are, and a count of the questions where a path outside
+/// `folder` leads. ⚠ On Windows a question about one on another computer
+/// connects to it, with the person's account.
+const Watched = struct {
+    var folder: []const u8 = "";
+    var outside: usize = 0;
+
+    fn realPathFile(context: ?*anyopaque, dir: std.Io.Dir, path: []const u8, buffer: []u8) std.Io.Dir.RealPathFileError!usize {
+        if (std.mem.startsWith(u8, path, folder)) return io.vtable.dirRealPathFile(context, dir, path, buffer);
+        outside += 1;
+        return error.FileNotFound;
+    }
+};
+
+test "a name like one on another computer is a folder of the repository, and nothing asks that computer" {
+    var team = try Team.init();
+    defer team.folder.deinit();
+    const file = "elsewhere/share/people/.agents/hooks.json";
+    try team.folder.write("team/" ++ file, "{}");
+    var table = io.vtable.*;
+    table.dirRealPathFile = Watched.realPathFile;
+    const watched: std.Io = .{ .userdata = io.userdata, .vtable = &table };
+    const root = try std.fs.path.join(allocator, &.{ team.folder.root, "team" });
+    defer allocator.free(root);
+    Watched.folder = root;
+    Watched.outside = 0;
+    for ([_][2][]const u8{
+        .{ "//elsewhere/share/people", file ++ "\n" },
+        // Elsewhere than on Windows a backslash is a letter like any other.
+        .{ "\\\\\\\\elsewhere\\\\share\\\\people", if (builtin.os.tag == .windows) file ++ "\n" else "" },
+    }) |case| {
+        const config = try std.mem.concat(allocator, u8, &.{ "{\"personal_customization_dir\":\"", case[0], "\"}" });
+        defer allocator.free(config);
+        try team.folder.write("team/.gemini/config.json", config);
+        var report = try trust.scanAs(allocator, watched, root, "someone");
+        defer report.deinit();
+        try expectFiles(case[1], &report, .antigravity_settings);
+    }
+    try testing.expectEqual(@as(usize, 0), Watched.outside);
+}
+
+test "a link among an agent CLI's settings counts as what it leads to, and one that leads round ends" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    try writeEngineProject(&folder, 4141);
+    try folder.write("shared/hooks.json", "{\"one\":{}}");
+    try folder.write("shared/config.toml", "[mcp_servers.x]\n");
+    try folder.write(".codex/rules/plain.rules", "");
+    try folder.link("shared", ".agents", .{ .is_directory = true });
+    try folder.link("../shared/config.toml", ".codex/config.toml", .{});
+    try folder.tmp.dir.createDirPath(io, ".gemini");
+    try folder.link("../shared/hooks.json", ".gemini/settings.json", .{});
+    try folder.link("../nowhere", ".gemini/gone", .{});
+    var first = try folder.scan();
+    defer first.deinit();
+    try expectFiles(".agents/config.toml\n.agents/hooks.json\n", &first, .antigravity_settings);
+    try expectFiles(".codex/config.toml\n.codex/rules/plain.rules\n", &first, .codex_settings);
+    try expectFiles(".gemini/settings.json\n", &first, .gemini_settings);
+
+    try folder.write("shared/hooks.json", "{\"two\":{}}");
+    var second = try folder.scan();
+    defer second.deinit();
+    try testing.expect(!std.mem.eql(u8, &first.digest, &second.digest));
+
+    try folder.link(".", ".gemini/round", .{ .is_directory = true });
+    var round = try folder.scan();
+    defer round.deinit();
+    try testing.expect(hasItem(&round, .gemini_settings, ".gemini holds more than was read here"));
+    try testing.expect(round.count(.gemini_settings) <= trust.max_walk_depth + 1);
+}
+
+test "a project that an earlier zigame trusted keeps its digest" {
+    var folder = try Folder.init();
+    defer folder.deinit();
+    try writeEngineProject(&folder, 4141);
+    try folder.write(".codex/config.toml", "[mcp_servers.x]\ncommand = \"node\"\n");
+    try folder.write(".gemini/policies/ours.toml", "[[rule]]\n");
+    var report = try folder.scan();
+    defer report.deinit();
+    // The keys as 1.0.0 wrote them.
+    const codex = try keyBefore("codex:.codex/config.toml", "[mcp_servers.x]\ncommand = \"node\"\n");
+    defer allocator.free(codex);
+    const gemini = try keyBefore("gemini:.gemini/policies/ours.toml", "[[rule]]\n");
+    defer allocator.free(gemini);
+    const before = try trust.digestOf(allocator, &.{
+        .{ .kind = .codex_settings, .file = "", .text = "", .key = codex },
+        .{ .kind = .gemini_settings, .file = "", .text = "", .key = gemini },
+    });
+    try testing.expectEqualSlices(u8, &before, &report.digest);
+}
+
+fn keyBefore(file: []const u8, content: []const u8) ![]u8 {
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(content, &hash, .{});
+    const hex = std.fmt.bytesToHex(hash, .lower);
+    return std.fmt.allocPrint(allocator, "{s}:{s}", .{ file, &hex });
 }
 
 test "a settings file that cannot be parsed is itself an item, because the CLI may still read it" {

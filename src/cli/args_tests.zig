@@ -1,6 +1,7 @@
 const std = @import("std");
 const args = @import("args.zig");
 const api = @import("../ops/api.zig");
+const agent_api = @import("../agent/api.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -923,20 +924,21 @@ test "update-check takes exactly a directory" {
 }
 
 test "editor --agent takes one of the providers the editor offers, and the help calls none untested" {
-    const codex = try parse(&.{ "editor", "games/demo", "--agent", "codex" });
-    try expectEqualStrings("codex", codex.agent.?);
-    const claude = try parse(&.{ "editor", "games/demo", "--agent", "claude" });
-    try expectEqualStrings("claude", claude.agent.?);
+    for (std.enums.values(agent_api.Provider)) |provider| {
+        const name = @tagName(provider);
+        const chosen = try parse(&.{ "editor", "games/demo", "--agent", name });
+        try expectEqualStrings(name, chosen.agent.?);
+        const model = try parse(&.{ "agent-model", "games/demo", "--agent", name });
+        try expectEqualStrings(name, model.agent.?);
+    }
     const none = try parse(&.{ "editor", "games/demo" });
     try expect(none.agent == null);
     try expectError(error.InvalidOptionValue, parse(&.{ "editor", "games/demo", "--agent", "cursor" }));
-    const gemini = try parse(&.{ "editor", "games/demo", "--agent", "gemini" });
-    try expectEqualStrings("gemini", gemini.agent.?);
-    // The help offers all three alike.
+    // The help offers them all alike.
     var help: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer help.deinit();
     try args.usage(&help.writer);
-    try expect(std.mem.indexOf(u8, help.written(), "--agent claude|codex|gemini") != null);
+    try expectEqual(@as(usize, 2), std.mem.count(u8, help.written(), "[--agent " ++ comptime agent_api.offeredNames("", "|") ++ "]"));
     try expect(std.mem.indexOf(u8, help.written(), "untested") == null);
 }
 

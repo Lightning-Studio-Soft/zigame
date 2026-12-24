@@ -154,6 +154,30 @@ test "captured: a Gemini turn counts its thinking as output, and the cached part
     try expectEqual(@as(u64, 11), usage.output_tokens);
 }
 
+test "captured: an Antigravity turn's input is what was sent, cached or not, and its thinking is in the output already" {
+    const fixture = @embedFile("fixtures/antigravity_run.jsonl");
+    const last = fixture[(std.mem.lastIndexOfScalar(u8, std.mem.trimEnd(u8, fixture, "\n"), '\n') orelse return error.OneLine) + 1 ..];
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), last, .{});
+    const reported = root.object.get("result").?.object.get("usage").?.object;
+    const usage = turn_usage.readUsage(reported, turn_usage.antigravity_fields) orelse return error.NoUsage;
+    try expectEqual(@as(u64, 2400), usage.input_tokens);
+    try expectEqual(@as(u64, 400), usage.cached_input_tokens);
+    try expectEqual(@as(u64, 70), usage.output_tokens);
+    // The program's own sum of the same turn.
+    try expectEqual(@as(i64, @intCast(usage.total())), reported.get("totalTokens").?.integer);
+}
+
+test "what two prompts of one turn used is their sum, and one that was not counted adds nothing" {
+    const one: api.Usage = .{ .input_tokens = 10, .cached_input_tokens = 4, .output_tokens = 3 };
+    const both: api.Usage = .{ .input_tokens = 20, .cached_input_tokens = 8, .output_tokens = 6 };
+    try expectEqual(@as(?api.Usage, both), turn_usage.together(one, one));
+    try expectEqual(@as(?api.Usage, one), turn_usage.together(null, one));
+    try expectEqual(@as(?api.Usage, one), turn_usage.together(one, null));
+    try expectEqual(@as(?api.Usage, null), turn_usage.together(null, null));
+}
+
 test "readUsage reports nothing for a block that names none of the fields" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();

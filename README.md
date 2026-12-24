@@ -57,9 +57,10 @@ scripts, assets) that you can read, diff and keep in git.
 
 The chat needs a coding agent on your own account. If you have none, open or create a project: the
 chat offers to install one. Codex works with a ChatGPT account, a free one too, with small limits;
-Claude Code needs a paid Claude plan or an Anthropic API key. Gemini CLI is offered too, but it is
-untested, and Google closed it to personal accounts in June 2026: it needs a paid Gemini API key or a
-company's licence.
+Claude Code needs a paid Claude plan or an Anthropic API key. Google's two are offered too, but
+untested: no turn has run on a real Google account yet. Antigravity CLI works with a personal one, a
+free one too. Gemini CLI needs a paid Gemini API key or a company's licence: Google closed it to
+personal accounts in June 2026.
 zigame sends nothing over the network unless you ask ([privacy](docs/PRIVACY.md)). More:
 [installing zigame](docs/PACKAGING.md#the-editors-downloads),
 [removing it](docs/PACKAGING.md#removing-zigame).

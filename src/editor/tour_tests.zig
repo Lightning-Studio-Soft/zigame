@@ -301,6 +301,20 @@ test "a paid step of a chapter says whose account it is, and never asks for mone
     try expect(paid > 0);
 }
 
+test "the agent's step, and the need of an agent, name every CLI that works with an account of one's own" {
+    const agent = @import("../agent/agent.zig");
+    const step = tour_steps.stepFor(tour_steps.find("agent").?, 0);
+    for (agent.api.offered_providers) |provider| {
+        if (provider == .gemini) continue; // It wants a paid key.
+        const name = if (provider == .codex) "Codex" else agent.capabilitiesOf(provider).display_name;
+        for ([_][]const u8{ step.text, feature_needs.says(.agent, .unknown) }) |words| {
+            if (std.mem.indexOf(u8, words, name) != null) continue;
+            std.debug.print("\"{s}\" does not name {s}\n", .{ words, name });
+            return error.NotNamed;
+        }
+    }
+}
+
 // ─── Placement ──────────────────────────────────────────────────────────────
 
 /// The room of a 1400 x 860 editor minus its frame, and a few targets in the

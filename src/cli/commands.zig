@@ -785,7 +785,7 @@ fn runAgentFiles(init: std.process.Init, invocation: Invocation, out: *Writer) !
 }
 
 /// `zigame agent-model <dir> [<model>|default] [--effort <level>|default]
-/// [--agent claude|codex|gemini]` — the `set_agent_model` op: the model and
+/// [--agent claude|codex|gemini|antigravity]` — the `set_agent_model` op: the model and
 /// reasoning effort the project's agent CLI starts with. With neither it
 /// says the current choice. Nothing of the project runs, so an untrusted
 /// folder is not asked about.

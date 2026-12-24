@@ -20,6 +20,7 @@ height_map 5000
 import_sidecar 5000
 jpeg 5000
 json_rewrite 5000
+loose_json 5000
 material 5000
 model_picture 5000
 pe_header 5000

@@ -107,6 +107,7 @@ pub fn rowName(provider: agent_api.Provider) []const u8 {
         .claude => "Claude Code",
         .codex => "Codex",
         .gemini => "Gemini CLI",
+        .antigravity => "Antigravity CLI",
     };
 }
 
@@ -121,6 +122,8 @@ pub fn accountSentence(provider: agent_api.Provider) []const u8 {
         .codex => "Works with a ChatGPT account, a free one too, with small limits; or an OpenAI API key. The agent's work uses your plan or API credits.",
         // Outside: https://developers.google.com/gemini-code-assist/resources/faqs, checked 2026-12-22
         .gemini => "Needs a paid Gemini API key, or your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026.",
+        // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
+        .antigravity => "Works with a personal Google account, a free one too, with a quota refilled every week; a paid Google AI plan has more.",
     };
 }
 
@@ -186,7 +189,9 @@ pub fn drawProviderRow(self: *ChatPane, ctx: *Context, found: agent_api.Discover
     theme_dvui.words(@src(), line, commandStyle(theme));
     // What it needs and what it spends; how it asks for approval, in words —
     // including when it cannot; and how to sign in, where a button here cannot.
+    var other_buffer: [1024]u8 = undefined;
     const sentences = [_][]const u8{
+        discover.otherProgramText(found, &other_buffer),
         accountSentence(found.provider),
         agent_session.approvalsSentence(agent_mod.capabilitiesOf(found.provider)),
         if (found.executable != null and !signs_in_here) sign_in.explanation else "",
@@ -216,10 +221,10 @@ pub fn drawProviderRow(self: *ChatPane, ctx: *Context, found: agent_api.Discover
         else
             sign_in.display;
         const text = std.fmt.bufPrint(&confirm_buffer, "This runs `{s}` on your machine.", .{command}) catch "This runs a command on your machine.";
-        dvui.labelNoFmt(@src(), text, .{}, .{
+        // Whole, whatever the command's length: it is what the click is for.
+        theme_dvui.words(@src(), text, .{
             .color_text = .{ .color = theme.text_muted },
             .font = ds.font(theme.font_size_md),
-            .expand = .horizontal,
         });
     }
 }
@@ -250,12 +255,12 @@ pub fn drawSignInButton(self: *ChatPane, ctx: *Context, provider: agent_api.Prov
     }
 }
 
-/// "Install" confirmed. Codex and Gemini need `npm`, and looking for it is
-/// a PATH scan — off the frame, on a `console_card.Probe`; `pumpProbe`
-/// picks the answer up and either runs the install or shows the Node.js
-/// download link.
+/// "Install" confirmed. A CLI that npm installs (`discover.installsWithNpm`)
+/// needs `npm`, and looking for it is a PATH scan — off the frame, on a
+/// `console_card.Probe`; `pumpProbe` picks the answer up and either runs the
+/// install or shows the Node.js download link.
 pub fn startInstall(self: *ChatPane, provider: agent_api.Provider) void {
-    if (provider == .claude) {
+    if (!discover.installsWithNpm(provider)) {
         self.runInstallCommand(provider);
         return;
     }

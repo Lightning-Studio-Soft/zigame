@@ -53,11 +53,12 @@ const clipBytes = chat_pane.clipBytes;
 /// The chat's line when a saved conversation could not be gone on with.
 const resumed_fresh_note = "the saved session could not be resumed; started a fresh one";
 
-/// **A turn Claude Code starts itself** (a subagent in the background ended):
-/// the person sent nothing, so its first words or call are what says that a
-/// turn runs: Stop instead of Send, no suggestions, no restart under it.
+/// **A turn the CLI starts itself** (a subagent or a command it left running
+/// ended, `Capabilities.starts_own_turns`): the person sent nothing, so its
+/// first words or call are what says that a turn runs: Stop instead of Send,
+/// no suggestions, no restart under it.
 fn noteOwnTurn(self: *ChatPane, agent: *AgentSession, event: Event) void {
-    if (self.busy or agent.provider != .claude) return;
+    if (self.busy or !agent.capabilities().starts_own_turns) return;
     switch (event) {
         .text_delta, .tool_use => {},
         .assistant_text => |text| if (text.len == 0) return,
@@ -82,8 +83,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.mcp_connected = info.mcp_connected;
             if (!self.announced) {
                 self.announced = true;
-                // A provider that does not report MCP health (Codex, Gemini)
-                // must not be shown as if it had confirmed the connection.
+                // A provider that does not report MCP health (Codex, Google's
+                // two) must not be shown as if it had confirmed the connection.
                 const caps = agent.capabilities();
                 const mcp: []const u8 = if (!caps.reports_mcp_status)
                     "configured"
@@ -818,9 +819,9 @@ pub fn toolWindowKey(tool_use_id: []const u8) u64 {
 }
 
 /// The CLI's own tools that write only the one file their input names:
-/// Claude Code's, and Gemini's `write_file` and `replace` under the names
-/// its adapter gives them. Codex's `apply_patch` is not one: its start can
-/// name fewer files than it writes.
+/// Claude Code's, and those of Gemini and Antigravity under the names their
+/// adapters give them. Codex's `apply_patch` is not one: its start can name
+/// fewer files than it writes.
 const one_file_writers = [_][]const u8{ "Write", "Edit", "MultiEdit", "NotebookEdit" };
 
 /// **The edit trail's window for one of the CLI's tool calls** (docs/HISTORY.md

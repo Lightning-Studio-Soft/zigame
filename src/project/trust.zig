@@ -21,9 +21,21 @@
 //! | `mcp_server` | `.mcp.json` → `mcpServers` | each server **except `zigame`**, the engine's own |
 //! | `codex_settings` | every file under `.codex/` | by path, digested by content (TOML is not parsed here) |
 //! | `gemini_settings` | every file under `.gemini/` | the same (Gemini CLI's servers, hooks, commands and policies) |
+//! | `antigravity_settings` | every file under `.agents/`, also above the project (below) | the same (Antigravity CLI's servers, hooks, skills and rules) |
 //! | `native_code` | `src/root.zig`; every file in `.native/` | `src/` once, with the number of `.zig` files; a prebuilt library by content |
 //! | `project_tool` | `tools/*.lua` | each file |
 //! | `package` | `project.json` → `packages` | each package, by name and URL |
+//!
+//! A link in `.codex/`, `.gemini/` or `.agents/` counts as what it leads to:
+//! the CLIs follow it.
+//!
+//! **Antigravity CLI looks further than the others**: under four names
+//! (`antigravity_folders`), in the project and in every folder above it up to
+//! the root of the repository it lies in, and in the folder that
+//! `.gemini/config.json` at that root gives each person. That root is the
+//! nearest folder with a `.repo`, which is above the many Git repositories of
+//! one tree, or else the nearest repository (`isRepository`), often the project
+//! itself; a project in none stands alone.
 //!
 //! **What the digest covers**: every item's `key`, sorted, under SHA-256. Two
 //! things are listed and deliberately left out of it. Native code counts by
@@ -36,6 +48,10 @@
 //! load them at all. (The editor remembers an "Always allow" per user now,
 //! outside the project: `project/permissions.zig`.)
 const std = @import("std");
+const builtin = @import("builtin");
+const loose_json = @import("loose_json.zig");
+const below = @import("permissions.zig").below;
+const program_path = @import("../util/program_path.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -44,6 +60,9 @@ const Allocator = std.mem.Allocator;
 pub const max_file_bytes: usize = 1 << 20;
 /// Most entries walked in one folder (`.claude/commands/`, `.codex/`, `src/`).
 pub const max_walk_entries: usize = 4096;
+/// Most folders inside each other that are read in `.codex/`, `.gemini/` and
+/// `.agents/`, where a link can lead round in a circle.
+pub const max_walk_depth: usize = 8;
 /// Longest command or URL kept in an item's words; its key keeps it whole.
 pub const max_text_detail: usize = 160;
 
@@ -52,6 +71,20 @@ pub const engine_server_name = "zigame";
 
 /// The two Claude Code settings files a project carries.
 pub const claude_settings_files = [_][]const u8{ ".claude/settings.json", ".claude/settings.local.json" };
+
+/// The names Antigravity CLI finds a folder of settings under.
+/// Outside: https://antigravity.google/docs/customization-discovery.md, checked 2026-12-23
+pub const antigravity_folders = [_][]const u8{ ".agents", ".agent", "_agents", "_agent" };
+/// Where a repository says, for Antigravity CLI, which folder each person has
+/// in it (the same page).
+const personal_folder_file = ".gemini/config.json";
+/// Largest one read: the CLI took one of 40 MB.
+const max_personal_file_bytes: usize = 64 << 20;
+/// Most folders read that it gives one person, and the longest name of one. An
+/// honest file has one, and ⚠ the pinned std on Windows never checks that a
+/// path fits the buffer it is copied into.
+const max_personal_folders: usize = 16;
+const max_personal_name_bytes: usize = 4096;
 
 /// What kind of thing an item is (the card groups by it).
 pub const Kind = enum {
@@ -62,6 +95,7 @@ pub const Kind = enum {
     mcp_server,
     codex_settings,
     gemini_settings,
+    antigravity_settings,
     native_code,
     project_tool,
     package,
@@ -70,7 +104,8 @@ pub const Kind = enum {
 /// One thing the project could run, or could make the agent run.
 pub const Item = struct {
     kind: Kind,
-    /// Project-relative file it comes from, forward slashes.
+    /// Project-relative file it comes from, forward slashes (`../` for one
+    /// above the project).
     file: []const u8,
     /// One line in words, for the card.
     text: []const u8,
@@ -110,9 +145,15 @@ pub const Report = struct {
 /// Read what the project at `root` (absolute) could run. Never fails except
 /// for memory: an unreadable or unparsable file is an item of its own.
 pub fn scan(allocator: Allocator, io: std.Io, root: []const u8) Allocator.Error!Report {
+    return scanAs(allocator, io, root, null);
+}
+
+/// `scan` for the person called `person` on this computer; null is whoever
+/// the environment names.
+pub fn scanAs(allocator: Allocator, io: std.Io, root: []const u8, person: ?[]const u8) Allocator.Error!Report {
     var report: Report = .{ .arena = std.heap.ArenaAllocator.init(allocator) };
     errdefer report.arena.deinit();
-    var builder: Builder = .{ .arena = report.arena.allocator(), .io = io };
+    var builder: Builder = .{ .arena = report.arena.allocator(), .gpa = allocator, .io = io, .root = root, .person = person };
     var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch {
         report.digest = try digestOf(report.arena.allocator(), &.{});
         return report;
@@ -125,8 +166,9 @@ pub fn scan(allocator: Allocator, io: std.Io, root: []const u8) Allocator.Error!
     try builder.claudeFolder(".claude/agents", .agent_file);
     try builder.claudeFolder(".claude/skills", .skill_file);
     try builder.mcpServers();
-    try builder.settingsFolder(.codex_settings, ".codex", "Codex project settings: {s} (servers, hooks and rules Codex loads in a folder it trusts)", "codex:{s}:{s}");
-    try builder.settingsFolder(.gemini_settings, ".gemini", "Gemini CLI project settings: {s} (servers, hooks, commands and rules it loads in this folder)", "gemini:{s}:{s}");
+    try builder.settingsFolder(.codex_settings, .in(".codex"));
+    try builder.settingsFolder(.gemini_settings, .in(".gemini"));
+    try builder.antigravitySettings();
     try builder.nativeCode();
     try builder.projectTools();
     try builder.packages();
@@ -170,11 +212,33 @@ fn byKind(_: void, left: Item, right: Item) bool {
 /// Collects items into the report's arena.
 const Builder = struct {
     arena: Allocator,
+    /// For what is read and not kept.
+    gpa: Allocator,
     io: std.Io,
+    root: []const u8,
+    person: ?[]const u8,
     dir: std.Io.Dir = undefined,
     items: std.ArrayList(Item) = .empty,
 
     const FolderKind = enum { command_file, agent_file, skill_file };
+
+    /// A file or a folder: how it is opened, and how a person reads it.
+    const Place = struct {
+        path: []const u8,
+        shown: []const u8,
+
+        /// One in the project, by its project-relative path.
+        fn in(path: []const u8) Place {
+            return .{ .path = path, .shown = path };
+        }
+
+        /// What is called `name` (forward slashes) in this folder.
+        fn child(self: Place, arena: Allocator, name: []const u8) Allocator.Error!Place {
+            const path = try std.fs.path.join(arena, &.{ self.path, name });
+            if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, path, '/', '\\');
+            return .{ .path = path, .shown = if (self.shown.len == 0) try arena.dupe(u8, name) else try std.fmt.allocPrint(arena, "{s}/{s}", .{ self.shown, name }) };
+        }
+    };
 
     fn add(self: *Builder, kind: Kind, file: []const u8, comptime text_format: []const u8, text_args: anytype, key: ?[]const u8) Allocator.Error!void {
         try self.items.append(self.arena, .{
@@ -192,7 +256,13 @@ const Builder = struct {
     /// A file's bytes, or null with the reason recorded as an item (a file
     /// that is not there records nothing).
     fn read(self: *Builder, kind: Kind, file: []const u8) Allocator.Error!?[]const u8 {
-        return self.dir.readFileAlloc(self.io, file, self.arena, .limited(max_file_bytes)) catch |err| switch (err) {
+        return self.readAt(self.arena, kind, .in(file));
+    }
+
+    /// `read`, for a file that can lie above the project, into `into`.
+    fn readAt(self: *Builder, into: Allocator, kind: Kind, place: Place) Allocator.Error!?[]const u8 {
+        const file = place.shown;
+        return self.dir.readFileAlloc(self.io, place.path, into, .limited(max_file_bytes)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound, error.NotDir => return null,
             error.StreamTooLong => {
@@ -416,31 +486,203 @@ const Builder = struct {
         }
     }
 
-    // ─── .codex/, .gemini/ ───────────────────────────────────────────────
+    // ─── .codex/, .gemini/, .agents/ ─────────────────────────────────────
 
-    fn settingsFolder(self: *Builder, comptime kind: Kind, comptime folder: []const u8, comptime text: []const u8, comptime key: []const u8) Allocator.Error!void {
-        var sub = self.dir.openDir(self.io, folder, .{ .iterate = true }) catch return;
-        defer sub.close(self.io);
-        var walker = sub.walk(self.arena) catch return;
-        defer walker.deinit();
-        var seen: usize = 0;
-        while (walker.next(self.io) catch null) |entry| {
-            seen += 1;
-            if (seen > max_walk_entries) {
-                try self.add(kind, folder, folder ++ " holds more than {d} entries; the rest were not read here", .{max_walk_entries}, try self.keyOf("many:" ++ folder, .{}));
-                return;
-            }
-            if (entry.kind != .file) continue;
-            const relative = try self.arena.dupe(u8, entry.path);
-            std.mem.replaceScalar(u8, relative, '\\', '/');
-            const path = try std.fmt.allocPrint(self.arena, "{s}/{s}", .{ folder, relative });
-            // Not parsed here, so the whole file is the key: an added server or
-            // hook changes it.
-            var hash: [32]u8 = @splat(0);
-            if (try self.read(kind, path)) |bytes| std.crypto.hash.sha2.Sha256.hash(bytes, &hash, .{});
-            const hex = std.fmt.bytesToHex(hash, .lower);
-            try self.add(kind, path, text, .{shorten(path)}, try self.keyOf(key, .{ path, &hex }));
+    /// What the card says of a file in one of these folders, and its key.
+    const Words = struct { text: []const u8, key: []const u8 };
+
+    fn wordsOf(comptime kind: Kind) Words {
+        return switch (kind) {
+            .codex_settings => .{ .text = "Codex project settings: {s} (servers, hooks and rules Codex loads in a folder it trusts)", .key = "codex:{s}:{s}" },
+            .gemini_settings => .{ .text = "Gemini CLI project settings: {s} (servers, hooks, commands and rules it loads in this folder)", .key = "gemini:{s}:{s}" },
+            .antigravity_settings => .{ .text = "Antigravity CLI project settings: {s} (servers, hooks, skills and rules it loads for this folder)", .key = "antigravity:{s}:{s}" },
+            else => @compileError("no settings folder holds " ++ @tagName(kind)),
+        };
+    }
+
+    /// One file by its path and content: it is not parsed here, so an added
+    /// server or hook changes the key.
+    fn settingsFile(self: *Builder, comptime kind: Kind, place: Place) Allocator.Error!void {
+        const words = comptime wordsOf(kind);
+        var hash: [32]u8 = @splat(0);
+        if (try self.readAt(self.gpa, kind, place)) |bytes| {
+            defer self.gpa.free(bytes);
+            std.crypto.hash.sha2.Sha256.hash(bytes, &hash, .{});
         }
+        const hex = std.fmt.bytesToHex(hash, .lower);
+        try self.add(kind, place.shown, words.text, .{shorten(place.shown)}, try self.keyOf(words.key, .{ place.shown, &hex }));
+    }
+
+    /// Every file in the folder at `place`, however deep, in the order of
+    /// their paths.
+    fn settingsFolder(self: *Builder, comptime kind: Kind, place: Place) Allocator.Error!void {
+        const Waiting = struct { place: Place, depth: usize };
+        var waiting: std.ArrayList(Waiting) = .empty;
+        var found: std.ArrayList(Place) = .empty;
+        var seen: usize = 0;
+        var complete = true;
+        try waiting.append(self.arena, .{ .place = place, .depth = 1 });
+        folders: while (waiting.pop()) |folder| {
+            var sub = self.dir.openDir(self.io, folder.place.path, .{ .iterate = true }) catch continue;
+            defer sub.close(self.io);
+            var entries = sub.iterate();
+            while (entries.next(self.io) catch null) |entry| {
+                seen += 1;
+                if (seen > max_walk_entries) {
+                    complete = false;
+                    break :folders;
+                }
+                const inside = try folder.place.child(self.arena, entry.name);
+                switch (self.leadsTo(sub, entry) orelse continue) {
+                    .directory => if (folder.depth == max_walk_depth) {
+                        complete = false;
+                    } else {
+                        try waiting.append(self.arena, .{ .place = inside, .depth = folder.depth + 1 });
+                    },
+                    // What the system gives no kind is read like any file.
+                    .file, .unknown => try found.append(self.arena, inside),
+                    else => {},
+                }
+            }
+        }
+        std.mem.sort(Place, found.items, {}, byShown);
+        for (found.items) |file| try self.settingsFile(kind, file);
+        if (!complete) try self.add(kind, place.shown, "{s} holds more than was read here", .{place.shown}, try self.keyOf("many:{s}", .{place.shown}));
+    }
+
+    fn byShown(_: void, left: Place, right: Place) bool {
+        return std.mem.lessThan(u8, left.shown, right.shown);
+    }
+
+    /// What `entry` of the folder `sub` is, or what it leads to when it is a
+    /// link; null for one that leads nowhere.
+    fn leadsTo(self: *Builder, sub: std.Io.Dir, entry: std.Io.Dir.Entry) ?std.Io.File.Kind {
+        if (entry.kind != .sym_link and entry.kind != .unknown) return entry.kind;
+        const stat = sub.statFile(self.io, entry.name, .{}) catch return null;
+        return stat.kind;
+    }
+
+    /// Antigravity CLI's settings, wherever it looks for them (the file comment).
+    fn antigravitySettings(self: *Builder) Allocator.Error!void {
+        var places: std.ArrayList(Place) = .empty;
+        var place: Place = .{ .path = self.root, .shown = "" };
+        // How many of them are in the repository; 0 until its root is found.
+        var inside: usize = 0;
+        while (true) {
+            try places.append(self.arena, place);
+            if (self.kindOf(try place.child(self.arena, ".repo")) != null) {
+                inside = places.items.len;
+                break;
+            }
+            if (inside == 0 and try self.isRepository(place)) inside = places.items.len;
+            const above = std.fs.path.dirname(place.path) orelse break;
+            place = .{ .path = above, .shown = if (place.shown.len == 0) ".." else try std.fmt.allocPrint(self.arena, "../{s}", .{place.shown}) };
+        }
+        places.shrinkRetainingCapacity(@max(inside, 1));
+        const top = places.items[places.items.len - 1];
+        const personal = try top.child(self.arena, personal_folder_file);
+        // In the project itself it is listed with `.gemini/`.
+        if (top.shown.len > 0 and self.isThere(personal)) try self.settingsFile(.antigravity_settings, personal);
+        for (try self.personalFolders(top, personal)) |own| {
+            const listed = for (places.items) |one| {
+                if (std.mem.eql(u8, one.path, own.path)) break true;
+            } else false;
+            if (!listed) try places.append(self.arena, own);
+        }
+        for (places.items) |one| {
+            for (antigravity_folders) |name| try self.settingsFolder(.antigravity_settings, try one.child(self.arena, name));
+        }
+    }
+
+    /// Whether the CLI (1.6.3) takes the folder at `place` for a repository:
+    /// its `.git` is a file (a second checkout) or a folder with a `HEAD` in
+    /// it, or its `.jj` is a folder. ⚠ Any other `.git` is none to it, and the
+    /// folders above still count: an empty one must not hide what they run.
+    fn isRepository(self: *Builder, place: Place) Allocator.Error!bool {
+        const git = try place.child(self.arena, ".git");
+        if (self.kindOf(git)) |kind| {
+            if (kind == .file) return true;
+            if (self.kindOf(try git.child(self.arena, "HEAD")) != null) return true;
+        }
+        const other = self.kindOf(try place.child(self.arena, ".jj")) orelse return false;
+        return other == .directory;
+    }
+
+    /// What `place` is, or what it leads to when it is a link; null for nothing.
+    fn kindOf(self: *Builder, place: Place) ?std.Io.File.Kind {
+        const stat = self.dir.statFile(self.io, place.path, .{}) catch return null;
+        return stat.kind;
+    }
+
+    fn isThere(self: *Builder, place: Place) bool {
+        self.dir.access(self.io, place.path, .{}) catch return false;
+        return true;
+    }
+
+    /// The folders that `file`, at the root of the repository `top`, gives this
+    /// person: `{"personal_customization_dir": "people/{user}"}`. ⚠ The CLI
+    /// reads the file loosely, so whatever text it can take counts.
+    fn personalFolders(self: *Builder, top: Place, file: Place) Allocator.Error![]const Place {
+        const bytes = self.dir.readFileAlloc(self.io, file.path, self.gpa, .limited(max_personal_file_bytes)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Not there, or `settingsFile` has said that it was not read.
+            else => return &.{},
+        };
+        defer self.gpa.free(bytes);
+        var folders: std.ArrayList(Place) = .empty;
+        var texts: loose_json.Texts = .{ .json = bytes, .name = "personal_customization_dir" };
+        var complete = true;
+        for (0..max_personal_folders) |_| {
+            const text = texts.next() orelse break;
+            const named = if (text.len <= max_personal_name_bytes) try self.forPerson(try loose_json.plain(self.arena, text)) else null;
+            if (named) |name| {
+                if (try self.personalFolder(top, name)) |folder| try folders.append(self.arena, folder);
+            } else complete = false;
+        } else if (texts.next() != null) complete = false;
+        if (!complete) try self.add(.antigravity_settings, file.shown, "{s} holds more than was read here", .{file.shown}, try self.keyOf("many:{s}", .{file.shown}));
+        return folders.items;
+    }
+
+    /// The folder called `name` at the root of the repository `top`. Null for
+    /// one that is not in the repository: the CLI goes by where a path leads,
+    /// so `../<the repository>/people` is in it, and `../beside` is not.
+    fn personalFolder(self: *Builder, top: Place, name: []const u8) Allocator.Error!?Place {
+        // Put behind the repository's own path as text, whatever it begins with,
+        // as the CLI does: `/people` is a folder there too. ⚠ So is
+        // `\\server\share`, and nothing looks for the share: on Windows a look
+        // alone connects to one, with the person's account.
+        const joined = try std.fs.path.join(self.arena, &.{ top.path, name });
+        const whole = try std.fs.path.resolve(self.arena, &.{joined});
+        const real: ?[]const u8 = std.Io.Dir.cwd().realPathFileAlloc(self.io, whole, self.arena) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        };
+        // Where it leads comes first: Windows leaves the dots and spaces at the
+        // end of a name out, but only at the end of a path.
+        const inside = (if (real) |path| below(top.path, path) else null) orelse below(top.path, whole) orelse return null;
+        if (inside.len < 2) return null;
+        const child = try self.arena.dupe(u8, inside[1..]);
+        if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, child, '\\', '/');
+        return try top.child(self.arena, child);
+    }
+
+    /// `name` with the person's in it; null when that is not known here (the
+    /// CLI then asks the system for the account's), or makes it too long.
+    fn forPerson(self: *Builder, name: []const u8) Allocator.Error!?[]const u8 {
+        const at = std.mem.indexOf(u8, name, "{user}") orelse return name;
+        const person = try self.personName();
+        // ⚠ The first one only, as the CLI does: a folder can be called `{user}`.
+        const whole = try std.mem.concat(self.arena, u8, &.{ name[0..at], person, name[at + "{user}".len ..] });
+        return if (person.len == 0 or whole.len > max_personal_name_bytes) null else whole;
+    }
+
+    /// The person's name as the CLI takes it, from the environment; "" when
+    /// that has none.
+    fn personName(self: *Builder) Allocator.Error![]const u8 {
+        if (self.person) |name| return name;
+        var environ = program_path.readEnviron(self.gpa) catch return error.OutOfMemory;
+        defer environ.deinit();
+        return self.arena.dupe(u8, environ.get(if (builtin.os.tag == .windows) "USERNAME" else "USER") orelse "");
     }
 
     // ─── src/, tools/, packages ─────────────────────────────────────────
@@ -573,5 +815,6 @@ pub fn shorten(text: []const u8) []const u8 {
 }
 
 test {
+    _ = loose_json;
     _ = @import("trust_tests.zig");
 }

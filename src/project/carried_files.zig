@@ -17,13 +17,18 @@ const Dir = std.Io.Dir;
 pub const build_folder = "dist";
 
 /// Top-level project entries the bundle never carries: engine cache, version
-/// control, previous bundles, the agent files a shipped game has no use for,
-/// and `.github/` (the "Publish from GitHub" workflow is the workshop's too).
+/// control, previous bundles, the agent files a shipped game has no use for
+/// (an agent CLI's settings can hold a server's key), and `.github/` (the
+/// "Publish from GitHub" workflow is the workshop's too).
 pub const skipped_top_level = [_][]const u8{
     ".zigame",
     ".git",
     build_folder,
     ".claude",
+    ".codex",
+    ".gemini",
+    ".agents",
+    ".agent",
     "AGENTS.md",
     ".mcp.json",
     ".github",

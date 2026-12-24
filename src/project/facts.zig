@@ -92,7 +92,8 @@ fn rows(comptime keys: features.Keys) []const Fact {
             .key = "cost",
             .name = "What zigame costs (it is free)",
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
-            .answer = "Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits. What can cost money is what you connect, and its maker says how much: a coding agent (a Claude or ChatGPT plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.",
+            // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
+            .answer = "Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.",
             .also = "free price prices priced pay paid paying buy bought cost costs much cheap expensive subscription subscribe trial open source mit tokens credits card ads who made makes maker creator company behind",
         },
         .{
@@ -119,7 +120,7 @@ fn rows(comptime keys: features.Keys) []const Fact {
         .{
             .key = "what_agent",
             .name = "What an agent is",
-            .answer = "An AI that does the work. You write in the chat what you want, as you would to a person; it writes the game's files, plays the game to check them, and shows you. It runs on your computer: Claude Code or Codex on your own account, or Gemini CLI with a paid API key. zigame has no AI of its own. The editor works without an agent, too: you can place, colour and play by hand.",
+            .answer = "An AI that does the work. You write in the chat what you want, as you would to a person; it writes the game's files, plays the game to check them, and shows you. It runs on your computer: Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a paid API key. zigame has no AI of its own. The editor works without an agent, too: you can place, colour and play by hand.",
             .also = "agent agents ai bot robot assistant mean means",
             .doc = .{ .file = "EDITOR.md", .heading = "The chat" },
         },
@@ -129,7 +130,8 @@ fn rows(comptime keys: features.Keys) []const Fact {
             // What each needs, as the setup card says it (`chat_setup.accountSentence`).
             // Outside: https://code.claude.com/docs/en/setup, checked 2026-12-22
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
-            .answer = "The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), or Gemini CLI from Google (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through zigame mcp <project>.",
+            // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
+            .answer = "The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with a weekly quota) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through zigame mcp <project>.",
             .also = "api key keys ai ais chatgpt gpt claude codex gemini openai anthropic google copilot grok deepseek llm local ollama model works supported supports support coding agent agents pay paying free without cheapest plan account accounts need install installing",
             .doc = .{ .file = "EDITOR.md", .heading = "Choosing the agent and model" },
         },
@@ -137,7 +139,8 @@ fn rows(comptime keys: features.Keys) []const Fact {
             .key = "gemini",
             .name = "Gemini CLI and Antigravity, from Google",
             // Outside: https://developers.google.com/gemini-code-assist/resources/faqs, checked 2026-12-22
-            .answer = "Gemini CLI works in the chat with a paid Gemini API key, or with your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026, so signing in with Google no longer works there. zigame tested its part without an account: no turn has run on a real one. Google's newer agent, Antigravity CLI (agy), is not in the chat yet; like any agent that speaks MCP it can work on a project through zigame mcp <project>.",
+            // Outside: https://antigravity.google/docs/plans.md, https://antigravity.google/terms, checked 2026-12-23
+            .answer = "Both work in the chat. Antigravity CLI (agy) takes a personal Google account, a free one too, with a quota refilled every week; on such an account Google may read what you write and learn from it, unless you switch off Enable Telemetry in its settings. Gemini CLI needs a paid Gemini API key, or your company's Gemini Code Assist licence: Google closed it to personal accounts in June 2026. zigame tested its part of both without an account: no turn has run on a real one.",
             .also = "google gemini antigravity agy login key ai studio",
             .doc = .{ .file = "EDITOR.md", .heading = "Choosing the agent and model" },
         },

@@ -179,7 +179,11 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
 fn drawStanding(self: *ChatPane, ctx: *Context, card: chat_waiting.Standing) void {
     switch (card) {
         .trust => if (self.trust_prompt) |prompt| {
-            if (trust_card.draw(prompt)) |choice| self.queue(.{ .trust = choice });
+            const provider = switch (self.mode) {
+                .live => |agent| agent.provider,
+                .demo => null,
+            };
+            if (trust_card.draw(prompt, provider)) |choice| self.queue(.{ .trust = choice });
         },
         .versions => update_notice.drawQuestion(self),
         .news => whats_new.draw(self),

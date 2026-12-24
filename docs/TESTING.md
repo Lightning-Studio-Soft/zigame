@@ -2954,6 +2954,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `import_sidecar` | `assets/import_settings.zig` | encoded and read again |
 | `material` | `assets/material_file.zig` | encoded and read again |
 | `strings` | `ui/strings.zig` | written and read again |
+| `loose_json` | `project/loose_json.zig` — `.gemini/config.json`, in which a repository names a folder Antigravity CLI runs hooks from (docs/PRIVACY.md → "Trusting a project") | whatever a strict reader finds there it finds too, in whole letters |
 | `subtitles` | `project/subtitles.zig` — `subtitles.json` (docs/AUDIO.md → "Subtitles") | every line is whole letters inside its limits, in the sound's order; a line put in is there when the file is read again, one taken out is gone, and the same change twice writes the same bytes |
 | `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save; as a sample save (docs/PROJECT_FORMAT.md → "Sample saves") it has lost nothing; put back as a check does it, everything the load takes away is lost or named |
 | `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |

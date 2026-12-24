@@ -141,8 +141,8 @@ test "help: an answer says where to click, what it needs and what is missing her
 test "help: somebody without an agent or without git hears that a thing needs one where they ask for it" {
     const allocator = testing.allocator;
     for ([_][2][]const u8{
-        .{ "make a game from my idea", "an agent of your own: Claude Code or Codex (a free ChatGPT account will do), or Gemini CLI with a paid API key; its maker sets the price." },
-        .{ "a car i can drive", "an agent of your own: Claude Code or " },
+        .{ "make a game from my idea", "an agent of your own: Claude Code, Codex (a free ChatGPT account will do) or Antigravity CLI (a free Google account will do), or Gemini CLI with a paid API key; its maker sets the price." },
+        .{ "a car i can drive", "an agent of your own: Claude Code, " },
         .{ "several agents at once", "Claude Code as the agent." },
         .{ "several agents at once", "Git, a free program (git-scm.com). On this computer: no git, so no Undo and no history yet." },
         .{ "undo", "On this computer: no git, so no Undo and no history yet." },

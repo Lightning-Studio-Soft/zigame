@@ -125,8 +125,8 @@ pub fn turnOn(self: *ChatPane, name: []const u8) bool {
     const logged = logs != null;
     agent.startTurbo(policy, logs) catch |err| {
         switch (err) {
-            error.NoBridge => say(self, "Turbo mode is off: this agent CLI has no approval bridge, so nothing could answer for you (Claude Code and Codex have one)", .{}),
-            error.InexactCalls => say(self, "Turbo mode is off: " ++ inexact_reason, .{agent.capabilities().display_name}),
+            error.NoBridge => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.no_bridge_reason, .{agent.capabilities().display_name}),
+            error.InexactCalls => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.inexact_reason, .{agent.capabilities().display_name}),
             error.NotCovered => say(self, "Turbo mode is off: the policy '{s}' does not name this project in its \"projects\"", .{name}),
             error.OutOfMemory => say(self, "Turbo mode is off: out of memory", .{}),
         }
@@ -152,14 +152,11 @@ pub fn turnOff(self: *ChatPane) void {
     say(self, "Turbo mode off: the next prompt raises a card again.", .{});
 }
 
-/// Why a policy cannot run under a CLI without `Capabilities.exact_calls`.
-const inexact_reason = "{s} says what a call will do in a line of text, not with its exact arguments, so no policy could check it (Claude Code and Codex give them)";
-
-/// The person switched to such a CLI while Turbo mode was on, which turned it
-/// off (`AgentSession.switchProvider`).
+/// The person switched to a CLI without `Capabilities.exact_calls` while Turbo
+/// mode was on, which turned it off (`AgentSession.switchProvider`).
 pub fn sayLeftBehind(self: *ChatPane, agent: *AgentSession) void {
     self.turbo.clearRun();
-    say(self, "Turbo mode off: " ++ inexact_reason ++ ". The next prompt raises a card.", .{agent.capabilities().display_name});
+    say(self, "Turbo mode off: {s} " ++ permissions_turbo.inexact_reason ++ ". The next prompt raises a card.", .{agent.capabilities().display_name});
 }
 
 /// **Before a message goes out** (`sendTurnAs`): in Turbo mode with no run

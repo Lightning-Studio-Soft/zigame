@@ -484,6 +484,13 @@ test "fuzz: strings, coverage-guided" {
     try coverageGuided("strings");
 }
 
+test "fuzz: loose_json, corpus mode" {
+    try corpusMode("loose_json");
+}
+test "fuzz: loose_json, coverage-guided" {
+    try coverageGuided("loose_json");
+}
+
 test "fuzz: save, corpus mode" {
     try corpusMode("save");
 }

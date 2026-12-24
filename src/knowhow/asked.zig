@@ -231,6 +231,7 @@ pub const all = [_]Asked{
     ask("which ai can i use without paying", "agents"),
     ask("gemini wont let me log in with google", "gemini"),
     ask("can i use antigravity", "gemini"),
+    ask("can i use my google account", "gemini"),
     ask("can two agents work at the same time", "lanes"),
     ask("work on the level and the music at once", "lanes"),
     ask("can it work while i sleep", "turbo"),

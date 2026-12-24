@@ -1,7 +1,7 @@
 //! Agent parity through the real chat pane ("Agent
 //! parity"): what each CLI shows a person must not
-//! depend on which CLI it is. Gemini is offered last, and is never picked
-//! ahead of the other two by itself.
+//! depend on which CLI it is. Google's two, Gemini CLI and Antigravity CLI,
+//! are offered last, and neither is ever picked by itself ahead of the others.
 const std = @import("std");
 const agent_mod = @import("../agent/agent.zig");
 const session_mod = @import("agent_session.zig");
@@ -20,14 +20,14 @@ const allocator = std.testing.allocator;
 
 /// A live chat pane over a real `AgentSession`. `installed` decides which
 /// CLIs the fake discovery found; nothing is ever spawned.
-const Fixture = struct {
+pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     session: *ops.Session,
     agent: *session_mod.AgentSession,
     pane: ChatPane,
     ctx: Context = .{ .window = undefined, .now = 1, .dt = 0.016, .settle_pass = true, .text_input_active = false, .fps = 60, .frame_ms = 16 },
 
-    fn init(installed: []const agent_mod.Provider, provider: ?agent_mod.Provider) !Fixture {
+    pub fn init(installed: []const agent_mod.Provider, provider: ?agent_mod.Provider) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -56,7 +56,7 @@ const Fixture = struct {
         return .{ .tmp = tmp, .session = session, .agent = agent, .pane = ChatPane.initLive(allocator, session, agent) };
     }
 
-    fn deinit(self: *Fixture) void {
+    pub fn deinit(self: *Fixture) void {
         self.pane.deinit();
         self.agent.destroy();
         self.session.deinit();
@@ -87,12 +87,12 @@ fn replay(fixture: *Fixture, capture: []const u8) !void {
 }
 
 /// How often `needle` occurs in `haystack`.
-fn occurrences(haystack: []const u8, needle: []const u8) usize {
+pub fn occurrences(haystack: []const u8, needle: []const u8) usize {
     return std.mem.count(u8, haystack, needle);
 }
 
 /// The pane's frame as the UI dump's indented tree (labels included).
-fn dumpText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
+pub fn dumpText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
     try harness.settle(fixture, 4);
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
@@ -100,7 +100,7 @@ fn dumpText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
     return out.toOwnedSlice();
 }
 
-test "the setup card offers Claude Code, Codex and Gemini, Gemini last, and calls none of them untested" {
+test "the setup card offers Claude Code, Codex, Gemini and Antigravity in that order, and calls none of them untested" {
     var harness = try harness_mod.openShared(allocator, 560, 900);
     defer harness.deinit();
     var fixture = try Fixture.init(&.{}, null);
@@ -110,9 +110,11 @@ test "the setup card offers Claude Code, Codex and Gemini, Gemini last, and call
     // The card is up (no CLI on this machine) and lists the offered CLIs.
     try std.testing.expect(std.mem.indexOf(u8, tree, "Set up a coding agent") != null);
     try std.testing.expect(std.mem.indexOf(u8, tree, "@openai/codex") != null);
-    // Gemini comes last, with no line the other two do not have.
+    // Google's two come last, with no line the other two do not have.
     const row = std.mem.indexOf(u8, tree, "@google/gemini-cli") orelse return error.NoGeminiRow;
     try std.testing.expect(row > std.mem.indexOf(u8, tree, "@openai/codex").?);
+    const last = std.mem.indexOf(u8, tree, "antigravity.google/cli/install") orelse return error.NoAntigravityRow;
+    try std.testing.expect(last > row);
     try std.testing.expectEqual(@as(usize, 0), occurrences(tree, "ntested"));
 }
 
@@ -150,10 +152,12 @@ test "an installed Gemini's row says where its key goes, and has no button that 
 }
 
 test "switching to Gemini turns Turbo mode off: a policy never judges a call by its summary" {
-    var fixture = try Fixture.init(&.{ .claude, .codex, .gemini }, .claude);
+    var fixture = try Fixture.init(&.{ .claude, .codex, .gemini, .antigravity }, .claude);
     defer fixture.deinit();
     const switches = [_]struct { to: agent_mod.Provider, stays_on: bool }{
         .{ .to = .codex, .stays_on = true },
+        // Its questions carry the call's exact arguments, as Codex's do.
+        .{ .to = .antigravity, .stays_on = true },
         .{ .to = .gemini, .stays_on = false },
     };
     const loaded = try agent_mod.turbo.load(allocator, std.testing.io, null, agent_mod.turbo.safe_name);
@@ -174,7 +178,7 @@ test "switching to Gemini turns Turbo mode off: a policy never judges a call by 
 }
 
 /// The chat's newest line that is a note ("" when it is something else).
-fn lastNote(fixture: *Fixture) []const u8 {
+pub fn lastNote(fixture: *Fixture) []const u8 {
     const entries = fixture.pane.convo.entries.items;
     if (entries.len == 0) return "";
     return switch (entries[entries.len - 1]) {
@@ -184,7 +188,7 @@ fn lastNote(fixture: *Fixture) []const u8 {
 }
 
 /// How many of the chat's notes say `words`.
-fn notesSaying(fixture: *Fixture, words: []const u8) usize {
+pub fn notesSaying(fixture: *Fixture, words: []const u8) usize {
     var count: usize = 0;
     for (fixture.pane.convo.entries.items) |entry| switch (entry) {
         .system => |note| count += @intFromBool(std.mem.indexOf(u8, note.text, words) != null),
@@ -275,6 +279,22 @@ test "Turbo mode stays off under Gemini, and says why" {
     try std.testing.expect(fixture.agent.turboMode() == null);
 }
 
+test "a sentence that says which agent CLIs can do something names every one that can, and no other" {
+    const reasons = @import("permissions_turbo.zig");
+    for (agent_mod.api.offered_providers) |provider| {
+        const caps = agent_mod.capabilitiesOf(provider);
+        const name = if (provider == .codex) "Codex" else caps.display_name;
+        for ([_]struct { can: bool, words: []const u8 }{
+            .{ .can = caps.approvals_via_mcp, .words = reasons.no_bridge_reason },
+            .{ .can = caps.exact_calls, .words = reasons.inexact_reason },
+        }) |sentence| {
+            if ((std.mem.indexOf(u8, sentence.words, name) != null) == sentence.can) continue;
+            std.debug.print("{s} {s}: \"{s}\"\n", .{ name, if (sentence.can) "is missing" else "cannot", sentence.words });
+            return error.WrongList;
+        }
+    }
+}
+
 test "the setup card says, per CLI, how it asks for approval" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 560, 900);
@@ -287,10 +307,10 @@ test "the setup card says, per CLI, how it asks for approval" {
         defer allocator.free(tree);
         // Every offered CLI asks on the same card (Claude through
         // --permission-prompt-tool, Codex through its PermissionRequest hook,
-        // Gemini through its host).
-        try std.testing.expectEqual(@as(usize, 3), occurrences(tree, session_mod.approvals_via_card_sentence));
+        // Google's two through their host).
+        try std.testing.expectEqual(agent_mod.api.offered_providers.len, occurrences(tree, session_mod.approvals_via_card_sentence));
         // Whoever reads this has no agent yet, so no line takes "CLI" for known: it stands in a name only.
-        try std.testing.expectEqual(occurrences(tree, "Gemini CLI"), occurrences(tree, "CLI"));
+        try std.testing.expectEqual(occurrences(tree, "Gemini CLI") + occurrences(tree, "Antigravity CLI"), occurrences(tree, "CLI"));
         var lint = try harness.lintUi(&fixture, allocator);
         defer lint.findings.deinit();
         defer lint.dump.deinit();
@@ -354,7 +374,7 @@ test "Codex's reasoning is a collapsed thinking card and its plan one checklist 
 }
 
 /// The last frame the harness drew, as `.zig-cache/ui-review/<name>`.
-fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
+pub fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
     const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
@@ -424,7 +444,7 @@ const HookCall = struct {
 };
 
 /// The newest entry is an approval card still waiting for its answer.
-fn approvalOpen(pane: *ChatPane) bool {
+pub fn approvalOpen(pane: *ChatPane) bool {
     const entries = pane.convo.entries.items;
     if (entries.len == 0) return false;
     return switch (entries[entries.len - 1]) {
@@ -435,7 +455,7 @@ fn approvalOpen(pane: *ChatPane) bool {
 
 /// The physical centre of the widget showing exactly `text`, in the frame the
 /// harness draws next.
-fn centreOfText(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8) !struct { x: f32, y: f32 } {
+pub fn centreOfText(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8) !struct { x: f32, y: f32 } {
     var lint = try harness.lintUi(fixture, allocator);
     defer lint.findings.deinit();
     defer lint.dump.deinit();
@@ -524,14 +544,15 @@ test "a Codex hook request is the same approval card, and the click answers Code
     try std.testing.expect(std.mem.indexOf(u8, after, "Allowed once") != null);
 }
 
-test "a shell command's card asks once whatever the agent's words end with, for Claude Code and Codex alike" {
+test "a shell command's card asks once whatever the agent's words end with, whichever CLI asks" {
     // Codex words its description as a question ("Make a folder outside the
     // sandbox?") and the card read "…sandbox??"; an agent may end its words
     // with "!" or "…" as well. The title is "Allow Bash: <words>?" whatever
-    // they end with, and the same for both CLIs' requests.
+    // they end with, and the same for every CLI's requests.
     const chat_fold = @import("chat_fold.zig");
     const endings = [_][]const u8{ "", ".", "?", "!", "?!", "...", " ?", "!?.", "…", "?…" };
-    for ([_]agent_mod.Provider{ .claude, .codex }) |provider| {
+    for (agent_mod.api.offered_providers) |provider| {
+        if (!agent_mod.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init(&.{provider}, provider);
         defer fixture.deinit();
         for (endings) |ending| {

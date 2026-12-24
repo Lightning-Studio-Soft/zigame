@@ -119,7 +119,7 @@ zig-out/bin/zigame new <dir> [--template empty|sandbox3d|platformer|top_down_2d|
 zig-out/bin/zigame new <dir> --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout   # a COPY of a finished example game (the welcome sheet's
                                                # Examples card, "Open a copy"); CI creates, checks and tests both — docs/TEMPLATES.md
 zig-out/bin/zigame                             # no project here: the welcome sheet (new project / recent / open a folder)
-zig-out/bin/zigame editor [dir] [--port N] [--agent claude|codex|gemini]   # the shell hosting an agent CLI (default: the last used here, else the project's choice, else the first installed of Claude Code, Codex and Gemini); title bar shows "MCP :port" + "Agent: <name> / <model>"
+zig-out/bin/zigame editor [dir] [--port N] [--agent claude|codex|gemini|antigravity]   # the shell hosting an agent CLI (default: the last used here, else the project's choice, else the first installed of Claude Code, Codex, Gemini and Antigravity); title bar shows "MCP :port" + "Agent: <name> / <model>"
                                                # (binds the port .mcp.json names, 4141 by default; a busy port falls back to a free one)
 zig-out/bin/zigame editor [dir] --demo         # the scripted conversation instead of the agent (design-system showcase)
 zig-out/bin/zigame editor [dir] --dangerously-skip-permissions   # skip every permission prompt for this run only: trusted projects only;
@@ -148,7 +148,7 @@ zig-out/bin/zigame agent-files <dir> [--json]  # regenerate the agent guide (AGE
                                                # keeping your text outside the zigame:guide markers (the `write_agent_files` op/tool; what
                                                # `check`'s stale-guide warning names), and the references, recipes and engine docs it names
                                                # under .zigame/ (.zigame/docs/ holds the docs/*.md an agent needs) — docs/PROJECT_FORMAT.md -> "The agent guide"
-zig-out/bin/zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent claude|codex|gemini] [--json]
+zig-out/bin/zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent claude|codex|gemini|antigravity] [--json]
                                                # the model and reasoning effort the editor starts the agent CLI with, saved per provider in
                                                # .zigame/agent.json (the `set_agent_model` op/tool; the editor's picker, Ctrl+Shift+M). No
                                                # model: show the choice; `default` clears either (the CLI's own choice)
@@ -843,6 +843,9 @@ tools/zig build agent-probe -- chat|stream|interrupt --provider codex --exe <cod
                                                # folder runs) does not; --multi-agent turns on Codex's sub-agent tools for `collab`
 tools/zig build agent-probe -- approve [--deny] --provider gemini --exe <gemini> --fake-model <url>   # the same through the REAL Gemini CLI against
                                                # gemini_fake_model.mjs serve (HOME set to the home it prints; Part III §6)
+tools/zig build agent-probe -- chat|approve|stream|interrupt [--deny] --provider antigravity --exe <agy> --fake-model <url> --home <home>
+                                               # whole turns through the REAL Antigravity CLI against antigravity_fake_model.mjs, which prints
+                                               # the url and the home: an engine tool, a file and a command that ask, a reply in pieces, a stop
 tools/agent_probe.sh                           # the REAL Claude Code CLI through the agent host, recording the protocol (costs API money)
 node tools/agent/codex_fake_model.mjs plan|mcp|escalate|destroy|lua|fetch|stream|collab|codemode [--allowlist] [--approve-for-me --hook]
                                       [--reply allow|deny] [--app-server] [--multi-agent] [--code-mode]
@@ -852,6 +855,9 @@ node tools/agent/codex_fake_model.mjs plan|mcp|escalate|destroy|lua|fetch|stream
 node tools/agent/gemini_fake_model.mjs <scenario> --gemini <bundle/gemini.js> [--out DIR]
                                                # the real Gemini CLI against a scripted model (no account, scratch HOME): re-captures
                                                # src/agent/fixtures/gemini_*.jsonl after a Gemini bump
+node tools/agent/antigravity_fake_model.mjs [--out DIR] [--script quota|denied|nomodel]
+                                               # a stand-in for Google's model and a scratch home for agent-probe (no account); --script: how a
+                                               # turn fails. What the CLI printed is in zig-out/agent-probe/<mode>.jsonl
 ```
 
 ## The design system

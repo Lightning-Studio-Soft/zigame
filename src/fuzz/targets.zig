@@ -26,6 +26,7 @@ pub const project_json = @import("targets/project_json.zig");
 pub const import_sidecar = @import("targets/import_sidecar.zig");
 pub const material = @import("targets/material.zig");
 pub const strings = @import("targets/strings.zig");
+pub const loose_json = @import("targets/loose_json.zig");
 pub const save = @import("targets/save.zig");
 pub const tar = @import("targets/tar.zig");
 pub const pe_header = @import("targets/pe_header.zig");
@@ -74,6 +75,7 @@ pub const all = [_]*const fuzz.Target{
     &import_sidecar.target,
     &material.target,
     &strings.target,
+    &loose_json.target,
     &save.target,
     &tar.target,
     &pe_header.target,

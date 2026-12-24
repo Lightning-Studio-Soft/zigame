@@ -4,9 +4,11 @@
 //! — the gate — a real pointer answers it both ways: "Open without trusting"
 //! starts the CLI with the project's own settings off and keeps its tools and
 //! native code shut; "Trust this project" remembers the folder (a reopen asks
-//! nothing), trusts the Session and starts the CLI as before. The card is a
-//! keyboard stop and lints clean at 1.0 and 1.75. Every CLI is a stand-in that
-//! prints its argv; the trusted list is a file of the test's own.
+//! nothing), trusts the Session and starts the CLI as before. One that cannot
+//! leave the project's settings off does not start without trust, and the card
+//! says so. The card is a keyboard stop and lints clean at 1.0 and 1.75. Every
+//! CLI is a stand-in that prints its argv; the trusted list is a file of the
+//! test's own.
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
@@ -44,6 +46,10 @@ const Fixture = struct {
     ctx: Context = .{ .window = undefined, .now = 1, .dt = 0.016, .settle_pass = true, .text_input_active = false, .fps = 60, .frame_ms = 16 },
 
     fn init() !Fixture {
+        return initWith(.claude);
+    }
+
+    fn initWith(provider: agent_mod.Provider) !Fixture {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -68,10 +74,10 @@ const Fixture = struct {
         const prompt = (try trust_card.Prompt.forProject(allocator, io, session.project.root, store)) orelse return error.NoCardForAnUnknownFolder;
         errdefer prompt.destroy();
         const agent = try session_mod.AgentSession.createWith(allocator, &session.project, .{}, .{
-            .provider = .claude,
+            .provider = provider,
             .executable = try allocator.dupe(u8, cli),
             .version = null,
-            .install_hint = agent_mod.discover.installHint(.claude),
+            .install_hint = agent_mod.discover.installHint(provider),
         });
         errdefer agent.destroy();
         try agent.setMcpUrl("http://127.0.0.1:1/mcp");
@@ -237,6 +243,35 @@ test "gate: Open without trusting starts the agent with the project's own settin
     shell.agent = fixture.agent;
     var caption: [160]u8 = undefined;
     try expect(std.mem.endsWith(u8, shell.agentCaption(&caption), "· untrusted"));
+}
+
+test "gate: an agent that starts only where it is trusted is named on the card, and no note says that it runs" {
+    var held_back: usize = 0;
+    for (agent_mod.api.offered_providers) |provider| {
+        const able = agent_mod.capabilitiesOf(provider);
+        const sentence = trust_card.untrustedSentence(provider);
+        errdefer std.debug.print("{t}: {s}\n", .{ provider, sentence });
+        if (!able.needs_trust) {
+            try testing.expectEqualStrings(trust_card.untrusted_sentence, sentence);
+            continue;
+        }
+        held_back += 1;
+        try expect(std.mem.indexOf(u8, sentence, able.display_name) != null);
+        try expect(std.mem.indexOf(u8, sentence, " does not start") != null);
+        var harness = try harness_mod.openShared(allocator, 560, 720);
+        defer harness.deinit();
+        var fixture = try Fixture.initWith(provider);
+        defer fixture.deinit();
+        try fixture.click(&harness, trust_card.decline_tag);
+        try testing.expectEqualStrings(trust_card.unstarted_note, fixture.lastNote());
+        try expectEqual(session_mod.Trust.untrusted, fixture.agent.trust);
+        try expect(!fixture.agent.isRunning());
+        // Then the agent's own words: why, and what to do.
+        fixture.pane.pumpAgent();
+        try expect(std.mem.startsWith(u8, fixture.lastNote(), able.display_name));
+        try expect(std.mem.indexOf(u8, fixture.lastNote(), " starts only in a project you trust") != null);
+    }
+    try expect(held_back > 0);
 }
 
 test "gate: Trust this project remembers the folder, trusts the Session and starts the agent as before; a reopen asks nothing" {

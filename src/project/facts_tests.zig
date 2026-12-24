@@ -113,8 +113,8 @@ test "facts: the agents, the systems and the files named are the ones there are"
 }
 
 test "facts: what an agent costs to try is said as its maker has it, and nobody is sent to an account that is closed" {
-    // Codex works on a free account, Claude Code on none that is free, and Google
-    // closed Gemini CLI to personal accounts in June 2026.
+    // Codex and Antigravity CLI work on a free account, Claude Code on none that is
+    // free, and Google closed Gemini CLI to personal accounts in June 2026.
     var problems: Problems = .init();
     defer problems.deinit();
     for ([_]struct { []const u8, []const u8 }{
@@ -124,12 +124,14 @@ test "facts: what an agent costs to try is said as its maker has it, and nobody 
         .{ "agents", "paid API key" },
         .{ "gemini", "paid Gemini API key" },
         .{ "gemini", "closed it to personal accounts" },
-        .{ "gemini", "Antigravity CLI" },
-        .{ "gemini", "zigame mcp <project>" },
+        .{ "gemini", "Antigravity CLI (agy) takes a personal Google account" },
+        .{ "gemini", "Enable Telemetry" },
     }) |said| {
         if (!has(if (facts.find(said[0])) |fact| fact.answer else "", said[1])) try problems.add("{s} does not say \"{s}\"", said);
     }
-    for (facts.all) |*fact| if (has(fact.answer, "Google account")) try problems.add("{s} sends somebody to a Google account", .{fact.key});
+    for (facts.all) |*fact| {
+        if (has(fact.answer, "Google account") and !has(fact.answer, "Antigravity CLI")) try problems.add("{s} sends somebody to a Google account, and not to the agent that takes one", .{fact.key});
+    }
     if (!has(features.Need.says(.agent), "free ChatGPT account")) try problems.add("the need of an agent does not say that one can be had for nothing", .{});
     try problems.none();
 }

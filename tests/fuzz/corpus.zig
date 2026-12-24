@@ -156,6 +156,12 @@ pub const folders = [_]Folder{
         seed("strings", "empty.json"),
         seed("strings", "table.json"),
     } },
+    .{ .target = "loose_json", .seeds = &.{
+        seed("loose_json", "a-key-twice-in-other-letters.json"),
+        seed("loose_json", "broken-letters-and-text-behind.json"),
+        seed("loose_json", "comments-and-a-comma-too-many.json"),
+        seed("loose_json", "one-key.json"),
+    } },
     .{ .target = "subtitles", .seeds = &.{
         seed("subtitles", "empty.json"),
         seed("subtitles", "two-names.json"),

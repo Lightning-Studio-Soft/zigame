@@ -10,8 +10,8 @@ before they begin.
 chat (`/help trailer`): the answer says where to click, what it needs, and whether your
 computer has it. In a terminal it is `zigame features trailer`.
 
-Asking is how most of it is done, and that needs a coding agent: Claude Code or Codex on your
-own account, or Gemini CLI with a paid API key. On a Mac, read Ctrl as Cmd.
+Asking is how most of it is done, and that needs a coding agent: Claude Code, Codex or
+Antigravity CLI on your own account, or Gemini CLI with a paid API key. On a Mac, read Ctrl as Cmd.
 
 [Make a game](#make-a-game) ·
 [Look and sound](#look-and-sound) ·
@@ -422,7 +422,7 @@ Each agent works on its own copy of the game. You watch the copies side by side,
 
 ### Change the agent, the model and how much it thinks
 
-Claude Code or Codex on your own account, or Gemini CLI with a paid API key. Change the agent, the model or its reasoning at any time: the conversation goes on. [Read more](EDITOR.md#choosing-the-agent-and-model)
+Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a paid API key. Change the agent, the model or its reasoning at any time: the conversation goes on. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 - **Where:** The button under the message box names the model: click it, or press Ctrl+Shift+M. `/login` signs you in again. The Stop button in the message box, or Esc there, ends a turn. Rules for every turn go into the project's AGENTS.md and .claude/CLAUDE.md, below zigame's part.
 - **Say:** “Which model are you, and when would a bigger one do better?”
@@ -618,7 +618,7 @@ A project somebody sent you can hold programs of its own. zigame lists them and 
 
 ### What zigame costs (it is free)
 
-Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits. What can cost money is what you connect, and its maker says how much: a coding agent (a Claude or ChatGPT plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.
+Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.
 
 ### Selling your game, its licence, and who owns it
 
@@ -634,15 +634,15 @@ zigame makes both. A new game is 3D unless you say otherwise. For a flat one the
 
 ### What an agent is
 
-An AI that does the work. You write in the chat what you want, as you would to a person; it writes the game's files, plays the game to check them, and shows you. It runs on your computer: Claude Code or Codex on your own account, or Gemini CLI with a paid API key. zigame has no AI of its own. The editor works without an agent, too: you can place, colour and play by hand. [Read more](EDITOR.md#the-chat)
+An AI that does the work. You write in the chat what you want, as you would to a person; it writes the game's files, plays the game to check them, and shows you. It runs on your computer: Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a paid API key. zigame has no AI of its own. The editor works without an agent, too: you can place, colour and play by hand. [Read more](EDITOR.md#the-chat)
 
 ### Which coding agents (AI) work in zigame
 
-The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), or Gemini CLI from Google (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
+The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with a weekly quota) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 ### Gemini CLI and Antigravity, from Google
 
-Gemini CLI works in the chat with a paid Gemini API key, or with your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026, so signing in with Google no longer works there. zigame tested its part without an account: no turn has run on a real one. Google's newer agent, Antigravity CLI (agy), is not in the chat yet; like any agent that speaks MCP it can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
+Both work in the chat. Antigravity CLI (agy) takes a personal Google account, a free one too, with a quota refilled every week; on such an account Google may read what you write and learn from it, unless you switch off Enable Telemetry in its settings. Gemini CLI needs a paid Gemini API key, or your company's Gemini Code Assist licence: Google closed it to personal accounts in June 2026. zigame tested its part of both without an account: no turn has run on a real one. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 ### Windows, Mac and Linux, the platforms it runs on
 

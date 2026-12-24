@@ -201,7 +201,7 @@ test "asked: every answer about zigame is short, and what can it do names every 
     for (std.enums.values(features.Area)) |area| try says(everything, area.title());
     try says(everything, "Models from your pictures");
     // Free, and what is not.
-    try says(everything, "It is free; the agent that builds is your own (Claude Code, Codex or Gemini CLI), and its maker sets the price.");
+    try says(everything, "It is free; the agent that builds is your own (Claude Code, Codex, Gemini CLI or Antigravity CLI), and its maker sets the price.");
     try testing.expect(everything.len < 1_800);
 }
 

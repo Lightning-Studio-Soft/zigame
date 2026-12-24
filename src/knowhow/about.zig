@@ -473,7 +473,7 @@ pub fn writeOverview(arena: Allocator, out: *std.ArrayList(u8), set: Overview) e
         if (rows != 0) try out.appendSlice(arena, ".\n");
     }
     try out.print(arena,
-        \\It makes no apps for phones, no games for consoles and none for VR. It is free; the agent that builds is your own (Claude Code, Codex or Gemini CLI), and its maker sets the price. Your game is yours to sell.
+        \\It makes no apps for phones, no games for consoles and none for VR. It is free; the agent that builds is your own (Claude Code, Codex, Gemini CLI or Antigravity CLI), and its maker sets the price. Your game is yours to sell.
         \\{s}To begin: say in a sentence or two what game you want, or open an example game from the first screen.
         \\{s}Ask about any of these in plain words ("photo to 3d", "how do I publish"). All of them: {s}
         \\

@@ -23,6 +23,8 @@
 //!   that fails) offers only the default.
 //! - **Gemini CLI**: the `availableModels` its session reports
 //!   (`session/new`); before one, only the default. It takes no effort.
+//! - **Antigravity CLI**: the options its session reports, with the levels
+//!   each model takes; before one, only the default (`agy models` asks Google).
 const std = @import("std");
 const program_path = @import("../util/program_path.zig");
 const child_run = @import("../util/child_run.zig");
@@ -68,7 +70,8 @@ pub const Source = enum {
     bundled,
     /// What the CLI's provider offers the person's account (Codex's live catalog).
     live,
-    /// What a running session reported (Claude's `initialize`, Gemini's `session/new`).
+    /// What a running session reported (Claude's `initialize`, Gemini's and
+    /// Antigravity's `session/new`).
     session,
 };
 
@@ -97,8 +100,9 @@ pub const ModelList = struct {
     arena: ?*std.heap.ArenaAllocator = null,
     /// The models, the CLI's listed ones first in its order, then its hidden ones.
     models: []const Model = &.{},
-    /// The CLI's own entry for its default, when its list has one (Claude's
-    /// `default`): its name, description and efforts. Never a `--model` value.
+    /// The CLI's own entry for its default, when it says which that is
+    /// (Claude's `default`, the model an Antigravity session opens on): its
+    /// name, description and efforts. Never a `--model` value.
     default: ?Model = null,
     source: Source = .none,
 
@@ -217,13 +221,13 @@ pub const claude_static: ModelList = .{
 
 /// The models `provider`'s CLI at `executable` accepts before any session of
 /// it reported its own: Claude's aliases; Codex's bundled catalog (a local
-/// command, no network, no turn); nothing for Gemini. A missing executable or
-/// a failed ask is an empty list — the picker then offers only the CLI's
-/// default. Never an error but allocation.
+/// command, no network, no turn); nothing for Gemini and Antigravity. A missing
+/// executable or a failed ask is an empty list — the picker then offers only
+/// the CLI's default. Never an error but allocation.
 pub fn list(allocator: Allocator, io: std.Io, provider: api.Provider, executable: ?[]const u8) Allocator.Error!ModelList {
     return switch (provider) {
         .claude => claude_static,
-        .gemini => .{},
+        .gemini, .antigravity => .{},
         .codex => blk: {
             const path = executable orelse break :blk .{};
             break :blk askCodex(allocator, io, path, false);
@@ -378,6 +382,82 @@ pub fn fromGeminiModels(allocator: Allocator, models: ObjectMap) Allocator.Error
         return .{};
     }
     return builder.finish(null, .session);
+}
+
+/// **Antigravity CLI's `session/new` answer**: its `configOptions` name each
+/// model once, and `models.availableModels` once for each level it takes
+/// (`<model>-<level>`), which is the only place the levels of a model that is
+/// not running are said. The one it runs is the account's own default: a new
+/// session and a resumed one both open on it, whatever was chosen before
+/// (1.6.3, both run on 2026-12-23), and the choice is set after this answer.
+/// A version without the options offers the default alone.
+pub fn fromAntigravitySession(allocator: Allocator, result: ObjectMap) Allocator.Error!ModelList {
+    const option = sessionOption(result, "model") orelse return .{};
+    const offered = option.get("options") orelse return .{};
+    if (offered != .array) return .{};
+    const running = stringField(option, "currentValue") orelse "";
+    const level = if (sessionOption(result, "thought_level")) |levels| stringField(levels, "currentValue") else null;
+    var builder = try Builder.init(allocator);
+    errdefer builder.deinit();
+    for (offered.array.items) |entry| {
+        if (entry != .object) continue;
+        const value = stringField(entry.object, "value") orelse continue;
+        var levels: [max_efforts][]const u8 = undefined;
+        try builder.add(.{
+            .value = value,
+            .display_name = stringField(entry.object, "name") orelse value,
+            .description = stringField(entry.object, "description") orelse "",
+            .efforts = levelsOf(result, value, &levels),
+            .default_effort = if (std.mem.eql(u8, value, running)) level else null,
+        });
+    }
+    if (builder.count() == 0) {
+        builder.deinit();
+        return .{};
+    }
+    var default: ?Model = null;
+    for (builder.models.items) |model| {
+        if (!std.mem.eql(u8, model.value, running)) continue;
+        default = model;
+        default.?.value = "default";
+    }
+    return builder.finish(default, .session);
+}
+
+/// The entry `id` of a session answer's `configOptions`.
+fn sessionOption(result: ObjectMap, id: []const u8) ?ObjectMap {
+    const options = result.get("configOptions") orelse return null;
+    if (options != .array) return null;
+    for (options.array.items) |entry| {
+        if (entry != .object) continue;
+        if (std.mem.eql(u8, stringField(entry.object, "id") orelse "", id)) return entry.object;
+    }
+    return null;
+}
+
+/// The levels the answer names `model` with, the lowest first as the other
+/// CLIs list theirs (this one starts with the highest).
+fn levelsOf(result: ObjectMap, model: []const u8, buffer: *[max_efforts][]const u8) []const []const u8 {
+    const known = [_][]const u8{ "minimal", "low", "medium", "high", "xhigh", "max" };
+    const models = result.get("models") orelse return &.{};
+    if (models != .object) return &.{};
+    const available = models.object.get("availableModels") orelse return &.{};
+    if (available != .array) return &.{};
+    var count: usize = 0;
+    // One pass for each level in its order, then one for any other.
+    for (0..known.len + 1) |pass| {
+        for (available.array.items) |entry| {
+            if (entry != .object or count == buffer.len) continue;
+            const id = stringField(entry.object, "modelId") orelse continue;
+            if (id.len < model.len + 2 or !std.mem.startsWith(u8, id, model) or id[model.len] != '-') continue;
+            const level = id[model.len + 1 ..];
+            if (!isEffortSafe(level) or hasLevel(buffer[0..count], level)) continue;
+            if (pass < known.len and !std.mem.eql(u8, level, known[pass])) continue;
+            buffer[count] = level;
+            count += 1;
+        }
+    }
+    return buffer[0..count];
 }
 
 /// Copies models into one arena, refusing any value or level that could not

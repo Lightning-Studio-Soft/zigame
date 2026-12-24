@@ -14,7 +14,9 @@
 //! - **Open without trusting** — nothing remembered (the next open asks
 //!   again), the Session stays untrusted (no native code, no project tools),
 //!   the CLI started with the project's own settings OFF
-//!   (`api.SpawnConfig.project_settings`), and the title bar says "untrusted".
+//!   (`api.SpawnConfig.project_settings`), or not at all when it cannot leave
+//!   them off (`Capabilities.needs_trust`: the card and the note say so), and
+//!   the title bar says "untrusted".
 //!
 //! Built from the design system's card, label and button; both buttons are
 //! ordinary keyboard stops. Everything the card shows is worked out once, when
@@ -22,6 +24,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const agent_mod = @import("../agent/agent.zig");
 const trust = @import("../project/trust.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const agent_session = @import("agent_session.zig");
@@ -53,7 +56,7 @@ pub const Section = struct {
 
 /// How the card groups what `trust.scan` found.
 const groups = [_]struct { title: []const u8, kinds: []const trust.Kind }{
-    .{ .title = "Agent settings (.claude/, .codex/, .gemini/)", .kinds = &.{ .hook, .agent_setting, .permission, .command, .codex_settings, .gemini_settings } },
+    .{ .title = "Agent settings (.claude/, .codex/, .gemini/, .agents/)", .kinds = &.{ .hook, .agent_setting, .permission, .command, .codex_settings, .gemini_settings, .antigravity_settings } },
     .{ .title = "MCP servers (.mcp.json)", .kinds = &.{.mcp_server} },
     .{ .title = "Native code, outside the Lua sandbox", .kinds = &.{.native_code} },
     .{ .title = "Project tools (tools/*.lua)", .kinds = &.{.project_tool} },
@@ -81,12 +84,26 @@ pub const sandbox_sentence = "Scripts and play tests (tests/*.lua) run in the Lu
 /// What the second button means, before it is pressed.
 pub const untrusted_sentence = "Open without trusting: the agent starts with this project's own settings off, its native code is not built, and its project tools are not offered.";
 
+/// `untrusted_sentence` for the agent `provider`, which may not start then.
+pub fn untrustedSentence(provider: ?agent_mod.Provider) []const u8 {
+    const chosen = provider orelse return untrusted_sentence;
+    return switch (chosen) {
+        inline else => |known| if (comptime agent_mod.capabilitiesOf(known).needs_trust) comptime unstartedSentence(known) else untrusted_sentence,
+    };
+}
+
+fn unstartedSentence(comptime provider: agent_mod.Provider) []const u8 {
+    return "Open without trusting: " ++ agent_mod.capabilitiesOf(provider).display_name ++ " does not start, because it cannot leave this project's own settings off. Native code is not built, and project tools are not offered.";
+}
+
 /// The chat's note after **Trust this project**.
 pub const trusted_note = "Trusted this project on this computer. Settings → Privacy lists it, with Remove.";
 /// …when the trusted list could not be written (no config folder, a full disk).
 pub const trusted_once_note = "Trusted this project for this session only: the trusted list could not be written, so it asks again next time.";
 /// The chat's note after **Open without trusting**.
 pub const untrusted_note = "Opened without trusting: the agent runs with this project's own settings off, its native code is not built and its project tools are not offered. It asks again next time.";
+/// …when the agent does not start then: it says why itself, right after.
+pub const unstarted_note = "Opened without trusting: this project's native code is not built and its project tools are not offered. It asks again next time.";
 
 /// A folder's pending question: what it could run, where it stands, and
 /// where the answer is kept. Heap-allocated; `destroy` frees it.
@@ -179,8 +196,9 @@ fn buildSections(arena: Allocator, items: []const trust.Item) Allocator.Error![]
     return sections.toOwnedSlice(arena);
 }
 
-/// Draw the card; the answer on the frame a button is pressed.
-pub fn draw(prompt: *const Prompt) ?Choice {
+/// Draw the card; the answer on the frame a button is pressed. `provider` is
+/// the agent that would start.
+pub fn draw(prompt: *const Prompt, provider: ?agent_mod.Provider) ?Choice {
     const theme = ds.tokens.current;
     var choice: ?Choice = null;
     var frame = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = card_tag });
@@ -199,16 +217,12 @@ pub fn draw(prompt: *const Prompt) ?Choice {
     for (prompt.sections, 0..) |section, index| {
         var group = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .id_extra = index, .expand = .horizontal });
         defer group.deinit();
-        dvui.labelNoFmt(@src(), section.title, .{}, .{
-            .id_extra = index,
-            .font = ds.fontMedium(theme.font_size_md),
-            .color_text = .{ .color = theme.text_primary },
-            .padding = dvui.Rect.all(0),
-        });
+        // The folders by name: longer than the narrowest chat is wide.
+        paragraph(@src(), index, section.title, theme.text_primary, ds.fontMedium(theme.font_size_md));
         paragraph(@src(), 16 + index, section.body, theme.text_secondary, ds.font(theme.font_size_md));
     }
     paragraph(@src(), 3, sandbox_sentence, theme.text_muted, ds.font(theme.font_size_md));
-    paragraph(@src(), 4, untrusted_sentence, theme.text_muted, ds.font(theme.font_size_md));
+    paragraph(@src(), 4, untrustedSentence(provider), theme.text_muted, ds.font(theme.font_size_md));
     {
         var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
         defer row.deinit();
@@ -235,7 +249,8 @@ fn paragraph(src: std.builtin.SourceLocation, id_extra: usize, text: []const u8,
 
 /// **Apply the person's answer**: remember it (Trust only), make the Session
 /// trusted (Trust only), and start the agent CLI either way — with the
-/// project's own settings on or off. Returns the chat's note.
+/// project's own settings on or off (one that cannot leave them off says that
+/// it does not start). Returns the chat's note.
 pub fn answer(prompt: *const Prompt, choice: Choice, session: *Session, agent: ?*AgentSession) []const u8 {
     switch (choice) {
         .trust => {
@@ -249,7 +264,8 @@ pub fn answer(prompt: *const Prompt, choice: Choice, session: *Session, agent: ?
         .open_untrusted => {
             if (agent) |live| start(live, .untrusted);
             log.info("{s}: opened without trusting", .{prompt.root});
-            return untrusted_note;
+            const starts = if (agent) |live| !live.capabilities().needs_trust else true;
+            return if (starts) untrusted_note else unstarted_note;
         },
     }
 }
