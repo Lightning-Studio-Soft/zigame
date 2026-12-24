@@ -113,7 +113,7 @@ test "every texture and every buffer the renderer made is in the list, once" {
         const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
         try expectAll(before, headless.census(device.instance), &list);
         for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
-        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
+        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "the light that bounces", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
         _ = try find(list.held.items, .textures, "assets/warm.cube");
         // Eight bytes for each pixel the scene is drawn with, and what is drawn
         // into them.

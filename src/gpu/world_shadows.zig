@@ -733,14 +733,17 @@ pub fn contactPicture(self: *WorldRenderer, width: u32, height: u32) wgpu.WGPUTe
 }
 
 fn contactPass(self: *WorldRenderer) *shadow_contact.ContactPass {
-    if (self.contact_pass == null) self.contact_pass = .init(self.device, self.queue, self.pipeline.surface_format, self.pipeline.scene_bind_group_layout);
+    if (self.contact_pass == null) self.contact_pass = .init(self.device, self.queue, self.pipeline.surface_format);
     return &self.contact_pass.?;
 }
 
 /// The contact shadows, over the opaque picture in `target`, or without `hdr`
 /// over the one in `contactPicture`.
 pub fn drawContactShadows(self: *WorldRenderer, target: wgpu.WGPUTextureView, view: *const shadow_contact.ContactPass.View, width: u32, height: u32, hdr: bool) void {
-    contactPass(self).render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr);
+    const pass = contactPass(self);
+    const probes = self.pipeline.probes;
+    pass.ensure(self.pipeline.scene_bind_group_layout, probes);
+    pass.render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr, probes);
 }
 
 fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, moving: ?[]const culling.Box, wanted: *const Wanted) !void {

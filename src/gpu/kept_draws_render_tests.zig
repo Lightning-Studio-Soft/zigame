@@ -188,6 +188,8 @@ pub const Pair = struct {
         var pictures: [2][]u8 = undefined;
         for (&self.renderers, &self.targets, &pictures) |*renderer, *target, *picture| {
             if (self.fails) gpu_errors.report("validation", "one a test makes");
+            // The light has to be the same for both, not right: a few rounds do.
+            renderer.bounced.rounds = 3;
             if (self.streams) {
                 renderer.readback = !self.hasty;
                 renderer.film = !self.asked;
@@ -1309,6 +1311,47 @@ const air_changes = [_]Change{
     }.make },
 };
 
+const light_changes = [_]Change{
+    .{ .name = "an environment, and a box whose own shader asks what light there is", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try turnLight(pair, .off);
+            try pair.write("assets/shaders/lit.wgsl", "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), 1.0); }\n");
+            var lit = components.MaterialComponent{};
+            lit.setShader("assets/shaders/lit.wgsl");
+            try pair.wear(stage.crate, lit);
+        }
+    }.make },
+    .{ .name = "the light that bounces turned on", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            try turnLight(pair, .low);
+        }
+    }.make },
+    .{ .name = "a box repainted in it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.renderer_of(stage.tiled).setMaterial("gold");
+        }
+    }.make },
+    .{ .name = "fog, the full sky and contact shadows in it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            const environment = environmentOf(pair);
+            environment.air = true;
+            environment.air_density = 0.12;
+            environment.sky = .atmosphere;
+            environment.atmosphere_model = .full;
+            environment.time_of_day = 9;
+            environment.contact_shadows = 0.4;
+        }
+    }.make },
+    .{ .name = "and turned off again", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            try turnLight(pair, .off);
+        }
+    }.make },
+};
+
 test "kept draws: fog and the full sky come and go, and the picture is the one collected anew" {
     try expectEach(&air_changes, .here);
 }
@@ -1345,6 +1388,19 @@ test "kept draws: a frame that is measured is the same picture, and keeps as muc
         try expectEqual(moved, kept.kept.moved);
         try pair.settle();
     }
+}
+
+/// `Environment.bounced_light`. While it is on, each picture is taken as a
+/// screenshot is: what the light has learned hangs on no clock.
+fn turnLight(pair: *Pair, wanted: components.EnvironmentBouncedLight) !void {
+    const world = &pair.world;
+    if (world.entitiesWith(components.Environment).len == 0) try world.setComponent(try world.createNamedEntity("Sky"), components.Environment, .{});
+    world.getComponentMut(world.entitiesWith(components.Environment)[0], components.Environment).?.bounced_light = wanted;
+    for (&pair.renderers) |*renderer| renderer.readback = wanted != .off;
+}
+
+test "kept draws: a shader of a person's own is built for the light the frame has" {
+    for (Way.all) |way| try expectEach(&light_changes, way);
 }
 
 /// Every part that reads what another one leaves behind: the air and the full
@@ -1569,6 +1625,7 @@ fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.
     try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
     if (post) |settings| try pair.world.setComponent(eye, components.PostProcess, settings);
     var most_hidden: u64 = 0;
+    var turned: usize = 0;
     for (0..frames) |step| {
         pair.view = alongTheWay(step, frames);
         pair.time += 1.0 / 60.0;
@@ -1586,10 +1643,15 @@ fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.
                     _ = sown.swapRemove(place);
                     try sow(pair, 1, random, &sown);
                 },
-                10 => try pair.world.setParent(entity, stage.arm),
+                // An arm holds so many and no more.
+                10 => pair.world.setParent(entity, stage.arm) catch |err| if (err != error.TooManyChildren) return err,
                 11 => try pair.world.setComponent(entity, components.HitFlash, .{ .strength = 0.3 }),
                 else => unreachable,
             }
+        }
+        if (random.uintLessThan(u8, 8) == 0) {
+            try turnLight(pair, if (turned % 2 == 0) .low else .off);
+            turned += 1;
         }
         pair.at(stage.arm).* = Transform.ident.withRotation(math.vec3_up, pair.time * 2).translate(.{ 3, 1, 4, 0 });
         for (pair.world.entitiesWith(components.HitFlash)) |entity| pair.world.getComponentMut(entity, components.HitFlash).?.tick(1.0 / 60.0);
@@ -1597,8 +1659,10 @@ fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.
         _ = try pair.frame(try std.fmt.bufPrint(&name, "frame {d} of a flight", .{step}));
         if (way == .hiding) most_hidden = @max(most_hidden, pair.hidden().instances);
     }
-    // It was kept, not made again: far fewer than every entity every frame.
-    try expect(pair.kept().kept.made < pair.world.entitiesWith(components.MeshRenderer).len * 3);
+    // It was kept, not made again but for another light: far fewer than every
+    // entity every frame.
+    try expect(turned > 0 and turned < frames / 2);
+    try expect(pair.kept().kept.made < pair.world.entitiesWith(components.MeshRenderer).len * (3 + turned));
     if (way != .here) try expect(pair.kept().kept.gather != null);
     if (way == .hiding) try expect(most_hidden > 0);
 }

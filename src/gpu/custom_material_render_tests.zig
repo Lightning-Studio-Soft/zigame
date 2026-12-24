@@ -129,6 +129,122 @@ fn isMagenta(pixel: [4]u8) bool {
     return pixel[0] > 240 and pixel[1] < 15 and pixel[2] > 240;
 }
 
+/// Calls everything a shader had in 1.0.0, with the parameters each had then. A
+/// game's own shader goes on compiling, so nothing here may be renamed or retyped.
+/// `own` is 0 or more when it runs, so that no compiler works any of it out before.
+const shader_for_1_0_0 =
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    let own = max(in.time, 0.0);
+    \\    var vertex: VertexOut;
+    \\    vertex.clip_position = in.clip_position;
+    \\    vertex.world_position = in.world_position;
+    \\    vertex.world_normal = in.normal;
+    \\    let maps = read_maps(vertex);
+    \\    let own_aces_filmic: vec3<f32> = aces_filmic(vec3<f32>(own));
+    \\    let own_ambient_image_based: vec3<f32> = ambient_image_based(vec3<f32>(own), vec3<f32>(own), vec3<f32>(own), own, own, vec3<f32>(own));
+    \\    let own_ambient_light: vec3<f32> = ambient_light(in);
+    \\    let own_atmosphere_intersect: vec3<f32> = atmosphere_intersect(vec3<f32>(own), vec3<f32>(own), own);
+    \\    let own_atmosphere_light_depth: vec3<f32> = atmosphere_light_depth(vec3<f32>(own));
+    \\    let own_atmosphere_radiance: vec3<f32> = atmosphere_radiance(vec3<f32>(own));
+    \\    let own_atmosphere_sky: vec3<f32> = atmosphere_sky(vec3<f32>(own));
+    \\    let own_attenuation: f32 = attenuation(own, own);
+    \\    let own_bend_normal: vec3<f32> = bend_normal(vec3<f32>(own), vec3<f32>(own), vec3<f32>(own), vec2<f32>(own), vec2<f32>(own), vec3<f32>(own));
+    \\    let own_calculate_light_pbr: vec3<f32> = calculate_light_pbr(lights[0], vec3<f32>(own), vec3<f32>(own), vec3<f32>(own), vec3<f32>(own), own, own, vec3<f32>(own));
+    \\    let own_direct_light: vec3<f32> = direct_light(in);
+    \\    let own_distribution_ggx: f32 = distribution_ggx(own, own);
+    \\    let own_env_active: bool = env_active();
+    \\    let own_env_brdf: vec2<f32> = env_brdf(own, own);
+    \\    let own_env_panorama_direction: vec3<f32> = env_panorama_direction(vec3<f32>(own));
+    \\    let own_env_specular_sample: vec3<f32> = env_specular_sample(vec3<f32>(own), own);
+    \\    let own_equirect_uv: vec2<f32> = equirect_uv(vec3<f32>(own));
+    \\    let own_face_light: f32 = face_light(u32(own), vec3<f32>(own), vec2<f32>(own));
+    \\    let own_faded_out: bool = faded_out(own, vec2<f32>(own));
+    \\    let own_flags_fade: f32 = flags_fade(own);
+    \\    let own_flags_receive_shadows: f32 = flags_receive_shadows(own);
+    \\    let own_flags_second_uv: f32 = flags_second_uv(own);
+    \\    let own_fog_factor: f32 = fog_factor(vec3<f32>(own));
+    \\    let own_fresnel_schlick: vec3<f32> = fresnel_schlick(own, vec3<f32>(own));
+    \\    let own_fresnel_schlick_roughness: vec3<f32> = fresnel_schlick_roughness(own, vec3<f32>(own), own);
+    \\    let own_geometry_schlick_ggx: f32 = geometry_schlick_ggx(own, own);
+    \\    let own_geometry_smith: f32 = geometry_smith(own, own, own);
+    \\    let own_get_cluster_index: u32 = get_cluster_index(vec4<f32>(own));
+    \\    let own_get_shadow_index_for_light: i32 = get_shadow_index_for_light(u32(own));
+    \\    let own_get_spot_shadow_index: i32 = get_spot_shadow_index(u32(own));
+    \\    let own_light_direction: vec3<f32> = light_direction(lights[0], vec3<f32>(own));
+    \\    let own_light_radiance: vec3<f32> = light_radiance(lights[0], vec3<f32>(own));
+    \\    let own_light_shadow: f32 = light_shadow(lights[0], u32(own), vec3<f32>(own), vec3<f32>(own), own > 0.5);
+    \\    let own_light_shadow_tent: f32 = light_shadow_tent(lights[0], u32(own), vec3<f32>(own), vec3<f32>(own), own > 0.5, i32(own));
+    \\    let own_light_shadow_texel: f32 = light_shadow_texel(lights[0], u32(own), vec3<f32>(own));
+    \\    let own_mapped_normal: vec3<f32> = mapped_normal(vertex, vec3<f32>(own), maps);
+    \\    let own_map_uv: vec2<f32> = map_uv(vertex, u32(own));
+    \\    let own_occluder_dither_threshold: f32 = occluder_dither_threshold(vec2<f32>(own));
+    \\    let own_owned_map: i32 = owned_map(array<vec4<u32>, 2>(vec4<u32>(u32(own)), vec4<u32>(u32(own))), u32(own), u32(own));
+    \\    let own_pbr_lighting: vec3<f32> = pbr_lighting(in);
+    \\    let own_pcss_filter_taps: u32 = pcss_filter_taps();
+    \\    let own_read_maps: Maps = read_maps(vertex);
+    \\    let own_reinhard_tonemap: vec3<f32> = reinhard_tonemap(vec3<f32>(own));
+    \\    let own_sample_cascade: f32 = sample_cascade(u32(own), vec3<f32>(own), vec3<f32>(own), own, i32(own), own > 0.5);
+    \\    let own_sample_point_shadow: f32 = sample_point_shadow(vec3<f32>(own), vec3<f32>(own), own, i32(own));
+    \\    let own_sample_spot_shadow: f32 = sample_spot_shadow(vec3<f32>(own), vec3<f32>(own), own, vec3<f32>(own), i32(own), i32(own));
+    \\    let own_sample_sun_shadow_tent: f32 = sample_sun_shadow_tent(vec3<f32>(own), vec3<f32>(own), own, i32(own));
+    \\    let own_sample_sun_shadow: f32 = sample_sun_shadow(vec3<f32>(own), vec3<f32>(own), own);
+    \\    let own_shade_maps: Shaded = shade_maps(vertex, maps);
+    \\    let own_shade_toon: Shaded = shade_toon(vertex, u32(own), cluster_offsets[0], vec3<f32>(own), own, vec3<f32>(own), vec3<f32>(own), vec3<f32>(own), own, own, vec3<f32>(own), own > 0.5, own, vec3<f32>(own), vec3<f32>(own));
+    \\    let own_shade: Shaded = shade(vertex);
+    \\    let own_shadow_noise: f32 = shadow_noise(vec3<f32>(own));
+    \\    let own_shadow_texels_per_pixel: f32 = shadow_texels_per_pixel(vec3<f32>(own), vec3<f32>(own), vec3<f32>(own), own);
+    \\    let own_sh_irradiance: vec3<f32> = sh_irradiance(vec3<f32>(own));
+    \\    let own_sky_gradient: vec3<f32> = sky_gradient(own);
+    \\    let own_sky_radiance: vec3<f32> = sky_radiance(vec3<f32>(own));
+    \\    let own_spot_lit: f32 = spot_lit(vec2<f32>(own), i32(own), own);
+    \\    let own_spot_pcss: f32 = spot_pcss(i32(own), vec2<f32>(own), own, own, vec4<f32>(own), own);
+    \\    let own_sun_lit: f32 = sun_lit(vec2<f32>(own), i32(own), own);
+    \\    let own_sun_pcss: f32 = sun_pcss(i32(own), vec2<f32>(own), own, vec4<f32>(own), own);
+    \\    let own_sun_tent: f32 = sun_tent(vec2<f32>(own), i32(own), own, i32(own));
+    \\    let own_tent_axis: TentAxis = tent_axis(own, own, i32(own));
+    \\    let own_texel_normal: vec3<f32> = texel_normal(vec3<f32>(own));
+    \\    let own_toon_level: f32 = toon_level(u32(own), own);
+    \\    let own_toon_shadow: f32 = toon_shadow(u32(own), own, own);
+    \\    let own_vogel_disk: vec2<f32> = vogel_disk(u32(own), u32(own), own);
+    \\    zg_occluder_fade(vertex);
+    \\    let own_zg_surface: Surface = zg_surface(vertex);
+    \\    let own_numbers = f32(MAX_SHADOW_LIGHTS) + f32(MAX_SPOT_SHADOWS) + POINT_SHADOW_NEAR + ENV_PI + PI
+    \\        + f32(ATMOSPHERE_VIEW_SAMPLES) + f32(ATMOSPHERE_LIGHT_SAMPLES) + ATMOSPHERE_MIE_G + ATMOSPHERE_MIE_EXTINCTION + ATMOSPHERE_NIGHT.x
+    \\        + SUN_DEPTH_BIAS + SUN_SLOPE_BIAS + SUN_NORMAL_OFFSET_TEXELS + POINT_DEPTH_BIAS + f32(SHADOW_TENT_PBR) + f32(SHADOW_TENT_TOON)
+    \\        + CASCADE_BIAS_TEXELS + CASCADE_SLOPE_BIAS_TEXELS + PCSS_MAX_TEXELS + SPOT_DEPTH_BIAS + SPOT_SLOPE_BIAS_TEXELS + SPOT_NORMAL_OFFSET_TEXELS
+    \\        + f32(UV1_SURFACE) + f32(UV1_NORMAL) + f32(UV1_EMISSIVE) + f32(UV1_OCCLUSION)
+    \\        + TOON_SHADOW_LEAK + TOON_SHADOW_EDGE + TOON_SHADOW_EDGE_PIXELS + TOON_GLOSS_FULL + TOON_GLOSS_GONE + TOON_DOT_FROM;
+    \\    let own_choices = LIT_TOON && LIT_HOLES && LIT_UV1 && LIT_OCCLUSION_MAP;
+    \\    return vec4<f32>(0.0, 0.8, 0.0, 1.0);
+    \\}
+;
+
+test "a shader may call every function 1.0.0 had for it, whether or not light bounces" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    try shaders.write("assets/shaders/first.wgsl", shader_for_1_0_0);
+    for ([_]components.EnvironmentBouncedLight{ .off, .low }) |quality| {
+        // A software adapter follows the light's rays for minutes.
+        if (quality != .off and device.software) continue;
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(shaders.root());
+        renderer.setInstance(device.instance);
+        var world = try floorWorld("assets/shaders/first.wgsl");
+        defer world.deinit();
+        const sky = try world.createNamedEntity("Sky");
+        try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 0.5, 0.5, 0.5, 1 }, .bounced_light = quality });
+        const pixels = try render(&renderer, device, &world);
+        defer allocator.free(pixels);
+        try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
+        // Its own green, not the magenta of a shader that doesn't compile.
+        const camera = floorCamera();
+        const shown = pixelAt(&camera, pixels, math.vec3(0.25, 0, 0.3));
+        try std.testing.expect(shown[0] < 30 and shown[1] > 150 and shown[2] < 30);
+    }
+}
+
 test "the stripes shader draws its stripes: yellow at a quarter, dark at three quarters" {
     const device = try headless.sharedDevice();
     var shaders = try ShaderDir.init();

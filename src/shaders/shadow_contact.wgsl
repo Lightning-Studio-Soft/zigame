@@ -243,7 +243,9 @@ fn contact_factor(position: vec4<f32>) -> vec3<f32> {
     // Only here, on few pixels, the maps are asked: how much light there is,
     // and how much of it the hidden lights bring.
     var total = vec3<f32>(scene.ambient * PI);
-    if (env_active()) {
+    if (PROBE_LIT) {
+        total = probe_matte(probe_light(world, normal, normal, normal, false), normal) * PI;
+    } else if (env_active()) {
         total = sh_irradiance(normal) * env.lighting.y * PI;
     }
     var lost = vec3<f32>(0.0);

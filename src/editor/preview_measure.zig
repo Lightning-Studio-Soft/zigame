@@ -62,9 +62,10 @@ pub fn describeMemory(ctx: *anyopaque, arena: std.mem.Allocator, session: *Sessi
     return list.held.items;
 }
 
-/// Let go of what the measured pictures were drawn into: the live picture is
-/// next.
+/// Let go of what the measured pictures were drawn into and lit by: the live
+/// picture is next.
 pub fn release(self: *PreviewScene) void {
+    self.renderer.bounced.endMeasuring();
     if (self.measured) |*target| target.deinit();
     self.measured = null;
 }

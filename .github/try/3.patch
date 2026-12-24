@@ -1,0 +1,3027 @@
+diff --git a/try-light.sh b/try-light.sh
+new file mode 100644
+index 0000000..96563cd
+--- /dev/null
++++ b/try-light.sh
+@@ -0,0 +1,105 @@
++#!/usr/bin/env bash
++# try-light.sh <part>...: what the bounced light is checked with, a part after the other, each with how it ended.
++#   compile                    the program, every core test and every engine test compiled, none of them run
++#   others                     the format, the browser, a Mac, Windows, the docs
++#   core=<word>[+<word>]       the core tier's tests with these words
++#   engine=<word>[+<word>]     the engine's
++#   break=<patch>=<core or engine>=<word>[+<word>]   the same with proofs/<patch>.patch in: every test of proofs/<patch>.must has to fail
++#   with=<patch>               proofs/<patch>.patch in from here on, as the reviewers' own tests are
++#   pictures                   the scenes of tests/light, off, high and path-traced, into try-out/pictures/
++#   ask=<name>[+<name>]        more from the tests that look for a file of that name in the lab folder; ask=none ends it
++# Words are joined by "+": a test's name has commas. Nothing after a "compile" that fails is tried. Every test's time, and what the tests write down, go to try-out/.
++set -uo pipefail
++zig=${ZIG:-zig} FLAGS=${FLAGS:-}  # a machine that isn't GitHub's: ZIG=tools/zig
++bad=0 part_number=0
++mkdir -p try-out/times try-out/lab .zig-cache/light_lab
++here=$PWD
++command -v cygpath > /dev/null && here=$(cygpath -m "$PWD")  # Windows' own way to write a path
++command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }  # a Mac has none
++one() {
++  local name=$1 start=$SECONDS code; shift
++  echo "::group::$name"
++  "$@" 2>&1; code=$?
++  echo "::endgroup::"
++  echo "@@ $name: exit $code after $((SECONDS - start)) s"
++  [ $code = 0 ] || bad=1
++  return $code
++}
++words() { local word; for word in $(tr "+" " " <<< "$1"); do printf -- '-Dtest-filter=%s ' "$word"; done; }
++tests() {
++  local step=$1 list=$2; shift 2
++  part_number=$((part_number + 1)); mkdir -p "try-out/times/$part_number"  # each part's own, or a break's would replace them
++  timeout "${LIMIT:-5400}" "$zig" build "test:$step" $(words "$list") --summary new "-j${JOBS:-4}" "-Dtest-jobs=${JOBS:-4}" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$here/try-out/times/$part_number" "$@" $FLAGS
++}
++none() { "$zig" build "test:$1" -Dtest-seconds=0 -Dtest-jobs=200 -Dtest-shard=200 --summary new -j4 $FLAGS; }
++asked=
++for part in "$@"; do
++  case $part in
++    with=*)
++      git apply "proofs/${part#with=}.patch" || { echo "@@ $part does not apply"; bad=1; break; } ;;
++    ask=*)
++      for name in $asked; do rm -f ".zig-cache/light_lab/$name"; done
++      asked=$(tr "+" " " <<< "${part#ask=}"); [ "$asked" = none ] && asked=
++      for name in $asked; do : > ".zig-cache/light_lab/$name"; done ;;
++    compile)
++      one "the program" "$zig" build check --summary new -j4 $FLAGS
++      one "every core test compiled" none core
++      one "every engine test compiled" none engine
++      [ $bad = 0 ] || break ;;
++    others)
++      one "format" "$zig" fmt --check build.zig src/ game/ tools/
++      one "browser" "$zig" build web-check --summary new
++      one "mac" "$zig" build mac-check --summary new
++      one "windows" env PKG_CONFIG=zigame-no-pkg-config "$zig" build check -Dtarget=x86_64-windows-gnu --summary new
++      one "names of 1.0.0" "$zig" build surface -- check
++      one "tools" "$zig" build test:tools --summary new $FLAGS
++      one "docs" "$zig" build docs-site ;;
++    pictures)
++      one "pictures" bash proofs/pictures.sh ;;
++    core=* | engine=*)
++      one "$part" tests "${part%%=*}" "${part#*=}" ;;
++    break=*)
++      IFS='=' read -r _ patch step list <<< "$part"
++      git apply "proofs/$patch.patch" || { echo "@@ RESULT $patch: does not apply"; bad=1; continue; }
++      log=try-out/break-$patch.log; start=$SECONDS
++      # What the tests write down of it is kept apart, and nothing slow is asked for.
++      mv .zig-cache/light_lab ".zig-cache/light_lab_kept_$patch"; mkdir .zig-cache/light_lab
++      LIMIT=1500 tests "$step" "$list" > "$log" 2>&1; code=$?
++      git apply -R "proofs/$patch.patch"
++      cp .zig-cache/light_lab/said.txt "try-out/lab/said-$patch.txt" 2>/dev/null
++      mv .zig-cache/light_lab ".zig-cache/light_lab_$patch"; mv ".zig-cache/light_lab_kept_$patch" .zig-cache/light_lab
++      echo "== $patch with $step $list: exit $code after $((SECONDS - start)) s"
++      grep -aE "' (failed|terminated)|expected |: error: |panic|leaked|Build Summary" "$log" | awk '!seen[$0]++' | cut -c1-300 | head -n 20
++      if [ $code = 0 ]; then echo "@@ RESULT $patch: PASSED, nothing guards it"; bad=1
++      elif grep -qaE "compile (exe|test|lib|obj) .* [0-9]+ errors" "$log"; then echo "@@ RESULT $patch: does not compile"; bad=1
++      elif grep -qaE "' (failed|terminated)" "$log"; then
++        missed=0
++        [ -f "proofs/$patch.must" ] && while IFS= read -r name; do
++          grep -aE "' (failed|terminated)" "$log" | grep -qaF -- "$name" || { echo "@@ MISSED $patch: $name"; missed=1; }
++        done < "proofs/$patch.must"
++        if [ $missed = 0 ]; then echo "@@ RESULT $patch: fails as it should"; else echo "@@ RESULT $patch: fails, but not everywhere"; bad=1; fi
++      else echo "@@ RESULT $patch: no test failed by name"; tail -n 40 "$log" | cut -c1-300; bad=1; fi ;;
++  esac
++done
++# What the tests wrote down, and their pictures as PNG.
++if [ -n "$(ls -A .zig-cache/light_lab 2>/dev/null)" ]; then
++  mkdir -p try-out/lab
++  cp .zig-cache/light_lab/said.txt try-out/lab/ 2>/dev/null
++  "$(command -v python3 || command -v python)" - <<'PY'
++import pathlib, struct, zlib
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++for path in sorted(pathlib.Path(".zig-cache/light_lab").glob("*.ppm")):
++    data = path.read_bytes()
++    parts = data.split(b"\n", 3)
++    if len(parts) < 4 or parts[0] != b"P6":
++        print("not a picture:", path.name)
++        continue
++    width, height = map(int, parts[1].split())
++    rows = b"".join(b"\0" + parts[3][row * width * 3:(row + 1) * width * 3] for row in range(height))
++    out = pathlib.Path("try-out/lab") / (path.stem + ".png")
++    out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
++PY
++  echo "--- said.txt"; cat .zig-cache/light_lab/said.txt 2>/dev/null
++fi
++exit $bad
+diff --git a/proofs/e1.must b/proofs/e1.must
+new file mode 100644
+index 0000000..6cdd186
+--- /dev/null
++++ b/proofs/e1.must
+@@ -0,0 +1,2 @@
++light that is new all of a sudden is shown when all near it know it
++the light of a shutter that flies open or shut comes and goes evenly
+diff --git a/proofs/e1.patch b/proofs/e1.patch
+new file mode 100644
+index 0000000..84dbc3b
+--- /dev/null
++++ b/proofs/e1.patch
+@@ -0,0 +1,25 @@
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -187,9 +187,9 @@
++ const seen_wide = 0.6;
++ /// The part of what is known and not yet shown that an update shows. After light has waited
++ /// it is less at first: so much more at each update, up to the most.
++-const shown_share = 0.2;
++-const shown_rise = 0.06;
++-const shown_most = 0.3;
+++const shown_share = 1.0;
+++const shown_rise = 1.0;
+++const shown_most = 1.0;
++ /// Levels whose light waits when something changes all of a sudden, and rounds the first
++ /// one's probes and the others' learn before anything of that is shown.
++ const news_levels = 2;
++@@ -957,7 +957,7 @@
++     fn lightWaits(self: *LightProbes) bool {
++         if (self.asked == self.updates + 1) return self.may_wait;
++         self.asked = self.updates + 1;
++-        self.may_wait = self.busy < most_busy and self.waited < most_waited and self.catching == 0;
+++        self.may_wait = self.busy < 0 and self.waited < most_waited and self.catching == 0;
++         self.busy += 1;
++         if (!self.may_wait) return false;
++         if (self.held == 0) {
+diff --git a/proofs/e2.must b/proofs/e2.must
+new file mode 100644
+index 0000000..750ab34
+--- /dev/null
++++ b/proofs/e2.must
+@@ -0,0 +1 @@
++one that was pushed off what is gone stands in its own place again
+diff --git a/proofs/e2.patch b/proofs/e2.patch
+new file mode 100644
+index 0000000..ba5ace5
+--- /dev/null
++++ b/proofs/e2.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -339,7 +339,7 @@
++     /// What stands near it is another shape.
++     fn reshape(self: *Pair) void {
++         self.sights = 0;
++-        self.asks = true;
+++        self.asks = false;
++     }
++ 
++     /// Whether what changed around it has come to a stop, or never did change.
+diff --git a/proofs/e3.must b/proofs/e3.must
+new file mode 100644
+index 0000000..2e42fad
+--- /dev/null
++++ b/proofs/e3.must
+@@ -0,0 +1 @@
++the first picture after a cut has light where the camera looks
+diff --git a/proofs/e3.patch b/proofs/e3.patch
+new file mode 100644
+index 0000000..d5d6426
+--- /dev/null
++++ b/proofs/e3.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -1330,7 +1330,7 @@
++         self.catching = rounds;
++         self.patient = waits;
++         self.oldest = @splat(endless_rounds);
++-        try self.hurry(inputs, if (waits) std.math.maxInt(u64) else self.shape.cut, 1);
+++        try self.hurry(inputs, std.math.maxInt(u64), 1);
++     }
++ 
++     /// Go on with what `catchUp` began for `groups` groups of rays, and show `share` of it.
+diff --git a/proofs/e4.must b/proofs/e4.must
+new file mode 100644
+index 0000000..937ecda
+--- /dev/null
++++ b/proofs/e4.must
+@@ -0,0 +1 @@
++the light of a hole dug into a cave comes evenly
+diff --git a/proofs/e4.patch b/proofs/e4.patch
+new file mode 100644
+index 0000000..e282d79
+--- /dev/null
++++ b/proofs/e4.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -758,7 +758,7 @@
++     probe_places[probe] = place;
++     textureStore(probe_texture, vec2<i32>(probe_state_texel(slot, pair.level)), vec4<f32>(place.offset, sign(place.sights)));
++     // One that has just begun shows no more than those around it do.
++-    let part = select(place.part, saturate(place.part / max(probe_brightness(place.color), 1.0e-6)), probe_frame.waits != 0u);
+++    let part = 1.0;
++     textureStore(probe_learns, probe_known_mean(slot, pair.level), vec4<f32>(place.color, select(place.began, -1.0 - part, place.began <= PROBE_YOUNG)));
++ }
++ 
+diff --git a/proofs/e5.must b/proofs/e5.must
+new file mode 100644
+index 0000000..7923e4d
+--- /dev/null
++++ b/proofs/e5.must
+@@ -0,0 +1,2 @@
++what was just put down stands there, and what moves does not
++a hole dug into a cave lets the daylight in
+diff --git a/proofs/e5.patch b/proofs/e5.patch
+new file mode 100644
+index 0000000..3f05d8e
+--- /dev/null
++++ b/proofs/e5.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/gpu/trace_visit.zig b/src/gpu/trace_visit.zig
++--- a/src/gpu/trace_visit.zig
+++++ b/src/gpu/trace_visit.zig
++@@ -27,7 +27,7 @@
++     visit(scene, .still, within, least, &seeker);
++     for (scene.loose.items) |id| {
++         if (seeker.met) break;
++-        if (!scene.instances.items[id].moves) visitInstance(scene, id, within, least, &seeker);
+++        if (id > 0xffff_fff0) visitInstance(scene, id, within, least, &seeker);
++     }
++     return seeker.met;
++ }
+diff --git a/proofs/m1.must b/proofs/m1.must
+new file mode 100644
+index 0000000..ac515fc
+--- /dev/null
++++ b/proofs/m1.must
+@@ -0,0 +1 @@
++nor adds up a structure's whole vec3<i32>
+diff --git a/proofs/m1.patch b/proofs/m1.patch
+new file mode 100644
+index 0000000..8e3b47e
+--- /dev/null
++++ b/proofs/m1.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -196,7 +196,7 @@
++ 
++ // Lane by lane: Metal has no sum of a whole `vec3<i32>` that lies in a structure.
++ fn probe_number(pair: ProbePair, second: u32) -> vec3<f32> {
++-    return vec3<f32>(f32(pair.number.x + i32(second)), f32(pair.number.y), f32(pair.number.z));
+++    return vec3<f32>(pair.number + vec3<i32>(i32(second), 0, 0));
++ }
++ 
++ fn probe_hash(value: u32) -> u32 {
+diff --git a/proofs/pictures.sh b/proofs/pictures.sh
+new file mode 100644
+index 0000000..9976ae9
+--- /dev/null
++++ b/proofs/pictures.sh
+@@ -0,0 +1,93 @@
++#!/usr/bin/env bash
++# pictures.sh: every scene of tests/light through the game's camera, off, high and path-traced: whole pictures and strips of the three
++# side by side, into try-out/pictures/.
++set -o pipefail
++zig=${ZIG:-zig}
++"$zig" build zigame -Doptimize=ReleaseFast --summary new "-j${JOBS:-4}" ${FLAGS:-} || exit 1
++out=$PWD/try-out/pictures work=$(mktemp -d) bad=0
++mkdir -p "$out"
++shot() { zig-out/bin/zigame screenshot "$1" --camera game --size "$2" --out "$3" "${@:4}" > "$work/said" 2>&1 || { bad=1; echo "no picture $3"; tail -n 5 "$work/said"; }; }
++draw() {
++  local name=$1 project=$2 scene=$3 look
++  for look in off high; do
++    cp -R "tests/light/$project" "$work/$name-$look"
++    perl -pi -e 's|"default_scene": "[^"]*"|"default_scene": "scenes/'"$scene"'.json"|' "$work/$name-$look/project.json"
++    perl -pi -e 's|"bounced_light": "high"|"bounced_light": "'"$look"'"|' "$work/$name-$look/scenes/$scene.json"
++    shot "$work/$name-$look" 1920x1080 "$out/$name-$look.png"
++    shot "$work/$name-$look" 960x540 "$work/$name-$look.png"
++  done
++  shot "$work/$name-high" 1920x1080 "$out/$name-traced.png" --path-traced 1024
++  shot "$work/$name-high" 960x540 "$work/$name-traced.png" --path-traced 2048
++  echo "drawn: $name after $SECONDS s"
++}
++draw room room main
++draw cave cave main
++draw courtyard courtyard main
++draw noon street noon
++draw dusk street dusk
++"$(command -v python3 || command -v python)" - "$work" "$out" <<'PY'
++import pathlib, struct, sys, zlib
++
++def read(path):
++    data = path.read_bytes()
++    assert data[:8] == b"\x89PNG\r\n\x1a\n", path
++    at, body, head = 8, b"", None
++    while at < len(data):
++        size, kind = struct.unpack(">I4s", data[at:at + 8])
++        part = data[at + 8:at + 8 + size]
++        if kind == b"IHDR":
++            head = struct.unpack(">IIBBBBB", part)
++        elif kind == b"IDAT":
++            body += part
++        at += 12 + size
++    width, height, depth, kind, _, _, woven = head
++    assert depth == 8 and woven == 0 and kind in (2, 6), head
++    step = 3 if kind == 2 else 4
++    raw, line = zlib.decompress(body), width * step
++    above, rows = bytearray(line), []
++    for row in range(height):
++        start = row * (line + 1)
++        how, now = raw[start], bytearray(raw[start + 1:start + 1 + line])
++        if how == 1:
++            for i in range(step, line):
++                now[i] = (now[i] + now[i - step]) & 255
++        elif how == 2:
++            for i in range(line):
++                now[i] = (now[i] + above[i]) & 255
++        elif how == 3:
++            for i in range(line):
++                now[i] = (now[i] + (((now[i - step] if i >= step else 0) + above[i]) >> 1)) & 255
++        elif how == 4:
++            for i in range(line):
++                left = now[i - step] if i >= step else 0
++                corner = above[i - step] if i >= step else 0
++                guess = left + above[i] - corner
++                a, b, c = abs(guess - left), abs(guess - above[i]), abs(guess - corner)
++                now[i] = (now[i] + (left if a <= b and a <= c else above[i] if b <= c else corner)) & 255
++        above = now
++        if step == 4:
++            plain = bytearray(width * 3)
++            plain[0::3], plain[1::3], plain[2::3] = now[0::4], now[1::4], now[2::4]
++            rows.append(bytes(plain))
++        else:
++            rows.append(bytes(now))
++    return width, height, rows
++
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++
++work, out = map(pathlib.Path, sys.argv[1:])
++for name in ("room", "cave", "courtyard", "noon", "dusk"):
++    try:
++        three = [read(work / f"{name}-{look}.png") for look in ("off", "high", "traced")]
++    except (OSError, AssertionError) as why:
++        print("no strip:", name, why)
++        continue
++    height = three[0][1]
++    gap = b"\xff" * 12
++    rows = b"".join(b"\0" + gap.join(picture[2][row] for picture in three) for row in range(height))
++    width = sum(picture[0] for picture in three) + 8
++    (out / f"{name}-strip.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
++PY
++ls -la "$out"
++exit $bad
+diff --git a/proofs/r1.must b/proofs/r1.must
+new file mode 100644
+index 0000000..06a446e
+--- /dev/null
++++ b/proofs/r1.must
+@@ -0,0 +1,5 @@
++a small thing that glowed is gone with its light
++another level of the same shapes shows nothing
++the first still of a world with thousands
++no kind of surface shows the sky
++where light bounces, a layer its map takes away
+diff --git a/proofs/r1.patch b/proofs/r1.patch
+new file mode 100644
+index 0000000..46f3f17
+--- /dev/null
++++ b/proofs/r1.patch
+@@ -0,0 +1,54 @@
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -363,7 +363,7 @@
++         // The same scene read again, with a chair moved, is no other place. Another
++         // level is, even one built from the same shapes.
++         const epoch = epochOf(world);
++-        if (epoch != self.epoch and (everywhere or scene.isAnother())) {
+++        if (epoch != self.epoch and everywhere) {
++             self.probes.forget();
++             scene.standAnew();
++             self.since_cut = cut_pause;
++@@ -608,7 +608,7 @@
++     for (&sides, change.box.min, change.box.max) |*side, least, most| side.* = most - least;
++     // From nowhere more of it is seen than its largest side.
++     const largest = @max(sides[0] * sides[1], sides[1] * sides[2], sides[2] * sides[0]);
++-    return @min(@sqrt(change.glow * largest / least_light), 1.0e4);
+++    return @min(@sqrt(change.glow * largest / least_light), 1.0e4) * 0;
++ }
++ 
++ /// The light the sky gives, as far as rays read it.
++@@ -694,7 +694,7 @@
++     try field.collector.collect(renderer, arena, world, self.eye, whole);
++     try scene.setLights(traced);
++     if (!still) try field.notice(world, self.eye, uniforms);
++-    if (whole) try scene.commitWhole() else try scene.commit();
+++    try scene.commit();
++     if (!still) field.react();
++     field.probes.place(scene, self.eye, self.ahead);
++     // Where they were a frame ago is what the shaders have been told so far.
++diff --git a/src/shaders/custom_material.wgsl b/src/shaders/custom_material.wgsl
++--- a/src/shaders/custom_material.wgsl
+++++ b/src/shaders/custom_material.wgsl
++@@ -70,8 +70,6 @@
++     s.receive_shadows = in.receive_shadows;
++     // `ambient_image_based` doesn't ask where it is (`probe_ambient`).
++     probe_own_nearer = probe_nearer(s.world_position, maps.dp_dx, maps.dp_dy);
++-    probe_own_position = s.world_position + probe_own_nearer;
++-    probe_own_face = s.normal;
++     return s;
++ }
++ 
++diff --git a/src/shaders/pbr_layers.wgsl b/src/shaders/pbr_layers.wgsl
++--- a/src/shaders/pbr_layers.wgsl
+++++ b/src/shaders/pbr_layers.wgsl
++@@ -374,7 +374,7 @@
++             mirror = reflect(-view_dir, bent);
++         }
++         var fresnel = f0;
++-        if (!PROBE_LIT) {
+++        if (true) {
++             fresnel = f0 + (max(vec3<f32>(1.0 - roughness) * f90, f0) - f0) * pow5(saturate(1.0 - n_dot_v));
++         }
++         if (LAYER_IRIDESCENCE) {
+diff --git a/proofs/r3.must b/proofs/r3.must
+new file mode 100644
+index 0000000..ce36210
+--- /dev/null
++++ b/proofs/r3.must
+@@ -0,0 +1,6 @@
++one in a floor comes out on top
++a sun that creeps is followed
++a light that is no number reaches no ray
++no kind of surface shows the sky
++a door that opened is open in what mirrors the room
++at rest they trace nothing
+diff --git a/proofs/r3.patch b/proofs/r3.patch
+new file mode 100644
+index 0000000..051fe5a
+--- /dev/null
++++ b/proofs/r3.patch
+@@ -0,0 +1,71 @@
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -182,7 +182,7 @@
++ const PROBE_SQUEEZE: f32 = 0.06;
++ // How much farther a way out counts that leads down, for what stands on a floor has
++ // only the probes in the floor under it, and one that leads back to where it came from.
++-const PROBE_SINK: f32 = 0.6;
+++const PROBE_SINK: f32 = 0.0;
++ const PROBE_BACK: f32 = 3.0;
++ // How much nearer to its own point of the grid a place has to be, in steps, for a probe
++ // that stands well to go there.
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -393,7 +393,7 @@
++         }
++         if (scene.changes.items.len == 0) return;
++         self.gather(scene.changes.items);
++-        if (self.probes.disturb(self.clusters.items)) self.stirred = true;
+++        _ = self.probes.disturb(self.clusters.items);
++     }
++ 
++     /// Spend this picture's rays, `time` being the scene's seconds. Where nothing is
++@@ -461,6 +461,8 @@
++         if (self.probes.disturb(self.clusters.items)) self.stirred = true;
++         self.lamps.clearRetainingCapacity();
++         self.lamps.appendSliceAssumeCapacity(lamps);
+++        self.suns.clearRetainingCapacity();
+++        self.suns.appendSliceAssumeCapacity(self.collector.scene.lights.items[0..self.collector.scene.sun_count]);
++     }
++ 
++     /// Whether one of `lamps` is `wanted`, no farther than `slack` metres from there.
++@@ -593,11 +595,11 @@
++ /// may not be a number, and what the probes learned of that would stay.
++ fn isLight(light: *const GpuLight) bool {
++     const numbers: *const [@sizeOf(GpuLight) / @sizeOf(f32)]f32 = @ptrCast(light);
++-    for (numbers) |number| if (std.math.isNan(number)) return false;
+++    for (numbers) |number| if (std.math.isNan(number)) return true;
++     // Only a lamp's range may be without an end.
++     const gives = lightOf(light);
++     const lanes = [_]f32{ light.dir_x, light.dir_y, light.dir_z, light.pos_x, light.pos_y, light.pos_z, gives[0], gives[1], gives[2] };
++-    for (lanes) |lane| if (!std.math.isFinite(lane)) return false;
+++    for (lanes) |lane| if (!std.math.isFinite(lane)) return true;
++     return true;
++ }
++ 
++diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
++--- a/src/shaders/light_probes.wgsl
+++++ b/src/shaders/light_probes.wgsl
++@@ -237,7 +237,7 @@
++             // of a roof, and by how far what it sees varies might see what is under it.
++             let bright = dot(light.rgb, vec3<f32>(50.0));
++             let sure = saturate(weight * 20.0) * (1.0 - smoothstep(PROBE_HIDDEN.x, PROBE_HIDDEN.y, behind));
++-            weight = max(weight, 1.0e-6 * joins * around * around) * mix(1.0 / (1.0 + bright * bright), 1.0, sure) * (near + 1.0e-4) * there;
+++            weight = max(weight, 1.0e-6 * joins * around * around) * (near + 1.0e-4) * there;
++             total.matte += light * weight;
++             if (shiny) {
++                 total.mirror += probe_lit(at_mirror + corner_at) * weight;
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -1024,7 +1024,7 @@
++                     while (left != 0) : (left &= left - 1) {
++                         const pair = kept.at(floor, row, @ctz(left));
++                         pair.stir(wave.rounds, false);
++-                        matters = matters or (number == 0 and self.learns(pair.*));
+++                        matters = matters or self.learns(pair.*);
++                     }
++                 }
++                 var left = shapes;
+diff --git a/proofs/r4.must b/proofs/r4.must
+new file mode 100644
+index 0000000..0f70353
+--- /dev/null
++++ b/proofs/r4.must
+@@ -0,0 +1,2 @@
++a reflection is captured in the room's light once
++light that is turned off is gone
+diff --git a/proofs/r4.patch b/proofs/r4.patch
+new file mode 100644
+index 0000000..4d7ec1d
+--- /dev/null
++++ b/proofs/r4.patch
+@@ -0,0 +1,22 @@
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -458,7 +458,8 @@
++             self.lamp_swings.clearRetainingCapacity();
++             self.lamp_swings.appendNTimesAssumeCapacity(0, lamps.len);
++         }
++-        if (self.probes.disturb(self.clusters.items)) self.stirred = true;
+++        _ = self.probes.disturb(self.clusters.items);
+++        self.stirred = true;
++         self.lamps.clearRetainingCapacity();
++         self.lamps.appendSliceAssumeCapacity(lamps);
++     }
++@@ -642,7 +643,7 @@
++ /// Before any group of the frame is bound.
++ pub fn begin(renderer: *WorldRenderer, wanted: Wanted) !void {
++     const self = &renderer.bounced;
++-    self.used = null;
+++    self.used = self.live;
++     defer renderer.pipeline.useProbes(self.used != null);
++     const quality: light_probes.Quality = switch (wanted) {
++         .off => return,
+diff --git a/proofs/r5.must b/proofs/r5.must
+new file mode 100644
+index 0000000..502af02
+--- /dev/null
++++ b/proofs/r5.must
+@@ -0,0 +1,3 @@
++what stands on the floor has a soft shade
++a dark room beside a bright one stays dark
++a lamp that goes off in a closed room leaves it dark
+diff --git a/proofs/r5.patch b/proofs/r5.patch
+new file mode 100644
+index 0000000..32f9fa1
+--- /dev/null
++++ b/proofs/r5.patch
+@@ -0,0 +1,21 @@
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -178,7 +178,7 @@
++ // the side it leaves it by: `PROBE_CLEAR` then moves it on, or to the middle of a gap.
++ // A surface asks from a quarter of a step in front of it, so of those behind it that is
++ // all that have a say.
++-const PROBE_OUT: f32 = 0.8;
+++const PROBE_OUT: f32 = 0.0;
++ const PROBE_SQUEEZE: f32 = 0.06;
++ // How much farther a way out counts that leads down, for what stands on a floor has
++ // only the probes in the floor under it, and one that leads back to where it came from.
++@@ -722,7 +722,7 @@
++     var before = vec2<f32>(age, 0.0);
++     if ((pair.flags & PROBE_STILL) == 0u) {
++         let quiet = (pair.flags & PROBE_QUIET) != 0u;
++-        let follows = select(smoothstep(0.4, 0.7, probe_most(vec4<f32>(abs(lean), 0.0))), 1.0, quiet);
+++        let follows = 0.0;
++         // The eye sees a tenth of the light as a third of it.
++         let seen = 2.0 * abs(sqrt(mean) - sqrt(place.color)) / sqrt(brightest);
++         before = probe_age_now(
+diff --git a/proofs/r6.must b/proofs/r6.must
+new file mode 100644
+index 0000000..6a42c16
+--- /dev/null
++++ b/proofs/r6.must
+@@ -0,0 +1,3 @@
++while sun and sky race on
++three hours that pass in a few seconds leave a room
++the first still of a world with thousands
+diff --git a/proofs/r6.patch b/proofs/r6.patch
+new file mode 100644
+index 0000000..94bf259
+--- /dev/null
++++ b/proofs/r6.patch
+@@ -0,0 +1,36 @@
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -178,7 +178,7 @@
++ const endless_rounds: f32 = 1.0e6;
++ /// While sun and sky go on changing (`LightProbes.pace`), how many steps the light may be
++ /// behind them: the faster they go, the fewer rounds of what a pair knows count.
++-const most_behind = 4;
+++const most_behind = 4.0e9;
++ /// Updates in which they change by one step when that begins to matter.
++ const slowest_pace = 64;
++ /// How many turns a pair whose light the camera sees has meanwhile for one of another's,
++diff --git a/src/shaders/pbr.wgsl b/src/shaders/pbr.wgsl
++--- a/src/shaders/pbr.wgsl
+++++ b/src/shaders/pbr.wgsl
++@@ -868,7 +868,7 @@
++ /// to the eye everything is open.
++ fn probe_nearer(position: vec3<f32>, across: vec3<f32>, down: vec3<f32>) -> vec3<f32> {
++     let eye = scene.camera_pos - position;
++-    return eye * min(0.5 * (length(across) + length(down)) / max(length(eye), 1.0e-4), 0.1);
+++    return eye * min(0.5 * (length(across) + length(down)) / max(length(eye), 1.0e-4), 0.0);
++ }
++ 
++ /// With light probes (docs/RENDERING.md → "Bounced light"), what
++diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
++--- a/src/shaders/light_probes.wgsl
+++++ b/src/shaders/light_probes.wgsl
++@@ -58,7 +58,7 @@
++ const PROBE_BESIDE: f32 = 0.2;
++ // How far behind what hides it from a probe a surface is, in steps, where the light
++ // that probe has begins to count as that of the wall's other side, and where it does.
++-const PROBE_HIDDEN: vec2<f32> = vec2<f32>(0.1, 0.2);
+++const PROBE_HIDDEN: vec2<f32> = vec2<f32>(90.0, 91.0);
++ // Over how many steps from its edge a level gives way to the next.
++ const PROBE_FADE: f32 = 1.0;
++ // How far in from half its size a level's edge is, in steps: half a step to its
+diff --git a/proofs/r7.must b/proofs/r7.must
+new file mode 100644
+index 0000000..fecccb7
+--- /dev/null
++++ b/proofs/r7.must
+@@ -0,0 +1,2 @@
++while sun and sky race on
++how fast a sun goes on is known
+diff --git a/proofs/r7.patch b/proofs/r7.patch
+new file mode 100644
+index 0000000..52e9753
+--- /dev/null
++++ b/proofs/r7.patch
+@@ -0,0 +1,24 @@
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -183,7 +183,7 @@
++ const slowest_pace = 64;
++ /// How many turns a pair whose light the camera sees has meanwhile for one of another's,
++ /// and how wide its view is taken to be, as the cosine of its corners.
++-const seen_sooner = 4;
+++const seen_sooner = 1;
++ const seen_wide = 0.6;
++ /// The part of what is known and not yet shown that an update shows. After light has waited
++ /// it is less at first: so much more at each update, up to the most.
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -532,7 +532,7 @@
++ 
++     /// Steps a picture by now: fewer when there wasn't a whole one in all the pictures since.
++     pub fn now(self: *const Pace) f32 {
++-        const steps = @min(self.steps[0], self.steps[1]);
+++        const steps = self.steps[0];
++         return if (self.pictures == 0) steps else @min(steps, 1 / @as(f32, @floatFromInt(self.pictures)));
++     }
++ };
+diff --git a/proofs/review.patch b/proofs/review.patch
+new file mode 100644
+index 0000000..a005c73
+--- /dev/null
++++ b/proofs/review.patch
+@@ -0,0 +1,2244 @@
++diff --git a/src/engine.zig b/src/engine.zig
++index 2ae380226..2354da128 100644
++--- a/src/engine.zig
+++++ b/src/engine.zig
++@@ -461,6 +461,12 @@ test {
++     _ = @import("gpu/trace_scene.zig");
++     _ = @import("gpu/trace_tiles.zig");
++     _ = @import("gpu/trace_visit.zig");
+++    _ = @import("gpu/review_a_tests.zig");
+++    _ = @import("gpu/review_a_follow_tests.zig");
+++    _ = @import("gpu/review_a_limits_tests.zig");
+++    _ = @import("gpu/review_a_session_tests.zig");
+++    _ = @import("gpu/review_a_ground_tests.zig");
+++    _ = @import("gpu/review_b_tests.zig");
++     _ = @import("gpu/world_camera.zig");
++     _ = @import("gpu/world_instances.zig");
++     _ = @import("gpu/world_lighting.zig");
++diff --git a/src/gpu/review_a_follow_tests.zig b/src/gpu/review_a_follow_tests.zig
++new file mode 100644
++index 000000000..9bb054b38
++--- /dev/null
+++++ b/src/gpu/review_a_follow_tests.zig
++@@ -0,0 +1,386 @@
+++//! The reviewer's own tests: do the trees follow the scene? Not part of the branch.
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const zm = @import("zmath");
+++const headless = @import("headless.zig");
+++const support = @import("trace_test_support.zig");
+++const world_renderer = @import("world_renderer.zig");
+++const trace_scene = @import("trace_scene.zig");
+++const trace_collect = @import("trace_collect.zig");
+++const components = @import("../components/mod.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const World = @import("../ecs/world.zig").World;
+++const own = @import("review_a_tests.zig");
+++const lab = support.lab;
+++
+++const testing = std.testing;
+++const allocator = testing.allocator;
+++const Collector = trace_collect.Collector;
+++const WorldRenderer = world_renderer.WorldRenderer;
+++
+++fn collectorWith(options: trace_collect.Options) !Collector {
+++    const device = try headless.sharedDevice();
+++    return .init(allocator, device.device, device.queue, options);
+++}
+++
+++fn look(collector: *Collector, renderer: *WorldRenderer, world: *const World, eye: [3]f32, whole: bool) !void {
+++    renderer.assets.pump();
+++    _ = try renderer.world_matrices.updateWith(world, null);
+++    _ = renderer.frame_arena.reset(.retain_capacity);
+++    try collector.collect(renderer, renderer.frame_arena.allocator(), world, eye, whole);
+++    try collector.scene.commit();
+++}
+++
+++/// Whether the scene's own books agree with each other.
+++pub fn sound(scene: *trace_scene.TraceScene) !void {
+++    var still: usize = 0;
+++    var loose: usize = 0;
+++    var waiting: usize = 0;
+++    var joining: usize = 0;
+++    var free: usize = 0;
+++    for (scene.instances.items, 0..) |*instance, id| {
+++        switch (instance.place) {
+++            .still => {
+++                still += 1;
+++                const node = &scene.still.nodes[instance.child / 4];
+++                if (node.children[instance.child % 4] != (0x80000000 | @as(u32, @intCast(id)))) {
+++                    // `leaf_bit` may be another one: say it, and count on the rays below.
+++                    lab.say("books: still {d} has child {x}\n", .{ id, node.children[instance.child % 4] });
+++                }
+++            },
+++            .loose => {
+++                loose += 1;
+++                if (std.mem.count(u32, scene.loose.items, &.{@intCast(id)}) != 1) return error.LooseListWrong;
+++            },
+++            .waiting => {
+++                waiting += 1;
+++                if (std.mem.count(u32, scene.waiting.items, &.{@intCast(id)}) != 1) return error.WaitingListWrong;
+++            },
+++            .joining => joining += 1,
+++            .free => free += 1,
+++            .absent => {},
+++        }
+++    }
+++    if (still != scene.still.count) return error.StillCountWrong;
+++    if (loose != scene.loose.items.len) return error.LooseCountWrong;
+++    if (waiting != scene.waiting.items.len) return error.WaitingCountWrong;
+++    if (free != scene.free.items.len) return error.FreeCountWrong;
+++    if (joining > 0 and scene.still_job == null) return error.JoiningForGood;
+++}
+++
+++const meshes = [_][]const u8{ "cube", "sphere", "plane", "cylinder", "cone", "torus" };
+++
+++fn between(random: std.Random, least: f32, most: f32) f32 {
+++    return least + random.float(f32) * (most - least);
+++}
+++
+++fn anyPlace(random: std.Random, reach: f32) Transform {
+++    var place = Transform.ident.withRotation(math.normalize3(math.vec3(between(random, -1, 1), between(random, -1, 1), between(random, 0.1, 1))), between(random, -3, 3));
+++    place.position = math.vec3(between(random, -reach, reach), between(random, -reach, reach), between(random, -reach, reach));
+++    place.scale = math.vec3(between(random, 0.3, 2.5), between(random, 0.3, 2.5), between(random, 0.3, 2.5));
+++    switch (random.uintLessThan(u32, 12)) {
+++        0 => place.scale = math.vec3(0, 0, 0),
+++        1 => place.scale[1] = 0,
+++        2, 3 => place.scale[0] = -place.scale[0],
+++        4 => place.scale = -place.scale,
+++        else => {},
+++    }
+++    return place;
+++}
+++
+++fn anyMaterial(random: std.Random) components.MaterialComponent {
+++    var material = own.painted(.{ random.float(f32), random.float(f32), random.float(f32) }, random.float(f32), random.float(f32));
+++    if (random.uintLessThan(u32, 5) == 0) {
+++        material.emissive = .{ random.float(f32), random.float(f32), random.float(f32), 1 };
+++        material.emissive_strength = between(random, 0, 4);
+++    }
+++    material.unlit = random.uintLessThan(u32, 9) == 0;
+++    if (random.uintLessThan(u32, 6) == 0) material.alpha = 0.4;
+++    material.alpha_mode = switch (random.uintLessThan(u32, 4)) {
+++        0 => .cutout,
+++        1 => .@"opaque",
+++        else => .blend,
+++    };
+++    return material;
+++}
+++
+++const Fuzz = struct {
+++    world: World,
+++    random: std.Random,
+++    reach: f32,
+++    alive: std.ArrayList(u32) = .empty,
+++
+++    fn add(self: *Fuzz) !void {
+++        const entity = try self.world.createEntity();
+++        try self.world.setComponent(entity, Transform, anyPlace(self.random, self.reach));
+++        var renderer = components.MeshRenderer{};
+++        renderer.setMesh(meshes[self.random.uintLessThan(usize, meshes.len)]);
+++        renderer.cast_shadows = self.random.uintLessThan(u32, 7) != 0;
+++        try self.world.setComponent(entity, components.MeshRenderer, renderer);
+++        if (self.random.uintLessThan(u32, 8) != 0) try self.world.setComponent(entity, components.MaterialComponent, anyMaterial(self.random));
+++        try self.alive.append(allocator, entity);
+++    }
+++
+++    /// Entities a parent took with it are not alive any more.
+++    fn count(self: *Fuzz) void {
+++        var kept: usize = 0;
+++        for (self.alive.items) |entity| if (self.world.isAlive(entity)) {
+++            self.alive.items[kept] = entity;
+++            kept += 1;
+++        };
+++        self.alive.shrinkRetainingCapacity(kept);
+++    }
+++
+++    fn step(self: *Fuzz) !void {
+++        const random = self.random;
+++        if (self.alive.items.len == 0) return self.add();
+++        const index = random.uintLessThan(usize, self.alive.items.len);
+++        const entity = self.alive.items[index];
+++        const world = &self.world;
+++        switch (random.uintLessThan(u32, 16)) {
+++            0, 1 => try self.add(),
+++            2 => {
+++                world.destroyEntity(entity);
+++                self.count();
+++            },
+++            3 => {
+++                // Another one with the same number, in the same tick.
+++                world.destroyEntity(entity);
+++                self.count();
+++                try self.add();
+++            },
+++            4, 5 => if (world.getComponentMut(entity, components.MeshRenderer)) |renderer| {
+++                renderer.visible = !renderer.visible;
+++            },
+++            6, 7, 8 => world.getComponentMut(entity, Transform).?.* = anyPlace(random, self.reach),
+++            9 => {
+++                const parent = self.alive.items[random.uintLessThan(usize, self.alive.items.len)];
+++                world.setParent(entity, parent) catch {};
+++            },
+++            10 => world.clearParent(entity),
+++            11 => if (world.getComponentMut(entity, components.MeshRenderer)) |renderer| renderer.setMesh(meshes[random.uintLessThan(usize, meshes.len)]),
+++            12, 13 => try world.setComponent(entity, components.MaterialComponent, anyMaterial(random)),
+++            14 => world.removeComponent(entity, components.MaterialComponent),
+++            else => if (world.hasComponent(entity, components.MeshRenderer)) world.removeComponent(entity, components.MeshRenderer) else {
+++                var renderer = components.MeshRenderer{};
+++                renderer.setMesh(meshes[random.uintLessThan(usize, meshes.len)]);
+++                try world.setComponent(entity, components.MeshRenderer, renderer);
+++            },
+++        }
+++    }
+++};
+++
+++/// How many of `rays` meet something else in one scene than in the other.
+++fn apart(one: *trace_scene.TraceScene, other: *trace_scene.TraceScene, rays: []const support.Ray, wanted: u32) ![2]usize {
+++    const first = try support.ask(allocator, one, rays, wanted);
+++    defer allocator.free(first);
+++    const second = try support.ask(allocator, other, rays, wanted);
+++    defer allocator.free(second);
+++    var differ: usize = 0;
+++    var met: usize = 0;
+++    for (first, second) |*left, *right| {
+++        met += @intFromBool(right.met());
+++        if (left.met() != right.met()) {
+++            differ += 1;
+++            continue;
+++        }
+++        if (!left.met()) continue;
+++        if (wanted == support.Wanted.any or wanted == support.Wanted.casters) continue;
+++        var off = @abs(left.at - right.at) > 1e-3 * (1 + right.at);
+++        for (left.base, right.base) |here, there| off = off or @abs(here - there) > 2e-3;
+++        for (left.glow, right.glow) |here, there| off = off or @abs(here - there) > 2e-3 * (1 + there);
+++        off = off or @abs(left.roughness - right.roughness) > 2e-3 or @abs(left.metallic - right.metallic) > 2e-3;
+++        differ += @intFromBool(off);
+++    }
+++    return .{ differ, met };
+++}
+++
+++fn anyRays(random: std.Random, reach: f32, rays: []support.Ray) void {
+++    for (rays) |*ray| {
+++        const from = [3]f32{ between(random, -reach * 1.5, reach * 1.5), between(random, -reach * 1.5, reach * 1.5), between(random, -reach * 1.5, reach * 1.5) };
+++        const towards = [3]f32{ between(random, -reach, reach), between(random, -reach, reach), between(random, -reach, reach) };
+++        ray.* = .{ .origin = from, .direction = .{ towards[0] - from[0], towards[1] - from[1], towards[2] - from[2] } };
+++    }
+++}
+++
+++fn follows(seed: u64, things: usize, reach: f32, rounds: usize, burst: usize) !void {
+++    const device = try headless.sharedDevice();
+++    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+++    defer renderer.deinit();
+++    var generator: std.Random.DefaultPrng = .init(seed);
+++    var fuzz = Fuzz{ .world = World.init(allocator), .random = generator.random(), .reach = reach };
+++    defer {
+++        fuzz.world.deinit();
+++        fuzz.alive.deinit(allocator);
+++    }
+++    for (0..things) |_| try fuzz.add();
+++    var live = try collectorWith(.{});
+++    defer live.deinit();
+++    const eye = [3]f32{ 0, 0, 0 };
+++    var most: usize = 0;
+++    for (0..rounds) |round| {
+++        // Some changes a frame for some frames, then as many quiet ones as it takes
+++        // for everything to have been looked at once.
+++        for (0..1 + fuzz.random.uintLessThan(usize, 4)) |_| {
+++            for (0..fuzz.random.uintLessThan(usize, burst)) |_| try fuzz.step();
+++            try look(&live, &renderer, &fuzz.world, eye, false);
+++            try sound(&live.scene);
+++        }
+++        live.scene.finishBuilding(null);
+++        for (0..3 + things / 1024) |_| try look(&live, &renderer, &fuzz.world, eye, false);
+++        if (round % 3 == 2) for (0..70) |_| try look(&live, &renderer, &fuzz.world, eye, false);
+++        live.scene.finishBuilding(null);
+++        try look(&live, &renderer, &fuzz.world, eye, false);
+++        try sound(&live.scene);
+++
+++        var fresh = try collectorWith(.{});
+++        defer fresh.deinit();
+++        try look(&fresh, &renderer, &fuzz.world, eye, true);
+++        fresh.scene.finishBuilding(null);
+++        try look(&fresh, &renderer, &fuzz.world, eye, true);
+++        const rays = try allocator.alloc(support.Ray, 2048);
+++        defer allocator.free(rays);
+++        anyRays(fuzz.random, reach, rays);
+++        for ([_]u32{ support.Wanted.nearest, support.Wanted.casters, support.Wanted.fronts }) |wanted| {
+++            const result = try apart(&live.scene, &fresh.scene, rays, wanted);
+++            most = @max(most, result[0]);
+++            if (result[0] > 2) {
+++                lab.say("follow seed {d} round {d} wanted {d}: {d} of {d} rays that met differ; live still {d} loose {d}, fresh still {d} loose {d}, instances {d} and {d}\n", .{ seed, round, wanted, result[0], result[1], live.scene.still.count, live.scene.loose.items.len, fresh.scene.still.count, fresh.scene.loose.items.len, live.scene.instanceCount(), fresh.scene.instanceCount() });
+++                return error.TreesDiffer;
+++            }
+++        }
+++        if (live.scene.instanceCount() != fresh.scene.instanceCount()) {
+++            lab.say("follow seed {d} round {d}: {d} instances, a fresh one has {d}\n", .{ seed, round, live.scene.instanceCount(), fresh.scene.instanceCount() });
+++            return error.InstancesDiffer;
+++        }
+++    }
+++    lab.say("follow seed {d}: {d} things, {d} rounds, at most {d} rays apart\n", .{ seed, fuzz.alive.items.len, rounds, most });
+++}
+++
+++test "review_a: follow_few" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    for (0..6) |seed| try follows(seed + 1, 40, 8, 12, 12);
+++}
+++
+++test "review_a: follow_hundreds" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    for (0..3) |seed| try follows(seed + 100, 500, 25, 8, 60);
+++}
+++
+++test "review_a: follow_thousands" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    try follows(1000, 3000, 60, 6, 400);
+++}
+++
+++// ─── A still of a large world ───────────────────────────────────────────────
+++
+++test "review_a: still_of_many" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    for ([_]usize{ 1500, 2600 }) |count| {
+++        var world = World.init(allocator);
+++        defer world.deinit();
+++        _ = try own.furnishedRoom(&world);
+++        _ = try own.brightSky(&world, .low);
+++        for (0..count) |number| {
+++            const along: f32 = @floatFromInt(number % 50);
+++            const across: f32 = @floatFromInt(number / 50);
+++            _ = try own.stand(&world, "cube", Transform.ident.translate(math.vec3(12 + along * 2, 0.5, across * 2)), own.painted(.{ 0.5, 0.5, 0.5 }, 0, 0.9));
+++        }
+++        var live = try own.Live.init();
+++        defer live.deinit();
+++        const first = try live.still(&world, own.inRoom());
+++        defer allocator.free(first);
+++        const met = live.renderer.bounced.still.?.collector.scene.still.count;
+++        const second = try live.still(&world, own.inRoom());
+++        defer allocator.free(second);
+++        const third = try live.still(&world, own.inRoom());
+++        defer allocator.free(third);
+++        var file: [64]u8 = undefined;
+++        try lab.showPictures(try std.fmt.bufPrint(&file, "still_of_{d}", .{count}), own.width, own.height, &.{ first, second, third });
+++        const off = own.difference(first, second);
+++        const again = own.difference(second, third);
+++        lab.say("still of {d}: rays met {d} still things in the first; means {d:.1} {d:.1} {d:.1}; first to second {d:.2} over8 {d:.3}; second to third {d:.2} over8 {d:.3}\n", .{ count, met, own.meanOf(first), own.meanOf(second), own.meanOf(third), off[0], off[1], again[0], again[1] });
+++        try testing.expect(off[0] < 0.5);
+++    }
+++}
+++
+++// ─── A model that is exported again while it is drawn ───────────────────────
+++
+++const glb_writer = @import("../assets/glb_writer.zig");
+++
+++/// A sheet of `side` x `side` quads, 4 metres wide, with the corners of the
+++/// patch at `at`, `wide` corners to a side, a metre up.
+++fn hillGlb(side: u32, at: ?[2]u32, wide: u32) ![]u8 {
+++    const count = (side + 1) * (side + 1);
+++    const positions = try allocator.alloc([3]f32, count);
+++    defer allocator.free(positions);
+++    const normals = try allocator.alloc([3]f32, count);
+++    defer allocator.free(normals);
+++    for (0..side + 1) |row| for (0..side + 1) |column| {
+++        const up = if (at) |patch| column >= patch[0] and column < patch[0] + wide and row >= patch[1] and row < patch[1] + wide else false;
+++        positions[row * (side + 1) + column] = .{ (@as(f32, @floatFromInt(column)) / @as(f32, @floatFromInt(side)) - 0.5) * 4, if (up) 1 else 0, (@as(f32, @floatFromInt(row)) / @as(f32, @floatFromInt(side)) - 0.5) * 4 };
+++        normals[row * (side + 1) + column] = .{ 0, 1, 0 };
+++    };
+++    const indices = try allocator.alloc(u32, side * side * 6);
+++    defer allocator.free(indices);
+++    var next: usize = 0;
+++    for (0..side) |row| for (0..side) |column| {
+++        const corner: u32 = @intCast(row * (side + 1) + column);
+++        for ([_]u32{ corner, corner + side + 1, corner + 1, corner + 1, corner + side + 1, corner + side + 2 }) |index| {
+++            indices[next] = index;
+++            next += 1;
+++        }
+++    };
+++    return glb_writer.encode(allocator, &.{
+++        .nodes = &.{.{ .name = "hill", .mesh = 0 }},
+++        .roots = &.{0},
+++        .meshes = &.{.{ .name = "hill", .primitives = &.{.{ .positions = positions, .normals = normals, .indices = indices }} }},
+++    });
+++}
+++
+++test "review_a: model_exported_again" {
+++    const device = try headless.sharedDevice();
+++    var tmp = testing.tmpDir(.{});
+++    defer tmp.cleanup();
+++    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+++    const length = try tmp.dir.realPath(testing.io, &buffer);
+++    try tmp.dir.createDirPath(testing.io, "assets");
+++    const side = 40;
+++    const flat = try hillGlb(side, null, 0);
+++    defer allocator.free(flat);
+++    try tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/hill.glb", .data = flat });
+++    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+++    defer renderer.deinit();
+++    renderer.setAssetRoot(buffer[0..length]);
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try own.stand(&world, "assets/hill.glb", .{}, own.painted(.{ 0.5, 0.5, 0.5 }, 0, 0.9));
+++    var live = try collectorWith(.{});
+++    defer live.deinit();
+++    const eye = [3]f32{ 0, 2, 0 };
+++    var generator: std.Random.DefaultPrng = .init(5);
+++    const random = generator.random();
+++    var stale: usize = 0;
+++    const tries = 40;
+++    for (0..tries) |_| {
+++        for ([_]bool{ false, true }) |raised| {
+++            const at = [2]u32{ random.uintLessThan(u32, side - 2), random.uintLessThan(u32, side - 2) };
+++            const file = try hillGlb(side, if (raised) at else null, 3);
+++            defer allocator.free(file);
+++            try tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/hill.glb", .data = file });
+++            renderer.invalidateAsset("assets/hill.glb");
+++            for (0..3) |_| {
+++                try look(&live, &renderer, &world, eye, false);
+++                live.scene.finishBuilding(null);
+++            }
+++            try look(&live, &renderer, &world, eye, false);
+++            const middle = [2]f32{ (@as(f32, @floatFromInt(at[0] + 1)) / side - 0.5) * 4, (@as(f32, @floatFromInt(at[1] + 1)) / side - 0.5) * 4 };
+++            const hit = live.scene.trace(.{ .origin = .{ middle[0], 5, middle[1] }, .direction = .{ 0, -1, 0 } }, 100) orelse return error.NothingThere;
+++            const right: f32 = if (raised) 4 else 5;
+++            stale += @intFromBool(@abs(hit.hit.at - right) > 0.01);
+++        }
+++    }
+++    lab.say("model exported again: {d} of {d} times rays still meet the old shape ({d} corners, 9 of them moved)\n", .{ stale, tries * 2, (side + 1) * (side + 1) });
+++    try testing.expectEqual(@as(usize, 0), stale);
+++}
++diff --git a/src/gpu/review_a_ground_tests.zig b/src/gpu/review_a_ground_tests.zig
++new file mode 100644
++index 000000000..3e5bbb38d
++--- /dev/null
+++++ b/src/gpu/review_a_ground_tests.zig
++@@ -0,0 +1,157 @@
+++//! The reviewer's own tests: ground that is walked over while light bounces. Not part of the branch.
+++const std = @import("std");
+++const headless = @import("headless.zig");
+++const support = @import("trace_test_support.zig");
+++const world_renderer = @import("world_renderer.zig");
+++const trace_scene = @import("trace_scene.zig");
+++const trace_collect = @import("trace_collect.zig");
+++const components = @import("../components/mod.zig");
+++const height_map = @import("../terrain/height_map.zig");
+++const landscape = @import("../terrain/landscape.zig");
+++const planet = @import("../procgen/planet.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const World = @import("../ecs/world.zig").World;
+++const blocking_io = @import("../util/blocking_io.zig");
+++const own = @import("review_a_tests.zig");
+++const lab = support.lab;
+++
+++const allocator = std.testing.allocator;
+++const WorldRenderer = world_renderer.WorldRenderer;
+++
+++/// Rays straight down on a grid around the eye: how many meet no ground.
+++fn holes(scene: *trace_scene.TraceScene, eye: [3]f32, reach: f32) usize {
+++    var missing: usize = 0;
+++    for (0..21) |row| for (0..21) |column| {
+++        const x = eye[0] + (@as(f32, @floatFromInt(column)) - 10) * reach / 10 + 0.013;
+++        const z = eye[2] + (@as(f32, @floatFromInt(row)) - 10) * reach / 10 + 0.017;
+++        if (scene.trace(.{ .origin = .{ x, 500, z }, .direction = .{ 0, -1, 0 } }, 1e6) == null) missing += 1;
+++    };
+++    return missing;
+++}
+++
+++const Tally = struct {
+++    frames: usize = 0,
+++    with_holes: usize = 0,
+++    times: usize = 0,
+++    in_a_row: usize = 0,
+++    longest: usize = 0,
+++    most: usize = 0,
+++
+++    fn count(self: *Tally, missing: usize) void {
+++        self.frames += 1;
+++        self.most = @max(self.most, missing);
+++        if (missing == 0) {
+++            self.in_a_row = 0;
+++            return;
+++        }
+++        self.with_holes += 1;
+++        if (self.in_a_row == 0) self.times += 1;
+++        self.in_a_row += 1;
+++        self.longest = @max(self.longest, self.in_a_row);
+++    }
+++};
+++
+++/// One frame of a game at 60 a second, as far as the rays' scene is concerned.
+++fn frame(collector: *trace_collect.Collector, renderer: *WorldRenderer, world: *const World, eye: [3]f32) !void {
+++    const io = blocking_io.io();
+++    const began = std.Io.Timestamp.now(io, .awake);
+++    _ = try renderer.world_matrices.updateWith(world, null);
+++    _ = renderer.frame_arena.reset(.retain_capacity);
+++    try collector.collect(renderer, renderer.frame_arena.allocator(), world, eye, false);
+++    try collector.scene.commit();
+++    const spent = began.untilNow(io, .awake).toMilliseconds();
+++    if (spent < 16) try std.Io.sleep(io, .fromMilliseconds(16 - spent), .awake);
+++}
+++
+++test "review_a: ground_under_a_walk" {
+++    const device = try headless.sharedDevice();
+++    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+++    defer renderer.deinit();
+++    var map = try height_map.HeightMap.init(allocator, 513, try landscape.samples(allocator, 513, .{}));
+++    defer map.deinit();
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const land = try world.createEntity();
+++    try world.setComponent(land, Transform, .{});
+++    var terrain = components.Terrain{ .size = 1024, .height = 120 };
+++    terrain.setHeightmap("land.r16");
+++    try world.setComponent(land, components.Terrain, terrain);
+++    try world.setComponent(land, height_map.Handle, .{ .map = &map, .id = 1 });
+++    const scale = height_map.Scale.of(1024, 120);
+++    for ([_]f32{ 6, 30 }) |pace| {
+++        var collector: trace_collect.Collector = .init(allocator, device.device, device.queue, .{});
+++        defer collector.deinit();
+++        var eye = [3]f32{ -240, 0, 1 };
+++        eye[1] = map.heightAt(scale, eye[0], eye[2]).? + 2;
+++        // Everything around the start is there.
+++        var looks: usize = 0;
+++        while (looks < 900) : (looks += 1) {
+++            try frame(&collector, &renderer, &world, eye);
+++            if (looks > 5 and !collector.behind and collector.scene.building() == 0) break;
+++        }
+++        try frame(&collector, &renderer, &world, eye);
+++        const before = holes(&collector.scene, eye, 230);
+++        var tally: Tally = .{};
+++        for (0..700) |_| {
+++            eye[0] += pace / 60;
+++            eye[1] = map.heightAt(scale, eye[0], eye[2]).? + 2;
+++            try frame(&collector, &renderer, &world, eye);
+++            tally.count(holes(&collector.scene, eye, 230));
+++        }
+++        lab.say("ground under a walk of {d} m/s: {d} of 441 rays down meet nothing before it (after {d} looks); then in {d} of {d} pictures some do, {d} times, up to {d} pictures in a row, up to {d} of the 441\n", .{ pace, before, looks, tally.with_holes, tally.frames, tally.times, tally.longest, tally.most });
+++    }
+++}
+++
+++const hills_json =
+++    \\{"surface": "hills", "materials": ["#b7b7b4", "#c9b784"], "nodes": [
+++    \\  {"name": "hills", "kind": "fbm", "frequency": 0.03, "octaves": 3},
+++    \\  {"name": "biome", "kind": "biome", "rules": [{"id": 1, "height_min": 0.2}, {"id": 0}]}
+++    \\], "biome": "biome"}
+++;
+++
+++test "review_a: planet_under_a_flight" {
+++    const device = try headless.sharedDevice();
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const entity = try world.createEntity();
+++    try world.setComponent(entity, Transform, .{});
+++    try world.setComponent(entity, components.Planet, .{ .radius = 160, .max_height = 6, .resolution = 8, .detail = 3 });
+++    var registry = planet.Registry.init(allocator);
+++    defer registry.deinit();
+++    const graph = try planet.Graph.parse(allocator, hills_json);
+++    const instance = try registry.create(entity, graph, .{ .kind = .planet, .radius = 160, .seed = 3, .max_height = 6, .resolution = 8, .detail = 3 }, .{}, 1);
+++    instance.setFallbackMaterial("ground");
+++    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+++    defer renderer.deinit();
+++    renderer.chunk_source = &registry;
+++    var collector: trace_collect.Collector = .init(allocator, device.device, device.queue, .{});
+++    defer collector.deinit();
+++    var tally: Tally = .{};
+++    var angle: f32 = 0;
+++    for (0..900) |step| {
+++        // The first pictures stand still, then it flies on at 30 m/s, ten metres above the ground.
+++        if (step >= 300) angle += 0.5 / 176.0;
+++        const up = [3]f32{ @sin(angle), @cos(angle), 0 };
+++        const eye = [3]f32{ up[0] * 176, up[1] * 176, 0 };
+++        try instance.world.update(eye);
+++        // What is drawn is whole at once, so a hole here is the rays' own.
+++        try instance.world.flush();
+++        try frame(&collector, &renderer, &world, eye);
+++        if (step == 299) while (collector.behind or collector.scene.building() > 0) try frame(&collector, &renderer, &world, eye);
+++        if (step < 300) continue;
+++        // Rays at the middle of the planet from all around the eye, no farther than its fine ground.
+++        var missing: usize = 0;
+++        for (0..21) |row| for (0..21) |column| {
+++            const along = angle + (@as(f32, @floatFromInt(column)) - 10) * 0.05 + 0.0003;
+++            const across = (@as(f32, @floatFromInt(row)) - 10) * 0.05 + 0.0002;
+++            const from = [3]f32{ @sin(along) * @cos(across) * 200, @cos(along) * @cos(across) * 200, @sin(across) * 200 };
+++            const down = [3]f32{ -from[0] / 200, -from[1] / 200, -from[2] / 200 };
+++            // Ground met on this side of the middle, not the far side from below.
+++            const hit = collector.scene.trace(.{ .origin = from, .direction = down }, 1e6);
+++            if (hit == null or hit.?.hit.at > 100) missing += 1;
+++        };
+++        tally.count(missing);
+++    }
+++    lab.say("planet under a flight of 30 m/s: in {d} of {d} pictures some of 441 rays down meet no ground, {d} times, up to {d} pictures in a row, up to {d} of the 441\n", .{ tally.with_holes, tally.frames, tally.times, tally.longest, tally.most });
+++}
++diff --git a/src/gpu/review_a_limits_tests.zig b/src/gpu/review_a_limits_tests.zig
++new file mode 100644
++index 000000000..9f55ac0b7
++--- /dev/null
+++++ b/src/gpu/review_a_limits_tests.zig
++@@ -0,0 +1,522 @@
+++//! The reviewer's own tests: limits, refused memory, lifetimes, growing light. Not part of the branch.
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const zm = @import("zmath");
+++const headless = @import("headless.zig");
+++const compute = @import("compute.zig");
+++const support = @import("trace_test_support.zig");
+++const world_renderer = @import("world_renderer.zig");
+++const trace_scene = @import("trace_scene.zig");
+++const trace_collect = @import("trace_collect.zig");
+++const components = @import("../components/mod.zig");
+++const cube_mesh = @import("../scene/mesh/cube.zig");
+++const mesh_mod = @import("../scene/mesh/mesh.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const World = @import("../ecs/world.zig").World;
+++const own = @import("review_a_tests.zig");
+++const follow = @import("review_a_follow_tests.zig");
+++const lab = support.lab;
+++
+++const testing = std.testing;
+++const allocator = testing.allocator;
+++const WorldRenderer = world_renderer.WorldRenderer;
+++const Live = own.Live;
+++
+++// ─── Memory refused ─────────────────────────────────────────────────────────
+++
+++fn placed(number: usize, up: f32) zm.Mat {
+++    const along: f32 = @floatFromInt(number % 10);
+++    const across: f32 = @floatFromInt(number / 10);
+++    return zm.translation(along * 2, up, across * 2);
+++}
+++
+++/// A scene's life with one allocation refused, then all of them given again.
+++/// Says whether one was refused at all.
+++fn livesWithout(refuse: usize, background: bool) !bool {
+++    const device = try headless.sharedDevice();
+++    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = refuse });
+++    const weak = failing.allocator();
+++    var scene = trace_scene.TraceScene.init(weak, device.device, device.queue, .{ .background = background });
+++    defer scene.deinit();
+++    var shape = try cube_mesh.cube(allocator);
+++    defer shape.deinit();
+++    var box: ?*trace_scene.Mesh = null;
+++    var ids: [90]?u32 = @splat(null);
+++    var heights: [90]f32 = @splat(0);
+++    for (0..14) |step| {
+++        if (box == null) {
+++            const triangles = support.trianglesOf(weak, &shape) catch {
+++                failing.fail_index = std.math.maxInt(usize);
+++                continue;
+++            };
+++            box = scene.addMesh(.{ .source = 1 }, triangles) catch {
+++                failing.fail_index = std.math.maxInt(usize);
+++                continue;
+++            };
+++            scene.finishBuilding(null);
+++        }
+++        for (&ids, &heights, 0..) |*id, *up, number| {
+++            if (id.* == null) {
+++                id.* = scene.place(box.?, placed(number, up.*), support.matte(.{ 0.5, 0.5, 0.5 })) catch {
+++                    failing.fail_index = std.math.maxInt(usize);
+++                    continue;
+++                };
+++            } else if (step > 2 and (number + step) % 7 == 0) {
+++                up.* += 1;
+++                scene.move(id.*.?, placed(number, up.*));
+++            } else if (step > 4 and (number + step) % 11 == 0) {
+++                scene.remove(id.*.?);
+++                id.* = null;
+++            } else if (step > 3 and (number + step) % 5 == 0) {
+++                scene.repaint(id.*.?, support.matte(.{ 0.1, 0.2, 0.3 }));
+++            }
+++        }
+++        scene.commit() catch {
+++            failing.fail_index = std.math.maxInt(usize);
+++        };
+++    }
+++    const refused = failing.has_induced_failure;
+++    failing.fail_index = std.math.maxInt(usize);
+++    // Memory is there again: nothing may be missing.
+++    scene.finishBuilding(null);
+++    for (0..3) |_| try scene.commit();
+++    try follow.sound(&scene);
+++    var rays: [90]support.Ray = undefined;
+++    var there: usize = 0;
+++    for (&rays, ids, heights, 0..) |*ray, id, up, number| {
+++        const at: [4]f32 = placed(number, up)[3];
+++        ray.* = .{ .origin = .{ at[0], at[1] + 0.9, at[2] }, .direction = .{ 0, -1, 0 }, .limit = 0.8 };
+++        there += @intFromBool(id != null);
+++    }
+++    const answers = try support.ask(allocator, &scene, &rays, support.Wanted.nearest);
+++    defer allocator.free(answers);
+++    var wrong: usize = 0;
+++    for (answers, ids) |answer, id| wrong += @intFromBool(answer.met() != (id != null));
+++    if (wrong > 0) {
+++        lab.say("refused {d} (background {}): {d} of {d} boxes are met wrongly afterwards; still {d} loose {d}\n", .{ refuse, background, wrong, there, scene.still.count, scene.loose.items.len });
+++        return error.LostAfterRefusal;
+++    }
+++    return refused;
+++}
+++
+++test "review_a: memory_refused" {
+++    var bad: usize = 0;
+++    var tried: usize = 0;
+++    for ([_]bool{ false, true }) |background| {
+++        var refuse: usize = 0;
+++        while (refuse < 2000) : (refuse += if (refuse < 150) 1 else 7) {
+++            tried += 1;
+++            const refused = livesWithout(refuse, background) catch |err| {
+++                bad += 1;
+++                if (bad < 25) lab.say("refused {d} (background {}): {s}\n", .{ refuse, background, @errorName(err) });
+++                continue;
+++            };
+++            if (!refused) break;
+++        }
+++        lab.say("memory refused, background {}: tried up to {d}\n", .{ background, refuse });
+++    }
+++    lab.say("memory refused: {d} of {d} go wrong\n", .{ bad, tried });
+++    try testing.expectEqual(@as(usize, 0), bad);
+++}
+++
+++// ─── Lifetimes ──────────────────────────────────────────────────────────────
+++
+++fn manyBoxes(world: *World, count: usize, up: f32) !void {
+++    for (0..count) |number| {
+++        const along: f32 = @floatFromInt(number % 40);
+++        const across: f32 = @floatFromInt(number / 40);
+++        _ = try own.stand(world, "cube", Transform.ident.translate(math.vec3(10 + along * 2, up, across * 2)), own.painted(.{ 0.5, 0.5, 0.5 }, 0, 0.9));
+++    }
+++}
+++
+++fn aRound(live: *Live, number: usize) !void {
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try own.furnishedRoom(&world);
+++    const sky = try own.brightSky(&world, .low);
+++    if (number % 3 == 1) try manyBoxes(&world, 300, 0.5);
+++    for ([_]own_quality{ .low, .high, .off, .medium, .off }) |quality| {
+++        world.getComponentMut(sky, components.Environment).?.bounced_light = quality;
+++        try live.frames(&world, own.inRoom(), 3);
+++        if (number % 5 == 0) allocator.free(try live.still(&world, own.inRoom()));
+++    }
+++}
+++const own_quality = components.EnvironmentBouncedLight;
+++
+++test "review_a: census_rounds" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    const device = try headless.sharedDevice();
+++    // One renderer for all, then one a round.
+++    var kept = try Live.init();
+++    var rounds: usize = 0;
+++    for (0..3) |number| try aRound(&kept, number);
+++    var guard = headless.CensusGuard.take(device.instance);
+++    while (rounds < 25) : (rounds += 1) try aRound(&kept, rounds);
+++    _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+++    lab.say("census kept: {any} then {any}\n", .{ guard.before, headless.census(device.instance) });
+++    const first = guard.expectFlat("one renderer, 25 rounds");
+++    kept.deinit();
+++    first catch |err| lab.say("census: one renderer grew: {s}\n", .{@errorName(err)});
+++
+++    {
+++        var warm = try Live.init();
+++        defer warm.deinit();
+++        try aRound(&warm, 1);
+++    }
+++    _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+++    guard = headless.CensusGuard.take(device.instance);
+++    for (0..25) |number| {
+++        var live = try Live.init();
+++        defer live.deinit();
+++        try aRound(&live, number);
+++    }
+++    _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+++    lab.say("census closed: {any} then {any}\n", .{ guard.before, headless.census(device.instance) });
+++    const second = guard.expectFlat("a renderer a round, 25 rounds");
+++    second catch |err| lab.say("census: closed renderers left something: {s}\n", .{@errorName(err)});
+++
+++    // The count sees a leak: one of my own.
+++    guard = headless.CensusGuard.take(device.instance);
+++    const leaked = compute.createStorageBuffer(device.device, "leaked", 64);
+++    const seen = guard.expectFlat("a leak on purpose");
+++    wgpu.wgpuBufferRelease(leaked);
+++    try testing.expectError(error.GpuObjectsLeaked, seen);
+++    try first;
+++    try second;
+++}
+++
+++// ─── Odd meshes, far things ─────────────────────────────────────────────────
+++
+++fn strange(vertices: []const [3]f32, indices: []const u32) !trace_scene.Triangles {
+++    const own_vertices = try allocator.alloc(mesh_mod.Vertex, vertices.len);
+++    for (own_vertices, vertices) |*vertex, at| vertex.* = .{ .px = at[0], .py = at[1], .pz = at[2], .nx = 0, .ny = 1, .nz = 0, .u = 0, .v = 0 };
+++    return .{ .vertices = own_vertices, .indices = try allocator.dupe(u32, indices) };
+++}
+++
+++test "review_a: odd_meshes" {
+++    var scene = try support.sceneWith(allocator, .{ .background = false });
+++    defer scene.deinit();
+++    const nan = std.math.nan(f32);
+++    const inf = std.math.inf(f32);
+++    const good = [_][3]f32{ .{ -1, 0, -1 }, .{ 1, 0, -1 }, .{ 1, 0, 1 }, .{ -1, 0, 1 } };
+++    const cases = [_]struct { vertices: []const [3]f32, indices: []const u32, there: bool }{
+++        .{ .vertices = &good, .indices = &.{ 0, 2, 1, 0, 3, 2 }, .there = true },
+++        .{ .vertices = &good, .indices = &.{}, .there = false },
+++        .{ .vertices = &.{}, .indices = &.{}, .there = false },
+++        .{ .vertices = &.{}, .indices = &.{ 0, 1, 2 }, .there = false },
+++        .{ .vertices = &good, .indices = &.{ 0, 2, 1, 0, 3, 200 }, .there = true },
+++        .{ .vertices = &good, .indices = &.{ 0, 2 }, .there = false },
+++        .{ .vertices = &.{ .{ nan, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 0, 1 } }, .indices = &.{ 0, 1, 2 }, .there = false },
+++        .{ .vertices = &.{ .{ -1, 0, -1 }, .{ 1, 0, -1 }, .{ 1, 0, 1 }, .{ -1, 0, 1 }, .{ inf, 0, 0 } }, .indices = &.{ 0, 2, 1, 0, 3, 2, 0, 1, 4 }, .there = true },
+++        .{ .vertices = &.{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } }, .indices = &.{ 0, 1, 2 }, .there = false },
+++        .{ .vertices = &.{ .{ -1e30, 0, -1e30 }, .{ 1e30, 0, -1e30 }, .{ 0, 0, 1e30 } }, .indices = &.{ 0, 2, 1 }, .there = true },
+++        .{ .vertices = &.{ .{ -3e38, 0, -3e38 }, .{ 3e38, 0, -3e38 }, .{ 0, 0, 3e38 } }, .indices = &.{ 0, 2, 1 }, .there = false },
+++        .{ .vertices = &.{ .{ -1e-30, 0, -1e-30 }, .{ 1e-30, 0, -1e-30 }, .{ 0, 0, 1e-30 } }, .indices = &.{ 0, 2, 1 }, .there = false },
+++    };
+++    for (cases, 0..) |case, number| {
+++        const mesh = try scene.addMesh(.{ .source = 7, .part = @intCast(number) }, try strange(case.vertices, case.indices));
+++        const at: f32 = @floatFromInt(number);
+++        _ = try scene.place(mesh, zm.translation(at * 10, at * 100, 0), support.matte(.{ 0.5, 0.5, 0.5 }));
+++    }
+++    try scene.commit();
+++    try scene.commit();
+++    try follow.sound(&scene);
+++    var rays: [cases.len]support.Ray = undefined;
+++    for (&rays, 0..) |*ray, number| {
+++        const at: f32 = @floatFromInt(number);
+++        ray.* = .{ .origin = .{ at * 10 + 0.31, at * 100 + 1, 0.17 }, .direction = .{ 0, -1, 0 }, .limit = 3 };
+++    }
+++    const answers = try support.ask(allocator, &scene, &rays, support.Wanted.nearest);
+++    defer allocator.free(answers);
+++    for (answers, cases, 0..) |answer, case, number| {
+++        lab.say("odd mesh {d}: met {} (thought {}) at {d}\n", .{ number, answer.met(), case.there, answer.at });
+++    }
+++    for (answers[0..1]) |answer| try testing.expect(answer.met());
+++}
+++
+++test "review_a: far_things" {
+++    // Boxes from a metre to a hundred thousand kilometres away, all in one tree.
+++    var scene = try support.sceneWith(allocator, .{ .background = false });
+++    defer scene.deinit();
+++    var shape = try cube_mesh.cube(allocator);
+++    defer shape.deinit();
+++    const box = try scene.addMesh(.{ .source = 1 }, try support.trianglesOf(allocator, &shape));
+++    const places = [_]f32{ 1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000 };
+++    var rays: std.ArrayList(support.Ray) = .empty;
+++    defer rays.deinit(allocator);
+++    for (places) |far| for ([_][3]f32{ .{ 1, 0, 0 }, .{ 0, 0, 1 }, .{ -1, 0, -1 } }) |way| {
+++        for (0..8) |near| {
+++            const step: f32 = @floatFromInt(near);
+++            const at = [3]f32{ way[0] * far + step * 3, 0, way[2] * far };
+++            _ = try scene.place(box, zm.translation(at[0], at[1], at[2]), support.matte(.{ 0.5, 0.5, 0.5 }));
+++            try rays.append(allocator, .{ .origin = .{ at[0], 5, at[2] }, .direction = .{ 0, -1, 0 }, .limit = 20 });
+++        }
+++    };
+++    try scene.commit();
+++    const answers = try support.ask(allocator, &scene, rays.items, support.Wanted.nearest);
+++    defer allocator.free(answers);
+++    for (places, 0..) |far, number| {
+++        var met: usize = 0;
+++        for (answers[number * 24 ..][0..24]) |answer| met += @intFromBool(answer.met() and @abs(answer.at - 4.5) < 0.01);
+++        lab.say("far {d}: {d} of 24 met from above\n", .{ far, met });
+++        if (far <= 1_000_000) try testing.expectEqual(@as(usize, 24), met);
+++    }
+++}
+++
+++// ─── Light that grows ───────────────────────────────────────────────────────
+++
+++/// A closed room whose panel glows at `glow` for `lit` pictures and at 0.2
+++/// before and after: how long the light of that stays in it.
+++fn brightThenDark(name: []const u8, white: f32, glow: f32, lit: usize) !void {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const sky = try own.brightSky(&world, .low);
+++    world.getComponentMut(sky, components.Environment).?.ambient_intensity = 0;
+++    const wall = own.painted(.{ white, white, white }, 0, 1);
+++    for ([_][2][3]f32{
+++        .{ .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 } },
+++        .{ .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 } },
+++        .{ .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 } },
+++        .{ .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 } },
+++        .{ .{ 0, 0, -0.2 }, .{ 6, 3, 0 } },
+++        .{ .{ 0, 0, 5 }, .{ 6, 3, 5.2 } },
+++    }) |side| _ = try own.build(&world, side[0], side[1], wall);
+++    const night = try world.createEntity();
+++    try world.setComponent(night, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
+++    var lamp = own.painted(.{ 0, 0, 0 }, 0, 1);
+++    lamp.emissive = .{ 1, 1, 1, 1 };
+++    lamp.emissive_strength = 0.2;
+++    const panel = try own.build(&world, .{ 2.5, 2.9, 2 }, .{ 3.5, 2.98, 3 }, lamp);
+++    var live = try Live.init();
+++    defer live.deinit();
+++    const before = try own.untilRest(&live, &world, own.inRoom(), 1500);
+++    const right = try live.shown();
+++    defer allocator.free(right);
+++    world.getComponentMut(panel, components.MaterialComponent).?.emissive_strength = glow;
+++    try live.frames(&world, own.inRoom(), lit);
+++    const bright = try live.shown();
+++    defer allocator.free(bright);
+++    world.getComponentMut(panel, components.MaterialComponent).?.emissive_strength = 0.2;
+++    var drawn: usize = 0;
+++    var means: [5]f64 = undefined;
+++    for (&means, [_]usize{ 30, 60, 120, 300, 600 }) |*mean, until| {
+++        try live.frames(&world, own.inRoom(), until - drawn);
+++        drawn = until;
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        mean.* = own.meanOf(shown);
+++    }
+++    const rest = try own.untilRest(&live, &world, own.inRoom(), 1500);
+++    const after = try live.shown();
+++    defer allocator.free(after);
+++    const off = own.difference(after, right);
+++    lab.say("bright then dark {s} (walls {d}, glow {d} for {d}): before {d:.1} (at rest after {d}), bright {d:.1}, dark again after 30, 60, 120, 300, 600 pictures {any}; at rest {d} later {d:.1}: off {d:.2} over8 {d:.3}\n", .{ name, white, glow, lit, own.meanOf(right), before, own.meanOf(bright), means, rest, own.meanOf(after), off[0], off[1] });
+++}
+++
+++test "review_a: dark_after_50" {
+++    try brightThenDark("a flash", 0.8, 50, 30);
+++}
+++test "review_a: dark_after_1000" {
+++    try brightThenDark("a strong flash", 0.8, 1000, 30);
+++}
+++test "review_a: dark_after_1000_long" {
+++    try brightThenDark("a strong lamp", 0.8, 1000, 400);
+++}
+++test "review_a: dark_after_1000_white" {
+++    try brightThenDark("all white", 1, 1000, 200);
+++}
+++
+++// ─── Many things, large meshes ──────────────────────────────────────────────
+++
+++const blocking_io = @import("../util/blocking_io.zig");
+++
+++fn milliseconds(since: std.Io.Timestamp) f64 {
+++    return @as(f64, @floatFromInt(since.untilNow(blocking_io.io(), .awake).toNanoseconds())) / 1e6;
+++}
+++
+++fn onTheGrid(number: usize, side: usize, up: f32) [3]f32 {
+++    return .{ @as(f32, @floatFromInt(number % side)) * 2, up, @as(f32, @floatFromInt(number / side)) * 2 };
+++}
+++
+++/// How many of `ids` a ray from above meets where they stand.
+++fn metFromAbove(scene: *trace_scene.TraceScene, numbers: []const usize, side: usize, up: f32) !usize {
+++    const rays = try allocator.alloc(support.Ray, numbers.len);
+++    defer allocator.free(rays);
+++    for (rays, numbers) |*ray, number| {
+++        const at = onTheGrid(number, side, up);
+++        ray.* = .{ .origin = .{ at[0], at[1] + 0.9, at[2] }, .direction = .{ 0, -1, 0 }, .limit = 0.8 };
+++    }
+++    const answers = try support.ask(allocator, scene, rays, support.Wanted.nearest);
+++    defer allocator.free(answers);
+++    var met: usize = 0;
+++    for (answers) |answer| met += @intFromBool(answer.met());
+++    return met;
+++}
+++
+++test "review_a: hundred_thousand" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    const io = blocking_io.io();
+++    var seed = std.Random.DefaultPrng.init(5);
+++    const random = seed.random();
+++    for ([_]usize{ 10_000, 100_000 }) |count| {
+++        var scene = try support.sceneWith(allocator, .{ .background = true });
+++        defer scene.deinit();
+++        var shape = try cube_mesh.cube(allocator);
+++        defer shape.deinit();
+++        const box = try scene.addMesh(.{ .source = 1 }, try support.trianglesOf(allocator, &shape));
+++        const side: usize = std.math.sqrt(count);
+++        const ids = try allocator.alloc(u32, count);
+++        defer allocator.free(ids);
+++        var began = std.Io.Timestamp.now(io, .awake);
+++        for (ids, 0..) |*id, number| {
+++            const at = onTheGrid(number, side, 0);
+++            id.* = try scene.place(box, zm.translation(at[0], at[1], at[2]), support.matte(.{ 0.5, 0.5, 0.5 }));
+++        }
+++        const placing = milliseconds(began);
+++        var commits: usize = 0;
+++        var longest: f64 = 0;
+++        while (scene.still.count < count and commits < 400) : (commits += 1) {
+++            began = .now(io, .awake);
+++            try scene.commit();
+++            longest = @max(longest, milliseconds(began));
+++            scene.finishBuilding(null);
+++        }
+++        // The tree that was just installed reaches the card with the next commit.
+++        try scene.commit();
+++        var asked: [2048]usize = undefined;
+++        for (&asked) |*number| number.* = random.uintLessThan(usize, count);
+++        const met = try metFromAbove(&scene, &asked, side, 0);
+++        // Five hundred go up a storey.
+++        var moved: [500]usize = undefined;
+++        for (&moved, 0..) |*number, which| number.* = which * (count / 500);
+++        for (0..3) |_| {
+++            for (moved) |number| {
+++                const at = onTheGrid(number, side, 5);
+++                scene.move(ids[number], zm.translation(at[0], at[1], at[2]));
+++            }
+++            began = .now(io, .awake);
+++            try scene.commit();
+++            longest = @max(longest, milliseconds(began));
+++        }
+++        const above = try metFromAbove(&scene, &moved, side, 5);
+++        const below = try metFromAbove(&scene, &moved, side, 0);
+++        // And the level goes.
+++        began = .now(io, .awake);
+++        for (ids) |id| scene.remove(id);
+++        const removing = milliseconds(began);
+++        try scene.commit();
+++        const left = try metFromAbove(&scene, &asked, side, 0);
+++        lab.say("{d} things: placed in {d:.0} ms, at rest after {d} commits (longest {d:.0} ms); {d} of 2048 met; 500 moved: {d} met there, {d} where they were; removed in {d:.0} ms, {d} still met; pool {d} words\n", .{ count, placing, commits, longest, met, above, below, removing, left, scene.pool.ranges.used });
+++        try testing.expectEqual(@as(usize, 2048), met);
+++        try testing.expectEqual(@as(usize, 500), above);
+++        try testing.expectEqual(@as(usize, 0), below);
+++        try testing.expectEqual(@as(usize, 0), left);
+++    }
+++}
+++
+++test "review_a: million_triangles" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var scene = try support.sceneWith(allocator, .{ .background = false });
+++    defer scene.deinit();
+++    const io = blocking_io.io();
+++    var met: [2]usize = undefined;
+++    for ([_]u32{ 707, 650 }, 0..) |side, number| {
+++        const began = std.Io.Timestamp.now(io, .awake);
+++        const mesh = try scene.addMesh(.{ .source = 1 + number }, try own.sheet(side));
+++        const took = milliseconds(began);
+++        const along: f32 = @floatFromInt(number * 100);
+++        _ = try scene.place(mesh, zm.mul(zm.scaling(40, 1, 40), zm.translation(along, 0, 0)), support.matte(.{ 0.5, 0.5, 0.5 }));
+++        try scene.commit();
+++        var rays: [512]support.Ray = undefined;
+++        var seed = std.Random.DefaultPrng.init(9);
+++        for (&rays) |*ray| ray.* = .{ .origin = .{ along + (seed.random().float(f32) - 0.5) * 39, 2, (seed.random().float(f32) - 0.5) * 39 }, .direction = .{ 0, -1, 0 }, .limit = 3 };
+++        const answers = try support.ask(allocator, &scene, &rays, support.Wanted.nearest);
+++        defer allocator.free(answers);
+++        met[number] = 0;
+++        for (answers) |answer| met[number] += @intFromBool(answer.met());
+++        lab.say("{d} triangles: built in {d:.0} ms, empty {}, {d} of 512 rays from above met it; pool {d} of {d} words\n", .{ side * side * 2, took, mesh.empty, met[number], scene.pool.ranges.used, scene.pool.most });
+++    }
+++    try testing.expectEqual(@as(usize, 512), met[0]);
+++}
+++
+++// ─── A dropped submission ───────────────────────────────────────────────────
+++
+++test "review_a: dropped_submission" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    const gpu_errors = @import("gpu_errors.zig");
+++    var scene = try support.sceneWith(allocator, .{ .background = false });
+++    defer scene.deinit();
+++    var shape = try cube_mesh.cube(allocator);
+++    defer shape.deinit();
+++    const box = try scene.addMesh(.{ .source = 1 }, try support.trianglesOf(allocator, &shape));
+++    _ = try scene.place(box, zm.translation(0, 0, 0), support.matte(.{ 0.5, 0.5, 0.5 }));
+++    try scene.commit();
+++    const before = try metFromAbove(&scene, &.{0}, 1, 0);
+++    // The engine drops the first submission after a GPU error, whoever made it.
+++    gpu_errors.test_expects_errors = true;
+++    defer gpu_errors.resetForTest();
+++    gpu_errors.report("Validation", "made up by a test");
+++    const large = try scene.addMesh(.{ .source = 2 }, try own.sheet(120));
+++    _ = try scene.place(large, zm.translation(50, 0, 0), support.matte(.{ 0.5, 0.5, 0.5 }));
+++    try scene.commit();
+++    const dropped = gpu_errors.droppedSubmits();
+++    for (0..600) |_| try scene.commit();
+++    const after = try metFromAbove(&scene, &.{0}, 1, 0);
+++    lab.say("dropped submission: {d} dropped; the box was met {d} time before and {d} after 600 more commits\n", .{ dropped, before, after });
+++    try testing.expectEqual(before, after);
+++}
+++
+++// ─── The light in a cellar ──────────────────────────────────────────────────
+++
+++/// A room without a window and nothing in it but a lamp, which is switched off.
+++fn cellar(white: f32) !void {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const sky = try own.brightSky(&world, .medium);
+++    world.getComponentMut(sky, components.Environment).?.ambient_intensity = 0;
+++    const wall = own.painted(.{ white, white, white }, 0, 1);
+++    for ([_][2][3]f32{
+++        .{ .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 } },
+++        .{ .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 } },
+++        .{ .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 } },
+++        .{ .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 } },
+++        .{ .{ 0, 0, -0.2 }, .{ 6, 3, 0 } },
+++        .{ .{ 0, 0, 5 }, .{ 6, 3, 5.2 } },
+++    }) |side| _ = try own.build(&world, side[0], side[1], wall);
+++    const night = try world.createEntity();
+++    try world.setComponent(night, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
+++    const lamp = try own.lampAt(&world, .{ 3, 2.4, 2.5 }, .{ 1, 0.9, 0.7 }, 8, 10);
+++    var live = try Live.init();
+++    defer live.deinit();
+++    _ = try own.untilRest(&live, &world, own.inRoom(), 1500);
+++    const lit = try live.shown();
+++    defer allocator.free(lit);
+++    world.getComponentMut(lamp, components.LightComponent).?.intensity = 0;
+++    var means: [6]f64 = undefined;
+++    var drawn: usize = 0;
+++    for (&means, [_]usize{ 1, 15, 30, 60, 120, 300 }) |*mean, until| {
+++        try live.frames(&world, own.inRoom(), until - drawn);
+++        drawn = until;
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        mean.* = own.meanOf(shown);
+++    }
+++    const rest = try own.untilRest(&live, &world, own.inRoom(), 1500);
+++    const end = try live.shown();
+++    defer allocator.free(end);
+++    const right = try live.still(&world, own.inRoom());
+++    defer allocator.free(right);
+++    lab.say("cellar (walls {d}): lit {d:.1}; lamp off: after 1, 15, 30, 60, 120, 300 pictures {d:.1} {d:.1} {d:.1} {d:.1} {d:.1} {d:.1}; at rest {d} later {d:.1}; right is {d:.1}\n", .{ white, own.meanOf(lit), means[0], means[1], means[2], means[3], means[4], means[5], rest, own.meanOf(end), own.meanOf(right) });
+++    var name: [32]u8 = undefined;
+++    try lab.showPictures(try std.fmt.bufPrint(&name, "cellar_{d}", .{@as(u32, @intFromFloat(white * 100))}), own.width, own.height, &.{ lit, end, right });
+++}
+++
+++test "review_a: cellar_50" {
+++    try cellar(0.5);
+++}
+++test "review_a: cellar_80" {
+++    try cellar(0.8);
+++}
++diff --git a/src/gpu/review_a_session_tests.zig b/src/gpu/review_a_session_tests.zig
++new file mode 100644
++index 000000000..c32a03151
++--- /dev/null
+++++ b/src/gpu/review_a_session_tests.zig
++@@ -0,0 +1,341 @@
+++//! The reviewer's own tests with a whole session: what else touches the live light. Not part of the branch.
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const headless = @import("headless.zig");
+++const support = @import("trace_test_support.zig");
+++const components = @import("../components/mod.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const World = @import("../ecs/world.zig").World;
+++const own = @import("review_a_tests.zig");
+++const lab = support.lab;
+++
+++const testing = std.testing;
+++const allocator = testing.allocator;
+++const Live = own.Live;
+++
+++/// Two renderers draw the same pictures; one of them is asked for screenshots
+++/// in between. What the window shows has to be the same byte for byte.
+++fn besideScreenshots(name: []const u8, probe: bool, from: []const [3]f32) !void {
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try own.furnishedRoom(&world);
+++    _ = try own.brightSky(&world, .low);
+++    if (probe) {
+++        const mirror = try world.createEntity();
+++        try world.setComponent(mirror, Transform, Transform.ident.translate(math.vec3(3, 1.5, 2.5)));
+++        try world.setComponent(mirror, components.ReflectionProbe, .{ .size = .{ 6.4, 3.4, 5.4, 0 } });
+++    }
+++    const lamp = try own.lampAt(&world, .{ 3, 2, 3 }, .{ 1, 0.6, 0.3 }, 1, 8);
+++    var calm = try Live.init();
+++    defer calm.deinit();
+++    var asked = try Live.init();
+++    defer asked.deinit();
+++    var most = [2]f64{ 0, 0 };
+++    var unlike: usize = 0;
+++    for (0..160) |step| {
+++        // Play goes on: the lamp swings.
+++        world.getComponentMut(lamp, Transform).?.position[0] = 3 + @sin(@as(f32, @floatFromInt(step)) * 0.1);
+++        try calm.frame(&world, own.inRoom());
+++        if (step % 20 == 10) {
+++            const place = from[(step / 20) % from.len];
+++            allocator.free(try asked.still(&world, .lookingAt(math.vec3(place[0], place[1], place[2]), math.vec3(3, 1, 2))));
+++        }
+++        try asked.frame(&world, own.inRoom());
+++        const one = try calm.shown();
+++        defer allocator.free(one);
+++        const other = try asked.shown();
+++        defer allocator.free(other);
+++        if (std.mem.eql(u8, one, other)) continue;
+++        unlike += 1;
+++        const off = own.difference(one, other);
+++        for (&most, off) |*top, value| top.* = @max(top.*, value);
+++    }
+++    lab.say("beside screenshots {s}: {d} of 160 pictures differ, at most {d:.2} over8 {d:.3}; groups {d} and {d}\n", .{ name, unlike, most[0], most[1], calm.probes().groups_traced, asked.probes().groups_traced });
+++}
+++
+++test "review_a: beside_screenshots" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    try besideScreenshots("near, no reflection probe", false, &.{ .{ 5.4, 1.7, 4.4 }, .{ 1, 2, 4 } });
+++    try besideScreenshots("far, no reflection probe", false, &.{ .{ 500, 30, 500 }, .{ -80, 4, 9 } });
+++    try besideScreenshots("near, reflection probe", true, &.{ .{ 5.4, 1.7, 4.4 }, .{ 1, 2, 4 } });
+++    try besideScreenshots("far, reflection probe", true, &.{ .{ 500, 30, 500 }, .{ -80, 4, 9 } });
+++}
+++
+++/// What moves while it is drawn: how far the live picture is from a still of
+++/// the same moment after `wait` pictures of quiet.
+++fn caughtUp(live: *Live, world: *const World, name: []const u8, wait: usize) !void {
+++    try live.frames(world, own.inRoom(), wait);
+++    const shown = try live.shown();
+++    defer allocator.free(shown);
+++    var fresh = try Live.init();
+++    defer fresh.deinit();
+++    // Twice: the first still of a large world is another finding.
+++    allocator.free(try fresh.still(world, own.inRoom()));
+++    const right = try fresh.still(world, own.inRoom());
+++    defer allocator.free(right);
+++    const off = own.difference(shown, right);
+++    lab.say("caught up {s}: off {d:.2} over8 {d:.3} after {d} pictures (means {d:.1} {d:.1}); still {d} loose {d}\n", .{ name, off[0], off[1], wait, own.meanOf(shown), own.meanOf(right), live.scene().still.count, live.scene().loose.items.len });
+++    try lab.showPictures(name, own.width, own.height, &.{ shown, right });
+++}
+++
+++test "review_a: live_after_each_change" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const sun = try own.furnishedRoom(&world);
+++    const sky = try own.brightSky(&world, .low);
+++    const glow = blk: {
+++        var material = own.painted(.{ 0.1, 0.1, 0.1 }, 0, 1);
+++        material.emissive = .{ 0.3, 1, 0.3, 1 };
+++        material.emissive_strength = 4;
+++        break :blk material;
+++    };
+++    const sign = try own.build(&world, .{ 0.5, 1.5, 0.02 }, .{ 2, 2.2, 0.1 }, glow);
+++    var live = try Live.init();
+++    defer live.deinit();
+++    try caughtUp(&live, &world, "start", 600);
+++    // Things that hide, change their picture, their mesh, their parent.
+++    world.getComponentMut(sign, components.MeshRenderer).?.visible = false;
+++    try caughtUp(&live, &world, "sign hidden", 300);
+++    world.getComponentMut(sign, components.MeshRenderer).?.visible = true;
+++    world.getComponentMut(sign, components.MaterialComponent).?.emissive = .{ 1, 0.2, 0.1, 1 };
+++    try caughtUp(&live, &world, "sign red", 300);
+++    world.getComponentMut(sign, components.MeshRenderer).?.setMesh("torus");
+++    try caughtUp(&live, &world, "sign a ring", 300);
+++    world.getComponentMut(sign, components.MaterialComponent).?.alpha = 0.5;
+++    try caughtUp(&live, &world, "sign glass", 300);
+++    world.destroyEntity(sign);
+++    // A hundred of something at once, and all gone in the same tick.
+++    for (0..2) |_| {
+++        var burst: [100]u32 = undefined;
+++        for (&burst, 0..) |*one, number| one.* = try own.stand(&world, "cube", .{ .position = math.vec3(1 + @as(f32, @floatFromInt(number % 10)) * 0.4, 1.8, 1 + @as(f32, @floatFromInt(number / 10)) * 0.3), .rotation = Transform.ident.rotation, .scale = math.vec3(0.2, 0.2, 0.2) }, glow);
+++        try live.frame(&world, own.inRoom());
+++        for (burst) |one| world.destroyEntity(one);
+++    }
+++    try caughtUp(&live, &world, "burst gone", 300);
+++    // The sun turns away, another sky, no sky light at all.
+++    world.getComponentMut(sun, Transform).?.rotation = own.aimed(.{ 0, 0, 0 }, -42, 20).rotation;
+++    try caughtUp(&live, &world, "sun behind", 300);
+++    world.getComponentMut(sky, components.Environment).?.zenith_color = .{ 1, 0.3, 0.1, 1 };
+++    try caughtUp(&live, &world, "red sky", 300);
+++    world.getComponentMut(sky, components.Environment).?.ambient_intensity = 0.1;
+++    try caughtUp(&live, &world, "dim sky", 300);
+++    world.getComponentMut(sun, components.LightComponent).?.cast_shadows = false;
+++    try caughtUp(&live, &world, "sun without shadows", 300);
+++    world.getComponentMut(sun, components.LightComponent).?.intensity = 0;
+++    try caughtUp(&live, &world, "sun off", 300);
+++}
+++
+++test "review_a: play_and_stop_and_levels" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    var live = try Live.init();
+++    defer live.deinit();
+++    for (0..4) |round| {
+++        // Half of them as a level is loaded, half as a snapshot is put back.
+++        if (round < 2) world.clear() else {
+++            world.deinit();
+++            world = World.init(allocator);
+++        }
+++        _ = try own.furnishedRoom(&world);
+++        _ = try own.brightSky(&world, .low);
+++        if (round % 2 == 1) for (0..200) |number| {
+++            _ = try own.stand(&world, "torus", Transform.ident.translate(math.vec3(9 + @as(f32, @floatFromInt(number % 20)), 1, @floatFromInt(number / 20))), own.painted(.{ 0.6, 0.3, 0.2 }, 0, 0.8));
+++        };
+++        var name: [32]u8 = undefined;
+++        try caughtUp(&live, &world, try std.fmt.bufPrint(&name, "level round {d}", .{round}), 300);
+++    }
+++    // An empty world, then one with sprites' camera only: nothing to light.
+++    world.clear();
+++    _ = try own.brightSky(&world, .low);
+++    try live.frames(&world, own.inRoom(), 20);
+++    var flat = own.inRoom();
+++    flat.mode = .orthographic;
+++    try live.frames(&world, flat, 20);
+++    lab.say("empty: still {d} loose {d} instances {d} groups {d}\n", .{ live.scene().still.count, live.scene().loose.items.len, live.scene().instanceCount(), live.probes().groups_traced });
+++}
+++
+++/// How far the live picture is from the right one `at` so many pictures after now.
+++fn onTheWay(live: *Live, world: *const World, name: []const u8, at: []const usize) !void {
+++    var fresh = try Live.init();
+++    defer fresh.deinit();
+++    allocator.free(try fresh.still(world, own.inRoom()));
+++    const right = try fresh.still(world, own.inRoom());
+++    defer allocator.free(right);
+++    var drawn: usize = 0;
+++    for (at) |until| {
+++        try live.frames(world, own.inRoom(), until - drawn);
+++        drawn = until;
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        if (until == 1) try lab.showPictures(name, own.width, own.height, &.{ shown, right });
+++        const off = own.difference(shown, right);
+++        lab.say("{s}: picture {d} is {d:.2} off, over8 {d:.3} (mean {d:.1}, right {d:.1})\n", .{ name, until, off[0], off[1], own.meanOf(shown), own.meanOf(right) });
+++    }
+++}
+++
+++test "review_a: another_level_of_the_same_cubes" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    // Two levels with the same sky and sun and as many cubes: a courtyard without a
+++    // roof, and the same walls with one. The first level's cubes are the second's.
+++    for ([_]bool{ false, true }) |other_sky| {
+++        var world = World.init(allocator);
+++        defer world.deinit();
+++        var live = try Live.init();
+++        defer live.deinit();
+++        for ([_]bool{ false, true }) |closed| {
+++            // A session reads a level into a new world and drops the old one.
+++            world.deinit();
+++            world = World.init(allocator);
+++            const wall = own.painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+++            _ = try own.build(&world, .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, wall);
+++            _ = try own.build(&world, .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, wall);
+++            _ = try own.build(&world, .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 }, wall);
+++            _ = try own.build(&world, .{ 0, 0, -0.2 }, .{ 6, 3, 0 }, wall);
+++            _ = try own.build(&world, .{ 0, 0, 5 }, .{ 6, 3, 5.2 }, wall);
+++            // The roof, or a slab somewhere else.
+++            if (closed) _ = try own.build(&world, .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, wall) else _ = try own.build(&world, .{ 20, 0, 0 }, .{ 26, 0.2, 5 }, wall);
+++            const sun = try world.createEntity();
+++            try world.setComponent(sun, Transform, own.aimed(.{ 0, 0, 0 }, -60, 200));
+++            try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 6 });
+++            const sky = try own.brightSky(&world, .low);
+++            if (closed and other_sky) world.getComponentMut(sky, components.Environment).?.zenith_color = .{ 0.6, 0.5, 0.2, 1 };
+++            if (!closed) try live.frames(&world, own.inRoom(), 400);
+++        }
+++        try onTheWay(&live, &world, if (other_sky) "level with another sky" else "level with the same sky", &.{ 1, 2, 5, 15, 30, 60, 120 });
+++    }
+++}
+++
+++test "review_a: another_level_of_moved_cubes" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    // As above, but not one cube of the second level stands where one of the first did:
+++    // a courtyard, then a bigger closed room, both around the camera.
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    var live = try Live.init();
+++    defer live.deinit();
+++    for ([_]bool{ false, true }) |closed| {
+++        world.deinit();
+++        world = World.init(allocator);
+++        const wall = own.painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+++        const out: f32 = if (closed) 0.8 else 0;
+++        _ = try own.build(&world, .{ -0.2 - out, -0.2 - out, -0.2 - out }, .{ 6.2 + out, 0 - out / 4, 5.2 + out }, wall);
+++        _ = try own.build(&world, .{ -0.2 - out, 0, -0.2 - out }, .{ 0 - out, 3, 5.2 + out }, wall);
+++        _ = try own.build(&world, .{ 6 + out, 0, -0.2 - out }, .{ 6.2 + out, 3, 5.2 + out }, wall);
+++        _ = try own.build(&world, .{ 0 - out, 0, -0.2 - out }, .{ 6 + out, 3, 0 - out }, wall);
+++        _ = try own.build(&world, .{ 0 - out, 0, 5 + out }, .{ 6 + out, 3, 5.2 + out }, wall);
+++        if (closed) _ = try own.build(&world, .{ -0.2 - out, 3, -0.2 - out }, .{ 6.2 + out, 3.2, 5.2 + out }, wall) else _ = try own.build(&world, .{ 20, 0, 0 }, .{ 26, 0.2, 5 }, wall);
+++        // What is underneath stays dry: the floor is lower by a fifth of a metre, so the walls go down to it.
+++        if (closed) for (world.entitiesWith(Transform), 0..) |entity, index| if (index >= 1 and index <= 4) {
+++            const place = world.getComponentMut(entity, Transform).?;
+++            place.position[1] -= 0.15;
+++            place.scale[1] += 0.3;
+++        };
+++        const sun = try world.createEntity();
+++        try world.setComponent(sun, Transform, own.aimed(.{ 0, 0, 0 }, -60, 200));
+++        try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 6 });
+++        _ = try own.brightSky(&world, .low);
+++        if (!closed) try live.frames(&world, own.inRoom(), 400);
+++    }
+++    try onTheWay(&live, &world, "level of moved cubes", &.{ 1, 2, 5, 15, 30, 60, 120 });
+++}
+++
+++// ─── A light that goes out ──────────────────────────────────────────────────
+++
+++const Gone = enum { small_glow, ring, sky, lamp };
+++
+++/// How much of a light's share of the picture is still there so many pictures
+++/// after it went, and once every probe is at rest.
+++fn goesOut(what: Gone) !void {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try own.furnishedRoom(&world);
+++    const sky = try own.brightSky(&world, .low);
+++    var glow = own.painted(.{ 0.1, 0.1, 0.1 }, 0, 1);
+++    glow.emissive = .{ 1, 0.4, 0.2, 1 };
+++    glow.emissive_strength = if (what == .small_glow) 60 else 6;
+++    const thing: u32 = switch (what) {
+++        .small_glow => try own.build(&world, .{ 1, 1.4, 1 }, .{ 1.2, 1.6, 1.2 }, glow),
+++        .ring => try own.stand(&world, "torus", .{ .position = math.vec3(1.25, 1.85, 0.3), .rotation = Transform.ident.rotation, .scale = math.vec3(1.5, 0.7, 1) }, glow),
+++        .lamp => try own.lampAt(&world, .{ 1.2, 1.5, 1.2 }, .{ 1, 0.4, 0.2 }, 6, 8),
+++        .sky => sky,
+++    };
+++    var live = try Live.init();
+++    defer live.deinit();
+++    _ = try own.untilRest(&live, &world, own.inRoom(), 1200);
+++    const before = try live.shown();
+++    defer allocator.free(before);
+++    switch (what) {
+++        .sky => world.getComponentMut(sky, components.Environment).?.ambient_intensity = 0.1,
+++        else => world.destroyEntity(thing),
+++    }
+++    var fresh = try Live.init();
+++    defer fresh.deinit();
+++    allocator.free(try fresh.still(&world, own.inRoom()));
+++    const right = try fresh.still(&world, own.inRoom());
+++    defer allocator.free(right);
+++    const all = own.difference(before, right)[0];
+++    var shares: [5]f64 = undefined;
+++    var drawn: usize = 0;
+++    for (&shares, [_]usize{ 15, 30, 60, 120, 300 }) |*share, until| {
+++        try live.frames(&world, own.inRoom(), until - drawn);
+++        drawn = until;
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        share.* = own.difference(shown, right)[0] / all * 100;
+++    }
+++    const rest = try own.untilRest(&live, &world, own.inRoom(), 1500);
+++    const end = try live.shown();
+++    defer allocator.free(end);
+++    const off = own.difference(end, right);
+++    lab.say("goes out {s}: its share of the picture {d:.2}; of that is left after 15, 30, 60, 120, 300 pictures {d:.0} {d:.0} {d:.0} {d:.0} {d:.0} of 100, at rest ({d} later) {d:.0}: {d:.2} off over8 {d:.3}\n", .{ @tagName(what), all, shares[0], shares[1], shares[2], shares[3], shares[4], rest, off[0] / all * 100, off[0], off[1] });
+++    try lab.showPictures(@tagName(what), own.width, own.height, &.{ before, end, right });
+++}
+++
+++test "review_a: goes_out_small_glow" {
+++    try goesOut(.small_glow);
+++}
+++test "review_a: goes_out_ring" {
+++    try goesOut(.ring);
+++}
+++test "review_a: goes_out_sky" {
+++    try goesOut(.sky);
+++}
+++test "review_a: goes_out_lamp" {
+++    try goesOut(.lamp);
+++}
+++
+++/// A closed room in the sun, and nothing before it: how a game that starts
+++/// indoors looks in its first pictures.
+++fn startsIndoors(quality: components.EnvironmentBouncedLight) !void {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const wall = own.painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+++    for ([_][2][3]f32{
+++        .{ .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 } },
+++        .{ .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 } },
+++        .{ .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 } },
+++        .{ .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 } },
+++        .{ .{ 0, 0, -0.2 }, .{ 6, 3, 0 } },
+++        .{ .{ 0, 0, 5 }, .{ 6, 3, 5.2 } },
+++    }) |side| _ = try own.build(&world, side[0], side[1], wall);
+++    const sun = try world.createEntity();
+++    try world.setComponent(sun, Transform, own.aimed(.{ 0, 0, 0 }, -60, 200));
+++    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 6 });
+++    _ = try own.brightSky(&world, quality);
+++    var live = try Live.init();
+++    defer live.deinit();
+++    var name: [64]u8 = undefined;
+++    try onTheWay(&live, &world, try std.fmt.bufPrint(&name, "starts indoors at {s}", .{@tagName(quality)}), &.{ 1, 2, 5, 15, 30, 60, 120, 300 });
+++}
+++
+++test "review_a: starts_indoors_low" {
+++    try startsIndoors(.low);
+++}
+++test "review_a: starts_indoors_medium" {
+++    try startsIndoors(.medium);
+++}
++diff --git a/src/gpu/review_a_tests.zig b/src/gpu/review_a_tests.zig
++new file mode 100644
++index 000000000..f1a340f98
++--- /dev/null
+++++ b/src/gpu/review_a_tests.zig
++@@ -0,0 +1,479 @@
+++//! The reviewer's own tests of half A (rays, trees, probes): not part of the branch.
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const zm = @import("zmath");
+++const headless = @import("headless.zig");
+++const support = @import("trace_test_support.zig");
+++const world_renderer = @import("world_renderer.zig");
+++const trace_scene = @import("trace_scene.zig");
+++const trace_collect = @import("trace_collect.zig");
+++const trace_visit = @import("trace_visit.zig");
+++const light_probes = @import("light_probes.zig");
+++const components = @import("../components/mod.zig");
+++const cube_mesh = @import("../scene/mesh/cube.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const World = @import("../ecs/world.zig").World;
+++const lab = support.lab;
+++
+++const testing = std.testing;
+++const allocator = testing.allocator;
+++const WorldRenderer = world_renderer.WorldRenderer;
+++const EntityCamera = world_renderer.EntityCamera;
+++const Quality = components.EnvironmentBouncedLight;
+++pub const width: u32 = 192;
+++pub const height: u32 = 128;
+++
+++/// A renderer as a window has it: one live picture after another.
+++pub const Live = struct {
+++    renderer: WorldRenderer,
+++    target: world_renderer.ColorTarget,
+++
+++    pub fn init() !Live {
+++        const device = try headless.sharedDevice();
+++        return .{ .renderer = .init(allocator, device.device, device.queue), .target = try .create(device.device, width, height) };
+++    }
+++
+++    pub fn deinit(self: *Live) void {
+++        self.target.deinit();
+++        self.renderer.deinit();
+++    }
+++
+++    pub fn frame(self: *Live, world: *const World, view: EntityCamera) !void {
+++        const device = try headless.sharedDevice();
+++        try self.renderer.render(world, view.camera(), &self.target, 0);
+++        _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+++    }
+++
+++    pub fn frames(self: *Live, world: *const World, view: EntityCamera, count: usize) !void {
+++        for (0..count) |_| try self.frame(world, view);
+++    }
+++
+++    pub fn shown(self: *Live) ![]u8 {
+++        const device = try headless.sharedDevice();
+++        return headless.readback(allocator, device.instance, device.device, device.queue, &self.target);
+++    }
+++
+++    pub fn still(self: *Live, world: *const World, view: EntityCamera) ![]u8 {
+++        const device = try headless.sharedDevice();
+++        return headless.renderToPixels(allocator, &self.renderer, device.instance, world, view.camera(), width, height, 0, null);
+++    }
+++
+++    pub fn probes(self: *Live) *light_probes.LightProbes {
+++        return &self.renderer.bounced.live.?.probes;
+++    }
+++
+++    pub fn scene(self: *Live) *trace_scene.TraceScene {
+++        return &self.renderer.bounced.live.?.collector.scene;
+++    }
+++};
+++
+++pub fn stand(world: *World, mesh: []const u8, transform: Transform, material: components.MaterialComponent) !u32 {
+++    const entity = try world.createEntity();
+++    try world.setComponent(entity, Transform, transform);
+++    var renderer = components.MeshRenderer{};
+++    renderer.setMesh(mesh);
+++    try world.setComponent(entity, components.MeshRenderer, renderer);
+++    try world.setComponent(entity, components.MaterialComponent, material);
+++    return entity;
+++}
+++
+++pub fn painted(colour: [3]f32, metallic: f32, roughness: f32) components.MaterialComponent {
+++    return .{ .base_color = .{ colour[0], colour[1], colour[2], 1 }, .metallic = metallic, .roughness = roughness };
+++}
+++
+++pub fn aimed(position: [3]f32, pitch: f32, yaw: f32) Transform {
+++    const tipped = Transform.ident.withRotation(math.vec3_right, math.toRadians(pitch));
+++    const turned = Transform.ident.withRotation(math.vec3_up, math.toRadians(yaw));
+++    var both = tipped;
+++    both.rotation = zm.qmul(tipped.rotation, turned.rotation);
+++    both.position = math.vec3(position[0], position[1], position[2]);
+++    return both;
+++}
+++
+++pub fn lampAt(world: *World, position: [3]f32, colour: [3]f32, intensity: f32, range: f32) !u32 {
+++    const entity = try world.createEntity();
+++    try world.setComponent(entity, Transform, Transform.ident.translate(math.vec3(position[0], position[1], position[2])));
+++    try world.setComponent(entity, components.LightComponent, .{ .kind = .point, .color = .{ colour[0], colour[1], colour[2], 1 }, .intensity = intensity, .range = range, .cast_shadows = false });
+++    return entity;
+++}
+++
+++pub fn build(world: *World, low: [3]f32, high: [3]f32, material: components.MaterialComponent) !u32 {
+++    return stand(world, "cube", .{
+++        .position = math.vec3((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2),
+++        .rotation = Transform.ident.rotation,
+++        .scale = math.vec3(high[0] - low[0], high[1] - low[1], high[2] - low[2]),
+++    }, material);
+++}
+++
+++/// The author's furnished room (`bounced_light_tests.zig`), and its sun.
+++pub fn furnishedRoom(world: *World) !u32 {
+++    const white = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+++    _ = try build(world, .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, painted(.{ 0.5, 0.4, 0.3 }, 0, 0.7));
+++    _ = try build(world, .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, white);
+++    _ = try build(world, .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, painted(.{ 0.75, 0.08, 0.06 }, 0, 0.9));
+++    _ = try build(world, .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 }, white);
+++    _ = try build(world, .{ 0, 0, -0.2 }, .{ 6, 3, 0 }, white);
+++    _ = try build(world, .{ 0, 0, 5 }, .{ 2, 3, 5.2 }, white);
+++    _ = try build(world, .{ 4, 0, 5 }, .{ 6, 3, 5.2 }, white);
+++    _ = try build(world, .{ 2, 0, 5 }, .{ 4, 0.9, 5.2 }, white);
+++    _ = try build(world, .{ 2, 2.3, 5 }, .{ 4, 3, 5.2 }, white);
+++    _ = try build(world, .{ -40, -0.4, -40 }, .{ 40, -0.2, 40 }, painted(.{ 0.4, 0.4, 0.4 }, 0, 0.9));
+++    _ = try build(world, .{ 3.6, 0, 1 }, .{ 4.8, 0.8, 2.2 }, painted(.{ 0.3, 0.5, 0.7 }, 0, 0.6));
+++    _ = try stand(world, "sphere", Transform.ident.translate(math.vec3(1.3, 0.5, 2.6)), painted(.{ 0.9, 0.75, 0.5 }, 1, 0.3));
+++    _ = try stand(world, "cylinder", Transform.ident.translate(math.vec3(2.2, 0.5, 0.9)), painted(.{ 0.15, 0.5, 0.25 }, 0, 0.25));
+++    const sun = try world.createEntity();
+++    try world.setComponent(sun, Transform, aimed(.{ 0, 0, 0 }, -42, 200));
+++    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .color = .{ 1, 0.92, 0.8, 1 }, .intensity = 8, .range = 14 });
+++    return sun;
+++}
+++
+++pub fn inRoom() EntityCamera {
+++    return .lookingAt(math.vec3(5.4, 1.7, 4.4), math.vec3(0.8, 1.0, 0.6));
+++}
+++
+++pub fn brightSky(world: *World, bounced: Quality) !u32 {
+++    const sky = try world.createEntity();
+++    try world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.3, 0.5, 1, 1 }, .horizon_color = .{ 0.8, 0.85, 0.9, 1 }, .ground_color = .{ 0.3, 0.28, 0.25, 1 }, .bounced_light = bounced });
+++    return sky;
+++}
+++
+++/// The mean over every channel, of 255, and the share of pixels over 8 off in one.
+++pub fn difference(first: []const u8, second: []const u8) [2]f64 {
+++    var sum: f64 = 0;
+++    var over: f64 = 0;
+++    for (0..first.len / 4) |pixel| {
+++        var most: u32 = 0;
+++        for (first[pixel * 4 ..][0..3], second[pixel * 4 ..][0..3]) |left, right| {
+++            const off = @abs(@as(i32, left) - right);
+++            sum += @floatFromInt(off);
+++            most = @max(most, off);
+++        }
+++        over += @floatFromInt(@intFromBool(most > 8));
+++    }
+++    const pixels: f64 = @floatFromInt(first.len / 4);
+++    return .{ sum / pixels / 3, over / pixels };
+++}
+++
+++pub fn meanOf(picture: []const u8) f64 {
+++    var sum: f64 = 0;
+++    for (0..picture.len / 4) |pixel| for (picture[pixel * 4 ..][0..3]) |lane| {
+++        sum += @floatFromInt(lane);
+++    };
+++    return sum / @as(f64, @floatFromInt(picture.len / 4 * 3));
+++}
+++
+++// ─── What the live view notices ─────────────────────────────────────────────
+++
+++/// What a renderer that never saw anything else shows of `world` after `count` pictures.
+++pub fn freshLook(world: *const World, view: EntityCamera, count: usize) ![]u8 {
+++    var fresh = try Live.init();
+++    defer fresh.deinit();
+++    try fresh.frames(world, view, count);
+++    return fresh.shown();
+++}
+++
+++/// Pictures until the probes trace nothing any more, at most `most`.
+++pub fn untilRest(live: *Live, world: *const World, view: EntityCamera, most: usize) !usize {
+++    for (0..most) |count| {
+++        if (count > 130 and live.probes().atRest()) return count;
+++        try live.frame(world, view);
+++    }
+++    return most;
+++}
+++
+++test "review_a: sun_strength_alone" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const sun = try furnishedRoom(&world);
+++    _ = try brightSky(&world, .low);
+++    var live = try Live.init();
+++    defer live.deinit();
+++    const rest = try untilRest(&live, &world, inRoom(), 4000);
+++    const bright = try live.shown();
+++    defer allocator.free(bright);
+++    const groups = live.probes().groups_traced;
+++    // The sun at an eighth of its strength, as a hand on the inspector's slider or a sunset does it.
+++    world.getComponentMut(sun, components.LightComponent).?.intensity = 1;
+++    try live.frames(&world, inRoom(), 300);
+++    const shown = try live.shown();
+++    defer allocator.free(shown);
+++    const traced = live.probes().groups_traced - groups;
+++    const right = try freshLook(&world, inRoom(), 300);
+++    defer allocator.free(right);
+++    try lab.showPictures("sun_strength", width, height, &.{ bright, shown, right });
+++    const apart = difference(shown, right);
+++    lab.say("sun_strength_alone: at rest after {d}; bright {d:.1}, dimmed {d:.1}, fresh {d:.1}; off {d:.2} over8 {d:.3}; groups of rays since {d}\n", .{ rest, meanOf(bright), meanOf(shown), meanOf(right), apart[0], apart[1], traced });
+++    try testing.expect(traced > 0);
+++    try testing.expect(apart[0] < 3);
+++}
+++
+++test "review_a: sun_creeps_beside_a_flicker" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    // Without and with a lamp a kilometre away that flickers.
+++    for ([_]bool{ false, true }) |flickers| {
+++        var world = World.init(allocator);
+++        defer world.deinit();
+++        const sun = try furnishedRoom(&world);
+++        _ = try brightSky(&world, .low);
+++        const lamp = try lampAt(&world, .{ 1000, 1, 0 }, .{ 1, 0.6, 0.3 }, 5, 6);
+++        var live = try Live.init();
+++        defer live.deinit();
+++        _ = try untilRest(&live, &world, inRoom(), 4000);
+++        const groups = live.probes().groups_traced;
+++        // Ninety degrees in nine hundred pictures, a tenth of one each: away from the window.
+++        for (0..900) |step| {
+++            const part: f32 = @as(f32, @floatFromInt(step + 1)) / 900;
+++            world.getComponentMut(sun, Transform).?.rotation = aimed(.{ 0, 0, 0 }, -42, 200 + 90 * part).rotation;
+++            if (flickers) world.getComponentMut(lamp, components.LightComponent).?.intensity = 5 + @sin(@as(f32, @floatFromInt(step)));
+++            try live.frame(&world, inRoom());
+++        }
+++        try live.frames(&world, inRoom(), 200);
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        const right = try freshLook(&world, inRoom(), 240);
+++        defer allocator.free(right);
+++        try lab.showPictures(if (flickers) "sun_creeps_flicker" else "sun_creeps_calm", width, height, &.{ shown, right });
+++        const apart = difference(shown, right);
+++        lab.say("sun_creeps flickers={}: shown {d:.1} fresh {d:.1} off {d:.2} over8 {d:.3}; groups since {d}\n", .{ flickers, meanOf(shown), meanOf(right), apart[0], apart[1], live.probes().groups_traced - groups });
+++        if (flickers) try testing.expect(apart[0] < 3);
+++    }
+++}
+++
+++// ─── Reflection probes ──────────────────────────────────────────────────────
+++
+++fn reflectIn(world: *World) !u32 {
+++    const probe = try world.createEntity();
+++    try world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(3, 1.5, 2.5)));
+++    try world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 6.4, 3.4, 5.4, 0 } });
+++    return probe;
+++}
+++
+++test "review_a: reflection_beside_a_torch" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    for ([_]?[3]f32{ null, .{ 1.2, 1.8, 4 }, .{ 1000, 1, 0 } }, [_][]const u8{ "none", "near", "far" }) |place, name| {
+++        var world = World.init(allocator);
+++        defer world.deinit();
+++        _ = try furnishedRoom(&world);
+++        _ = try brightSky(&world, .low);
+++        _ = try reflectIn(&world);
+++        const lamp = try lampAt(&world, place orelse .{ 1000, 1, 0 }, .{ 1, 0.6, 0.3 }, 1, 6);
+++        var live = try Live.init();
+++        defer live.deinit();
+++        for (0..300) |step| {
+++            if (place != null) world.getComponentMut(lamp, components.LightComponent).?.intensity = 1 + 0.2 * @sin(@as(f32, @floatFromInt(step)));
+++            try live.frame(&world, inRoom());
+++        }
+++        const captures = live.renderer.probe_captures_total;
+++        for (0..100) |step| {
+++            if (place != null) world.getComponentMut(lamp, components.LightComponent).?.intensity = 1 + 0.2 * @sin(@as(f32, @floatFromInt(step)));
+++            try live.frame(&world, inRoom());
+++        }
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        const right = try live.still(&world, inRoom());
+++        defer allocator.free(right);
+++        var file: [64]u8 = undefined;
+++        try lab.showPictures(try std.fmt.bufPrint(&file, "reflect_{s}", .{name}), width, height, &.{ shown, right });
+++        const apart = difference(shown, right);
+++        lab.say("reflection torch {s}: captures {d} in 300, {d} in the next 100; settled {d}; off a still {d:.2} over8 {d:.3}\n", .{ name, captures, live.renderer.probe_captures_total - captures, live.renderer.bounced.settled, apart[0], apart[1] });
+++    }
+++}
+++
+++test "review_a: reflection_after_a_far_screenshot" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try furnishedRoom(&world);
+++    _ = try brightSky(&world, .low);
+++    _ = try reflectIn(&world);
+++    // A large metal ball in the middle of the view.
+++    _ = try stand(&world, "sphere", .{ .position = math.vec3(3.4, 1.2, 2.6), .rotation = Transform.ident.rotation, .scale = math.vec3(1.4, 1.4, 1.4) }, painted(.{ 0.95, 0.95, 0.95 }, 1, 0.15));
+++    var live = try Live.init();
+++    defer live.deinit();
+++    try live.frames(&world, inRoom(), 300);
+++    const before = try live.shown();
+++    defer allocator.free(before);
+++    const captures = live.renderer.probe_captures_total;
+++    // Somebody asks for a picture from far away.
+++    allocator.free(try live.still(&world, .lookingAt(math.vec3(600, 40, 600), math.vec3(3, 1, 2))));
+++    const taken = live.renderer.probe_captures_total - captures;
+++    try live.frame(&world, inRoom());
+++    const next = try live.shown();
+++    defer allocator.free(next);
+++    try live.frames(&world, inRoom(), 300);
+++    const later = try live.shown();
+++    defer allocator.free(later);
+++    try lab.showPictures("far_screenshot", width, height, &.{ before, next, later });
+++    const at_once = difference(before, next);
+++    const apart = difference(before, later);
+++    lab.say("reflection far screenshot: {d} captures by it, {d} after; next picture off {d:.2} over8 {d:.3}; 300 later off {d:.2} over8 {d:.3}\n", .{ taken, live.renderer.probe_captures_total - captures - taken, at_once[0], at_once[1], apart[0], apart[1] });
+++    try testing.expect(apart[1] < 0.01);
+++}
+++
+++// ─── Numbers that go wrong ──────────────────────────────────────────────────
+++
+++test "review_a: bad_light_for_one_picture" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const sun = try furnishedRoom(&world);
+++    _ = try brightSky(&world, .low);
+++    const lamp = try lampAt(&world, .{ 3, 2, 3 }, .{ 1, 0.6, 0.3 }, 1, 8);
+++    const right = try freshLook(&world, inRoom(), 300);
+++    defer allocator.free(right);
+++    const nan = std.math.nan(f32);
+++    const inf = std.math.inf(f32);
+++    const Case = struct { name: []const u8, sun: bool, value: f32, what: enum { strength, colour, place, range } };
+++    for ([_]Case{
+++        .{ .name = "sun_strength_nan", .sun = true, .value = nan, .what = .strength },
+++        .{ .name = "sun_strength_inf", .sun = true, .value = inf, .what = .strength },
+++        .{ .name = "sun_colour_nan", .sun = true, .value = nan, .what = .colour },
+++        .{ .name = "sun_strength_1000", .sun = true, .value = 1000, .what = .strength },
+++        .{ .name = "sun_colour_100", .sun = true, .value = 100, .what = .colour },
+++        .{ .name = "lamp_strength_nan", .sun = false, .value = nan, .what = .strength },
+++        .{ .name = "lamp_strength_inf", .sun = false, .value = inf, .what = .strength },
+++        .{ .name = "lamp_strength_1e38", .sun = false, .value = 1e38, .what = .strength },
+++        .{ .name = "lamp_place_nan", .sun = false, .value = nan, .what = .place },
+++        .{ .name = "lamp_range_inf", .sun = false, .value = inf, .what = .range },
+++        .{ .name = "lamp_range_nan", .sun = false, .value = nan, .what = .range },
+++    }) |case| {
+++        var live = try Live.init();
+++        defer live.deinit();
+++        try live.frames(&world, inRoom(), 120);
+++        const whom = if (case.sun) sun else lamp;
+++        const light = world.getComponentMut(whom, components.LightComponent).?;
+++        const kept = light.*;
+++        const stood = world.getComponentMut(whom, Transform).?.*;
+++        switch (case.what) {
+++            .strength => light.intensity = case.value,
+++            .colour => light.color[1] = case.value,
+++            .place => world.getComponentMut(whom, Transform).?.position[1] = case.value,
+++            .range => light.range = case.value,
+++        }
+++        try live.frames(&world, inRoom(), 3);
+++        world.getComponentMut(whom, components.LightComponent).?.* = kept;
+++        world.getComponentMut(whom, Transform).?.* = stood;
+++        try live.frames(&world, inRoom(), 300);
+++        const shown = try live.shown();
+++        defer allocator.free(shown);
+++        const apart = difference(shown, right);
+++        lab.say("bad light {s}: healed picture {d:.1} (right {d:.1}) off {d:.2} over8 {d:.3}\n", .{ case.name, meanOf(shown), meanOf(right), apart[0], apart[1] });
+++        var file: [64]u8 = undefined;
+++        try lab.showPictures(try std.fmt.bufPrint(&file, "bad_{s}", .{case.name}), width, height, &.{ shown, right });
+++    }
+++}
+++
+++// ─── A full pool ────────────────────────────────────────────────────────────
+++
+++test "review_a: pool_full_in_a_game" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try furnishedRoom(&world);
+++    _ = try brightSky(&world, .low);
+++    for (0..60) |number| {
+++        const along: f32 = @floatFromInt(number % 10);
+++        const across: f32 = @floatFromInt(number / 10);
+++        _ = try stand(&world, "cube", Transform.ident.translate(math.vec3(10 + along * 2, 0.5, across * 2)), painted(.{ 0.5, 0.5, 0.5 }, 0, 0.9));
+++    }
+++    var live = try Live.init();
+++    defer live.deinit();
+++    try live.frames(&world, inRoom(), 120);
+++    const scene = live.scene();
+++    lab.say("pool: {d} still, tree at {?d}, room {d} nodes; pool {d} of {d} words, most {d}\n", .{ scene.still.count, scene.still.at, scene.still.room, scene.pool.ranges.used, scene.pool.ranges.size, scene.pool.most });
+++    // The pool is full: what the card has for it is taken by triangles.
+++    while (scene.pool.ranges.take(64)) |_| {}
+++    scene.pool.most = scene.pool.ranges.size;
+++    for (0..400) |number| {
+++        const along: f32 = @floatFromInt(number % 20);
+++        const across: f32 = @floatFromInt(number / 20);
+++        _ = try stand(&world, "cube", Transform.ident.translate(math.vec3(10 + along * 2, 3.5, across * 2)), painted(.{ 0.5, 0.5, 0.5 }, 0, 0.9));
+++    }
+++    for (0..120) |step| {
+++        try live.frame(&world, inRoom());
+++        if (scene.still.count > 0 and scene.still.at == null) {
+++            lab.say("pool full: after picture {d} the still tree counts {d} things and is nowhere; root would be none, the next picture unwraps null\n", .{ step + 1, scene.still.count });
+++            return error.StillTreeGone;
+++        }
+++    }
+++    lab.say("pool full: survived; still {d} loose {d}\n", .{ scene.still.count, scene.loose.items.len });
+++}
+++
+++test "review_a: reflection_after_a_door_opens" {
+++    if (!try support.tracesFast()) return error.SkipZigTest;
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    _ = try furnishedRoom(&world);
+++    _ = try brightSky(&world, .low);
+++    _ = try reflectIn(&world);
+++    _ = try stand(&world, "sphere", .{ .position = math.vec3(3.4, 1.2, 2.6), .rotation = Transform.ident.rotation, .scale = math.vec3(1.4, 1.4, 1.4) }, painted(.{ 0.95, 0.95, 0.95 }, 1, 0.15));
+++    const door = try build(&world, .{ 1.9, 0.8, 5.2 }, .{ 4.1, 2.4, 5.3 }, painted(.{ 0.5, 0.3, 0.2 }, 0, 0.9));
+++    var live = try Live.init();
+++    defer live.deinit();
+++    try live.frames(&world, inRoom(), 300);
+++    const closed = try live.shown();
+++    defer allocator.free(closed);
+++    const captures = live.renderer.probe_captures_total;
+++    const settled = live.renderer.bounced.settled;
+++    world.getComponentMut(door, Transform).?.position[1] = 40;
+++    try live.frames(&world, inRoom(), 400);
+++    const opened = try live.shown();
+++    defer allocator.free(opened);
+++    const taken = live.renderer.probe_captures_total - captures;
+++    const right = try freshLook(&world, inRoom(), 400);
+++    defer allocator.free(right);
+++    try lab.showPictures("reflect_door", width, height, &.{ closed, opened, right });
+++    const apart = difference(opened, right);
+++    lab.say("reflection door: {d} captures in 400 pictures after it opened, settled {d} to {d}; closed {d:.1}, opened {d:.1}, fresh {d:.1}; off {d:.2} over8 {d:.3}\n", .{ taken, settled, live.renderer.bounced.settled, meanOf(closed), meanOf(opened), meanOf(right), apart[0], apart[1] });
+++    try testing.expect(apart[1] < 0.03);
+++}
+++
+++// ─── A level that comes when the pool is full of the last one ───────────────
+++
+++/// A sheet of `side` x `side` quads: its triangles take 64 bytes each and more.
+++pub fn sheet(side: u32) !trace_scene.Triangles {
+++    const mesh_mod = @import("../scene/mesh/mesh.zig");
+++    const vertices = try allocator.alloc(mesh_mod.Vertex, (side + 1) * (side + 1));
+++    errdefer allocator.free(vertices);
+++    for (0..side + 1) |row| for (0..side + 1) |column| {
+++        const along = @as(f32, @floatFromInt(column)) / @as(f32, @floatFromInt(side)) - 0.5;
+++        const across = @as(f32, @floatFromInt(row)) / @as(f32, @floatFromInt(side)) - 0.5;
+++        vertices[row * (side + 1) + column] = .{ .px = along, .py = 0.02 * @sin(along * 40) * @cos(across * 31), .pz = across, .nx = 0, .ny = 1, .nz = 0, .u = along, .v = across };
+++    };
+++    const indices = try allocator.alloc(u32, side * side * 6);
+++    var next: usize = 0;
+++    for (0..side) |row| for (0..side) |column| {
+++        const corner: u32 = @intCast(row * (side + 1) + column);
+++        for ([_]u32{ corner, corner + side + 1, corner + 1, corner + 1, corner + side + 1, corner + side + 2 }) |index| {
+++            indices[next] = index;
+++            next += 1;
+++        }
+++    };
+++    return .{ .vertices = vertices, .indices = indices };
+++}
+++
+++test "review_a: another_level_in_a_full_pool" {
+++    var scene = try support.sceneWith(allocator, .{});
+++    defer scene.deinit();
+++    // A pool with room for one level and a half.
+++    const first = try scene.addMesh(.{ .source = 1 }, try sheet(60));
+++    scene.finishBuilding(null);
+++    const words: u32 = @intCast(first.built.?.words.len);
+++    lab.say("sheet: {d} triangles take {d} bytes, {d:.1} each\n", .{ first.built.?.triangles, words * 16, @as(f64, @floatFromInt(words * 16)) / @as(f64, @floatFromInt(first.built.?.triangles)) });
+++    scene.pool.most = words * 3 / 2 + 4096;
+++    const old = try scene.place(first, zm.translation(0, 0, 0), support.matte(.{ 0.5, 0.5, 0.5 }));
+++    for (0..5) |_| try scene.commit();
+++    // The next level: the old one goes, the new one comes in the same picture.
+++    scene.remove(old);
+++    const second = try scene.addMesh(.{ .source = 2 }, try sheet(60));
+++    _ = try scene.place(second, zm.translation(0, 0, 0), support.matte(.{ 0.5, 0.5, 0.5 }));
+++    try scene.commit();
+++    scene.finishBuilding(null);
+++    for (0..1000) |_| try scene.commit();
+++    const answers = try support.ask(allocator, &scene, &.{.{ .origin = .{ 0.1, 3, 0.1 }, .direction = .{ 0, -1, 0 } }}, support.Wanted.nearest);
+++    defer allocator.free(answers);
+++    lab.say("another level: the pool uses {d} of {d} words a thousand pictures later, the new level's mesh is empty {} and met {}\n", .{ scene.pool.ranges.used, scene.pool.most, second.empty, answers[0].met() });
+++    try testing.expect(answers[0].met());
+++}
++diff --git a/src/gpu/review_b_tests.zig b/src/gpu/review_b_tests.zig
++new file mode 100644
++index 000000000..6dc0bb35f
++--- /dev/null
+++++ b/src/gpu/review_b_tests.zig
++@@ -0,0 +1,306 @@
+++//! A reviewer's tool, not a test: pictures of projects, still, live and path
+++//! traced, as the job file named by `REVIEW_JOBS` asks. Without one it does nothing.
+++const std = @import("std");
+++const zm = @import("zmath");
+++const headless = @import("headless.zig");
+++const components = @import("../components/mod.zig");
+++const environment = @import("../components/environment.zig");
+++const blocking_io = @import("../util/blocking_io.zig");
+++const gpu_timings = @import("../harness/gpu_timings.zig");
+++const perf = @import("../harness/perf.zig");
+++const png = @import("../image/png.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const Session = @import("../ops/ops.zig").Session;
+++
+++const allocator = std.heap.smp_allocator;
+++const Quality = components.EnvironmentBouncedLight;
+++
+++const Track = struct {
+++    entity: []const u8,
+++    what: []const u8,
+++    /// A frame, then the values.
+++    keys: []const []const f32,
+++};
+++
+++const Motion = struct {
+++    quality: []const u8 = "medium",
+++    width: u32 = 640,
+++    height: u32 = 360,
+++    warm: u32 = 120,
+++    frames: u32 = 60,
+++    keep: []const u32 = &.{},
+++    still_at: []const u32 = &.{},
+++    diffs: bool = true,
+++    play: bool = false,
+++    tracks: []const Track = &.{},
+++};
+++
+++const Job = struct {
+++    name: []const u8,
+++    project: []const u8,
+++    scene: ?[]const u8 = null,
+++    width: u32 = 1280,
+++    height: u32 = 720,
+++    stills: []const []const u8 = &.{},
+++    samples: u32 = 0,
+++    eye: ?[3]f32 = null,
+++    target: ?[3]f32 = null,
+++    fov: ?f32 = null,
+++    /// Ticks played before anything is drawn.
+++    play: u32 = 0,
+++    /// Give a scene without an Environment one.
+++    environment: bool = false,
+++    ssao: ?f32 = null,
+++    ssr: ?f32 = null,
+++    taa: ?bool = null,
+++    motion: ?Motion = null,
+++};
+++
+++const Jobs = struct { out: []const u8, jobs: []const Job };
+++
+++const Report = struct {
+++    file: std.Io.File,
+++    end: u64 = 0,
+++
+++    fn say(self: *Report, comptime line: []const u8, args: anytype) void {
+++        var buffer: [2048]u8 = undefined;
+++        const words = std.fmt.bufPrint(&buffer, line, args) catch return;
+++        self.file.writePositionalAll(std.testing.io, words, self.end) catch return;
+++        self.end += words.len;
+++    }
+++};
+++
+++fn writePicture(out: []const u8, name: []const u8, width: u32, height: u32, pixels: []const u8) !void {
+++    const bytes = try png.encodeRgba(allocator, width, height, pixels);
+++    defer allocator.free(bytes);
+++    const path = try std.fmt.allocPrint(allocator, "{s}/{s}.png", .{ out, name });
+++    defer allocator.free(path);
+++    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
+++}
+++
+++fn find(session: *Session, name: []const u8) ?@import("../ecs/world.zig").Entity {
+++    for (session.world.entitiesWith(Transform)) |entity| {
+++        if (session.world.getName(entity)) |held| if (std.mem.eql(u8, held, name)) return entity;
+++    }
+++    for (session.world.entitiesWith(components.Environment)) |entity| {
+++        if (session.world.getName(entity)) |held| if (std.mem.eql(u8, held, name)) return entity;
+++    }
+++    return null;
+++}
+++
+++fn activeCamera(session: *Session) ?@import("../ecs/world.zig").Entity {
+++    for (session.world.entitiesWith(components.CameraComponent)) |entity| {
+++        if (session.world.getComponent(entity, components.CameraComponent).?.active) return entity;
+++    }
+++    return null;
+++}
+++
+++fn lookAt(session: *Session, camera: @import("../ecs/world.zig").Entity, eye: [3]f32, target: [3]f32) void {
+++    const transform = session.world.getComponentMut(camera, Transform).?;
+++    const from = zm.f32x4(eye[0], eye[1], eye[2], 1);
+++    const to = zm.f32x4(target[0], target[1], target[2], 1);
+++    transform.position = from;
+++    transform.rotation = zm.quatFromMat(zm.inverse(zm.lookAtRh(from, to, zm.f32x4(0, 1, 0, 0))));
+++}
+++
+++fn change(first: []const u8, second: []const u8) [3]f64 {
+++    var sum: f64 = 0;
+++    var over: f64 = 0;
+++    var top: u32 = 0;
+++    for (0..first.len / 4) |pixel| {
+++        var most: u32 = 0;
+++        for (first[pixel * 4 ..][0..3], second[pixel * 4 ..][0..3]) |left, right| {
+++            const off = @abs(@as(i32, left) - right);
+++            sum += @floatFromInt(off);
+++            most = @max(most, off);
+++        }
+++        top = @max(top, most);
+++        over += @floatFromInt(@intFromBool(most > 8));
+++    }
+++    const pixels: f64 = @floatFromInt(first.len / 4);
+++    return .{ sum / pixels / 3, over / pixels, @floatFromInt(top) };
+++}
+++
+++fn mean(pixels: []const u8) f64 {
+++    var sum: f64 = 0;
+++    for (0..pixels.len / 4) |pixel| for (pixels[pixel * 4 ..][0..3]) |lane| {
+++        sum += @floatFromInt(lane);
+++    };
+++    return sum / @as(f64, @floatFromInt(pixels.len / 4 * 3));
+++}
+++
+++const Visit = struct {
+++    session: *Session,
+++    renderer: headless.SessionRenderer,
+++
+++    fn setQuality(self: *Visit, quality: Quality) void {
+++        const world = &self.session.world;
+++        const entity = environment.owner(world) orelse return;
+++        world.getComponentMut(entity, components.Environment).?.bounced_light = quality;
+++    }
+++
+++    fn picture(self: *Visit, width: u32, height: u32, samples: u32) ![]u8 {
+++        self.session.render_path_traced = if (samples == 0) null else .{ .samples = samples };
+++        defer self.session.render_path_traced = null;
+++        const backend = self.renderer.renderer();
+++        return backend.vtable.renderSession.?(backend.ctx, allocator, self.session, .game, width, height);
+++    }
+++
+++    fn frame(self: *Visit, width: u32, height: u32) !perf.RenderStats {
+++        const backend = self.renderer.renderer();
+++        return backend.renderFrame(self.session, width, height);
+++    }
+++
+++    fn shown(self: *Visit) ![]u8 {
+++        const device = try headless.sharedDevice();
+++        return headless.readback(allocator, device.instance, device.device, device.queue, &self.renderer.frame_target.?);
+++    }
+++};
+++
+++fn apply(session: *Session, track: *const Track, frame: f32) void {
+++    var values: [8]f32 = @splat(0);
+++    const keys = track.keys;
+++    const count = keys[0].len - 1;
+++    var low: usize = 0;
+++    while (low + 1 < keys.len and keys[low + 1][0] <= frame) low += 1;
+++    const high = @min(low + 1, keys.len - 1);
+++    const span = keys[high][0] - keys[low][0];
+++    const part = if (span > 0) std.math.clamp((frame - keys[low][0]) / span, 0, 1) else 0;
+++    for (0..count) |lane| values[lane] = keys[low][1 + lane] + (keys[high][1 + lane] - keys[low][1 + lane]) * part;
+++    const world = &session.world;
+++    const entity = find(session, track.entity) orelse {
+++        std.debug.print("no entity {s}\n", .{track.entity});
+++        return;
+++    };
+++    const what = track.what;
+++    if (std.mem.eql(u8, what, "position")) {
+++        world.getComponentMut(entity, Transform).?.position = .{ values[0], values[1], values[2], 1 };
+++    } else if (std.mem.eql(u8, what, "look")) {
+++        lookAt(session, entity, values[0..3].*, values[3..6].*);
+++    } else if (std.mem.eql(u8, what, "yaw")) {
+++        world.getComponentMut(entity, Transform).?.rotation = zm.quatFromRollPitchYaw(0, values[0] * std.math.pi / 180.0, 0);
+++    } else if (std.mem.eql(u8, what, "scale")) {
+++        world.getComponentMut(entity, Transform).?.scale = .{ values[0], values[1], values[2], 0 };
+++    } else if (std.mem.eql(u8, what, "light")) {
+++        world.getComponentMut(entity, components.LightComponent).?.intensity = values[0];
+++    } else if (std.mem.eql(u8, what, "time")) {
+++        world.getComponentMut(entity, components.Environment).?.time_of_day = values[0];
+++    } else if (std.mem.eql(u8, what, "sky")) {
+++        world.getComponentMut(entity, components.Environment).?.sky_intensity = values[0];
+++    } else if (std.mem.eql(u8, what, "emissive")) {
+++        world.getComponentMut(entity, components.MaterialComponent).?.emissive_strength = values[0];
+++    } else std.debug.print("unknown track {s}\n", .{what});
+++}
+++
+++fn run(jobs: *const Jobs, job: *const Job, report: *Report) !void {
+++    const session = try Session.open(allocator, blocking_io.io(), job.project);
+++    defer session.deinit();
+++    if (job.scene) |scene| try session.ops().loadScene(scene) else try session.loadDefaultScene();
+++    var visit = Visit{ .session = session, .renderer = try .initOn(allocator, try headless.sharedDevice(), job.project) };
+++    defer visit.renderer.deinit();
+++    const world = &session.world;
+++    if (environment.owner(world) == null) {
+++        report.say("{s}: the scene has no Environment\n", .{job.name});
+++        if (job.environment) try world.setComponent(try world.createNamedEntity("Environment"), components.Environment, .{});
+++    }
+++    if (activeCamera(session)) |camera| {
+++        if (job.eye) |eye| lookAt(session, camera, eye, job.target.?);
+++        if (job.fov) |fov| world.getComponentMut(camera, components.CameraComponent).?.fov = fov;
+++        if (job.ssao != null or job.ssr != null or job.taa != null) {
+++            if (world.getComponent(camera, components.PostProcess) == null) try world.setComponent(camera, components.PostProcess, .{});
+++            const post = world.getComponentMut(camera, components.PostProcess).?;
+++            if (job.ssao) |value| post.ssao = value;
+++            if (job.ssr) |value| post.ssr = value;
+++            if (job.taa) |value| post.taa = value;
+++        }
+++    } else report.say("{s}: no active camera\n", .{job.name});
+++    if (job.play > 0) {
+++        try session.ops().setPlayState(.playing);
+++        for (0..job.play) |_| _ = session.advance(1.0 / 60.0);
+++        if (job.eye) |eye| if (activeCamera(session)) |camera| lookAt(session, camera, eye, job.target.?);
+++    }
+++
+++    var traced: ?[]u8 = null;
+++    defer if (traced) |pixels| allocator.free(pixels);
+++    if (job.samples > 0) {
+++        visit.setQuality(.off);
+++        const began = std.Io.Timestamp.now(blocking_io.io(), .awake);
+++        const pixels = try visit.picture(job.width, job.height, job.samples);
+++        const took = began.untilNow(blocking_io.io(), .awake).toNanoseconds();
+++        traced = pixels;
+++        var name: [256]u8 = undefined;
+++        try writePicture(jobs.out, try std.fmt.bufPrint(&name, "{s}-traced", .{job.name}), job.width, job.height, pixels);
+++        report.say("{s} traced: {d} samples, mean {d:.1}, {d:.2} s\n", .{ job.name, job.samples, mean(pixels), @as(f64, @floatFromInt(took)) / 1e9 });
+++    }
+++    for (job.stills) |word| {
+++        const quality = std.meta.stringToEnum(Quality, word).?;
+++        visit.setQuality(quality);
+++        const began = std.Io.Timestamp.now(blocking_io.io(), .awake);
+++        const pixels = try visit.picture(job.width, job.height, 0);
+++        const took = began.untilNow(blocking_io.io(), .awake).toNanoseconds();
+++        defer allocator.free(pixels);
+++        var name: [256]u8 = undefined;
+++        try writePicture(jobs.out, try std.fmt.bufPrint(&name, "{s}-{s}", .{ job.name, word }), job.width, job.height, pixels);
+++        report.say("{s} {s}: mean {d:.1}, {d:.2} s", .{ job.name, word, mean(pixels), @as(f64, @floatFromInt(took)) / 1e9 });
+++        if (traced) |right| {
+++            const apart = change(pixels, right);
+++            report.say(", from the traced one {d:.2} of 255, over 8 {d:.3}", .{ apart[0], apart[1] });
+++        }
+++        report.say("\n", .{});
+++    }
+++
+++    const motion = if (job.motion) |*held| held else return;
+++    visit.setQuality(std.meta.stringToEnum(Quality, motion.quality).?);
+++    if (motion.play and job.play == 0) try session.ops().setPlayState(.playing);
+++    for (motion.tracks) |*track| apply(session, track, 0);
+++    for (0..motion.warm) |_| _ = try visit.frame(motion.width, motion.height);
+++    var before: ?[]u8 = null;
+++    defer if (before) |pixels| allocator.free(pixels);
+++    for (0..motion.frames) |index| {
+++        if (motion.play) _ = session.advance(1.0 / 60.0);
+++        for (motion.tracks) |*track| apply(session, track, @floatFromInt(index));
+++        const stats = try visit.frame(motion.width, motion.height);
+++        var learning: f64 = 0;
+++        var drawing: f64 = 0;
+++        if (stats.gpu) |gpu| for (gpu.slice()) |*pass| {
+++            const ms = gpu_timings.toMs(@floatFromInt(pass.ns));
+++            if (std.mem.startsWith(u8, pass.name.slice(), "probe_")) learning += ms;
+++            if (std.mem.eql(u8, pass.name.slice(), "main")) drawing += ms;
+++        };
+++        const keeps = std.mem.indexOfScalar(u32, motion.keep, @intCast(index)) != null;
+++        const compares = std.mem.indexOfScalar(u32, motion.still_at, @intCast(index)) != null;
+++        if (!motion.diffs and !keeps and !compares) continue;
+++        const now = try visit.shown();
+++        var name: [256]u8 = undefined;
+++        if (keeps) try writePicture(jobs.out, try std.fmt.bufPrint(&name, "{s}-f{d:0>4}", .{ job.name, index }), motion.width, motion.height, now);
+++        report.say("{s} frame {d}: mean {d:.2}", .{ job.name, index, mean(now) });
+++        if (before) |last| {
+++            const step = change(last, now);
+++            report.say(", from the last {d:.3}, over 8 {d:.4}, most {d:.0}", .{ step[0], step[1], step[2] });
+++        }
+++        if (compares) {
+++            const right = try visit.picture(motion.width, motion.height, 0);
+++            defer allocator.free(right);
+++            const apart = change(now, right);
+++            report.say(", from a still {d:.3}, over 8 {d:.4}, most {d:.0}", .{ apart[0], apart[1], apart[2] });
+++            try writePicture(jobs.out, try std.fmt.bufPrint(&name, "{s}-f{d:0>4}-still", .{ job.name, index }), motion.width, motion.height, right);
+++        }
+++        report.say(" [probes {d:.2} ms, main {d:.2} ms]\n", .{ learning, drawing });
+++        if (before) |last| allocator.free(last);
+++        before = now;
+++    }
+++}
+++
+++test "review_b: the pictures a job file asks for" {
+++    const path = std.testing.environ.getAlloc(allocator, "REVIEW_JOBS") catch return;
+++    const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, allocator, .limited(1 << 24));
+++    const jobs = try std.json.parseFromSliceLeaky(Jobs, allocator, text, .{});
+++    std.Io.Dir.cwd().createDirPath(std.testing.io, jobs.out) catch {};
+++    const said = try std.fmt.allocPrint(allocator, "{s}/said-{s}.txt", .{ jobs.out, jobs.jobs[0].name });
+++    var report = Report{ .file = try std.Io.Dir.cwd().createFile(std.testing.io, said, .{}) };
+++    defer report.file.close(std.testing.io);
+++    for (jobs.jobs) |*job| run(&jobs, job, &report) catch |err| {
+++        report.say("{s}: FAILED {s}\n", .{ job.name, @errorName(err) });
+++    };
+++    report.say("done\n", .{});
+++}
+diff --git a/proofs/s1.must b/proofs/s1.must
+new file mode 100644
+index 0000000..f2e0e31
+--- /dev/null
++++ b/proofs/s1.must
+@@ -0,0 +1,6 @@
++a picture made a little at a time is the one made at once, of the moment it began in
++a game's smoke goes on after a picture of a moment that is over
++a picture whose play is stopped before its end draws nothing that is gone
++houses on voxel ground that is made anew stand on it
++an origin that moves while the still tree is made
++a scene with a weather and bounced light has its lit surfaces' pipelines made once
+diff --git a/proofs/s1.patch b/proofs/s1.patch
+new file mode 100644
+index 0000000..fda340c
+--- /dev/null
++++ b/proofs/s1.patch
+@@ -0,0 +1,63 @@
++diff --git a/src/gpu/path_job.zig b/src/gpu/path_job.zig
++--- a/src/gpu/path_job.zig
+++++ b/src/gpu/path_job.zig
++@@ -163,11 +163,10 @@
++         copy.* = .init(allocator);
++         const then = &copy.*.?;
++         try self.bytes.restore(then);
++-        then.viewer = self.viewer;
++         // These point at what a system held then. Of one that it holds no more, or another
++         // in its place, there is nothing left to draw.
++         inline for (.{ cloth_mod.Handle, crowd_mod.Handle, height_map.Handle, ground_rules.Masks }) |Held| {
++-            var left = then.entitiesWith(Held).len;
+++            var left = 0 * then.entitiesWith(Held).len;
++             while (left > 0) {
++                 left -= 1;
++                 const entity = then.entitiesWith(Held)[left];
++diff --git a/src/gpu/world_renderer.zig b/src/gpu/world_renderer.zig
++--- a/src/gpu/world_renderer.zig
+++++ b/src/gpu/world_renderer.zig
++@@ -1667,7 +1667,7 @@
++         const stepping = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
++         // The last render of a path-traced picture is of a moment that is over: the
++         // particles of the game that went on are not stepped back to it.
++-        if (self.path_traced == null or self.path_traced.?.part != .end) try self.gpu_particles.update(world, &self.world_matrices, time, &self.particle_pipeline);
+++        try self.gpu_particles.update(world, &self.world_matrices, time, &self.particle_pipeline);
++         self.work.end(.drawn_particles, stepping);
++         try self.collectGpuParticles(world, camera.position());
++         // Ribbons and trails: strips built on the CPU, drawn in the same pass
++diff --git a/src/gpu/trace_collect.zig b/src/gpu/trace_collect.zig
++--- a/src/gpu/trace_collect.zig
+++++ b/src/gpu/trace_collect.zig
++@@ -934,7 +934,7 @@
++             const structures = if (instance.world.structures) |*placed| placed else continue;
++             const tileset = instance.world.tileset orelse continue;
++             const group = try self.other(.{ .kind = .scatter, .entity = entity, .part = std.math.maxInt(u64) });
++-            const digest = std.hash.Wyhash.hash(self.generation, std.mem.asBytes(&[3]u64{ instance.serial, structures.pieces.len, @intFromPtr(structures.pieces.ptr) })) | 1;
+++            const digest = std.hash.Wyhash.hash(self.generation, std.mem.asBytes(&[2]u64{ structures.pieces.len, @intFromPtr(structures.pieces.ptr) })) | 1;
++             if (group.digest == digest) {
++                 try self.carry(group, matrix);
++                 continue;
++diff --git a/src/gpu/world_warmup.zig b/src/gpu/world_warmup.zig
++--- a/src/gpu/world_warmup.zig
+++++ b/src/gpu/world_warmup.zig
++@@ -52,7 +52,6 @@
++     // bounced light too. Both are known first, or a host that warmed up makes them twice.
++     const pictures = Pictures.of(world, settings);
++     const probes = self.pipeline.probes;
++-    self.pipeline.probes = pictures.bounced;
++     world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
++     self.pipeline.probes = probes;
++ 
++diff --git a/src/gpu/trace_scene.zig b/src/gpu/trace_scene.zig
++--- a/src/gpu/trace_scene.zig
+++++ b/src/gpu/trace_scene.zig
++@@ -716,8 +716,6 @@
++     /// go along, and nothing changed. What `move` says of them before the next
++     /// `commit` may be off by a rounding.
++     pub fn shiftOrigin(self: *TraceScene, by: [3]f64) void {
++-        // A tree on its way has its boxes where things stood.
++-        self.finishStill();
++         for (self.instances.items, 0..) |*instance, id| {
++             if (instance.place == .free) continue;
++             var at: [4]f32 = instance.matrix[3];

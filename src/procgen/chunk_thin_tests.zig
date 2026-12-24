@@ -6,7 +6,6 @@ const chunk_thin = @import("chunk_thin.zig");
 const chunk_join = @import("chunk_join.zig");
 const chunk_world = @import("chunk_world.zig");
 const graph_mod = @import("graph.zig");
-const steady_memory = @import("../util/steady_memory.zig");
 
 const ChunkWorld = chunk_world.ChunkWorld;
 const ChunkKey = chunk_world.ChunkKey;
@@ -268,7 +267,7 @@ test "chunk_thin: a land of wide cells is as it was" {
 }
 
 test "chunk_thin: a floor there is no memory to thin is as it was, and thin the next time" {
-    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
     var graph = try graph_mod.Graph.parse(allocator, level);
     defer graph.deinit();
     var world = try ChunkWorld.init(allocator, &graph, room, .{});

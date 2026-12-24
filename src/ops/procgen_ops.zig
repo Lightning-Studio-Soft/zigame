@@ -1026,7 +1026,6 @@ fn saveEdits(session: *Session, instance: *planet.Instance, out: *api.EditPlanet
     defer session.allocator.free(json);
     if (session.watcher) |watcher| watcher.expectWrite(path) catch {};
     try session.project.writeFile(path, json);
-    if (session.watcher) |watcher| watcher.confirmWrite(path) catch {};
     // Named once it is there: a component never names a file that was not written.
     if (!own) {
         if (named.len > 0) log.info("entity {d}: {s} is another world's too; from here on its own edits are in {s}", .{ instance.entity, named, path });

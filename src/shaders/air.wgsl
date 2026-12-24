@@ -10,9 +10,9 @@
 // from the camera into the atlas every scene shader reads (`environment.wgsl`,
 // `air_at`).
 //
-// Concatenated after `scene_uniforms.wgsl` and `environment.wgsl`: group 0 is
-// a compute twin of the scene's, without the atlas. `environment/air.zig` is
-// the CPU twin of the formulas.
+// Concatenated after `scene_uniforms.wgsl`, `environment.wgsl` and
+// `light_probes.wgsl`: group 0 is a compute twin of the scene's, without the
+// atlas. `environment/air.zig` is the CPU twin of the formulas.
 
 struct AirParams {
     // The rays through the grid (`Rays` in `environment/air.zig`): .xyz the camera,
@@ -287,14 +287,21 @@ fn cluster_of(uv: vec2<f32>, depth: f32) -> u32 {
 }
 
 /// The light from all around at a point in the air. The one place the air asks
-/// for it: the sky's mean today, probes when there are any.
+/// for it: the sky's mean, and where light bounces what the probes know instead,
+/// so that a closed room has no fog that glows with the sky.
 fn light_around(point: vec3<f32>) -> vec3<f32> {
-    return max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y * air.others.y;
+    let sky = max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y;
+    if (!PROBE_LIT) {
+        return sky * air.others.y;
+    }
+    let found = probe_mean(point);
+    return (found.rgb + sky * found.w) * air.others.y;
 }
 
-/// The light one unit of fog at `point` sends to the camera. `blur` is half
-/// the cell's size: a lamp inside a cell lights all of it, not one point.
-fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32> {
+/// The light one unit of fog at `point` sends to the camera, `around` of it from
+/// all around. `blur` is half the cell's size: a lamp inside a cell lights all of
+/// it, not one point.
+fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32, around: vec3<f32>) -> vec3<f32> {
     let forward = env.air_forward.w;
     // The cell's own ray, never the way from the camera to the point: far from the
     // middle of the world 32 bits put a near point on the camera itself, no way
@@ -303,7 +310,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
     if (scene.orthographic == 1u) {
         ray = env.air_forward.xyz;
     }
-    var sum = light_around(point);
+    var sum = around;
     let cluster = cluster_offsets[cluster_of(uv, depth)];
     for (var i = 0u; i < cluster.count; i = i + 1u) {
         let index = cluster_light_indices[cluster.offset + i];
@@ -407,6 +414,8 @@ fn cs_light(
     let middle = (vec3<f32>(cell) + 0.5) / cells;
     let samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5);
     let start = air.jitter.xyz + cell_offset(cell);
+    // Asked for once a cell, where its first fog is: it changes over metres.
+    var around = vec4<f32>(0.0);
     for (var i = 0u; i < samples; i = i + 1u) {
         var place = spread_in_cell(start, i);
         if (samples == 2u) {
@@ -424,7 +433,10 @@ fn cs_light(
         let fog = fog_at(point, masks);
         if (fog.w > 1e-7) {
             let blur = 0.5 * (air_slice_depth((f32(cell.z) + 1.0) / cells.z) - air_slice_depth(f32(cell.z) / cells.z));
-            sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur), fog.w);
+            if (around.w == 0.0) {
+                around = vec4<f32>(light_around(point), 1.0);
+            }
+            sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur, around.rgb), fog.w);
         }
     }
     textureStore(light_out, cell, min(sum / f32(samples), vec4<f32>(60000.0)));

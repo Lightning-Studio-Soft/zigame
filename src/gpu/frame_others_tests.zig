@@ -435,3 +435,17 @@ test "of what the card shaded, a model has what it covers, and the rest is told 
     try testing.expectEqual(15, drawn[0].ms);
     try testing.expectApproxEqAbs(5, drawn[1].ms, 0.01);
 }
+
+test "frame costs: light that bounces has the time it takes the processor, and none where it is off" {
+    var rig: Rig = try .init(.{ 0, 2, 6 }, .{ 0, 0, 0 });
+    defer rig.deinit();
+    rig.renderer.bounced.rounds = 3;
+    try rig.crate("Crate", .{ 0, 0, 0 });
+    const sky = try rig.world.createNamedEntity("Sky");
+    try rig.world.setComponent(sky, components.Environment, .{ .bounced_light = .low });
+    try rig.draw();
+    try rig.expectMade(&.{.bounced_light});
+    rig.world.getComponentMut(sky, components.Environment).?.bounced_light = .off;
+    try rig.draw();
+    try rig.expectMade(&.{});
+}

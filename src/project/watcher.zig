@@ -36,11 +36,6 @@
 //!   the arm to the second (`merge_lane` saves the scene, then git writes
 //!   the merge; on Windows the save's report used the merge's arm, the merge
 //!   came back as an edit and the reload lost what the person changed).
-//!   A write confirmed while a scan is under way is later than all that scan
-//!   can report, which it saw in the scan before too: that report is dropped,
-//!   and the next one is judged by the write's signature (an agent dug fifteen
-//!   times, each dig saved the scene, and a save the scan still held came back
-//!   as an edit: the scene was loaded again and Play stopped).
 //! - **Files the engine applies itself:** `settleFiles(paths)`, called once a
 //!   batch is written, takes each as known as it is now and drops what is
 //!   queued or armed for it, so a merge of seventy files is loaded once, by
@@ -176,20 +171,15 @@ const Suppression = struct {
     signature: ?Signature = null,
     /// Scans `signature` has left before it is dropped unreported.
     signature_scans: u32 = 0,
-    /// Which of the watcher's confirmed writes `signature` is (`Watcher.writes`).
-    number: u64 = 0,
 
     fn empty(self: Suppression) bool {
         return self.arm_scans == 0 and self.signature == null;
     }
 
-    /// Whether `report` is the host's own write, or older than it: `before` is
-    /// how many writes were confirmed when the scan began. Any other report
-    /// moves the file past the confirmed state; only one that is not that
-    /// state uses the arm.
-    fn swallow(self: *Suppression, report: ?Signature, before: u64) bool {
+    /// Whether `report` is the host's own write. Any report moves the file
+    /// past the confirmed state; only one that is not that state uses the arm.
+    fn swallow(self: *Suppression, report: ?Signature) bool {
         const confirmed = if (self.signature) |expected| report != null and expected.eql(report.?) else false;
-        if (self.signature != null and !confirmed and self.number > before) return true;
         self.signature = null;
         self.signature_scans = 0;
         if (confirmed) return true;
@@ -242,8 +232,6 @@ pub const Watcher = struct {
     queue: std.ArrayList(Change) = .empty,
     /// Path → the pending self-write to swallow.
     suppress: std.StringHashMapUnmanaged(Suppression) = .empty,
-    /// Writes confirmed so far (`confirmWrite`); guarded by `mutex`.
-    writes: u64 = 0,
     stopping: bool = false,
 
     /// Serialises scans (the thread and `scanOnce`); guards `tracked`.
@@ -262,8 +250,6 @@ pub const Watcher = struct {
     /// The scan in progress saw a change it has not reported yet (a new or
     /// different signature, a file missing once). Guarded by `scan_mutex`.
     scan_pending: bool = false,
-    /// `writes` as the scan in progress began. Guarded by `scan_mutex`.
-    scan_writes: u64 = 0,
     /// When the thread's next scan is due: `waitNs` after the last scan
     /// ended, whichever thread ran it. Guarded by `mutex`.
     scan_due: ?std.Io.Clock.Timestamp = null,
@@ -403,9 +389,8 @@ pub const Watcher = struct {
         // A confirmed write is consumed by the matching report, never by age
         // alone within a generous window (a scan reports it within two intervals).
         const window = self.options.suppress_scans * 4;
-        self.writes += 1;
         if (signature) |one| {
-            entry.value_ptr.* = .{ .signature = one, .signature_scans = window, .number = self.writes };
+            entry.value_ptr.* = .{ .signature = one, .signature_scans = window };
         } else {
             entry.value_ptr.arm_scans = window;
         }
@@ -544,11 +529,6 @@ pub const Watcher = struct {
         defer self.scan_mutex.unlock(self.io);
         const started = std.Io.Clock.Timestamp.now(self.io, .awake);
         self.scan_pending = false;
-        {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            self.scan_writes = self.writes;
-        }
         self.scan(mode) catch |err| {
             const name = @errorName(err);
             if (self.last_failure == null or !std.mem.eql(u8, self.last_failure.?, name)) {
@@ -754,7 +734,7 @@ pub const Watcher = struct {
             try self.queue.ensureUnusedCapacity(self.allocator, reports.items.len);
             for (reports.items) |*report| {
                 if (self.suppress.getPtr(report.path)) |entry| {
-                    const swallowed = entry.swallow(report.signature, self.scan_writes);
+                    const swallowed = entry.swallow(report.signature);
                     if (entry.empty()) {
                         const removed = self.suppress.fetchRemove(report.path).?;
                         self.allocator.free(removed.key);
