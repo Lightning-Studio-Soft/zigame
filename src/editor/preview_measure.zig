@@ -15,6 +15,7 @@ const debug_overlay = @import("../gpu/debug_overlay.zig");
 const measured_frame = @import("../gpu/measured_frame.zig");
 const frame_costs = @import("../gpu/frame_costs.zig");
 const held_memory = @import("../gpu/held_memory.zig");
+const pipeline_share = @import("../gpu/pipeline_share.zig");
 const Camera = @import("../scene/camera/camera.zig").Camera;
 const Session = @import("../ops/ops.zig").Session;
 const PreviewScene = @import("preview_scene.zig").PreviewScene;
@@ -60,6 +61,11 @@ pub fn describeMemory(ctx: *anyopaque, arena: std.mem.Allocator, session: *Sessi
     if (self.overlay) |overlay| try held_memory.screens(&list, overlay);
     try list.use("the picture as it is shown", .{ self.target, self.measured });
     return list.held.items;
+}
+
+/// The session's `compileNs`: what a play test's clock leaves out.
+pub fn compileNs(_: *anyopaque) u64 {
+    return pipeline_share.waitedNs();
 }
 
 /// Let go of what the measured pictures were drawn into: the live picture is

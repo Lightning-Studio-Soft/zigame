@@ -3,6 +3,7 @@
 //! trust files are the test's own folder.
 const std = @import("std");
 const child_run = @import("../util/child_run.zig");
+const git_process = @import("../util/git_process.zig");
 const program_path = @import("../util/program_path.zig");
 const lane_paths = @import("lane_paths");
 const ops_mod = @import("../ops/ops.zig");
@@ -69,10 +70,10 @@ test "start-history on a computer without Git begins nothing, and says what it n
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var terminal: Terminal = try .open(arena, tmp.dir);
-    // zigame looks into these too, whatever PATH says: a Git there can't be hidden.
-    for (try program_path.launchDirs(arena, io, null)) |dir| {
-        if (std.Io.Dir.cwd().access(io, try std.fs.path.join(arena, &.{ dir, "git" }), .{})) |_| return error.SkipZigTest else |_| {}
-    }
+    // Whatever PATH says, zigame looks into the folder of Git's installer on Windows, and elsewhere
+    // into those of a person's tools: a Git there can't be hidden.
+    const tools = try std.mem.join(arena, ":", try program_path.launchDirs(arena, io, null));
+    if (try git_process.locate(arena, io, .{ .path = tools, .local_app_data = terminal.game })) |_| return error.SkipZigTest;
     try terminal.environ.put("PATH", terminal.game);
     try expectHas(try terminal.says("start-history", 1), "git-scm.com");
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "game/.git", .{}));

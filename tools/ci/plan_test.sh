@@ -114,5 +114,9 @@ while read -r file; do
 done < <(bash tools/ci/plan.sh --readers | tr ' ' '\n' | grep '^src/' | sort -u)
 check "the table names some" "$(grep -q 'src/' <<< "$(bash tools/ci/plan.sh --readers)"; echo $?)"
 
+# zig build runs one step fewer than the machine has cores unless it is told, and a Mac runner has three:
+# the last of its three shards then begins when the others have ended.
+check "the Mac's core tests run all their shards at once" "$(grep -qF -- '-j"$(sysctl -n hw.ncpu)"' <<< "$(grep -F 'zig build test:core' .github/workflows/ci.yml)"; echo $?)"
+
 echo "tools/ci/plan_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

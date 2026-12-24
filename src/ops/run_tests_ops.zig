@@ -76,6 +76,7 @@ const test_host_vtable = test_runner.Host.VTable{
     .digest = hostDigest,
     .frame = hostFrame,
     .worstFrameMs = hostWorstFrameMs,
+    .compileNs = hostCompileNs,
     .startGame = gameflow_ops.hostStartGame,
     .screen = gameflow_ops.hostScreen,
     .level = gameflow_ops.hostLevel,
@@ -288,6 +289,12 @@ fn hostFrame(ctx: *anyopaque) u64 {
 
 fn hostWorstFrameMs(ctx: *anyopaque) f64 {
     return from(ctx).timings.worstFrameMs();
+}
+
+fn hostCompileNs(ctx: *anyopaque) u64 {
+    const renderer = from(ctx).renderer orelse return 0;
+    const ask = renderer.vtable.compileNs orelse return 0;
+    return ask(renderer.ctx);
 }
 
 /// **The world `run_tests` puts back** — taken the way Play takes its

@@ -20,6 +20,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
+const blocking_io = @import("../util/blocking_io.zig");
 
 /// The kinds of object the share keeps.
 pub const Kind = enum(u8) { shader_module, bind_group_layout, pipeline_layout, render_pipeline, compute_pipeline };
@@ -249,8 +250,41 @@ pub fn pipelinesMade() usize {
     return pipelines_made.load(.monotonic);
 }
 
+/// Nanoseconds the threads that draw have waited for pipelines, on every device:
+/// for those they made, and those of an order they could not go on without. Not counted
+/// on a page: the browser compiles there, nobody asks, and wasm32 adds to no 64 bits at once.
+const waits_counted = !builtin.cpu.arch.isWasm();
+var waited_ns: std.atomic.Value(u64) = .init(0);
+
+pub fn waitedNs() u64 {
+    if (comptime !waits_counted) return 0;
+    return waited_ns.load(.monotonic);
+}
+
+/// **A thread that draws waits for a pipeline**, from here to `end`.
+pub const Wait = struct {
+    began_ns: i96,
+
+    pub fn begin() Wait {
+        return .{ .began_ns = nowNs() };
+    }
+
+    pub fn end(self: Wait) void {
+        if (comptime !waits_counted) return;
+        _ = waited_ns.fetchAdd(@intCast(@max(0, nowNs() - self.began_ns)), .monotonic);
+    }
+
+    fn nowNs() i96 {
+        if (comptime !waits_counted) return 0;
+        return std.Io.Timestamp.now(blocking_io.io(), .awake).nanoseconds;
+    }
+};
+
 fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
-    if ((kind == .render_pipeline or kind == .compute_pipeline) and !ordered) _ = pipelines_made.fetchAdd(1, .monotonic);
+    const drawing = (kind == .render_pipeline or kind == .compute_pipeline) and !ordered;
+    if (drawing) _ = pipelines_made.fetchAdd(1, .monotonic);
+    const wait: ?Wait = if (drawing) .begin() else null;
+    defer if (wait) |waited| waited.end();
     return switch (kind) {
         .shader_module => wgpu.wgpuDeviceCreateShaderModule(device, descriptor),
         .bind_group_layout => wgpu.wgpuDeviceCreateBindGroupLayout(device, descriptor),

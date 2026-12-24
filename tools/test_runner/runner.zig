@@ -40,6 +40,39 @@ pub const std_options: std.Options = .{
     .logFn = log,
 };
 
+/// **On a Mac a stack trace is read off the frame pointers** (`std.debug` asks its root for this).
+/// The tests' allocator takes a trace of every allocation, and std unwinds each frame of one
+/// through the binary's DWARF there: most of what a test that allocates cost. Apple's arm64 keeps a
+/// frame pointer in every function, so the addresses are the same (`harness/bench_tests.zig`
+/// compares them), and a leak still names the lines that made it.
+pub const debug = if (builtin.os.tag.isDarwin()) struct {
+    pub const SelfInfo = struct {
+        binary: Binary,
+
+        const Binary = std.debug.TargetInfo(builtin.os.tag, builtin.cpu.arch);
+        const Error = std.debug.SelfInfoError;
+
+        pub const init: SelfInfo = .{ .binary = .init };
+        pub const can_unwind = false;
+
+        pub fn deinit(info: *SelfInfo, io: Io) void {
+            info.binary.deinit(io);
+        }
+
+        pub fn getSymbols(info: *SelfInfo, io: Io, symbol_allocator: std.mem.Allocator, text_arena: std.mem.Allocator, address: usize, inline_callers: bool, symbols: *std.ArrayList(std.debug.Symbol)) Error!void {
+            return info.binary.getSymbols(io, symbol_allocator, text_arena, address, inline_callers, symbols);
+        }
+
+        pub fn getModuleName(info: *SelfInfo, io: Io, address: usize) Error![]const u8 {
+            return info.binary.getModuleName(io, address);
+        }
+
+        pub fn getModuleSlide(info: *SelfInfo, io: Io, address: usize) Error!usize {
+            return info.binary.getModuleSlide(io, address);
+        }
+    };
+} else struct {};
+
 var log_err_count: usize = 0;
 var fba: std.heap.FixedBufferAllocator = .init(&fba_buffer);
 var fba_buffer: [8192]u8 = undefined;
