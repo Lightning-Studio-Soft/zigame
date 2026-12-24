@@ -740,6 +740,9 @@ const StubOps = struct {
     fn screenLayout(_: *anyopaque, _: std.mem.Allocator, _: api.ScreenLayoutRequest) api.Error!api.ScreenLayout {
         return error.NotFound;
     }
+    fn screenCheck(_: *anyopaque, _: std.mem.Allocator, _: api.ScreenCheckRequest) api.Error!api.ScreenCheck {
+        return error.NotFound;
+    }
     fn getTheme(_: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
         return allocator.dupe(u8, "{}");
     }
@@ -755,7 +758,7 @@ const StubOps = struct {
     fn setWindowSettings(_: *anyopaque, _: []const u8) api.Error!void {
         return error.NotSupported;
     }
-    fn getStrings(_: *anyopaque, allocator: std.mem.Allocator) api.Error![]api.StringEntry {
+    fn getStrings(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8) api.Error![]api.StringEntry {
         return allocator.alloc(api.StringEntry, 0);
     }
     fn setString(_: *anyopaque, _: api.SetStringRequest) api.Error!void {
@@ -843,6 +846,7 @@ const StubOps = struct {
         .hideScreen = hideScreen,
         .getScreens = getScreens,
         .screenLayout = screenLayout,
+        .screenCheck = screenCheck,
         .getTheme = getTheme,
         .listFonts = listFonts,
         .getWindowSettings = getTheme,

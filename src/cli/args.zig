@@ -106,8 +106,9 @@ pub const Command = enum {
     /// `zigame remove-file <dir> <path>` — one file nothing uses, out of the
     /// project (the `remove_file` op, docs/PROJECT_FORMAT.md → "Removing a file").
     remove_file,
-    /// `zigame screen <dir> ls|layout` — the game's screens: what it has, and
-    /// one of them measured for a window size (docs/UI.md).
+    /// `zigame screen <dir> ls|layout|check` — the game's screens: what it has,
+    /// one of them measured for a window size, and what is wrong with any of them
+    /// (docs/UI.md).
     screen,
     /// `zigame planet <dir> stats|regenerate|dig|fill|smooth` — the
     /// procedural worlds (docs/PROCGEN.md): what a Planet or TerrainVolume
@@ -363,7 +364,7 @@ pub const VarsAction = enum { ls, set, add };
 pub const InputAction = enum { ls, set, rm, context, haptics, rumble, lights, lost_controller, drop_in, players, controllers, join, hands, join_actions, controls };
 
 /// `zigame screen <dir> <action>`.
-pub const ScreenAction = enum { ls, layout };
+pub const ScreenAction = enum { ls, layout, check };
 
 /// `zigame theme <dir> <action>`; `fonts` lists the faces a theme can name,
 /// `fonts add <name>...` copies bundled ones in (docs/ASSETS.md -> "Bundled fonts").
@@ -613,8 +614,15 @@ pub const Invocation = struct {
     /// port and token to.
     drive_file: ?[]const u8 = null,
     /// `drive <file> transcript --detail`: each entry's whole text;
-    /// `how-to --detail`: more hits, each whole.
+    /// `how-to --detail`: more hits, each whole;
+    /// `screen layout --detail`: every row of a list that is in sight.
     detail: bool = false,
+    /// A language of the game by its tag: whose table `strings` reads and writes, what
+    /// `screen layout` and `screen check` measure in and what `run` starts with.
+    language: ?[]const u8 = null,
+    /// Every `--size` there was, in their order; `width` and `height` are the last.
+    sizes: [max_sizes][2]u32 = @splat(.{ 0, 0 }),
+    size_count: u8 = 0,
     /// `editor --driver <file>`: open the editor's driver and write its
     /// port and token there.
     driver: ?[]const u8 = null,
@@ -1118,6 +1126,8 @@ pub const ParseError = error{
 
 /// Enough for `zigame asset <dir> add` with a shell glob of a few dozen files.
 const max_positionals = 40;
+/// So many windows `screen check` looks at in one go.
+const max_sizes = 16;
 
 /// `editor --say` caps the hosted agent at this many steps a turn unless the
 /// run names its own with `--max-turns` (a dev run costs money).
@@ -1654,6 +1664,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .ls => .{ .min = 0, .max = 0 },
                 // The screen's name is optional: with none, the one that is up.
                 .layout => .{ .min = 0, .max = 1 },
+                // With none, every screen the game has.
+                .check => .{ .min = 0, .max = 1 },
             });
         },
         // `zigame planet <dir> stats | regenerate <id> | dig|fill|smooth <id>`.
@@ -2321,11 +2333,17 @@ pub fn commandFromName(name: []const u8) ?Command {
 fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) ParseError!void {
     if (std.mem.eql(u8, key, "out")) {
         invocation.out = value;
+    } else if (std.mem.eql(u8, key, "language")) {
+        if (value.len == 0) return error.InvalidOptionValue;
+        invocation.language = value;
     } else if (std.mem.eql(u8, key, "size")) {
         const sep = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidOptionValue;
         invocation.width = std.fmt.parseInt(u32, value[0..sep], 10) catch return error.InvalidOptionValue;
         invocation.height = std.fmt.parseInt(u32, value[sep + 1 ..], 10) catch return error.InvalidOptionValue;
         if (invocation.width.? == 0 or invocation.height.? == 0) return error.InvalidOptionValue;
+        if (invocation.size_count == max_sizes) return error.InvalidOptionValue;
+        invocation.sizes[invocation.size_count] = .{ invocation.width.?, invocation.height.? };
+        invocation.size_count += 1;
     } else if (std.mem.eql(u8, key, "render")) {
         const sep = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidOptionValue;
         const width = std.fmt.parseInt(u32, value[0..sep], 10) catch return error.InvalidOptionValue;
@@ -2754,7 +2772,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame [editor] [dir] [--port N] [--agent " ++ agent_names ++ "] [--demo] [--say TEXT] [--max-turns N] [--driver FILE] [--dangerously-skip-permissions] [--turbo POLICY]", .text = "Open the editor on a project (default: the current directory) hosting an agent CLI (Claude Code, Codex, Gemini CLI or Antigravity CLI; --agent picks one, else the last used here, else the project's choice, else the first of them installed, Google's two last); a folder that is not a project opens the welcome sheet (recent projects, new project, open folder). --demo plays the scripted conversation, --say submits one turn at startup (dev; each turn of the run is capped at 40 agent steps), --max-turns N sets that cap for this run (Claude Code). --driver FILE opens the editor's driver (D45): a second MCP server on 127.0.0.1, for your own tools rather than the agent, that answers only a fresh token; its port, token and pid go to FILE (created 0600, outside the project, removed when the editor closes). Nothing listens without it. --dangerously-skip-permissions skips every permission prompt for this run, in a trusted project only (D49): the chat says so in red the whole time. --turbo POLICY turns Turbo mode on from the start: no one at the keyboard, the policy turbo/POLICY.json in your own config folder (safe is built in) answers every prompt, the agent decides its own questions, and the first message (--say's too) starts a run held to the policy's limits; a policy that does not load leaves it off and sends nothing." },
     .{ .syntax = "zigame drive <file> status | transcript [--since N] [--detail] | send <text> | answer <json> | decide approve|deny [note] | stop | capture <png> | dismiss", .text = "Drive a running editor that was started with --driver <file>: one driver tool per call, its answer printed. status: the agent, its turn and any open card; transcript: the chat from entry N on (whole texts with --detail); send: the words as typed into the composer and sent (slash commands too; refused while a turn runs); answer: the open question card, one answer per question (a label, its number, a list, or {\"pick\":…,\"words\":…}); decide: the open approval or plan card; stop: interrupt the turn; capture: a PNG of the editor window; dismiss: close the first-run tour over the chat, as Esc does. It clicks what you would click; it is not an ops command and the agent has no such tool." },
     .{ .syntax = "zigame new <dir> [--template empty|sandbox3d|platformer|top_down_2d|platformer_game | --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout] [--name X]", .text = "Create a project from a template, git init and make the first commit. --example makes a copy of one of the finished example games instead (docs/TEMPLATES.md)." },
-    .{ .syntax = "zigame run <dir> [--headless] [--seconds N] [--size WxH] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]", .text = "Play the default scene in its own window using project.json window settings. --size overrides the saved dimensions for this run. WASD and arrow keys reach scripts; Esc opens a configured pause menu, otherwise it quits. The close button quits. --headless ticks with no window until Ctrl+C; --seconds N stops after N simulated seconds. --record writes input to a .replay file, --replay plays one back (headless, in a second session), --replay with --watch plays it in the window in real time and prints the same final digest, --until N stops at frame N, --digest prints each frame's state digest, --trace writes every game event as a JSON line, and --chrome-trace writes every frame split by system as a Chrome trace (open it in ui.perfetto.dev). Every 5 s a window logs its pacing line: frame intervals (p50/p95/p99/max), the steps each frame ran, and how far the motion strayed. An output path is absolute, or relative to the project." },
+    .{ .syntax = "zigame run <dir> [--headless] [--seconds N] [--size WxH] [--language <tag>] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]", .text = "Play the default scene in its own window using project.json window settings. --size overrides the saved dimensions for this run. --language plays it in one of its languages whatever the player chose (long: its own lines, longer). WASD and arrow keys reach scripts; Esc opens a configured pause menu, otherwise it quits. The close button quits. --headless ticks with no window until Ctrl+C; --seconds N stops after N simulated seconds. --record writes input to a .replay file, --replay plays one back (headless, in a second session), --replay with --watch plays it in the window in real time and prints the same final digest, --until N stops at frame N, --digest prints each frame's state digest, --trace writes every game event as a JSON line, and --chrome-trace writes every frame split by system as a Chrome trace (open it in ui.perfetto.dev). Every 5 s a window logs its pacing line: frame intervals (p50/p95/p99/max), the steps each frame ran, and how far the motion strayed. An output path is absolute, or relative to the project." },
     .{ .syntax = "zigame build <dir> [--out <path>] [--name X] [--target windows-x86_64|linux-x86_64|macos-aarch64] [--single-file] [--mac-app] [--targz] [--installer] [--deb] [--update <base-url>] [--new-update-key] [--web [--wasm <path>]]", .text = "Package the project into a folder someone can double-click: <out>/<Name>/ (default <dir>/dist/<Name>) holds a copy of this executable, the game/ folder and zigame-launch.json. --target packages for another platform instead: its pinned zigame runtime is downloaded once into the per-user cache, verified by size and sha256, and the bundle goes to <out>/<target>/<Name>/ (`zigame runtimes`). --single-file also writes <out>/<Name>-single/<Name>.exe: the same bundle inside one executable, unpacked next to the user's other games the first time it runs. --mac-app writes <Name>.app + make_dmg.sh, --targz the Linux tarball + AppImage recipe, --installer the Inno Setup script + build-installer.cmd, each from a bundle for ITS platform (another platform's goes to <out>/<target>/ around its pinned runtime) and finished by hdiutil, appimagetool or ISCC when that tool is installed (ZIGAME_ISCC/ZIGAME_HDIUTIL/ZIGAME_APPIMAGETOOL, PATH, its install folder); a missing tool is named with where to get it. --deb writes a Debian package installing under /opt/<package> with a menu entry, from a bundle with a Linux launcher (built on Linux, or with --target linux-x86_64). --update <base-url> also writes <out>/<Name>-update/latest.json (Ed25519-signed; it needs .zigame/update-key.secret and an https:// base URL, and refuses the build without either) naming the single-file exe or, without --single-file, a fresh .tar.gz of the bundle; the launch file gains \"version\" and \"update\" so the built game checks <base-url>/latest.json on its own (docs/PACKAGING.md -> \"Updates\"). --new-update-key writes that secret and prints its public key, without building anything. --web builds for the browser instead (on its own, no other target): <out>/<Name>-web/ holds index.html, the page's scripts, zigame.wasm (the web game module: --wasm <path>, else ZIGAME_WEB_WASM, else web/zigame.wasm beside this zigame's folder, which `zig build web` makes) and game.tar (the project), and <out>/<Name>-web.zip is that folder with index.html at its root, for itch.io's HTML5 upload. A project with native code (src/root.zig) is built only once the folder is trusted (--trust, or the question at the terminal): its library goes into game/.native/ for the bundle's platform, and --web links it into zigame.wasm with the pinned Zig and the engine archive libzigame-web.a beside the module (`zig build web` makes both), else the one this engine pins (downloaded once, size and sha256 checked). Refuses a project that fails `zigame check` (docs/PACKAGING.md, docs/WEB.md -> \"Native code\")." },
     .{ .syntax = "zigame check <dir>", .tool = "check" },
     .{ .syntax = "zigame agent-files <dir> [--json]", .tool = "write_agent_files" },
@@ -2895,7 +2913,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame input <dir> drop_in on|off", .text = "Whether a controller nobody holds takes a free seat while the game plays, by the press that takes one on the join screen (project.json input.drop_in; off by default)." },
     .{ .syntax = "zigame input <dir> haptics on|off", .text = "The project's rumble switch (project.json input.haptics). Off turns every rumble into a recorded no-op: reaction rows, zigame.input.rumble and the rumble tool still write their trace rows, and no controller moves." },
     .{ .syntax = "zigame screen <dir> ls [--json]", .text = "Every screen this game has: its name, its file, whether it comes up when the game starts, and whether it pauses the world and captures input while it is up (docs/UI.md)." },
-    .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows, then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture." },
+    .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--language <tag>|long] [--detail] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows (of a list, its first row in sight; --detail for them all), a line for each list (its rows, how many are in sight, what it is sorted by), then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture. --language says it in one of the game's languages; long is its own lines, longer, for before there is a translation." },
+    .{ .syntax = "zigame screen <dir> check [name] [--size WxH]... [--language <tag>|long] [--json]", .text = "Look at every screen (or one) as a player meets it, at 800x600, 1920x1080, 3440x1440 and 3840x2160 and in every language of the game, and name what is wrong with what to write instead: words cut off or on top of each other, a widget outside its panel, words that do not stand out, a target too small for a finger, letters the font lacks, a widget a pad never comes to, a screen with no way out. The game runs in a copy of its own from its start: nothing is saved. --size, as often as you like, looks at those windows instead. Exit 1 when there is an error." },
     .{ .syntax = "zigame window <dir> ls | set <json-object>", .text = "Read or save game window title, width, height, fullscreen and vsync. Set overlays only the named fields; null resets a field. Changes apply on the next run and in packaged games." },
     .{ .syntax = "zigame audio <dir> ls | set <json-object>", .text = "Read or save bus names and starting gains. Partial buses maps preserve other values; null resets a built-in or removes a custom bus. Apply requires stopped play. Runtime set_bus_volume remains temporary." },
     .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. {\"resolution\":{\"scale\":0.67}} draws the scene smaller than the screen (0.33 to 2), with the HUD at full size, and rebuilds the picture from the frames before it; \"upscaler\":\"spatial\" uses one frame alone. \"frame_rate\":60 has the game's window choose the scale that holds it. {\"textures\":{\"budget_mb\":1536}} is the graphics memory textures may take, {\"textures\":{\"streaming\":false}} holds each one whole. Applies during play and pause too." },
@@ -2932,8 +2951,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame theme <dir> set <clean|pixel|rounded>", .text = "Restyle the whole UI from one preset, written into project.json's theme. Widgets that left a colour empty or a radius at -1 follow it at once." },
     .{ .syntax = "zigame theme <dir> fonts [--json]", .tool = "list_fonts" },
     .{ .syntax = "zigame theme <dir> fonts add <name>...", .text = "Copy fonts zigame bundles into the project (assets/fonts/<folder>/ with its OFL.txt, a fonts entry and a credit) for a Text or Label that names one itself; a theme or style naming one brings it in on its own." },
-    .{ .syntax = "zigame strings <dir> ls [--json]", .text = "Every line of strings.json: the keys a Text, a Label or a Button names with @key. The table is optional; an empty list means the project has none." },
-    .{ .syntax = "zigame strings <dir> set <key> <value> | rm <key>", .text = "Write or delete one line. The file is written back sorted, so two edits of the same table are the same bytes." },
+    .{ .syntax = "zigame strings <dir> ls [--language <tag>] [--json]", .text = "Every line of strings.json: the keys a Text, a Label or a Button names with @key. The table is optional; an empty list means the project has none. --language reads the table of another language (strings.de.json)." },
+    .{ .syntax = "zigame strings <dir> set <key> <value> | rm <key> [--language <tag>]", .text = "Write or delete one line. The file is written back sorted, so two edits of the same table are the same bytes. --language writes it in another language's table, which begins with its first line." },
     .{ .syntax = "zigame subtitles <dir> ls [--json]", .tool = "subtitles" },
     .{ .syntax = "zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]", .text = "What a sound says, or that it says nothing. at= is one line of a longer recording, that many seconds after it starts; seconds= how long the words stay (0: as long as they take to read)" },
     .{ .syntax = "zigame subtitles <dir> speaker <who> [#rrggbb] [name=<what the player reads>] | rm speaker=<who>", .text = "Somebody who speaks: the colour of their name, and the name as it is read (@key looks it up in strings.json)" },
@@ -3074,7 +3093,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownScenesAction => "scenes action must be ls, new, duplicate, rename, start or rm (`zigame scenes . ls`)",
         error.UnknownUiAction => "ui action must be dump, lint or shots (`zigame ui dump .`)",
         error.UnknownRuntimesAction => "runtimes action must be ls, fetch, pin or bundle (`zigame runtimes fetch linux-x86_64`)",
-        error.UnknownScreenAction => "screen action must be ls or layout (`zigame screen . ls`)",
+        error.UnknownScreenAction => "screen action must be ls, layout or check (`zigame screen . check`)",
         error.UnknownThemeAction => "theme action must be ls, set or fonts (`zigame theme . set pixel`, `zigame theme . fonts`)",
         error.UnknownPlanetAction => "planet action must be stats, regenerate, dig, fill or smooth (`zigame planet . stats`)",
         error.UnknownWindowAction => "window action must be ls or set (`zigame window . ls`)",

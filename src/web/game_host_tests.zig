@@ -35,6 +35,7 @@ const TempProject = struct {
     fn write(self: *TempProject, relative: []const u8, text: []const u8) !void {
         const path = try std.fs.path.join(allocator, &.{ self.root, relative });
         defer allocator.free(path);
+        try std.Io.Dir.cwd().createDirPath(std.testing.io, std.fs.path.dirname(path).?);
         try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = text });
     }
 
@@ -189,6 +190,49 @@ test "the pointer reports its position and buttons, and a click shorter than a f
     host.pointerAt(-1, -1, 0);
     _ = host.frame(frame_ms);
     try std.testing.expectEqual(@as(f32, 0), snapshot.axis("MouseInside"));
+}
+
+test "a turn of the wheel reaches the game once: on a slow page, on a fast one and in the replay" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try project.write("scripts/zoom.lua",
+        \\function on_update(self, dt)
+        \\  local place = self:get("Transform")
+        \\  place.position.x = place.position.x + zigame.input.mouse_wheel()
+        \\  self:set("Transform", place)
+        \\end
+    );
+    try project.write("scenes/main.json",
+        \\{"zigame_scene":1,"entities":[
+        \\ {"id":0,"name":"Camera","components":{"Transform":{"position":[0,2,6]},"Camera":{}}},
+        \\ {"id":1,"name":"Player","components":{"Transform":{},"Script":{"path":"scripts/zoom.lua"}}}]}
+    );
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    try host.startRecording();
+    // A frame that owes two steps turns it in one of them.
+    host.wheelTurned(1);
+    try std.testing.expectEqual(@as(?u32, 2), host.frame(frame_ms * 2));
+    try std.testing.expectEqual(@as(f32, 1), playerX(&host));
+    // The same turn again is another one.
+    host.wheelTurned(1);
+    try std.testing.expectEqual(@as(?u32, 2), host.frame(frame_ms * 2));
+    try std.testing.expectEqual(@as(f32, 2), playerX(&host));
+    // On a display faster than the steps a frame may step nothing: it waits.
+    host.wheelTurned(-3);
+    try std.testing.expectEqual(@as(?u32, 0), host.frame(frame_ms / 4));
+    host.wheelTurned(-1);
+    try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms));
+    try std.testing.expectEqual(@as(f32, -2), playerX(&host));
+    try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms));
+    try std.testing.expectEqual(@as(f32, -2), playerX(&host));
+
+    try project.write("wheel.replay", host.recordingText());
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    const replayed = try session.ops().replay(allocator, .{ .path = "wheel.replay" });
+    defer Session.freeReplayResult(allocator, replayed);
+    try std.testing.expect(replayed.reproduced());
 }
 
 test "behaviour even_mouse_look: on a page a game of 1.0.0 turns the view less the faster the screen, as it did, and as far on every one once that is on" {
@@ -350,6 +394,37 @@ test "a resize lays the screens out for the new canvas" {
     try std.testing.expectEqual(@as(u32, 1024), host.session.ui_width);
     host.resize(0, 768);
     try std.testing.expectEqual(@as(u32, 1024), host.session.ui_width);
+}
+
+test "a system that asks for less movement gets it in a game where the player has chosen nothing" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const motion_ops = @import("../ops/motion_ops.zig");
+    try std.testing.expect(!motion_ops.isStill(host.session));
+    host.lessMotion(true);
+    try std.testing.expect(motion_ops.isStill(host.session));
+    // The player's own word is the last one.
+    motion_ops.setStill(host.session, false);
+    try std.testing.expect(!motion_ops.isStill(host.session));
+}
+
+test "a player in a browser reads the first of its languages that the game speaks, until they choose" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try project.write("strings.json", "{\"play\":\"Play\"}");
+    try project.write("strings.de.json", "{\"play\":\"Spielen\"}");
+    try project.write("strings.fr.json", "{\"play\":\"Jouer\"}");
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const language_ops = @import("../ops/language_ops.zig");
+    try std.testing.expectEqualStrings("en", language_ops.current(host.session).tag.get());
+    host.languages("it,de-AT,de,fr");
+    try std.testing.expectEqualStrings("de", language_ops.current(host.session).tag.get());
+    try std.testing.expect(language_ops.choose(host.session, "fr"));
+    host.languages("de");
+    try std.testing.expectEqualStrings("fr", language_ops.current(host.session).tag.get());
 }
 
 test "physics bodies are what makes a 3D project need Jolt" {
@@ -727,4 +802,132 @@ test "a recording starts before the first step, or not at all" {
     // A replay starts from the scene as loaded: one started mid-game could never replay.
     try std.testing.expectError(error.AlreadyStepped, host.startRecording());
     try std.testing.expectEqualStrings("", host.recordingText());
+}
+
+/// A screen with one field, and a script that moves the player as far as the text in it is long.
+fn addNameScreen(project: *TempProject, field: []const u8) !void {
+    try project.write("scripts/names.lua",
+        \\function on_start(self)
+        \\  zigame.on("ui_change", function(e)
+        \\    local place = self:get("Transform")
+        \\    place.position.x = #e.value
+        \\    self:set("Transform", place)
+        \\  end)
+        \\end
+    );
+    try project.write("scenes/main.json",
+        \\{"zigame_scene":1,"entities":[
+        \\ {"id":0,"name":"Camera","components":{"Transform":{"position":[0,2,6]},"Camera":{}}},
+        \\ {"id":1,"name":"Player","components":{"Transform":{},"Script":{"path":"scripts/names.lua"}}}]}
+    );
+    const screen = try std.fmt.allocPrint(allocator,
+        \\{{"zigame_scene":1,"entities":[{{"id":0,"name":"Ask","components":{{"Screen":{{}}}}}},
+        \\ {{"id":1,"name":"Name","parent":0,"components":{{"TextField":{s}}}}}]}}
+    , .{field});
+    defer allocator.free(screen);
+    try project.write("ui/ask.json", screen);
+}
+
+test "what is typed on the page goes into the game's field, into the recording, and comes back in the replay" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try addNameScreen(&project, "{\"size\":[400,60]}");
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1920, .height = 1080 });
+    defer host.deinit();
+    try host.session.ops().showScreen(.{ .name = "ask" });
+    try host.startRecording();
+    _ = host.frame(frame_ms);
+    host.pointerAt(960, 540, 1);
+    _ = host.frame(frame_ms);
+    host.pointerAt(960, 540, 0);
+    _ = host.frame(frame_ms);
+    // Before the frame it is one text; the key beside it is no second letter.
+    host.typeText("Zo\u{eb}");
+    host.key(keyIndex("E"), true);
+    _ = host.frame(frame_ms);
+    host.key(keyIndex("E"), false);
+    _ = host.frame(frame_ms);
+    const view = &host.session.screens.find("ask").?.view;
+    try std.testing.expectEqualStrings("Zo\u{eb}", view.fields.get(view.typing).?.edit.getText());
+    try std.testing.expectEqual(@as(f32, 4), playerX(&host));
+    // The page copies what is chosen; nothing here writes a clipboard of its own.
+    try std.testing.expectEqualStrings("", host.chosenText());
+    host.key(keyIndex("Left Ctrl"), true);
+    host.key(keyIndex("A"), true);
+    _ = host.frame(frame_ms);
+    host.key(keyIndex("A"), false);
+    host.key(keyIndex("Left Ctrl"), false);
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqualStrings("Zo\u{eb}", host.chosenText());
+
+    const text = host.recordingText();
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"kind\":\"text\",\"name\":\"Zo\u{eb}\"") != null);
+    try project.write("typed.replay", text);
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    const replayed = try session.ops().replay(allocator, .{ .path = "typed.replay" });
+    defer Session.freeReplayResult(allocator, replayed);
+    try std.testing.expect(replayed.reproduced());
+}
+
+/// A button in what a page reports of a pad.
+fn bitOf(name: []const u8) u32 {
+    for (pads.standard_buttons, 0..) |known, index| {
+        if (std.mem.eql(u8, known orelse continue, name)) return @as(u32, 1) << @intCast(index);
+    }
+    unreachable;
+}
+
+test "what a pad typed with the keyboard on the screen comes back in the replay of its presses" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try addNameScreen(&project, "{\"size\":[400,60]}");
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1920, .height = 1080 });
+    defer host.deinit();
+    try host.session.ops().showScreen(.{ .name = "ask" });
+    try host.startRecording();
+    _ = host.frame(frame_ms);
+    // The first press only brings the keyboard: the form was typed in with the real one.
+    for ([_][]const u8{ "dpdown", "south", "dpright", "south", "north", "south" }) |button| {
+        for (0..3) |_| {
+            host.gamepad(0, .{ .buttons = bitOf(button) });
+            _ = host.frame(frame_ms);
+        }
+        for (0..3) |_| {
+            host.gamepad(0, .{});
+            _ = host.frame(frame_ms);
+        }
+    }
+    const view = &host.session.screens.find("ask").?.view;
+    try std.testing.expectEqualStrings("qw w", view.fields.get(view.typing).?.edit.getText());
+    try std.testing.expectEqual(@as(f32, 4), playerX(&host));
+
+    try project.write("pad.replay", host.recordingText());
+    try std.testing.expect(std.mem.indexOf(u8, host.recordingText(), "\"kind\":\"text\"") == null);
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    const replayed = try session.ops().replay(allocator, .{ .path = "pad.replay" });
+    defer Session.freeReplayResult(allocator, replayed);
+    try std.testing.expect(replayed.reproduced());
+}
+
+test "a password is typed on the page like any text, and none of it is there to copy" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try addNameScreen(&project, "{\"size\":[400,60],\"password\":true}");
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1920, .height = 1080 });
+    defer host.deinit();
+    try host.session.ops().showScreen(.{ .name = "ask" });
+    _ = host.frame(frame_ms);
+    host.pointerAt(960, 540, 1);
+    _ = host.frame(frame_ms);
+    host.pointerAt(960, 540, 0);
+    host.typeText("open sesame");
+    _ = host.frame(frame_ms);
+    host.key(keyIndex("Left Ctrl"), true);
+    host.key(keyIndex("A"), true);
+    _ = host.frame(frame_ms);
+    const view = &host.session.screens.find("ask").?.view;
+    try std.testing.expectEqualStrings("open sesame", view.fields.get(view.typing).?.edit.chosenText());
+    try std.testing.expectEqualStrings("", host.chosenText());
 }

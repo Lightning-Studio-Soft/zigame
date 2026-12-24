@@ -967,7 +967,7 @@ Running it produces `<Name>-setup.exe`; silent install and uninstall
 ## Web (`--web`)
 
 `zigame build <dir> --web` (`src/package/web.zig`) packages the game for a browser tab:
-`<out>/<Name>-web/` holds the page (`index.html`, `zigame.js`, `zigame-ui.js`, `zigame-touch.js`, `zigame-net.js`, `zigame-audio.js`,
+`<out>/<Name>-web/` holds the page (`index.html`, `zigame.js`, `zigame-ui.js`, `zigame-typing.js`, `zigame-touch.js`, `zigame-net.js`, `zigame-audio.js`,
 `zigame-webgpu.js`, `wgpu-layout.js` — embedded in the zigame binary), the design system's
 faces under `fonts/`, the game module `zigame.wasm` (the engine built for `wasm32-wasi` by
 `zig build web`, found by `--wasm`, `ZIGAME_WEB_WASM`, or `web/zigame.wasm` beside the zigame

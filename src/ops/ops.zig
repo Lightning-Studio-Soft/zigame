@@ -101,8 +101,16 @@ const harness_ops = @import("harness_ops.zig");
 const save_ops = @import("save_ops.zig");
 const settings_ops = @import("settings_ops.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
+const screen_check = @import("screen_check.zig");
 const screen_ops = @import("screen_ops.zig");
+const ui_ops = @import("ui_ops.zig");
+const question_ops = @import("question_ops.zig");
+const carry_ops = @import("carry_ops.zig");
+const window_ops = @import("window_ops.zig");
+const motion_ops = @import("motion_ops.zig");
+const language_ops = @import("language_ops.zig");
 const input_ops = @import("input_ops.zig");
+const typing_ops = @import("typing_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const physics_ops = @import("physics_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
@@ -183,6 +191,7 @@ const local_players = @import("../runtime/local_players.zig");
 const controller_ops = @import("controller_ops.zig");
 const ui = @import("../ui/mod.zig");
 const ui_validate = @import("../project/ui_validate.zig");
+const behaviour = @import("../project/behaviour.zig");
 const save_mod = @import("../save/save.zig");
 const save_paths = @import("../save/paths.zig");
 const manifest_engine_version = @import("../project/manifest.zig").engine_version;
@@ -728,11 +737,14 @@ pub const Session = struct {
     /// The project's UI theme (`project.json` -> `theme`), re-read by
     /// `set_theme`. Every widget's empty colour and -1 radius follows it.
     theme: ui.Theme = .{},
-    /// The project's `strings.json`, or an empty table when it has none.
+    /// The project's `strings.json`, or an empty table when it has none; the lines of the
+    /// language in force go before it.
     strings: ui.Table,
-    /// Scratch for one screen's layout, reused so a frame of UI costs no
-    /// allocation once warm.
-    ui_nodes: std.ArrayList(ui.layout.Node) = .empty,
+    /// The languages the game speaks (`ops/language_ops.zig`).
+    language: language_ops.State,
+    /// What the screens show and keep: the lists' tables, the fonts they are
+    /// measured with (`ops/ui_ops.zig`).
+    screen_state: ui_ops.State,
     /// A `quit_game` reaction row ran. `zigame run` closes its window; the
     /// editor stops play. Nothing here decides what closing means.
     quit_requested: bool = false,
@@ -1161,8 +1173,10 @@ pub const Session = struct {
             .seed = project.manifest().seed orelse default_seed,
             .input_map = readInputMap(allocator, &project),
             .screens = ui.Stack.init(allocator),
+            .screen_state = .init(allocator),
             .theme = readTheme(allocator, &project),
             .strings = readStrings(allocator, &project),
+            .language = .init(allocator),
             // The host's allocator: what a step records for the picture is
             // not the systems' allocation (docs/TESTING.md -> "What is counted").
             .motion = smooth_motion.Motion.init(allocator),
@@ -1308,6 +1322,8 @@ pub const Session = struct {
             scripts.cue_hook = .{ .ctx = self, .play = cue_ops.scriptPlay };
             // …and `zigame.ui.*` reaches the same screens the ops, the
             // reaction rows and the pause key do (docs/UI.md).
+            scripts.ui_tables = &self.screen_state.tables;
+            scripts.ui_lists_hook = .{ .ctx = self, .selected = ui_ops.scriptSelected, .act = ui_ops.scriptAct, .value = ui_ops.scriptValue, .setValue = ui_ops.scriptSetValue, .ask = question_ops.scriptAsk, .carried = carry_ops.forScript, .window = window_ops.forScript, .setWindow = window_ops.fromScript, .play = motion_ops.fromScript, .language = language_ops.forScript, .setLanguage = language_ops.fromScript, .words = language_ops.wordsForScript };
             scripts.screen_hook = .{
                 .ctx = self,
                 .show = scriptScreenShow,
@@ -1379,6 +1395,7 @@ pub const Session = struct {
         _ = package_ops.verifyOnOpen(self);
         // The person's edit trail in this copy, as the last session left it.
         edit_trail_ops.load(self);
+        language_ops.open(self);
         return self;
     }
 
@@ -1454,7 +1471,8 @@ pub const Session = struct {
         self.screens.deinit();
         subtitle_ops.deinit(self);
         self.strings.deinit();
-        self.ui_nodes.deinit(allocator);
+        self.language.deinit();
+        self.screen_state.deinit();
         self.event_log.deinit(allocator);
         self.motion.deinit();
         if (self.frame_history) |history| history.destroy(self.host_allocator);
@@ -1581,6 +1599,8 @@ pub const Session = struct {
     /// freeing it.
     pub fn setRecorder(self: *Session, recording: ?*harness.Replay) void {
         self.recorder = recording;
+        if (recording) |begun| window_ops.record(self, begun);
+        if (recording) |begun| language_ops.record(self, begun);
     }
 
     // ─── Result helpers ─────────────────────────────────────────────────
@@ -1686,6 +1706,16 @@ pub const Session = struct {
     pub const shownNanoseconds = tick_ops.shownNanoseconds;
     pub const sceneFade = tick_ops.sceneFade;
 
+    // The keyboard and a screen's text field: `typing_ops.zig`.
+    pub const isTyping = typing_ops.isTyping;
+    pub const isPadTyping = typing_ops.isPadTyping;
+    pub const typeText = typing_ops.typeText;
+    pub const keyTyped = typing_ops.keyTyped;
+    pub const composeText = typing_ops.composeText;
+    pub const caretRect = typing_ops.caretRect;
+    pub const chosenText = typing_ops.chosenText;
+    pub const useClipboard = typing_ops.useClipboard;
+
     // The players' input, the input map and rumble: `input_ops.zig`.
     pub const scriptInput = input_ops.scriptInput;
     pub const playerInput = input_ops.playerInput;
@@ -1703,6 +1733,7 @@ pub const Session = struct {
     pub const requestRumble = input_ops.requestRumble;
     pub const setHaptics = input_ops.setHaptics;
     pub const setVoice = read_aloud_ops.setVoice;
+    pub const setEdges = ui_ops.setEdges;
     pub const freeInputMap = input_ops.freeInputMap;
     pub const freeInputContexts = input_ops.freeInputContexts;
 
@@ -1727,6 +1758,7 @@ pub const Session = struct {
     pub const presentationNodes = screen_ops.presentationNodes;
     pub const freeScreens = screen_ops.freeScreens;
     pub const freeScreenLayout = screen_ops.freeScreenLayout;
+    pub const freeScreenCheck = screen_check.free;
 
     // The scripts' and behaviours' hooks: `script_ops.zig`.
     pub const scriptErrors = script_ops.scriptErrors;
@@ -1896,6 +1928,7 @@ pub const Session = struct {
         .hideScreen = screen_ops.opHideScreen,
         .getScreens = screen_ops.opGetScreens,
         .screenLayout = screen_ops.opScreenLayout,
+        .screenCheck = screen_check.opScreenCheck,
         .getTheme = settings_ops.opGetTheme,
         .listFonts = bundled_font_ops.opListFonts,
         .getWindowSettings = settings_ops.opGetWindowSettings,
@@ -2213,7 +2246,8 @@ pub const Session = struct {
         // The screens are judged separately, because they need what the generic
         // validator has no reason to know: the open world and the project's
         // strings table (`project/ui_validate.zig`).
-        parts[count] = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &self.strings);
+        const own_strings = self.strings.own();
+        parts[count] = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &own_strings);
         count += 1;
         // Native code: the last build's `path:line` errors, a system
         // failure, a stale build — reported, never built from here.
@@ -2435,14 +2469,17 @@ pub const Session = struct {
 /// The project's theme (`project.json` -> `theme`); the `clean` preset when
 /// the file does not say, which is what every project written before Phase 11
 /// gets (docs/UI.md).
-fn readTheme(allocator: Allocator, project: *const Project) ui.Theme {
-    const bytes = project.readFile(allocator, "project.json", 1 << 20) catch
-        return ui.theme.default();
-    defer allocator.free(bytes);
-    return ui.theme.fromManifestJson(allocator, bytes) catch |err| {
-        log.warn("project.json: theme not read ({s}); the default theme is in use", .{@errorName(err)});
-        return ui.theme.default();
-    };
+pub fn readTheme(allocator: Allocator, project: *const Project) ui.Theme {
+    const draws_as_written = behaviour.of(project.manifest()).screens_draw_as_written;
+    var theme = ui.theme.default();
+    theme.draws_as_written = draws_as_written;
+    if (project.readFile(allocator, "project.json", 1 << 20)) |bytes| {
+        defer allocator.free(bytes);
+        if (ui.theme.fromManifestJsonAs(allocator, bytes, draws_as_written)) |read| theme = read else |err| {
+            log.warn("project.json: theme not read ({s}); the default theme is in use", .{@errorName(err)});
+        }
+    } else |_| {}
+    return theme;
 }
 
 /// The project's `strings.json`, or an empty table. A project without one is
@@ -2703,6 +2740,8 @@ test {
     _ = @import("newer_files_tests.zig");
     // …and the screens under presses of a person's length, not one frame.
     _ = @import("screen_input_tests.zig");
+    // …and as many screens as a game needs, in layers (docs/UI.md -> "Layers").
+    _ = @import("screen_layers_tests.zig");
     // …and a scene load in a running game: which screens come back, and the
     // press that asked for the load spent (G1, G2).
     _ = @import("game_host_tests.zig");

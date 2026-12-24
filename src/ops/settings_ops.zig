@@ -7,6 +7,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
+const language_ops = @import("language_ops.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
 const editor_settings = @import("../project/editor_settings.zig");
 const tag_colors = @import("../project/tag_colors.zig");
@@ -407,6 +408,7 @@ pub fn opSetTheme(ctx: *anyopaque, request: api.SetThemeRequest) api.Error!void 
         const preset = ui.theme.preset(name) orelse
             return fail("set_theme: no preset called", name, error.InvalidField);
         next = ui.theme.fromJson(preset.json) catch return error.OutOfMemory;
+        next.draws_as_written = self.theme.draws_as_written;
     }
     if (request.json) |object| {
         // An overlay, not a replacement: the object names only what changes.
@@ -435,11 +437,24 @@ pub fn opSetTheme(ctx: *anyopaque, request: api.SetThemeRequest) api.Error!void 
     self.theme = next;
 }
 
-/// `get_strings`: every line of `strings.json`.
-pub fn opGetStrings(ctx: *anyopaque, allocator: Allocator) api.Error![]api.StringEntry {
+/// `get_strings`: every line of `strings.json`; with a language, that one's lines, and an
+/// empty one for each it does not have yet.
+pub fn opGetStrings(ctx: *anyopaque, allocator: Allocator, language: []const u8) api.Error![]api.StringEntry {
     const self = from(ctx);
-    const rows = self.strings.rows();
-    var out = try allocator.alloc(api.StringEntry, rows.len);
+    var lines = try tableOf(self, "get_strings", language);
+    defer if (lines) |*other| other.deinit();
+    const other = if (lines) |*table| table else return copyStrings(allocator, self.strings.rows(), &.{});
+    var missing: std.ArrayList(ui.strings.Entry) = .empty;
+    defer missing.deinit(self.allocator);
+    for (self.strings.rows()) |row| {
+        if (ui.languages.isAbout(row.key) or other.find(row.key) != null) continue;
+        try missing.append(self.allocator, .{ .key = row.key, .value = "" });
+    }
+    return copyStrings(allocator, other.rows(), missing.items);
+}
+
+fn copyStrings(allocator: Allocator, rows: []const ui.strings.Entry, more: []const ui.strings.Entry) api.Error![]api.StringEntry {
+    var out = try allocator.alloc(api.StringEntry, rows.len + more.len);
     var filled: usize = 0;
     errdefer {
         for (out[0..filled]) |row| {
@@ -448,14 +463,69 @@ pub fn opGetStrings(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Strin
         }
         allocator.free(out);
     }
-    for (rows, 0..) |row, index| {
-        out[index] = .{
-            .key = try allocator.dupe(u8, row.key),
-            .value = try allocator.dupe(u8, row.value),
-        };
-        filled = index + 1;
-    }
+    for ([_][]const ui.strings.Entry{ rows, more }) |part| for (part) |row| {
+        const key = try allocator.dupe(u8, row.key);
+        errdefer allocator.free(key);
+        out[filled] = .{ .key = key, .value = try allocator.dupe(u8, row.value) };
+        filled += 1;
+    };
     return out;
+}
+
+/// The file `set_string` writes and `get_strings` reads for a language. Null, and nothing
+/// said, for the game's own.
+fn languageFile(self: *Session, comptime what: []const u8, language: []const u8, buffer: *[ui.languages.max_file_len]u8) api.Error!?[]const u8 {
+    if (language.len == 0) return null;
+    const tag = ui.languages.Tag.of(language) orelse return fail(what ++ ": no language is called that; name it as machines do, like de, pt-BR or zh-Hans", language, error.InvalidField);
+    if (self.language.known.own.tag.is(language)) return null;
+    // One that is there keeps the letters it is written with.
+    const known = self.language.known.find(language);
+    return ui.languages.fileOf(if (known) |one| &one.tag else &tag, buffer);
+}
+
+/// The lines of a language as its file has them, none when there is no such file; null is
+/// the game's own table. The caller frees it.
+fn tableOf(self: *Session, comptime what: []const u8, language: []const u8) api.Error!?ui.Table {
+    var buffer: [ui.languages.max_file_len]u8 = undefined;
+    const file = try languageFile(self, what, language, &buffer) orelse return null;
+    const bytes = self.project.readFile(self.allocator, file, 1 << 20) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound => return ui.strings.empty(self.allocator),
+        else => return fail(what ++ ": not read", @errorName(err), error.IoFailed),
+    };
+    defer self.allocator.free(bytes);
+    if (std.mem.trim(u8, bytes, " \t\r\n").len == 0) return ui.strings.empty(self.allocator);
+    return ui.strings.fromJson(self.allocator, bytes) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NewerFile => newer_file.refused(self.allocator, what, .strings, file, bytes),
+        error.NotJson => fail(what ++ ": the file does not load, and writing it would lose its other lines. Fix it first", file, error.InvalidJson),
+    };
+}
+
+/// One line of another language's table, and the file with it.
+fn setStringIn(self: *Session, request: api.SetStringRequest, table: *ui.Table) api.Error!void {
+    var buffer: [ui.languages.max_file_len]u8 = undefined;
+    const file = (try languageFile(self, "set_string", request.language, &buffer)).?;
+    if (request.remove) {
+        _ = table.remove(request.key);
+    } else {
+        table.set(request.key, request.value) catch return error.OutOfMemory;
+    }
+    try writeStrings(self, table, file);
+    if (language_ops.onFileChanged(self, file)) |err| return fail("set_string", @errorName(err), error.IoFailed);
+}
+
+fn writeStrings(self: *Session, table: *const ui.Table, file: []const u8) api.Error!void {
+    var out: std.Io.Writer.Allocating = .init(self.allocator);
+    defer out.deinit();
+    ui.strings.writeJson(table, &out.writer) catch return error.OutOfMemory;
+    // The engine's own write: not to come back as a hand edit.
+    hot_reload_ops.beforeOwnWrite(self, file);
+    self.project.writeFile(file, out.written()) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return fail("set_string", @errorName(err), error.IoFailed),
+    };
+    hot_reload_ops.afterOwnWrite(self, file);
 }
 
 /// Free a `get_strings` result.
@@ -490,22 +560,19 @@ pub fn opSetString(ctx: *anyopaque, request: api.SetStringRequest) api.Error!voi
     const self = from(ctx);
     if (request.key.len == 0) return fail("set_string", "no key", error.InvalidField);
     if (request.key.len > ui.strings.max_key_len) return fail("set_string: key too long", request.key, error.InvalidField);
+    if (try tableOf(self, "set_string", request.language)) |other| {
+        var table = other;
+        defer table.deinit();
+        return setStringIn(self, request, &table);
+    }
     try checkStringsReadable(self);
     if (request.remove) {
         _ = self.strings.remove(request.key);
     } else {
         self.strings.set(request.key, request.value) catch return error.OutOfMemory;
     }
-    var out: std.Io.Writer.Allocating = .init(self.allocator);
-    defer out.deinit();
-    ui.strings.writeJson(&self.strings, &out.writer) catch return error.OutOfMemory;
-    // The engine's own write: not to come back as a hand edit.
-    hot_reload_ops.beforeOwnWrite(self, ui.strings.file_name);
-    self.project.writeFile(ui.strings.file_name, out.written()) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("set_string", @errorName(err), error.IoFailed),
-    };
-    hot_reload_ops.afterOwnWrite(self, ui.strings.file_name);
+    try writeStrings(self, &self.strings, ui.strings.file_name);
+    if (ui.languages.isAbout(request.key)) language_ops.onOwnChanged(self);
 }
 
 // ─── Signing (docs/PACKAGING.md -> "Signing and what players see") ──

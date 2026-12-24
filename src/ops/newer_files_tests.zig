@@ -10,6 +10,7 @@ const formats = @import("../project/formats.zig");
 const old_files = @import("old_files_tests.zig");
 const ops_mod = @import("ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const language_ops = @import("language_ops.zig");
 const tripo_ops = @import("tripo_ops.zig");
 const log = @import("../util/log.zig");
 const manifest = @import("../project/manifest.zig");
@@ -59,6 +60,7 @@ const places = [_]Place{
     .{ .which = .baseline, .path = "bench/baseline.json", .tell = compare, .write = writeABaseline },
     .{ .which = .baseline, .path = "bench/baseline.json", .tell = compare, .write = writeABaselineByCommand },
     .{ .which = .strings, .path = "strings.json", .tell = openAgain, .also = refuseALine, .write = setALine },
+    .{ .which = .strings, .path = "strings.de.json", .tell = speakGerman, .also = refuseAGermanLine, .write = setAGermanLine },
     .{ .which = .prompts, .path = "prompts.json", .tell = diagnosePrompts },
     .{ .which = .credits, .path = "credits.json", .tell = parsed(credits.Diag, credits.parse), .write = creditSomebody },
     .{ .which = .material, .path = "assets/kept.json", .tell = parsed(material_file.Diag, material_file.parse) },
@@ -120,6 +122,11 @@ fn writeABaselineByCommand(session: *Session, path: []const u8) !void {
 fn setALine(session: *Session, path: []const u8) !void {
     _ = path;
     try session.ops().setString(.{ .key = "kept", .value = "Kept" });
+}
+
+fn setAGermanLine(session: *Session, path: []const u8) !void {
+    _ = path;
+    try session.ops().setString(.{ .key = "kept", .value = "Behalten", .language = "de" });
 }
 
 fn creditSomebody(session: *Session, path: []const u8) !void {
@@ -232,6 +239,19 @@ fn openAgain(arena: Allocator, session: *Session, path: []const u8) ![]const u8 
 
 fn refuseALine(arena: Allocator, session: *Session, path: []const u8) ![]const u8 {
     if (setALine(session, path)) |_| return error.Taken else |_| return logged(arena);
+}
+
+/// Those of another language, when somebody asks for it.
+fn speakGerman(arena: Allocator, session: *Session, path: []const u8) ![]const u8 {
+    _ = path;
+    const again = try Session.open(allocator, std.testing.io, session.project.root);
+    defer again.deinit();
+    if (!language_ops.choose(again, "de")) return error.NoSuchLanguage;
+    return logged(arena);
+}
+
+fn refuseAGermanLine(arena: Allocator, session: *Session, path: []const u8) ![]const u8 {
+    if (setAGermanLine(session, path)) |_| return error.Taken else |_| return logged(arena);
 }
 
 fn diagnosePrompts(arena: Allocator, session: *Session, path: []const u8) ![]const u8 {

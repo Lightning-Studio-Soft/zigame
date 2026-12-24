@@ -8,6 +8,10 @@ const std = @import("std");
 pub const max_name_len: usize = 31;
 /// Keys tracked at once; unknown keys past this are ignored (`error.TooManyKeys`).
 pub const max_keys: usize = 96;
+/// Notches the mouse's wheel turned since the last frame: more than 0 is away
+/// from the person.
+pub const wheel_axis = "MouseWheel";
+
 /// Named axes tracked at once: the most a host has of its own
 /// (`runtime/input_map.zig`), and an ordinary game's four.
 pub const max_axes: usize = 18;
@@ -33,12 +37,19 @@ pub const KeyState = struct {
     /// while the action was down (`latchAction`): it then reads as UP until the
     /// raw input behind it is let go, so the press a menu consumed is never
     /// also the game's — the A that pressed Resume is not a jump on the next
-    /// frame (docs/UI.md -> "Pausing and capturing"). Actions only.
+    /// frame (docs/UI.md -> "Pausing and capturing"). A key a window over the
+    /// running game took is latched the same way (`latchKey`), and keeps saying
+    /// in `down` whether it is held.
     latched: bool = false,
 
     /// The key's name as the host set it.
     pub fn slice(self: *const KeyState) []const u8 {
         return self.name[0..self.len];
+    }
+
+    /// Whether the game sees the key down.
+    fn reads(self: *const KeyState) bool {
+        return self.down and !self.latched;
     }
 };
 
@@ -107,6 +118,21 @@ pub const InputSnapshot = struct {
     pub fn setKey(self: *InputSnapshot, name: []const u8, down: bool) Error!void {
         const state = try self.ensureKey(name);
         state.down = down;
+        if (!down) state.latched = false;
+    }
+
+    /// **Hand a key that is held to a screen** (docs/UI.md -> "Windows over a
+    /// running game"): it reads as up from here on and stays up until it is let
+    /// go, for everyone but `isHeld`. A key that is not down is left alone.
+    pub fn latchKey(self: *InputSnapshot, name: []const u8) void {
+        const state = self.findState(.keys, name) orelse return;
+        if (state.down) state.latched = true;
+    }
+
+    /// Whether the key is down, whoever has it: what a screen reads.
+    pub fn isHeld(self: *const InputSnapshot, name: []const u8) bool {
+        const state = self.find(name) orelse return false;
+        return state.down;
     }
 
     /// Set whether a named ACTION is down. The session calls it once per
@@ -234,20 +260,39 @@ pub const InputSnapshot = struct {
     /// Whether the key is held right now.
     pub fn isDown(self: *const InputSnapshot, name: []const u8) bool {
         const state = self.find(name) orelse return false;
-        return state.down;
+        return state.reads();
     }
 
     /// Whether the key went down this frame.
     pub fn pressed(self: *const InputSnapshot, name: []const u8) bool {
         const state = self.find(name) orelse return false;
-        return state.down and !state.was_down;
+        return state.reads() and !state.was_down;
     }
 
     /// Whether the key came up this frame.
     pub fn released(self: *const InputSnapshot, name: []const u8) bool {
         const state = self.find(name) orelse return false;
-        return !state.down and state.was_down;
+        return !state.reads() and state.was_down;
     }
+
+    /// Every key and button this snapshot has heard of, held or not.
+    pub fn keyRows(self: *const InputSnapshot) KeyRows {
+        return .{ .tables = .{ self.keys[0..self.key_count], self.more.keys[0..self.more_keys] } };
+    }
+
+    pub const KeyRows = struct {
+        tables: [2][]const KeyState,
+
+        pub fn next(self: *KeyRows) ?*const KeyState {
+            for (&self.tables) |*table| {
+                if (table.len == 0) continue;
+                const row = &table.*[0];
+                table.* = table.*[1..];
+                return row;
+            }
+            return null;
+        }
+    };
 
     /// The axis value, or 0 when the host never set it.
     pub fn axis(self: *const InputSnapshot, name: []const u8) f32 {
@@ -255,11 +300,14 @@ pub const InputSnapshot = struct {
         return entry.value;
     }
 
-    /// End the frame: this frame's held state becomes the previous one. The
-    /// runtime calls it at the end of `update`; hosts never need to.
+    /// End the frame: this frame's held state becomes the previous one, and what
+    /// the wheel turned has been read (a host feeds it once for every step its
+    /// frame owes, and two steps would turn it twice). The runtime calls it at the
+    /// end of `update`; hosts never need to.
     pub fn endFrame(self: *InputSnapshot) void {
-        for (self.keys[0..self.key_count]) |*state| state.was_down = state.down;
-        for (self.more.keys[0..self.more_keys]) |*state| state.was_down = state.down;
+        if (self.findAxis(wheel_axis)) |turned| turned.value = 0;
+        for (self.keys[0..self.key_count]) |*state| state.was_down = state.reads();
+        for (self.more.keys[0..self.more_keys]) |*state| state.was_down = state.reads();
         for (self.actions[0..self.action_count]) |*state| state.was_down = state.down;
         for (self.more.actions[0..self.more_actions]) |*state| state.was_down = state.down;
     }
@@ -279,9 +327,11 @@ pub const InputSnapshot = struct {
         for ([_][]const KeyState{ before.keys[0..before.key_count], before.more.keys[0..before.more_keys] }) |table| {
             for (table) |*state| {
                 if (!state.down) continue;
+                const latched = state.latched;
                 const kept = self.ensureKey(state.slice()) catch continue;
                 kept.down = true;
-                kept.was_down = true;
+                kept.latched = latched;
+                kept.was_down = !latched;
             }
         }
         for ([_][]const KeyState{ before.actions[0..before.action_count], before.more.actions[0..before.more_actions] }) |table| {

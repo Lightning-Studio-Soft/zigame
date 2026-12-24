@@ -503,7 +503,7 @@ pub const PreviewScene = struct {
         const overlay = self.overlay orelse return;
         self.session.ui_width = width;
         self.session.ui_height = height;
-        @import("../gpu/screen_overlay.zig").draw(self.session, overlay, view, width, height);
+        @import("../gpu/screen_overlay.zig").draw(self.session, overlay, &self.renderer, view, width, height);
     }
 
     /// The overlay bar's HUD button.

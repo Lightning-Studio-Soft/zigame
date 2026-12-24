@@ -323,7 +323,8 @@ editor turns the switch on.
 
 ## What a recording holds
 
-A `.replay` holds what was pressed, frame by frame. The `.replay.perf.json` beside it (docs/TESTING.md →
+A `.replay` holds what was pressed, frame by frame, and what was typed into the game's own fields, a
+password's letters too. The `.replay.perf.json` beside it (docs/TESTING.md →
 "The last ten minutes") holds what those frames took, how long other programs had the processor in
 them (never which programs), the names of the scripts, levels and assets behind the slow ones, and the
 machine: the operating system, the processor, the graphics card and its driver. Both are plain files in

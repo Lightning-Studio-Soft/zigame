@@ -20,9 +20,13 @@
 //! about any non-deterministic bug.
 const std = @import("std");
 const input_mod = @import("input.zig");
+const input_map = @import("../runtime/input_map.zig");
 const formats = @import("../project/formats.zig");
-const HostInput = @import("../runtime/input_map.zig").HostInput;
 const json_depth = @import("../util/json_depth.zig");
+const Edges = @import("../ui/edges.zig").Edges;
+const Tag = @import("../ui/languages.zig").Tag;
+const WindowPlaces = @import("../ui/window_places.zig").WindowPlaces;
+const HostInput = input_map.HostInput;
 
 const Allocator = std.mem.Allocator;
 
@@ -40,8 +44,9 @@ pub const max_name_len = input_mod.max_name_len;
 /// Largest `.replay` file `parse` accepts (a 10-minute session is far smaller).
 pub const max_bytes: usize = 32 * 1024 * 1024;
 
-/// The screen stack supports four simultaneously shown screens.
-pub const max_initial_screens = 4;
+/// How many screens a header may say were up at the start: as many as can be
+/// (`ui/stack.zig` `max_shown`; `ops/screen_ops.zig` holds the two together).
+pub const max_initial_screens = 64;
 
 pub const Header = struct {
     /// Project name, for the human reading the file.
@@ -77,6 +82,15 @@ pub const Header = struct {
     /// read an option, and the settings page shown their keys. Empty, and not
     /// written, when they had changed nothing.
     player_settings: []const u8 = "",
+    /// Where the player had put the game's windows, which says what a press in them is
+    /// on; not written when none was moved.
+    windows: WindowPlaces = .{},
+    /// What of the player's window was not to be used, which says where a widget that
+    /// keeps clear of that stands; not written when it was nothing.
+    edges: Edges = .{},
+    /// The language the game spoke, for a longer line moves what is pressed; null, and not
+    /// written, for the game's own.
+    language: ?Tag = null,
 };
 
 /// One row: an injected input, a digest checkpoint, or both.
@@ -96,6 +110,8 @@ pub const Entry = struct {
     digest: ?u64 = null,
     /// A host resize, applied before the inputs on this frame.
     viewport: ?[2]u32 = null,
+    /// The same for what of the window is not to be used: a phone that was turned round.
+    edges: ?Edges = null,
     /// The player slot the input is for, from 1 (docs/NETWORKING.md →
     /// "Players"). Written only when it is not 1, so a one-player recording is
     /// the file it always was, and a file from before players existed reads
@@ -162,6 +178,7 @@ pub const Replay = struct {
     held: std.ArrayList(Entry) = .empty,
     /// The session put the players' settings in the header (`player_ops.noteSettings`).
     settings_noted: bool = false,
+    recorded_edges: ?Edges = null,
 
     /// An empty recording with `header` (its strings are copied).
     pub fn init(allocator: Allocator, header: Header) error{OutOfMemory}!Replay {
@@ -190,6 +207,9 @@ pub const Replay = struct {
                 .local_players = header.local_players,
                 .actions = header.actions,
                 .player_settings = slice(owned, settings),
+                .windows = header.windows,
+                .edges = header.edges,
+                .language = header.language,
             },
             .header_storage = owned,
         };
@@ -202,9 +222,18 @@ pub const Replay = struct {
         self.* = undefined;
     }
 
-    /// Record one injected input at `frame`.
+    /// Record one injected input at `frame`. A text longer than a row holds is as
+    /// many rows as it takes, in order.
     pub fn addInput(self: *Replay, frame: u64, request: input_mod.Request) error{OutOfMemory}!void {
-        try self.entries.append(self.allocator, Entry.fromRequest(frame, request));
+        var row = request;
+        var rest = request.name;
+        while (request.kind == .text and rest.len > max_name_len) {
+            row.name = wholeLetters(rest);
+            try self.entries.append(self.allocator, Entry.fromRequest(frame, row));
+            rest = rest[row.name.len..];
+        }
+        row.name = rest;
+        try self.entries.append(self.allocator, Entry.fromRequest(frame, row));
     }
 
     /// Record the state digest at `frame` (a checkpoint a replay verifies).
@@ -238,6 +267,14 @@ pub const Replay = struct {
                 try self.addInput(frame, .{ .kind = .gamepad_axis, .name = axis.slice(), .phase = .hold, .value = axis.value, .player = player });
         }
         previous.* = current.*;
+        // A turn of the wheel is one step's, however many the host's frame owed
+        // (`InputSnapshot.endFrame`): the row after it says so, and the same turn
+        // again is another one.
+        for (previous.axes[0..previous.axis_count]) |*axis| {
+            if (axis.value == 0 or !std.mem.eql(u8, axis.slice(), input_map.mouse_wheel_axis)) continue;
+            try self.addInput(frame + 1, .{ .kind = .gamepad_axis, .name = input_map.mouse_wheel_axis, .phase = .hold, .value = 0, .player = player });
+            axis.value = 0;
+        }
     }
 
     /// Record what one action of a player reads at `frame`, when it is not what
@@ -296,6 +333,17 @@ pub const Replay = struct {
         self.recorded_viewport = size;
     }
 
+    /// `recordViewport` for what of the window is not to be used.
+    pub fn recordEdges(self: *Replay, frame: u64, edges: Edges) error{OutOfMemory}!void {
+        const previous = self.recorded_edges orelse self.header.edges;
+        self.recorded_edges = edges;
+        if (frame == 0) {
+            self.header.edges = edges;
+        } else if (!std.meta.eql(previous, edges)) {
+            try self.entries.append(self.allocator, .{ .frame = frame, .edges = edges });
+        }
+    }
+
     /// Rows on exactly `frame`, in the order they were recorded.
     pub fn entriesAt(self: *const Replay, frame: u64, out: []Entry) []Entry {
         var found: usize = 0;
@@ -351,6 +399,18 @@ pub const Replay = struct {
             try out.objectField("player_settings");
             try out.print("{s}", .{self.header.player_settings});
         }
+        if (!self.header.windows.isEmpty()) {
+            try out.objectField("windows");
+            try self.header.windows.write(&out);
+        }
+        if (!self.header.edges.areNone()) {
+            try out.objectField("edges");
+            try self.header.edges.write(&out);
+        }
+        if (self.header.language) |*tag| {
+            try out.objectField("language");
+            try out.write(tag.get());
+        }
         try out.endObject();
         try writer.writeByte('\n');
 
@@ -363,6 +423,10 @@ pub const Replay = struct {
                 try row.objectField("viewport");
                 try row.write(size);
             }
+            if (entry.edges) |edges| {
+                try row.objectField("edges");
+                try edges.write(&row);
+            }
             if (entry.has_input and entry.player != 1) {
                 try row.objectField("player");
                 try row.write(entry.player);
@@ -372,6 +436,9 @@ pub const Replay = struct {
                 try row.write(@tagName(entry.kind));
                 try row.objectField("name");
                 try row.write(entry.name());
+            }
+            // What is typed is there at once and is never let go.
+            if (entry.has_input and entry.kind != .text) {
                 try row.objectField("phase");
                 try row.write(@tagName(entry.phase));
                 if (entry.kind == .mouse_move or entry.kind == .mouse_button) {
@@ -438,15 +505,19 @@ pub fn parse(allocator: Allocator, text: []const u8) ParseError!Replay {
         if (row.value != .object) return error.Malformed;
         const object = row.value.object;
         var entry = Entry{ .frame = @intCast(@max(0, getInteger(object, "frame") orelse 0)) };
+        // What a row written by hand has too much of: rows of their own.
+        var more_text: []const u8 = "";
         if (object.get("viewport")) |size| entry.viewport = try parseViewport(size);
+        if (object.get("edges")) |edges| entry.edges = Edges.read(edges) orelse return error.Malformed;
         if (object.get("kind")) |kind_value| {
             if (kind_value != .string) return error.Malformed;
             entry.kind = std.meta.stringToEnum(input_mod.Kind, kind_value.string) orelse return error.Malformed;
             entry.has_input = true;
             const name_text = getString(object, "name") orelse "";
-            const len = @min(name_text.len, max_name_len);
+            const len = if (entry.kind == .text) wholeLetters(name_text).len else @min(name_text.len, max_name_len);
             @memcpy(entry.name_buffer[0..len], name_text[0..len]);
             entry.name_len = @intCast(len);
+            if (entry.kind == .text) more_text = name_text[len..];
             if (getString(object, "phase")) |phase_text| {
                 entry.phase = std.meta.stringToEnum(input_mod.Phase, phase_text) orelse return error.Malformed;
             }
@@ -475,8 +546,18 @@ pub fn parse(allocator: Allocator, text: []const u8) ParseError!Replay {
         }
         replay.entries.append(allocator, entry) catch return error.OutOfMemory;
         if (entry.viewport) |size| replay.recorded_viewport = size;
+        if (entry.edges) |edges| replay.recorded_edges = edges;
+        if (more_text.len != 0) try replay.addInput(entry.frame, .{ .kind = .text, .name = more_text, .player = entry.player });
     }
     return replay;
+}
+
+/// As much of the beginning of `text` as one row holds, cut between two characters.
+fn wholeLetters(text: []const u8) []const u8 {
+    if (text.len <= max_name_len) return text;
+    var end: usize = max_name_len;
+    while (end > max_name_len - 4 and text[end] & 0xC0 == 0x80) end -= 1;
+    return text[0..end];
 }
 
 /// Parse only the header line — what a **list** of replay files shows. The rows
@@ -570,6 +651,9 @@ fn headerFromLine(allocator: Allocator, header_line: []const u8, written: *u32) 
         .screens = screens,
         .local_players = @intCast(std.math.clamp(getInteger(header_object, "local_players") orelse 0, 0, input_mod.max_players)),
         .actions = if (header_object.get("actions")) |flag| flag == .bool and flag.bool else false,
+        .windows = if (header_object.get("windows")) |windows| .read(windows) else .{},
+        .edges = if (header_object.get("edges")) |edges| Edges.read(edges) orelse return error.Malformed else .{},
+        .language = if (getString(header_object, "language")) |text| Tag.of(text) orelse return error.Malformed else null,
     });
 }
 

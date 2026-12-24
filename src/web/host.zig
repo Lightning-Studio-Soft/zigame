@@ -88,6 +88,7 @@ export fn zigame_web_start(width: u32, height: u32) i32 {
         }
         break :blk null;
     };
+    if (view) |canvas| host.?.pictures = canvas.models.pictures();
     return 0;
 }
 
@@ -142,6 +143,54 @@ export fn zigame_web_pointer(x: f32, y: f32, buttons: u32) void {
     const live = &(host orelse return);
     live.pointerAt(x, y, buttons);
 }
+
+/// The wheel turned `notches` over the canvas since the last call: more than 0
+/// is away from the person. A turn between two frames still reaches one step.
+export fn zigame_web_wheel(notches: f32) void {
+    const live = &(host orelse return);
+    live.wheelTurned(notches);
+}
+
+/// Where the page puts a text before `zigame_web_text` and `zigame_web_compose`:
+/// `zigame_web_text_room` bytes of UTF-8.
+export fn zigame_web_text_block() [*]u8 {
+    return &text_block;
+}
+
+export fn zigame_web_text_room() u32 {
+    return text_block.len;
+}
+
+/// The first `len` bytes of the block were typed or pasted: they go into the field
+/// that is typed in (`typing` in the document of `zigame_web_ui`).
+export fn zigame_web_text(len: u32) void {
+    const live = &(host orelse return);
+    live.typeText(text_block[0..@min(len, text_block.len)]);
+}
+
+/// …are what the browser's input method has so far, of which `length` characters
+/// from `start` are being chosen. 0 bytes when it is done.
+export fn zigame_web_compose(len: u32, start: u32, length: u32) void {
+    const live = &(host orelse return);
+    live.composeText(text_block[0..@min(len, text_block.len)], start, length);
+}
+
+/// What is chosen in the field, for the page to copy: a pointer into the module's
+/// memory, valid until the next call; 0 when it is nothing, or a password's.
+/// `zigame_web_chosen_len` is its length.
+export fn zigame_web_chosen() ?[*]const u8 {
+    const live = &(host orelse return null);
+    const text = live.chosenText();
+    chosen_len = @intCast(text.len);
+    return if (text.len == 0) null else text.ptr;
+}
+
+export fn zigame_web_chosen_len() u32 {
+    return chosen_len;
+}
+
+var text_block: [16 * 1024]u8 = undefined;
+var chosen_len: u32 = 0;
 
 /// Pad `pad` (0-3) this frame: `buttons` bit `i` is Standard Gamepad button
 /// `i`; sticks `-1 … 1` (down positive), triggers `0 … 1`. Report every
@@ -222,6 +271,14 @@ export fn zigame_web_ui_len() u32 {
 
 var ui_len: u32 = 0;
 
+/// Put one picture of a 3D model on the screens, by its number in that document (the first of
+/// a widget's `model`), into the canvas `#zigame-models`, where the page copies it from before
+/// its task ends (docs/WEB.md -> "3D models on the screens"). 0 when there is none.
+export fn zigame_web_model(picture: u32) u32 {
+    const canvas = view orelse return 0;
+    return @intFromBool(canvas.models.show(picture));
+}
+
 /// A finger is (`down` != 0) or is no longer on the game's picture (`place`
 /// 0) or on its touch controls (1): a prompt then shows what is on the glass.
 /// The first call says this screen can be touched, which the player's own
@@ -293,6 +350,29 @@ export fn zigame_web_resize(width: u32, height: u32) void {
     const live = &(host orelse return);
     live.resize(width, height);
     if (view) |canvas| canvas.resize(width, height);
+}
+
+/// What of the canvas is under a phone's notch or its home bar, from its left, top, right
+/// and bottom, in physical pixels (docs/UI.md -> "Every window"). The page says it again
+/// whenever the canvas is another size or the phone is turned.
+export fn zigame_web_edges(left: f32, top: f32, right: f32, bottom: f32) void {
+    const live = &(host orelse return);
+    live.session.setEdges(.{ left, top, right, bottom });
+}
+
+/// Which languages the person reads, the first one first (`navigator.languages`), as `len`
+/// bytes in `zigame_web_text_block`: what a game that speaks several begins in for a player
+/// who has not chosen one (docs/UI.md -> "In more than one language").
+export fn zigame_web_languages(len: u32) void {
+    const live = &(host orelse return);
+    live.languages(text_block[0..@min(len, text_block.len)]);
+}
+
+/// Whether the person's system asks for less movement (`prefers-reduced-motion`): what a
+/// player who has chosen nothing in the game gets (docs/UI.md -> "Movement").
+export fn zigame_web_less_motion(is_less: u32) void {
+    const live = &(host orelse return);
+    live.lessMotion(is_less != 0);
 }
 
 /// The state digest right now — equal to what a native `zigame run --replay

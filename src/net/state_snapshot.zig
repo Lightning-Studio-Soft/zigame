@@ -26,11 +26,13 @@
 //! asks where a garment is gets no answer (`Cloths.for_show`). Only a floating
 //! origin that goes back takes it along (`procgen_ops.originWentBack`).
 //!
-//! Not carried, and said so here: the screens stack (a screen the game shows
-//! or hides, which both peers do from the same inputs, or a menu of this
-//! person's own, which is no part of the match), the event trace and
-//! the perf timings (a rollback's re-simulated frames are in them, which is
-//! the truth), and the audio mixer (output only).
+//! **The screens the game shows go back** (`ui/stack.zig` → `Moment`): which are
+//! up, for one may stop the world. What is on them does not, nor does a menu
+//! of this person's own, which is no part of the match.
+//!
+//! Not carried, and said so here: the event trace and the perf timings (a
+//! rollback's re-simulated frames are in them, which is the truth), and the
+//! audio mixer (output only).
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
 const world_snapshot = @import("../ecs/world_snapshot.zig");
@@ -47,6 +49,7 @@ const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const crowd_ops = @import("../ops/crowd_ops.zig");
 const subtitle_ops = @import("../ops/subtitle_ops.zig");
 const input_ops = @import("../ops/input_ops.zig");
+const ui = @import("../ui/mod.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -104,6 +107,8 @@ pub const StateSnapshot = struct {
     level: gameflow_ops.Moment,
     /// What was on the screen in words, and still to come.
     words: subtitle_ops.Moment,
+    /// The screens that were up.
+    screens: ui.stack.Moment = .{},
     /// What this frame said and the next frame's reaction rows hear.
     waiting: []event_bus.Event = &.{},
     /// The number each slot's next action takes: it is in its seed.
@@ -154,6 +159,8 @@ pub const StateSnapshot = struct {
         errdefer self.level.deinit(allocator);
         self.words = try .of(allocator, session);
         errdefer self.words.deinit(allocator);
+        self.screens = try session.screens.save();
+        errdefer session.screens.forget(&self.screens);
         if (session.crowds.count() > 0) {
             self.crowds = session.crowds.serialize(allocator) catch return error.OutOfMemory;
         }
@@ -195,6 +202,7 @@ pub const StateSnapshot = struct {
         self.edit_marks.deinit(session, allocator);
         self.level.deinit(allocator);
         self.words.deinit(allocator);
+        session.screens.forget(&self.screens);
         if (self.lua) |*lua| {
             if (session.scripts) |scripts| lua.deinit(scripts);
         }
@@ -219,6 +227,7 @@ pub const StateSnapshot = struct {
         };
         try gameflow_ops.goBack(session, &self.level);
         try subtitle_ops.goBack(session, &self.words);
+        try session.screens.goBack(&self.screens);
         if (self.lua) |*lua| {
             if (session.scripts) |scripts| try lua.restore(scripts);
         }
@@ -327,5 +336,6 @@ test {
     _ = @import("state_snapshot_tests.zig");
     _ = @import("rollback_ground_tests.zig");
     _ = @import("rollback_level_tests.zig");
+    _ = @import("rollback_screens_tests.zig");
     _ = @import("rollback_tour_tests.zig");
 }

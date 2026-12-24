@@ -69,7 +69,14 @@ pub fn has(line: []const u8) bool {
     return false;
 }
 
-const Read = struct { picture: Picture, len: usize };
+/// A picture and how many bytes of the line it is.
+pub const Read = struct { picture: Picture, len: usize };
+
+/// The picture `line` begins with, if it begins with one.
+pub fn first(line: []const u8) ?Read {
+    if (line.len == 0 or line[0] != lead_byte) return null;
+    return read(line);
+}
 
 /// The picture `line` begins with. Null for anything else, so a private
 /// character that is none of ours (an icon in a project's own font) stays one.

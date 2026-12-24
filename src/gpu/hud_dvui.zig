@@ -43,6 +43,9 @@ const mip_chain = @import("../assets/mip_chain.zig");
 const components = @import("../components/mod.zig");
 const project_fonts = @import("../project/fonts.zig");
 const text_outline = @import("text_outline.zig");
+const paint = @import("paint.zig");
+const marks = @import("../ui/marks.zig");
+const ModelViews = @import("model_views.zig").ModelViews;
 
 const log = @import("../util/log.zig").scoped(.hud);
 
@@ -99,8 +102,18 @@ pub const HudOverlay = struct {
     /// How many times an `Image` file was read from disk (the test seam: a
     /// still screen reads each file once, not once a frame).
     image_reads: u64 = 0,
+    /// Whether Hebrew and Arabic `Label`s are read from the right; a host says so
+    /// (`Theme.draws_as_written`).
+    turns_words: bool = true,
+    /// The pictures of the 3D models on the screens: `prepare` them before the nodes
+    /// that show them are drawn.
+    models: ModelViews,
+    /// Those that are painted in this frame, as textures of dvui's.
+    lent: std.ArrayList(Lent) = .empty,
     /// A player's own change of the colours, made when one is first asked for.
     colors: ?ColorPass = null,
+
+    const Lent = struct { picture: u32, texture: dvui.Texture };
 
     /// Create the overlay on `device`. `target_format` must be the format of
     /// every view later passed to `draw`. `init_design_system` asks for
@@ -142,6 +155,7 @@ pub const HudOverlay = struct {
             .platform = undefined,
             .renderer = undefined,
             .win = undefined,
+            .models = .init(allocator, device, queue),
         };
 
         self.platform = dvui.backend.init(allocator, window, 1.0);
@@ -180,6 +194,8 @@ pub const HudOverlay = struct {
             self.allocator.free(entry.key_ptr.*);
         }
         self.images.deinit(self.allocator);
+        self.lent.deinit(self.allocator);
+        self.models.deinit();
         if (self.colors) |*pass| pass.deinit();
         self.nodes.deinit(self.allocator);
         self.items.deinit(self.allocator);
@@ -329,6 +345,8 @@ pub const HudOverlay = struct {
         if (timed) |*scope| scope.end(encoder, only_first);
 
         submit.submitEncoder(self.queue, encoder, "hud");
+        for (self.lent.items) |lent| self.renderer.textureUnwrap(lent.texture);
+        self.lent.clearRetainingCapacity();
 
         const elapsed = self.platform.nanoTime() - started;
         self.last_draw_ns = if (elapsed > 0) @intCast(elapsed) else 0;
@@ -390,6 +408,27 @@ pub const HudOverlay = struct {
         return null;
     }
 
+    /// A 3D model's picture as dvui paints it, until this frame is submitted.
+    fn modelTexture(self: *HudOverlay, picture: u32) ?dvui.Texture {
+        const target = self.models.at(picture) orelse return null;
+        for (self.lent.items) |lent| if (lent.picture == picture) return lent.texture;
+        self.lent.ensureUnusedCapacity(self.allocator, 1) catch return null;
+        const texture = self.renderer.textureWrap(target.view, target.width, target.height, .linear) catch return null;
+        self.lent.appendAssumeCapacity(.{ .picture = picture, .texture = texture });
+        return texture;
+    }
+
+    /// How wide and how tall this painter draws `text`, in pixels: what the
+    /// layout's own measure (`ui/font_metrics.zig`) is held against.
+    pub fn measure(self: *HudOverlay, face: []const u8, size_px: u16, bold: bool, text: []const u8) !dvui.Size {
+        try self.win.begin(self.platform.nanoTime());
+        self.syncProjectFonts();
+        self.beginFrame(64, 64);
+        const measured = styledFont(face, size_px, bold).textSize(text);
+        _ = try self.win.end(.{ .manage_backend = false });
+        return measured;
+    }
+
     /// One dvui frame: begin, state the layout size, paint, end.
     fn frame(self: *HudOverlay, width: u32, height: u32, items: []const hud.Item) !void {
         // The editor may draw this in the middle of a frame of its own that is
@@ -403,7 +442,7 @@ pub const HudOverlay = struct {
         self.beginFrame(width, height);
         outline_pictures_left = outline_picture_budget;
         for (self.nodes.items) |*node| node.text = drawable(node.text);
-        drawItems(width, height, items);
+        drawItems(width, height, items, self.turns_words);
         drawNodes(self, width, height, self.nodes.items);
         _ = try self.win.end(.{ .manage_backend = false });
     }
@@ -444,7 +483,7 @@ fn drawable(text: []const u8) []const u8 {
 /// The widgets. A single overlay with an explicit rect (never `.expand`, which
 /// would ask the window how big it is) holding one label per item, each placed
 /// by hand so `Label.anchor`/`offset` mean exactly what they say.
-fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
+fn drawItems(width: u32, height: u32, items: []const hud.Item, turns_words: bool) void {
     var overlay = dvui.overlay(@src(), .{
         .rect = .{ .x = 0, .y = 0, .w = @floatFromInt(width), .h = @floatFromInt(height) },
         .padding = .{},
@@ -455,7 +494,7 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
 
     for (items, 0..) |item, index| {
         const font = styledFont(item.font, item.size_px, item.bold);
-        const text = drawable(item.text);
+        const text = drawable(if (turns_words) paint.standing(font, item.text) else item.text);
         const style: TextStyle = .{
             .color = item.color,
             .outline = item.outline,
@@ -464,8 +503,8 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
             .shadow_color = item.shadow_color,
         };
         // A group per label, grown by the stroke on every side, so an outline
-        // or a shadow is never cut off by the label's own box and the repeated
-        // draws of one line have ids of their own (`paintLine`).
+        // or a shadow is never cut off by the label's own box and the outline
+        // kept for it has an id of its own (`paintLine`).
         const margin = style.margin();
         // Measure, then place: the item's alignment says which corner of the
         // text box sits on its anchor point.
@@ -512,23 +551,22 @@ pub const TextStyle = struct {
 /// The eight directions the fallback outline is stamped in.
 const outline_directions = [_][2]f32{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
 
-/// How many `id_extra`s one painted line uses: the shadow, eight outline
-/// stamps (only where no outline picture can be made) and the fill. Callers
-/// space consecutive lines this far apart.
-pub const line_ids: usize = 10;
-
 /// **The one text painter** (docs/HUD.md → "Style", docs/UI.md): the shadow
 /// first, then the outline (`paintOutline`), then the text itself on top.
-/// `rect` is relative to the caller's parent widget; `id_base` keeps a line's
-/// draws apart from the next line's.
-fn paintLine(id_base: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, style: TextStyle) void {
+/// `rect` is relative to the caller's parent widget; `id` tells its lines apart,
+/// for the outline kept for each.
+fn paintLine(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, style: TextStyle) void {
     if (style.shadow > 0 and style.shadow_color[3] > 0) {
-        paintText(id_base, text, font, rect, style.shadow_color, style.shadow, style.shadow, .outside);
+        paint.letters(text, font, movedBy(rect, style.shadow, style.shadow), style.shadow_color, .outside);
     }
     if (style.outline > 0 and style.outline_color[3] > 0) {
-        paintOutline(id_base + 1, text, font, rect, style.outline_color, style.outline);
+        paintOutline(id, text, font, rect, style.outline_color, style.outline);
     }
-    paintText(id_base + line_ids - 1, text, font, rect, style.color, 0, 0, if (style.filled) .outside else .whole);
+    paint.letters(text, font, rect, style.color, if (style.filled) .outside else .whole);
+}
+
+fn movedBy(rect: dvui.Rect, dx: f32, dy: f32) dvui.Rect {
+    return .{ .x = rect.x + dx, .y = rect.y + dy, .w = rect.w, .h = rect.h };
 }
 
 // ---------------------------------------------------------------------------
@@ -615,8 +653,8 @@ fn paintOutline(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, c
             break :grown growOutline(text, font, line, area, scale.s, &stamps, steps);
         } else null;
         const texture = made orelse {
-            for (outline_directions, 0..) |direction, stamp| {
-                paintText(id + stamp, text, font, rect, color, direction[0] * thickness, direction[1] * thickness, .outside);
+            for (outline_directions) |direction| {
+                paint.letters(text, font, movedBy(rect, direction[0] * thickness, direction[1] * thickness), color, .outside);
             }
             return;
         };
@@ -625,7 +663,7 @@ fn paintOutline(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, c
         held.key = wanted;
     }
     const texture = held.texture orelse return;
-    dvui.renderTexture(texture, .{ .r = area, .s = scale.s }, .{ .colormod = colorOf(color) }) catch {};
+    dvui.renderTexture(texture, paint.placed(.{ .r = area, .s = scale.s }), .{ .colormod = paint.tintOf(color) }) catch {};
 }
 
 /// The line's letters drawn white into a picture covering `area`, once at
@@ -641,31 +679,18 @@ fn growOutline(text: []const u8, font: dvui.Font, line: dvui.Rect.Physical, area
         defer dvui.clipSet(clip);
         const size = button_pictures.textSize(font, text);
         const shown: dvui.Size.Physical = .{ .w = @min(line.w, size.w * scale), .h = @min(line.h, size.h * scale) };
-        for (stamps.items()) |offset| stampLetters(text, font, line, shown, scale, offset);
+        for (stamps.items()) |offset| {
+            paint.lettersAt(text, font, .{
+                .x = line.x + @as(f32, @floatFromInt(offset.x)),
+                .y = line.y + @as(f32, @floatFromInt(offset.y)),
+                .w = shown.w,
+                .h = shown.h,
+            }, scale, dvui.Color.white, .outside);
+        }
     }
     picture.stop();
     const letters = dvui.textureFromTarget(picture.texture) catch return null;
     return dilated(letters, steps);
-}
-
-/// The line's letters in white, `offset` whole pixels off, where a dvui label
-/// in `line` puts them (`paintText`): each row of the words from the box's
-/// left edge, the first at its top, clipped to the words' size (`shown`). No
-/// widget: an outline draws them dozens of times.
-fn stampLetters(text: []const u8, font: dvui.Font, line: dvui.Rect.Physical, shown: dvui.Size.Physical, scale: f32, offset: text_outline.Offset) void {
-    const left = line.x + @as(f32, @floatFromInt(offset.x));
-    const top = line.y + @as(f32, @floatFromInt(offset.y));
-    const box: dvui.Rect.Physical = .{ .x = left, .y = top, .w = shown.w, .h = shown.h };
-    const clip = dvui.clip(box);
-    defer dvui.clipSet(clip);
-    if (button_pictures.has(text)) return button_pictures.paint(font, text, .{ .x = left, .y = top }, scale, dvui.Color.white, .outside);
-    var row_top = top;
-    var rows = std.mem.splitScalar(u8, text, '\n');
-    while (rows.next()) |row| {
-        dvui.renderText(.{ .font = font, .text = row, .p = .{ .x = left, .y = row_top }, .rs = .{ .r = box, .s = scale }, .color = dvui.Color.white }) catch {};
-        if (rows.peek() == null) break;
-        row_top += scale * (font.textSize(row).h + font.textHeight() * (font.line_height_factor - 1));
-    }
 }
 
 /// `source` (consumed) through every one of `steps`: each draws the picture
@@ -722,95 +747,197 @@ fn drawNodes(
     });
     defer overlay.deinit();
 
-    for (nodes, 0..) |node, index| {
-        const box = dvui.Rect{ .x = node.rect.x, .y = node.rect.y, .w = node.rect.w, .h = node.rect.h };
+    for (nodes, 0..) |*node, index| {
+        if (!node.isSeen()) continue;
+        const drawn = &node.drawn;
+        if (!(drawn.zoom > 0) or !(drawn.seen > 0)) continue;
+        const whole = dvui.clipGet();
+        defer dvui.clipSet(whole);
+        if (node.clip) |clip| _ = dvui.clip(paint.onTarget(boxOf(clip)).r);
+        const before = paint.move(paint.movedInOpen(drawn.zoom, drawn.by, drawn.seen));
+        defer _ = paint.move(before);
+        const id = idOf(nodes, index);
+        const box = boxOf(node.rect);
         switch (node.kind) {
             // The screen root is the dim behind everything it holds.
-            .screen => if (node.dim > 0) fillBox(index, box, node.color, 0),
-            .panel => {
-                // A glow first, so the fill and the border sit on top of it.
-                if (node.glow > 0 and node.glow_color[3] > 0) {
-                    const shape: GlowShape = .{ .index = index, .box = box, .node = &node };
-                    drawGlow(index, box, node.glow, node.glow_strength, shape.key(), shape);
-                }
-                if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
-                if (node.texture.len > 0) drawPanelImage(self, box, node);
-                if (node.border > 0 and node.border_color[3] > 0) {
-                    strokeBox(index + node_stride, box, node.border_color, node.border, node.radius);
-                }
+            .screen => if (node.dim > 0) paint.fill(box, node.color, 0),
+            .panel, .list, .field, .slider, .tabs => drawFrame(self, id, box, node),
+            .toggle, .dropdown => {
+                drawFrame(self, id, box, node);
+                drawLabel(id, box, node, node.align_x);
+                drawMark(node);
             },
             .bar => {
-                if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
-                if (node.fill_rect.w > 0 and node.fill_rect.h > 0) {
-                    fillBox(index + node_stride, .{
-                        .x = node.fill_rect.x,
-                        .y = node.fill_rect.y,
-                        .w = node.fill_rect.w,
-                        .h = node.fill_rect.h,
-                    }, node.border_color, node.radius);
-                }
+                drawFrame(self, id, box, node);
+                if (node.fill_rect.w > 0 and node.fill_rect.h > 0) paint.fill(boxOf(node.fill_rect), node.border_color, node.radius);
             },
-            .image => drawImage(self, index, box, node),
+            .image => drawImage(self, box, node),
+            .model => drawModel(self, id, box, node),
             .button => {
-                if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
-                if (node.focused and node.border > 0) {
-                    strokeBox(index + node_stride, box, node.border_color, node.border, node.radius);
-                }
-                drawLabel(index + node_stride * 2, box, node, 0.5);
+                if (node.color[3] > 0) paint.fill(box, node.color, node.radius);
+                if (node.texture.len > 0) drawPanelImage(self, box, node);
+                if (node.border > 0 and node.border_color[3] > 0) paint.stroke(box, node.border_color, node.border, node.radius);
+                drawLabel(id, box, node, 0.5);
             },
-            .text => drawLabel(index, box, node, node.align_x),
+            .text => if (!node.words_apart) drawLabel(id, box, node, node.align_x),
             // The slot picker's rows are buttons of their own; the widget
             // itself paints only the editor's placeholder (an outline and its
             // line), which a filled-in list leaves empty. The level select,
             // a setting and the credits are the same: widgets the Session
             // makes when the screen is shown.
             .save_slots, .level_select, .setting, .credits, .settings_page => {
-                if (node.border > 0 and node.border_color[3] > 0) {
-                    strokeBox(index, box, node.border_color, node.border, node.radius);
-                }
-                drawLabel(index + node_stride, box, node, node.align_x);
+                if (node.border > 0 and node.border_color[3] > 0) paint.stroke(box, node.border_color, node.border, node.radius);
+                drawLabel(id, box, node, node.align_x);
+            },
+            .part => switch (node.part) {
+                .none => {},
+                .row, .row_ring, .header, .scroll_track, .scroll_thumb, .track, .filled, .knob, .popup, .tip, .held => drawFrame(self, id, box, node),
+                .chosen, .underline, .caret => paint.fill(box, node.color, 0),
+                .picture => drawImage(self, box, node),
+                .box => {
+                    drawFrame(self, id, box, node);
+                    drawMark(node);
+                },
+                .tab, .option, .title_bar, .window_button, .window_grip => {
+                    drawFrame(self, id, box, node);
+                    drawLabel(id, box, node, node.align_x);
+                    drawMark(node);
+                },
+                .words, .link => drawLabel(id, box, node, node.align_x),
+                .cell, .header_cell, .empty => {
+                    if (node.border > 0 and node.border_color[3] > 0) paint.stroke(box, node.border_color, node.border, node.radius);
+                    drawLabel(id, box, node, node.align_x);
+                    drawMark(node);
+                },
             },
         }
     }
 }
 
-/// How far apart two `id_extra`s of the same node are kept. A node draws at
-/// most three widgets (fill, ring, label) and dvui ids them by `id_extra`, so
-/// they must not collide with the next node's.
-const node_stride: usize = 1 << 20;
-
-fn fillBox(index: usize, box: dvui.Rect, color: [4]f32, radius: f32) void {
-    var widget = dvui.box(@src(), .{}, .{
-        .id_extra = index,
-        .rect = box,
-        .background = true,
-        .color_fill = .{ .color = colorOf(color) },
-        .corners = dvui.CornerRect.all(radius),
-        .padding = .{},
-        .margin = .{},
-        .border = .{},
-    });
-    widget.deinit();
+fn boxOf(rect: ui_layout.Rect) dvui.Rect {
+    return .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
 }
 
-fn strokeBox(index: usize, box: dvui.Rect, color: [4]f32, thickness: f32, radius: f32) void {
-    var widget = dvui.box(@src(), .{}, .{
-        .id_extra = index,
-        .rect = box,
-        .background = false,
-        .border = dvui.Rect.all(thickness),
-        .color_border = .{ .color = colorOf(color) },
-        .corners = dvui.CornerRect.all(radius),
-        .padding = .{},
-        .margin = .{},
-    });
-    widget.deinit();
+/// What tells a node from the others for what is kept for it between frames: a
+/// glow, an outline. Its place among them, unless it is in a list's row: rows
+/// come and go before it as the list is scrolled, and what is kept goes with it.
+/// There it is its place in the row, or in the menu over it.
+fn idOf(nodes: []const ui_layout.Node, index: usize) usize {
+    const node = &nodes[index];
+    if (node.row == 0) return index;
+    var head = index;
+    while (nodes[head].parent) |parent| {
+        if (nodes[parent].row != node.row or nodes[parent].list != node.list) break;
+        head = parent;
+    }
+    const place = index - head;
+    var hasher = dvui.fnv.init();
+    hasher.update(std.mem.asBytes(&node.list));
+    hasher.update(std.mem.asBytes(&node.row));
+    hasher.update(std.mem.asBytes(&node.entity));
+    hasher.update(node.name);
+    hasher.update(@tagName(node.part));
+    hasher.update(std.mem.asBytes(&node.piece));
+    hasher.update(@tagName(nodes[head].part));
+    hasher.update(std.mem.asBytes(&place));
+    // A list in a list's row may show the same row in several of those.
+    var around = nodes[head].parent;
+    while (around) |parent| : (around = nodes[parent].parent) if (nodes[parent].part == .row) {
+        hasher.update(std.mem.asBytes(&nodes[parent].list));
+        hasher.update(std.mem.asBytes(&nodes[parent].row));
+    };
+    return @truncate(hasher.final());
 }
 
-fn drawLabel(index: usize, box: dvui.Rect, node: ui_layout.Node, align_x: f32) void {
+/// A 3D model: its picture, which has nothing where the model is not. Where there is none,
+/// the editor's design view says whose it is.
+fn drawModel(self: *HudOverlay, id: usize, box: dvui.Rect, node: *const ui_layout.Node) void {
+    if (self.modelTexture(node.picture)) |texture| {
+        paint.picture(texture, box, .{ .w = 1, .h = 1 }, .{});
+    } else drawLabel(id, box, node, node.align_x);
+    if (node.border > 0 and node.border_color[3] > 0) paint.stroke(box, node.border_color, node.border, node.radius);
+}
+
+/// The box of a panel, a list or a row: its glow, its fill, its picture and its
+/// border, in that order.
+fn drawFrame(self: *HudOverlay, id: usize, box: dvui.Rect, node: *const ui_layout.Node) void {
+    if (node.shape != .bar) {
+        const round = node.content;
+        if (node.color[3] > 0) paint.arc(.{
+            .box = .{ round.x, round.y, round.w, round.h },
+            .radius = node.radius,
+            .thickness = node.thickness,
+            .from = node.turns[0],
+            .to = node.turns[1],
+            .rounded = node.rounded,
+        }, node.color);
+        return;
+    }
+    // A glow first, so the fill and the border sit on top of it.
+    if (node.glow > 0 and node.glow_color[3] > 0) {
+        const shape: GlowShape = .{ .box = box, .node = node };
+        drawGlow(id, box, node, shape.key(), shape);
+    }
+    if (node.color[3] > 0) paint.fill(box, node.color, node.radius);
+    if (node.texture.len > 0) drawPanelImage(self, box, node);
+    if (node.border > 0 and node.border_color[3] > 0) paint.stroke(box, node.border_color, node.border, node.radius);
+}
+
+/// The small drawing beside a node's words, in their colour.
+fn drawMark(node: *const ui_layout.Node) void {
+    const way: paint.Way = switch (node.mark) {
+        .none => return,
+        .up => .up,
+        .down => .down,
+        .left => .left,
+        .right => .right,
+        .tick => return paint.tick(boxOf(node.mark_rect), node.text_color),
+        .cross, .lock, .unlock, .grip => {
+            for (marks.linesOf(node.mark)) |*line| paint.line(boxOf(node.mark_rect), line.points, line.thick, node.text_color);
+            return;
+        },
+    };
+    paint.triangle(boxOf(node.mark_rect), way, node.text_color);
+}
+
+/// **A node's words, line by line**: where its layout put them (`Node.runs`),
+/// else broken here to fit its box.
+const Words = struct {
+    node: *const ui_layout.Node,
+    box: dvui.Rect,
+    align_x: f32,
+    font: dvui.Font,
+    broken: TextLines = .{},
+
+    const Line = struct {
+        text: []const u8,
+        /// From the box's left and top.
+        rect: dvui.Rect,
+    };
+
+    fn of(node: *const ui_layout.Node, box: dvui.Rect, align_x: f32) Words {
+        const size: u16 = @intFromFloat(std.math.clamp(node.text_size, @as(f32, @floatFromInt(hud.min_size_px)), 65535));
+        var words: Words = .{ .node = node, .box = box, .align_x = align_x, .font = styledFont(node.font, size, node.bold) };
+        if (node.runs.len == 0) words.broken = textLines(words.font, node.text, if (node.wrap) box.w else std.math.inf(f32));
+        return words;
+    }
+
+    /// Line `number`, or null once there is no more to see.
+    fn line(self: *const Words, number: usize) ?Line {
+        if (self.node.runs.len == 0) {
+            if (number >= self.broken.len) return null;
+            const placed = placeLine(self.font, &self.broken, number, self.box, self.align_x) orelse return null;
+            return .{ .text = self.broken.items[number], .rect = placed };
+        }
+        if (number >= self.node.runs.len) return null;
+        const run = &self.node.runs[number];
+        const text = drawable(run.text);
+        return .{ .text = text, .rect = .{ .x = run.x, .y = run.y, .w = button_pictures.textSize(self.font, text).w + 1, .h = self.font.textHeight() + 1 } };
+    }
+};
+
+fn drawLabel(id: usize, box: dvui.Rect, node: *const ui_layout.Node, align_x: f32) void {
     if (node.text.len == 0 or box.w <= 0 or box.h <= 0) return;
-    const size: u16 = @intFromFloat(std.math.clamp(node.text_size, @as(f32, @floatFromInt(hud.min_size_px)), 65535));
-    const font = styledFont(node.font, size, node.bold);
     // A `Text`'s shadow is drawn in its outline colour (one colour field on
     // the widget); a `Label` has a colour for each.
     const style: TextStyle = .{
@@ -820,26 +947,29 @@ fn drawLabel(index: usize, box: dvui.Rect, node: ui_layout.Node, align_x: f32) v
         .shadow = node.shadow,
         .shadow_color = node.outline_color,
     };
-    const lines = textLines(font, node.text, if (node.wrap) box.w else std.math.inf(f32));
+    const words = Words.of(node, box, align_x);
     // The glow goes under everything else the words draw.
     if (node.glow > 0 and node.glow_color[3] > 0) {
-        const words: GlowWords = .{ .index = index, .box = box, .node = &node, .font = font, .lines = &lines, .align_x = align_x };
-        drawGlow(index, box, node.glow, node.glow_strength, words.key(), words);
+        const lit: GlowWords = .{ .id = id, .words = &words };
+        drawGlow(id, box, node, lit.key(), lit);
     }
     // The words are clipped to their box grown by what the style paints past
     // the letters: a line too long still stops there, and its outline and
     // shadow are never cut off at the box's edge.
     const reach = style.margin();
-    const clip = dvui.clip(.{ .x = box.x - reach, .y = box.y - reach, .w = box.w + reach * 2, .h = box.h + reach * 2 });
+    const clip = dvui.clip(paint.onTarget(.{ .x = box.x - reach, .y = box.y - reach, .w = box.w + reach * 2, .h = box.h + reach * 2 }).r);
     defer dvui.clipSet(clip);
-    // A parent id for this node keeps repeated outline/shadow draws disjoint
-    // from every other widget, even when a paragraph wraps to many lines.
-    var group = dvui.overlay(@src(), .{ .id_extra = index, .rect = box, .padding = .{}, .margin = .{}, .border = .{} });
-    defer group.deinit();
-    for (lines.items[0..lines.len], 0..) |line, number| {
-        const placed = placeLine(font, &lines, number, box, align_x) orelse break;
-        paintLine(number * line_ids, line, font, placed, style);
+    // Lines drawn plain need nothing kept for them; an outline is kept under an
+    // id of this node's, however many lines a paragraph wraps to.
+    if (style.outline <= 0 or style.outline_color[3] <= 0) {
+        var number: usize = 0;
+        while (words.line(number)) |line| : (number += 1) paintLine(0, line.text, words.font, movedBy(line.rect, box.x, box.y), style);
+        return;
     }
+    var group = dvui.overlay(@src(), .{ .id_extra = id, .rect = box, .padding = .{}, .margin = .{}, .border = .{} });
+    defer group.deinit();
+    var number: usize = 0;
+    while (words.line(number)) |line| : (number += 1) paintLine(number, line.text, words.font, line.rect, style);
 }
 
 /// Where line `number` of `lines` sits in `box` (relative to it), or null
@@ -882,13 +1012,15 @@ fn glowMargin(radius: f32) f32 {
 /// The most times a glow's picture is drawn over itself (`glow_strength`).
 const max_glow_draws: f32 = 4;
 
-/// **A glow**: `shape.paint(grown)` draws the lit shape in the glow's colour
+/// **A glow**: `shape.draw(grown)` draws the lit shape in the glow's colour
 /// into a picture of its own (never onto the screen), which is blurred by
-/// about `radius` pixels and drawn behind what the caller draws next,
-/// `strength` times over (the last time at the fraction left). The blurred
-/// picture is kept until `key`, the size or the radius change, so a still
-/// screen pays one quad a frame for it.
-fn drawGlow(id_extra: usize, box: dvui.Rect, radius: f32, strength: f32, key: u64, shape: anytype) void {
+/// about `node.glow` pixels and drawn behind what the caller draws next,
+/// `node.glow_strength` times over (the last time at the fraction left). The
+/// blurred picture is kept until `key`, the size or the radius change, so a
+/// still screen pays one quad a frame for it.
+fn drawGlow(id_extra: usize, box: dvui.Rect, node: *const ui_layout.Node, key: u64, shape: anytype) void {
+    const radius = node.glow;
+    const strength = node.glow_strength;
     if (!(radius > 0) or !(strength > 0) or box.w <= 0 or box.h <= 0) return;
     const margin = glowMargin(radius);
     const grown: dvui.Rect = .{ .x = box.x - margin, .y = box.y - margin, .w = box.w + margin * 2, .h = box.h + margin * 2 };
@@ -906,7 +1038,13 @@ fn drawGlow(id_extra: usize, box: dvui.Rect, radius: f32, strength: f32, key: u6
     const held = dvui.dataGetPtrDefault(null, id, "zigame_glow", GlowPicture, .{});
     dvui.dataSetDeinitFunction(null, id, "zigame_glow", &releaseGlow);
     if (held.texture == null or held.key != wanted) {
-        if (captureGlow(area, grown, radius, shape)) |texture| {
+        // What is scrolled or on its way comes into sight a piece at a time and its
+        // picture is kept, so all of it is drawn; elsewhere what is off the frame is not.
+        const seen = if (node.clip != null or paint.isMoved()) area else dvui.clipGet().intersect(area);
+        // The picture is of the widget at rest.
+        const way = paint.move(.{});
+        defer _ = paint.move(way);
+        if (captureGlow(area, seen, grown, radius, shape)) |texture| {
             if (held.texture) |old| dvui.textureDestroyLater(old);
             held.texture = texture;
             held.key = wanted;
@@ -915,7 +1053,7 @@ fn drawGlow(id_extra: usize, box: dvui.Rect, radius: f32, strength: f32, key: u6
     const texture = held.texture orelse return;
     var left = @min(strength, max_glow_draws);
     while (left > 0) : (left -= 1) {
-        dvui.renderTexture(texture, .{ .r = area, .s = scale.s }, .{ .colormod = dvui.Color.white.opacity(@min(1, left)) }) catch {};
+        dvui.renderTexture(texture, paint.placed(.{ .r = area, .s = scale.s }), .{ .colormod = dvui.Color.white.opacity(@min(1, left) * paint.seen()) }) catch {};
     }
 }
 
@@ -926,14 +1064,16 @@ fn pixelAligned(rect: dvui.Rect.Physical) dvui.Rect.Physical {
     return .{ .x = x, .y = y, .w = @round(@ceil(rect.x + rect.w) - x), .h = @round(@ceil(rect.y + rect.h) - y) };
 }
 
-/// Draw the lit shape into a picture covering `area` and blur it. Null when
-/// the backend cannot draw into a texture: the glow is then left out.
-fn captureGlow(area: dvui.Rect.Physical, grown: dvui.Rect, radius: f32, shape: anytype) ?dvui.Texture {
+/// Draw what is in `seen` of the lit shape into a picture covering `area` and
+/// blur it. Null when the backend cannot draw into a texture: the glow is then
+/// left out.
+fn captureGlow(area: dvui.Rect.Physical, seen: dvui.Rect.Physical, grown: dvui.Rect, radius: f32, shape: anytype) ?dvui.Texture {
     var picture = dvui.Picture.start(area) orelse return null;
     {
-        const clip = dvui.clip(area);
+        const clip = dvui.clipGet();
+        dvui.clipSet(seen);
         defer dvui.clipSet(clip);
-        shape.paint(grown);
+        shape.draw(grown);
     }
     picture.stop();
     const sharp = dvui.textureFromTarget(picture.texture) catch return null;
@@ -1025,39 +1165,34 @@ fn spread(source: dvui.Texture, reach: f32, restore: *?dvui.RenderTarget) ?dvui.
 /// (with its outline, when it has one) in the glow's colour, clipped to the
 /// box the words are clipped to, so only ink that shows is lit.
 const GlowWords = struct {
-    index: usize,
-    box: dvui.Rect,
-    node: *const ui_layout.Node,
-    font: dvui.Font,
-    lines: *const TextLines,
-    align_x: f32,
+    id: usize,
+    words: *const Words,
 
     fn key(self: GlowWords) u64 {
+        const node = self.words.node;
+        const box = self.words.box;
         var hasher = dvui.fnv.init();
-        hasher.update(self.node.text);
-        hasher.update(self.node.font);
-        hasher.update(std.mem.asBytes(&[_]f32{ self.node.text_size, self.node.outline, self.box.w, self.box.h, self.align_x }));
-        hasher.update(std.mem.asBytes(&self.node.glow_color));
-        hasher.update(std.mem.asBytes(&[2]bool{ self.node.bold, self.node.wrap }));
+        hasher.update(node.text);
+        hasher.update(node.font);
+        hasher.update(std.mem.asBytes(&[_]f32{ node.text_size, node.outline, box.w, box.h, self.words.align_x }));
+        hasher.update(std.mem.asBytes(&node.glow_color));
+        hasher.update(std.mem.asBytes(&[2]bool{ node.bold, node.wrap }));
         return hasher.final();
     }
 
-    fn paint(self: GlowWords, grown: dvui.Rect) void {
-        const lit: TextStyle = .{ .color = self.node.glow_color, .outline = self.node.outline, .outline_color = self.node.glow_color, .filled = true };
+    fn draw(self: GlowWords, grown: dvui.Rect) void {
+        const node = self.words.node;
+        const box = self.words.box;
+        const lit: TextStyle = .{ .color = node.glow_color, .outline = node.outline, .outline_color = node.glow_color, .filled = true };
         // The words' own clip (`drawLabel`), so only ink that shows is lit.
         const reach = lit.margin();
-        const shown: dvui.Rect = .{ .x = self.box.x - reach, .y = self.box.y - reach, .w = self.box.w + reach * 2, .h = self.box.h + reach * 2 };
-        const clip = dvui.clip(dvui.parentGet().data().contentRectScale().rectToPhysical(shown));
+        const clip = dvui.clip(paint.onTarget(.{ .x = box.x - reach, .y = box.y - reach, .w = box.w + reach * 2, .h = box.h + reach * 2 }).r);
         defer dvui.clipSet(clip);
-        var group = dvui.overlay(@src(), .{ .id_extra = self.index, .rect = grown, .padding = .{}, .margin = .{}, .border = .{} });
+        var group = dvui.overlay(@src(), .{ .id_extra = self.id, .rect = grown, .padding = .{}, .margin = .{}, .border = .{} });
         defer group.deinit();
-        const shift_x = self.box.x - grown.x;
-        const shift_y = self.box.y - grown.y;
-        for (self.lines.items[0..self.lines.len], 0..) |line, number| {
-            var placed = placeLine(self.font, self.lines, number, self.box, self.align_x) orelse break;
-            placed.x += shift_x;
-            placed.y += shift_y;
-            paintLine(number * line_ids, line, self.font, placed, lit);
+        var number: usize = 0;
+        while (self.words.line(number)) |line| : (number += 1) {
+            paintLine(number, line.text, self.words.font, movedBy(line.rect, box.x - grown.x, box.y - grown.y), lit);
         }
     }
 };
@@ -1065,7 +1200,6 @@ const GlowWords = struct {
 /// A `Panel` as its glow lights it: its border in the glow's colour, or the
 /// whole box when it has no border.
 const GlowShape = struct {
-    index: usize,
     box: dvui.Rect,
     node: *const ui_layout.Node,
 
@@ -1076,12 +1210,12 @@ const GlowShape = struct {
         return hasher.final();
     }
 
-    fn paint(self: GlowShape, grown: dvui.Rect) void {
+    fn draw(self: GlowShape, grown: dvui.Rect) void {
         _ = grown;
         if (self.node.border > 0) {
-            strokeBox(self.index + node_stride * 3, self.box, self.node.glow_color, self.node.border, self.node.radius);
+            paint.stroke(self.box, self.node.glow_color, self.node.border, self.node.radius);
         } else {
-            fillBox(self.index + node_stride * 3, self.box, self.node.glow_color, self.node.radius);
+            paint.fill(self.box, self.node.glow_color, self.node.radius);
         }
     }
 };
@@ -1092,31 +1226,14 @@ const GlowShape = struct {
 /// own pixels wide is drawn `image_inset` wide and never stretched, its edges
 /// stretch one way and its middle both (a nine-slice frame). A picture that
 /// cannot be read draws nothing: the panel's fill still shows.
-fn drawPanelImage(self: *HudOverlay, box: dvui.Rect, node: ui_layout.Node) void {
+fn drawPanelImage(self: *HudOverlay, box: dvui.Rect, node: *const ui_layout.Node) void {
     if (box.w <= 0 or box.h <= 0) return;
-    const path = (imagePath(self.allocator, self.asset_root, node.texture) catch null) orelse return;
-    defer self.allocator.free(path);
-    const held = heldImage(self, path) orelse return;
-    const texture = (held.source(node.texture) orelse return).getTexture() catch return;
-    // `image_slice` counts the picture's own pixels, whatever it is drawn from.
-    const whole: [2]u32 = if (held.halved) |half| half.whole else .{ texture.width, texture.height };
-    const image_w: f32 = @floatFromInt(whole[0]);
-    const image_h: f32 = @floatFromInt(whole[1]);
-    if (image_w < 1 or image_h < 1) return;
-    const scale = dvui.parentGet().data().contentRectScale();
-    const tint = dvui.Color.white;
+    const picture = pictureOf(self, node.texture) orelse return;
+    const texture = picture.texture;
+    const image_w = picture.wide;
+    const image_h = picture.tall;
 
-    if (node.image_slice <= 0 or node.image_inset <= 0) {
-        const zoom = @max(box.w / image_w, box.h / image_h);
-        const seen_w = box.w / zoom;
-        const seen_h = box.h / zoom;
-        dvui.renderTexture(texture, scale.rectToRectScale(box), .{
-            .uv = .{ .x = (image_w - seen_w) / 2 / image_w, .y = (image_h - seen_h) / 2 / image_h, .w = seen_w / image_w, .h = seen_h / image_h },
-            .colormod = tint,
-            .corners = dvui.CornerRect.all(node.radius),
-        }) catch {};
-        return;
-    }
+    if (node.image_slice <= 0 or node.image_inset <= 0) return paint.picture(texture, box, middleOf(box, image_w, image_h), .{ .radius = if (node.as_written) node.radius else 0 });
 
     const slice = @min(node.image_slice, image_w / 2, image_h / 2);
     const inset = @min(node.image_inset, box.w / 2, box.h / 2);
@@ -1128,12 +1245,41 @@ fn drawPanelImage(self: *HudOverlay, box: dvui.Rect, node: ui_layout.Node) void 
         for (0..3) |column| {
             const cell: dvui.Rect = .{ .x = xs[column], .y = ys[row], .w = xs[column + 1] - xs[column], .h = ys[row + 1] - ys[row] };
             if (cell.w <= 0 or cell.h <= 0) continue;
-            dvui.renderTexture(texture, scale.rectToRectScale(cell), .{
-                .uv = .{ .x = us[column], .y = vs[row], .w = us[column + 1] - us[column], .h = vs[row + 1] - vs[row] },
-                .colormod = tint,
-            }) catch {};
+            paint.picture(texture, cell, .{ .x = us[column], .y = vs[row], .w = us[column + 1] - us[column], .h = vs[row + 1] - vs[row] }, .{});
         }
     }
+}
+
+/// The part of a picture that covers `box` in its own shape: its middle, and what is over
+/// at two sides cut off.
+fn middleOf(box: dvui.Rect, wide: f32, tall: f32) dvui.Rect {
+    const zoom = @max(box.w / wide, box.h / tall);
+    const seen_w = box.w / zoom;
+    const seen_h = box.h / zoom;
+    return .{ .x = (wide - seen_w) / 2 / wide, .y = (tall - seen_h) / 2 / tall, .w = seen_w / wide, .h = seen_h / tall };
+}
+
+/// Where the whole of a picture is in `box`: as big as it goes there, in the middle. With a
+/// `most` it takes no more pixels than that for one of its own, at the upper left.
+fn wholeIn(box: dvui.Rect, wide: f32, tall: f32, most: f32) dvui.Rect {
+    const across = box.w / wide;
+    const down = box.h / tall;
+    const share = if (most > 0) @min(across, down, most) else @min(across, down);
+    const seen_w = if (share == across) box.w else wide * share;
+    const seen_h = if (share == down) box.h else tall * share;
+    if (most > 0) return .{ .x = box.x, .y = box.y, .w = seen_w, .h = seen_h };
+    return .{ .x = box.x + (box.w - seen_w) / 2, .y = box.y + (box.h - seen_h) / 2, .w = seen_w, .h = seen_h };
+}
+
+/// Where a game made with 1.0 has a picture (`Node.as_written`): at the upper left of `box`,
+/// never bigger than its own pixels. One that is `cover` always has them all, past its box too.
+fn ownSizeIn(box: dvui.Rect, wide: f32, tall: f32, fit: components.ui_common.Fit) dvui.Rect {
+    const own = dvui.Rect{ .x = box.x, .y = box.y, .w = wide, .h = tall };
+    return switch (fit) {
+        .contain => wholeIn(box, wide, tall, 1),
+        .stretch => if (wide > box.w or tall > box.h) box else own,
+        .cover => own,
+    };
 }
 
 const TextLines = struct { items: [256][]const u8 = undefined, len: usize = 0 };
@@ -1168,19 +1314,6 @@ fn textLines(font: dvui.Font, text: []const u8, width: f32) TextLines {
         }
     }
     return result;
-}
-
-/// `text` in one colour, `dx` and `dy` off its place; of a button drawn in it
-/// (`button_pictures.zig`) only `part`.
-fn paintText(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, color: [4]f32, dx: f32, dy: f32, part: button_pictures.Part) void {
-    var placed = rect;
-    placed.x += dx;
-    placed.y += dy;
-    if (button_pictures.has(text)) {
-        const scale = dvui.parentGet().data().contentRectScale();
-        return button_pictures.paint(font, text, scale.rectToPhysical(placed).topLeft(), scale.s, colorOf(color), part);
-    }
-    dvui.labelNoFmt(@src(), text, .{ .ellipsize = false }, .{ .id_extra = id, .rect = placed, .font = font, .color_text = .{ .color = colorOf(color) }, .padding = .{}, .margin = .{}, .border = .{}, .background = false });
 }
 
 /// One `Image` file as the overlay holds it: its bytes (null when it could
@@ -1285,42 +1418,35 @@ fn forgetImage(self: *HudOverlay, path: []const u8) void {
     self.allocator.free(removed.key);
 }
 
-/// An `Image` widget: the file's bytes handed to dvui, which caches the texture
-/// by their address (`heldImage` keeps it stable). A file that cannot be read
-/// draws as its tint, so a missing picture is a coloured rectangle and not an
-/// invisible hole.
-fn drawImage(
-    self: *HudOverlay,
-    index: usize,
-    box: dvui.Rect,
-    node: ui_layout.Node,
-) void {
-    const path = (imagePath(self.allocator, self.asset_root, node.texture) catch null) orelse {
-        if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
-        return;
-    };
+/// A picture of the project, ready to be painted. `wide` and `tall` are its own pixels, also
+/// when it is longer than a texture may be and is drawn from a halved one.
+const Picture = struct { texture: dvui.Texture, wide: f32, tall: f32 };
+
+/// The picture in a file of the project, null when there is none to read. dvui caches its
+/// texture by the address of what was read (`heldImage` keeps it stable).
+fn pictureOf(self: *HudOverlay, name: []const u8) ?Picture {
+    const path = (imagePath(self.allocator, self.asset_root, name) catch null) orelse return null;
     defer self.allocator.free(path);
-    const held = heldImage(self, path);
-    const source = (if (held) |file| file.source(node.texture) else null) orelse {
-        if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
+    const held = heldImage(self, path) orelse return null;
+    const texture = (held.source(name) orelse return null).getTexture() catch return null;
+    if (texture.width == 0 or texture.height == 0) return null;
+    const whole: [2]u32 = if (held.halved) |half| half.whole else .{ texture.width, texture.height };
+    return .{ .texture = texture, .wide = @floatFromInt(whole[0]), .tall = @floatFromInt(whole[1]) };
+}
+
+/// An `Image` widget's picture, or the icon of a line, a menu or a tab, in its box as its
+/// `fit` says, cut at its `radius`. One that cannot be read draws as its tint, so a missing
+/// picture is a coloured rectangle and not an invisible hole.
+fn drawImage(self: *HudOverlay, box: dvui.Rect, node: *const ui_layout.Node) void {
+    if (box.w <= 0 or box.h <= 0) return;
+    const picture = pictureOf(self, node.texture) orelse {
+        if (node.color[3] > 0) paint.fill(box, node.color, node.radius);
         return;
     };
-    _ = dvui.image(@src(), .{
-        .source = source,
-        .shrink = switch (node.fit) {
-            .stretch => .both,
-            .contain => .ratio,
-            .cover => .none,
-        },
-    }, .{
-        .id_extra = index,
-        .rect = box,
-        .color_text = .{ .color = colorOf(node.color) },
-        .corners = dvui.CornerRect.all(node.radius),
-        .padding = .{},
-        .margin = .{},
-        .border = .{},
-    });
+    const all_of_it = dvui.Rect{ .w = 1, .h = 1 };
+    if (!node.as_written) return paint.picture(picture.texture, ownSizeIn(box, picture.wide, picture.tall, node.fit), all_of_it, .{ .radius = node.radius, .is_soft = false });
+    const shown_in = if (node.fit == .contain) wholeIn(box, picture.wide, picture.tall, node.most) else box;
+    paint.picture(picture.texture, shown_in, if (node.fit == .cover) middleOf(box, picture.wide, picture.tall) else all_of_it, .{ .radius = node.radius });
 }
 
 /// Biggest picture a screen will read (a UI image, not a texture atlas).
@@ -1355,36 +1481,23 @@ pub fn styledFont(face: []const u8, size_px: u16, bold: bool) dvui.Font {
     return font;
 }
 
-fn colorOf(rgba: [4]f32) dvui.Color {
-    return .{
-        .r = channel(rgba[0]),
-        .g = channel(rgba[1]),
-        .b = channel(rgba[2]),
-        .a = channel(rgba[3]),
-    };
-}
-
-fn channel(value: f32) u8 {
-    return @intFromFloat(std.math.clamp(value, 0, 1) * 255.0 + 0.5);
-}
-
-test "a colour survives the trip to dvui's 8-bit channels" {
-    const white = colorOf(.{ 1, 1, 1, 1 });
-    try std.testing.expectEqual(@as(u8, 255), white.r);
-    try std.testing.expectEqual(@as(u8, 255), white.a);
-    const amber = colorOf(.{ 1, 0.768627, 0.360784, 1 });
-    try std.testing.expectEqual(@as(u8, 196), amber.g);
-    try std.testing.expectEqual(@as(u8, 92), amber.b);
-    // Out-of-range values are clamped rather than wrapping to a wrong colour.
-    const clamped = colorOf(.{ -1, 2, 0, 0.5 });
-    try std.testing.expectEqual(@as(u8, 0), clamped.r);
-    try std.testing.expectEqual(@as(u8, 255), clamped.g);
-    try std.testing.expectEqual(@as(u8, 128), clamped.a);
+comptime {
+    // The layout measures what is drawn here.
+    if (ui_layout.min_text_size != @as(f32, hud.min_size_px)) @compileError("the smallest text is two sizes");
 }
 
 test {
     _ = button_pictures;
+    _ = paint;
     _ = @import("hud_render_tests.zig");
+    // The layout's measure of words against this painter's, and lists in pixels.
+    _ = @import("hud_fonts_render_tests.zig");
+    _ = @import("hud_list_render_tests.zig");
+    _ = @import("hud_motion_render_tests.zig");
+    // Twenty parts of which one changes, beside a HUD made anew.
+    _ = @import("hud_parts_render_tests.zig");
+    // A game made with 1.0 beside 1.0's own painter.
+    _ = @import("old_look_render_tests.zig");
     // Phase 11's one clause that needs a picture: a fixture per screen, drawn
     // through this very window (`ui/render_tests.zig`, "gate 11 step 9"). It is
     // named here rather than from `src/ui/mod.zig` because that one is compiled

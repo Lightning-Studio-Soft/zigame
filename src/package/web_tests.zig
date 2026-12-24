@@ -170,12 +170,12 @@ test "build --web writes the page, the module and game.tar, and a zip with index
     // zigame-audio.js is the AudioWorklet processor zigame.js loads by that name, beside itself.
     // THIRD_PARTY_NOTICES.md and zigame-LICENSE.txt: the licences of what the module and the
     // faces are made of (docs/PACKAGING.md -> "Licences and notices").
-    const expected = [_][]const u8{ "THIRD_PARTY_NOTICES.md", "game.tar", "index.html", "wgpu-layout.js", "zigame-LICENSE.txt", "zigame-audio.js", "zigame-net.js", "zigame-touch.js", "zigame-ui.js", "zigame-webgpu.js", "zigame.js", "zigame.wasm" };
+    const expected = [_][]const u8{ "THIRD_PARTY_NOTICES.md", "game.tar", "index.html", "wgpu-layout.js", "zigame-LICENSE.txt", "zigame-audio.js", "zigame-net.js", "zigame-touch.js", "zigame-typing.js", "zigame-ui.js", "zigame-webgpu.js", "zigame.js", "zigame.wasm" };
     try expectEqual(expected.len, names.len);
     for (expected, names) |want, name| try expectEqualStrings(want, name);
     // A test binary has no design system to hand over: no faces, and the page falls back.
     try expectEqual(@as(usize, 0), result.fonts);
-    try expectEqual(@as(usize, 12), result.total_files);
+    try expectEqual(@as(usize, 13), result.total_files);
 }
 
 test "the faces the page paints its screens with go under fonts/, and into the zip" {
@@ -210,8 +210,8 @@ test "the faces the page paints its screens with go under fonts/, and into the z
     try expectEqualStrings("fonts/Geist-Bold.ttf", names[1]);
     try expectEqualStrings("fonts/Geist-Regular.ttf", names[2]);
     try expectEqualStrings("fonts/GeistMono-Regular.ttf", names[3]);
-    try expectEqual(@as(usize, 15), names.len);
-    try expectEqual(@as(usize, 15), result.total_files);
+    try expectEqual(@as(usize, 16), names.len);
+    try expectEqual(@as(usize, 16), result.total_files);
 }
 
 test "a 3D-physics game builds for the browser: the web build has Jolt (the unmodified top-down template)" {

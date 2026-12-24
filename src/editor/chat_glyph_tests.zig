@@ -89,6 +89,14 @@ test "a face's character map is read right: Latin, an arrow and a triangle are i
 /// browser page's, which draws with the browser's own fonts.
 const not_drawn = [_][]const u8{ "fuzz", "web" };
 
+/// Letters of a game and no words of zigame's: the pad keyboard's of every language, which has
+/// no key for a letter the game's font lacks, and what languages call themselves.
+/// `zigame screen check` names the letters a game shows and its font has none of.
+const letters_of_a_game = [_][]const u8{ "ui" ++ std.fs.path.sep_str ++ "keyboard.zig", "ui" ++ std.fs.path.sep_str ++ "languages.zig" };
+
+/// Stands in a line where a picture is drawn (`ui/rich.zig`): no letter of any font.
+const picture_mark = 0xFFFC;
+
 /// Every literal of `source` outside its `test` blocks with a character a
 /// face lacks, reported. How many there were.
 fn missingIn(path: []const u8, source: [:0]const u8) !usize {
@@ -123,7 +131,7 @@ fn missingIn(path: []const u8, source: [:0]const u8) !usize {
                 const view = std.unicode.Utf8View.init(words) catch continue;
                 var points = view.iterator();
                 while (points.nextCodepoint()) |point| {
-                    if (point < 0x80 or Faces.allHave(point)) continue;
+                    if (point < 0x80 or point == picture_mark or Faces.allHave(point)) continue;
                     missing += 1;
                     const line = std.mem.count(u8, source[0..token.loc.start], "\n") + 1;
                     std.debug.print("src/{s}:{d}: U+{X:0>4} is missing from a bundled face: it draws as an empty box\n", .{ path, line, point });
@@ -148,6 +156,7 @@ test "every character zigame's own words use is a glyph the bundled fonts have" 
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
         if (std.mem.endsWith(u8, entry.basename, "_tests.zig")) continue;
         for (not_drawn) |folder| if (std.mem.startsWith(u8, entry.path, folder) and std.fs.path.isSep(entry.path[folder.len])) continue :next;
+        for (letters_of_a_game) |file| if (std.mem.eql(u8, entry.path, file)) continue :next;
         const source = try entry.dir.readFileAllocOptions(io, entry.basename, allocator, .limited(4 * 1024 * 1024), .of(u8), 0);
         defer allocator.free(source);
         scanned += 1;

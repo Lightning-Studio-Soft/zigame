@@ -71,8 +71,10 @@ description, and hands the same object out for the same description. Every creat
 release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderPipeline`,
 `releaseRenderPipeline`, …); a caller owns one reference, as from wgpu.
 
-- **Only `headless.sharedDevice` opts in**, so tests share; a window or `zigame screenshot`
-  makes plain objects, as before, and several threads can at once.
+- **`headless.sharedDevice` opts in**, so tests share, and so does the window of a game that has a
+  3D model on a screen (docs/UI.md → "A 3D model on a screen"): the small renderer behind these needs
+  the window's own pipelines, which would else be compiled while the screen comes up. Any other window,
+  a page and `zigame screenshot` make plain objects, as before, and several threads can at once.
 - **Same means every field**, labels included, with each module or layout in it one the
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
 - **Errors are not kept:** a description wgpu refuses is made again outside the share's

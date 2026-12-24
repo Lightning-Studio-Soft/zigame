@@ -168,7 +168,7 @@ pub fn beginTextures(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, s
 pub fn texturesChanged(self: *WorldRenderer) error{TextureUploadDropped}!bool {
     if (self.assets.ranOut()) return true;
     const stream = self.assets.stream orelse return false;
-    if (!self.readback and !(self.assets.loading == .synchronous and stream.fresh)) return false;
+    if (!waitsForLevels(self, stream)) return false;
     const began = self.work.begin(true);
     const changed = self.assets.settleStreamed(!self.readback);
     // With nothing to bring, asking is a part of the picture.
@@ -225,7 +225,10 @@ fn askFor(view: *const texture_need.View, maps: *const MaterialMaps, need: *cons
 }
 
 /// Whether the frame's picture is not drawn before it has the levels it shows.
+/// A 3D model on a screen is, over a window that goes on while it loads: it is
+/// drawn again for them (`Stream.awaited`).
 fn waitsForLevels(self: *const WorldRenderer, stream: *const texture_stream.Stream) bool {
+    if (self.borrows and self.assets.loading == .background) return false;
     return self.readback or (self.assets.loading == .synchronous and stream.fresh);
 }
 
@@ -258,7 +261,8 @@ pub fn beginTurn(self: *WorldRenderer) ?culling.Sphere {
     // and not over a film.
     if (self.readback and stream.frame -% state.last > turns) state.reset();
     const reach = if (isAside(self)) null else state.reachIn(&self.texture_view);
-    if (!state.begun) stream.turn(.never);
+    // What the kept draws of whoever lent them asked for stays theirs.
+    if (!state.begun and !self.borrows) stream.turn(.never);
     state.all = waits or !state.begun or reach == null;
     if (!isAside(self)) {
         state.begun = true;

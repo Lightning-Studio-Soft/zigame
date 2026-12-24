@@ -1,0 +1,11 @@
+{"zigame_scene":1,"entities":[
+{"id":0,"name":"Circles","components":{"Screen":{}}},
+{"id":1,"name":"One","parent":0,"components":{"Text":{"size":[300,30],"text":"{Two.value} {One.value} {Pick.value}"},"ShowWhen":{"when":"{Pick.value} != {Turn.value}"}}},
+{"id":2,"name":"Two","parent":0,"components":{"TextField":{"size":[300,40],"text":"{One.value}"}}},
+{"id":3,"name":"Pick","parent":0,"components":{"Dropdown":{"bind":"Turn","item_label":"{Rows.selected.name} {Pick.value}","item_value":"{item.id}","items":"bag","size":[300,40]}}},
+{"id":4,"name":"Turn","parent":0,"components":{"Slider":{"bind":"Pick","max":40,"min":1,"offset":[0,60],"size":[300,40],"step":1}}},
+{"id":5,"name":"Rows","parent":0,"components":{"List":{"filter":"id = {Rows.selected.id}; count < {Rows.count}","height_mode":"pixels","items":"bag","offset":[0,120],"select":"focused","size":[300,200],"sort":"{Rows.selected.name}","width_mode":"pixels"},"Tooltip":{"delay":0,"items":"bag","template":"Rows","where":"id = {item.id}"}}},
+{"id":6,"name":"Inner","parent":5,"components":{"List":{"filter":"count = {item.count}","height_mode":"pixels","items":"bag","size":[300,60],"width_mode":"pixels"}}},
+{"id":7,"name":"Innermost","parent":6,"components":{"List":{"height_mode":"pixels","items":"bag","size":[300,60],"width_mode":"pixels"}}},
+{"id":8,"name":"Word","parent":7,"components":{"Text":{"text":"{item.name} {Rows.selected.count} {Innermost.count}"}}}
+]}

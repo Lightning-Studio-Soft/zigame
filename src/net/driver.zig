@@ -28,6 +28,7 @@ const input_frame_mod = @import("input_frame.zig");
 const state_snapshot = @import("state_snapshot.zig");
 const state_sync = @import("state_sync.zig");
 const net_settings = @import("../project/net_settings.zig");
+const screen_ops = @import("../ops/screen_ops.zig");
 const log = @import("../util/log.zig").scoped(.net);
 
 const Allocator = std.mem.Allocator;
@@ -363,6 +364,8 @@ pub const Driver = struct {
     /// and those it lacks are empty.
     pub fn frameWith(self: *Driver, session: *Session, local: []const InputFrame, run_tick: bool) error{OutOfMemory}!bool {
         const players: usize = self.players;
+        // Every machine runs the same game here, so no player's screen changes it alone.
+        session.screen_state.is_shared = self.which != .state_sync;
         if (self.which == .lockstep) self.configureLockstep(session);
         try self.shapeFrames(session);
         const pages = self.inputs.pages;
@@ -450,10 +453,12 @@ pub const Driver = struct {
         session.actions.tick = tick;
         defer session.actions.tick = null;
         session.ops().step(1) catch {};
-        // It loaded another scene, which goes at full speed from its first tick:
-        // that one may be run before the program hears of the load
-        // (`screen_ops.resumeGameAfterLoad`), and on another machine after.
-        if (session.play_state == .stopped) session.time_scale = 1;
+        if (session.play_state != .stopped) return;
+        // It loaded another scene. A game goes on there from its first tick, at
+        // full speed and with the screens it starts with: its program would say
+        // so after the frame, some ticks later here perhaps than elsewhere. An
+        // editor waits there for Play.
+        if (screen_ops.isGame(session)) session.resumeGameAfterLoad() else session.time_scale = 1;
     }
 
     fn notePressed(self: *Driver, local: []const InputFrame) void {

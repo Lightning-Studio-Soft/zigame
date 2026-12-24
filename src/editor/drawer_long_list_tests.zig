@@ -337,6 +337,11 @@ test "Add component: what people call a thing finds it first" {
         .{ .words = "text", .first = "Text" },
         .{ .words = "gun", .first = "Shooter" },
         .{ .words = "follow camera", .first = "FollowCamera" },
+        .{ .words = "inventory", .first = "List" },
+        .{ .words = "drag and drop", .first = "Draggable" },
+        .{ .words = "checkbox", .first = "Toggle" },
+        .{ .words = "3d preview", .first = "ModelView" },
+        .{ .words = "hide", .first = "ShowWhen" },
     };
     for (cases) |case| {
         errdefer std.debug.print("\"{s}\" does not find {s} first\n", .{ case.words, case.first });

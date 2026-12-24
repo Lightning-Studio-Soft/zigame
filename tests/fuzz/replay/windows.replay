@@ -1,0 +1,2 @@
+{"zigame_replay":1,"scene":"scenes/main.json","screens":["bag"],"windows":[{"screen":"bag","window":"Bag","offset":[300,100],"size":[500,0],"locked":true}],"step":0.016666668}
+{"frame":0,"kind":"mouse_button","name":"left","phase":"press","frames":2,"x":620,"y":320}

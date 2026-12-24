@@ -880,7 +880,7 @@ pub fn screen(collector: anytype, registry: *const ComponentRegistry, game: *con
             },
             else => continue,
         };
-        try collector.add(.warn, path, null, "{s} writes {s} on the machine it is pressed on and nowhere else: let its row emit_event, and a script of the player's start an action on it (zigame.net.act)", .{ shown.getName(found.entity) orelse found.meta.name, what });
+        try collector.add(.warn, path, null, "{s} writes {s} on the machine it is pressed on and nowhere else: take that row out, and let a script hear the press (zigame.on(\"ui_click\")) and start an action on it (zigame.net.act)", .{ shown.getName(found.entity) orelse found.meta.name, what });
     }
 }
 

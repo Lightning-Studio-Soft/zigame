@@ -20,6 +20,7 @@ const checkpoint_ops = @import("checkpoint_ops.zig");
 const credits_mod = @import("../assets/credits.zig");
 const edit_trail_ops = @import("edit_trail_ops.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
+const languages = @import("../ui/languages.zig");
 const ops_mod = @import("ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
@@ -226,9 +227,16 @@ pub fn neverRemoved(path: []const u8) ?[]const u8 {
     for (kept_names) |kept| if (std.ascii.eqlIgnoreCase(path, kept.name)) return kept.why;
     for (kept_folders) |kept| if (std.ascii.startsWithIgnoreCase(path, kept.name)) return kept.why;
     if (std.ascii.endsWithIgnoreCase(path, ".edits.json")) return "it is what was dug and filled on a world";
+    if (isLanguage(path)) return "zigame reads the game's lines in that language from it";
     const name = std.fs.path.basenamePosix(path);
     if (credits_mod.isLicenseFileName(name) or std.ascii.eqlIgnoreCase(name, "OFL.txt")) return "it is the licence of the files beside it";
     return null;
+}
+
+/// `strings.<tag>.json`, in any case: a disk may take one spelling for another.
+fn isLanguage(path: []const u8) bool {
+    var buffer: [languages.max_file_len]u8 = undefined;
+    return path.len <= buffer.len and languages.tagOfFile(std.ascii.lowerString(&buffer, path)) != null;
 }
 
 test {

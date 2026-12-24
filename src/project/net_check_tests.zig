@@ -461,11 +461,10 @@ test "a screen's bar of what is not sent stands still on a client, and a button 
         \\ {"id":1,"name":"Mine","parent":0,"components":{"Bar":{"source":"One/Health.current"}}},
         \\ {"id":2,"name":"Theirs","parent":0,"components":{"Bar":{"source":"Two/Health.current"}}},
         \\ {"id":3,"name":"Buy","parent":0,"components":{"Button":{"label":"Buy","reactions":[
-        \\   {"on":"click","do":"add_to_variable","target":"coins","value":"-5"},
-        \\   {"on":"click","do":"emit_event","target":"buy"}]}}}]}
+        \\   {"on":"click","do":"add_to_variable","target":"coins","value":"-5"}]}}}]}
     }},
         \\warn ui/hud.json Mine shows One/Health.current, which the host sends nobody: on a client it stays as it began. Add Health.current to the Replicated.fields of "One"
-        \\warn ui/hud.json Buy writes coins on the machine it is pressed on and nowhere else: let its row emit_event, and a script of the player's start an action on it (zigame.net.act)
+        \\warn ui/hud.json Buy writes coins on the machine it is pressed on and nowhere else: take that row out, and let a script hear the press (zigame.on("ui_click")) and start an action on it (zigame.net.act)
         \\
     );
 }

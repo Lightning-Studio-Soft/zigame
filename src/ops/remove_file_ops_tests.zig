@@ -572,13 +572,13 @@ test "a file with many users names the first ones and says how many more" {
 }
 
 test "names are kept in any case, and only as whole names" {
-    for ([_][]const u8{ "Project.json", "strings.json", "subtitles.json", "src/root.zig", "Scenes/a.json", "worlds/moon.edits.json", "LICENSE", "assets/kit/License.txt", ".mcp.json", "assets/.hidden/x.png", "packages/coins/scripts/coin.lua", "saves/quick.json" }) |path| {
+    for ([_][]const u8{ "Project.json", "strings.json", "strings.de.json", "Strings.pt-BR.json", "subtitles.json", "src/root.zig", "Scenes/a.json", "worlds/moon.edits.json", "LICENSE", "assets/kit/License.txt", ".mcp.json", "assets/.hidden/x.png", "packages/coins/scripts/coin.lua", "saves/quick.json" }) |path| {
         if (remove_file_ops.neverRemoved(path) == null) {
             std.debug.print("{s} may be removed\n", .{path});
             return error.MayBeRemoved;
         }
     }
-    for ([_][]const u8{ "ui/project.json", "ui/win.json", "src/enemy.zig", "scripts/scenes.lua", "assets/models/fox.glb", "art/fox.blend", "prefabs/enemy.json", "snapshots/late.json", "notes.md" }) |path| {
+    for ([_][]const u8{ "ui/project.json", "ui/win.json", "ui/strings.de.json", "strings.notes.json", "src/enemy.zig", "scripts/scenes.lua", "assets/models/fox.glb", "art/fox.blend", "prefabs/enemy.json", "snapshots/late.json", "notes.md" }) |path| {
         try std.testing.expectEqual(@as(?[]const u8, null), remove_file_ops.neverRemoved(path));
     }
 }

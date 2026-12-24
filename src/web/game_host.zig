@@ -40,6 +40,8 @@ const input_ops = @import("../ops/input_ops.zig");
 const player_ops = @import("../ops/player_ops.zig");
 const last_device = @import("../runtime/last_device.zig");
 const harness = @import("../harness/harness.zig");
+const window_ops = @import("../ops/window_ops.zig");
+const language_ops = @import("../ops/language_ops.zig");
 const engine_version = @import("../version.zig").engine;
 
 const Session = ops_mod.Session;
@@ -52,6 +54,9 @@ pub const net = @import("net.zig");
 /// in the background must not fast-forward the game (the standalone window's
 /// `max_frame_seconds`).
 pub const max_frame_seconds: f64 = 0.25;
+
+/// Most notches of the wheel one frame takes, however long the page slept.
+const max_notches: f32 = 40;
 
 /// The page's mix is interleaved **stereo**: two floats per frame, left then
 /// right — what the Session's mixer makes (`AudioEngine.Options.channels`) and
@@ -101,6 +106,8 @@ pub const Options = struct {
     audio_rate: u32 = default_audio_rate,
 };
 
+fn leaveToPage(_: *anyopaque, _: []const u8) void {}
+
 /// One open project, playing.
 pub const Host = struct {
     session: *Session,
@@ -121,6 +128,8 @@ pub const Host = struct {
     buttons: u32 = 0,
     /// Buttons that went down since the last stepped frame.
     tapped_buttons: u32 = 0,
+    /// Notches the wheel turned since then.
+    wheel: f32 = 0,
     /// Whether a finger is on the game's picture and on its touch controls,
     /// and whether one was since the last stepped frame.
     fingers: [finger_places]bool = @splat(false),
@@ -139,6 +148,8 @@ pub const Host = struct {
     /// The last `uiFrame` document, kept until the next one (the page reads it
     /// out of the module's memory).
     ui_json: ?std.Io.Writer.Allocating = null,
+    /// Who draws the 3D models on the screens; null where nothing is drawn.
+    pictures: ?ui_frame.Pictures = null,
     /// The last `touchJson` document, kept until the next call.
     touch_json: ?std.Io.Writer.Allocating = null,
     /// The recording `startRecording` began, or null: what the page fed the
@@ -177,6 +188,8 @@ pub const Host = struct {
         }
         // A person holds the page's controls: a local match begins on the join screen.
         session.local_people = true;
+        // The page copies and pastes itself: the engine keeps nothing of its own.
+        session.useClipboard(.{ .ctx = session, .write = leaveToPage });
         try session.startGame();
         log.info("{s}: playing at {d}x{d} ({d} entities)", .{
             session.project.manifest().name,
@@ -216,7 +229,7 @@ pub const Host = struct {
         // "{coins}": the bindings are resolved first, as `screenshot` does.
         // Display only — the resolved text is not part of the digest.
         self.session.resolveBindings();
-        ui_frame.write(self.session.host_allocator, self.session, self.session.ui_width, self.session.ui_height, json) catch {
+        ui_frame.writeWith(self.session.host_allocator, self.session, self.session.ui_width, self.session.ui_height, self.pictures, json) catch {
             log.err("the screens and the HUD were not written: out of memory", .{});
             json.clearRetainingCapacity();
         };
@@ -228,7 +241,9 @@ pub const Host = struct {
     pub fn key(self: *Host, code: u32, down: bool) void {
         if (code >= keys.count) return;
         self.held_keys.setValue(code, down);
-        if (down) self.tapped_keys.set(code);
+        if (!down) return;
+        self.tapped_keys.set(code);
+        if (keys.at(code)) |found| self.session.keyTyped(found.name);
     }
 
     /// What this person's keyboard has printed on a key, one character: what a
@@ -248,6 +263,28 @@ pub const Host = struct {
         const pressed = buttons & ~self.buttons;
         self.buttons = buttons & 0b111;
         self.tapped_buttons |= pressed & 0b111;
+    }
+
+    /// The wheel turned: more than 0 is away from the person.
+    pub fn wheelTurned(self: *Host, notches: f32) void {
+        if (!std.math.isFinite(notches)) return;
+        self.wheel = std.math.clamp(self.wheel + notches, -max_notches, max_notches);
+    }
+
+    /// Typed or pasted on the page, into the field that is typed in.
+    pub fn typeText(self: *Host, text: []const u8) void {
+        self.session.typeText(text);
+    }
+
+    /// What the browser's input method has so far (`Session.composeText`).
+    pub fn composeText(self: *Host, text: []const u8, chosen_at: u32, length: u32) void {
+        self.session.composeText(text, chosen_at, length);
+    }
+
+    /// What is chosen in that field, which the page puts on the clipboard: it may do
+    /// so only while the browser handles the key that asked.
+    pub fn chosenText(self: *Host) []const u8 {
+        return self.session.chosenText();
     }
 
     /// Where a finger can be: on the game's picture, on its touch controls.
@@ -299,6 +336,16 @@ pub const Host = struct {
         self.session.ui_height = height;
     }
 
+    /// The person's system asks for less movement, or no longer does.
+    pub fn lessMotion(self: *Host, is_less: bool) void {
+        self.session.screen_state.motion.host_is_still = is_less;
+    }
+
+    /// Which languages the person reads, the first one first ("de-AT,en").
+    pub fn languages(self: *Host, wished: []const u8) void {
+        language_ops.setWished(self.session, wished);
+    }
+
     /// **Join the match at `url`** (`ws://host:port`, a host started with
     /// `zigame net host --ws-port`) as the page asked; the page opens its
     /// socket to the same URL and moves the bytes (`net.zig`).
@@ -327,6 +374,7 @@ pub const Host = struct {
         // …and into the recording, when the page asked for one.
         if (self.recording) |recording| {
             recording.recordViewport(self.session.frame, .{ self.session.ui_width, self.session.ui_height }) catch log.err("the recording missed a resize: out of memory", .{});
+            recording.recordEdges(self.session.frame, self.session.screen_state.edges) catch log.err("the recording missed a turn of the phone: out of memory", .{});
             self.recorded.note(recording, self.session.frame, &held, &self.others, &self.session.controllers) catch log.err("the recording missed a frame's input: out of memory", .{});
         }
 
@@ -335,6 +383,7 @@ pub const Host = struct {
         if (steps > 0) {
             self.tapped_keys = .empty;
             self.tapped_buttons = 0;
+            self.wheel = 0;
             self.tapped_finger = false;
         }
         self.pads.end();
@@ -363,6 +412,7 @@ pub const Host = struct {
             held.pointer(at[0], at[1], .{ buttons & 1 != 0, buttons & 2 != 0, buttons & 4 != 0 });
             if (self.last_pointer) |before| self.look.into(held, .{ at[0] - before[0], at[1] - before[1] }, steps, self.session.even_look);
         }
+        if (self.wheel != 0) held.setAxis(input_map.mouse_wheel_axis, self.wheel);
         self.others.clear();
         const players = local_players.Frame{
             .controllers = &self.session.controllers,
@@ -458,6 +508,7 @@ pub const Host = struct {
         }
         try recording.setInitialScreens(names);
         recording.header.viewport = .{ self.session.ui_width, self.session.ui_height };
+        window_ops.record(self.session, recording);
         self.recording = recording;
         self.recorded = .{};
         // Anything injected into the session (none on a page today) lands in it too.

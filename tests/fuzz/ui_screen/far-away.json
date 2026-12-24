@@ -1,0 +1,12 @@
+{"zigame_scene":1,"entities":[
+{"id":0,"name":"Far","components":{"Screen":{"captures_input":false,"interactive":"focus"}}},
+{"id":1,"name":"Away","parent":0,"components":{"Panel":{"anchor":"bottom_right","border":64,"gap":256,"height_mode":"pixels","layout":"absolute","offset":[3e38,3e38],"padding":256,"radius":256,"size":[3e38,3e38],"width_mode":"pixels"},"Window":{"closes":true,"max_size":[1,1],"min_size":[3e38,3e38],"resizes":true,"title":"Away"},"Motion":{"moves":[{"on":"show","kind":"slide","by":[3e38,-3e38]},{"on":"show","kind":"slide","by":[3e38,-3e38],"ease":"back"},{"on":"always","kind":"pulse","amount":100,"seconds":0.5}]}}},
+{"id":2,"name":"Farther","parent":1,"components":{"Panel":{"anchor":"top_left","height_mode":"percent","layout":"column","offset":[3e38,-3e38],"pivot":"bottom_right","scroll":"both","size":[3e38,3e38],"width_mode":"percent"},"Motion":{"moves":[{"on":"show","kind":"grow","amount":100},{"on":"show","kind":"grow","amount":100,"ease":"back"},{"on":"hover","kind":"shake","by":[-3e38,3e38]}]}}},
+{"id":3,"name":"Words","parent":2,"components":{"Text":{"glow":64,"glow_strength":4,"height_mode":"pixels","offset":[-3e38,-3e38],"outline":16,"shadow":16,"size":[3e38,3e38],"text":"Where is it, {Long.value}?","text_size":512,"width_mode":"pixels"}}},
+{"id":4,"name":"Level","parent":0,"components":{"Bar":{"height_mode":"pixels","max":3e38,"min":-3e38,"shape":"ring","size":[3e38,24],"source":"{Long.value}","thickness":512,"width_mode":"pixels"}}},
+{"id":5,"name":"Long","parent":0,"components":{"Slider":{"height_mode":"pixels","max":3e38,"min":-3e38,"offset":[-3e38,0],"size":[600,40],"step":1e-30,"value":3e38,"width_mode":"pixels"}}},
+{"id":6,"name":"Rows","parent":0,"components":{"List":{"gap":512,"height_mode":"pixels","items":"bag","row_height":2048,"select":"focused","size":[3e38,3e38],"width_mode":"pixels"}}},
+{"id":7,"name":"Row","parent":6,"components":{"Button":{"height_mode":"pixels","icon":"art/gem.png","icon_size":1024,"label":"{item.name}","offset":[3e38,3e38],"size":[3e38,3e38],"text_size":512,"width_mode":"pixels"}}},
+{"id":8,"name":"Turned","parent":0,"components":{"ModelView":{"anchor":"center","height_mode":"percent","model":"art/hero.glb","offset":[-3e38,-3e38],"size":[3e38,3e38],"spin":720,"turnable":true,"width_mode":"percent","zoom":8}}},
+{"id":9,"name":"Line","parent":0,"components":{"TextField":{"height_mode":"pixels","multiline":true,"offset":[3e38,3e38],"size":[3e38,3e38],"text":"one\ntwo","text_size":512,"width_mode":"percent"}}}
+]}

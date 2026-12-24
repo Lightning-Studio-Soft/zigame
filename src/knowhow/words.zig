@@ -20,9 +20,8 @@ const stop_words = std.StaticStringMap(void).initComptime(.{
     .{"to"},    .{"use"},   .{"used"},   .{"uses"},    .{"using"},   .{"want"},    .{"wants"},     .{"way"},       .{"we"},
     .{"what"},  .{"when"},  .{"where"},  .{"which"},   .{"while"},   .{"who"},     .{"will"},      .{"with"},      .{"would"},
     .{"you"},   .{"your"},  .{"zigame"}, .{"engine"},  .{"feature"}, .{"support"}, .{"supported"}, .{"possible"},  .{"every"},
-    .{"whole"}, .{"own"},   .{"via"},    .{"another"}, .{"between"}, .{"around"},  .{"once"},      .{"support"},   .{"supported"},
-    .{"two"},   .{"three"}, .{"lots"},   .{"fast"},    .{"run"},     .{"runs"},    .{"over"},      .{"right"},     .{"just"},
-    .{"game"},  .{"games"},
+    .{"whole"}, .{"own"},   .{"via"},    .{"another"}, .{"between"}, .{"around"},  .{"once"},      .{"two"},       .{"three"},
+    .{"lots"},  .{"fast"},  .{"run"},    .{"runs"},    .{"over"},    .{"right"},   .{"just"},      .{"game"},      .{"games"},
 });
 
 pub fn isStopWord(word: []const u8) bool {
@@ -96,8 +95,18 @@ pub const Tokens = struct {
             if (std.ascii.isDigit(here) and std.ascii.isLower(before) and self.at + 1 < self.text.len and self.text[self.at + 1] == 'D') break;
         }
         const run = self.text[start..self.at];
+        // "the player's" is the player: the `s` counted as a rare word, and whatever says
+        // "the theme's" often enough was about everything of somebody's.
+        if (std.mem.eql(u8, run, "s") and isAfterApostrophe(self.text[0..start])) return self.next();
         const kept = run[0..@min(run.len, max_word)];
         return std.ascii.lowerString(&self.buffer, kept);
+    }
+
+    fn isAfterApostrophe(before: []const u8) bool {
+        const word = for ([_][]const u8{ "'", "’" }) |mark| {
+            if (std.mem.endsWith(u8, before, mark)) break before[0 .. before.len - mark.len];
+        } else return false;
+        return word.len != 0 and std.ascii.isAlphanumeric(word[word.len - 1]);
     }
 };
 
@@ -254,6 +263,17 @@ pub const synonyms = [_]Synonym{
     .{ "ui", "ui screen widget" },
     .{ "healthbar", "bar health" },
     .{ "icon", "image texture" },
+    // The game's own, and not those of a widget.
+    .{ "game title", "settings window" },
+    .{ "game name", "settings window metadata" },
+    .{ "game icon", "settings metadata" },
+    .{ "player color", "material tint" },
+    .{ "confirm", "ask question" },
+    .{ "confirmation", "ask question" },
+    .{ "sure", "ask question" },
+    .{ "dialog", "ask question screen" },
+    .{ "inventory", "bag items grid" },
+    .{ "slide", "motion slide" },
     .{ "picture", "image texture screenshot" },
     .{ "slow", "slow scale" },
     .{ "slowmo", "time scale" },
@@ -521,6 +541,11 @@ test "an identifier splits into its words, and a word meets its other endings" {
         try std.testing.expectEqualStrings(expected, tokens.next().?);
     }
     try std.testing.expectEqual(null, tokens.next());
+    var whose: Tokens = .{ .text = "the player's color, a pad’s button, 's s" };
+    for ([_][]const u8{ "the", "player", "color", "a", "pad", "button", "s", "s" }) |expected| {
+        try std.testing.expectEqualStrings(expected, whose.next().?);
+    }
+    try std.testing.expectEqual(null, whose.next());
     for ([_][2][]const u8{
         .{ "jumping", "jump" },             .{ "moving", "move" },    .{ "platforms", "platform" }, .{ "enemies", "enemy" },
         .{ "running", "run" },              .{ "spawned", "spawn" },  .{ "particles", "particle" }, .{ "boxes", "box" },

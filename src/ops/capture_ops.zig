@@ -31,6 +31,7 @@ const program_path = @import("../util/program_path.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const player_ops = @import("player_ops.zig");
+const window_ops = @import("window_ops.zig");
 const video_capture = @import("video_capture.zig");
 
 const Session = ops_mod.Session;
@@ -225,6 +226,7 @@ pub const Run = struct {
         try runner.ops().setPlayState(.playing);
         runner.ui_width = recording.header.viewport[0];
         runner.ui_height = recording.header.viewport[1];
+        window_ops.playAgain(runner, &recording);
         for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
         player_ops.playAsRecorded(runner, &recording.header);
         const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
@@ -259,6 +261,7 @@ pub const Run = struct {
                 self.runner.ui_width = size[0];
                 self.runner.ui_height = size[1];
             }
+            if (row.edges) |edges| self.runner.screen_state.edges = edges;
             if (row.has_input) {
                 self.runner.submitInjection(row.request()) catch |err| {
                     log.warn("capture: frame {d}: \"{s}\" could not be injected ({s})", .{ frame, row.name(), @errorName(err) });
@@ -520,6 +523,9 @@ pub fn screenshotPixels(self: *Session, request: api.ScreenshotRequest) api.Erro
         self.render_view = .none;
         self.render_view_seen = null;
     }
+    // A screen that has not had a frame yet is pictured as it comes to stand.
+    self.screen_state.motion.is_picture = true;
+    defer self.screen_state.motion.is_picture = false;
     // The procedural worlds exist before the renderer streams them for
     // this picture (a `zigame screenshot` process has never pumped).
     procgen_ops.sync(self);

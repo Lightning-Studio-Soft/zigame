@@ -158,6 +158,36 @@ test "a theme written into project.json by hand restyles the shown screen: its c
     try expect(fixture.session.screens.isShown("title"));
 }
 
+test "a game whose project.json says 1.0 goes on drawing as 1.0 did, through every new theme" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try expect(fixture.session.theme.draws_as_written);
+    try fixture.setManifestKeyByHand("theme",
+        \\{"styles":{"a":{"size":1},"b":{"size":2},"c":{"size":3},"d":{"size":4},"e":{"size":5},"f":{"size":6},"g":{"size":7},"h":{"size":8},"i":{"size":9},"j":{"size":10}}}
+    );
+    fixture.sync();
+    try expect(fixture.session.theme.style("j") != null);
+    // Another version alone, and the theme is read anew by it.
+    try fixture.setManifestKeyByHand("engine", "\"1.0.0\"");
+    fixture.sync();
+    try expect(!fixture.session.theme.draws_as_written);
+    try expect(fixture.session.theme.style("i") != null and fixture.session.theme.style("j") == null);
+    try fixture.setManifestKeyByHand("theme", "{\"radius\":2}");
+    fixture.sync();
+    try expectEqual(@as(f32, 2), fixture.session.theme.radius);
+    try expect(!fixture.session.theme.draws_as_written);
+    try fixture.ops().setTheme(.{ .json = "{\"radius\":3}" });
+    try expectEqual(@as(f32, 3), fixture.session.theme.radius);
+    try expect(!fixture.session.theme.draws_as_written);
+    // A preset is a theme from the start, and still this game's.
+    try fixture.ops().setTheme(.{ .preset = "clean" });
+    try expect(!fixture.session.theme.draws_as_written);
+    // Opened again, it is the same game.
+    const reopened = try Session.open(allocator, std.testing.io, fixture.root);
+    defer reopened.deinit();
+    try expect(!reopened.theme.draws_as_written);
+}
+
 test "a font added to project.json by hand is registered, and the theme may name it" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

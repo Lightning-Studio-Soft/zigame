@@ -582,6 +582,7 @@ pub const commands = [_]Command{
     .{ .name = "show_screen", .tool = "show_screen", .usage = "/show_screen <name> [true to toggle]", .positionals = &.{ "name", "toggle" }, .required = 1, .checkpoint = .never },
     .{ .name = "hide_screen", .tool = "hide_screen", .usage = "/hide_screen [name]", .positionals = &.{"name"}, .checkpoint = .never },
     .{ .name = "screen_layout", .tool = "screen_layout", .usage = "/screen_layout [screen] [--size WxH]", .positionals = &.{"screen"}, .options = &.{opt(.size, "size")} },
+    .{ .name = "screen_check", .tool = "screen_check", .usage = "/screen_check [screen] [language]", .positionals = &.{ "screen", "language" } },
     // Reached only WITH a preset: a bare `/theme` is the built-in sheet.
     .{ .name = "theme", .tool = "set_theme", .usage = "/theme <clean|pixel|rounded>", .help = "Restyle every screen from one preset (set_theme).", .positionals = &.{ "preset", "theme" }, .required = 1 },
     .{ .name = "get_theme", .tool = "get_theme", .usage = "/get_theme" },

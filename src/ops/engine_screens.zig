@@ -67,15 +67,8 @@ pub fn raise(self: *Session, instance: *ui.Instance) void {
 pub fn scratch(self: *Session, screen: Screen) api.Error!*ui.Instance {
     const instance = try self.allocator.create(ui.Instance);
     errdefer self.allocator.destroy(instance);
-    instance.* = .{
-        .allocator = self.allocator,
-        .world = World.init(self.allocator),
-        .bus = components.EventBus.init(self.allocator),
-    };
-    errdefer {
-        instance.bus.deinit();
-        instance.world.deinit();
-    }
+    instance.* = .init(self.allocator);
+    errdefer instance.deinit();
     instance.setPath(screen.path);
     try load(self, &instance.world, screen);
     instance.adopt();

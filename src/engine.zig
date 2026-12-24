@@ -39,6 +39,7 @@ pub const gpu = struct {
     pub const headless = @import("gpu/headless.zig");
     pub const hud = @import("gpu/hud.zig");
     pub const hud_dvui = @import("gpu/hud_dvui.zig");
+    pub const model_views = @import("gpu/model_views.zig");
     pub const surface_format = @import("gpu/surface_format.zig");
     pub const surface_present = @import("gpu/surface_present.zig");
     pub const submit = @import("gpu/submit.zig");
@@ -483,6 +484,7 @@ test {
     _ = @import("lanes/workers.zig");
     _ = @import("platform/gamepad.zig");
     _ = @import("runtime/sdl_keys.zig");
+    _ = @import("runtime/typing_host.zig");
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
     // real device, named here for the same reason as the gate above.
     _ = @import("ops/asset_render_gpu_tests.zig");
@@ -527,4 +529,8 @@ test {
     // No Entypo pictogram in what a game ships (THIRD_PARTY_NOTICES.md -> "Lucide icons"):
     // it scans this binary for dvui's Entypo data, so it needs dvui, this tier's.
     _ = @import("package/notices_icons_tests.zig");
+    // The 3D models on a game's screens (docs/UI.md -> "A 3D model on a screen"), named here
+    // for a filtered build to find their tests.
+    _ = @import("gpu/model_stage.zig");
+    _ = @import("gpu/model_views.zig");
 }

@@ -15,6 +15,7 @@ const scene_set_mod = @import("../scene/scene_set.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const harness_ops = @import("harness_ops.zig");
 const input_ops = @import("input_ops.zig");
+const named_hands = @import("named_hands.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const test_children = @import("test_children.zig");
@@ -67,6 +68,7 @@ const test_host_vtable = test_runner.Host.VTable{
     .entityPosition = hostEntityPosition,
     .componentJson = hostComponentJson,
     .variable = hostVariable,
+    .words = hostWords,
     .collectEvents = hostCollectEvents,
     .screenshot = hostScreenshot,
     .probe = hostProbe,
@@ -78,6 +80,7 @@ const test_host_vtable = test_runner.Host.VTable{
     .screen = gameflow_ops.hostScreen,
     .level = gameflow_ops.hostLevel,
     .progressJson = gameflow_ops.hostProgressJson,
+    .byName = named_hands.hostByName,
 };
 
 /// The test runner's view of this session.
@@ -141,8 +144,12 @@ fn hostLoadSnapshot(ctx: *anyopaque, name: []const u8) anyerror!void {
 }
 
 fn hostInject(ctx: *anyopaque, request: inject_mod.Request) anyerror!void {
-    const self = from(ctx);
-    self.submitInjection(request) catch |err| return err;
+    return inject(from(ctx), request);
+}
+
+/// One input of a play test: the game's on the next frame, a recording's, and in the trace.
+pub fn inject(self: *Session, request: inject_mod.Request) anyerror!void {
+    try self.submitInjection(request);
     if (self.recorder) |recording| try recording.addInput(self.frame, request);
     harness_ops.recordInjection(self, request);
 }
@@ -170,6 +177,12 @@ fn hostComponentJson(ctx: *anyopaque, allocator: Allocator, entity: Entity, comp
 
 fn hostVariable(ctx: *anyopaque, name: []const u8) ?f64 {
     return variables_mod.getNumber(&from(ctx).world, name);
+}
+
+fn hostWords(ctx: *anyopaque, name: []const u8) ?[]const u8 {
+    const table = variables_mod.tableConst(&from(ctx).world) orelse return null;
+    const row = table.get(name) orelse return null;
+    return if (row.kind == .text) row.getText() else null;
 }
 
 fn hostCollectEvents(ctx: *anyopaque, filter: events_mod.Filter, out: []events_mod.Record) []events_mod.Record {

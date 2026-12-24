@@ -330,6 +330,8 @@ fn randomName(random: std.Random, buffer: *[replay.max_name_len]u8) []const u8 {
 /// A row as the recorder makes one: only the fields its kind carries.
 fn randomRequest(random: std.Random, name_buffer: *[replay.max_name_len]u8) input.Request {
     const kind = random.enumValueWithIndex(input.Kind, u32);
+    // What is typed is there at once and never let go: its row is the words alone.
+    if (kind == .text) return .{ .kind = kind, .name = randomName(random, name_buffer) };
     var request = input.Request{ .kind = kind, .name = randomName(random, name_buffer), .phase = random.enumValueWithIndex(input.Phase, u32) };
     switch (kind) {
         .mouse_move, .mouse_button => {

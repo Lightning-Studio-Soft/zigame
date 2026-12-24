@@ -223,6 +223,7 @@ test "of a picture that took long is told what was measured, and no more" {
         .{ "spot_shadow", "the shadows" },
         .{ "particles", "the particles" },
         .{ "hud", "the game's screens" },
+        .{ "screen_models", "the 3D models on the screens" },
         .{ "bloom_down", "`bloom`" },
         .{ "copy_depth", "`copy_depth`" },
         .{ "velocity", "how each pixel moves (for `taa`, `motion_blur` and `resolution`)" },

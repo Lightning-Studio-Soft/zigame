@@ -1,0 +1,17 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Screen", "parent": null, "components": { "Screen": { "name": "ask", "pauses_world": false, "captures_input": true, "layer": "dialog", "order": 900, "dim": 0.5, "focus": "No" } } },
+    { "id": 1, "name": "Box", "parent": 0, "components": { "Panel": {
+      "style": "question", "layout": "column", "gap": 24, "padding": 32, "anchor": "center", "pivot": "center", "offset": [0, 0], "size": [640, 0], "width_mode": "pixels", "height_mode": "fit" } } },
+    { "id": 2, "name": "Title", "parent": 1, "components": {
+      "Text": { "text": "{ask.title}", "text_size": 34, "weight": "bold", "text_align": "center", "wrap": true, "size": [100, 0], "width_mode": "percent", "height_mode": "fit" },
+      "ShowWhen": { "when": "{ask.title}" } } },
+    { "id": 3, "name": "Question", "parent": 1, "components": {
+      "Text": { "text": "{ask.question}", "text_size": 24, "text_align": "center", "wrap": true, "size": [100, 0], "width_mode": "percent", "height_mode": "fit" } } },
+    { "id": 4, "name": "Answers", "parent": 1, "components": { "Panel": {
+      "color": "none", "border": 0, "radius": 0, "padding": 0, "layout": "row", "gap": 16, "size": [100, 0], "width_mode": "percent", "height_mode": "fit" } } },
+    { "id": 5, "name": "Yes", "parent": 4, "components": { "Button": { "label": "{ask.yes}", "size": [220, 0] } } },
+    { "id": 6, "name": "No", "parent": 4, "components": { "Button": { "label": "{ask.no}", "size": [220, 0] } } }
+  ]
+}

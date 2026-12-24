@@ -98,6 +98,38 @@ test "Escape is delivered to a configured pause menu instead of closing the game
     try expect(!standalone.escapeQuits(game.session));
 }
 
+test "a window over the game gets the cursor and Escape, and a bar that stays gets neither" {
+    const kit_mod = @import("../ops/screen_test_kit.zig");
+    const window =
+        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Bag","components":
+        \\ {"Screen":{"captures_input":false,"pauses_world":false,"interactive":"pointer","layer":"LAYER"}}}]}
+    ;
+    // No pause screen, as in a small game: Escape there closes the window it is in.
+    var kit = try kit_mod.Kit.init(&.{
+        .{ .path = "scenes/main.json", .text = kit_mod.gameScene("\"Screens\":{\"screens\":[]}") },
+        .{ .path = "ui/bag.json", .text = comptime replaceLayer(window, "window") },
+        .{ .path = "ui/bar.json", .text = comptime replaceLayer(window, "hud") },
+    });
+    defer kit.deinit();
+    kit.session.cursor_locked = true;
+    kit.session.cursor_visible = false;
+    try expect(standalone.escapeQuits(kit.session));
+    try kit.show("bar");
+    try expect(standalone.escapeQuits(kit.session));
+    try std.testing.expectEqual(standalone.Cursor{ .is_locked = true, .is_visible = false }, standalone.Cursor.of(kit.session));
+    try kit.show("bag");
+    try expect(!standalone.escapeQuits(kit.session));
+    try std.testing.expectEqual(standalone.Cursor{ .is_locked = false, .is_visible = true }, standalone.Cursor.of(kit.session));
+    try kit.tap(.{ .kind = .key, .name = "Escape" }, 2);
+    try expect(standalone.escapeQuits(kit.session));
+    try std.testing.expectEqual(standalone.Cursor{ .is_locked = true, .is_visible = false }, standalone.Cursor.of(kit.session));
+}
+
+fn replaceLayer(comptime text: []const u8, comptime layer: []const u8) []const u8 {
+    const at = std.mem.indexOf(u8, text, "LAYER").?;
+    return text[0..at] ++ layer ++ text[at + "LAYER".len ..];
+}
+
 test "a standalone recording preserves the title screen that pauses its first frames" {
     var game = try Game.init();
     defer game.deinit();

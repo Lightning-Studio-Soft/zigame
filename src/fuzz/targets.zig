@@ -58,6 +58,10 @@ pub const json_rewrite = @import("targets/json_rewrite.zig");
 pub const cue = @import("targets/cue.zig");
 pub const script_words = @import("targets/script_words.zig");
 pub const shader = @import("targets/shader.zig");
+pub const ui_data = @import("targets/ui_data.zig");
+pub const ui_font = @import("targets/ui_font.zig");
+pub const ui_screen = @import("targets/ui_screen.zig");
+pub const ui_text = @import("targets/ui_text.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -112,6 +116,10 @@ pub const all = [_]*const fuzz.Target{
     &cue.target,
     &script_words.target,
     &shader.target,
+    &ui_data.target,
+    &ui_font.target,
+    &ui_screen.target,
+    &ui_text.target,
 };
 
 /// The target called `name`, or null.

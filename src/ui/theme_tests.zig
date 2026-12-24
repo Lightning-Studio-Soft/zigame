@@ -153,6 +153,43 @@ test "styles round-trip through the written theme, and null removes one" {
     try expect(theme.style("title") != null);
 }
 
+test "a game's forty styles are all kept, by name" {
+    var json: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer json.deinit();
+    try json.writer.writeAll("{\"styles\":{");
+    for (0..40) |index| {
+        if (index > 0) try json.writer.writeAll(",");
+        try json.writer.print("\"slot_{d}\":{{\"glow\":{d}}}", .{ index, index });
+    }
+    try json.writer.writeAll("}}");
+    const theme = try theme_mod.fromJson(json.written());
+    for (0..40) |index| {
+        var name: [16]u8 = undefined;
+        const found = theme.style(try std.fmt.bufPrint(&name, "slot_{d}", .{index})) orelse return error.StyleDropped;
+        try expectEqual(@as(f32, @floatFromInt(index)), found.glow);
+    }
+    try expectEqual(@as(u16, 0), theme.styles_dropped);
+    // The built-in ones are still there beside them.
+    try expect(theme.style("title").?.bold);
+}
+
+test "the theme of a game made with 1.0 has room for nine styles of its own, and says how many it left out" {
+    const json =
+        \\{"theme":{"styles":{"s1":{"size":1},"s2":{"size":2},"s3":{"size":3},"s4":{"size":4},"s5":{"size":5},"s6":{"size":6},
+        \\"s7":{"size":7},"s8":{"size":8},"s9":{"size":9},"s10":{"size":10},"s11":{"size":11},"title":null,"s12":{"size":12}}}}
+    ;
+    const old = try theme_mod.fromManifestJsonAs(std.testing.allocator, json, false);
+    try expectEqual(theme_mod.old_max_styles, old.style_count);
+    try expectEqual(@as(f32, 9), old.style("s9").?.size);
+    try expect(old.style("s10") == null and old.style("s11") == null);
+    // The room a style leaves is the next one's.
+    try expectEqual(@as(f32, 12), old.style("s12").?.size);
+    try expectEqual(@as(u16, 2), old.styles_dropped);
+    const new = try theme_mod.fromManifestJson(std.testing.allocator, json);
+    try expectEqual(@as(f32, 10), new.style("s10").?.size);
+    try expectEqual(@as(u16, 0), new.styles_dropped);
+}
+
 test "a style past the table's room, or with an overlong name, is dropped, not a crash" {
     var json: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json.deinit();
@@ -164,5 +201,87 @@ test "a style past the table's room, or with an overlong name, is dropped, not a
     try json.writer.writeAll(",\"a_name_that_is_far_too_long_to_keep\":{\"glow\":1}}}");
     const theme = try theme_mod.fromJson(json.written());
     try expectEqual(theme_mod.max_styles, theme.style_count);
+    // The ones left out are counted, so `zigame check` can say so.
+    try expectEqual(@as(u16, theme_mod.builtin_styles.len + 4 + 1), theme.styles_dropped);
     try expect(theme.style("a_name_that_is_far_too_long_to_keep") == null);
+}
+
+test "a style says what changes in a state, and the strongest state has the last word" {
+    const theme = try theme_mod.fromJson(
+        \\{ "styles": { "row": { "fill": "surface", "color": "text", "radius": 6, "border": 1,
+        \\    "selected": { "fill": "accent", "border": 2 },
+        \\    "hover": { "fill": "#223344" },
+        \\    "disabled": { "color": "muted" } } } }
+    );
+    var buffer: theme_mod.Style = undefined;
+    const still = theme.look("row", .empty, &buffer).?;
+    try expectEqualStrings("surface", still.getFill());
+    try expectEqual(@as(f32, 6), still.radius);
+    try expectEqual(@as(f32, -1), still.padding);
+
+    // Chosen and under the pointer: hover's fill, the choice's border, the rest its own.
+    const both = theme.look("row", .init(.{ .selected = true, .hover = true }), &buffer).?;
+    try expectEqualStrings("#223344", both.getFill());
+    try expectEqual(@as(f32, 2), both.border);
+    try expectEqualStrings("text", both.getColor());
+    try expectEqual(@as(f32, 6), both.radius);
+    const off = theme.look("row", .init(.{ .selected = true, .disabled = true }), &buffer).?;
+    try expectEqualStrings("muted", off.getColor());
+    try expectEqualStrings("accent", off.getFill());
+    // A state the style says nothing about looks as it does at rest.
+    try expectEqualStrings("surface", theme.look("row", .init(.{ .pressed = true }), &buffer).?.getFill());
+    try expect(theme.look("nothing", .init(.{ .hover = true }), &buffer) == null);
+}
+
+test "a style's states are written with it, and go with it" {
+    const first = try theme_mod.fromJson(
+        \\{ "styles": { "tab": { "fill": "none", "padding": 12, "selected": { "fill": "accent", "weight": "bold" }, "focus": { "border": 3, "border_color": "focus" } } } }
+    );
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try theme_mod.writeJson(&first, &out.writer);
+    try expect(std.mem.indexOf(u8, out.written(),
+        \\"tab": {"fill": "none", "padding": 12, "selected": {"color"
+    ) == null);
+    try expect(std.mem.indexOf(u8, out.written(),
+        \\"tab": {"fill": "none", "padding": 12, "selected": {"weight": "bold", "fill": "accent"}, "focus": {"border": 3, "border_color": "focus"}}
+    ) != null);
+    const again = try theme_mod.fromJson(out.written());
+    try expectEqual(first.style_count, again.style_count);
+    try expectEqualStrings("accent", again.styleIn("tab", .selected).?.getFill());
+    try expect(again.styleIn("tab", .hover) == null);
+
+    // An edit changes one state's key; null takes the style and its states.
+    const edited = try theme_mod.overlay(again, "{ \"styles\": { \"tab\": { \"selected\": { \"color\": \"#ffffff\" } } } }");
+    try expectEqualStrings("accent", edited.styleIn("tab", .selected).?.getFill());
+    try expectEqualStrings("#ffffff", edited.styleIn("tab", .selected).?.getColor());
+    const gone = try theme_mod.overlay(edited, "{ \"styles\": { \"tab\": null } }");
+    try expect(gone.style("tab") == null and gone.styleIn("tab", .selected) == null and gone.styleIn("tab", .focus) == null);
+    try expectEqual(theme_mod.builtin_styles.len, gone.style_count);
+}
+
+test "a theme's widest shape and least width are read, held to what makes sense, and written only when they are there" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const plain = theme_mod.default();
+    try expectEqual(@as(f32, 0), plain.max_aspect);
+    try expectEqual(@as(f32, 0), plain.min_width);
+    try theme_mod.writeJson(&plain, &out.writer);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "max_aspect") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "min_width") == null);
+
+    const given = try theme_mod.fromJson("{\"max_aspect\":1.78,\"min_width\":1200}");
+    try expectEqual(@as(f32, 1.78), given.max_aspect);
+    try expectEqual(@as(f32, 1200), given.min_width);
+    out.clearRetainingCapacity();
+    try theme_mod.writeJson(&given, &out.writer);
+    const again = try theme_mod.fromJson(out.written());
+    try expectEqual(given.max_aspect, again.max_aspect);
+    try expectEqual(given.min_width, again.min_width);
+    // Kept nodes of another shape are not right for it.
+    try std.testing.expect(plain.stamp() != given.stamp());
+
+    const wild = try theme_mod.fromJson("{\"max_aspect\":-4,\"min_width\":1e9}");
+    try expectEqual(@as(f32, 0), wild.max_aspect);
+    try expectEqual(@as(f32, 16384), wild.min_width);
 }

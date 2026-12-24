@@ -1131,6 +1131,9 @@ shows, and larger ones come as something gets near:
   draws asked for: a few pictures from another camera make it forget nothing. When the graphics card is
   gone or has no memory for a level, the picture fails with that error; a window draws what it has and
   tries again, later each time.
+- **A 3D model on a screen** (docs/UI.md → "A 3D model on a screen") asks as the scene does, within the
+  same budget. Over a window no frame waits for it: it is drawn with the levels there are, and again
+  until it has all that it shows.
 - **Whole always**: what a mesh does not say how near it is to (a sprite, a particle, an unlit decal,
   a screen, a custom shader's textures), a toon ramp, and everything in a browser, which has no threads to read
   with, or on a card without the block formats. A picture with no kept levels is whole too (`"filter": "nearest"`,
@@ -1339,7 +1342,8 @@ sidecar, **how often the project names it**, and the first place that does
 `/assets` → Delete unused, for `zigame asset rm`, and for the agent's `remove_file`, which takes
 files of any kind (docs/PROJECT_FORMAT.md → "Removing a file"). It is generic: it parses the
 JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
-tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
+tables in `data/`, of its lines in every language (`strings.json`, `strings.de.json`)
+and of `assets/` itself (materials, state graphs, movesets), plus
 `project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
 `Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
@@ -1349,7 +1353,8 @@ scanned as text: a script that mentions the path in a string counts as a user, w
 `zigame asset rm` from deleting a sound the game plays (quotes in a comment count too, and
 `@import("enemy.zig")` is the file beside). A file's whole name counts whatever a line puts beside
 it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument of
-`string.format`, a rich text's `<img src=assets/key.png>`, also one that `gsub` puts into it; and in
+`string.format`, a rich text's `<img src=assets/key.png>` or `[icon=ui/coin.png]`, also one that
+`gsub` puts into it; and in
 Lua's `[[…]]` as in quotes.
 
 **A name put together fits every file it can be** (`assets/built_names.zig`):

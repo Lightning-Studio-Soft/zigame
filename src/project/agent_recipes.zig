@@ -400,8 +400,8 @@ pub const all = [_]Recipe{
         .key = "behaviours",
         .title = "Behaviours: things that act with no script",
         .when = "before a pickup, door, timer, spawner, moving platform or any reaction row",
-        // The reaction table is generated (every action's target and value): 5.2 KB.
-        .budget = 6 * 1024,
+        // The reaction table is generated (every action's target and value): 6.4 KB.
+        .budget = 6 * 1024 + 512,
         .intro =
         \\A behaviour is a component that acts while the scene plays: a pickup, a door, a timer,
         \\a spawner, a moving platform. Add one with `set_component` or in a `spawn`; what
@@ -434,6 +434,7 @@ pub const all = [_]Recipe{
     },
     .{
         .key = "screens",
+        .budget = 6 * 1024,
         .title = "Screens: a title, a HUD, a pause menu",
         .when = "before a title, a HUD, a pause menu or any other screen",
         .intro =
@@ -444,7 +445,10 @@ pub const all = [_]Recipe{
         \\whole `screens` list, so send every row). A `Button` emits `click` into its own
         \\reaction rows: `show_screen`, `hide_screen` (empty target: the screen the row is on),
         \\`load_scene`, `quit_game`, or any other action, which reaches the GAME's variables and
-        \\entities. `set_theme` restyles every screen; `set_string` and `@key` translate them.
+        \\entities. A script hears every press with no row at all: `zigame.on("ui_click",
+        \\function(event) if event.widget == "Play" then ... end end)`; an `emit_event` row on a
+        \\screen reaches no script. `set_theme` restyles every screen; `set_string` and `@key`
+        \\translate them.
         \\A look used twice is a theme style: `set_theme {"theme":{"styles":{"neon":{"font":"Monoton",
         \\"glow":20,"glow_color":"accent"}}}}`, then `"style":"neon"` on a `Text`, `Button` or `Panel`
         \\(glow, outline, a panel's `image` and `image_slice`); styles `text` and `button` restyle
@@ -458,18 +462,21 @@ pub const all = [_]Recipe{
         \\a row whose `children` are the widgets. Never write `ui/*.json` with a script.
         \\A screen that `pauses_world` stops the game's scripts; a script that animates or runs the
         \\menu sets `runs_while_paused` on its `Script`.
+        \\A play test (`tests/*.lua`, `run_tests`) has a person's hands and goes by name:
+        \\`t.click("Play")`, `t.drag("Sword", "Hand")`, `t.pad_to("Play")`, and reads what is there:
+        \\`t.widget("Gold").text` (`.zigame/docs/TESTING.md` -> "Screens by name").
         ,
         .category = "UI",
-        .tools = &.{ "place", "get_screens", "show_screen", "hide_screen", "screen_layout", "set_theme", "set_string", "list_fonts" },
-        .commands = &.{ "zigame screen . ls", "zigame screen . layout help --size 800x600", "zigame theme . set pixel" },
+        .tools = &.{ "place", "get_screens", "show_screen", "hide_screen", "screen_check", "screen_layout", "set_theme", "set_string", "list_fonts" },
+        .commands = &.{ "zigame screen . ls", "zigame screen . check help", "zigame theme . set pixel" },
         .example = &.{
             .{ .tool = "place", .args = "{\"scene\":\"ui/help.json\",\"clear\":true,\"entities\":[{\"name\":\"Help\",\"components\":{\"Screen\":{\"name\":\"help\",\"dim\":0.6}},\"children\":[{\"name\":\"Card\",\"components\":{\"Panel\":{\"layout\":\"column\",\"gap\":24,\"size\":[720,360],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}},\"children\":[{\"name\":\"Heading\",\"components\":{\"Text\":{\"text\":\"How to play\",\"text_size\":56,\"weight\":\"bold\",\"size\":[100,30]}}},{\"name\":\"Close\",\"components\":{\"Button\":{\"label\":\"Close\",\"size\":[260,72],\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}}}]}]}]}", .note = "the help screen, a Screen root over a Card" },
-            .{ .tool = "get_screens", .note = "a fresh project lists none" },
+            .{ .tool = "get_screens", .note = "every file in ui/, and which are up" },
             .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Screens\":{\"screens\":[{\"name\":\"help\",\"path\":\"ui/help.json\"}]}}}" },
             .{ .tool = "show_screen", .args = "{\"name\":\"help\"}" },
         },
         .verify = &.{
-            .{ .tool = "screen_layout", .args = "{\"screen\":\"help\",\"width\":800,\"height\":600}", .note = "every rectangle, and no findings" },
+            .{ .tool = "screen_check", .args = "{\"screen\":\"help\"}", .note = "no faults, in any window or language; each names its fix" },
             .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"open\"},{\"name\":\"closed\",\"input\":\"ui_accept\",\"frames\":2}],\"end\":\"paused\"}", .note = "ui_accept presses the focused Close" },
             .{ .tool = "get_screens", .note = "help is down again" },
             .{ .tool = "stop" },
