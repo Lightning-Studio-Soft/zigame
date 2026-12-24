@@ -28,6 +28,10 @@ pub const FakeEngine = struct {
     files_begun: u32 = 0,
     snapshots: u32 = 0,
     loaded_snapshot: bool = false,
+    /// How long a look at the picture takes, and whether that is the driver compiling its shaders.
+    look_ms: u32 = 0,
+    compiles: bool = false,
+    compiled_ns: u64 = 0,
     /// Who works the screens for it (`screen_tests_tests.zig`); null has none.
     hands: ?*Hands = null,
 
@@ -60,6 +64,7 @@ pub const FakeEngine = struct {
         .digest = digest,
         .frame = frameOf,
         .worstFrameMs = worstFrameMs,
+        .compileNs = compileNs,
         .byName = byName,
     };
 
@@ -170,8 +175,16 @@ pub const FakeEngine = struct {
 
     fn probe(ctx: *anyopaque, rect: golden_mod.Rect) anyerror!golden_mod.Stats {
         _ = rect;
-        if (!from(ctx).has_renderer) return error.NotSupported;
+        const self = from(ctx);
+        if (!self.has_renderer) return error.NotSupported;
+        const began: std.Io.Timestamp = .now(testing.io, .awake);
+        if (self.look_ms > 0) try testing.io.sleep(.fromMilliseconds(self.look_ms), .awake);
+        if (self.compiles) self.compiled_ns += @intCast(began.durationTo(.now(testing.io, .awake)).toNanoseconds());
         return .{ .pixels = 4, .luma_mean = 0.5, .luma_min = 0.4, .luma_max = 0.6, .red_mean = 0.5, .green_mean = 0.5, .blue_mean = 0.5, .alpha_mean = 1 };
+    }
+
+    fn compileNs(ctx: *anyopaque) u64 {
+        return from(ctx).compiled_ns;
     }
 
     fn goldenCompare(ctx: *anyopaque, name: []const u8, tolerance: f64, update: bool) anyerror!golden_mod.Difference {
@@ -632,6 +645,26 @@ test "a test that loops forever is stopped by the watchdog, not left to hang" {
     try testing.expectEqual(@as(u32, 1), result.failed);
     try testing.expectEqual(@as(u32, 1), result.passed);
     try testing.expect(std.mem.indexOf(u8, result.cases[0].message, "watchdog") != null);
+}
+
+test "the watchdog leaves out what the driver took to compile a picture's shaders, and nothing else" {
+    for ([_]bool{ true, false }) |compiles| {
+        var harness = try Harness.init();
+        defer harness.deinit();
+        harness.engine.look_ms = 600;
+        harness.engine.compiles = compiles;
+        try harness.write("look.lua",
+            \\test("looks", function(t)
+            \\  t.expect_pixels({ x = 0, y = 0, w = 2, h = 2 }, { luma_min = 0.1 })
+            \\end)
+        );
+        const result = try harness.run(.{ .timeout_seconds = 0.5 });
+        defer runner.freeResult(testing.allocator, result);
+        try testing.expectEqual(@as(u32, if (compiles) 1 else 0), result.passed);
+        try testing.expectEqual(!compiles, std.mem.indexOf(u8, result.cases[0].message, "watchdog") != null);
+        // How long it took is said as it was.
+        try testing.expect(result.cases[0].duration_ms >= 600);
+    }
 }
 
 test "a file whose top level loops forever is one failure, not a hang" {

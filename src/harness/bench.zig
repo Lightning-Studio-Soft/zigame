@@ -466,9 +466,10 @@ pub const TimingTrust = enum {
 };
 
 /// **A Debug build on macOS: every allocation is timed with its stack trace.**
-/// Zig's Debug allocators (the test runner's and `init.gpa`) record a trace
-/// per allocation, and on Apple silicon std unwinds it through the binary's
-/// DWARF call-frame info rather than the frame pointers. Measured on an M5
+/// Zig's Debug allocator (`init.gpa`) records a trace per allocation, and on
+/// Apple silicon std unwinds it through the binary's DWARF call-frame info
+/// rather than the frame pointers; the tests' own did too, until their runner
+/// took the frame pointers (`debug` in tools/test_runner/runner.zig). Measured on an M5
 /// (2026-11-11): the core suite took 31.6 min against Linux's 12.4, a play
 /// test's frame 125.9 ms against a 50 ms budget, and Knockabout's play test
 /// outran the 60 s watchdog. A frame time there measures the allocator, so it

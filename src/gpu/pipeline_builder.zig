@@ -151,6 +151,8 @@ pub const Builder = struct {
 
     fn wait(self: *Builder, order: *Order) void {
         const workers = self.workers.?;
+        const waited: pipeline_share.Wait = .begin();
+        defer waited.end();
         workers.claim(&order.job, workers.io);
         order.done = true;
         self.waited_for += 1;

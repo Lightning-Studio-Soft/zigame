@@ -27,6 +27,26 @@ test "a second renderer on the shared device compiles no pipeline and no shader 
     try std.testing.expect(pipeline_share.counts(device.device).asked.get(.render_pipeline) > asked);
 }
 
+test "what a picture waits for its pipelines is counted, and nothing is for one the device has" {
+    const device = try headless.sharedDevice();
+    var renderer = try headless.SessionRenderer.initOn(std.testing.allocator, device, "");
+    defer renderer.deinit();
+    const backend = renderer.renderer();
+    const compileNs = backend.vtable.compileNs.?;
+    const before = compileNs(backend.ctx);
+    const source = "@compute @workgroup_size(1) fn main() {}";
+
+    // One made for the frame that asks: it waits.
+    var first = compute.ComputePipeline.init(device.device, "wait_probe", source, "main", &.{});
+    defer first.deinit();
+    const made = compileNs(backend.ctx);
+    try std.testing.expect(made > before);
+    // The share has it: nobody waits.
+    var second = compute.ComputePipeline.init(device.device, "wait_probe", source, "main", &.{});
+    defer second.deinit();
+    try std.testing.expectEqual(made, compileNs(backend.ctx));
+}
+
 test "what the share keeps for the next renderer is not a test's leak: a renderer made and dropped leaves the census as it was" {
     const device = try headless.sharedDevice();
     const before = headless.census(device.instance);

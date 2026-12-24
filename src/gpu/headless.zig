@@ -744,7 +744,12 @@ pub const SessionRenderer = struct {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory };
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory, .compileNs = compileNs };
+
+    /// What a play test's clock leaves out (`harness/test_runner.zig`).
+    fn compileNs(_: *anyopaque) u64 {
+        return pipeline_share.waitedNs();
+    }
 
     /// `bench --render` (docs/TESTING.md → "Targets"): the session from its
     /// game camera, with its screens, into the kept offscreen target — then

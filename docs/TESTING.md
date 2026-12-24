@@ -1895,7 +1895,10 @@ Three failures no assertion catches, turned into events instead of silence.
   sprites; it made 94,000 lookups before).
 - **A headless run that never ends.** Each test case runs under a wall-clock watchdog
   (60 s by default), so CI reports "the platformer test ran for 60 s without finishing"
-  instead of timing out with no output.
+  instead of timing out with no output. What a picture waited for the graphics driver to compile its
+  shaders is not counted (`Renderer.VTable.compileNs`): that is no time of the game's, and on a
+  Windows PC without a Vulkan driver, as CI's are, Direct3D 12's compiler works through every call of a
+  shader: a game with large shaders of its own can wait more than a minute for it.
 
 ## In the editor
 
@@ -2695,12 +2698,13 @@ A times file also names each test as it starts (`# started <name>`), so a shard 
 mid-run, as by a CI time-out, says which test it was in: the last `# started` line with no
 time after it.
 `-Dtest-weights=<file>` deals by another such file: CI's Linux GPU jobs pass
-`tools/test_runner/slow-tests-lavapipe.tsv` and its nightly Windows ones
-`tools/test_runner/slow-tests-warp.tsv`, the same recipe over their own times, since a file's
-cost on a software GPU is not its cost on a GPU (the Direct3D 12 and Blender files, heavy there, cost
-nothing on Linux, and the render tests cost several times more). A file a crash cut short keeps the
-more of its time there and its earlier weight; a file a run never reached weighs its weight in
-another list times that run's ratio to it in the file's module.
+`tools/test_runner/slow-tests-lavapipe.tsv`, its nightly Windows ones
+`tools/test_runner/slow-tests-warp.tsv` and its Mac ones `tools/test_runner/slow-tests-mac.tsv`, the
+same recipe over their own times, since a file's cost on a software GPU is not its cost on a GPU
+(the Direct3D 12 and Blender files, heavy there, cost nothing on Linux, and the render tests cost
+several times more), nor on a Mac what it is on Linux. A file a crash cut short keeps the more of its
+time there and its earlier weight; a file a run never reached weighs its weight in another list times
+that run's ratio to it in the file's module.
 
 **As many as fit in a time:** with `-Dtest-seconds=<n>` no test starts once a process has run its
 tests for that long, and the files are dealt and run in the order of the `-Dtest-filter` words that
@@ -3339,9 +3343,9 @@ above).
 
 **The core tier at night** runs in two jobs a system, each `zig build test:core` with a list of
 `-Dtest-filter` words from `tools/graph plan --shards 2`, which splits the test files by the runner's
-own weights (`--weights`: the lavapipe and WARP files, "Shards" above). A job splits its share again,
-into a process per core ("Shards": `-Dtest-jobs` is the cores unless given), so its steps are `run
-core tests, shard 3/4`. `--summary new` prints each step it built or ran and how long that took.
+own weights (`--weights`: the lavapipe, WARP and Mac files, "Shards" above). A job splits its share
+again, into a process per core ("Shards": `-Dtest-jobs` is the cores unless given), so its steps are
+`run core tests, shard 3/4`. `--summary new` prints each step it built or ran and how long that took.
 
 **The checks of each system.** `linux checks` builds zigame and runs **`zigame test`** for every
 template and example, the Phase 13 gate and a determinism check that replays the platformer twice and
@@ -3377,6 +3381,13 @@ and the single file each play two seconds headless, with `HOME` in the job's own
 tools/ci/mac_app_test.sh` tests the script with stand-ins). A single file does not pass `--strict`
 (its payload comes after the signature), and it plays. Only the GPU tier's Mac code (the Metal
 surface, the editor's macOS look and keys, the windows) runs on no runner.
+
+A Mac runner has three cores, so a job there is three shards, and `-j` has all three run at once:
+unasked, `zig build` runs one step fewer than there are cores, and the last shard began when the others
+had ended. The stack trace the tests' allocator keeps of every allocation is read off the frame
+pointers on a Mac (`debug` in `tools/test_runner/runner.zig`); std's own way there looks every frame of
+each one up in the binary's DWARF anew. Each job prints its slowest tests and uploads every test's
+time as `core-test-times-macos-<job>`, as the GPU jobs do.
 
 **The GPU tier on a software GPU.** The runners have no graphics card, so the GPU tests run on a
 software one: Mesa's lavapipe

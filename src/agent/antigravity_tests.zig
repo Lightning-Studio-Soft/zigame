@@ -1628,6 +1628,11 @@ const StandIn = struct {
 
     /// `script`: for a shell, on Windows for PowerShell.
     fn start(self: *StandIn, script: []const u8, stop_grace_ms: i64) !void {
+        try self.startWith(script, stop_grace_ms, "");
+    }
+
+    /// `more`: what one more variable of its environment holds.
+    fn startWith(self: *StandIn, script: []const u8, stop_grace_ms: i64, more: []const u8) !void {
         self.tmp = testing.tmpDir(.{});
         errdefer self.tmp.cleanup();
         const name = if (is_windows) "agy.cmd" else "agy";
@@ -1646,6 +1651,7 @@ const StandIn = struct {
         self.environ = try program_path.readEnviron(testing.allocator);
         errdefer self.environ.deinit();
         try self.environ.put(home_variable, folder);
+        if (more.len > 0) try self.environ.put("ZIGAME_TEST_MORE", more);
         self.host = try GeminiHost.create(testing.allocator, .{ .cli = &antigravity.antigravity_cli, .environ = &self.environ, .question_grace_ms = never_ms, .open_timeout_ms = never_ms, .stop_grace_ms = stop_grace_ms, .signal_grace_ms = 60_000 });
         errdefer self.host.destroy();
         try self.host.host().spawn(.{ .provider = .antigravity, .executable = self.exe, .cwd = folder, .mcp_url = "http://127.0.0.1:1/mcp" });
@@ -1724,20 +1730,27 @@ fn endDeafProgram(grace: ?process_tree.Grace) !void {
 }
 
 test "a sandbox the program would leave behind ends with the session, and a server it started lives on" {
+    try endLeftSandbox("");
+}
+
+test "a sandbox is ended however much else stands in its environment" {
+    try endLeftSandbox(&@as([64 * 1024]u8, @splat('x')));
+}
+
+/// `more` stands in the sandbox's environment before its mark, which `env` puts last.
+fn endLeftSandbox(more: []const u8) !void {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // the one system where a process holds its sandbox
-    // A kernel may be built without the list of a process's children.
-    std.Io.Dir.cwd().access(testing.io, "/proc/thread-self/children", .{}) catch return error.SkipZigTest;
     var stand_in: StandIn = undefined;
     // Neither holds the program's pipes, and the server says that it lived
     // only once the sandbox is gone.
-    try stand_in.start(
+    try stand_in.startWith(
         \\#!/bin/sh
-        \\_EXEBOX_SBOXSERVE=1 sh -c 'echo started >&2; exec > /dev/null 2>&1; while [ ! -e go ]; do sleep 0.05; done; echo > sandbox-lived' &
+        \\env _EXEBOX_SBOXSERVE=1 sh -c 'echo started >&2; exec > /dev/null 2>&1; while [ ! -e go ]; do sleep 0.05; done; echo > sandbox-lived' &
         \\sandbox=$!
         \\(exec > /dev/null 2>&1; while [ ! -e go ] || kill -0 "$sandbox"; do sleep 0.05; done; echo > server-lived) &
         \\cat > /dev/null
         \\
-    , never_ms);
+    , never_ms, more);
     defer stand_in.deinit();
     stand_in.host.stop();
     try stand_in.goOn();

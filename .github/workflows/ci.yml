@@ -165,12 +165,12 @@ jobs:
           NEAR: ${{ steps.modes.outputs.near }}
           CORE: ${{ steps.modes.outputs.everything == 'true' && 'all' || 'none' }}
         run: |
-          lavapipe=tools/test_runner/slow-tests-lavapipe.tsv warp=tools/test_runner/slow-tests-warp.tsv
+          lavapipe=tools/test_runner/slow-tests-lavapipe.tsv warp=tools/test_runner/slow-tests-warp.tsv mac=tools/test_runner/slow-tests-mac.tsv
           {
             bash tools/ci/plan.sh near "$NEAR" --tier all --shards 1 --procs 4 --budget 120 --weights $lavapipe < changed.txt
             bash tools/ci/plan.sh linux "$CORE" --shards 2 --weights $lavapipe
             bash tools/ci/plan.sh windows "$CORE" --shards 2 --weights $warp
-            bash tools/ci/plan.sh macos "$CORE" --shards 2 --weights $lavapipe
+            bash tools/ci/plan.sh macos "$CORE" --shards 2 --weights $mac
           } >> "$GITHUB_OUTPUT"
 
       - name: Save the graph
@@ -396,7 +396,8 @@ jobs:
   # tests that run only on a Mac run: the ad-hoc codesign of a launcher copy, the updater's real
   # `codesign --verify`, the folders in ~/Library, a disk that ignores case (docs/TESTING.md ->
   # "CI"). A Mac has no `timeout` command; tools/ci/retry.sh keeps the hang's clock itself.
-  # Its limits are wider: a runner has three cores, and with no cache a shard compiles ~17 min.
+  # A runner has three cores, so three shards, all of them at once: unasked, zig build runs one step
+  # fewer than the cores, and the third shard began only when the others had ended.
   core-macos:
     name: core macos ${{ matrix.name }}
     needs: changes
@@ -418,7 +419,19 @@ jobs:
           FILTERS: ${{ matrix.filters }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 2400 zig build test:core --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 2400 zig build test:core --summary new -j"$(sysctl -n hw.ncpu)" $FILTERS -Dtest-weights=tools/test_runner/slow-tests-mac.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+
+      - name: Test times
+        if: ${{ !cancelled() }}
+        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times"
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-test-times-macos-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-times
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The whole GPU tier, `zig build test:all`, on a software GPU: Mesa's lavapipe here, WARP on
   # Windows (the settings are `tests near the change`'s). Six jobs split the binary's 24 shards, four

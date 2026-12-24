@@ -247,6 +247,11 @@ pub const Renderer = struct {
         /// (docs/TESTING.md → "What holds the memory?"). Everything is
         /// `arena`'s. Null: the backend cannot say.
         describeMemory: ?*const fn (ctx: *anyopaque, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held = null,
+
+        /// Nanoseconds pictures have waited so far for the driver to compile
+        /// shaders: no time of the game's (`harness/test_runner.zig`). Null: the
+        /// backend cannot say.
+        compileNs: ?*const fn (ctx: *anyopaque) u64 = null,
     };
 
     pub fn render(self: Renderer, allocator: Allocator, world: *const World, camera: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {

@@ -90,6 +90,9 @@ pub const Host = struct {
         frame: *const fn (ctx: *anyopaque) u64,
         /// Milliseconds of the worst frame stepped so far in this test.
         worstFrameMs: *const fn (ctx: *anyopaque) f64,
+        /// Nanoseconds this host's pictures have waited, since it began, for the
+        /// graphics driver to compile shaders. Null: it does not say.
+        compileNs: ?*const fn (ctx: *anyopaque) u64 = null,
 
         // ─── The game's flow (docs/TESTING.md -> "A whole game") ─────────
         // Optional: a host without them answers "not here" and the calls
@@ -400,6 +403,8 @@ pub const FileRunner = struct {
     /// The clock of whatever Lua is running now (the file's top level, then
     /// each case): the instruction hook stops Lua code that outlives it.
     watch: guards.Watchdog,
+    /// `compileNs` when that clock started.
+    compiled_before_ns: u64 = 0,
 
     pub fn fromState(lua: *Lua) *FileRunner {
         const extra = lua.getExtraSpace();
@@ -412,6 +417,26 @@ pub const FileRunner = struct {
         const extra = self.lua.getExtraSpace();
         const address = @intFromPtr(self);
         @memcpy(extra[0..@sizeOf(usize)], std.mem.asBytes(&address));
+    }
+
+    fn startWatch(self: *FileRunner) void {
+        self.watch = .start(self.io, self.options.timeout_seconds);
+        self.compiled_before_ns = self.compileNs();
+    }
+
+    /// Whether what runs now has outlived its time. **What the driver took to
+    /// compile the shaders of its pictures is not counted**: Direct3D 12,
+    /// which draws on a Windows PC without a Vulkan driver, can take more than a minute
+    /// for a game with large shaders of its own, and that says nothing of the game. A
+    /// game that hangs compiles nothing.
+    fn timeIsUp(self: *FileRunner) bool {
+        self.watch.excused_ns = self.compileNs() -| self.compiled_before_ns;
+        return self.watch.expired();
+    }
+
+    fn compileNs(self: *const FileRunner) u64 {
+        const ask = self.host.vtable.compileNs orelse return 0;
+        return ask(self.host.ctx);
     }
 
     fn setFailure(self: *FileRunner, text: []const u8) void {
@@ -476,7 +501,7 @@ fn runFile(
         try appendLoadFailure(allocator, &cases, result, label, "syntax error", text);
         return;
     };
-    runner.watch = guards.Watchdog.start(io, options.timeout_seconds);
+    runner.startWatch();
     lua.protectedCall(.{ .args = 0, .results = 0 }) catch {
         const text = lua.toString(-1) catch "error while registering tests";
         lua.pop(1);
@@ -535,8 +560,7 @@ fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
         allocator.free(text);
         runner.failure = null;
     }
-    var watch = guards.Watchdog.start(runner.io, runner.options.timeout_seconds);
-    runner.watch = watch;
+    runner.startWatch();
 
     runner.host.vtable.reset(runner.host.ctx) catch |err| {
         runner.setFailure(@errorName(err));
@@ -552,9 +576,9 @@ fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
         const text = lua.toString(-1) catch "test failed";
         runner.setFailure(firstLine(text));
     }
-    if (runner.failure == null and watch.expired()) {
+    if (runner.failure == null and runner.timeIsUp()) {
         var buffer: [128]u8 = undefined;
-        const text = std.fmt.bufPrint(&buffer, "the test ran for {d:.1} s without finishing (watchdog)", .{watch.elapsedSeconds()}) catch "the test hung";
+        const text = std.fmt.bufPrint(&buffer, "the test ran for {d:.1} s without finishing (watchdog)", .{runner.watch.elapsedSeconds()}) catch "the test hung";
         runner.setFailure(text);
     }
 
@@ -564,7 +588,7 @@ fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
         .file = allocator.dupe(u8, runner.label) catch return error.OutOfMemory,
         .outcome = if (passed) .passed else .failed,
         .frame = runner.host.vtable.frame(runner.host.ctx),
-        .duration_ms = watch.elapsedSeconds() * 1000,
+        .duration_ms = runner.watch.elapsedSeconds() * 1000,
         .events_json = allocator.dupe(u8, "[]") catch return error.OutOfMemory,
     };
     if (!passed) {
@@ -621,7 +645,7 @@ fn watchdogHook(lua: *Lua, event: zlua.Event, info: *zlua.DebugInfo) void {
     _ = event;
     _ = info;
     const runner = FileRunner.fromState(lua);
-    if (!runner.watch.expired()) return;
+    if (!runner.timeIsUp()) return;
     var buffer: [128]u8 = undefined;
     const text: [:0]const u8 = std.mem.printSentinel(&buffer, "the test ran for {d:.1} s without finishing (watchdog)", .{runner.watch.elapsedSeconds()}, 0) catch "the test hung (watchdog)";
     lua.raiseErrorStr("%s", .{text.ptr});

@@ -399,32 +399,46 @@ const sandbox_mark = "_EXEBOX_SBOXSERVE=";
 /// lives: afterwards nothing says whose they were.
 fn endSandboxes(io: std.Io, program: *const std.process.Child) void {
     if (builtin.os.tag != .linux) return;
-    var path_buffer: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buffer, "/proc/{d}/task", .{program.id orelse return}) catch return;
-    var threads = std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch return;
-    defer threads.close(io);
-    var iterator = threads.iterate();
-    while (iterator.next(io) catch null) |thread| {
-        const children = std.fmt.bufPrint(&path_buffer, "{s}/children", .{thread.name}) catch continue;
-        var buffer: [4096]u8 = undefined;
-        var rest: []const u8 = threads.readFile(io, children, &buffer) catch continue;
-        // A space ends every number; one that was cut off has none.
-        while (std.mem.indexOfScalar(u8, rest, ' ')) |end| : (rest = rest[end + 1 ..]) {
-            const child = std.fmt.parseInt(std.posix.pid_t, rest[0..end], 10) catch continue;
-            if (!holdsSandbox(io, child)) continue;
-            log.info("a sandbox of {s}'s is ended with the session", .{capabilities.display_name});
-            std.posix.kill(child, .KILL) catch |err| log.debug("it was gone: {s}", .{@errorName(err)});
-        }
+    const parent = program.id orelse return;
+    // All there are, for their parent. A process's own list of its children leaves one that lives
+    // out when another ends during the look, as a command does that has just been cancelled.
+    var processes = std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true }) catch return;
+    defer processes.close(io);
+    var iterator = processes.iterate();
+    while (iterator.next(io) catch null) |process| {
+        const id = std.fmt.parseInt(std.posix.pid_t, process.name, 10) catch continue;
+        if (parentOf(io, id) != parent or !holdsSandbox(io, id)) continue;
+        log.info("a sandbox of {s}'s is ended with the session", .{capabilities.display_name});
+        std.posix.kill(id, .KILL) catch |err| log.debug("it was gone: {s}", .{@errorName(err)});
     }
 }
 
+/// Null: it is gone. Its name, which may hold anything, stands in brackets before what is read here.
+fn parentOf(io: std.Io, id: std.posix.pid_t) ?std.posix.pid_t {
+    var path_buffer: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buffer, "/proc/{d}/stat", .{id}) catch return null;
+    var buffer: [512]u8 = undefined;
+    const stat = std.Io.Dir.cwd().readFile(io, path, &buffer) catch return null;
+    var fields = std.mem.tokenizeScalar(u8, stat[(std.mem.lastIndexOfScalar(u8, stat, ')') orelse return null) + 1 ..], ' ');
+    _ = fields.next(); // its state
+    return std.fmt.parseInt(std.posix.pid_t, fields.next() orelse return null, 10) catch null;
+}
+
+/// Whether process `id` was started with the sandbox's mark. The mark can stand behind any amount
+/// of other text (a shell's functions, a list a build hands on), so its environment is read to the end.
 fn holdsSandbox(io: std.Io, id: std.posix.pid_t) bool {
     var path_buffer: [64]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buffer, "/proc/{d}/environ", .{id}) catch return false;
-    var buffer: [16 * 1024]u8 = undefined;
-    var entries = std.mem.tokenizeScalar(u8, std.Io.Dir.cwd().readFile(io, path, &buffer) catch return false, 0);
-    while (entries.next()) |entry| if (std.mem.startsWith(u8, entry, sandbox_mark)) return true;
-    return false;
+    const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return false;
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.reader(io, &buffer);
+    const entries = &reader.interface;
+    while (true) {
+        const start = entries.peek(sandbox_mark.len) catch return false;
+        if (std.mem.eql(u8, start, sandbox_mark)) return true;
+        _ = entries.discardDelimiterInclusive(0) catch return false;
+    }
 }
 
 test {

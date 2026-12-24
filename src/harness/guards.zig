@@ -151,6 +151,8 @@ pub const Watchdog = struct {
     /// Nanoseconds allowed; 0 disables the watchdog.
     budget_ns: u64,
     started_ns: i96,
+    /// Of the time since `start`, what was not the run's own: it uses up no budget.
+    excused_ns: u64 = 0,
 
     /// The default a `zigame test` case gets before it is called a hang: five
     /// times as long in a Debug build on macOS, whose allocator records every
@@ -177,7 +179,7 @@ pub const Watchdog = struct {
     /// True once the budget is gone (always false when the budget is 0).
     pub fn expired(self: *const Watchdog) bool {
         if (self.budget_ns == 0) return false;
-        return self.elapsedNs() >= self.budget_ns;
+        return self.elapsedNs() -| self.excused_ns >= self.budget_ns;
     }
 
     fn nowNs(io: std.Io) i96 {
