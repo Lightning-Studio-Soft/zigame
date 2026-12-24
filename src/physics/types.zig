@@ -168,6 +168,9 @@ pub const QueryFilter = struct {
     /// Only what no force moves: static bodies and the ones the game moves
     /// itself (a wall, a shut door), never a dynamic body or a character.
     walls_only: bool = false,
+    /// Whether an overlap in 3D looks at every body in the place, or at the first
+    /// 256 by their numbers, as a game of 1.0 has it (`project/behaviour.zig`).
+    finds_all: bool = true,
 };
 
 /// **What `PhysicsWorld.castStatic` may stop at** (docs/PHYSICS.md →
@@ -180,6 +183,33 @@ pub const StaticCast = struct {
     /// A body whose world box is narrower than this many metres on both x
     /// and z — a post, a tree trunk — is passed through. 0 stops at anything.
     min_width: f32 = 0,
+};
+
+/// `RaycastHit.part` of anything that is not a character's body.
+pub const no_part: u8 = std.math.maxInt(u8);
+
+/// How fast every part of one fallen character goes (`PhysicsWorld.keepFallen`).
+pub const FallenSpeeds = struct {
+    entity: Entity,
+    count: u8,
+    linear: [32][3]f32 = @splat(@splat(0)),
+    angular: [32][3]f32 = @splat(@splat(0)),
+};
+
+/// **What a call may change of a character before the next step**
+/// (`PhysicsWorld.heldOf`): the pushes that wait for it and, of one that lies
+/// (`count` is 0 for any other), all the engine has of its parts and which of
+/// them are awake.
+pub const HeldCharacter = struct {
+    entity: Entity,
+    shove: math.Vec,
+    push_count: u8,
+    count: u8,
+    awake: [32]bool = @splat(false),
+    parts: [32]PartState = undefined,
+
+    /// A body's own state, the engine's bytes.
+    pub const PartState = struct { bytes: [160]u8, len: u8 };
 };
 
 /// From its low corner to its high one, in the world.
@@ -296,6 +326,10 @@ pub const RaycastHit = struct {
     point: math.Vec,
     normal: math.Vec,
     distance: f32,
+    /// The part of a `Ragdoll`'s body it met (docs/PHYSICS.md → "A character
+    /// that falls"), and the entity that has it; `entity` is what carries it.
+    part: u8 = no_part,
+    owner: Entity = @import("../ecs/sparse_set.zig").null_entity,
 };
 
 /// The box around a body as it is now, in the world.
@@ -349,6 +383,17 @@ pub const OverlapSet = struct {
         return (high << 32) | low;
     }
 
+    /// The two of a pair, the lower first.
+    pub fn both(pair: u64) [2]Entity {
+        return .{ @truncate(pair), @truncate(pair >> 32) };
+    }
+
+    /// Whether `entity` is one of a pair.
+    pub fn names(pair: u64, entity: Entity) bool {
+        const first, const second = both(pair);
+        return first == entity or second == entity;
+    }
+
     /// Record a contact that just started. A pile-up that cannot allocate is
     /// dropped rather than fatal: `overlaps` then answers false, which is the
     /// same answer a missed event would give.
@@ -368,9 +413,7 @@ pub const OverlapSet = struct {
         defer doomed.deinit(allocator);
         var keys = self.pairs.keyIterator();
         while (keys.next()) |pair| {
-            const low: Entity = @truncate(pair.* & 0xFFFF_FFFF);
-            const high: Entity = @truncate(pair.* >> 32);
-            if (low == entity or high == entity) doomed.append(allocator, pair.*) catch continue;
+            if (names(pair.*, entity)) doomed.append(allocator, pair.*) catch continue;
         }
         for (doomed.items) |pair| _ = self.pairs.remove(pair);
     }

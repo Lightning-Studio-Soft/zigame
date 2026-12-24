@@ -29,6 +29,11 @@ pub const root_motion = @import("root_motion.zig");
 pub const foot_ik = @import("foot_ik.zig");
 /// Where a character's face is as it plays, for whoever films it.
 pub const face = @import("face.zig");
+/// What a bone's name says it is, and a whole skeleton understood: the hips,
+/// the trunk, which chains are legs, arms, a tail.
+pub const bone_names = @import("bone_names.zig");
+pub const rig = @import("rig.zig");
+pub const Rig = rig.Rig;
 /// Morph-target weights and the vertices they move.
 pub const morph = @import("morph.zig");
 /// Where a mesh is in a pose, without making the pose.
@@ -44,10 +49,24 @@ pub const EventHook = states.EventHook;
 /// Any limb to a point on a surface, the palm or sole turned to it, the
 /// fingers closed, the body after what a limb cannot reach (`LimbIk`).
 pub const limb_ik = @import("limb_ik.zig");
+pub const limb_chain = @import("limb_chain.zig");
+pub const limb_match = @import("limb_match.zig");
 /// The head and eyes toward a point, each bone within its limit.
 pub const look_at = @import("look_at.zig");
+/// Poses kept as a file beside a model, and how every loader gets them as
+/// clips.
+pub const pose_file = @import("pose_file.zig");
+pub const clip_file = @import("clip_file.zig");
+pub const kept_clips = @import("kept_clips.zig");
+/// Bones turned by hand (`PosedBones`), over what the clips play.
+pub const bone_turns = @import("bone_turns.zig");
+pub const rest_frame = @import("rest_frame.zig");
 /// Where each limb goes this tick, whether it holds or steps, what it measured.
 pub const limb_ik_tick = @import("limb_ik_tick.zig");
+/// What a character's physics body makes of its pose, over everything else.
+pub const body_pose = @import("body_pose.zig");
+/// Where the parts of that body are in the pose a character is drawn in.
+pub const body_sample = @import("body_sample.zig");
 
 pub const evaluateLocals = animator.evaluateLocals;
 pub const worldMatrices = animator.worldMatrices;
@@ -72,9 +91,21 @@ pub const RayHit = system.RayHit;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("face.zig");
+    _ = @import("bone_names.zig");
+    _ = @import("rig.zig");
     _ = @import("states.zig");
     _ = @import("states_machine.zig");
     _ = @import("states_condition.zig");
     _ = @import("states_file.zig");
+    _ = @import("body_pose.zig");
+    _ = @import("body_sample.zig");
+    _ = @import("pose_file.zig");
+    _ = @import("clip_file.zig");
+    _ = @import("kept_clips.zig");
+    _ = @import("bone_turns.zig");
+    _ = @import("figure_fixture.zig");
+    _ = @import("bone_pairs.zig");
+    _ = @import("retarget.zig");
+    _ = @import("rest_frame.zig");
     _ = @import("pose_reach.zig");
 }

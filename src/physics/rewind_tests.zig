@@ -21,6 +21,7 @@ const components = @import("../components/mod.zig");
 const digest = @import("../harness/digest.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const state_block = @import("../util/state_block.zig");
 const World = @import("../ecs/world.zig").World;
 const WorldSnapshot = @import("../ecs/world_snapshot.zig").WorldSnapshot;
 const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
@@ -89,6 +90,22 @@ const Stage = struct {
             defer map.deinit();
             self.field = try self.simulation.buildHeightField(&map, height_map.Scale.of(20, 2), .{ 1, 1, 1 });
         }
+    }
+
+    /// A 3D world that goes back, with a slab in it and nothing else, a few
+    /// steps old.
+    fn initHeap(self: *Stage, registry: *const ComponentRegistry) !void {
+        self.* = .{
+            .world = World.init(allocator),
+            .simulation = try PhysicsWorld.createWith(allocator, .three_d),
+            .kit = kit_mod.Kit.init(allocator),
+            .registry = registry,
+        };
+        errdefer self.deinit();
+        try self.simulation.startRewinding();
+        try self.kit.ropes.standIn(self.simulation.memory().?);
+        try self.laySlab();
+        for (0..3) |_| try self.step();
     }
 
     fn deinit(self: *Stage) void {
@@ -459,6 +476,14 @@ test "going back to another world's moment leaves an empty one, and a moment out
     }
 }
 
+// What Jolt allocates in a call goes to the world that was named last: one door
+// that names none puts a shape in the memory of another world, which takes it
+// back with its own ticks.
+test "every call into an engine says first whose memory it is for" {
+    // `save` alone, which has just said it.
+    try expectEqual(1, std.mem.count(u8, @embedFile("world.zig"), "switch (self.backend)"));
+}
+
 test "a world made beside one that goes back keeps its own memory" {
     var heights: [2]f32 = undefined;
     for (&heights, 0..) |*height, round| {
@@ -582,6 +607,143 @@ test "a world too large for the memory it goes back in says so, and steps on all
             try expect(!simulation.outgrown());
         }
         try expectEqual(heights[0], heights[1]);
+    }
+}
+
+/// `count` crates in one place, each of which touches every other, over a slab.
+fn addHeap(world: *World, count: usize) !void {
+    for (0..count) |index| {
+        const crate = try world.createNamedEntity("Crate");
+        try world.setComponent(crate, Transform, .{ .position = math.vec3(@as(f32, @floatFromInt(index)) * 0.001, 3, 0) });
+        try world.setComponent(crate, components.RigidBody, .{ .mass = 10 });
+        try world.setComponent(crate, components.Collider, .{ .shape = .box, .size = math.splat3(0.5) });
+    }
+}
+
+test "a world that goes back has room for as many contacts as any, and a save pays for the ones there are" {
+    if (comptime !physics_world.has_jolt) return error.SkipZigTest;
+    const simulation = try PhysicsWorld.createWith(allocator, .three_d);
+    defer simulation.destroy();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try simulation.startRewinding();
+    const ball = try world.createNamedEntity("Ball");
+    try world.setComponent(ball, Transform, .{ .position = math.vec3(0, 50, 0) });
+    try world.setComponent(ball, components.RigidBody, .{});
+    try world.setComponent(ball, components.Collider, .{ .shape = .sphere });
+    var sizes: [3]usize = undefined;
+    for (&sizes, 0..) |*size, round| {
+        // 9,730 contacts for a step, and then nobody is there any more.
+        if (round == 1) try addHeap(&world, 140);
+        if (round == 2) while (world.entitiesWith(components.RigidBody).len > 1) world.destroyEntity(world.entitiesWith(components.RigidBody)[1]);
+        for (0..if (round == 1) @as(usize, 1) else 3) |_| try stepAlone(simulation, &world);
+        try expectEqual(@as(u32, 0), simulation.backend.three_d.left_out);
+        const moment = try simulation.save(&world);
+        size.* = moment.bytes();
+        simulation.forget(moment);
+    }
+    std.debug.print("\n[a save] {d} KB, with 9,730 contacts {d} KB, without them again {d} KB\n", .{ sizes[0] / 1024, sizes[1] / 1024, sizes[2] / 1024 });
+    try expect(sizes[0] < 700 * 1024);
+    try expect(sizes[1] > sizes[0] + 9_730 * 200);
+    // The lists of who touches whom keep the room they grew to.
+    try expect(sizes[2] < sizes[1] / 3);
+}
+
+/// The room of a Jolt world's contact tables, for a test to write over.
+const Tables = struct {
+    whole: [state_block.max_idle]state_block.Idle = undefined,
+    count: usize = 0,
+
+    /// Of a world in which nothing has touched for a few steps: all but the
+    /// buckets it always uses.
+    fn of(simulation: *PhysicsWorld) Tables {
+        var self: Tables = .{};
+        self.count = simulation.backend.three_d.idleRoom(&self.whole).len;
+        return self;
+    }
+
+    /// How much of the entries of one step is in use.
+    fn fill(self: *const Tables, simulation: *PhysicsWorld) f32 {
+        var now: [state_block.max_idle]state_block.Idle = undefined;
+        var most: f32 = 0;
+        for (simulation.backend.three_d.idleRoom(&now), self.whole[0..self.count]) |idle, whole| {
+            if (whole.blank != null) continue;
+            most = @max(most, 1 - @as(f32, @floatFromInt(idle.bytes.len)) / @as(f32, @floatFromInt(whole.bytes.len)));
+        }
+        return most;
+    }
+
+    fn scribble(stretches: []const state_block.Idle, random: std.Random, entries_only: bool) void {
+        for (stretches) |stretch| {
+            if (entries_only and stretch.blank != null) continue;
+            random.bytes(@constCast(stretch.bytes));
+        }
+    }
+};
+
+fn passOver(_: ?[*:0]const u8, _: ?[*:0]const u8, _: ?[*:0]const u8, _: u32) callconv(.c) bool {
+    return false;
+}
+
+test "a heap goes back to the same bits whatever stands in the room of its contacts, from full to empty and back" {
+    if (comptime !physics_world.has_jolt) return error.SkipZigTest;
+    const zphy = @import("zphysics");
+    zphy.registerAssertFailed(&passOver);
+    defer zphy.registerAssertFailed(null);
+    var registry = ComponentRegistry.init(allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    // Most of the room there is, and more than there is.
+    for ([_]usize{ 149, 200 }) |count| {
+        const last = 14;
+        const further = 3;
+        const kept = [_]usize{ 0, 1, 2, 5, 11 };
+        var forward: Stage = undefined;
+        try forward.initHeap(&registry);
+        defer forward.deinit();
+        var shaken: Stage = undefined;
+        try shaken.initHeap(&registry);
+        defer shaken.deinit();
+        const tables = Tables.of(shaken.simulation);
+        try addHeap(&forward.world, count);
+        try addHeap(&shaken.world, count);
+        var marks: [last + 1]Marks = undefined;
+        var fills: [last + 1]f32 = undefined;
+        var moments: [kept.len]Stage.Moment = undefined;
+        var saved: usize = 0;
+        defer for (moments[0..saved]) |*moment| shaken.forget(moment);
+        for (&marks, &fills, 0..) |*mark, *fill, tick| {
+            if (tick > 0) {
+                try forward.step();
+                try shaken.step();
+            }
+            fill.* = tables.fill(shaken.simulation);
+            // A difference goes on: it is looked for where somebody goes on from.
+            if (std.mem.indexOfScalar(usize, &kept, tick -| further) != null) mark.* = try forward.marks();
+            if (std.mem.indexOfScalar(usize, &kept, tick) == null) continue;
+            moments[saved] = try shaken.save();
+            saved += 1;
+        }
+        const left_out = forward.simulation.backend.three_d.left_out;
+        std.debug.print("\n[a heap] {d} crates: the room for contacts is {d:.3} full at most and {d:.3} on tick {d}, {d} steps with too many\n", .{ count, std.mem.max(f32, &fills), fills[last], last, left_out });
+        try expectEqual(@as(f32, 0), fills[0]);
+        try expect(std.mem.max(f32, &fills) > 0.5);
+        try expectEqual(count == 149, left_out == 0);
+        try expect(fills[last] < 0.5);
+        var generator = std.Random.DefaultPrng.init(count);
+        const random = generator.random();
+        for (0..15) |round| {
+            // To each of them, from the one before it, the one after it and itself.
+            const index = ([_]usize{ 0, 1, 2, 3, 4, 4, 3, 2, 1, 0, 0, 2, 4, 1, 3 })[round];
+            Tables.scribble(tables.whole[0..tables.count], random, false);
+            try shaken.goBack(&moments[index]);
+            var now: [state_block.max_idle]state_block.Idle = undefined;
+            const idle = shaken.simulation.backend.three_d.idleRoom(&now);
+            for (idle) |stretch| if (stretch.blank) |blank| try expect(std.mem.allEqual(u8, stretch.bytes, blank));
+            Tables.scribble(idle, random, true);
+            for (0..further) |_| try shaken.step();
+            try expectSame(marks[kept[index] + further], try shaken.marks(), .three_d, kept[index] + further, "after going back");
+        }
     }
 }
 

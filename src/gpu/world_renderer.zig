@@ -2307,6 +2307,7 @@ pub const WorldRenderer = struct {
 
     // In `world_skinning.zig`; re-declared as methods.
     pub const planFor = world_skinning.planFor;
+    pub const bodyFor = world_skinning.bodyFor;
     pub const withLine = world_skinning.withLine;
     pub const skinnedJointOffset = world_skinning.skinnedJointOffset;
     pub const morphedBuffer = world_skinning.morphedBuffer;
@@ -2405,6 +2406,11 @@ test {
     // The limb IK gate, drawn: the climb as a strip (docs/RENDERING.md).
     _ = @import("climb_render_tests.zig");
     _ = @import("climb_voxel_render_tests.zig");
+    // A character that falls and gets up, its mesh on its body (docs/PHYSICS.md).
+    _ = @import("ragdoll_gate_render_tests.zig");
+    _ = @import("ragdoll_render_tests.zig");
+    // Bones turned by hand, poses from a file, long chains (docs/RENDERING.md).
+    _ = @import("pose_render_tests.zig");
     // Morph targets move the vertices their weights say.
     _ = @import("morph_render_tests.zig");
     // GPU-simulated particles: counted on the device, drawn, not the world's.

@@ -446,3 +446,254 @@ test "an animation state machine's clock is never drawn half way back, and its p
     try expect(@abs(later.layers[0].time - 0.1) < 1e-2);
     try expect(later.parameters[0].value == 1);
 }
+
+test "a character's fall: one bit while nothing of it changed, and no blend between standing and lying" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try host.createNamedEntity("Hero");
+    try host.setComponent(hero, components.Animator, .{});
+    try host.setComponent(hero, components.Ragdoll, .{});
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("Animator, Ragdoll");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    const fall = layout.tableList()[0].slots.count;
+    try expect(fall > 60);
+
+    var stands = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer stands.deinit(allocator);
+    var buffer: [2048]u8 = undefined;
+    var writer = quantize.BitWriter.init(&buffer);
+    replication.encode(&writer, &layout, &stands, &stands);
+    try expectEqual(layout.slots.len - fall + 1, writer.bit);
+
+    const ragdoll = host.getComponentMut(hero, components.Ragdoll).?;
+    ragdoll.state = .limp;
+    ragdoll.time = 0.5;
+    ragdoll.position = math.vec3(2, 1, 0);
+    var falls = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer falls.deinit(allocator);
+    ragdoll.time = 0.6;
+    ragdoll.position = math.vec3(2, 0.5, 0);
+    var later = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer later.deinit(allocator);
+    // Told to fall by a script, after the step.
+    ragdoll.time = 0;
+    ragdoll.position = math.vec3(0, 0, 0);
+    var told = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer told.deinit(allocator);
+    // The bit off, every slot has its own again.
+    writer = quantize.BitWriter.init(&buffer);
+    replication.encode(&writer, &layout, &falls, &stands);
+    var reader = quantize.BitReader.init(buffer[0..writer.byteLen()]);
+    var decoded = try replication.decode(allocator, &reader, &layout, &stands);
+    defer decoded.deinit(allocator);
+    try expect(decoded.eql(&falls));
+
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+    try client.setComponent(copy, components.Animator, .{ .time = 3 });
+    try client.setComponent(copy, components.Ragdoll, .{});
+    const shown = client.getComponentMut(copy, components.Ragdoll).?;
+    // One that stands is nowhere on the way to one that lies.
+    try replication.apply(&client, &layout, copy, &stands, .{ .toward = &falls, .blend = 0.5, .only = "Ragdoll" });
+    try expectEqual(components.ragdoll_mod.State.animated, shown.state);
+    try expectEqual(@as(f32, 0), shown.position[0]);
+    try replication.apply(&client, &layout, copy, &falls, .{ .toward = &later, .blend = 0.5, .only = "Ragdoll" });
+    try expectEqual(components.ragdoll_mod.State.limp, shown.state);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), shown.position[1], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.55), shown.time, 1e-3);
+    // One that was only told to fall is nowhere: that is no place to come from.
+    try replication.apply(&client, &layout, copy, &told, .{ .toward = &falls, .blend = 0.5, .only = "Ragdoll" });
+    try expectEqual(components.ragdoll_mod.State.limp, shown.state);
+    try expectEqual(@as(f32, 0), shown.time);
+    try expectEqual(@as(f32, 0), shown.position[0]);
+    // A fall that began again doesn't run backwards to its start: it is there
+    // from the middle on.
+    for ([_]f32{ 0.4, 0.6 }, [_]f32{ 0.6, 0.5 }) |blend, time| {
+        try replication.apply(&client, &layout, copy, &later, .{ .toward = &falls, .blend = blend, .only = "Ragdoll" });
+        try std.testing.expectApproxEqAbs(time, shown.time, 1e-3);
+    }
+    // Only what was asked for, and all but it.
+    try expectEqual(@as(f32, 3), client.getComponent(copy, components.Animator).?.time);
+    try replication.apply(&client, &layout, copy, &stands, .{ .skip_fall = true });
+    try expectEqual(components.ragdoll_mod.State.limp, shown.state);
+    try expectEqual(@as(f32, 0), client.getComponent(copy, components.Animator).?.time);
+}
+
+/// A character that holds on with both hands and has three bones turned by hand.
+fn holdsOn(world: *World) !u32 {
+    const hero = try world.createNamedEntity("Hero");
+    try world.setComponent(hero, components.Animator, .{});
+    try world.setComponent(hero, components.Ragdoll, .{});
+    var limbs = components.LimbIk{};
+    for ([_][]const u8{ "LeftHand", "RightHand" }) |hand| {
+        const limb = limbs.add(hand, hand).?;
+        limb.mode = .reach;
+        limb.target = math.vec3(0.5, 2, 1);
+    }
+    try world.setComponent(hero, components.LimbIk, limbs);
+    var posed = components.PosedBones{};
+    for ([_][]const u8{ "Head", "Chest", "LeftThumb" }) |bone| try posed.set(bone, .{ .turn = .{ 10, 20, 30 } }, 0);
+    try world.setComponent(hero, components.PosedBones, posed);
+    return hero;
+}
+
+test "limbs that reach and bones turned by hand cost a bit each, and the rows that aren't there nothing" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try holdsOn(&host);
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("Animator, LimbIk, PosedBones, Ragdoll");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var others = layout.slots.len;
+    for (layout.tableList()) |*table| others -= table.slots.count;
+
+    var before = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer before.deinit(allocator);
+    var buffer: [2048]u8 = undefined;
+    var writer = quantize.BitWriter.init(&buffer);
+    replication.encode(&writer, &layout, &before, &before);
+    try expectEqual(others + 3, writer.bit);
+
+    // One hand moves: the slots of one limb, not those of eight.
+    host.getComponentMut(hero, components.LimbIk).?.limbs[1].target[1] = 2.5;
+    var moved = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer moved.deinit(allocator);
+    writer = quantize.BitWriter.init(&buffer);
+    replication.encode(&writer, &layout, &moved, &before);
+    const limbs = &layout.tableList()[0];
+    try std.testing.expectEqualStrings("LimbIk", layout.slots[limbs.count].meta.name);
+    std.debug.print("\n[rows] all of it is {d} slots, {d} bits while nothing moves and {d} when one hand does\n", .{ layout.slots.len, others + 3, writer.bit });
+    try expect(writer.bit < others + 3 + (limbs.slots.count - limbs.rows.count) + limbs.each + 40);
+    var reader = quantize.BitReader.init(buffer[0..writer.byteLen()]);
+    var heard = try replication.decode(allocator, &reader, &layout, &before);
+    defer heard.deinit(allocator);
+    try expect(heard.eql(&moved));
+}
+
+test "a row that went is as if it had never been there, whatever it left behind" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try holdsOn(&host);
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("LimbIk, PosedBones");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var before = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer before.deinit(allocator);
+    host.getComponentMut(hero, components.LimbIk).?.limb_count = 1;
+    host.getComponentMut(hero, components.PosedBones).?.bone_count = 0;
+    var after = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer after.deinit(allocator);
+
+    var buffer: [2048]u8 = undefined;
+    var writer = quantize.BitWriter.init(&buffer);
+    replication.encode(&writer, &layout, &after, &before);
+    var reader = quantize.BitReader.init(buffer[0..writer.byteLen()]);
+    var heard = try replication.decode(allocator, &reader, &layout, &before);
+    defer heard.deinit(allocator);
+    try expect(heard.eql(&after));
+    // The same as one that had but the one hand all along.
+    var fresh = World.init(allocator);
+    defer fresh.deinit();
+    const other = try holdsOn(&fresh);
+    const one = fresh.getComponentMut(other, components.LimbIk).?;
+    one.limbs[1] = .{};
+    one.limb_count = 1;
+    try fresh.setComponent(other, components.PosedBones, .{});
+    var never = try replication.capture(allocator, &layout, &fresh, other, null, .{});
+    defer never.deinit(allocator);
+    try expect(heard.eql(&never));
+}
+
+test "a limb is on the way to where it goes, never to where another one is" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try holdsOn(&host);
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("LimbIk, PosedBones");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var from = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer from.deinit(allocator);
+    // The left hand lets go for good, so that the right one is the first row now,
+    // and goes a metre up; of the bones the last is given back.
+    const limbs = host.getComponentMut(hero, components.LimbIk).?;
+    limbs.limbs[1].target[1] = 3;
+    limbs.limbs[0] = limbs.limbs[1];
+    limbs.limb_count = 1;
+    const posed = host.getComponentMut(hero, components.PosedBones).?;
+    posed.bones[0].turn[0] = 50;
+    posed.bone_count = 2;
+    var to = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer to.deinit(allocator);
+
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+    try replication.apply(&client, &layout, copy, &from, .{ .toward = &to, .blend = 0.5 });
+    const shown = client.getComponent(copy, components.LimbIk).?;
+    try expectEqual(@as(u8, 2), shown.limb_count);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), shown.limbs[0].target[1], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), shown.limbs[1].target[1], 1e-3);
+    // One that is the same bone in both is half way; one that goes stays.
+    const bones = client.getComponent(copy, components.PosedBones).?.list();
+    try expectEqual(@as(usize, 3), bones.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 30), bones[0].turn[0], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 10), bones[2].turn[0], 1e-3);
+    try expectEqual(@as(f32, 1), bones[2].weight);
+}
+
+test "a damaged stream of a whole character is Truncated or Malformed, never a crash" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try holdsOn(&host);
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("Animator, LimbIk, PosedBones, Ragdoll");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var baseline = try replication.defaultRecord(allocator, &layout);
+    defer baseline.deinit(allocator);
+    var record = try replication.capture(allocator, &layout, &host, hero, null, .{});
+    defer record.deinit(allocator);
+    var buffer: [2048]u8 = undefined;
+    var writer = quantize.BitWriter.init(&buffer);
+    replication.encode(&writer, &layout, &record, &baseline);
+    const written = writer.byteLen();
+    var random = std.Random.DefaultPrng.init(11);
+    const from = random.random();
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+    var refused: usize = 0;
+    for (0..600) |round| {
+        var broken: [2048]u8 = undefined;
+        @memcpy(broken[0..written], buffer[0..written]);
+        for (0..1 + round % 4) |_| broken[from.uintLessThan(usize, written)] ^= @as(u8, 1) << from.int(u3);
+        var reader = quantize.BitReader.init(broken[0 .. from.uintLessThan(usize, written) + 1]);
+        var heard = replication.decode(allocator, &reader, &layout, &baseline) catch |err| switch (err) {
+            error.Truncated, error.Malformed => {
+                refused += 1;
+                continue;
+            },
+            else => return err,
+        };
+        defer heard.deinit(allocator);
+        for (layout.tableList()) |*table| try expect(heard.values[table.count] <= table.rows.count / table.each);
+        try replication.apply(&client, &layout, copy, &heard, .{ .toward = &record, .blend = 0.5 });
+    }
+    try expect(refused > 300);
+}

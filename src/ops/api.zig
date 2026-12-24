@@ -41,6 +41,10 @@ const api_frame_report = @import("api/frame_report.zig");
 const api_memory_report = @import("api/memory_report.zig");
 const api_nav = @import("api/nav.zig");
 const api_authoring = @import("api/authoring.zig");
+const api_skeleton_body = @import("api/skeleton_body.zig");
+const api_ragdolls = @import("api/ragdolls.zig");
+const api_posed_bones = @import("api/posed_bones.zig");
+const api_borrowed_clips = @import("api/borrowed_clips.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
 const api_spawners = @import("api/spawners.zig");
@@ -337,6 +341,7 @@ pub const RenderAssetResult = api_asset_render.RenderAssetResult;
 pub const AssetMaterial = api_asset_render.AssetMaterial;
 pub const AssetSkin = api_asset_render.AssetSkin;
 pub const AssetMorph = api_asset_render.AssetMorph;
+pub const AssetClip = api_asset_render.AssetClip;
 pub const NetModel = api_systems.NetModel;
 pub const NetSimulateRequest = api_systems.NetSimulateRequest;
 pub const NetSimulateResult = api_systems.NetSimulateResult;
@@ -377,6 +382,27 @@ pub const NavPlaceRow = api_nav.NavPlaceRow;
 pub const NavRouteRequest = api_nav.NavRouteRequest;
 pub const NavRoute = api_nav.NavRoute;
 pub const NavCorner = api_nav.NavCorner;
+// `make_body`, `get_body` (docs/PHYSICS.md → "A body from a skeleton").
+pub const MakeBodyRequest = api_skeleton_body.MakeBodyRequest;
+pub const GetBodyRequest = api_skeleton_body.GetBodyRequest;
+pub const BodyPart = api_skeleton_body.BodyPart;
+pub const BodyProblem = api_skeleton_body.BodyProblem;
+pub const BodyReport = api_skeleton_body.BodyReport;
+// `ragdoll_stats` (docs/PHYSICS.md → "A character that falls").
+pub const RagdollStat = api_ragdolls.RagdollStat;
+pub const RagdollStats = api_ragdolls.RagdollStats;
+// `pose_bones` (docs/RENDERING.md → "Bones turned by hand").
+pub const PoseBonesRequest = api_posed_bones.PoseBonesRequest;
+pub const PoseBonesReport = api_posed_bones.PoseBonesReport;
+pub const TurnedBone = api_posed_bones.TurnedBone;
+pub const StandingBone = api_posed_bones.StandingBone;
+pub const LimbTo = api_posed_bones.LimbTo;
+// `borrow_clips` (docs/RENDERING.md → "Clips from another model").
+pub const BorrowClipsRequest = api_borrowed_clips.BorrowClipsRequest;
+pub const BorrowClipsReport = api_borrowed_clips.BorrowClipsReport;
+pub const BorrowedClip = api_borrowed_clips.BorrowedClip;
+pub const ClipLender = api_borrowed_clips.ClipLender;
+pub const FollowedBone = api_borrowed_clips.FollowedBone;
 pub const CrowdSpawnRequest = api_systems.CrowdSpawnRequest;
 pub const CrowdSpawnResult = api_systems.CrowdSpawnResult;
 pub const CrowdDamageRequest = api_systems.CrowdDamageRequest;
@@ -1240,6 +1266,16 @@ pub const Ops = struct {
         /// The walkable ground and how its agents do; the way between two places (each `deinit`s).
         navReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavReportRequest) Error!NavReport = api_nav.navReportUnsupported,
         navRoute: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute = api_nav.navRouteUnsupported,
+        /// A physics body fitted to a skinned model and saved beside it (free with `deinit`).
+        makeBody: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MakeBodyRequest) Error!BodyReport = api_skeleton_body.makeBodyUnsupported,
+        /// The body saved beside a model, as the simulation reads it (free with `deinit`).
+        getBody: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: GetBodyRequest) Error!BodyReport = api_skeleton_body.getBodyUnsupported,
+        /// Every character that can fall, and how each one lies (free with `deinit`).
+        ragdollStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!RagdollStats = api_ragdolls.ragdollStatsUnsupported,
+        /// A character's bones turned by hand, and how each one stands (free with `deinit`).
+        poseBones: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PoseBonesRequest) Error!PoseBonesReport = api_posed_bones.poseBonesUnsupported,
+        /// The clips of one model made another's to play (free with `deinit`).
+        borrowClips: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BorrowClipsRequest) Error!BorrowClipsReport = api_borrowed_clips.borrowClipsUnsupported,
         /// Units into a crowd; live state, never a checkpoint.
         crowdSpawn: *const fn (ctx: *anyopaque, request: CrowdSpawnRequest) Error!CrowdSpawnResult,
         /// Hurt or kill the units in a radius; the deaths are trace rows.
@@ -2185,6 +2221,41 @@ pub const Ops = struct {
     /// The way from one place to another, or why there is none. `deinit` the answer.
     pub fn navRoute(self: Ops, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute {
         return self.vtable.navRoute(self.ctx, allocator, request);
+    }
+
+    /// Fit a physics body to a skinned model's bones and save it beside the
+    /// model (docs/PHYSICS.md → "A body from a skeleton"), one `edit:`
+    /// checkpoint. Free with `BodyReport.deinit`.
+    pub fn makeBody(self: Ops, allocator: std.mem.Allocator, request: MakeBodyRequest) Error!BodyReport {
+        return self.vtable.makeBody(self.ctx, allocator, request);
+    }
+
+    /// The body saved beside a skinned model: its parts, their joints and
+    /// weights, and what is wrong with it. Free with `BodyReport.deinit`.
+    pub fn getBody(self: Ops, allocator: std.mem.Allocator, request: GetBodyRequest) Error!BodyReport {
+        return self.vtable.getBody(self.ctx, allocator, request);
+    }
+
+    /// Every character of the scene that can fall: what carries it, its body,
+    /// how it lies, how it gets up, and why one can't. Free with
+    /// `RagdollStats.deinit`.
+    pub fn ragdollStats(self: Ops, allocator: std.mem.Allocator) Error!RagdollStats {
+        return self.vtable.ragdollStats(self.ctx, allocator);
+    }
+
+    /// Turn a skinned character's bones by hand, hand a limb from IK to them
+    /// or back, or keep the pose it stands in as a file (docs/RENDERING.md →
+    /// "Bones turned by hand"); answers how it stands. Free with
+    /// `PoseBonesReport.deinit`.
+    pub fn poseBones(self: Ops, allocator: std.mem.Allocator, request: PoseBonesRequest) Error!PoseBonesReport {
+        return self.vtable.poseBones(self.ctx, allocator, request);
+    }
+
+    /// Have one model play the clips of another, whatever its proportions and
+    /// its bones' names (docs/RENDERING.md → "Clips from another model");
+    /// answers how each came over. Free with `BorrowClipsReport.deinit`.
+    pub fn borrowClips(self: Ops, allocator: std.mem.Allocator, request: BorrowClipsRequest) Error!BorrowClipsReport {
+        return self.vtable.borrowClips(self.ctx, allocator, request);
     }
 
     /// Units into a crowd, in a disc on the ground.

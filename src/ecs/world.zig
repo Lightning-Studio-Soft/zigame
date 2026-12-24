@@ -208,6 +208,12 @@ pub const World = struct {
     /// whether an atmosphere keeps its height over flat land when a
     /// `FloatingOrigin` moves up or down. No scene, save or digest has it.
     sky_follows_origin: bool = true,
+    /// `plant_every_leg` there, told the same way: whether `FootIk` bends a leg
+    /// whose bones the model's file mirrors or gives as matrices.
+    plants_every_leg: bool = true,
+    /// `overlaps_find_all` there: whether a script's overlap looks at every body
+    /// in the place, or at the first 256.
+    overlaps_find_all: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.

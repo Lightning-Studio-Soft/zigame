@@ -562,6 +562,7 @@ things moving among 100,000 still ones, 3 ms when both ends were whole snapshots
 | the game camera | `gameCameraAt(world, presentation)`: the same blend up the camera's parent chain |
 | the scene clock (shader animation, water, the occluder fade's easing) | `Session.shownElapsed(presentation)`, `render`'s `time` |
 | skinned poses | each `Animator`'s clocks (time, a cross-fade's time and progress) recorded at both ends of the step; the pose is sampled between them (`Presentation.animator`), so legs move as evenly as the body at 144 Hz; an `AnimationLayers` row's the same, each row by itself (`Presentation.layers`) |
+| a character that fell (`Ragdoll`) | its body's two poses, each carried to where the entity is drawn, then blended (`Presentation.body`), so it doesn't jump when its capsule comes back to it; a body the game moved a metre or more in one step is drawn where it is |
 | billboard particles | moved back along their velocity by the part of the step not yet shown, a particle born after that moment not yet drawn (`smooth_motion.particleAt`) |
 | **not** | a `BlendTree`'s own phase, ribbons and trails, mesh particles, GPU particles, crowds, a `Label` with `world` on (a name tag: `ui/world_label.zig` places it from the last step through the stateless door), the debug draw (it shows the simulation's own colliders), the editor's gizmo and selection outline — each still moves once a step |
 
@@ -2456,6 +2457,132 @@ lip when the body drops again, never sliding; a step from the wall onto the top 
 out of the rock on its way; through a Session, a script's hand lies on a Jolt box within
 2 mm and holds while the body drops 5 mm a tick.
 
+**Long chains** (`animation/limb_chain.zig`). A tail, a tentacle, a rope of bones, a long spine:
+`bends` goes to 24, and past six bones, or with `limits` on, a chain of more than two bends another
+way. Every joint takes a share of the way (damped least squares over ball joints), so the bend is
+spread along it instead of folding at its tip, and it moves on from where the clip has it: a
+straight one folds to the side it curves to already, whatever side its goal goes past. Its end
+goes with the bone above it, unless it turns to a surface. With **`limits`** each bone also keeps
+within its joint in the model's body (docs/PHYSICS.md → "A body from a skeleton": the fitted one,
+or the file that corrects it), its range widened to hold what the clip itself does. A body has
+fewer joints than a tail has bones: the bones between two of them share that joint's range evenly,
+so none of them kinks. A joint that may not turn that far turns as far as it may and the others
+make up for it; what would need a sharper bend is not quite reached. A limb of two bends has
+nothing to choose and leaves `limits` alone. What a tail points at may go faster than 2 cm a tick:
+a limb steps after that as a foot does, so give one that follows it `step_time` 0. Measured
+(`limb_chain_tests.zig`, `limb_chain_model_tests.zig`): chains of 7, 12 and 24 bones come within
+0.3 mm of six goals, no joint turning more than 1.6 times the mean one but at the tightest; with
+joints of ±20, ±10 and ±5 degrees within 1 mm, and no joint past its range; as a goal goes round in
+steps of up to 21 mm no joint goes more than 21 mm. A creature's tail of twelve bones, 1.5 m long,
+its body's joints ±40 degrees: within 0.1 mm of what goes past it 50 degrees aside, no bone bent
+more than 20 degrees against the next; within 16 mm at 70 degrees aside and a metre away. Without
+limits it gets there too, 27 degrees past a joint.
+
+**Poses kept as a file** (`animation/pose_file.zig`). `assets/<model>.glb.poses.json` beside a
+model holds up to 128 named poses: a bone, and `[x, y, z]` degrees, or `{"turn", "move"}`:
+
+```json
+{ "poses": {
+  "Look back": { "Neck": [0, 35, 0], "Head": [0, 40, 0] },
+  "Crouch": { "Hips": { "move": [0, -0.35, 0] }, "LeftThigh": [-80, 0, 0], "LeftShin": [95, 0, 0] }
+} }
+```
+
+The degrees are about the model's own axes as it stands at rest (X its left, Y up, Z the way it
+faces: turned about Y first, then X, then Z), so the same numbers mean the same on any skeleton,
+whatever way its bones' own axes lie; a child's axes go with the bone above it. `move` is metres
+along them. What a pose doesn't name is at rest. **A pose is a clip that stands still**: it plays by
+its name wherever a clip does, so an `Animator` fades to it, a layer lays it over some of the bones
+(or adds it), a blend tree mixes ten of them by a stick and a state machine has it as a state. It
+is read with the model by every reader (the picture, the simulation, `render_asset`, a baked crowd)
+and again when the file changes. `pose_bones` with `save_as` writes one from how a character stands,
+and `render_asset` with `clip` draws it.
+`zigame check` says what is wrong with the line it is on (`project/pose_check.zig`): a bone the
+model has not, with the nearest one, a name one of its own clips has. A pose's name has up to 63
+letters, as every clip's. A key this zigame doesn't know, which a newer one may have written, is
+left out and the rest plays: `check` warns of it, and `pose_bones` doesn't write the file while it
+is there, as writing would lose it. A clips file (below) is read the same way.
+
+**Bones turned by hand** (`PosedBones`, `animation/bone_turns.zig`). Up to 32 rows on the character,
+each a bone with a `turn` in the same degrees, a `move`, a `weight` and a `mode`: **`over`** has it
+stand so in the clip's place, **`add`** comes on top of what the clip does, so a character that
+runs keeps running with its head turned or its back bent. They come after the clips and layers and
+before the limbs: a hand that reaches bends the arm as it was posed. A row shows as it is written,
+in a stopped scene too. Set from a script or by the agent with an `ease` it gets there over those
+seconds from wherever it was, slowing down as it arrives; told the same again it goes on. **Doors**:
+Lua `zigame.animation.turn_bone`, `release_bone` and `match_limb` (docs/SCRIPTING.md), which say so
+of a bone whose name is longer than the 63 letters a row holds; the
+`pose_bones` tool, `/pose_bones` and `zigame scene <dir> bones <id>`, which also answer how every
+bone stands and how far it is past what its joint allows; the rows in the inspector and the scene.
+What the agent turns while the game plays is turned in the scene too, as its other edits are: the
+bones stand there as they came to stand in the game, and a limb given back to its IK holds on where
+the scene has it. What a script or a person turns stays the running game's.
+
+*From IK to FK and back* (`animation/limb_match.zig`: `match_limb`, or `pose_bones` with `limb`). A
+limb of a `LimbIk` goes on as bones turned by hand (`fk`) or as an end held where it is (`ik`), from
+how it is drawn. To `fk` the bones are taken over as they stand, and its fingers open to the clip
+over the limb's `fade`. To `ik` the hand stays where it is while the arm goes to how the limb has it:
+by the swing of the elbow about the line from the shoulder to the hand, each bone's turn along
+itself and the hand's own turn, each a little less every tick; a longer chain is mixed bone by bone
+with its end brought back. A hand the arm can't hold there, turned as the clip has it, goes to where
+it can as the bones do, and the body stays. What happens on the way (the goal moves, the limb is let
+go, goes back to `fk`, or its `LimbIk` is taken off) goes on from there. Measured on the climber
+(`limb_match_tests.zig`): nothing moves more than 0.2 mm at either change; back to `ik` over 0.3 s
+the palm stays within 0.25 mm while the elbow goes round to its `pole`, its longest step 1.9 times
+the mean one, 1.7 times from an arm straight up. (Eased to the clip under the limb instead, an arm
+the clip holds straight has no side for its elbow, and it snapped 73 mm round on the last tick.)
+
+**Clips from another model** (`animation/clip_file.zig`, `bone_pairs.zig`, `retarget.zig`). A walk made
+for one character plays on another, whatever its size and whatever its bones are called.
+`assets/<model>.glb.clips.json` beside a model says which clips of which model it plays too:
+
+```json
+{ "assets/models/fighter.glb": {
+    "clips": { "Walk": "walk_forward", "Idle": "idle" },
+    "bones": { "Spine2": "chest", "Cape1": "" },
+    "turns": { "LeftArm": [0, 0, 6] },
+    "stride": 0.9
+} }
+```
+
+`clips` has each clip by its name here, then by its name there; without it every clip comes by its
+own name. They are made over for this skeleton when the model loads and play by their names like its
+own: in an `Animator`, a layer, a blend tree, a state machine, a get-up (docs/PHYSICS.md → "A character
+that falls"). The rest corrects what comes out wrong, and `{}` is enough when nothing does:
+
+- **`bones`**: which bone of the other one follows, `""` for none. Found by itself: by name when the two
+  skeletons share most of their names, else by the place in the body (hips, back, neck, head; each arm,
+  leg, tail and wing with the one on that side at that place), so two back bones follow three; a finger
+  or a toe by what its name says.
+- **`turns`**: degrees, in a pose's axes, for a bone that comes out turned.
+- **`stride`**: how long its steps are beside the other's. Found from how long the legs are.
+- **`feet`** and **`hands`**: `false` leaves them where the turns put them.
+
+Each bone turns from its own rest as far as the other's did from its rest, arms and legs pointing where
+the other's point, so arms held out on one and hanging on the other come to the same. The hips go as
+far as its own legs are long. Then the feet go where the other's went by that measure, on the point of
+the sole that is lowest, so one that stands stands still; a hand on the ground is held to the ground, and
+hands that meet still meet. A body that lies, lies on its own back.
+
+A clip or a pose of the model's own keeps its name before a borrowed one, only the other's own clips
+are borrowed (never what it borrows itself), and none of them widens a joint of the fitted body. Hands
+on one's own hips or face are where the turns put them. A model borrows from up to 16 others, up to 256
+clips from each, and 8 million bone poses in all (38 minutes between two skeletons of sixty bones). When
+the other model or its import settings change, so do the clips. **Doors**: the `borrow_clips` tool,
+`/borrow_clips` and `zigame asset <dir> borrow`, which take `clips` as such a map or as a list of the
+names that stay the same, write the file and answer how each clip came over
+(how far a foot or a hand is from where it belongs) and, with `detail`, which bone follows which.
+**Look at each one**: `render_asset` with `clip` (`zigame asset <dir> render <file> --clip Walk`)
+draws it picture by picture on a floor (docs/ASSETS.md → "The engine's own views").
+`zigame check` names a clip or a bone that isn't there, a limb that follows nothing, and what is left
+out (`project/clip_check.zig`).
+
+Measured (`retarget_tests.zig`), a person's clips on one 0.6 as tall with other names: a standing foot
+slides 0.5 mm (11.6 with the feet left alone), its sole within 1.1 mm of the ground; crawling, the hands
+are within 4.7 mm of the ground (232) and slide 1.0 mm a picture (9.5); clapping palms come as near each
+other as the other's; the arms point where the other's do. A character's own clip carried over to itself
+is off by 0.4 % of its height at most.
+
 **Morph targets** (`Morph`, `animation/morph.zig`). The weights a morphed primitive wears
 this frame (`morph.weightsFor`) start from the file's `mesh.weights`; each layer of the
 entity's recipe with a `weights` channel for the primitive's node replaces them with its
@@ -2501,6 +2628,41 @@ opaque and single-sided in practice; lifting the cut is the same `for (0..2) |t|
 4080 SUPER: **0.16 ms/frame** for `WorldRenderer.render`'s CPU-side cost (pose evaluation +
 joint upload + command recording + submit — not a GPU-completion wait, so this is "how much
 CPU time one animated character costs a frame", not a full GPU-timeline number).
+
+**What the physics makes of a pose** (`Ragdoll`, `animation/body_pose.zig`; docs/PHYSICS.md →
+"A character that falls"). After the clips, the bones turned by hand and the limbs come the parts of a body
+that is limp, or rises: each part turns its bone and carries the bones under it that have no
+part, so fingers, hair and a sword go along. It is another hidden side table beside the
+entity (`BodyPose`, never serialised, dropped on Stop), applied by every reader of the pose
+in `layers.evaluate`, and part of the pose cache's key: two characters of one model share a
+pose until one falls. A push that rocks it and a limb that hangs loose reach the picture the
+same way: a turn on top of what the clip has (`rocks`), or in its place for some of the parts
+(`shares`). Foot IK fades with it: a foot that hangs is not put on the ground.
+`gpu/ragdoll_render_tests.zig` draws a person, a fox, a fighter and a six-legged creature
+falling, lying and rising, and finds the mesh on the parts in every picture.
+
+**Mirrored bones** (`animation/mirrored.zig`). Some tools leave a negative scale on the bones they
+made from the other side's, or on the root of a file with a left-handed origin. The skin and the
+clips need nothing for that, but the own rotation of such a bone, and of all that hang from it,
+reads as in a mirror. What turns a bone by how it stands in the world (a fall and a push, `LimbIk`
+and its look, `FootIk`, `PosedBones`, a file's poses, a clip from another model) reads and writes it
+through `mirrored.Side`, so such a model moves as one without mirrored bones does
+(`animation/mirrored_tests.zig`, `physics/mirrored_bones_tests.zig`: no joint is 1 mm off), and a
+model without a negative scale keeps every bit. New code that turns a bone in the model's space
+does it with `limb_ik.turnBy` or `limb_ik.turnTo`, never by writing `Pose.rotations` itself. A game
+begun with zigame 1.0 keeps what `FootIk` did there, a mirrored leg bent the wrong way, until its
+`plant_every_leg` is on (docs/PROJECT_FORMAT.md → "Behaviour").
+
+**Bones given as matrices.** A file may write a node's place as one `matrix` in place of a
+translation, a rotation and a scale, and some tools write every node so. glTF lets no clip of that
+file move such a node, and it is drawn by the file's matrix to the bit. What turns bones here does
+turn it: a fall and a push, `LimbIk` and its look, `PosedBones`, a file's poses, a clip from another
+model. A `Pose` holds the matrix taken apart from the start (`gltf.Node.rest`,
+`math/matrix_parts.zig`) and draws by those numbers from the moment something turns the bone
+(`Pose.takeApart`, which new code that writes a pose calls first)
+(`matrix_bones_tests.zig` in `animation/` and `physics/`: no joint is 0.1 mm off the same model
+with its nodes in parts). A matrix that shears is no such three: that bone stays as the file has it,
+a body with it never falls, and `zigame check` names both. `FootIk` leaves all of these as they are.
 
 **Fixtures.** `assets/fixtures/RiggedSimple.glb` and `Fox.glb` are Khronos glTF-Sample-Assets
 models (`https://github.com/KhronosGroup/glTF-Sample-Assets`) used unmodified as parser/

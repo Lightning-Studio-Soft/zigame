@@ -40,6 +40,7 @@ const math = @import("../math/vec.zig");
 const gltf = @import("../assets/gltf.zig");
 const pose_mod = @import("pose.zig");
 const limb_ik = @import("limb_ik.zig");
+const limb_chain = @import("limb_chain.zig");
 const system = @import("system.zig");
 
 const Allocator = std.mem.Allocator;
@@ -150,6 +151,8 @@ pub const Check = struct {
     /// The body bone and how far it is moved, model space.
     body: u32,
     offset: Vec,
+    /// The joints a limb with `limits` keeps within.
+    ranges: ?*const limb_chain.Ranges = null,
     to_world: Mat,
     to_model: Mat,
     ray: system.Raycast,
@@ -372,7 +375,7 @@ pub const Check = struct {
     /// `place` with the chain bent by `weight` of the way from the clip's.
     fn placeAt(self: *const Check, limb: *const limb_ik.Limb, weight: f32, out: *[limb_ik.chain_points]Vec) !?[]const Vec {
         var buffer: [limb_ik.chain_points]Vec = undefined;
-        const points = (try limb_ik.chainPoints(self.allocator, self.model, self.pose, self.rest, self.body, self.offset, limb, weight, &buffer)) orelse return null;
+        const points = (try limb_ik.chainPoints(self.allocator, self.model, self.pose, self.rest, self.body, self.offset, limb, weight, self.ranges, &buffer)) orelse return null;
         for (points, 0..) |point, index| out[index] = pointThrough(self.to_world, point);
         return out[0..points.len];
     }

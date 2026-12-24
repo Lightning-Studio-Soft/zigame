@@ -13,6 +13,8 @@ const png = @import("../image/png.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const core_tests = @import("asset_render_ops_tests.zig");
 const asset_render_ops = @import("asset_render_ops.zig");
+const climb = @import("../animation/climb_fixture.zig");
+const figures = @import("../animation/figure_fixture.zig");
 const gate23 = @import("gate23/fixture.zig");
 const tripo = @import("../tripo/mod.zig");
 const tools = @import("../mcp/tools.zig");
@@ -56,6 +58,283 @@ const Studio = struct {
         return png.decode(allocator, bytes);
     }
 };
+
+test "render_asset draws a model's body over it: blue on its own left, and the plain picture as it was" {
+    var studio: Studio = undefined;
+    try studio.init();
+    defer studio.deinit();
+    const ops = studio.fixture.session.ops();
+    const glb = try climb.climberGlb(allocator);
+    defer allocator.free(glb);
+    try studio.fixture.write("assets/climber.glb", glb);
+    var none = try ops.renderAsset(allocator, .{ .file = "assets/climber.glb", .views = &.{"front"}, .width = side, .height = side, .body = true });
+    defer none.deinit();
+    try std.testing.expectEqualStrings("assets/climber.glb has no body to draw: make_body fits one to it", none.refused);
+
+    var plain = try ops.renderAsset(allocator, .{ .file = "assets/climber.glb", .views = &.{"front"}, .width = 2 * side, .height = 2 * side });
+    defer plain.deinit();
+    try expect(plain.ok and plain.body.len == 0);
+    var made = try ops.makeBody(allocator, .{ .model = "assets/climber.glb" });
+    defer made.deinit();
+    try expect(made.ok);
+    var drawn = try ops.renderAsset(allocator, .{ .file = "assets/climber.glb", .views = &.{ "front", "back" }, .width = 2 * side, .height = 2 * side, .body = true });
+    defer drawn.deinit();
+    try std.testing.expectEqualStrings("", drawn.refused);
+    try std.testing.expectEqualStrings("assets/climber.glb.body.json", drawn.body);
+    try std.testing.expectEqualStrings(".zigame/captures/views/climber-body", drawn.out_dir);
+    // From the front its own left is on the picture's right; from behind, on its left.
+    for (drawn.paths, [_]bool{ true, false }) |path, blue_right| {
+        var image = try studio.picture(path);
+        defer image.deinit(allocator);
+        var blue = [2]usize{ 0, 0 };
+        var orange = [2]usize{ 0, 0 };
+        for (0..image.width * image.height) |index| {
+            const pixel = image.rgba[index * 4 ..][0..4];
+            const half = @intFromBool(index % image.width >= image.width / 2);
+            if (pixel[2] > 150 and pixel[0] < 100) blue[half] += 1;
+            // Far more red than green, or it is the yellow of a joint's range.
+            if (pixel[0] > 150 and pixel[2] < 90 and pixel[0] > @as(u32, pixel[1]) + 60) orange[half] += 1;
+        }
+        const own = @intFromBool(blue_right);
+        errdefer std.debug.print("{s}: blue {any}, orange {any}\n", .{ path, blue, orange });
+        try expect(blue[own] > 300 and blue[1 - own] == 0);
+        try expect(orange[1 - own] > 300 and orange[own] == 0);
+    }
+    // Asked without the body it is the same picture, to the byte.
+    var again = try ops.renderAsset(allocator, .{ .file = "assets/climber.glb", .views = &.{"front"}, .width = 2 * side, .height = 2 * side });
+    defer again.deinit();
+    var before = try studio.picture(plain.paths[0]);
+    defer before.deinit(allocator);
+    try std.testing.expectEqualStrings(plain.paths[0], again.paths[0]);
+    var over = try studio.picture(drawn.paths[0]);
+    defer over.deinit(allocator);
+    try expect(!std.mem.eql(u8, before.rgba, over.rgba));
+}
+
+/// What is coloured in a picture: the hero is, the studio and its floor are not.
+const Coloured = struct {
+    pixels: u32 = 0,
+    /// The box round them, in pixels.
+    left: u32 = std.math.maxInt(u32),
+    right: u32 = 0,
+    top: u32 = std.math.maxInt(u32),
+    bottom: u32 = 0,
+
+    fn of(image: png.Image) Coloured {
+        var out = Coloured{};
+        for (0..image.width * image.height) |index| {
+            if (!isColoured(image.rgba[index * 4 ..][0..3])) continue;
+            const x: u32 = @intCast(index % image.width);
+            const y: u32 = @intCast(index / image.width);
+            out.pixels += 1;
+            out.left = @min(out.left, x);
+            out.right = @max(out.right, x);
+            out.top = @min(out.top, y);
+            out.bottom = @max(out.bottom, y);
+        }
+        return out;
+    }
+};
+
+fn isColoured(pixel: *const [3]u8) bool {
+    return @max(pixel[0], pixel[1], pixel[2]) - @min(pixel[0], pixel[1], pixel[2]) >= 24;
+}
+
+/// The share of the pixels of two pictures that differ enough to see.
+fn different(one: png.Image, other: png.Image) f32 {
+    var count: f32 = 0;
+    for (0..one.width * one.height) |index| {
+        for (one.rgba[index * 4 ..][0..3], other.rgba[index * 4 ..][0..3]) |here, there| {
+            if (@max(here, there) - @min(here, there) < 12) continue;
+            count += 1;
+            break;
+        }
+    }
+    return count / @as(f32, @floatFromInt(one.width * one.height));
+}
+
+/// The share of the strokes of a body's limbs (blue on its left, orange on its
+/// right) that have the model within `reach` pixels; 0 when there are too few.
+fn strokesOnModel(over: png.Image, model: png.Image, reach: usize) f32 {
+    var strokes: f32 = 0;
+    var near: f32 = 0;
+    for (0..over.height) |row| {
+        for (0..over.width) |column| {
+            const pixel = over.rgba[(row * over.width + column) * 4 ..][0..3];
+            const blue = @as(i16, pixel[2]) - pixel[0] > 60;
+            const orange = @as(i16, pixel[0]) - pixel[1] > 60;
+            if (!blue and !orange) continue;
+            strokes += 1;
+            search: for (row -| reach..@min(row + reach + 1, model.height)) |there| {
+                for (column -| reach..@min(column + reach + 1, model.width)) |across| {
+                    if (!isColoured(model.rgba[(there * model.width + across) * 4 ..][0..3])) continue;
+                    near += 1;
+                    break :search;
+                }
+            }
+        }
+    }
+    return if (strokes < 300) 0 else near / strokes;
+}
+
+test "render_asset draws a clip as a strip: every view from its start to its end, no limb out of a picture, the body with it" {
+    var studio: Studio = undefined;
+    try studio.init();
+    defer studio.deinit();
+    const ops = studio.fixture.session.ops();
+    const glb = try figures.heroGlb(allocator);
+    defer allocator.free(glb);
+    try studio.fixture.write("assets/hero.glb", glb);
+    try studio.fixture.write("assets/hero.glb.poses.json", "{\"poses\": {\"Bow\": {\"Spine\": [60, 0, 0]}}}");
+    var plain = try ops.renderAsset(allocator, .{ .file = "assets/hero.glb", .views = &.{"left"}, .width = side, .height = side });
+    defer plain.deinit();
+    var standing = try studio.picture(plain.paths[0]);
+    defer standing.deinit(allocator);
+
+    var walk = try ops.renderAsset(allocator, .{ .file = "assets/hero.glb", .clip = "Walk", .width = side, .height = side });
+    defer walk.deinit();
+    try std.testing.expectEqualStrings("", walk.refused);
+    try expectEqual(@as(usize, 16), walk.paths.len);
+    try std.testing.expectEqualStrings(".zigame/captures/views/hero-Walk/left_00.png", walk.paths[0]);
+    try std.testing.expectEqualStrings(".zigame/captures/views/hero-Walk/three_quarter_07.png", walk.paths[15]);
+    try std.testing.expectEqualStrings("left_01", walk.views[1]);
+    var pictures: [8]png.Image = undefined;
+    var decoded: usize = 0;
+    defer for (pictures[0..decoded]) |*image| image.deinit(allocator);
+    for (&pictures, walk.paths[0..8]) |*image, path| {
+        image.* = try studio.picture(path);
+        decoded += 1;
+        const seen_there = Coloured.of(image.*);
+        errdefer std.debug.print("\n{s}: {any}\n", .{ path, seen_there });
+        try expect(seen_there.pixels > 300);
+        try expect(seen_there.left > 1 and seen_there.right < side - 2 and seen_there.top > 1 and seen_there.bottom < side - 2);
+    }
+    // Two steps end where they began; half a step on, the legs are elsewhere.
+    errdefer std.debug.print("\nend {d}, a quarter on {d}\n", .{ different(pictures[0], pictures[7]), different(pictures[0], pictures[2]) });
+    try expect(different(pictures[0], pictures[7]) < 0.002);
+    try expect(different(pictures[0], pictures[2]) > 0.01);
+    try expectEqual(@as(u32, 4), walk.sheet_columns);
+    var sheet = try studio.picture(walk.sheet);
+    defer sheet.deinit(allocator);
+    try expectEqual(4 * side + 5 * asset_render_ops.sheet_gutter, sheet.width);
+    try expectEqual(sheet.width, sheet.height);
+
+    // A pose is one picture a view, called what the view is.
+    var bow = try ops.renderAsset(allocator, .{ .file = "assets/hero.glb", .clip = "Bow", .views = &.{"left"}, .width = side, .height = side });
+    defer bow.deinit();
+    try expectEqual(@as(usize, 1), bow.paths.len);
+    try std.testing.expectEqualStrings(".zigame/captures/views/hero-Bow/left.png", bow.paths[0]);
+    var bowed = try studio.picture(bow.paths[0]);
+    defer bowed.deinit(allocator);
+    // Its head is in front of it: to the left, as it looks.
+    const bent = Coloured.of(bowed);
+    const upright = Coloured.of(standing);
+    errdefer std.debug.print("\nbent {any}, upright {any}\n", .{ bent, upright });
+    try expect(bent.right - bent.left > (upright.right - upright.left) * 3 / 2);
+
+    // The body goes where the clip has the bones: down on its hands and knees.
+    var made = try ops.makeBody(allocator, .{ .model = "assets/hero.glb" });
+    defer made.deinit();
+    var crawl = try ops.renderAsset(allocator, .{ .file = "assets/hero.glb", .clip = "Crawl", .views = &.{"left"}, .turntable_frames = 3, .width = 2 * side, .height = 2 * side, .body = true });
+    defer crawl.deinit();
+    try std.testing.expectEqualStrings("", crawl.refused);
+    try std.testing.expectEqualStrings(".zigame/captures/views/hero-Crawl-body/left_00.png", crawl.paths[0]);
+    var without = try ops.renderAsset(allocator, .{ .file = "assets/hero.glb", .clip = "Crawl", .views = &.{"left"}, .turntable_frames = 3, .width = 2 * side, .height = 2 * side });
+    defer without.deinit();
+    for (crawl.paths, without.paths) |path, bare| {
+        var over = try studio.picture(path);
+        defer over.deinit(allocator);
+        var under = try studio.picture(bare);
+        defer under.deinit(allocator);
+        const share = strokesOnModel(over, under, 2 * side / 12);
+        errdefer std.debug.print("\n{s}: {d} of the strokes of its limbs lie on the model\n", .{ path, share });
+        try expect(share > 0.97);
+    }
+
+    // Asked without a clip it is the same picture as before, to the byte.
+    var again = try ops.renderAsset(allocator, .{ .file = "assets/hero.glb", .views = &.{"left"}, .width = side, .height = side });
+    defer again.deinit();
+    var after = try studio.picture(again.paths[0]);
+    defer after.deinit(allocator);
+    errdefer std.debug.print("\nwithout a clip, before and after: {d} of the pixels differ\n", .{different(standing, after)});
+    try expect(std.mem.eql(u8, standing.rgba, after.rgba));
+}
+
+// With `ZIGAME_BODY_PNG_DIR` set, the strips of a walk, of one borrowed, of a
+// pose and of a fox's run are drawn there to look at.
+test "render_asset's strips of clips, when asked for" {
+    const folder = std.mem.span(std.c.getenv("ZIGAME_BODY_PNG_DIR") orelse return);
+    var studio: Studio = undefined;
+    try studio.init();
+    defer studio.deinit();
+    const hero = try figures.heroGlb(allocator);
+    defer allocator.free(hero);
+    try studio.fixture.write("assets/hero.glb", hero);
+    try studio.fixture.write("assets/hero.glb.poses.json", "{\"poses\": {\"Bow\": {\"Spine\": [40, 0, 0], \"Head\": [20, 0, 0], \"LeftArm\": [0, 0, -70], \"RightArm\": [0, 0, 70]}}}");
+    const stocky = try figures.stockyGlb(allocator);
+    defer allocator.free(stocky);
+    try studio.fixture.write("assets/stocky.glb", stocky);
+    try studio.fixture.write("assets/stocky.glb.clips.json", "{\"assets/hero.glb\": {}}");
+    try studio.fixture.write("assets/fox.glb", @embedFile("../assets/fixtures/Fox.glb"));
+    try studio.fixture.write("assets/fighter.glb", @embedFile("../templates/afterimage/assets/fighters/kai.glb"));
+    try studio.fixture.write("assets/fighter.glb.clips.json", "{\"assets/hero.glb\": {}}");
+    const strips = [_]struct { []const u8, []const u8, bool }{
+        .{ "hero", "Walk", false },
+        .{ "hero", "Bow", false },
+        .{ "stocky", "Get up back", false },
+        .{ "fox", "Run", true },
+        .{ "fighter", "Walk", false },
+        .{ "fighter", "Get up front", false },
+        .{ "fighter", "Crawl", true },
+    };
+    for (strips) |strip| {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const file = try std.fmt.bufPrint(buffer[0..64], "assets/{s}.glb", .{strip[0]});
+        if (strip[2]) {
+            var made = try studio.fixture.session.ops().makeBody(allocator, .{ .model = file, .checkpoint = false });
+            made.deinit();
+        }
+        var drawn = try studio.fixture.session.ops().renderAsset(allocator, .{ .file = file, .clip = strip[1], .body = strip[2] });
+        defer drawn.deinit();
+        try std.testing.expectEqualStrings("", drawn.refused);
+        const bytes = try studio.fixture.session.project.readFile(allocator, drawn.sheet, 64 << 20);
+        defer allocator.free(bytes);
+        const path = try std.fmt.bufPrint(buffer[64..], "{s}/strip_{s}_{s}.png", .{ folder, strip[0], strip[1] });
+        std.mem.replaceScalar(u8, path[folder.len..], ' ', '_');
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
+    }
+}
+
+// With `ZIGAME_BODY_PNG_DIR` set, the fitted bodies of the models at hand are
+// drawn there to look at.
+test "render_asset's body pictures of a person, a fox, a fighter and a six-legged creature, when asked for" {
+    const folder = std.mem.span(std.c.getenv("ZIGAME_BODY_PNG_DIR") orelse return);
+    var studio: Studio = undefined;
+    try studio.init();
+    defer studio.deinit();
+    const ops = studio.fixture.session.ops();
+    const glb = try climb.climberGlb(allocator);
+    defer allocator.free(glb);
+    const models = [_]struct { []const u8, []const u8 }{
+        .{ "person", glb },
+        .{ "fox", @embedFile("../assets/fixtures/Fox.glb") },
+        .{ "fighter", @embedFile("../templates/afterimage/assets/fighters/kai.glb") },
+        .{ "creature", @embedFile("../templates/swarmfall/assets/creatures/swarmling.glb") },
+    };
+    for (models) |model| {
+        var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const file = try std.fmt.bufPrint(path_buffer[0..64], "assets/{s}.glb", .{model[0]});
+        try studio.fixture.write(file, model[1]);
+        var made = try ops.makeBody(allocator, .{ .model = file, .checkpoint = false });
+        defer made.deinit();
+        var drawn = try ops.renderAsset(allocator, .{ .file = file, .views = &.{ "front", "left", "three_quarter", "top" }, .width = 900, .height = 900, .body = true });
+        defer drawn.deinit();
+        const bytes = try studio.fixture.session.project.readFile(allocator, drawn.sheet, 64 << 20);
+        defer allocator.free(bytes);
+        const path = try std.fmt.bufPrint(path_buffer[64..], "{s}/body_{s}.png", .{ folder, model[0] });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
+    }
+}
 
 const Marker = enum { red, blue, green };
 

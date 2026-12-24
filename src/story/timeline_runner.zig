@@ -29,6 +29,7 @@ const clip_track = @import("clip_track.zig");
 const eval = @import("timeline_eval.zig");
 const field_key = @import("field_key.zig");
 const FieldDescriptor = @import("../ecs/component_meta.zig").FieldDescriptor;
+const film_falls = @import("film_falls.zig");
 const film_stage = @import("film_stage.zig");
 const file_mod = @import("timeline_file.zig");
 const plan_mod = @import("timeline_plan.zig");
@@ -297,7 +298,7 @@ fn play(frame: *const Frame, entity: Entity) void {
         // tell is told when it was on, and the world is what it left.
         if (!moved) tell(frame, entity, plan, .{ .from = from, .to = goal, .last = goal >= from });
         putRight(&first, entity, plan, goal, .ended);
-        hold(&first, entity, plan, goal, 0, true);
+        hold(&first, entity, plan, goal, 0, true, if (moved) null else from);
         end(&first, entity, plan, .done);
         line = world.getComponentMut(entity, Timeline) orelse return;
         line.time = goal;
@@ -320,7 +321,9 @@ fn play(frame: *const Frame, entity: Entity) void {
     line.time = clock.time;
     remember(line, signature);
     const pace: f32 = if (line.state == .playing and !line.waiting) @abs(speedOf(line)) * frame.dt else 0;
-    hold(frame, entity, plan, clock.time, pace, moved);
+    // Gone round to its start, all that is there is new.
+    const last: ?f64 = if (moved) null else if (speedOf(line) < 0) std.math.inf(f64) else if (clock.time < from) null else from;
+    hold(frame, entity, plan, clock.time, pace, moved, last);
     if (clock.ended) finish(frame, entity, plan);
 }
 
@@ -898,8 +901,10 @@ fn removeTree(world: *World, root: Entity) void {
 // ─── What holds while it is on ───────────────────────────────────────────────
 
 /// Make every key, clip, effect and piece of music what it is at `time`.
-/// `pace` is how far the clock went in this step.
-fn hold(frame: *const Frame, entity: Entity, plan: *const Plan, time: f64, pace: f32, moved: bool) void {
+/// `pace` is how far the clock went in this step, and `last` where it was before that:
+/// null when everything there is at `time` is new.
+fn hold(frame: *const Frame, entity: Entity, plan: *const Plan, time: f64, pace: f32, moved: bool, last: ?f64) void {
+    holdFallen(frame, plan, time, last);
     holdKeys(frame, plan, time, .all);
     for (plan.clips, plan.clip_links) |*clip, link| {
         if (clip.on > time) break;
@@ -930,48 +935,99 @@ const Taker = struct {
     }
 };
 
+/// Who of the film's people can fall (`film_falls.zig`), before its keys: whom it moves
+/// or gives a clip of their own stands, and whom it lets fall does so from the place it
+/// has them at in that moment, however far the clock went over it.
+fn holdFallen(frame: *const Frame, plan: *const Plan, time: f64, last: ?f64) void {
+    const world = frame.world;
+    if (!film_falls.isUsed(world)) return;
+    const places = frame.runner.placesOf(frame, plan);
+    if (places.len != plan.tracks.len) return;
+    for (plan.tracks, places) |*track, found| {
+        if (!film_falls.isWord(found orelse continue)) continue;
+        if (eval.valueAt(track, time, false) == null) continue;
+        const actor = frame.who(track.entity) orelse continue;
+        if (frame.isSaved(actor)) continue;
+        const since = film_falls.since(track, time);
+        if (since) |began| if (last == null or began > last.?) putAtMark(frame, plan, places, actor, began);
+        components.ragdoll_mod.hold(world, actor, if (since == null) .up else .out);
+    }
+    for (plan.tracks, places) |*track, found| {
+        if (!isPlace(found orelse continue) or eval.valueAt(track, time, false) == null) continue;
+        const actor = frame.who(track.entity) orelse continue;
+        if (!frame.isSaved(actor)) film_falls.keepUp(world, actor);
+    }
+    for (plan.clips, plan.clip_links) |*clip, link| {
+        if (clip.on > time) break;
+        if (link.next <= time or clip.row.layer.len > 0) continue;
+        const actor = frame.who(clip.row.entity) orelse continue;
+        if (!frame.isSaved(actor)) film_falls.keepUp(world, actor);
+    }
+}
+
+/// Everything that moves the character `fallen` is as its keys have it at `time`.
+fn putAtMark(frame: *const Frame, plan: *const Plan, places: []const ?field_key.Place, fallen: Entity, time: f64) void {
+    if (components.ragdoll_mod.isLed(frame.world, fallen)) return;
+    for (plan.tracks, places) |*track, found| {
+        const place = found orelse continue;
+        if (!isPlace(place)) continue;
+        const actor = frame.who(track.entity) orelse continue;
+        if (components.ragdoll_mod.movedWith(frame.world, actor) == fallen) holdKey(frame, plan, track, place, actor, time);
+    }
+}
+
+fn isPlace(place: field_key.Place) bool {
+    return place.meta.type_id == components.transform_meta.type_id;
+}
+
 fn holdKeys(frame: *const Frame, plan: *const Plan, time: f64, which: Which) void {
     const places = frame.runner.placesOf(frame, plan);
     if (places.len != plan.tracks.len) return;
-    const names = frame.whoHook();
-    const drift = floating_origin.driftOf(frame.world);
     for (plan.tracks, places) |*track, found| {
         const place = found orelse continue;
-        const is_place = place.meta.type_id == components.transform_meta.type_id;
-        if (which == .places and !is_place) continue;
+        if (which == .places and !isPlace(place)) continue;
         const actor = frame.who(track.entity) orelse {
             frame.runner.warnOnce(plan, "nobody is called \"{s}\"", .{track.entity});
             continue;
         };
         if (frame.isSaved(actor)) continue;
-        var value = eval.valueAt(track, time, place.isRotation()) orelse continue;
-        const bytes = frame.world.getComponentByMeta(actor, place.meta) orelse {
-            // A guest leaves to the host what only the host runs.
-            if (!frame.guest) frame.runner.warnOnce(plan, "{s} has no {s}", .{ track.entity, track.component });
-            continue;
-        };
-        const slot = field_key.slotOf(frame.registry, place, bytes) orelse {
-            frame.runner.warnOnce(plan, "{s} has no {s}.{s}", .{ track.entity, track.component, track.field });
-            continue;
-        };
-        if (is_place) frame.cue(actor, .{ .rest = actor });
-        const taker: Taker = .{ .field = slot.field, .names = names };
-        if (!taker.takes(value)) {
-            // Left as it is, it would be one thing for whoever watched and another
-            // after a skip.
-            frame.runner.warnOnce(plan, "{s}: a key of {s}.{s} is nothing it can be (`zigame check` says which): the one before it stays", .{ track.entity, track.component, track.field });
-            value = eval.lastFitting(track, time, place.isRotation(), taker, Taker.takes) orelse continue;
-        }
-        // The place of whoever hangs on nobody is in the numbers of the scene's file.
-        if (is_place and value == .lanes and std.mem.eql(u8, place.name, "position") and frame.world.getParent(actor) == null) {
-            value.lanes.values[0..3].* = drift.now(value.lanes.values[0..3].*);
-        }
-        if (!field_key.differs(slot, value, names)) continue;
-        // The same bytes, opened for writing.
-        const offset = @intFromPtr(slot.ptr) - @intFromPtr(bytes);
-        const open = frame.world.getComponentByMetaMut(actor, place.meta) orelse continue;
-        field_key.write(open + offset, slot.field, value, names);
+        // Their body has them, or it is the host's word whether they fall.
+        if (isPlace(place) and film_falls.isOut(frame.world, actor)) continue;
+        if (film_falls.isWord(place) and components.ragdoll_mod.isLed(frame.world, actor)) continue;
+        holdKey(frame, plan, track, place, actor, time);
     }
+}
+
+/// `actor`'s field is what `track` says at `time`.
+fn holdKey(frame: *const Frame, plan: *const Plan, track: *const plan_mod.Track, place: field_key.Place, actor: Entity, time: f64) void {
+    const names = frame.whoHook();
+    var value = eval.valueAt(track, time, place.isRotation()) orelse return;
+    const bytes = frame.world.getComponentByMeta(actor, place.meta) orelse {
+        // A guest leaves to the host what only the host runs.
+        if (!frame.guest) frame.runner.warnOnce(plan, "{s} has no {s}", .{ track.entity, track.component });
+        return;
+    };
+    const slot = field_key.slotOf(frame.registry, place, bytes) orelse {
+        frame.runner.warnOnce(plan, "{s} has no {s}.{s}", .{ track.entity, track.component, track.field });
+        return;
+    };
+    if (isPlace(place)) frame.cue(actor, .{ .rest = actor });
+    const taker: Taker = .{ .field = slot.field, .names = names };
+    if (!taker.takes(value)) {
+        // Left as it is, it would be one thing for whoever watched and another
+        // after a skip.
+        frame.runner.warnOnce(plan, "{s}: a key of {s}.{s} is nothing it can be (`zigame check` says which): the one before it stays", .{ track.entity, track.component, track.field });
+        value = eval.lastFitting(track, time, place.isRotation(), taker, Taker.takes) orelse return;
+    }
+    // The place of whoever hangs on nobody is in the numbers of the scene's file.
+    if (isPlace(place) and value == .lanes and std.mem.eql(u8, place.name, "position") and frame.world.getParent(actor) == null) {
+        value.lanes.values[0..3].* = floating_origin.driftOf(frame.world).now(value.lanes.values[0..3].*);
+    }
+    if (!field_key.differs(slot, value, names)) return;
+    // The same bytes, opened for writing.
+    const offset = @intFromPtr(slot.ptr) - @intFromPtr(bytes);
+    const open = frame.world.getComponentByMetaMut(actor, place.meta) orelse return;
+    field_key.write(open + offset, slot.field, value, names);
 }
 
 /// An emitter is on while one of its rows is.

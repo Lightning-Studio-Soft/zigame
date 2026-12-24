@@ -24,7 +24,10 @@ const animation_layers = @import("../components/animation_layers.zig");
 const motion = @import("motion.zig");
 const pose_mod = @import("pose.zig");
 const root_motion = @import("root_motion.zig");
+const bone_turns = @import("bone_turns.zig");
 const limb_ik = @import("limb_ik.zig");
+const limb_chain = @import("limb_chain.zig");
+const body_pose = @import("body_pose.zig");
 
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
@@ -65,12 +68,18 @@ comptime {
 }
 
 /// Everything an entity's skeleton plays: the `Animator`'s recipe (empty, the
-/// rest pose, when it plays nothing), the layers over it, and the limbs its
-/// `LimbIk` bends after them (the tick's `limb_ik.Solve`, or none).
+/// rest pose, when it plays nothing), the layers over it, the bones turned by
+/// hand over those (`bone_turns.zig`), the limbs its `LimbIk` bends after them
+/// (the tick's `limb_ik.Solve`, or none), and what its physics body makes of
+/// all of it (`body_pose.zig`, or none).
 pub const Plan = struct {
     base: motion.Recipe,
     layers: []const Playing = &.{},
+    bones: []const bone_turns.Turned = &.{},
     limbs: ?*const limb_ik.Solve = null,
+    /// The joints those limbs keep within, or null.
+    ranges: ?*const limb_chain.Ranges = null,
+    body: ?*const body_pose.BodyPose = null,
 };
 
 /// The limbs the last tick left beside `entity` (`limb_ik.Solve`), or null
@@ -78,6 +87,13 @@ pub const Plan = struct {
 pub fn limbsOf(world: *const World, entity: Entity) ?*const limb_ik.Solve {
     const solve = world.getComponent(entity, limb_ik.Solve) orelse return null;
     return if (solve.any()) solve else null;
+}
+
+/// The joints the limbs of `solve` keep within (the tick's
+/// `limb_chain.Ranges`), or null when they keep to none.
+pub fn rangesOf(world: *const World, entity: Entity, solve: ?*const limb_ik.Solve) ?*const limb_chain.Ranges {
+    if ((solve orelse return null).ranges == 0) return null;
+    return world.getComponent(entity, limb_chain.Ranges);
 }
 
 /// The store of `limb_ik.Solve`, or null when no tick bent a limb: a frame
@@ -232,18 +248,27 @@ fn treeOf(world: *const World, entity: Entity, name: []const u8) ?*const BlendTr
 /// nothing and the model is at rest. The layers live in `scratch`.
 pub fn planOf(scratch: Allocator, world: *const World, entity: Entity, model: *const gltf.Model) ?Plan {
     const limbs = limbsOf(world, entity);
-    var plan = clipPlanOf(scratch, world, entity, model) orelse (if (limbs != null) Plan{ .base = .{} } else return null);
+    const body = body_pose.of(world, entity);
+    var plan = clipPlanOf(scratch, world, entity, model) orelse (if (limbs != null or body != null) Plan{ .base = .{} } else return null);
     plan.limbs = limbs;
+    plan.ranges = rangesOf(world, entity, limbs);
+    plan.body = body;
     return plan;
 }
 
-/// `planOf` without the limbs: what the clips and layers alone play (what
-/// limb IK bends from).
+/// `planOf` without the limbs: what the clips and layers play, with the bones
+/// turned by hand (what limb IK bends from).
 pub fn clipPlanOf(scratch: Allocator, world: *const World, entity: Entity, model: *const gltf.Model) ?Plan {
     const state = world.getComponent(entity, components.Animator);
     const base: ?motion.Recipe = if (state) |animator| motion.recipeFor(model, animator, world.getComponent(entity, BlendTree)) else null;
-    const stack = world.getComponent(entity, AnimationLayers) orelse return .{ .base = base orelse return null };
-    return planWith(scratch, world, entity, model, base, state, stack);
+    const bones = bone_turns.of(scratch, world, entity, model, 0);
+    const played: ?Plan = if (world.getComponent(entity, AnimationLayers)) |stack|
+        planWith(scratch, world, entity, model, base, state, stack)
+    else if (base) |recipe| .{ .base = recipe } else null;
+    if (bones.len == 0) return played;
+    var plan = played orelse Plan{ .base = .{} };
+    plan.bones = bones;
+    return plan;
 }
 
 /// `planOf` for a base recipe and layers already in hand (the renderer's,
@@ -331,9 +356,11 @@ pub fn evaluate(allocator: Allocator, model: *const gltf.Model, plan: *const Pla
     var pose = try motion.evaluatePose(allocator, model, &plan.base);
     errdefer pose.deinit(allocator);
     try apply(allocator, model, &pose, plan.layers);
+    bone_turns.apply(model, &pose, plan.bones);
     // The limbs bend what the clips and layers made (docs/RENDERING.md →
     // "Limb IK").
-    if (plan.limbs) |solve| try limb_ik.apply(allocator, model, &pose, solve);
+    if (plan.limbs) |solve| try limb_ik.applyWithin(allocator, model, &pose, solve, plan.ranges);
+    if (plan.body) |body| try body_pose.apply(allocator, model, &pose, body);
     return pose;
 }
 
@@ -394,7 +421,7 @@ fn add(pose: *Pose, moved: *Pose, still: *Pose, model: *const gltf.Model, layer:
 fn sampleOver(pose: *Pose, model: *const gltf.Model, recipe: *const motion.Recipe, clip_index: u32, time: f32, moves: []const bool) void {
     const clip = &model.animations[clip_index];
     pose.sampleOn(clip, time, moves);
-    if (recipe.root != motion.no_root and moves[recipe.root]) root_motion.strip(pose.translations, model, clip, recipe.root, time);
+    if (recipe.root != motion.no_root and moves[recipe.root] and pose.follows(clip, recipe.root)) root_motion.strip(pose.translations, model, clip, recipe.root, time);
 }
 
 /// Which nodes a layer moves, into `moves` (one for each of `model.nodes`):

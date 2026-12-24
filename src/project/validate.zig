@@ -30,6 +30,7 @@ const input_check = @import("input_check.zig");
 const touch_layout = @import("touch_layout.zig");
 const haptics = @import("../runtime/haptics.zig");
 const quest_control = @import("../story/quest_control.zig");
+const script_scenes = @import("script_scenes.zig");
 const story_check = @import("story_check.zig");
 const pad_light = @import("../runtime/pad_light.zig");
 const rumble_patterns = @import("../runtime/rumble_patterns.zig");
@@ -44,6 +45,8 @@ const net_check = @import("net_check.zig");
 const cue_file = @import("../cues/cue_file.zig");
 const limb_check = @import("limb_check.zig");
 const nav_check = @import("nav_check.zig");
+const ragdoll_check = @import("ragdoll_check.zig");
+const pose_check = @import("pose_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
@@ -74,6 +77,10 @@ const Collector = struct {
     /// Scenes some scene loads additively: they are levels under a
     /// persistent scene and use its camera. Borrowed from `checkScenes`.
     levels: []const []const u8 = &.{},
+    /// And the scenes that load them.
+    loaders: []const []const u8 = &.{},
+    /// And what scripts load.
+    script_scenes: ?*script_scenes.ScriptScenes = null,
     /// The files that were read for what is wrong inside them (`isFirstLook`).
     looked_into: std.BufSet,
     /// The start scene's `Variables`, copied: what a level loaded under it
@@ -101,6 +108,17 @@ const Collector = struct {
             if (scene_set.samePath(level, rel)) return true;
         }
         return false;
+    }
+
+    /// Whether nothing of another scene ever stands beside what `rel` has, as far as
+    /// the project says it: no scene loads the other, and no script may.
+    pub fn isAlone(self: *const Collector, rel: []const u8) error{OutOfMemory}!bool {
+        for (self.loaders) |loader| {
+            if (scene_set.samePath(loader, rel)) return false;
+        }
+        if (self.isLevel(rel)) return false;
+        const scripts = self.script_scenes orelse return true;
+        return !try scripts.mayJoin(rel);
     }
 
     pub fn add(self: *Collector, severity: Severity, path: ?[]const u8, line: ?u32, comptime fmt: []const u8, args: anytype) error{OutOfMemory}!void {
@@ -187,6 +205,12 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
     try @import("subtitle_check.zig").checkProject(allocator, project, &collector);
     // A compressed model put in by hand (docs/ASSETS.md -> "Compressed models").
     try @import("packed_check.zig").checkProject(allocator, project, &collector);
+    // The bodies beside skinned models (docs/PHYSICS.md -> "A body from a skeleton").
+    try @import("body_check.zig").checkProject(allocator, project, &collector);
+    // Their poses (docs/RENDERING.md -> "Poses kept as a file").
+    try pose_check.checkProject(allocator, project, &collector);
+    // The clips they borrow (docs/RENDERING.md -> "Clips from another model").
+    try @import("clip_check.zig").checkProject(allocator, project, &collector);
     // What stays out of a build for the keys that may be in it (docs/PACKAGING.md -> "What is copied, and what is not").
     try @import("private_files.zig").checkProject(allocator, project, &collector);
     // Keys in the project's history: the one that signs updates, and a `.env`.
@@ -210,7 +234,11 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
     var net = net_check.Check.init(allocator, project, registry);
     defer net.deinit();
     collector.net = &net;
+    var loaded_by_scripts = script_scenes.ScriptScenes.init(allocator, project);
+    defer loaded_by_scripts.deinit();
+    collector.script_scenes = &loaded_by_scripts;
     try checkScenes(allocator, &collector, project, registry);
+    collector.script_scenes = null;
     collector.stories = null;
     try stories.checkUnused(&collector);
     try checkPrefabs(allocator, &collector, project, registry);
@@ -683,12 +711,20 @@ fn checkScenes(allocator: std.mem.Allocator, collector: *Collector, project: *co
         for (levels.items) |level| allocator.free(level);
         levels.deinit(allocator);
     }
+    var loaders: std.ArrayList([]u8) = .empty;
+    defer {
+        for (loaders.items) |loader| allocator.free(loader);
+        loaders.deinit(allocator);
+    }
     for (names.items) |name| {
         const rel = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ scenes_dir, name });
-        defer allocator.free(rel);
+        const before = levels.items.len;
+        errdefer allocator.free(rel);
         try collectLevels(allocator, project, registry, rel, &levels);
+        if (levels.items.len > before) try loaders.append(allocator, rel) else allocator.free(rel);
     }
     collector.levels = levels.items;
+    collector.loaders = loaders.items;
     if (collector.stories) |stories| stories.scenes = names.items.len;
     try readStartSingletons(allocator, collector, project, registry);
 
@@ -699,6 +735,7 @@ fn checkScenes(allocator: std.mem.Allocator, collector: *Collector, project: *co
         try checkScene(allocator, collector, project, registry, rel);
     }
     collector.levels = &.{};
+    collector.loaders = &.{};
 }
 
 /// The start scene's `Variables` and `Levels` (the singletons every level
@@ -839,6 +876,10 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try limb_check.check(allocator, collector, project, &world, rel);
     // Navigation: agents, areas, links and the level's own rules (docs/NAVIGATION.md).
     try nav_check.check(collector, &world, rel);
+    // Characters that fall: their skeleton, body and get-up clips (docs/PHYSICS.md).
+    try ragdoll_check.check(allocator, collector, project, registry, &world, rel);
+    // Bones turned by hand: that the model has them (docs/RENDERING.md).
+    try pose_check.check(allocator, collector, project, &world, rel);
     // The procedural worlds: graph files, edit logs, a relief taller than its
     // planet (docs/PROCGEN.md).
     try procgen_check.check(allocator, collector, project, &world, rel);

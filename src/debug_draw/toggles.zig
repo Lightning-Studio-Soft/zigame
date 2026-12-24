@@ -3,8 +3,9 @@
 //! character probes, the camera frustum, light and audio ranges, waypoints,
 //! the physics contact points, the procedural worlds' chunks, a fight's boxes,
 //! the physics kit's ragdoll motors and ropes, a crowd's flow field, cloth
-//! garments + anatomical colliders, who a network game tells of what, where
-//! its host judged a shot, and the ground agents walk on.
+//! garments + anatomical colliders, the bodies characters fall with, who a
+//! network game tells of what, where its host judged a shot, and the ground
+//! agents walk on.
 //!
 //! One value, spelled three ways, so every door says it the same:
 //!
@@ -34,6 +35,7 @@ pub const Layer = enum {
     ropes,
     flow_field,
     cloth,
+    bodies,
     told,
     shots,
     nav_mesh,
@@ -55,6 +57,7 @@ pub const Layer = enum {
             .ropes => "Ropes",
             .flow_field => "Crowd flow field",
             .cloth => "Cloth",
+            .bodies => "Character bodies",
             .told => "Who is told",
             .shots => "Judged shots",
             .nav_mesh => "Walkable ground",
@@ -73,12 +76,13 @@ pub const Layer = enum {
             .audio => "spatial AudioSource min (solid) and max (dashed) distances; ReverbZone boxes and their fade",
             .waypoints => "Mover paths, their points and the one it is walking to; an oscillator's span",
             .contacts => "physics contact points (red) and their normals (yellow) from the last step",
-            .chunks => "every streamed chunk of a Planet or TerrainVolume as its box, coloured by level of detail (white the finest, blue the coarsest), a chunk still to be built dashed",
-            .hitboxes => "each Fighter's hurt boxes (green) and push box (yellow, dashed), and the hit (red) and throw (magenta) boxes its move puts out this frame: the fighting kit's training overlay (docs/FIGHTING.md)",
-            .motors => "each ActiveRagdoll's driven joints (a ring facing the camera at every anchor: green while the motors are on, grey and dashed when limp) and its balance target (a dashed line from the pelvis to a cross); each Grab's grip line to what it holds",
+            .chunks => "every streamed chunk of a Planet or TerrainVolume, coloured by level of detail (white the finest, blue the coarsest), dashed while still to be built",
+            .hitboxes => "each Fighter's hurt boxes (green) and push box (yellow, dashed), and the hit (red) and throw (magenta) boxes its move puts out this frame (docs/FIGHTING.md)",
+            .motors => "each ActiveRagdoll's driven joints (a ring each: green while the motors are on, grey and dashed when limp) and its balance target (a dashed line from the pelvis to a cross); each Grab's line to what it holds",
             .ropes => "each Rope's anchor and a line per link out to what it holds (the winch's slack dashed, a ring for the links wound in); before Play, a dashed grey line to where it will hold its target",
-            .flow_field => "each Crowd's region and flow field: an arrow per cell toward its target (teal), blocked cells crossed (red) and target cells ringed (white)",
-            .cloth => "each Cloth garment's structural wireframe (soft violet), pinned anchors (gold), and anatomical ClothCollider tapered capsules / spheres / boxes (cyan)",
+            .flow_field => "each Crowd's flow field: an arrow per cell toward its target (teal), blocked cells crossed (red) and target cells ringed (white)",
+            .cloth => "each Cloth garment's wireframe (violet), its pinned anchors (gold) and each ClothCollider's shape (cyan)",
+            .bodies => "each Ragdoll's body: left blue, right orange, middle white; limp, how far each joint bends",
             .told => "a network game: each Replicated thing boxed green when the player the camera follows (else the lowest slot) is told of it, dashed when not: grey too far, blue another room, red out of sight, violet for others; the Rooms, net.relevance's reach and the lines of sight (docs/NETWORKING.md)",
             .shots => "a host with net.fair_hits: each blow of the last three seconds as a line, green when it counted, orange when cover saved the target, red when that player did not see it there, grey when it met nobody; the target solid where they saw it, dashed white where the host had it",
             .nav_mesh => "the ground agents walk on, its edges and links, and each agent's way (amber waits, red is stuck)",
@@ -111,6 +115,7 @@ pub const Toggles = struct {
     ropes: bool = false,
     flow_field: bool = false,
     cloth: bool = false,
+    bodies: bool = false,
     told: bool = false,
     shots: bool = false,
     nav_mesh: bool = false,
@@ -131,6 +136,7 @@ pub const Toggles = struct {
         .ropes = true,
         .flow_field = true,
         .cloth = true,
+        .bodies = true,
         .told = true,
         .shots = true,
         .nav_mesh = true,

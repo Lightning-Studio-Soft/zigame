@@ -20,6 +20,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
+const components = @import("../components/mod.zig");
+const body_plan = @import("body_plan.zig");
 const types = @import("types.zig");
 const jolt_world = @import("jolt_world.zig");
 const jolt_trial = @import("jolt_trial.zig");
@@ -603,7 +605,7 @@ pub const PhysicsWorld = struct {
     /// The solid cells of a tile map as the boxes its body is made of, in the
     /// entity's own space, written into `out`. Answers how many.
     pub fn tileBoxes(self: *PhysicsWorld, map: tile_colliders.Tilemap, patch: ?*const TilePatch, out: []tile_colliders.Box) usize {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| tile_colliders.boxesOfPatched(&backend.tiles, self.allocator, map, patch, out),
         };
     }
@@ -838,7 +840,11 @@ pub const PhysicsWorld = struct {
         var moment = Moment{ .of = rewind.number, .gravity = self.getGravity() };
         self.noteTouched(rewind);
         if (!rewind.touched) return moment;
-        const memory_now = try rewind.block.save();
+        var stretches: [state_block.max_idle]state_block.Idle = undefined;
+        const memory_now = try rewind.block.saveWithout(switch (self.use()) {
+            .three_d => |backend| if (comptime has_jolt) backend.idleRoom(&stretches) else &.{},
+            .two_d => &.{},
+        });
         errdefer rewind.block.drop(memory_now);
         moment.memory = memory_now;
         switch (self.backend) {
@@ -957,6 +963,33 @@ pub const PhysicsWorld = struct {
         }
     }
 
+    /// The models the animation plays, for the bodies characters fall with
+    /// (`Ragdoll`, docs/PHYSICS.md → "A character that falls"). Only the 3D
+    /// engine makes any.
+    pub fn useModels(self: *PhysicsWorld, library: *@import("../animation/library.zig").Library) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.useModels(library),
+            .two_d => {},
+        }
+    }
+
+    /// How fast every part of every fallen character goes, and every joint of
+    /// it into its component: what `restoreFallen` puts back after the world
+    /// was made again (`reset`, then `sync`). Caller frees.
+    pub fn keepFallen(self: *PhysicsWorld, allocator: std.mem.Allocator, world: *World) error{OutOfMemory}![]types.FallenSpeeds {
+        return switch (self.use()) {
+            .three_d => |backend| backend.keepFallen(allocator, world),
+            .two_d => &.{},
+        };
+    }
+
+    pub fn restoreFallen(self: *PhysicsWorld, kept: []const types.FallenSpeeds) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.restoreFallen(kept),
+            .two_d => {},
+        }
+    }
+
     /// Bring the simulation in line with the ECS. A body or a character whose
     /// id was destroyed and handed out again since the last sync is dropped
     /// first (its joints, vehicle and contacts with it), so the new entity on
@@ -1011,8 +1044,9 @@ pub const PhysicsWorld = struct {
         };
     }
 
-    /// The box around the entity's solid body; null when it has none (a
-    /// trigger is not solid, and a character's size is its `CharacterBody`'s).
+    /// The box around the entity's solid body, or around all the parts of a
+    /// character that lies; null when it has none (a trigger is not solid, and
+    /// the size of one that stands is its `CharacterBody`'s).
     pub fn bodyBox(self: *const PhysicsWorld, entity: Entity) ?BodyBox {
         return switch (self.use()) {
             inline else => |backend| backend.bodyBox(entity),
@@ -1077,9 +1111,19 @@ pub const PhysicsWorld = struct {
 
     fn push(self: *PhysicsWorld, one: types.Push) bool {
         const watch = self.watch orelse return self.give(one);
-        if (self.inverseMassOf(one.entity) == null) return false;
+        if (!self.takes(one)) return false;
         self.note(one.entity);
         return watch.hold(watch.ctx, one) or self.give(one);
+    }
+
+    /// Whether `give` has something to push: a dynamic body, or a character that
+    /// lies, which no torque turns.
+    fn takes(self: *PhysicsWorld, one: types.Push) bool {
+        if (self.inverseMassOf(one.entity) != null) return true;
+        return one.how != .torque and switch (self.use()) {
+            .three_d => |backend| backend.isLimp(one.entity),
+            .two_d => false,
+        };
     }
 
     /// Give a body a push, one that waited (`Watch.hold`) or not. False when
@@ -1116,6 +1160,76 @@ pub const PhysicsWorld = struct {
         self.note(entity);
         return switch (self.use()) {
             inline else => |backend| backend.applyImpulseAtPoint(entity, impulse, point),
+        };
+    }
+
+    /// How many parts of characters are in the simulation, and how many of
+    /// those move.
+    pub fn partCounts(self: *const PhysicsWorld) struct { u32, u32 } {
+        return switch (self.use()) {
+            .three_d => |backend| backend.partCounts(),
+            .two_d => .{ 0, 0 },
+        };
+    }
+
+    /// Whether a character falls in this simulation (`Ragdoll`): the 3D one.
+    pub fn canFall(self: *const PhysicsWorld) bool {
+        return self.backend == .three_d;
+    }
+
+    /// Push part `part` of the character `entity` has or carries by `impulse`
+    /// newton-seconds, at `point` in the world or, with none, its middle. One
+    /// that lies is moved at once; the next step rocks one that stands by it,
+    /// or knocks it over, and one told to fall takes it along as it does.
+    /// False when there is no such character or part.
+    pub fn pushPart(self: *PhysicsWorld, entity: Entity, part: u8, impulse: math.Vec, point: ?math.Vec) bool {
+        if (!door.sane(impulse)) return false;
+        if (point) |at| if (!door.sane(at)) return false;
+        self.note(entity);
+        return switch (self.use()) {
+            .three_d => |backend| backend.pushPart(entity, part, impulse, point),
+            .two_d => false,
+        };
+    }
+
+    /// Whether a ray meets the parts of the character `entity` is or carries,
+    /// and not its capsule (`Ragdoll.hit_shapes`).
+    pub fn meetsParts(self: *const PhysicsWorld, entity: Entity) bool {
+        return switch (self.use()) {
+            .three_d => |backend| backend.meetsParts(entity),
+            .two_d => false,
+        };
+    }
+
+    /// Where a ray, or a sphere of `radius`, first meets a part of the character
+    /// `entity`, were it drawn at `matrix` in `pose`, each part in the model's
+    /// frame: one as it was some ticks ago (docs/NETWORKING.md → "Lag
+    /// compensation").
+    pub fn castPosed(self: *PhysicsWorld, entity: Entity, matrix: math.Mat, pose: *const [body_plan.max_parts]body_plan.Place, origin: math.Vec, direction: math.Vec, max_distance: f32, radius: f32) ?RaycastHit {
+        if (!door.sane(origin) or !door.sane(direction)) return null;
+        const distance = door.length(max_distance) orelse return null;
+        return switch (self.use()) {
+            .three_d => |backend| backend.castPosed(entity, matrix, pose, origin, direction, distance, if (radius > 0) door.length(radius) orelse return null else 0),
+            .two_d => null,
+        };
+    }
+
+    /// Whether what lately pushed the standing character `entity` is or carries
+    /// knocks it over: `Ragdoll.knock_down`, or more than its own strength can
+    /// take. Null when the simulation doesn't know it yet.
+    pub fn knocksOver(self: *const PhysicsWorld, entity: Entity, ragdoll: *const components.Ragdoll) ?bool {
+        return switch (self.use()) {
+            .three_d => |backend| backend.knocksOver(entity, ragdoll),
+            .two_d => null,
+        };
+    }
+
+    /// Whether the character `entity` is should be on its way up, and lies on
+    /// for want of room to stand.
+    pub fn lacksRoom(self: *const PhysicsWorld, entity: Entity) bool {
+        return switch (self.use()) {
+            .three_d => |backend| backend.lacksRoom(entity),
+            .two_d => false,
         };
     }
 
@@ -1208,6 +1322,42 @@ pub const PhysicsWorld = struct {
     pub fn putMotion(self: *PhysicsWorld, entity: Entity, motion: types.Motion) void {
         switch (self.use()) {
             inline else => |backend| backend.putMotion(entity, motion),
+        }
+    }
+
+    /// How the character that `entity` is or carries is, which has no body of
+    /// its own to say `motionOf`: the pushes that wait for its next step and,
+    /// when it lies, how its parts go. Null when none is there.
+    pub fn heldOf(self: *const PhysicsWorld, entity: Entity) ?types.HeldCharacter {
+        return switch (self.use()) {
+            .three_d => |backend| backend.heldOf(entity),
+            .two_d => null,
+        };
+    }
+
+    /// Make a character be as `heldOf` found it, right after.
+    pub fn putHeld(self: *PhysicsWorld, held: *const types.HeldCharacter) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.putHeld(held),
+            .two_d => {},
+        }
+    }
+
+    /// How many pushes wait for characters it doesn't know before its next step.
+    pub fn earlyPushes(self: *const PhysicsWorld) u8 {
+        return switch (self.use()) {
+            .three_d => |backend| backend.earlyPushes(),
+            .two_d => 0,
+        };
+    }
+
+    /// Of the pushes on characters it doesn't know yet only the first `early`
+    /// wait, and a query reads every pose anew: what was asked and posed since
+    /// `earlyPushes` said so turned out not to count.
+    pub fn forgetAsked(self: *PhysicsWorld, early: u8) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.forgetAsked(early),
+            .two_d => {},
         }
     }
 

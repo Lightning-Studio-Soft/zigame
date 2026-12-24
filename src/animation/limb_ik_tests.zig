@@ -235,6 +235,38 @@ test "a chain of three bends, spine to head, brings the head to a point it can r
     try testing.expect(math.length3(at(world, climb.node("Neck")) - math.vec3(0, 1.5, 0))[0] > 0.02);
 }
 
+/// What the chains of the next test hash to.
+const pinned_chains: u64 = 0x25937fcc76c3e227;
+
+test "chains of three to six bones bend to the bit as they did before longer ones could" {
+    var model = try climb.climberModel(allocator);
+    defer model.deinit();
+    var hash = std.hash.Wyhash.init(0);
+    for (3..7) |bends| {
+        // From a finger, by way of the hand, the arm and the back, down to the hips.
+        const solve = one(.{
+            .end = climb.node("LeftMiddle1"),
+            .bends = @intCast(bends),
+            .goal = limb_ik.lanesOf(math.vec3(0.35, 0.95, 0.4)),
+            .bend = std.math.degreesToRadians(40),
+            .weight = 1,
+        });
+        var pose = try Pose.initRest(allocator, &model);
+        defer pose.deinit(allocator);
+        try limb_ik.apply(allocator, &model, &pose, &solve);
+        const world = try limb_ik.worldOf(allocator, &model, &pose);
+        defer allocator.free(world);
+        const joint = at(world, climb.node("LeftMiddle1"));
+        std.debug.print("[chain] {d} bones: the finger comes to {d:.6} {d:.6} {d:.6}\n", .{ bends, joint[0], joint[1], joint[2] });
+        const rest = climb.restOf(climb.node("LeftMiddle1"));
+        try testing.expect(math.length3(joint - math.vec3(rest[0], rest[1], rest[2]))[0] > 0.3);
+        hash.update(std.mem.sliceAsBytes(pose.rotations));
+    }
+    const got = hash.final();
+    if (got != pinned_chains) std.debug.print("chains: hash 0x{x} (pinned 0x{x})\n", .{ got, pinned_chains });
+    try testing.expectEqual(pinned_chains, got);
+}
+
 test "the body moves by its offset, through its parent's frame" {
     var model = try climb.climberModel(allocator);
     defer model.deinit();

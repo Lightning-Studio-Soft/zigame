@@ -1544,6 +1544,36 @@ test "cloth stats parses project dir and --json flag" {
     try expectError(error.TooManyArguments, parse(&.{ "cloth", "demo", "stats", "extra" }));
 }
 
+test "body make and show parse the model, --mass, --force and --json, and asset render its --body" {
+    const plain = try parse(&.{ "body", "demo", "make", "assets/hero.glb" });
+    try expectEqual(args.Command.body, plain.command);
+    try expectEqualStrings("demo", plain.dir.?);
+    try expectEqual(args.BodyAction.make, plain.body_action.?);
+    try expectEqualStrings("assets/hero.glb", plain.rest()[0]);
+    try expect(plain.mass == null and !plain.force and !plain.json);
+    const again = try parse(&.{ "body", "demo", "make", "assets/hero.glb", "--mass", "82.5", "--force", "--json" });
+    try expectEqual(@as(?f32, 82.5), again.mass);
+    try expect(again.force and again.json);
+    try expectEqual(args.BodyAction.show, (try parse(&.{ "body", "demo", "show", "assets/hero.glb" })).body_action.?);
+    try expectError(error.MissingArgument, parse(&.{ "body", "demo", "make" }));
+    try expectError(error.UnknownBodyAction, parse(&.{ "body", "demo", "fit", "assets/hero.glb" }));
+    try expectError(error.TooManyArguments, parse(&.{ "body", "demo", "show", "assets/hero.glb", "extra" }));
+    for ([_][]const u8{ "0", "-4", "nan", "heavy" }) |mass| {
+        try expectError(error.InvalidOptionValue, parse(&.{ "body", "demo", "make", "assets/hero.glb", "--mass", mass }));
+    }
+    try expect((try parse(&.{ "asset", "demo", "render", "assets/hero.glb", "--body" })).with_body);
+    try expect(!(try parse(&.{ "asset", "demo", "render", "assets/hero.glb" })).with_body);
+}
+
+test "asset render takes a clip by its name, how many pictures and the views" {
+    const strip = try parse(&.{ "asset", "demo", "render", "assets/hero.glb", "--clip", "Get up back", "--frames", "12", "--views", "left" });
+    try std.testing.expectEqualStrings("Get up back", strip.clip.?);
+    try expectEqual(@as(?u32, 12), strip.frames);
+    try std.testing.expectEqualStrings("left", strip.views.?);
+    try expect((try parse(&.{ "asset", "demo", "render", "assets/hero.glb" })).clip == null);
+    try expectError(error.InvalidOptionValue, parse(&.{ "asset", "demo", "render", "assets/hero.glb", "--clip", "" }));
+}
+
 test "animation states parses the project, the entity, --frames and --json" {
     const plain = try parse(&.{ "animation", "demo", "states", "3" });
     try expectEqual(args.Command.animation, plain.command);
@@ -1589,6 +1619,16 @@ test "limbs parses the project dir, --seconds and --json, and nothing more" {
     try expectError(error.MissingArgument, parse(&.{"limbs"}));
     try expectError(error.TooManyArguments, parse(&.{ "limbs", "demo", "extra" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "limbs", "demo", "--seconds", "0" }));
+}
+
+test "ragdolls parses the project dir, --seconds and --json, and nothing more" {
+    const played = try parse(&.{ "ragdolls", "demo", "--seconds", "2", "--json" });
+    try expectEqual(args.Command.ragdolls, played.command);
+    try expectEqualStrings("demo", played.dir.?);
+    try expect(played.seconds.? == 2 and played.json);
+    try expectError(error.MissingArgument, parse(&.{"ragdolls"}));
+    try expectError(error.TooManyArguments, parse(&.{ "ragdolls", "demo", "extra" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "ragdolls", "demo", "--seconds", "0" }));
 }
 
 test "D49: permissions add, deny and bypass take --all-projects where it means something, and the editor takes --dangerously-skip-permissions" {
@@ -1763,6 +1803,41 @@ test "timeline reads, changes and shows a scene on a time line, with seconds as 
         const line = try std.mem.concat(std.testing.allocator, []const u8, &.{ &.{ "timeline", "demo" }, words });
         defer std.testing.allocator.free(line);
         try expectError(error.TooManyArguments, parse(line));
+    }
+}
+
+test "asset borrow parses the two models and its corrections" {
+    const plain = try parse(&.{ "asset", "demo", "borrow", "assets/a.glb" });
+    try expectEqual(args.AssetAction.borrow, plain.asset_action.?);
+    try expect(plain.stride == null and plain.feet == null and plain.hands == null and !plain.remove);
+    const whole = try parse(&.{ "asset", "demo", "borrow", "assets/a.glb", "assets/b.glb", "--clips", "{\"Walk\":\"walk\"}", "--bones", "{\"Tail1\":\"\"}", "--turns", "{\"Arm\":[0,0,6]}", "--stride", "0.5", "--feet", "off", "--hands", "on", "--detail", "--json" });
+    try expectEqualStrings("assets/b.glb", whole.rest()[1]);
+    try expectEqualStrings("{\"Walk\":\"walk\"}", whole.clips.?);
+    try expectEqualStrings("{\"Tail1\":\"\"}", whole.bones.?);
+    try expectEqualStrings("{\"Arm\":[0,0,6]}", whole.turns.?);
+    try expectEqual(@as(?f32, 0.5), whole.stride);
+    try expect(whole.feet.? == false and whole.hands.? == true and whole.detail and whole.json);
+    try expectError(error.MissingArgument, parse(&.{ "asset", "demo", "borrow" }));
+    try expectError(error.TooManyArguments, parse(&.{ "asset", "demo", "borrow", "a", "b", "c" }));
+    for ([_][]const u8{ "-1", "far", "nan" }) |stride| try expectError(error.InvalidOptionValue, parse(&.{ "asset", "demo", "borrow", "a", "--stride", stride }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "asset", "demo", "borrow", "a", "--feet", "yes" }));
+}
+
+test "scene bones parses the entity, its bones, and what they are to do" {
+    const plain = try parse(&.{ "scene", "demo", "bones", "4" });
+    try expectEqual(args.SceneAction.bones, plain.scene_action.?);
+    try expect(plain.rest().len == 1 and !plain.release and plain.limb == null and plain.ease == null and plain.save_as == null and !plain.json);
+    const whole = try parse(&.{ "scene", "demo", "bones", "4", "{\"Head\":[0,20,0]}", "--release", "--limb", "LeftHand", "--to", "ik", "--ease", "0.5", "--save-as", "Look left", "--detail", "--json" });
+    try expectEqualStrings("{\"Head\":[0,20,0]}", whole.rest()[1]);
+    try expect(whole.release and whole.detail and whole.json);
+    try expectEqualStrings("LeftHand", whole.limb.?);
+    try expectEqualStrings("ik", whole.to.?);
+    try expectEqual(@as(?f32, 0.5), whole.ease);
+    try expectEqualStrings("Look left", whole.save_as.?);
+    try expectError(error.MissingArgument, parse(&.{ "scene", "demo", "bones" }));
+    try expectError(error.TooManyArguments, parse(&.{ "scene", "demo", "bones", "4", "{}", "{}" }));
+    for ([_][]const u8{ "-1", "61", "nan", "soon" }) |ease| {
+        try expectError(error.InvalidOptionValue, parse(&.{ "scene", "demo", "bones", "4", "--ease", ease }));
     }
 }
 

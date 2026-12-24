@@ -87,6 +87,8 @@ pub fn sync(owner: *JoltWorld, world: *World) void {
     while (records.next()) |record| record.seen = false;
 
     for (world.entitiesWith(ActiveRagdoll)) |root| {
+        // The strength of a skinned character is `jolt_standing.zig`'s.
+        if (components.ragdoll_mod.below(world, root) != null) continue;
         const settings = (world.getComponent(root, ActiveRagdoll) orelse continue).*;
         const children = world.getChildren(root) orelse continue;
         var record = owner.ragdolls.getPtr(root);

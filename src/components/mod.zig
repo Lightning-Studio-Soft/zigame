@@ -149,6 +149,8 @@ pub const nav_mesh_mod = @import("nav_mesh.zig");
 pub const timeline_mod = @import("timeline.zig");
 pub const talk_mod = @import("talk.zig");
 pub const quests_mod = @import("quests.zig");
+pub const ragdoll_mod = @import("ragdoll.zig");
+pub const posed_bones_mod = @import("posed_bones.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -398,6 +400,14 @@ pub const NavMesh = nav_mesh_mod.NavMesh;
 pub const Timeline = timeline_mod.Timeline;
 pub const Talk = talk_mod.Talk;
 pub const Quests = quests_mod.Quests;
+/// A skinned character that goes limp and gets up again.
+pub const Ragdoll = ragdoll_mod.Ragdoll;
+pub const RagdollState = ragdoll_mod.State;
+pub const RagdollSide = ragdoll_mod.Side;
+/// Bones turned by hand, over what the clips do or added to it.
+pub const PosedBones = posed_bones_mod.PosedBones;
+pub const PosedBone = posed_bones_mod.Bone;
+pub const BoneMode = posed_bones_mod.BoneMode;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -544,6 +554,8 @@ pub const nav_mesh_meta = nav_mesh_mod.meta;
 pub const timeline_meta = timeline_mod.meta;
 pub const talk_meta = talk_mod.meta;
 pub const quests_meta = quests_mod.meta;
+pub const ragdoll_meta = ragdoll_mod.meta;
+pub const posed_bones_meta = posed_bones_mod.meta;
 
 /// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
 /// a component of its own by one of those names, and one may have any that came
@@ -682,6 +694,8 @@ pub const builtin_metas = [_]ComponentMeta{
     timeline_meta,
     talk_meta,
     quests_meta,
+    ragdoll_meta,
+    posed_bones_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -809,4 +823,6 @@ test {
     _ = @import("timeline.zig");
     _ = @import("talk.zig");
     _ = @import("quests.zig");
+    _ = @import("ragdoll.zig");
+    _ = @import("posed_bones.zig");
 }

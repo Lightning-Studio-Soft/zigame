@@ -24,6 +24,7 @@ const detail_map = @import("detail_map.zig");
 const gltf = @import("gltf.zig");
 const tilemap = @import("tilemap.zig");
 const import_settings = @import("import_settings.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
 const cooked = @import("cooked.zig");
 const texture_cook = @import("texture_cook.zig");
 const material_file = @import("material_file.zig");
@@ -412,6 +413,12 @@ pub fn decodeModel(
     };
 }
 
+/// `kept_clips.Files` over this load's reader.
+fn readBeside(ctx: ?*const anyopaque, allocator: Allocator, path: []const u8, limit: usize) ?[]u8 {
+    const source: *const Source = @ptrCast(@alignCast(ctx.?));
+    return source.reader.read(source.io, allocator, path, limit) catch null;
+}
+
 /// The half of `decodeModel` after the parse. **Takes ownership of
 /// `parsed`**: it ends up in the result, or it is released here.
 ///
@@ -430,6 +437,7 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
     // merge changes how many buffers there are, and the placement is what
     // `gpu/world_renderer.zig` composes with the entity's matrix.
     try model.applyImport(settings.modelImport());
+    try kept_clips.addTo(.{ .ctx = &source, .readFn = readBeside }, allocator, absolute, key, &model);
     if (source.prepare.arrange) _ = try mesh_prepare.arrange(allocator, &model);
     if (source.prepare.levels and settings.detail_levels) try mesh_levels.attach(allocator, &model, cooked.Store.of(source, key, absolute));
     if (source.prepare.uv_density) {

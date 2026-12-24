@@ -185,3 +185,16 @@ test "6,000 km out the renderer's f32 path jitters by half a metre without the o
     try expect(result.worst_error_without > 0.04);
     try expect(result.round_trip_exact);
 }
+
+test "a character that lies moves with the world; one that walks says no place" {
+    var scene = try cameraWorld(.{ 1500, 10, -20 });
+    defer scene.world.deinit();
+    const world = &scene.world;
+    const lies = try world.createEntity();
+    try world.setComponent(lies, components.Ragdoll, .{ .state = .limp, .position = math.vec3(1498, 0.25, 3) });
+    const walks = try world.createEntity();
+    try world.setComponent(walks, components.Ragdoll, .{});
+    _ = floating_origin.recentre(world).?;
+    try expectEqual([4]f32{ 1498 - 1536, 0.25, 3, 0 }, @as([4]f32, world.getComponent(lies, components.Ragdoll).?.position));
+    try expectEqual([4]f32{ 0, 0, 0, 0 }, @as([4]f32, world.getComponent(walks, components.Ragdoll).?.position));
+}

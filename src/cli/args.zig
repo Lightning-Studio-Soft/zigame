@@ -157,6 +157,13 @@ pub const Command = enum {
     /// walked on and how its agents do, and the way between two places
     /// (`nav_report` and `nav_route` ops, docs/NAVIGATION.md → "Seeing it").
     nav,
+    /// `zigame ragdolls <dir> [--seconds N] [--json]` — every character that can
+    /// fall, its body, and how it lies (`ragdoll_stats` op).
+    ragdolls,
+    /// `zigame body <dir> make|show assets/x.glb` — the physics body of a skinned
+    /// model: fitted and saved beside it, or read back (`make_body`, `get_body`;
+    /// docs/PHYSICS.md -> "A body from a skeleton").
+    body,
     /// `zigame progress <dir> ls [--json] | reset` — the game's levels with
     /// what the player earned in each and the options they chose
     /// (`progress.json` beside the saves; docs/PROJECT_FORMAT.md -> "Levels
@@ -332,7 +339,7 @@ pub const BlenderCheckKind = enum { mesh, rig, animation };
 /// `select` would only ever report an empty one. Its doors are the editor's
 /// click and the MCP `select` / `get_selection` tools against a running session
 /// (`zigame mcp`, the editor), exactly as `play` and `pause` have no CLI either.
-pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, aim, place, edit, read, unpack };
+pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, bones, aim, place, edit, read, unpack };
 
 /// `zigame version [dir] <action>` (docs/HISTORY.md).
 pub const VersionAction = enum { save, list, delete };
@@ -352,7 +359,7 @@ pub const ScenesAction = enum { ls, new, duplicate, rename, start, rm };
 
 /// `zigame asset <dir> <action>`. `reveal` is deliberately absent: opening a
 /// file manager is the editor's job, not a command's.
-pub const AssetAction = enum { add, ls, rm, fetch, credit, render };
+pub const AssetAction = enum { add, ls, rm, fetch, credit, render, borrow };
 
 /// `zigame prefab <dir> <action>` (docs/PROJECT_FORMAT.md → "Prefabs").
 pub const PrefabAction = enum { ls, make, instantiate, apply, revert };
@@ -440,6 +447,8 @@ pub const NavOptions = struct {
         return true;
     }
 };
+/// `zigame body <dir> <action>`: a skinned model's physics body.
+pub const BodyAction = enum { make, show };
 /// `zigame progress <dir> <action>`: read the player's progress, or forget it.
 pub const ProgressAction = enum { ls, reset };
 /// `zigame player <dir> <action>`: a player's own controls and options.
@@ -641,6 +650,7 @@ pub const Invocation = struct {
     animation_action: ?AnimationAction = null,
     nav_action: ?NavAction = null,
     nav: NavOptions = .{},
+    body_action: ?BodyAction = null,
     progress_action: ?ProgressAction = null,
     player_action: ?PlayerAction = null,
     metadata_action: ?MetadataAction = null,
@@ -990,6 +1000,12 @@ pub const Invocation = struct {
     within: ?[]const u8 = null,
     /// `asset add|fetch --fit-height M`: stand a model M metres tall.
     fit_height: ?f32 = null,
+    /// `body make --mass KG`: what the whole body weighs. Null weighs it by its size.
+    mass: ?f32 = null,
+    /// `asset render --body`: the model's physics body drawn over it.
+    with_body: bool = false,
+    /// `asset render --clip Walk`: the clip it is drawn playing.
+    clip: ?[]const u8 = null,
     /// `tripo <dir> clean --turn D`: turn the model D degrees about the up axis.
     turn_degrees: ?f32 = null,
     /// `asset add|fetch|credit --license L` and the other credit fields
@@ -1018,6 +1034,30 @@ pub const Invocation = struct {
     /// `scene pose --limp`: an ordinary ragdoll until `--recover`.
     limp: bool = false,
     recover: bool = false,
+
+    // ─── Bones turned by hand (docs/RENDERING.md) ───────────────────────
+
+    /// `scene bones --release`: every bone turned by hand goes first.
+    release: bool = false,
+    /// `scene bones --limb NAME`: a limb of its `LimbIk`, that goes on `--to`
+    /// fk or ik.
+    limb: ?[]const u8 = null,
+    /// `scene bones --ease S`: seconds a change takes while a game runs.
+    ease: ?f32 = null,
+    /// `scene bones --save-as NAME`: keep the pose it stands in.
+    save_as: ?[]const u8 = null,
+
+    // ─── Clips from another model (docs/RENDERING.md) ───────────────────
+
+    /// `asset borrow --bones JSON`, `--turns JSON`: which bone follows which,
+    /// and what a bone is turned by on top (`--clips` names the clips).
+    bones: ?[]const u8 = null,
+    turns: ?[]const u8 = null,
+    /// `asset borrow --stride N`: how long its steps are beside the other's.
+    stride: ?f32 = null,
+    /// `asset borrow --feet on|off`, `--hands on|off`.
+    feet: ?bool = null,
+    hands: ?bool = null,
     /// `prefab instantiate --standing`: `--at` is a point on a surface; the
     /// instance stands on it.
     standing: bool = false,
@@ -1157,6 +1197,7 @@ pub const ParseError = error{
     UnknownClothAction,
     UnknownAnimationAction,
     UnknownNavAction,
+    UnknownBodyAction,
     UnknownProgressAction,
     UnknownPlayerAction,
     UnknownMetadataAction,
@@ -1427,6 +1468,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.force = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--body")) {
+            invocation.with_body = true;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--remove")) {
             invocation.remove = true;
             continue;
@@ -1477,6 +1522,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
         }
         if (std.mem.eql(u8, arg, "--recover")) {
             invocation.recover = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--release")) {
+            invocation.release = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--plan")) {
@@ -1668,6 +1717,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .rm, .fetch => .{ .min = 1, .max = 1 },
                 // One model file, `assets/x.glb[#Node]`.
                 .render => .{ .min = 1, .max = 1 },
+                // `<model> [<from>]`; the rest are flags.
+                .borrow => .{ .min = 1, .max = 2 },
                 // Several files, folders and archives: one kit import.
                 .add => .{ .min = 1, .max = max_positionals },
                 // No path with `--refresh`.
@@ -1875,7 +1926,15 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 3;
             try checkArity(found.len - 3, .{ .min = 1, .max = 1 });
         },
-        .limbs => {
+        // `zigame body <dir> <action> <model>`.
+        .body => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            invocation.body_action = std.meta.stringToEnum(BodyAction, found[2]) orelse return error.UnknownBodyAction;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, .{ .min = 1, .max = 1 });
+        },
+        .limbs, .ragdolls => {
             if (found.len < 2) return error.MissingArgument;
             invocation.dir = found[1];
             invocation.rest_start = 2;
@@ -2395,6 +2454,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .unpack => .{ .min = 1, .max = 1 },
                 // `<id> [pose-json]`; the dials are flags.
                 .pose => .{ .min = 1, .max = 2 },
+                // `<id> [bones-json]`; the rest are flags.
+                .bones => .{ .min = 1, .max = 2 },
                 // `<id> <x> <y> <z>` or `<id> <target-id>`; `--flat` keeps it level.
                 .aim => .{ .min = 2, .max = 4 },
                 // `<rows-json>`; the scene, the group and --clear are flags.
@@ -2504,6 +2565,9 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
     } else if (std.mem.eql(u8, key, "clips")) {
         if (value.len == 0) return error.InvalidOptionValue;
         invocation.clips = value;
+    } else if (std.mem.eql(u8, key, "clip")) {
+        if (value.len == 0) return error.InvalidOptionValue;
+        invocation.clip = value;
     } else if (std.mem.eql(u8, key, "move")) {
         if (value.len == 0) return error.InvalidOptionValue;
         invocation.move = value;
@@ -2656,6 +2720,29 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
     } else if (std.mem.eql(u8, key, "to")) {
         if (value.len == 0) return error.InvalidOptionValue;
         invocation.to = value;
+    } else if (std.mem.eql(u8, key, "limb")) {
+        if (value.len == 0) return error.InvalidOptionValue;
+        invocation.limb = value;
+    } else if (std.mem.eql(u8, key, "bones")) {
+        if (value.len == 0) return error.InvalidOptionValue;
+        invocation.bones = value;
+    } else if (std.mem.eql(u8, key, "turns")) {
+        if (value.len == 0) return error.InvalidOptionValue;
+        invocation.turns = value;
+    } else if (std.mem.eql(u8, key, "stride")) {
+        const stride = std.fmt.parseFloat(f32, value) catch return error.InvalidOptionValue;
+        if (!(stride >= 0 and stride <= 1000)) return error.InvalidOptionValue;
+        invocation.stride = stride;
+    } else if (std.mem.eql(u8, key, "feet") or std.mem.eql(u8, key, "hands")) {
+        const on = if (std.mem.eql(u8, value, "on")) true else if (std.mem.eql(u8, value, "off")) false else return error.InvalidOptionValue;
+        if (key[0] == 'f') invocation.feet = on else invocation.hands = on;
+    } else if (std.mem.eql(u8, key, "save-as")) {
+        if (value.len == 0) return error.InvalidOptionValue;
+        invocation.save_as = value;
+    } else if (std.mem.eql(u8, key, "ease")) {
+        const seconds = std.fmt.parseFloat(f32, value) catch return error.InvalidOptionValue;
+        if (!(seconds >= 0 and seconds <= 60)) return error.InvalidOptionValue;
+        invocation.ease = seconds;
     } else if (std.mem.eql(u8, key, "object")) {
         invocation.object = value;
     } else if (std.mem.eql(u8, key, "rev")) {
@@ -2766,6 +2853,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.within = value;
     } else if (std.mem.eql(u8, key, "fit-height")) {
         invocation.fit_height = try metresValue(value);
+    } else if (std.mem.eql(u8, key, "mass")) {
+        invocation.mass = try metresValue(value);
     } else if (std.mem.eql(u8, key, "turn")) {
         const degrees = std.fmt.parseFloat(f32, value) catch return error.InvalidOptionValue;
         if (!std.math.isFinite(degrees)) return error.InvalidOptionValue;
@@ -2854,7 +2943,7 @@ fn gainValue(value: []const u8, options: struct { zero_allowed: bool }) ParseErr
     return number;
 }
 
-/// A length from the command line: a finite number above 0.
+/// A length or a weight from the command line: a finite number above 0.
 fn metresValue(value: []const u8) ParseError!f32 {
     const number = std.fmt.parseFloat(f32, value) catch return error.InvalidOptionValue;
     if (!(number > 0) or !std.math.isFinite(number)) return error.InvalidOptionValue;
@@ -2976,6 +3065,9 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
     .{ .syntax = "zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]", .tool = "nav_report" },
     .{ .syntax = "zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]", .tool = "nav_route" },
+    .{ .syntax = "zigame ragdolls <dir> [--seconds N] [--json]", .tool = "ragdoll_stats" },
+    .{ .syntax = "zigame body <dir> make assets/x.glb [--mass KG] [--force] [--json]", .tool = "make_body" },
+    .{ .syntax = "zigame body <dir> show assets/x.glb [--json]", .tool = "get_body" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
     .{ .syntax = "zigame player <dir> ls [player=N] [--json]", .tool = "player_settings" },
@@ -2989,6 +3081,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame scene <dir> ragdoll [--at x,y,z] [--parent <id>] [--name N]", .tool = "make_ragdoll" },
     .{ .syntax = "zigame scene <dir> break <id>", .tool = "break_now" },
     .{ .syntax = "zigame scene <dir> pose <id> [pose-json] [--strength S] [--balance B] [--limp|--recover]", .tool = "ragdoll_pose" },
+    .{ .syntax = "zigame scene <dir> bones <id> [bones-json] [--release] [--limb NAME --to fk|ik] [--save-as NAME] [--detail] [--json]", .tool = "pose_bones" },
     .{ .syntax = "zigame scene <dir> move|rotate|scale <id[,id...]> <x> <y> <z> [--absolute] [--space world|local]", .tool = "transform" },
     .{ .syntax = "zigame scene <dir> aim <id> <x> <y> <z> | <id> <target-id> [--flat]", .tool = "aim" },
     .{ .syntax = "zigame scene <dir> place <rows-json> [--scene scenes/x.json|ui/x.json] [--group G] [--clear]", .tool = "place" },
@@ -3000,9 +3093,10 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame asset <dir> fetch <https-url> [--into F] [--kinds K] [--within F] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "fetch_asset" },
     .{ .syntax = "zigame asset <dir> credit <path> [--license L] [--author A] [--source S] [--title T] [--attribution TEXT] | --remove | --refresh", .tool = "credit_asset" },
     .{ .syntax = "zigame asset <dir> ls [--json]", .tool = "list_assets" },
-    .{ .syntax = "zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]", .tool = "render_asset" },
+    .{ .syntax = "zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>] [--json]", .tool = "render_asset" },
     .{ .syntax = "zigame remove-file <dir> <path> [--json]", .tool = "remove_file" },
-    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, screen, time line, conversation, material file or script names it — --force deletes it anyway. That is the person's alone: the agent's `remove_file` takes only what nothing uses, and Undo brings it back." },
+    .{ .syntax = "zigame asset <dir> borrow assets/x.glb [assets/y.glb] [--clips '{\"Walk\":\"walk_forward\"}'] [--bones JSON] [--turns JSON] [--stride N] [--feet on|off] [--hands on|off] [--remove] [--detail] [--json]", .tool = "borrow_clips" },
+    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and what is beside it for it: its .import.json, a skinned model's .body.json, .poses.json and .clips.json). Refuses while any scene, screen, time line, conversation, material file or script names it — --force deletes it anyway. That is the person's alone: the agent's `remove_file` takes only what nothing uses, and Undo brings it back." },
     .{ .syntax = "zigame prefab <dir> ls [--json]", .tool = "list_prefabs" },
     .{ .syntax = "zigame prefab <dir> make <id> [--out prefabs/<name>.json]", .tool = "make_prefab" },
     .{ .syntax = "zigame prefab <dir> instantiate <prefabs/x.json> [--at x,y,z] [--standing] [--parent <id>] [--name N]", .tool = "instantiate" },
@@ -3231,11 +3325,11 @@ pub fn describeError(err: ParseError) []const u8 {
         error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
-        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit, read or unpack",
+        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, bones, aim, place, edit, read or unpack",
         error.UnknownVersionAction => "version action must be save, list or delete (`zigame version [dir] list`)",
         error.UnknownForkAction => "fork action must be new, list, switch, main or compare (`zigame fork [dir] list`)",
         error.UnknownAsideAction => "aside action must be list or restore (`zigame aside [dir] list`)",
-        error.UnknownAssetAction => "asset action must be add, ls, rm, fetch, credit or render (`zigame asset <dir> ls`)",
+        error.UnknownAssetAction => "asset action must be add, ls, rm, fetch, credit, render or borrow (`zigame asset <dir> ls`)",
         error.UnknownPrefabAction => "prefab action must be ls, make, instantiate, apply or revert (`zigame prefab <dir> ls`)",
         error.UnknownScenesAction => "scenes action must be ls, new, duplicate, rename, start or rm (`zigame scenes . ls`)",
         error.UnknownUiAction => "ui action must be dump, lint or shots (`zigame ui dump .`)",
@@ -3264,6 +3358,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
         error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
         error.UnknownNavAction => "nav action must be report or route (`zigame nav . report`, `zigame nav . route 3 10,0,4`)",
+        error.UnknownBodyAction => "body action must be make or show (`zigame body . make assets/hero.glb`)",
         error.UnknownProgressAction => "progress action must be ls or reset (`zigame progress . ls`)",
         error.UnknownPlayerAction => "player action must be ls, set, bind, clear, once or reset (`zigame player . ls`)",
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",

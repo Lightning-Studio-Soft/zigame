@@ -38,6 +38,7 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Collision/InternalEdgeRemovingCollector.h>
 #include <Jolt/Physics/Collision/PhysicsMaterial.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -54,6 +55,7 @@
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/Vehicle/VehicleConstraint.h>
 #include <Jolt/Physics/Vehicle/VehicleCollisionTester.h>
 #include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
@@ -184,6 +186,16 @@ JPC_API uint32_t JPC_ZG_QueryHitSize(void)
 
 static JPH::RVec3 zgPoint(const float in[4]) { return JPH::RVec3(in[0], in[1], in[2]); }
 static JPH::Vec3 zgVec(const float in[4]) { return JPH::Vec3(in[0], in[1], in[2]); }
+
+// Two members of Jolt's swing-twist joint that it keeps to itself. Naming a
+// private member in an explicit instantiation is allowed ([temp.spec]/6), so
+// Jolt's own source stays as it came. One that a later Jolt renames is a
+// compile error here.
+template <typename Tag, typename Tag::Member Which> struct ZgOpen { friend constexpr typename Tag::Member zgMember(Tag) { return Which; } };
+struct ZgLimbGoal { using Member = JPH::Quat JPH::SwingTwistConstraint::*; friend constexpr Member zgMember(ZgLimbGoal); };
+struct ZgLimbFrame { using Member = JPH::Quat JPH::SwingTwistConstraint::*; friend constexpr Member zgMember(ZgLimbFrame); };
+template struct ZgOpen<ZgLimbGoal, &JPH::SwingTwistConstraint::mTargetOrientation>;
+template struct ZgOpen<ZgLimbFrame, &JPH::SwingTwistConstraint::mConstraintToBody1>;
 
 /// A motor's force (or torque) limit: 0 means "as strong as it needs to be".
 static void zgMotorLimits(JPH::MotorSettings &ioMotor, float inMax)
@@ -503,6 +515,305 @@ JPC_API void JPC_ZG_Joint_ReleasePose(JPC_PhysicsSystem *in_system, JPC_Constrai
     zgWake(reinterpret_cast<JPH::PhysicsSystem *>(in_system), constraint);
 }
 
+// ─── A body made from a skeleton (src/physics/jolt_skeletons.zig) ─────────────
+
+/// One joint of such a body, in WORLD space (mirrored in jolt_glue.zig). Each
+/// body has its own frame: `along1`/`across1` stand on body 1 (the part nearer
+/// the pelvis) in the MIDDLE of what the joint allows, `along2`/`across2` on
+/// body 2 as it lies now, so a range that is not the same both ways is still
+/// one cone, and a joint made in any pose starts without an error.
+struct JPC_ZG_LimbDesc
+{
+    float point[4];
+    float along1[4];
+    float across1[4];
+    float along2[4];
+    float across2[4];
+    /// Half the range about `across` and half the one toward it, radians.
+    float bend;
+    float side;
+    float twist_min;
+    float twist_max;
+    /// Newton-metres its own stiffness holds back.
+    float friction;
+    uint32_t velocity_steps;
+    uint32_t position_steps;
+    uint32_t reserved;
+};
+
+JPC_API uint32_t JPC_ZG_LimbDescSize(void) { return (uint32_t)sizeof(JPC_ZG_LimbDesc); }
+
+/// The joint, made and in the system; `JPC_ZG_Joint_DriveToPose`, `ReleasePose`,
+/// `SetEnabled` and `Destroy` work on it as on a cone.
+JPC_API JPC_Constraint *JPC_ZG_Limb_Create(
+    JPC_PhysicsSystem *in_system,
+    JPC_Body *in_body1,
+    JPC_Body *in_body2,
+    const JPC_ZG_LimbDesc *in_desc)
+{
+    JPH::SwingTwistConstraintSettings settings;
+    settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+    settings.mPosition1 = settings.mPosition2 = zgPoint(in_desc->point);
+    settings.mTwistAxis1 = zgVec(in_desc->along1);
+    settings.mPlaneAxis1 = zgVec(in_desc->across1);
+    settings.mTwistAxis2 = zgVec(in_desc->along2);
+    settings.mPlaneAxis2 = zgVec(in_desc->across2);
+    // A turn about `across` (the plane axis) takes the twist axis toward the
+    // normal axis, so the bend is the normal half cone.
+    settings.mNormalHalfConeAngle = in_desc->bend;
+    settings.mPlaneHalfConeAngle = in_desc->side;
+    settings.mTwistMinAngle = in_desc->twist_min;
+    settings.mTwistMaxAngle = in_desc->twist_max;
+    settings.mMaxFrictionTorque = in_desc->friction;
+    settings.mNumVelocityStepsOverride = in_desc->velocity_steps;
+    settings.mNumPositionStepsOverride = in_desc->position_steps;
+    JPH::TwoBodyConstraint *constraint = settings.Create(*reinterpret_cast<JPH::Body *>(in_body1), *reinterpret_cast<JPH::Body *>(in_body2));
+    if (constraint == nullptr) return nullptr;
+    constraint->AddRef();
+    reinterpret_cast<JPH::PhysicsSystem *>(in_system)->AddConstraint(constraint);
+    return reinterpret_cast<JPC_Constraint *>(constraint);
+}
+
+/// The torque its stiffness holds back, changed in place.
+JPC_API void JPC_ZG_Limb_SetFriction(JPC_Constraint *in_constraint, float in_torque)
+{
+    static_cast<JPH::SwingTwistConstraint *>(reinterpret_cast<JPH::TwoBodyConstraint *>(in_constraint))->SetMaxFrictionTorque(in_torque);
+}
+
+/// Pull a limb toward the body-space orientation `in_orientation` (x, y, z, w;
+/// body 2 relative to body 1, the identity being the rest pose) with
+/// `in_stiffness` N m for each radian it is off and `in_damping` N m s for each
+/// radian a second, up to `in_max_torque` N m (0: any). A stiffness of 0 lets
+/// go. Unlike `JPC_ZG_Joint_DriveToPose`, whose frequency is of the two bodies
+/// alone, this pulls as hard whatever hangs from the limb; and it wakes nothing.
+/// `in_ahead` is a turn in body 1's space that the goal is put ahead by, from
+/// where the limits have it: what it takes to keep a limb going that swings.
+JPC_API void JPC_ZG_Limb_Drive(JPC_Constraint *in_constraint, const float in_orientation[4], const float in_ahead[4], float in_stiffness, float in_damping, float in_max_torque)
+{
+    JPH::SwingTwistConstraint *limb = static_cast<JPH::SwingTwistConstraint *>(reinterpret_cast<JPH::TwoBodyConstraint *>(in_constraint));
+    if (!(in_stiffness > 0.0f))
+    {
+        limb->SetSwingMotorState(JPH::EMotorState::Off);
+        limb->SetTwistMotorState(JPH::EMotorState::Off);
+        return;
+    }
+    const float torque = in_max_torque > 0.0f ? in_max_torque : FLT_MAX;
+    JPH::MotorSettings *both[2] = { &limb->GetSwingMotorSettings(), &limb->GetTwistMotorSettings() };
+    for (JPH::MotorSettings *motor : both)
+    {
+        motor->mSpringSettings.mMode = JPH::ESpringMode::StiffnessAndDamping;
+        motor->mSpringSettings.mStiffness = in_stiffness;
+        motor->mSpringSettings.mDamping = in_damping;
+        motor->SetForceLimit(torque);
+        motor->SetTorqueLimit(torque);
+    }
+    limb->SetSwingMotorState(JPH::EMotorState::Position);
+    limb->SetTwistMotorState(JPH::EMotorState::Position);
+    limb->SetTargetOrientationBS(JPH::Quat(in_orientation[0], in_orientation[1], in_orientation[2], in_orientation[3]).Normalized());
+    if (in_ahead[3] >= 1.0f) return;
+    // Jolt cuts a goal off at the joint's limits, and cut off there it would
+    // slow the limb down long before it arrives. The limits hold it as before.
+    const JPH::Quat frame = limb->*zgMember(ZgLimbFrame());
+    const JPH::Quat ahead = JPH::Quat(in_ahead[0], in_ahead[1], in_ahead[2], in_ahead[3]).Normalized();
+    limb->*zgMember(ZgLimbGoal()) = (frame.Conjugated() * ahead * frame * limb->GetTargetOrientationCS()).Normalized();
+}
+
+/// What pulls one body to a place and a turn in the world: springs, solved
+/// with the joints, each with an end to its strength.
+struct JPC_ZG_PullDesc
+{
+    /// Where its centre of mass is wanted, and its rotation (x, y, z, w).
+    float at[4];
+    float turn[4];
+    /// N for each metre it is off and N s for each metre a second.
+    float stiffness;
+    float damping;
+    /// The most force along the ground and up or down, N.
+    float most_side;
+    float most_up;
+    /// N m for each radian, N m s for each radian a second, and the most, N m.
+    float turn_stiffness;
+    float turn_damping;
+    float most_turn;
+    uint32_t reserved;
+};
+
+JPC_API uint32_t JPC_ZG_PullDescSize(void) { return (uint32_t)sizeof(JPC_ZG_PullDesc); }
+
+/// A pull on `in_body`, made and in the system, pulling at nothing yet.
+/// `JPC_ZG_Joint_Destroy` takes it out.
+JPC_API JPC_Constraint *JPC_ZG_Pull_Create(JPC_PhysicsSystem *in_system, JPC_Body *in_body)
+{
+    // Both frames as they are by default: the world's own, and the body's
+    // about its centre of mass; free every way.
+    JPH::SixDOFConstraintSettings settings;
+    settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+    JPH::TwoBodyConstraint *constraint = settings.Create(JPH::Body::sFixedToWorld, *reinterpret_cast<JPH::Body *>(in_body));
+    if (constraint == nullptr) return nullptr;
+    constraint->AddRef();
+    reinterpret_cast<JPH::PhysicsSystem *>(in_system)->AddConstraint(constraint);
+    return reinterpret_cast<JPC_Constraint *>(constraint);
+}
+
+/// Pull as `in_desc` says from now on. It wakes nothing.
+JPC_API void JPC_ZG_Pull_Drive(JPC_Constraint *in_constraint, const JPC_ZG_PullDesc *in_desc)
+{
+    using Axis = JPH::SixDOFConstraintSettings::EAxis;
+    JPH::SixDOFConstraint *pull = static_cast<JPH::SixDOFConstraint *>(reinterpret_cast<JPH::TwoBodyConstraint *>(in_constraint));
+    for (int i = 0; i < Axis::Num; ++i)
+    {
+        const bool turns = i >= Axis::RotationX;
+        const float stiffness = turns ? in_desc->turn_stiffness : in_desc->stiffness;
+        const float most = turns ? in_desc->most_turn : (i == Axis::TranslationY ? in_desc->most_up : in_desc->most_side);
+        const Axis axis = Axis(i);
+        if (!(stiffness > 0.0f) || !(most > 0.0f))
+        {
+            pull->SetMotorState(axis, JPH::EMotorState::Off);
+            continue;
+        }
+        JPH::MotorSettings &motor = pull->GetMotorSettings(axis);
+        motor.mSpringSettings.mMode = JPH::ESpringMode::StiffnessAndDamping;
+        motor.mSpringSettings.mStiffness = stiffness;
+        motor.mSpringSettings.mDamping = turns ? in_desc->turn_damping : in_desc->damping;
+        motor.SetForceLimit(most);
+        motor.SetTorqueLimit(most);
+        pull->SetMotorState(axis, JPH::EMotorState::Position);
+    }
+    pull->SetTargetPositionCS(zgVec(in_desc->at));
+    pull->SetTargetOrientationBS(JPH::Quat(in_desc->turn[0], in_desc->turn[1], in_desc->turn[2], in_desc->turn[3]).Normalized());
+}
+
+/// How far it may bend from now on, changed in place: half the range about
+/// `across`, half the one toward it, and the twist, radians.
+JPC_API void JPC_ZG_Limb_SetRange(JPC_Constraint *in_constraint, float in_bend, float in_side, float in_twist_min, float in_twist_max)
+{
+    JPH::SwingTwistConstraint *limb = static_cast<JPH::SwingTwistConstraint *>(reinterpret_cast<JPH::TwoBodyConstraint *>(in_constraint));
+    limb->SetNormalHalfConeAngle(in_bend);
+    limb->SetPlaneHalfConeAngle(in_side);
+    limb->SetTwistMinAngle(in_twist_min);
+    limb->SetTwistMaxAngle(in_twist_max);
+}
+
+/// Where a sphere of `in_radius` (0: a ray) moving along `in_direction` (its
+/// whole way) first meets one shape standing at a place, with no body of it in
+/// the world: how far along, 0 to 1, where, and which way the shape faces
+/// there. False when it does not meet it.
+JPC_API bool JPC_ZG_Shape_Cast(
+    const JPC_Shape *in_shape,
+    const float in_position[3],
+    const float in_rotation[4],
+    const float in_origin[3],
+    const float in_direction[3],
+    float in_radius,
+    float *out_fraction,
+    float out_point[3],
+    float out_normal[3])
+{
+    const JPH::Shape *shape = reinterpret_cast<const JPH::Shape *>(in_shape);
+    const JPH::Quat rotation = JPH::Quat(in_rotation[0], in_rotation[1], in_rotation[2], in_rotation[3]).Normalized();
+    const JPH::RVec3 position(in_position[0], in_position[1], in_position[2]);
+    const JPH::RVec3 origin(in_origin[0], in_origin[1], in_origin[2]);
+    const JPH::Vec3 direction(in_direction[0], in_direction[1], in_direction[2]);
+    // A TransformedShape stands at the middle of the shape's mass.
+    const JPH::TransformedShape placed(JPH::RVec3(position + rotation * shape->GetCenterOfMass()), rotation, shape, JPH::BodyID());
+    JPH::Vec3 normal;
+    JPH::RVec3 point;
+    if (in_radius <= 0.0f)
+    {
+        JPH::RayCastResult hit;
+        const JPH::RRayCast ray(origin, direction);
+        if (!placed.CastRay(ray, hit)) return false;
+        *out_fraction = hit.mFraction;
+        point = ray.GetPointOnRay(hit.mFraction);
+        normal = placed.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
+    }
+    else
+    {
+        JPH::SphereShape sphere(in_radius);
+        sphere.SetEmbedded();
+        const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(&sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(origin), direction);
+        JPH::ShapeCastSettings settings;
+        settings.mReturnDeepestPoint = false;
+        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> closest;
+        placed.CastShape(cast, settings, origin, closest);
+        if (!closest.HadHit()) return false;
+        *out_fraction = closest.mHit.mFraction;
+        point = origin + closest.mHit.mContactPointOn2;
+        normal = -closest.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sAxisY());
+    }
+    out_point[0] = float(point.GetX());
+    out_point[1] = float(point.GetY());
+    out_point[2] = float(point.GetZ());
+    out_normal[0] = normal.GetX();
+    out_normal[1] = normal.GetY();
+    out_normal[2] = normal.GetZ();
+    return true;
+}
+
+/// How many pairs of parts of two different bodies this step still looks at,
+/// and how many it had to pass over. The world keeps it and fills it before
+/// each step (`JoltWorld.crowd`).
+struct JPC_ZG_Crowd
+{
+    uint32_t left;
+    uint32_t passed_over;
+};
+
+/// The table of one body's parts, which counts what it lets through between two
+/// bodies: past the room for those, parts of two people pass through each other
+/// for a step, and what they lie on keeps the room it needs.
+class PartGroup final : public JPH::GroupFilter
+{
+public:
+    JPH_OVERRIDE_NEW_DELETE
+
+    PartGroup(uint32_t in_parts, JPC_ZG_Crowd *in_crowd) : mTable(in_parts), mCrowd(in_crowd) { }
+
+    bool CanCollide(const JPH::CollisionGroup &in_first, const JPH::CollisionGroup &in_second) const override
+    {
+        const JPH::CollisionGroup::GroupID none = JPH::CollisionGroup::cInvalidGroup;
+        const bool is_two = in_first.GetGroupID() != in_second.GetGroupID() && in_first.GetGroupID() != none && in_second.GetGroupID() != none;
+        if (!is_two) return mTable.CanCollide(in_first, in_second);
+        if (mCrowd->left == 0)
+        {
+            ++mCrowd->passed_over;
+            return false;
+        }
+        --mCrowd->left;
+        return true;
+    }
+
+    JPH::GroupFilterTable mTable;
+
+private:
+    JPC_ZG_Crowd *mCrowd;
+};
+
+/// Which parts of ONE body pass through each other: a table over its parts,
+/// where every pair collides until told otherwise. The caller holds one
+/// reference, every body in the group another; `io_crowd` outlives them all.
+JPC_API JPC_GroupFilter *JPC_ZG_PartGroup_Create(uint32_t in_parts, JPC_ZG_Crowd *io_crowd)
+{
+    PartGroup *group = new PartGroup(in_parts, io_crowd);
+    group->AddRef();
+    return reinterpret_cast<JPC_GroupFilter *>(static_cast<JPH::GroupFilter *>(group));
+}
+
+JPC_API void JPC_ZG_PartGroup_SetCollide(JPC_GroupFilter *in_group, uint32_t in_first, uint32_t in_second, bool in_collide)
+{
+    if (in_first == in_second) return;
+    JPH::GroupFilterTable &table = static_cast<PartGroup *>(reinterpret_cast<JPH::GroupFilter *>(in_group))->mTable;
+    if (in_collide)
+        table.EnableCollision(in_first, in_second);
+    else
+        table.DisableCollision(in_first, in_second);
+}
+
+JPC_API void JPC_ZG_PartGroup_Release(JPC_GroupFilter *in_group)
+{
+    reinterpret_cast<JPH::GroupFilter *>(in_group)->Release();
+}
+
 /// Where the joint is along its free axis: a hinge's angle (rad), a slider's
 /// position (m), a distance joint's current length (m); 0 for the rest.
 JPC_API float JPC_ZG_Joint_GetValue(const JPC_Constraint *in_constraint)
@@ -590,6 +901,39 @@ JPC_API bool JPC_ZG_System_RestoreState(JPC_PhysicsSystem *in_system, const uint
     return system->RestoreState(recorder);
 }
 
+/// How many contacts this step has taken in so far, for the listener to ask
+/// while it runs.
+JPC_API uint32_t JPC_ZG_System_ContactCount(const JPC_PhysicsSystem *in_system)
+{
+    return reinterpret_cast<const JPH::PhysicsSystem *>(in_system)->mContactManager.GetNumConstraints();
+}
+
+/// What nothing stands in of the two tables of contacts, three stretches of each:
+/// the entries past the last one written, and the buckets past the ones in use of
+/// its manifolds and of its pairs. Jolt empties the buckets in use before it takes
+/// more or fewer of them, so the others are always empty (0xff); it writes an entry
+/// before it reads it.
+JPC_API void JPC_ZG_System_IdleRoom(const JPC_PhysicsSystem *in_system, const uint8_t *out_starts[6], uint32_t out_lens[6])
+{
+    const JPH::PhysicsSystem *system = reinterpret_cast<const JPH::PhysicsSystem *>(in_system);
+    uint32_t count = 0;
+    const auto tell = [&](const void *in_start, size_t in_from, size_t in_end) {
+        // Whole lines, so that what is copied stays aligned.
+        const size_t from = std::min((in_from + 63) / 64 * 64, in_end);
+        out_starts[count] = static_cast<const uint8_t *>(in_start) + from;
+        out_lens[count++] = uint32_t(in_end - from);
+    };
+    for (const auto &table : system->mContactManager.mCache) {
+        const JPH::LFHMAllocator &entries = table.mAllocator;
+        const auto &manifolds = table.mCachedManifolds;
+        const auto &pairs = table.mCachedBodyPairs;
+        // A full table's end has been counted past it.
+        tell(entries.mObjectStore, entries.mWriteOffset.load(), entries.mObjectStoreSizeBytes);
+        tell(manifolds.mBuckets, manifolds.GetNumBuckets() * sizeof(uint32_t), manifolds.GetMaxBuckets() * sizeof(uint32_t));
+        tell(pairs.mBuckets, pairs.GetNumBuckets() * sizeof(uint32_t), pairs.GetMaxBuckets() * sizeof(uint32_t));
+    }
+}
+
 /// A character's own state (position, velocity, ground), the same two-call way.
 JPC_API uint32_t JPC_ZG_Character_SaveState(const JPC_CharacterVirtual *in_character, uint8_t *out_data, uint32_t in_capacity)
 {
@@ -609,6 +953,31 @@ JPC_API bool JPC_ZG_Character_RestoreState(JPC_CharacterVirtual *in_character, c
     recorder.WriteBytes(in_data, in_size);
     recorder.Rewind();
     character->RestoreState(recorder);
+    return !recorder.IsFailed();
+}
+
+/// One body's own state (where it is, its speeds, the forces on it, how long it
+/// has lain still), the same two-call way. Whether it sleeps is not in it.
+JPC_API uint32_t JPC_ZG_Body_SaveState(const JPC_Body *in_body, uint8_t *out_data, uint32_t in_capacity)
+{
+    const JPH::Body *body = reinterpret_cast<const JPH::Body *>(in_body);
+    JPH::StateRecorderImpl recorder;
+    body->SaveState(recorder);
+    const std::string data = recorder.GetData();
+    if (out_data != nullptr && !data.empty() && in_capacity >= data.size())
+        memcpy(out_data, data.data(), data.size());
+    return (uint32_t)data.size();
+}
+
+/// A body back to its own saved state. Where it is in the broad phase stays: it
+/// has not moved since.
+JPC_API bool JPC_ZG_Body_RestoreState(JPC_Body *in_body, const uint8_t *in_data, uint32_t in_size)
+{
+    JPH::Body *body = reinterpret_cast<JPH::Body *>(in_body);
+    JPH::StateRecorderImpl recorder;
+    recorder.WriteBytes(in_data, in_size);
+    recorder.Rewind();
+    body->RestoreState(recorder);
     return !recorder.IsFailed();
 }
 

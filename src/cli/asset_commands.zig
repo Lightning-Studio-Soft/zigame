@@ -1,5 +1,6 @@
-//! The `zigame` subcommands for `zigame asset add|fetch|credit|ls|rm|render`: bringing files and kits
-//! in, credits, the asset list, a model drawn by the engine from named views. Split out of
+//! The `zigame` subcommands for `zigame asset add|fetch|credit|ls|rm|render|borrow`: bringing files and
+//! kits in, credits, the asset list, a model drawn by the engine from named views, and one that plays
+//! another's clips. Split out of
 //! `commands.zig`, whose `execute` dispatches here; each
 //! command opens a `Session`, calls an op or two, prints the result and exits.
 const std = @import("std");
@@ -11,6 +12,7 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const headless = @import("../gpu/headless.zig");
 const asset_render_ops = @import("../ops/asset_render_ops.zig");
+const clip_ops = @import("../ops/clip_ops.zig");
 const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
@@ -32,7 +34,35 @@ pub fn runAsset(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         .fetch => runAssetFetch(init, invocation, out),
         .credit => runAssetCredit(init, invocation, out),
         .render => runAssetRender(init, invocation, out),
+        .borrow => runAssetBorrow(init, invocation, out),
     };
+}
+
+/// `zigame asset <dir> borrow <model> [<from>]`: one model plays another's
+/// clips (docs/RENDERING.md → "Clips from another model").
+fn runAssetBorrow(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const rest = invocation.rest();
+    const session = (try openSession(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    var report = session.ops().borrowClips(init.gpa, .{
+        .model = rest[0],
+        .from = if (rest.len > 1) rest[1] else "",
+        .clips_json = invocation.clips orelse "",
+        .bones_json = invocation.bones orelse "",
+        .turns_json = invocation.turns orelse "",
+        .stride = invocation.stride,
+        .feet = invocation.feet,
+        .hands = invocation.hands,
+        .remove = invocation.remove,
+        .detail = invocation.detail,
+    }) catch |err| return describeOpsError(err, out);
+    defer report.deinit();
+    if (invocation.json) {
+        var json: std.json.Stringify = .{ .writer = out, .options = .{ .whitespace = .indent_2 } };
+        try clip_ops.writeJson(&json, &report);
+        try out.writeByte('\n');
+    } else if (!report.ok) try out.print("zigame: {s}\n", .{report.refused}) else try clip_ops.writeText(out, &report, invocation.detail);
+    return if (report.ok) exit_ok else exit_failure;
 }
 
 /// The credit flags (`--license`, `--author`, `--source`, `--title`,
@@ -338,6 +368,8 @@ fn runAssetRender(init: std.process.Init, invocation: Invocation, out: *Writer) 
         .width = invocation.width orelse 512,
         .height = invocation.height orelse 512,
         .out_dir = invocation.out orelse "",
+        .body = invocation.with_body,
+        .clip = invocation.clip orelse "",
     }) catch |err| return describeOpsError(err, out);
     defer answer.deinit();
     if (invocation.json) {
@@ -381,6 +413,7 @@ fn runAssetRender(init: std.process.Init, invocation: Invocation, out: *Writer) 
         try out.print("zigame: {s}\n", .{answer.refused});
         return exit_failure;
     }
+    if (answer.clip) |*clip| try clip.writeText(out);
     for (answer.paths) |path| try out.print("{s}\n", .{path});
     if (answer.sheet.len > 0) {
         try out.print("sheet: {s} ({d} pictures, {d} ms)\n", .{ answer.sheet, answer.paths.len, answer.milliseconds });

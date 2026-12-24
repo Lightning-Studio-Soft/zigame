@@ -9,6 +9,7 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const builder_mod = @import("builder.zig");
+const body_draw = @import("body_draw.zig");
 const pen_mod = @import("pen.zig");
 const overlay_batch = @import("../gpu/overlay_batch.zig");
 const components = @import("../components/mod.zig");
@@ -20,6 +21,7 @@ const blocking_io = @import("../util/blocking_io.zig");
 const World = @import("../ecs/world.zig").World;
 const Transform = @import("../math/transform.zig").Transform;
 
+const Stage = @import("../physics/ragdoll_fixture.zig").Stage;
 const Builder = builder_mod.Builder;
 const Toggles = builder_mod.Toggles;
 const View = pen_mod.View;
@@ -899,6 +901,40 @@ test "an active ragdoll draws a ring per driven joint in the motors layer, grey 
     const limp = try scene.draw(.{ .motors = true }, frontView());
     try expectEqual(@as(u32, 10), limp.shapes);
     try expect(onlyColor(&scene.batch, builder_mod.inert_color));
+}
+
+test "a ragdoll draws its body where the model is drawn, its joints' ranges once it is limp, and nothing without its layer or its model" {
+    const stage = try Stage.init(.climber);
+    defer stage.deinit();
+    stage.run(3);
+    var batch = Batch.init(allocator);
+    defer batch.deinit();
+    var builder = Builder.init(allocator);
+    defer builder.deinit();
+    var input = builder_mod.Input{ .world = &stage.world, .physics = stage.simulation, .toggles = .{ .bodies = true }, .view = frontView(), .models = &stage.library };
+    const stands = try builder.build(&batch, input);
+    try expectEqual(@as(u32, 16), stands.shapes);
+    // From the soles to the crown, and as wide as the arms hang.
+    const upright = Bounds.of(&batch);
+    try expect(upright.min[1] > -0.05 and upright.min[1] < 0.1 and upright.max[1] > 1.6 and upright.max[1] < 1.95);
+    try expect(hasColor(&batch, body_draw.left_color) and hasColor(&batch, body_draw.right_color));
+    try expect(!hasColor(&batch, body_draw.bend_color));
+
+    stage.ragdoll().fall();
+    stage.run(180);
+    batch.reset();
+    _ = try builder.build(&batch, input);
+    // It lies, and the drawing lies with it.
+    try expect(Bounds.of(&batch).max[1] < 0.9);
+    try expect(hasColor(&batch, body_draw.bend_color));
+
+    for ([_]Toggles{ .{ .frustum = true }, .{ .bodies = true } }, [_]bool{ true, false }) |toggles, models| {
+        batch.reset();
+        input.toggles = toggles;
+        input.models = if (models) &stage.library else null;
+        _ = try builder.build(&batch, input);
+        try expect(batch.isEmpty());
+    }
 }
 
 test "a motor ring faces the camera and stays a few pixels wide however far the doll stands (the live check's finding)" {

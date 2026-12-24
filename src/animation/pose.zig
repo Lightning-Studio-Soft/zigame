@@ -19,10 +19,27 @@ const Vec = math.Vec;
 const Mat = math.Mat;
 const Quat = math.Quat;
 
+/// How a node is drawn that a file may give as one matrix
+/// (`gltf.Node.has_matrix`).
+const Given = enum(u8) {
+    /// By the pose's numbers: the file gives it as a move, a turn and a size.
+    parts,
+    /// By the file's matrix, to the bit: nothing has turned it.
+    matrix,
+    /// By the pose's numbers, which were those of its matrix: something turned
+    /// it.
+    apart,
+    /// By the file's matrix, whatever turns it: no such numbers make it.
+    sheared,
+};
+
 pub const Pose = struct {
     translations: []Vec,
     rotations: []Quat,
     scales: []Vec,
+    /// One a node, on a model with nodes its file gives as matrices; empty on
+    /// any other.
+    given: []Given = &.{},
 
     /// The model's rest pose (each node's own TRS from the file). Caller
     /// `deinit`s with the same allocator.
@@ -33,18 +50,20 @@ pub const Pose = struct {
         const rotations = try allocator.alloc(Quat, count);
         errdefer allocator.free(rotations);
         const scales = try allocator.alloc(Vec, count);
-        for (model.nodes, 0..) |node, index| {
-            translations[index] = node.translation;
-            rotations[index] = node.rotation;
-            scales[index] = node.scale;
-        }
-        return .{ .translations = translations, .rotations = rotations, .scales = scales };
+        errdefer allocator.free(scales);
+        const given: []Given = for (model.nodes) |*node| {
+            if (node.has_matrix) break try allocator.alloc(Given, count);
+        } else &.{};
+        var pose = Pose{ .translations = translations, .rotations = rotations, .scales = scales, .given = given };
+        pose.reset(model);
+        return pose;
     }
 
     pub fn deinit(self: *Pose, allocator: Allocator) void {
         allocator.free(self.translations);
         allocator.free(self.rotations);
         allocator.free(self.scales);
+        allocator.free(self.given);
         self.* = undefined;
     }
 
@@ -54,7 +73,9 @@ pub const Pose = struct {
         errdefer allocator.free(translations);
         const rotations = try allocator.dupe(Quat, self.rotations);
         errdefer allocator.free(rotations);
-        return .{ .translations = translations, .rotations = rotations, .scales = try allocator.dupe(Vec, self.scales) };
+        const scales = try allocator.dupe(Vec, self.scales);
+        errdefer allocator.free(scales);
+        return .{ .translations = translations, .rotations = rotations, .scales = scales, .given = try allocator.dupe(Given, self.given) };
     }
 
     /// Take every node from `other`, a pose of the same model.
@@ -62,15 +83,44 @@ pub const Pose = struct {
         @memcpy(self.translations, other.translations);
         @memcpy(self.rotations, other.rotations);
         @memcpy(self.scales, other.scales);
+        @memcpy(self.given, other.given);
     }
 
     /// Back to the model's rest pose, without allocating.
     pub fn reset(self: *Pose, model: *const gltf.Model) void {
-        for (model.nodes, 0..) |node, index| {
-            self.translations[index] = node.translation;
-            self.rotations[index] = node.rotation;
-            self.scales[index] = node.scale;
+        for (model.nodes, 0..) |*node, index| {
+            const rest = node.rest();
+            self.translations[index] = rest.move;
+            self.rotations[index] = rest.turn;
+            self.scales[index] = rest.size;
         }
+        if (self.given.len == 0) return;
+        for (model.nodes, self.given) |*node, *given| {
+            given.* = if (!node.has_matrix) .parts else if (node.isSheared()) .sheared else .matrix;
+        }
+    }
+
+    /// `node` is drawn by this pose's numbers from here on, and no more by the
+    /// matrix its file may give it: whoever changes one asks for it. A bone
+    /// whose matrix shears stays as it is.
+    pub fn takeApart(self: *Pose, node: usize) void {
+        if (self.given.len > 0 and self.given[node] == .matrix) self.given[node] = .apart;
+    }
+
+    /// The same where `other` has it so, which this pose takes something of.
+    pub fn takeApartAs(self: *Pose, other: *const Pose, node: usize) void {
+        if (other.given.len > 0 and other.given[node] == .apart) self.takeApart(node);
+    }
+
+    /// Whether `node` is drawn by the matrix its file gives it.
+    pub fn isGiven(self: *const Pose, node: usize) bool {
+        return self.given.len > 0 and (self.given[node] == .matrix or self.given[node] == .sheared);
+    }
+
+    /// Whether `clip` may move `node`. The file's own clips move none that it
+    /// gives as a matrix (glTF forbids it); a kept pose and a borrowed clip do.
+    pub fn follows(self: *const Pose, clip: *const gltf.Animation, node: usize) bool {
+        return self.given.len == 0 or clip.source != .model or self.given[node] == .parts;
     }
 
     /// Overwrite the components `clip`'s channels drive with their value at
@@ -93,6 +143,8 @@ pub const Pose = struct {
             // this only covers a clip built by hand (the animator's tests).
             if (channel.node >= count) continue;
             if (moves) |mask| if (!mask[channel.node]) continue;
+            if (!self.follows(clip, channel.node)) continue;
+            self.takeApart(channel.node);
             const sampler = clip.samplers[channel.sampler];
             switch (channel.path) {
                 .translation => self.translations[channel.node] = sampling.sampleVec3(sampler, time),
@@ -109,12 +161,8 @@ pub const Pose = struct {
     /// and scales lerp, rotations slerp along the shorter arc.
     pub fn blendToward(self: *Pose, other: *const Pose, weight: f32) void {
         if (!(weight > 0)) return;
-        if (weight >= 1) {
-            @memcpy(self.translations, other.translations);
-            @memcpy(self.rotations, other.rotations);
-            @memcpy(self.scales, other.scales);
-            return;
-        }
+        if (weight >= 1) return self.copyFrom(other);
+        for (0..self.given.len) |node| self.takeApartAs(other, node);
         for (self.translations, other.translations) |*mine, theirs| mine.* = math.lerp(mine.*, theirs, weight);
         for (self.scales, other.scales) |*mine, theirs| mine.* = math.lerp(mine.*, theirs, weight);
         for (self.rotations, other.rotations) |*mine, theirs| mine.* = zm.slerp(mine.*, theirs, weight);
@@ -129,8 +177,10 @@ pub const Pose = struct {
                 self.translations[index] = other.translations[index];
                 self.rotations[index] = other.rotations[index];
                 self.scales[index] = other.scales[index];
+                if (self.given.len > 0) self.given[index] = other.given[index];
                 continue;
             }
+            self.takeApartAs(other, index);
             self.translations[index] = math.lerp(self.translations[index], other.translations[index], weight);
             self.scales[index] = math.lerp(self.scales[index], other.scales[index], weight);
             self.rotations[index] = zm.slerp(self.rotations[index], other.rotations[index], weight);
@@ -146,6 +196,8 @@ pub const Pose = struct {
     pub fn addMovement(self: *Pose, still: *const Pose, moved: *const Pose, weight: f32, moves: []const bool) void {
         for (moves, 0..) |on, index| {
             if (!on) continue;
+            self.takeApartAs(still, index);
+            self.takeApartAs(moved, index);
             self.translations[index] += (moved.translations[index] - still.translations[index]) * math.splat(weight);
             self.scales[index] *= math.lerp(math.splat(1), ratio(moved.scales[index], still.scales[index]), weight);
             const before = still.rotations[index];
@@ -159,12 +211,12 @@ pub const Pose = struct {
 
     /// One local matrix per node, composed exactly as
     /// `animator.evaluateLocals` composes them (scale, then rotation, then
-    /// translation; a node with a baked `matrix` keeps the file's matrix —
-    /// glTF forbids animating it).
+    /// translation; a node with a baked `matrix` keeps the file's matrix until
+    /// something turns it, `takeApart`).
     pub fn locals(self: *const Pose, allocator: Allocator, model: *const gltf.Model) ![]Mat {
         const result = try allocator.alloc(Mat, model.nodes.len);
-        for (model.nodes, 0..) |node, index| {
-            result[index] = if (node.has_matrix)
+        for (model.nodes, 0..) |*node, index| {
+            result[index] = if (self.isGiven(index))
                 node.matrix
             else
                 math.mul(math.scalingV(self.scales[index]), math.mul(math.quatToMat(self.rotations[index]), math.translationV(self.translations[index])));
@@ -183,4 +235,5 @@ fn ratio(to: Vec, from: Vec) Vec {
 
 test {
     _ = @import("pose_tests.zig");
+    _ = @import("matrix_bones_tests.zig");
 }

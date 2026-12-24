@@ -18,6 +18,7 @@ const std = @import("std");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const gltf = @import("gltf.zig");
+const matrix_parts = @import("../math/matrix_parts.zig");
 const Box = @import("tilemap_chunks.zig").Box;
 
 const Allocator = std.mem.Allocator;
@@ -176,9 +177,11 @@ const Moves = struct {
         for (model.animations) |*clip| for (clip.channels) |channel| {
             if (channel.node >= count or channel.sampler >= clip.samplers.len) return null;
             const node = &model.nodes[channel.node];
-            // The file's own matrix stands (`Pose.locals`).
-            if (node.has_matrix) continue;
-            if (!moves.take(channel, &clip.samplers[channel.sampler], node)) return null;
+            // Its own clips leave a node that is given as a matrix alone, and
+            // nothing moves a sheared one; a kept pose and a borrowed clip move
+            // the others (`Pose.follows`).
+            if (node.has_matrix and (clip.source == .model or node.isSheared())) continue;
+            if (!moves.take(channel, &clip.samplers[channel.sampler], node.rest())) return null;
         };
         return moves;
     }
@@ -191,8 +194,9 @@ const Moves = struct {
         }
     }
 
-    /// One channel's keys. False for a number that is not one.
-    fn take(self: *Moves, channel: gltf.Channel, sampler: *const gltf.Sampler, node: *const gltf.Node) bool {
+    /// One channel's keys, of a node that stands as `rest` without them. False
+    /// for a number that is not one.
+    fn take(self: *Moves, channel: gltf.Channel, sampler: *const gltf.Sampler, rest: matrix_parts.Parts) bool {
         if (channel.path == .weights) return true;
         const parts: usize = if (channel.path == .rotation) 4 else 3;
         const keys = sampler.times.len;
@@ -231,13 +235,13 @@ const Moves = struct {
                 },
                 .scale => {
                     self.most[index] = @max(self.most[index], scaleOf(@abs(value) + strays));
-                    if (!(scaleOf(@abs(value - node.scale) + strays) <= 1e-4 * scaleOf(node.scale))) self.grows = true;
+                    if (!(scaleOf(@abs(value - rest.size) + strays) <= 1e-4 * scaleOf(rest.size))) self.grows = true;
                     self.noteEven(value);
                 },
                 .rotation => {
                     // A cubic one is made a unit long after (`sampleQuat`).
                     if (!cubic) self.turned[index] = @max(self.turned[index], turnSize(value) orelse return false);
-                    const off = @min(@reduce(.Max, @abs(value - node.rotation)), @reduce(.Max, @abs(value + node.rotation)));
+                    const off = @min(@reduce(.Max, @abs(value - rest.turn)), @reduce(.Max, @abs(value + rest.turn)));
                     if (cubic or !(off <= no_turn)) self.turns[index] = true;
                 },
                 .weights => {},

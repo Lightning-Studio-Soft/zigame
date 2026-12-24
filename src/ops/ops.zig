@@ -155,6 +155,10 @@ const nav_ops = @import("nav_ops.zig");
 const nav_report_ops = @import("nav_report_ops.zig");
 const story_ops = @import("story_ops.zig");
 const film_ops = @import("film_ops.zig");
+const body_ops = @import("body_ops.zig");
+const ragdoll_ops = @import("ragdoll_ops.zig");
+const pose_ops = @import("pose_ops.zig");
+const clip_ops = @import("clip_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -1562,7 +1566,7 @@ pub const Session = struct {
     /// other thread reaches — in the editor and `zigame mcp`, the MCP server
     /// the agent CLI calls. The same table as `ops()` except that an edit to
     /// an entity that was there at Play (`set_component`, `remove_component`,
-    /// `rename`) made while the game plays also reaches the world Stop
+    /// `rename`, `pose_bones`) made while the game plays also reaches the world Stop
     /// restores (`editSnapshot`): what the agent was asked for is a change to
     /// the scene, shown on the running game at once. And `remove_file` tells
     /// the agent's own work from the person's. The person's own edits
@@ -1935,6 +1939,7 @@ pub const Session = struct {
         table.setComponent = entity_ops.opAgentSetComponent;
         table.removeComponent = entity_ops.opAgentRemoveComponent;
         table.rename = entity_ops.opAgentRename;
+        table.poseBones = pose_ops.opAgentPoseBones;
         table.setEnvironment = entity_ops.opAgentSetEnvironment;
         table.editEntities = entity_batch_ops.opAgentEditEntities;
         table.runLua = run_lua_ops.opAgentRun;
@@ -2132,6 +2137,11 @@ pub const Session = struct {
         .limbStats = limb_ik_ops.opLimbStats,
         .navReport = nav_report_ops.opNavReport,
         .navRoute = nav_report_ops.opNavRoute,
+        .makeBody = body_ops.opMakeBody,
+        .getBody = body_ops.opGetBody,
+        .ragdollStats = ragdoll_ops.opRagdollStats,
+        .poseBones = pose_ops.opPoseBones,
+        .borrowClips = clip_ops.opBorrowClips,
         .getProgress = gameflow_ops.opGetProgress,
         .resetProgress = gameflow_ops.opResetProgress,
         .startLevel = gameflow_ops.opStartLevel,
@@ -2620,8 +2630,10 @@ test {
     _ = @import("capture_ops.zig");
     // `play_look`: the same digests as the calls one by one, `until`, a failure in the middle.
     _ = @import("play_look_ops.zig");
-    // `render_asset`: the views, the numbers, the refusals, the sheet.
+    // `render_asset`: the views, the numbers, the refusals, the sheet, and a
+    // clip's strip.
     _ = @import("asset_render_ops.zig");
+    _ = @import("clip_picture.zig");
     // The Lua on docs/SCRIPTING.md: every example of the page runs.
     _ = @import("scripting_examples_tests.zig");
     // Which audio mode a host opens, and why a device cannot change a digest.
@@ -2733,6 +2745,10 @@ test {
     _ = @import("animation_layers_ops_tests.zig");
     // Limb IK: reach, find, plant, look, through Jolt and Lua.
     _ = @import("limb_ik_ops_tests.zig");
+    _ = @import("body_ops.zig");
+    _ = @import("ragdoll_ops.zig");
+    _ = @import("pose_ops.zig");
+    _ = @import("clip_ops.zig");
     // The limb IK gate through a Session: the climb against Jolt's mesh collider.
     _ = @import("climb_gate_tests.zig");
     _ = @import("climb_voxel_gate_tests.zig");
@@ -2821,6 +2837,7 @@ test {
     _ = @import("nav_report_ops_tests.zig");
     _ = @import("nav_physics_tests.zig");
     _ = @import("nav_wood_tests.zig");
+    _ = @import("nav_fall_tests.zig");
     // `run_tests` gives back the world it found (it is on the agent's allowlist).
     _ = @import("run_tests_world_tests.zig");
     _ = @import("gameflow_ops.zig");

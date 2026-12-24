@@ -29,6 +29,7 @@ const lockstep_mod = @import("lockstep.zig");
 const game_id = @import("game_id.zig");
 const edit_sync_mod = @import("../procgen/edit_sync.zig");
 const procgen_ops = @import("../ops/procgen_ops.zig");
+const ragdoll_mod = @import("../components/ragdoll.zig");
 const components = @import("../components/mod.zig");
 const server_mod = @import("server.zig");
 const bot_mod = @import("bot.zig");
@@ -414,6 +415,7 @@ pub const Live = struct {
         if (self.driver) |*driver| driver.deinit(session);
         if (self.server) |server| server.destroy();
         session.useLocalInput();
+        ragdoll_mod.leaveAll(&session.world);
         self.net.deinit();
         if (self.udp) |socket| socket.destroy();
         if (self.ws) |socket| socket.destroy();

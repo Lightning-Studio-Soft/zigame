@@ -13,6 +13,10 @@
 //! - **the rest** (their own body, walls, all that is not sent) is asked of the
 //!   world as it is.
 //!
+//! A character with a `Ragdoll` is met by its bones, posed as it was on that
+//! screen (`past_figures.zig`): while it plays its clips by whatever flies in a
+//! line, and once it lies by a sphere and a box too.
+//!
 //! **Cover.** What looking back adds is fair to the shooter and can be unfair
 //! to the one who ran behind a wall in time. So a player who is hit only where
 //! they were, and not where they are, is spared when nothing of them could be
@@ -30,6 +34,7 @@ const math = @import("../math/vec.zig");
 const physics_mod = @import("../physics/physics.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const lag_comp = @import("lag_comp.zig");
+const past_figures = @import("past_figures.zig");
 const pose_shapes = @import("pose_shapes.zig");
 const shot_log = @import("shot_log.zig");
 const volume = @import("../components/volume.zig");
@@ -131,7 +136,7 @@ pub const Judge = struct {
         var met: ?Meeting = null;
         var spared: ?struct { distance: f32, meeting: Meeting, hidden: u32 } = null;
         for (self.seen) |*pose| {
-            if (!self.canMeet(pose, filter)) continue;
+            if (!self.canMeet(pose, filter, true)) continue;
             const hit = self.castThen(pose, line, radius) orelse continue;
             if (best) |nearer| if (hit.distance >= nearer.distance) continue;
             // The first it meets now is all it meets now.
@@ -171,7 +176,7 @@ pub const Judge = struct {
         }
         var judged = false;
         for (self.seen) |*pose| {
-            if (!self.canMeet(pose, filter)) continue;
+            if (!self.canMeet(pose, filter, true)) continue;
             const hit = self.castThen(pose, line, 0) orelse continue;
             const meeting = Meeting{ .pose = pose, .now = contains(now[0..now_count], pose.entity) };
             if (pose.loose) {
@@ -220,6 +225,19 @@ pub const Judge = struct {
     const Around = struct { centre: V3, half: V3 };
     const Form = union(enum) { ball: f32, turned: [4]f32 };
 
+    /// A sphere or a box, asked whether a shape touches it.
+    const Volume = struct {
+        around: Around,
+        form: Form,
+
+        pub fn touches(self: Volume, shaped: Pose) bool {
+            return switch (self.form) {
+                .ball => |radius| lag_comp.sphereOverlaps(shaped, self.around.centre, radius),
+                .turned => |rotation| pose_shapes.boxTouches(shaped, self.around.centre, self.around.half, rotation),
+            };
+        }
+    };
+
     fn meet(self: *Judge, kind: shot_log.Kind, around: Around, form: Form, found: []const Entity, filter: Filter, out: []Entity) usize {
         var now: [max_met]Entity = undefined;
         var now_count: usize = 0;
@@ -233,15 +251,11 @@ pub const Judge = struct {
                 kept += 1;
             }
         }
+        const asked = Volume{ .around = around, .form = form };
         for (self.seen) |*pose| {
-            if (!self.canMeet(pose, filter)) continue;
-            const shaped = self.shapeOf(pose);
-            const touches = switch (form) {
-                .ball => |radius| lag_comp.sphereOverlaps(shaped, around.centre, radius),
-                .turned => |rotation| pose_shapes.boxTouches(shaped, around.centre, around.half, rotation),
-            };
+            if (!self.canMeet(pose, filter, false)) continue;
             const meeting = Meeting{ .pose = pose, .now = contains(now[0..now_count], pose.entity) };
-            if (!touches) {
+            if (!self.touchedThen(pose, asked)) {
                 if (meeting.now) self.note(kind, .elsewhere, around.centre, around.centre, pose.entity, 0);
                 continue;
             }
@@ -307,7 +321,7 @@ pub const Judge = struct {
     fn stanceOf(self: *const Judge, entity: Entity) Stance {
         const pose = lag_comp.poseIn(self.seen, entity) orelse return .present;
         // A shape only the engine knows is asked where it is.
-        if (pose.shape == .none) return .present;
+        if (pose.shape == .none and pose.bones == .none) return .present;
         return self.stanceIn(pose);
     }
 
@@ -318,26 +332,42 @@ pub const Judge = struct {
         return if (pose.loose) .either else .past;
     }
 
-    /// Whether a query with `filter` may meet `pose` in the past.
-    fn canMeet(self: *const Judge, pose: *const Pose, filter: Filter) bool {
-        if (!pose.there or pose.shape == .none or self.stanceIn(pose) == .present) return false;
+    /// Whether a query with `filter` may meet `pose` in the past: along a `line`,
+    /// or by asking who is somewhere.
+    fn canMeet(self: *const Judge, pose: *const Pose, filter: Filter, line: bool) bool {
+        const by_bones = pose.bones == .all or (line and pose.bones == .lines);
+        if (!pose.there or (pose.shape == .none and !by_bones) or self.stanceIn(pose) == .present) return false;
         if (!self.world.isAlive(pose.entity)) return false;
         if (contains(filter.ignore, pose.entity)) return false;
         if (pose.trigger and !filter.include_triggers) return false;
-        if (pose.character and !filter.include_characters) return false;
+        // One that lies is bodies like any other, as it is in the present.
+        const is_character = if (by_bones) pose.bones == .lines else pose.character;
+        if (is_character and !filter.include_characters) return false;
         if (filter.walls_only and !pose.wall) return false;
-        return filter.layer_mask == ~@as(u32, 0) or filter.layer_mask & self.layerOf(pose.entity) != 0;
+        if (filter.layer_mask == ~@as(u32, 0)) return true;
+        return filter.layer_mask & (if (by_bones) self.layerOfParts(pose.entity) else self.layerOf(pose.entity)) != 0;
+    }
+
+    /// The layer a character's parts are on: its `Ragdoll`'s, or what carries it.
+    fn layerOfParts(self: *const Judge, carrier: Entity) u32 {
+        const owner = components.ragdoll_mod.below(self.world, carrier) orelse return self.layerOf(carrier);
+        const named = self.world.getComponent(owner, components.Ragdoll).?.getLayer();
+        return if (named.len > 0) self.bitOf(named) else self.layerOf(carrier);
     }
 
     fn layerOf(self: *const Judge, entity: Entity) u32 {
-        const matrix = (self.physics orelse return 1).layerMatrix();
         const name: []const u8 = if (self.world.getComponent(entity, components.Collider)) |collider|
             collider.layer[0..collider.layer_len]
         else if (self.world.getComponent(entity, components.CharacterBody)) |character|
             character.layer[0..character.layer_len]
         else
             "";
-        return @as(u32, 1) << @intCast(@min(matrix.indexOf(name) orelse 0, 31));
+        return self.bitOf(name);
+    }
+
+    fn bitOf(self: *const Judge, layer: []const u8) u32 {
+        const matrix = (self.physics orelse return 1).layerMatrix();
+        return @as(u32, 1) << @intCast(@min(matrix.indexOf(layer) orelse 0, 31));
     }
 
     // ─── Cover ───────────────────────────────────────────────────────────
@@ -447,12 +477,40 @@ pub const Judge = struct {
     }
 
     fn castThen(self: *const Judge, pose: *const Pose, line: Line, radius: f32) ?RaycastHit {
+        if (pose.bones != .none) return self.castBones(pose, line, radius);
         const shaped = self.shapeOf(pose);
         const hit = (if (radius > 0)
             pose_shapes.sweep(shaped, line.from, line.unit, line.length, radius, self.flat)
         else
             pose_shapes.ray(shaped, line.from, line.unit, line.length)) orelse return null;
         return .{ .entity = hit.entity, .point = vecOf(hit.point), .normal = vecOf(hit.normal), .distance = hit.distance };
+    }
+
+    /// Where a line first meets a bone of what `pose` carried, posed as it was
+    /// on that player's screen.
+    fn castBones(self: *const Judge, pose: *const Pose, line: Line, radius: f32) ?RaycastHit {
+        const simulation = self.physics orelse return null;
+        const library = self.history.models orelse return null;
+        const view = self.history.figuresAt(self.seenAt(pose) orelse return null) orelse return null;
+        var best: ?RaycastHit = null;
+        for (past_figures.under(view.older, pose.entity)) |*figure| {
+            const hit = past_figures.meet(library.frameAllocator(), self.world, simulation, library, &view, figure, vecOf(line.from), vecOf(line.unit), line.length, radius) orelse continue;
+            if (best == null or hit.distance < best.?.distance) best = hit;
+        }
+        return best;
+    }
+
+    fn touchedThen(self: *const Judge, pose: *const Pose, asked: Volume) bool {
+        if (pose.bones != .all) return asked.touches(self.shapeOf(pose));
+        const library = self.history.models orelse return false;
+        const view = self.history.figuresAt(self.seenAt(pose) orelse return false) orelse return false;
+        return past_figures.touches(library.frameAllocator(), self.world, library, &view, pose.entity, asked);
+    }
+
+    /// The tick (fractional) this player's screen had `pose` at.
+    fn seenAt(self: *const Judge, pose: *const Pose) ?f64 {
+        const others = self.history.viewTick(self.slot) orelse return null;
+        return @max(others - @as(f64, @floatFromInt(pose.late)), 0);
     }
 
     /// `pose` as the geometry takes it: without depth in a flat world.
@@ -525,5 +583,6 @@ fn vecOf(vector: V3) Vec {
 }
 
 test {
+    _ = @import("judge_bones_tests.zig");
     _ = @import("judge_tests.zig");
 }

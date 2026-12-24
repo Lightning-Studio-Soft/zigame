@@ -252,11 +252,16 @@ pub const Agents = struct {
         return number;
     }
 
-    /// A film has it: it is in nobody's way and goes nowhere. What it was about, and
-    /// what it has told, it knows for later.
+    /// A film has it, or it fell: it is in nobody's way and goes nowhere. What it was
+    /// about, and what it has told, it knows for later.
     fn hold(self: *Agents, frame: *const Frame, entity: Entity) void {
         const walker = self.knownOf(entity) orelse return;
         walker.seen = frame.now;
+        // Who falls lets go of the ladder, and lands where the jump did not lead.
+        if (walker.crossing != null and frame.engaged.fells(entity)) {
+            walker.crossing = null;
+            if (walker.state == .crossing) walker.state = .walking;
+        }
         if (walker.held) return;
         walker.held = true;
         stop(frame, walker);
@@ -789,8 +794,13 @@ pub const Agents = struct {
             });
         }
         const world = frame.ctx.world;
+        const some_lie = for (world.entitiesWith(components.Ragdoll)) |entity| {
+            if (world.getComponent(entity, components.Ragdoll).?.state == .limp) break true;
+        } else false;
         for (world.entitiesWith(components.CharacterBody)) |entity| {
             if (nav_agent.isWalking(world, entity) and !frame.engaged.moves(entity)) continue;
+            // Who lies on the ground has no capsule there: a way goes over them.
+            if (some_lie and components.ragdoll_mod.lies(world, entity)) continue;
             const body = world.getComponent(entity, components.CharacterBody) orelse continue;
             const place = self.placeOf(frame, entity) orelse continue;
             const position = (worldTransform(world, entity) orelse continue).position;

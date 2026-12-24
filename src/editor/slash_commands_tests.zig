@@ -393,6 +393,38 @@ test "the physics kit's rows become break_now and ragdoll_pose arguments, --limp
     try expect(std.mem.startsWith(u8, try built(arena, "/ragdoll_pose 3 --strength 5"), "problem: invalid option value"));
 }
 
+test "/pose_bones takes an entity, a JSON word of bones, and its switches" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEqualStrings("pose_bones {\"entity\":3,\"bones\":{\"Head\":[0,20,0]},\"ease\":0.5}", try built(arena, "/pose_bones Cube {\"Head\":[0,20,0]} --ease 0.5"));
+    try expectEqualStrings(
+        "pose_bones {\"entity\":3,\"release_all\":true,\"limb\":\"LeftHand\",\"to\":\"ik\",\"save_as\":\"Look left\",\"detail\":true}",
+        try built(arena, "/pose_bones 3 --release --limb LeftHand --to ik --save-as \"Look left\" --detail"),
+    );
+}
+
+test "/render_asset takes the clip it is to play by its name" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    try expectEqualStrings(
+        "render_asset {\"file\":\"assets/a.glb\",\"clip\":\"Get up back\",\"turntable_frames\":12,\"body\":true}",
+        try built(arena_state.allocator(), "/render_asset assets/a.glb --clip \"Get up back\" --frames 12 --body"),
+    );
+}
+
+test "/borrow_clips takes two models, a JSON word of clips, and its corrections" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEqualStrings("borrow_clips {\"model\":\"assets/a.glb\"}", try built(arena, "/borrow_clips assets/a.glb"));
+    try expectEqualStrings(
+        "borrow_clips {\"model\":\"assets/a.glb\",\"from\":\"assets/b.glb\",\"clips\":{\"Walk\":\"walk_forward\"},\"bones\":{\"Tail1\":\"\"},\"turns\":{\"Arm\":[0,0,6]},\"stride\":0.5,\"feet\":true,\"hands\":false,\"detail\":true}",
+        try built(arena, "/borrow_clips assets/a.glb assets/b.glb {\"Walk\":\"walk_forward\"} --bones {\"Tail1\":\"\"} --turns {\"Arm\":[0,0,6]} --stride 0.5 --feet on --hands off --detail"),
+    );
+    try expectEqualStrings("borrow_clips {\"model\":\"assets/a.glb\",\"from\":\"assets/b.glb\",\"remove\":true}", try built(arena, "/borrow_clips assets/a.glb assets/b.glb --remove"));
+}
+
 test "/aim takes a point and /look_at an entity by name, --flat one switch; /place a JSON table; /make_texture a shape, a size and a JSON word" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

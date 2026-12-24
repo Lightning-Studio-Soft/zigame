@@ -9,6 +9,7 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const engine_handover = @import("engine_handover.zig");
 const headless = @import("../gpu/headless.zig");
+const pose_ops = @import("../ops/pose_ops.zig");
 const rows_input = @import("rows_input.zig");
 const replay_engine = @import("../ops/replay_engine.zig");
 const video_capture = @import("../ops/video_capture.zig");
@@ -276,6 +277,33 @@ pub fn runScene(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             // The dials are saved fields; the pose is a running game's, and
             // this process runs none — say so rather than let it look kept.
             if (rest.len > 1) try out.writeAll("the pose was checked, not kept: it is live state that lasts while a game runs (ragdoll_pose in the editor, zigame.ragdoll.set_pose in a script)\n");
+        },
+        // `bones <id> [bones-json]`: with the id alone it only reads.
+        .bones => {
+            const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;
+            var report = ops.poseBones(init.gpa, .{
+                .entity = entity,
+                .bones_json = if (rest.len > 1) rest[1] else "",
+                .release_all = invocation.release,
+                .ease = invocation.ease,
+                .limb = invocation.limb orelse "",
+                .to = std.meta.stringToEnum(api.LimbTo, invocation.to orelse "fk") orelse {
+                    try out.writeAll("zigame: --to is fk (its bones turned by hand) or ik (its end held where it is)\n");
+                    return exit_usage;
+                },
+                .save_as = invocation.save_as orelse "",
+                .detail = invocation.detail,
+            }) catch |err| return describeOpsError(err, out);
+            defer report.deinit();
+            if (invocation.json) {
+                var json: std.json.Stringify = .{ .writer = out, .options = .{ .whitespace = .indent_2 } };
+                try pose_ops.writeJson(&json, &report);
+                try out.writeByte('\n');
+            } else if (!report.ok) try out.print("zigame: {s}\n", .{report.refused}) else try pose_ops.writeText(out, &report, invocation.detail);
+            if (!report.ok) return exit_failure;
+            if (!report.changed) return exit_ok;
+            try ops.saveScene(scene_path);
+            if (!invocation.json) try out.print("saved {s}\n", .{scene_path});
         },
         .reparent => {
             const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;

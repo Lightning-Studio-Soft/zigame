@@ -95,6 +95,19 @@ pub const Replicated = struct {
         return false;
     }
 
+    /// How much of the component `name` the host sends.
+    pub fn howMuchOf(self: *const Replicated, name: []const u8) Sends {
+        if (self.fields_len == 0) return if (std.mem.eql(u8, name, "Transform")) .all else .nothing;
+        var found: Sends = .nothing;
+        var items = std.mem.splitScalar(u8, self.getFields(), ',');
+        while (items.next()) |raw| {
+            const item = std.mem.trim(u8, raw, " \t\r\n");
+            if (std.mem.eql(u8, item, name)) return .all;
+            if (item.len > name.len and item[name.len] == '.' and std.mem.startsWith(u8, item, name)) found = .some;
+        }
+        return found;
+    }
+
     /// Set the `fields` list (cut to the capacity).
     pub fn setFields(self: *Replicated, text: []const u8) void {
         const length = @min(text.len, max_fields_len);
@@ -103,6 +116,9 @@ pub const Replicated = struct {
         self.fields_len = @intCast(length);
     }
 };
+
+/// How much of a component a `fields` list sends.
+pub const Sends = enum { nothing, some, all };
 
 pub const fields = [_]FieldDescriptor{
     .{ .name = "fields", .display_name = "Fields", .field_type = .string, .len_field = "fields_len", .names = .list, .tooltip = "What the host sends: components (Transform) or single fields (Rope.length), comma-separated. Empty is Transform." },

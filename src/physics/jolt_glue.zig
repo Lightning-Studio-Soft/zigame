@@ -14,6 +14,7 @@
 //! the C compiler for its sizes at world creation, so a field added on one side
 //! only refuses to start instead of corrupting a step.
 const std = @import("std");
+const zphy = @import("zphysics");
 const growth = @import("growth.zig");
 const types = @import("types.zig");
 const log = @import("../util/log.zig").scoped(.physics);
@@ -45,6 +46,28 @@ pub const JointDesc = extern struct {
     motor_target: f32 = 0,
     motor_max_force: f32 = 0,
     friction: f32 = 0,
+};
+
+/// One joint of a body made from a skeleton, in WORLD space
+/// (`JPC_ZG_LimbDesc`): body 1's frame stands in the middle of what the joint
+/// allows, body 2's as it lies now.
+pub const LimbDesc = extern struct {
+    /// Where the two parts are held together.
+    point: [4]f32 = .{ 0, 0, 0, 0 },
+    along1: [4]f32 = .{ 0, 1, 0, 0 },
+    across1: [4]f32 = .{ 1, 0, 0, 0 },
+    along2: [4]f32 = .{ 0, 1, 0, 0 },
+    across2: [4]f32 = .{ 1, 0, 0, 0 },
+    /// Half the range about `across`, and half the one toward it, radians.
+    bend: f32 = 0,
+    side: f32 = 0,
+    twist_min: f32 = 0,
+    twist_max: f32 = 0,
+    /// Newton-metres its own stiffness holds back.
+    friction: f32 = 0,
+    velocity_steps: u32 = 0,
+    position_steps: u32 = 0,
+    reserved: u32 = 0,
 };
 
 /// One wheel in the body's LOCAL space (`JPC_ZG_WheelDesc`).
@@ -92,6 +115,25 @@ pub const VehicleDesc = extern struct {
     axles: [max_wheels]AxleDesc = @splat(.{}),
 };
 
+/// What pulls one body to a place and a turn in the world, by springs with an
+/// end to their strength (`JPC_ZG_PullDesc`).
+pub const PullDesc = extern struct {
+    /// Where its centre of mass is wanted, and its rotation (x, y, z, w).
+    at: [4]f32 = .{ 0, 0, 0, 0 },
+    turn: [4]f32 = .{ 0, 0, 0, 1 },
+    /// N for each metre it is off and N s for each metre a second; 0 lets go.
+    stiffness: f32 = 0,
+    damping: f32 = 0,
+    /// The most force along the ground and up or down, N.
+    most_side: f32 = 0,
+    most_up: f32 = 0,
+    /// N m for each radian, N m s for each radian a second, the most N m.
+    turn_stiffness: f32 = 0,
+    turn_damping: f32 = 0,
+    most_turn: f32 = 0,
+    reserved: u32 = 0,
+};
+
 /// One hit returned by a multi-hit raycast or shape cast (`JPC_ZG_QueryHit`).
 pub const QueryHit = extern struct {
     body_id: u32 = 0,
@@ -102,6 +144,8 @@ pub const QueryHit = extern struct {
 
 comptime {
     std.debug.assert(@sizeOf(JointDesc) == 116);
+    std.debug.assert(@sizeOf(LimbDesc) == 112);
+    std.debug.assert(@sizeOf(PullDesc) == 64);
     std.debug.assert(@sizeOf(WheelDesc) == 64);
     std.debug.assert(@sizeOf(AxleDesc) == 16);
     std.debug.assert(@sizeOf(VehicleDesc) == 704);
@@ -110,6 +154,8 @@ comptime {
 
 pub extern fn JPC_ZG_LayoutSizes(out_joint: *u32, out_wheel: *u32, out_vehicle: *u32) void;
 pub extern fn JPC_ZG_QueryHitSize() u32;
+pub extern fn JPC_ZG_LimbDescSize() u32;
+pub extern fn JPC_ZG_PullDescSize() u32;
 
 /// `body1` is the joint's target (null: the world), `body2` the entity carrying
 /// it — so a hinge's angle and a slider's position are the entity's motion.
@@ -129,14 +175,66 @@ pub extern fn JPC_ZG_Joint_DriveToPose(system: *anyopaque, constraint: *anyopaqu
 /// The pose motor off again: the joint is free.
 pub extern fn JPC_ZG_Joint_ReleasePose(system: *anyopaque, constraint: *anyopaque) void;
 
+/// A joint of a body made from a skeleton; the calls above that take a joint
+/// work on it as on a cone.
+pub extern fn JPC_ZG_Limb_Create(system: *anyopaque, body1: *anyopaque, body2: *anyopaque, desc: *const LimbDesc) ?*anyopaque;
+pub extern fn JPC_ZG_Limb_SetFriction(constraint: *anyopaque, torque: f32) void;
+/// Pull it toward the body-space `orientation` with `stiffness` N m a radian
+/// and `damping` N m s a radian, up to `max_torque` N m (0: any), its goal put
+/// `ahead` by a turn in the space of the part above; a stiffness of 0 lets go.
+pub extern fn JPC_ZG_Limb_Drive(constraint: *anyopaque, orientation: *const [4]f32, ahead: *const [4]f32, stiffness: f32, damping: f32, max_torque: f32) void;
+/// A pull on `body`, which does nothing before `JPC_ZG_Pull_Drive`;
+/// `JPC_ZG_Joint_Destroy` takes it out.
+pub extern fn JPC_ZG_Pull_Create(system: *anyopaque, body: *anyopaque) ?*anyopaque;
+pub extern fn JPC_ZG_Pull_Drive(constraint: *anyopaque, desc: *const PullDesc) void;
+/// How far it may bend from now on: half ranges and the twist, radians.
+pub extern fn JPC_ZG_Limb_SetRange(constraint: *anyopaque, bend: f32, side: f32, twist_min: f32, twist_max: f32) void;
+/// Where a sphere of `radius` (0: a ray) moving along `direction` first meets
+/// one shape standing at a place, with no body of it in the world.
+pub extern fn JPC_ZG_Shape_Cast(
+    shape: *const anyopaque,
+    position: *const [3]f32,
+    rotation: *const [4]f32,
+    origin: *const [3]f32,
+    direction: *const [3]f32,
+    radius: f32,
+    out_fraction: *f32,
+    out_point: *[3]f32,
+    out_normal: *[3]f32,
+) bool;
+/// Room for the pairs of parts of two different bodies that one step looks at:
+/// how many it still takes, and how many it passed over since there was none left.
+pub const Crowd = extern struct { left: u32 = 0, passed_over: u32 = 0 };
+/// Which parts of one body pass through each other: every pair collides until
+/// told otherwise. The caller holds one reference and releases it. `crowd`
+/// counts what is let through between two such bodies, and outlives them all.
+pub extern fn JPC_ZG_PartGroup_Create(parts: u32, crowd: *Crowd) *zphy.GroupFilter;
+pub extern fn JPC_ZG_PartGroup_SetCollide(group: *zphy.GroupFilter, first: u32, second: u32, collide: bool) void;
+pub extern fn JPC_ZG_PartGroup_Release(group: *zphy.GroupFilter) void;
+
 /// The simulation's whole state as bytes (Jolt's `SaveState`, everything):
 /// answers the size, and copies only when `capacity` holds it all.
 pub extern fn JPC_ZG_System_SaveState(system: *const anyopaque, out_data: ?[*]u8, capacity: u32) u32;
 /// Back to a saved state; false when the body set is not the one saved.
 pub extern fn JPC_ZG_System_RestoreState(system: *anyopaque, data: [*]const u8, size: u32) bool;
+/// How many contacts the step that runs has taken in so far: for the listener.
+pub extern fn JPC_ZG_System_ContactCount(system: *const anyopaque) u32;
+/// What nothing stands in of the two tables Jolt keeps its contacts in, one of
+/// this step and one of the last. Of each: the rest of its entries, which are
+/// written before they are read, and the ends of its two lists of buckets, where
+/// every byte is 0xff (`idleIsBuckets`). Between two steps.
+pub extern fn JPC_ZG_System_IdleRoom(system: *const anyopaque, out_starts: *[idle_stretches][*]const u8, out_lens: *[idle_stretches]u32) void;
+pub const idle_stretches = 6;
+pub fn idleIsBuckets(index: usize) bool {
+    return index % 3 != 0;
+}
 /// A `CharacterVirtual`'s own state, which the system's does not include.
 pub extern fn JPC_ZG_Character_SaveState(character: *const anyopaque, out_data: ?[*]u8, capacity: u32) u32;
 pub extern fn JPC_ZG_Character_RestoreState(character: *anyopaque, data: [*]const u8, size: u32) bool;
+/// One body's own state: its place, speeds and forces, and how long it has lain
+/// still, but not whether it sleeps. It is put back where it has not moved since.
+pub extern fn JPC_ZG_Body_SaveState(body: *const zphy.Body, out_data: ?[*]u8, capacity: u32) u32;
+pub extern fn JPC_ZG_Body_RestoreState(body: *zphy.Body, data: [*]const u8, size: u32) bool;
 /// Destroy a body and have its slot forget it, so the next body made gets the
 /// ID it would have got without this one. The last body made goes first.
 pub extern fn JPC_ZG_Body_Unmake(system: *anyopaque, body_id: u32) void;
@@ -285,12 +383,14 @@ pub fn assertLayout() error{PhysicsInitFailed}!void {
     var vehicle: u32 = 0;
     JPC_ZG_LayoutSizes(&joint, &wheel, &vehicle);
     const query_hit = JPC_ZG_QueryHitSize();
+    const limb = JPC_ZG_LimbDescSize();
+    const pull = JPC_ZG_PullDescSize();
     const grown = JPC_ZG_GrownSize();
     const mover = JPC_ZG_MoverSize();
-    if (joint == @sizeOf(JointDesc) and wheel == @sizeOf(WheelDesc) and vehicle == @sizeOf(VehicleDesc) and query_hit == @sizeOf(QueryHit) and grown == @sizeOf(growth.Thing) and mover == @sizeOf(types.Mover)) return;
+    if (joint == @sizeOf(JointDesc) and wheel == @sizeOf(WheelDesc) and vehicle == @sizeOf(VehicleDesc) and query_hit == @sizeOf(QueryHit) and limb == @sizeOf(LimbDesc) and pull == @sizeOf(PullDesc) and grown == @sizeOf(growth.Thing) and mover == @sizeOf(types.Mover)) return;
     log.err(
-        "zigame's Jolt glue: C lays out JointDesc/WheelDesc/VehicleDesc/QueryHit/Grown/Mover as {d}/{d}/{d}/{d}/{d}/{d} bytes, Zig as {d}/{d}/{d}/{d}/{d}/{d} (vendor/zphysics/PORTING.md)",
-        .{ joint, wheel, vehicle, query_hit, grown, mover, @sizeOf(JointDesc), @sizeOf(WheelDesc), @sizeOf(VehicleDesc), @sizeOf(QueryHit), @sizeOf(growth.Thing), @sizeOf(types.Mover) },
+        "zigame's Jolt glue: C lays out JointDesc/WheelDesc/VehicleDesc/QueryHit/LimbDesc/PullDesc/Grown/Mover as {d}/{d}/{d}/{d}/{d}/{d}/{d}/{d} bytes, Zig as {d}/{d}/{d}/{d}/{d}/{d}/{d}/{d} (vendor/zphysics/PORTING.md)",
+        .{ joint, wheel, vehicle, query_hit, limb, pull, grown, mover, @sizeOf(JointDesc), @sizeOf(WheelDesc), @sizeOf(VehicleDesc), @sizeOf(QueryHit), @sizeOf(LimbDesc), @sizeOf(PullDesc), @sizeOf(growth.Thing), @sizeOf(types.Mover) },
     );
     return error.PhysicsInitFailed;
 }

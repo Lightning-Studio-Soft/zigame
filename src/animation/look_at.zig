@@ -164,7 +164,7 @@ pub fn apply(allocator: Allocator, model: *const gltf.Model, pose: *Pose, rest: 
         const wanted = target - limb_ik.positionOf(world[bone]);
         const amount = @min(limb_ik.angleBetween(facing, wanted) * share[index], look.limits[index]) * weight;
         const turn = limb_ik.arc(facing, wanted, amount);
-        pose.rotations[bone] = limb_ik.applyWorldDelta(pose.rotations[bone], limb_ik.parentRotation(model, world, bone), turn);
+        limb_ik.turnBy(model, pose, world, bone, turn);
     }
 }
 

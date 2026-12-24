@@ -316,7 +316,15 @@ zig-out/bin/zigame scene <dir> ragdoll [--at x,y,z] [--parent <id>] [--name N]
                                                # "Ragdolls") written into the scene and saved; Play drops it
 zig-out/bin/zigame scene <dir> break <id> | pose <id> [pose-json] [--strength S] [--balance B] [--limp|--recover]
                                                # break_now (a Breakable to rubble, for good while stopped) and ragdoll_pose
-                                               # (an ActiveRagdoll's dials; a pose is live state a CLI only checks)
+                                               # (an ActiveRagdoll's dials, on a doll's root or a skinned character with a
+                                               # Ragdoll; a pose is live state a CLI only checks)
+zig-out/bin/zigame scene <dir> bones <id> ['{"Head": [0, 20, 0]}'] [--release] [--limb NAME --to fk|ik] [--save-as NAME] [--detail] [--json]
+                                               # a skinned character's bones turned by hand, degrees about the model's axes, or
+                                               # {"turn", "move", "mode": "over"|"add", "weight"}, or null to let one go (--release:
+                                               # all of them); a limb of its LimbIk taken over or given back; --save-as keeps the
+                                               # pose it stands in in <model>.poses.json, played by name like a clip. Prints how each
+                                               # bone stands and how far it is past its joint; with the id alone it only reads — the
+                                               # pose_bones op / `/pose_bones` (docs/RENDERING.md → "Bones turned by hand")
 zig-out/bin/zigame prefab <dir> ls [--json]    # every prefabs/*.json (then packages/*/prefabs/): root name, entities, where used
 zig-out/bin/zigame prefab <dir> make <id> [--out prefabs/x.json]   # the subtree becomes a prefab (root at the
                                                # origin, never overwriting) and the entity its instance
@@ -413,8 +421,9 @@ zig-out/bin/zigame asset <dir> credit <path> [--license L --author A --source S 
 zig-out/bin/zigame asset <dir> ls [--json]     # every asset: kind, size, sidecar, how often the project names it and
                                                # where first ("may be used": a name put together fits it, or a
                                                # note has its name)
-zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: --force
-                                               # is the person's; the agent has remove_file, below)
+zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one, with its .import.json, .body.json, .poses.json and
+                                               # .clips.json; refuses while something uses it, or may (no MCP tool:
+                                               # --force is the person's; the agent has remove_file, below)
                                                # In the editor the same three ops are a DROP on the picture, the
                                                # drawer's "Import settings" card and the `/assets` sheet
                                                # (docs/ASSETS.md -> "The editor's half")
@@ -423,14 +432,24 @@ zig-out/bin/zigame remove-file <dir> <path> [--json]  # any one file nothing use
                                                # it, scenes/main.json (Fox), scripts/game.lua:12. A file no checkpoint has
                                                # as it is gets a commit of its own first, no step of Undo's
                                                # (docs/PROJECT_FORMAT.md -> "Removing a file")
-zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]
+zig-out/bin/zigame asset <dir> borrow assets/x.glb [assets/y.glb] [--clips '{"Walk": "walk_forward"}'] [--bones JSON] [--turns JSON] [--stride N] [--feet on|off] [--hands on|off] [--remove] [--detail] [--json]
+                                               # x plays the clips of y, made over for its own skeleton, by the names --clips gives
+                                               # them (without it all of them, the first time); --bones, --turns and --stride correct
+                                               # what comes out wrong, null in them takes a correction back, --remove gives clips
+                                               # back. Writes <x>.clips.json and prints how each clip came over; with x alone it only
+                                               # reads — the borrow_clips op / `/borrow_clips` (docs/RENDERING.md → "Clips from another model")
+zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>] [--json]
                                                # the ENGINE's own views of one model file (render_asset): PNGs and a
                                                # labelled sheet under .zigame/captures/views/<name>/, framed to its
                                                # bounds, neutral studio light, a skinned model at its rest pose; and its
                                                # numbers (metres, triangles, materials, skins, morph targets, variants). `left` is
                                                # the model's OWN left (glTF: +Y up, facing +Z), as in blender_render
                                                # (docs/ASSETS.md -> "The engine's own views"); also a Tripo job's own
-                                               # art/tripo/<job>/…glb, to see it before `tripo import`
+                                               # art/tripo/<job>/…glb, to see it before `tripo import`. --body draws a
+                                               # skinned model's physics body over it, in <name>-body/ (docs/PHYSICS.md).
+                                               # --clip Walk draws it playing that clip on a floor (its own, a kept pose
+                                               # or a borrowed one): N pictures of every view from its start to its end,
+                                               # in <name>-Walk/, the seconds on each
 zig-out/bin/zigame vat <dir> <assets/x.glb> [--clips Walk,Idle] [--fps N] [--json]
                                                # a skinned model's clips baked to vertex animation exactly as a Crowd with that `model`
                                                # draws them, and reported: vertices, each clip's frames, the bytes, the box (the bake_vat
@@ -609,7 +628,7 @@ zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor
                                                # --view draws what the picture costs in its place, and says what that shows
                                                # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
-                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots, nav_mesh —):
+                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, bodies, told, shots, nav_mesh —):
                                                # how you SEE a collider that is missing, thin, grey (no
                                                # body), on the wrong layer or beside its mesh. The live layers have no CLI
                                                # door; the editor's bug chip and the MCP `set_debug_draw` / `get_debug_draw`
@@ -650,6 +669,20 @@ zig-out/bin/zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radi
                                                # the way from one place or entity to another, corner by corner with how each is reached,
                                                # or why there is none: for the entity it begins at; from a place for --entity, or for a
                                                # body of the size and the jumps named — the nav_route op / `/nav_route`
+zig-out/bin/zigame ragdolls <dir> [--seconds N] [--json]  # every character of the start scene that can fall (a Ragdoll): what carries
+                                               # it, its state, the side it lies on, whether it lacks the room to get up, its model, the
+                                               # body it falls with (a file or a fitted one), parts and weight, the clips it gets up by;
+                                               # exit 1 when one can't fall, and why — the ragdoll_stats op / `/ragdoll_stats`
+                                               # (docs/PHYSICS.md → "A character that falls"). --seconds N plays that long headless first
+zig-out/bin/zigame body <dir> make assets/x.glb [--mass KG] [--force] [--json]
+                                               # fit a physics body to a skinned model, any skeleton, and save it beside the model as
+                                               # assets/x.glb.body.json: a shape, a joint and a weight per stretch of it, one checkpoint —
+                                               # the make_body op / `/make_body`. A body that is there is kept unless --force.
+                                               # Limbs past the 32 parts a body has go stiff, and it says how many
+zig-out/bin/zigame body <dir> show assets/x.glb [--json]
+                                               # what it is: a line per part (size, weight, how far its joint bends), then each mistake
+                                               # in the file with its line; exit 1 when a row does nothing — the get_body op / `/get_body`
+                                               # (docs/PHYSICS.md → "A body from a skeleton")
 zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync

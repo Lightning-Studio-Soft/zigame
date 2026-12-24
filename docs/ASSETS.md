@@ -1394,10 +1394,14 @@ alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
 GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it. A
 `.blend` in `art/` uses the model it is exported to, which its next save would bring back;
-and an asset uses its own import settings and its recipe.
+and an asset uses its own import settings and its recipe, a character its body, its kept poses and
+the clips it borrows.
+
+**So does a model another one borrows clips from** (docs/RENDERING.md → "Clips from another model").
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
-its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
+its sidecar, and a model's `.poses.json`, `.clips.json` and `.body.json`; a body that another
+character falls with stays). One that is used, or may be, it refuses, says where, and tells you to pass
 `--force`. `/assets` → Delete unused takes those with a count of 0 alone, and `remove_file`
 names every user. Nobody sees a name that `gsub` makes of a text on another line, one written with
 escapes (`"assets\47fox.png"`), a module whose name comes from another file, or, on a disk that takes
@@ -2197,9 +2201,9 @@ a scene or prefab naming one is missing, since a packaged game carries no `art/`
 
 | Door | Form |
 | --- | --- |
-| CLI | `zigame asset <dir> render assets/x.glb[#Node] [--views front,left,turntable] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]` |
-| MCP | `render_asset` `{file, views?, turntable_frames?, width?, height?, out_dir?}` |
-| Chat | `/render_asset <assets/x.glb[#Node]> [--views …] [--frames N] [--size WxH]` |
+| CLI | `zigame asset <dir> render assets/x.glb[#Node] [--views front,left,turntable] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>] [--json]` |
+| MCP | `render_asset` `{file, views?, clip?, turntable_frames?, width?, height?, body?, out_dir?}` |
+| Chat | `/render_asset <assets/x.glb[#Node]> [--views …] [--clip NAME] [--frames N] [--size WxH] [--body]` |
 
 **What comes back.** One PNG per view and one labelled contact sheet (`sheet.png`, the pictures
 in order, as near square as the count allows, shrunk by a whole factor past 2048 px) under
@@ -2213,7 +2217,9 @@ order). The numbers are the drawn part's (`#Node`), read with the
 file's import sidecar applied, the way the renderer reads it. Without a GPU the answer still
 carries the numbers and says nothing was drawn (`ok: false`). **`views: ["none"]`**
 (`--views none`) asks for the numbers alone: nothing is drawn, no GPU is needed, and the answer
-is `ok: true` — how an agent learns a model's node and clip names. One call draws at most 2^30
+is `ok: true` — how an agent learns a model's node and clip names. **`body`** (`--body`) draws
+over each view the physics body the character falls with (docs/PHYSICS.md → "A body from a
+skeleton"). One call draws at most 2^30
 pixels, all its pictures together (16 of 8192x8192, 73 of 3835x3835): past that it is refused,
 and the answer says how many of that size it draws, or at what size it draws them all.
 
@@ -2246,11 +2252,26 @@ widest view fills it. Three directional lights (key with shadows, fill, rim) tur
 camera so every view is lit alike, over an 18 % grey sky; the camera's own `PostProcess` is
 off, so the project's grading never reaches these pictures.
 
+**A clip, picture by picture** (`clip`, `--clip Walk`; `ops/clip_picture.zig`). The model plays one
+of its clips instead of standing at rest: a clip of its own file, a pose kept beside it or one it
+borrows from another model (docs/RENDERING.md → "Bones turned by hand", "Clips from another model"),
+by the name an `Animator` plays it by. Every view is a strip of `turntable_frames` pictures (8) from
+the clip's start to its end, both of them in it, so a loop that doesn't close shows in its first and
+last picture; a pose is one picture. Without `views` it is seen from its left and from
+`three_quarter`. The pictures (`left_00.png` …) go to `<stem>-<clip>/`; on the sheet each view begins
+a row and each picture says how many seconds in it is, and the answer has the clip's length and those
+moments (`clip: {name, seconds, times}`, with `seconds` 0 for a pose). The camera stands where the
+model fits at every one of them, so no hand leaves a picture. **The floor** lies at the lowest point
+of the model at rest: a foot that sinks into it or floats over it shows, with its shadow. With `body`
+the physics body follows the clip. This is how an animation is judged before a scene has it: a walk
+that was borrowed, a get-up, a pose.
+
 **Refused, with the reason** (an answer, never an error): a file not under `assets/` (bring it
 in with `zigame asset <dir> add` / `import_asset` first; a Tripo download included), not a
 `.glb`/`.gltf`, missing, or one the loader refuses; a `#Node` the file lacks (the answer names
-the ones it has); an unknown view; a size outside 1–8192 px; an `--out` outside `.zigame/`.
-At most 16 views and 72 turntable frames a call.
+the ones it has); an unknown view; a size outside 1–8192 px; an `--out` outside `.zigame/`; a clip
+the model hasn't (with the nearest one and the ones it has), or one with `turntable`. At most 16
+views and 72 turntable frames a call, and 88 pictures of a clip.
 
 **Tests.** `ops/asset_render_ops_tests.zig` (core): each view's camera looks at the side it
 names and the camera frames every box at every aspect; the numbers of a marked model, `#Node`,

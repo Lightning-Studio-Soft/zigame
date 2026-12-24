@@ -8,6 +8,7 @@
 //! Mover (moving)        → arrived / loop        platforms move, then physics carries their riders
 //!   tick (after physics):
 //! CharacterBody         → landed / fell         physics already said so…
+//! Ragdoll               → ragdoll_fell / ragdoll_settled / ragdoll_up
 //! Joint                 → broke
 //! PlayerController      → jumped / moved        …the person moves first…
 //! Vehicle               (throttle, steering from the input map)
@@ -51,6 +52,7 @@
 const std = @import("std");
 const reactions = @import("reactions.zig");
 const character_body_mod = @import("character_body.zig");
+const ragdoll_mod = @import("ragdoll.zig");
 const joint_mod = @import("joint.zig");
 const breakable_mod = @import("breakable.zig");
 const player_controller_mod = @import("player_controller.zig");
@@ -100,6 +102,7 @@ pub fn tick(ctx: *Context, dt: f32) void {
     // that into `landed` / `fell` comes first, so a row that reacts to a
     // landing sees it in the frame it happened.
     character_body_mod.tick(ctx, dt);
+    ragdoll_mod.tick(ctx, dt);
     // …and which joints snapped in the step just taken, and what shattered.
     joint_mod.tick(ctx, dt);
     breakable_mod.tick(ctx, dt);

@@ -783,6 +783,61 @@ const Whose = struct {
     }
 };
 
+test "behaviour plant_every_leg: feet are planted on every leg, and in a game of 1.0.0 as they were until that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"plant_every_leg\":true}" },
+    }, [_]bool{ true, false, true }) |whose, plants| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        try ops.setPlayState(.playing);
+        try expectEqual(plants, session.world.plants_every_leg);
+        // Another world takes its place.
+        try ops.setPlayState(.stopped);
+        try expectEqual(plants, session.world.plants_every_leg);
+    }
+}
+
+test "behaviour overlaps_find_all: an overlap in a full place finds who came last, and in a game of 1.0.0 not until that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"overlaps_find_all\":true}" },
+    }, [_]bool{ true, false, true }) |whose, finds_all| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const session = fixture.session;
+        try whose.tell(session);
+        // One with a lower number than all the others gets its body after them.
+        const last = try session.world.createNamedEntity("Last");
+        try session.world.setComponent(last, components.Transform, .{ .position = math.vec3(500, 0, 0) });
+        for (0..300) |index| {
+            const block = try session.world.createNamedEntity("Block");
+            const at: f32 = @floatFromInt(index);
+            try session.world.setComponent(block, components.Transform, .{ .position = math.vec3(500, at * 0.01, 0) });
+            try session.world.setComponent(block, components.RigidBody, .{ .motion = .static });
+            try session.world.setComponent(block, components.Collider, .{ .shape = .box, .size = math.splat3(0.1) });
+        }
+        try fixture.ops().setPlayState(.playing);
+        try fixture.ops().step(2);
+        try session.world.setComponent(last, components.RigidBody, .{ .motion = .static });
+        try session.world.setComponent(last, components.Collider, .{ .shape = .box, .size = math.splat3(0.1) });
+        try fixture.ops().step(2);
+        for ([_][]const u8{ "overlap_sphere({x=500,y=0,z=0}, 9)", "overlap_box({x=500,y=0,z=0}, {x=9,y=9,z=9})" }) |call| {
+            var source: [256]u8 = undefined;
+            var result = try fixture.ops().runLua(allocator, .{ .source = try std.fmt.bufPrint(&source, "local found, last = zigame.physics.{s}, false for _, one in ipairs(found) do last = last or one.name == \"Last\" end return #found, last", .{call}) });
+            defer result.deinit();
+            errdefer std.debug.print("\n[{s}] {s} {s}\n", .{ call, result.value_json, result.err });
+            try expect(std.mem.indexOf(u8, result.value_json, "128") != null);
+            try expectEqual(finds_all, std.mem.indexOf(u8, result.value_json, "true") != null);
+        }
+    }
+}
+
 test "behaviour saves_follow_origin: a game of 1.0.0 comes back as far off as its origin has moved, as it did, and where it was saved once that is on" {
     for ([_]Whose{
         .{},
@@ -1163,4 +1218,45 @@ test "a planet 6 km out is walked near zero: its chunks and its static bodies fo
     const hit = simulation.raycast(camera_at, math.vec3(0, -1, 0), 50) orelse return error.TestUnexpectedResult;
     try expect(hit.distance < 12);
     try ops.setPlayState(.stopped);
+}
+
+/// How far a character that fell lies from where it began, and how fast it
+/// goes, some steps after the fall; with the world re-centred under it on the
+/// way, or not.
+fn fallenAfter(recentred: bool) ![2]math.Vec {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const climber = try @import("../animation/climb_fixture.zig").climberGlb(arena.allocator());
+    try fixture.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "proj/assets/climber.glb", .data = climber });
+    const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+    _ = try ops.spawn(.{ .name = "Ground", .components_json = "{\"Transform\":{},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"plane\"}}" });
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = "{\"FloatingOrigin\":{}}" });
+    const hero = try ops.spawn(.{ .name = "Hero", .components_json = "{\"Transform\":{\"position\":[0,2.9,0]},\"CharacterBody\":{\"height\":1.8,\"radius\":0.3}}" });
+    const model = try ops.spawn(.{ .name = "Model", .parent = hero, .components_json = "{\"Transform\":{\"position\":[0,-0.9,0]},\"MeshRenderer\":{\"mesh\":\"assets/climber.glb\"},\"Animator\":{\"clip\":\"Idle\"},\"Ragdoll\":{}}" });
+    try ops.setPlayState(.playing);
+    try ops.step(2);
+    session.world.getComponentMut(model, components.Ragdoll).?.fall();
+    try ops.step(20);
+    if (recentred) session.world.getComponentMut(camera, components.Transform).?.position = math.vec3(3000, 2, 0);
+    try ops.step(6);
+    const origin = @import("../procgen/floating_origin.zig").stateOf(&session.world) orelse return error.TestUnexpectedResult;
+    try expectEqual(@as(u32, if (recentred) 1 else 0), origin.shifts);
+    const ragdoll = session.world.getComponent(model, components.Ragdoll) orelse return error.TestUnexpectedResult;
+    try expectEqual(components.RagdollState.limp, ragdoll.state);
+    const speed = session.physics.?.getVelocity(hero) orelse return error.TestUnexpectedResult;
+    const moved: f32 = if (recentred) -3072 else 0;
+    return .{ ragdoll.position - math.vec3(moved, 0, 0), speed };
+}
+
+test "a character falls on through a re-centred world: as fast as it did, and to the same place" {
+    const alone = try fallenAfter(false);
+    const moved = try fallenAfter(true);
+    errdefer std.debug.print("\n[origin] {any} at {any}, re-centred {any} at {any}\n", .{ alone[0], alone[1], moved[0], moved[1] });
+    try expect(alone[1][1] < -2);
+    try expect(math.length3(alone[0] - moved[0])[0] < 0.02);
+    try expect(math.length3(alone[1] - moved[1])[0] < 0.2);
 }

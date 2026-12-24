@@ -1,0 +1,9 @@
+{"parts": [
+  {"bone": "Spine", "shape": "box", "from": [0, 1.3, 0], "to": [0, 1.5, 0], "width": 0.28, "depth": 0.18, "mass": 9},
+  {"bone": "LeftTigh", "from": [0.1, 0.9, 0], "to": [0.1, 0.55, 0], "radius": 0.06, "mass": 7},
+  {"bone": "Spine", "from": [-0.1, 0.9, 0], "to": [-0.1, 0.55, 0], "radius": 0.06, "mass": 7},
+  {"bone": "Head", "from": [0, 1.6, 0], "to": [0, 1.6, 0], "radius": 0.1, "mass": 0.01, "bend": [40, -10], "axis": [0, 1, 0]},
+  {"bone": "LeftShin", "from": [-0.1, 0.4, 0], "to": [-0.1, 0.1, 0], "mass": 3},
+  {"bone": "Stray", "from": [100000, -100000, 0], "to": [100000, -100000, 0.001], "radius": 100000, "mass": 1000000, "axis": [0, 0, 0]},
+  {"from": [0, 0.1, 0], "to": [0, 0.3, 0], "radius": 0.1, "mass": 5}
+], "ignore": [{"part": "Spine", "other": "Tail1"}, {}]}

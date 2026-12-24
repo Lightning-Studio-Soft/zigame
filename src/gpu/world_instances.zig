@@ -277,8 +277,12 @@ pub const Stores = struct {
     flash: ?*ErasedStore,
     /// Only an entity with `AnimationLayers` asks for a plan.
     layers: ?*ErasedStore,
+    /// Set in a world where somebody has bones turned by hand.
+    bones: ?*ErasedStore,
     /// Set in a world where a tick bent a limb.
     limbs: ?*ErasedStore,
+    /// Set in a world where the physics made something of a pose.
+    bodies: ?*ErasedStore,
     /// Somebody has a `SurfaceWear`.
     worn: bool,
 
@@ -289,7 +293,9 @@ pub const Stores = struct {
             .face = world.getStore(components.typeId(components.FaceShading)),
             .flash = world.getStore(components.typeId(components.HitFlash)),
             .layers = animation.layers.storeOf(world),
+            .bones = animation.bone_turns.storeOf(world),
             .limbs = animation.layers.limbStoreOf(world),
+            .bodies = animation.body_pose.storeOf(world),
             .worn = world.entitiesWith(components.SurfaceWear).len > 0,
         };
     }
@@ -418,11 +424,28 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
         var plan: ?animation.Plan = if (layered)
             self.planFor(arena, world, entity, &asset.model, recipe, animator_component)
         else if (recipe) |base| .{ .base = base } else null;
-        // The limbs the tick bent (`LimbIk`), after the clips and layers.
+        // Bones turned by hand (`PosedBones`), over the clips and layers.
+        if (posed and stores.bones != null) {
+            const lag: f32 = if (self.presentation) |view| view.lag() else 0;
+            const bones = animation.bone_turns.of(arena, world, entity, &asset.model, lag);
+            if (bones.len > 0) {
+                if (plan == null) plan = .{ .base = .{} };
+                plan.?.bones = bones;
+            }
+        }
+        // The limbs the tick bent (`LimbIk`), after those.
         if (posed and stores.limbs != null) {
             if (animation.layers.limbsOf(world, entity)) |solve| {
                 if (plan == null) plan = .{ .base = .{} };
                 plan.?.limbs = solve;
+                plan.?.ranges = animation.layers.rangesOf(world, entity, solve);
+            }
+        }
+        // And over all of that what the physics made of it (`Ragdoll`).
+        if (posed and stores.bodies != null) {
+            if (self.bodyFor(arena, world, entity, model)) |body| {
+                if (plan == null) plan = .{ .base = .{} };
+                plan.?.body = body;
             }
         }
         // Where the tick found this entity's feet should go (foot IK),

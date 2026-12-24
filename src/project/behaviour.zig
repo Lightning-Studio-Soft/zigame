@@ -170,6 +170,20 @@ pub const table = [_]Change{
         .now = "in a match where every machine runs the same game (lockstep, rollback), a button's reactions change no value of the game, only their own screen",
         .before = "a button's reactions change the game's values on that player's machine alone, so a match in lockstep or rollback goes apart",
     },
+    .{
+        .name = "plant_every_leg",
+        .title = "Feet are planted on every model's legs",
+        .since = "1.1.0",
+        .now = "FootIk plants the foot of a leg whose bones the model's file mirrors or gives as matrices, as it does any other",
+        .before = "FootIk bends a leg whose bones the model's file mirrors the wrong way, and leaves one it gives as matrices as the clip has it",
+    },
+    .{
+        .name = "overlaps_find_all",
+        .title = "A blast finds everybody in a full place",
+        .since = "1.1.0",
+        .now = "zigame.physics.overlap_sphere and overlap_box look at every body there is in the place",
+        .before = "zigame.physics.overlap_sphere and overlap_box look at the first 256 bodies in the place, by their numbers, so in a fuller one some are not found",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -191,6 +205,8 @@ pub const Set = struct {
     screens_draw_as_written: bool = true,
     speak_translations: bool = true,
     screens_leave_matches_alone: bool = true,
+    plant_every_leg: bool = true,
+    overlaps_find_all: bool = true,
 };
 
 comptime {

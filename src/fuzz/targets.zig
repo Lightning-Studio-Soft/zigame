@@ -64,6 +64,9 @@ pub const ui_screen = @import("targets/ui_screen.zig");
 pub const ui_text = @import("targets/ui_text.zig");
 pub const nav_level = @import("targets/nav_level.zig");
 pub const story = @import("targets/story.zig");
+pub const skeleton_body = @import("targets/skeleton_body.zig");
+pub const pose_file = @import("targets/pose_file.zig");
+pub const clip_file = @import("targets/clip_file.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -126,6 +129,9 @@ pub const all = [_]*const fuzz.Target{
     &story.timeline,
     &story.talk,
     &story.quest,
+    &skeleton_body.target,
+    &pose_file.target,
+    &clip_file.target,
 };
 
 /// The target called `name`, or null.

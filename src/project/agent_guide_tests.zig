@@ -245,6 +245,11 @@ const known_words = [_][]const u8{
     "animation_event",
     // A film's end (docs/STORY.md).
     "timeline_end",
+    // A character's fall (docs/PHYSICS.md -> "A character that falls").
+    "ragdoll_fell",
+    "ragdoll_hit",
+    "ragdoll_settled",
+    "ragdoll_up",
 };
 
 /// Whether `schema` (a tool's JSON input schema) has a property called `name`.
@@ -541,8 +546,7 @@ test "every component is described in its drawer category's own file, each one R
         }
         // The entry names the component and its file, and leaves the
         // description to the file.
-        var quoted: [64]u8 = undefined;
-        if (std.mem.indexOf(u8, entry, try std.fmt.bufPrint(&quoted, "`{s}`", .{meta.name})) == null) {
+        if (!namesWord(entry, meta.name)) {
             std.debug.print("the guide does not name the component {s}\n", .{meta.name});
             return error.ComponentNotNamed;
         }

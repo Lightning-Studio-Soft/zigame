@@ -6,8 +6,8 @@
 //! An **error** is a limb that moves nothing as written (its end bone is not
 //! in the model, or has fewer bones above it than it bends); a **warning** is
 //! one that moves, but not as it reads (an unknown finger, body or look bone,
-//! two limbs of one name or one bone, a look with no bones to turn). An
-//! unknown name comes with the nearest real one.
+//! two limbs of one name or one bone, a look with no bones to turn, joint
+//! limits on an arm). An unknown name comes with the nearest real one.
 //!
 //! Called from `validate.zig`'s scene pass with its collector. A model that
 //! will not load is the mesh check's to report.
@@ -90,6 +90,9 @@ fn checkLimb(collector: anytype, model: *const gltf.Model, limb: *const Limb, re
     var chain: [limb_ik.max_bends + 1]u32 = undefined;
     if (limb_ik.chainOf(model, end, limb.bends, &chain) == null) {
         try collector.add(.err, rel, null, "{s}: limb {s} bends {d} bones above \"{s}\", which has fewer in {s}; the limb does nothing", .{ label, who, limb.bends, limb.getBone(), path });
+    }
+    if (limb.limits and limb.bends <= 2) {
+        try collector.add(.warn, rel, null, "{s}: limb {s} bends {d} bone{s}, which `limits` does nothing for: an elbow or a knee is a hinge by itself, and `limits` is for a chain of 3 or more", .{ label, who, limb.bends, if (limb.bends == 1) "" else "s" });
     }
     var fingers = limb_ik_component.FingerNames.init(limb.getFingers());
     var count: usize = 0;

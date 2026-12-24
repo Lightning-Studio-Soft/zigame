@@ -128,7 +128,7 @@ test "the shots layer shows whom a blow met where its player saw them, whom a wa
             for (runs) |run| session.world.getComponentMut(session.findEntityByName(run.name).?, components.Transform).?.position[0] = run.to;
         }
         try ops.step(1);
-        try history.record(&session.world, tick);
+        try history.record(&session.world, null, tick);
         session.actions.shots.now = tick;
     }
     history.log = &session.actions.shots;

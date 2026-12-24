@@ -69,6 +69,7 @@ const blocking_io = @import("../util/blocking_io.zig");
 const job_pool = @import("../util/jobs.zig");
 const tilemap_mod = @import("tilemap.zig");
 const import_settings = @import("import_settings.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
 const material_file = @import("material_file.zig");
 const model_bounds = @import("model_bounds.zig");
 const decode = @import("decode.zig");
@@ -1570,15 +1571,16 @@ pub const AssetCache = struct {
     // ─── Invalidation ─────────────────────────────────────────────────────
 
     /// Forget `name` (any form) and every mesh whose external buffers or
-    /// images resolved to it, so the next use reloads from disk. Loading in
-    /// the background, the reload is queued now and the old entry keeps
-    /// drawing until it lands.
+    /// images resolved to it, or that borrows clips from it, so the next use
+    /// reloads from disk. Loading in the background, the reload is queued now
+    /// and the old entry keeps drawing until it lands.
     pub fn invalidate(self: *AssetCache, name: []const u8) void {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = keyOf(&buffer, name) orelse return;
         // Editing `crate.png.import.json` changes how `crate.png` is READ, so
-        // the asset itself has to be dropped, not the sidecar entry alone.
-        if (import_settings.assetOfSidecar(key)) |asset| {
+        // the asset itself has to be dropped, not the sidecar entry alone; a
+        // file of poses or of borrowed clips gives its model more of them.
+        if (import_settings.assetOfSidecar(key) orelse kept_clips.modelOf(key)) |asset| {
             var asset_buffer: [asset_path.max_path_len]u8 = undefined;
             const owned = std.fmt.bufPrint(&asset_buffer, "{s}", .{asset}) catch return;
             if (self.loading == .synchronous) self.dropSettings(owned);
@@ -1653,12 +1655,12 @@ pub const AssetCache = struct {
     }
 
     /// The keys of every loaded mesh that pulled `key` in as an external
-    /// buffer or image. The slices are the map's own keys.
+    /// buffer or image, or borrows its clips. The slices are the map's own keys.
     fn collectDependents(self: *AssetCache, key: []const u8, out: *std.ArrayList([]const u8)) error{OutOfMemory}!void {
         var iter = self.meshes.iterator();
         while (iter.next()) |entry| {
             const asset = entry.value_ptr.* orelse continue;
-            if (dependsOn(entry.key_ptr.*, asset.model.dependencies, key)) try out.append(self.allocator, entry.key_ptr.*);
+            if (dependsOn(entry.key_ptr.*, asset.model.dependencies, key) or kept_clips.borrowsFrom(&asset.model, key)) try out.append(self.allocator, entry.key_ptr.*);
         }
     }
 

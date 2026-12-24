@@ -39,6 +39,9 @@ const physics_mod = @import("../physics/physics.zig");
 const tile_colliders = @import("../physics/tile_colliders.zig");
 const crowd_mod = @import("../crowd/crowd.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
+const animation_library = @import("../animation/library.zig");
+const body_sample = @import("../animation/body_sample.zig");
+const body_draw = @import("body_draw.zig");
 const overlay_batch = @import("../gpu/overlay_batch.zig");
 const toggles_mod = @import("toggles.zig");
 const pen_mod = @import("pen.zig");
@@ -183,6 +186,8 @@ pub const Input = struct {
     /// The procedural worlds (docs/PROCGEN.md), for the `chunks` layer; null
     /// draws none.
     chunks: ?*const planet.Registry = null,
+    /// The models the animation plays, for the `bodies` layer; null draws none.
+    models: ?*animation_library.Library = null,
     toggles: Toggles,
     view: View,
     /// How the project plays over the network (`Session.netView`), for the
@@ -262,6 +267,7 @@ pub const Builder = struct {
         if (toggles.ropes) try frame.ropes();
         if (toggles.flow_field) try frame.flowFields();
         if (toggles.cloth) try frame.cloths();
+        if (toggles.bodies) try frame.bodies();
         if (toggles.told) try frame.told();
         if (toggles.shots) try frame.shots();
         if (toggles.nav_mesh) stats.shapes += try nav_draw.draw(&frame.pen, input.world);
@@ -609,25 +615,7 @@ const Frame = struct {
     }
 
     fn sphere(self: *Frame, centre: Vec, radius: f32, color: Color, style: Style) !void {
-        try self.pen.circle(centre, math.vec3(1, 0, 0), math.vec3(0, 1, 0), radius, color, style);
-        try self.pen.circle(centre, math.vec3(0, 1, 0), math.vec3(0, 0, 1), radius, color, style);
-        try self.pen.circle(centre, math.vec3(1, 0, 0), math.vec3(0, 0, 1), radius, color, style);
-        try self.silhouette(centre, radius, color, style);
-    }
-
-    /// The outline a sphere shows the camera, so a ball reads as a ball from
-    /// any angle and not as three ellipses.
-    fn silhouette(self: *Frame, centre: Vec, radius: f32, color: Color, style: Style) !void {
-        const view = self.pen.view;
-        const toward = view.towardEye(centre);
-        const axes = pen_mod.perpendiculars(toward);
-        if (view.orthographic) return self.pen.circle(centre, axes[0], axes[1], radius, color, style);
-        const distance = math.length3(view.eye - centre)[0];
-        if (distance <= radius * 1.001) return;
-        // The tangent circle: nearer the eye than the centre, a little smaller.
-        const shift = radius * radius / distance;
-        const outline = radius * @sqrt(@max(0, 1 - (radius / distance) * (radius / distance)));
-        try self.pen.circle(centre + toward * math.splat3(shift), axes[0], axes[1], outline, color, style);
+        return self.pen.sphere(centre, radius, color, style);
     }
 
     fn capsuleScaled(self: *Frame, centre: Vec, rotation: Quat, value: components.Collider, scale: [3]f32, color: Color, style: Style) !void {
@@ -641,24 +629,7 @@ const Frame = struct {
     /// A capsule `height` tall tip to tip, standing on its own Y.
     fn capsule(self: *Frame, centre: Vec, rotation: Quat, radius_value: f32, height: f32, color: Color, style: Style) !void {
         const radius = @max(radius_value, min_extent);
-        const half = @max((height - 2 * radius) * 0.5, min_extent);
-        const axis = math.rotate(rotation, math.vec3(0, 1, 0));
-        const across = math.rotate(rotation, math.vec3(1, 0, 0));
-        const depth = math.rotate(rotation, math.vec3(0, 0, 1));
-        const top = centre + axis * math.splat3(half);
-        const bottom = centre - axis * math.splat3(half);
-        try self.pen.circle(top, across, depth, radius, color, style);
-        try self.pen.circle(bottom, across, depth, radius, color, style);
-        inline for (.{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } }) |sides| {
-            const offset = across * math.splat3(radius * sides[0]) + depth * math.splat3(radius * sides[1]);
-            try self.pen.line(bottom + offset, top + offset, color, style);
-        }
-        // The two caps, as half circles in both planes through the axis.
-        const segments = pen_mod.circle_segments / 2;
-        try self.pen.arc(top, across, axis, radius, 0, std.math.pi, segments, color, style);
-        try self.pen.arc(top, depth, axis, radius, 0, std.math.pi, segments, color, style);
-        try self.pen.arc(bottom, across, axis, radius, std.math.pi, std.math.tau, segments, color, style);
-        try self.pen.arc(bottom, depth, axis, radius, std.math.pi, std.math.tau, segments, color, style);
+        return self.pen.capsule(centre, rotation, radius, @max((height - 2 * radius) * 0.5, min_extent), color, style);
     }
 
     fn capsule2d(self: *Frame, centre: Vec, u: Vec, v: Vec, radius_value: f32, height: f32, color: Color, style: Style) !void {
@@ -1131,6 +1102,28 @@ const Frame = struct {
 
     /// Cloth debug layer: garment structural edges (soft violet), pinned anchors
     /// (gold), and `ClothCollider` tapered capsules / spheres / boxes (cyan).
+    /// The parts of every `Ragdoll` where its model is drawn now.
+    fn bodies(self: *Frame) !void {
+        const library = self.input.models orelse return;
+        const scene = self.world();
+        const found = scene.entitiesWith(components.Ragdoll);
+        if (found.len == 0) return;
+        // Its own scratch: a stopped scene has no tick that drops the library's.
+        var arena = std.heap.ArenaAllocator.init(self.builder.allocator);
+        defer arena.deinit();
+        for (found) |entity| {
+            _ = arena.reset(.retain_capacity);
+            const ragdoll = scene.getComponent(entity, components.Ragdoll) orelse continue;
+            const mesh = body_sample.meshOf(scene, entity) orelse continue;
+            const body = library.body(mesh, ragdoll.getBody()) orelse continue;
+            const loaded = library.get(mesh) orelse continue;
+            const places = body_sample.placesOf(arena.allocator(), scene, entity, loaded, body, .shown) orelse continue;
+            const frame = body_draw.Frame.of(world_matrices.worldOf(scene, entity));
+            try body_draw.draw(&self.pen, &body.plan, places[0..body.plan.count], frame, .{ .left = body.left, .joints = ragdoll.state == .limp });
+            self.stats.shapes += body.plan.count;
+        }
+    }
+
     fn cloths(self: *Frame) !void {
         const cloth_wire_color: Color = .{ 0.78, 0.56, 0.98, 0.9 };
         const cloth_pin_color: Color = .{ 1.0, 0.84, 0.22, 1.0 };

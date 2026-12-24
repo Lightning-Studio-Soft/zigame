@@ -101,7 +101,7 @@ test "lag compensation: the history keeps the players only, and a slot's view go
     defer history.deinit();
     for (0..20) |tick| {
         moveTo(&world, player, @floatFromInt(tick));
-        try history.record(&world, tick);
+        try history.record(&world, null, tick);
     }
 
     var poses: std.ArrayList(Pose) = .empty;
@@ -123,7 +123,7 @@ test "lag compensation: the history keeps the players only, and a slot's view go
     history.setLags(&.{ 255, 0 });
     var short = lag_comp.History.init(allocator);
     defer short.deinit();
-    try short.record(&world, 100);
+    try short.record(&world, null, 100);
     short.setLags(&.{ 40, 0 });
     poses.clearRetainingCapacity();
     try expect(!try lag_comp.viewOf(allocator, &short, &world, 1, &poses));
@@ -147,7 +147,7 @@ test "lag compensation: a crouch is hit where the capsule was, not where a stand
     for (0..20) |tick| {
         // Down (physics says by how much) from tick 10 on.
         if (tick == 10) world.getComponentMut(player, components.CharacterBody).?.crouch_drop = 0.8;
-        try history.record(&world, tick);
+        try history.record(&world, null, tick);
     }
     var poses: std.ArrayList(Pose) = .empty;
     defer poses.deinit(allocator);
@@ -171,7 +171,7 @@ test "lag compensation: the longest view lag, 255 quarter ticks, is inside the r
     defer history.deinit();
     for (0..lag_comp.ring_len) |tick| {
         moveTo(&world, player, @floatFromInt(tick));
-        try history.record(&world, tick);
+        try history.record(&world, null, tick);
     }
     history.setLags(&.{255});
     const newest: f64 = @floatFromInt(lag_comp.ring_len - 1);
@@ -195,7 +195,7 @@ test "lag compensation: with more things than are written down the players are k
     var history = lag_comp.History.init(allocator);
     defer history.deinit();
     history.fair = .{ .snapshot_interval = 2 };
-    try history.record(&world, 0);
+    try history.record(&world, null, 0);
     try expectEqual(lag_comp.max_poses, history.posesAt(0).?.len);
     try expectEqual(@as(usize, 2), history.left_out);
     var players: usize = 0;

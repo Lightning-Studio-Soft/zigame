@@ -1,7 +1,8 @@
 //! **The same floats on every platform** (docs/PHYSICS.md → "Determinism"):
 //! a scene of the Phase 17 systems — a pendulum, a limited hinge, a float in a
 //! pool, a car on the throttle — is stepped 240 times in each engine and every
-//! body's final position and rotation is hashed bit for bit. The hash is PINNED:
+//! body's final position and rotation is hashed bit for bit, and so is every
+//! step of three characters that fall, lie and get up. The hash is PINNED:
 //! this same test runs natively (`zig build test`) and as wasm32 under Node
 //! (`zig build web-test`, `build.zig` → `web_jolt_test_filters`), so a native
 //! build and the browser build that disagree by one bit fail here.
@@ -16,6 +17,11 @@ const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
 const Transform = @import("../math/transform.zig").Transform;
 
+const animation_system = @import("../animation/system.zig");
+const library_mod = @import("../animation/library.zig");
+const ragdoll_control = @import("ragdoll_control.zig");
+const Who = @import("ragdoll_fixture.zig").Who;
+
 const PhysicsWorld = physics.PhysicsWorld;
 const allocator = std.testing.allocator;
 
@@ -26,6 +32,9 @@ const pinned_two_d: u64 = 0x41fa82d72912f9bd;
 /// The same for the second scene: the vehicle layouts and a crouch.
 const pinned_layouts_three_d: u64 = 0x545097d58f8d55df;
 const pinned_layouts_two_d: u64 = 0xb1a5a76bbd81e832;
+
+/// And for characters that fall and get up.
+const pinned_falls: u64 = 0x9c9e510a5d5f2c54;
 
 fn sceneHash(engine: physics.Engine) !u64 {
     var world = World.init(allocator);
@@ -156,6 +165,88 @@ fn layoutsHash(engine: physics.Engine) !u64 {
     }
     try std.testing.expect(!world.getComponent(sneak, components.CharacterBody).?.isCrouched());
     return hashOf(&world, &.{ bike, tank, truck, sneak });
+}
+
+/// A fighter whose arm is pushed and swings back into its clip, then is knocked
+/// over a fox that falls beside it; both lie, get up by themselves and stand. A
+/// second fighter is shoved and keeps its feet by its own strength. The bodies
+/// are fitted to them, so what the fitting rounds is in it as well.
+fn fallsHash(told: *[12]u64) !u64 {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const ground = try world.createNamedEntity("Ground");
+    try world.setComponent(ground, Transform, .{});
+    try world.setComponent(ground, components.RigidBody, .{ .motion = .static });
+    try world.setComponent(ground, components.Collider, .{ .shape = .plane });
+    var library = library_mod.Library.init(allocator);
+    defer library.deinit();
+    // The browser's run of this test has no files.
+    for ([_]Who{ .fighter, .fox }) |who| try who.put(&library);
+    var heroes: [3]u32 = undefined;
+    var models: [3]u32 = undefined;
+    for ([_]Who{ .fighter, .fox, .fighter }, [_]math.Vec{ math.vec3(0, 0, 0), math.vec3(0.4, 0, 1.4), math.vec3(3, 0, 0) }, &heroes, &models) |who, feet, *hero, *model| {
+        hero.* = try world.createNamedEntity("Hero");
+        model.* = try who.stand(&world, hero.*, feet);
+        world.getComponentMut(model.*, components.Ragdoll).?.get_up_after = 0.5;
+    }
+    try world.setComponent(models[2], components.ActiveRagdoll, .{});
+
+    const simulation = try PhysicsWorld.create(allocator);
+    defer simulation.destroy();
+    var hasher = std.hash.Wyhash.init(0);
+    var fell: [3]bool = @splat(false);
+    for (0..720) |step| {
+        simulation.useModels(&library);
+        simulation.sync(&world);
+        const pushes = [_]struct { at: usize, who: usize, part: []const u8, impulse: math.Vec }{
+            .{ .at = 10, .who = 0, .part = "left arm", .impulse = math.vec3(4, 1, 12) },
+            .{ .at = 60, .who = 1, .part = "left leg", .impulse = math.vec3(210, 30, -110) },
+            .{ .at = 64, .who = 0, .part = "chest", .impulse = math.vec3(60, 20, 380) },
+            .{ .at = 90, .who = 2, .part = "chest", .impulse = math.vec3(-30, 0, 60) },
+        };
+        for (pushes) |push| {
+            if (push.at != step) continue;
+            const character = ragdoll_control.of(&world, &library, models[push.who]).?;
+            _ = ragdoll_control.push(&world, simulation, &character, .{ .impulse = push.impulse, .part = character.partNamed(push.part).? });
+        }
+        simulation.step(physics.fixed_dt);
+        simulation.writeBack(&world);
+        animation_system.tickWith(&world, .{ .library = &library }, physics.fixed_dt);
+
+        for (models, heroes, 0..) |model, hero, index| {
+            const ragdoll = world.getComponent(model, components.Ragdoll).?;
+            if (ragdoll.state == .limp) fell[index] = true;
+            hashLanes(&hasher, 3, world.getComponent(hero, Transform).?.position);
+            hashLanes(&hasher, 3, ragdoll.position);
+            hashLanes(&hasher, 4, ragdoll.rotation);
+            for (ragdoll.joints[0..ragdoll.joint_count]) |joint| hashLanes(&hasher, 4, joint.turn);
+            const record = simulation.backend.three_d.skeletons.find(model) orelse continue;
+            for (record.places[0..record.entry.plan.count]) |place| {
+                hashLanes(&hasher, 3, place.at);
+                hashLanes(&hasher, 4, place.turn);
+            }
+        }
+        if (step % 60 == 59) told[step / 60] = hasher.final();
+    }
+    try std.testing.expectEqual([3]bool{ true, true, false }, fell);
+    for (models) |model| try std.testing.expectEqual(components.RagdollState.animated, world.getComponent(model, components.Ragdoll).?.state);
+    return hasher.final();
+}
+
+/// The first `count` lanes, bit for bit: a position has three.
+fn hashLanes(hasher: *std.hash.Wyhash, count: usize, lanes: [4]f32) void {
+    for (lanes[0..count]) |lane| hasher.update(std.mem.asBytes(&@as(u32, @bitCast(lane))));
+}
+
+test "characters that fall, lie and get up land on the pinned floats (and the same test in the browser)" {
+    var told: [12]u64 = undefined;
+    const got = try fallsHash(&told);
+    if (got != pinned_falls) {
+        std.debug.print("cross-platform falls: hash 0x{x} (pinned 0x{x}); after each second:", .{ got, pinned_falls });
+        for (told) |so_far| std.debug.print(" {x}", .{so_far});
+        std.debug.print("\n", .{});
+    }
+    try std.testing.expectEqual(pinned_falls, got);
 }
 
 test "every vehicle layout and a crouch land on the pinned floats (3D, and the same test in the browser)" {

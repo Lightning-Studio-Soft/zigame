@@ -10,6 +10,7 @@ pub const deed = @import("deed.zig");
 pub const story_cache = @import("story_cache.zig");
 pub const talk_file = @import("talk_file.zig");
 pub const facts = @import("facts.zig");
+pub const film_falls = @import("film_falls.zig");
 pub const film_lens = @import("film_lens.zig");
 pub const film_stage = @import("film_stage.zig");
 pub const by_name = @import("by_name.zig");

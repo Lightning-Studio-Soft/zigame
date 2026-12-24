@@ -65,6 +65,8 @@ pub const Client = client.Client;
 pub const relevance = @import("relevance.zig");
 /// "Did this hit, as the attacker saw it": the players' pose history.
 pub const lag_comp = @import("lag_comp.zig");
+/// The characters of that history that are met bone by bone.
+pub const past_figures = @import("past_figures.zig");
 pub const shot_log = @import("shot_log.zig");
 
 /// A tick, in seconds.
@@ -490,4 +492,5 @@ test {
     _ = @import("weather_match_tests.zig");
     _ = relevance;
     _ = lag_comp;
+    _ = past_figures;
 }

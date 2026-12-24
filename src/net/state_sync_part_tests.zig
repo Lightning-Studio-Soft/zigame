@@ -4,6 +4,7 @@
 const std = @import("std");
 const components = @import("../components/mod.zig");
 const component_registry = @import("../ecs/component_registry.zig");
+const math = @import("../math/vec.zig");
 const quantize = @import("quantize.zig");
 const state_sync = @import("state_sync.zig");
 const state_sync_part = @import("state_sync_part.zig");
@@ -232,5 +233,146 @@ test "what came in parts before a thing was here goes over what it was told with
         const seen = world.getComponent(entity, Quests).?;
         try expectEqual(@as(usize, 64), seen.all().len);
         for (seen.all(), 0..) |*quest, index| try expectEqual(@as(u8, if (index == 1) 9 else 3), quest.step(0));
+    }
+}
+
+/// What a character has that takes more than a snapshot when it is sent whole.
+const everything = "Animator, LimbIk, PosedBones, Ragdoll";
+
+/// The host's one lies with both hands and feet held to something and every finger
+/// bent by hand.
+fn layDown(ends: *Ends) !void {
+    const world = &ends.world;
+    try world.setComponent(ends.entity, components.Animator, .{ .time = 1.25 });
+    var limbs = components.LimbIk{};
+    for ([_][]const u8{ "LeftHand", "RightHand", "LeftFoot", "RightFoot" }, 1..) |bone, number| {
+        const limb = limbs.add(bone, bone).?;
+        const at: f32 = @floatFromInt(number);
+        limb.mode = .reach;
+        limb.target = math.vec3(at, 1.234 * at, -at);
+        limb.normal = math.vec3(0, 0, 1);
+        limb.goal = limb.target;
+        limb.goal_normal = limb.normal;
+        limb.planted = true;
+        limb.shown = 1;
+    }
+    try world.setComponent(ends.entity, components.LimbIk, limbs);
+    var posed = components.PosedBones{};
+    for (0..components.posed_bones_mod.max_bones) |number| {
+        var name: [32]u8 = undefined;
+        try posed.set(try std.fmt.bufPrint(&name, "LeftHandFinger{d}", .{number}), .{ .turn = .{ 12.5, @floatFromInt(number), -40.25 } }, 0.25);
+    }
+    try world.setComponent(ends.entity, components.PosedBones, posed);
+    var ragdoll = components.Ragdoll{ .state = .limp, .time = 3, .settled = true, .position = math.vec3(3.21, 0.12, -4.5), .joint_count = 16 };
+    for (ragdoll.joints[0..16], 0..) |*joint, number| joint.* = .{ .part = @intCast(number), .turn = math.quatFromNormAxisAngle(math.vec3(0, 1, 0), 0.1 * @as(f32, @floatFromInt(number))) };
+    try world.setComponent(ends.entity, components.Ragdoll, ragdoll);
+}
+
+/// Whether what the client shows has the host's fall, all of it, and the first
+/// `limbs` and `bones` of its other rows as they are there.
+fn expectHeld(ends: *Ends, limbs: usize, bones: usize) !void {
+    var now = try ends.now();
+    defer now.deinit(allocator);
+    for (ends.layout.tableList()) |*table| {
+        const rows = if (!table.waits) table.capacity() else if (table.capacity() == components.limb_ik_mod.max_limbs) limbs else bones;
+        for (0..rows) |row| try std.testing.expectEqualSlices(u64, table.valuesOf(row, now.values), table.valuesOf(row, ends.shown.values));
+        if (!table.waits) try expectEqual(now.values[table.count], ends.shown.values[table.count]);
+    }
+}
+
+test "a character that lies with all it has comes over in parts, the fall whole in the first" {
+    var ends: Ends = undefined;
+    try ends.init(everything);
+    defer ends.deinit();
+    try layDown(&ends);
+    var all = try ends.now();
+    defer all.deinit(allocator);
+    var parts: usize = 0;
+    var had: usize = 0;
+    while (!ends.baseline.eql(&all)) : (parts += 1) {
+        try expect(parts < 4);
+        try expect(try ends.send(1000 * 8, true));
+        var world: World = .init(allocator);
+        defer world.deinit();
+        const hero = try world.createEntity();
+        try replication.apply(&world, &ends.layout, hero, &ends.shown, .{});
+        const ragdoll = world.getComponent(hero, components.Ragdoll).?;
+        try expectEqual(components.RagdollState.limp, ragdoll.state);
+        try expectEqual(@as(usize, 16), ragdoll.list().len);
+        // What it has of the rest are the first rows, each as it is there.
+        const limbs = world.getComponent(hero, components.LimbIk).?;
+        const bones = world.getComponent(hero, components.PosedBones).?.list();
+        try expect(limbs.limb_count + bones.len > had);
+        had = limbs.limb_count + bones.len;
+        for (bones) |*bone| try expect(bone.getBone().len > 0);
+        try expectHeld(&ends, limbs.limb_count, bones.len);
+    }
+    try expect(parts > 1);
+    try expect(ends.shown.eql(&all));
+}
+
+test "a fall that has no room goes not at all, and nothing of the character without it" {
+    var ends: Ends = undefined;
+    try ends.init(everything);
+    defer ends.deinit();
+    try layDown(&ends);
+    for ([_]usize{ 0, 200, 800 }) |room| {
+        try expect(!try ends.send(room, false));
+        try expect(!try ends.send(room, true));
+    }
+    // The bones may be next: the fall goes before them.
+    ends.from = ends.layout.slots.len - 1;
+    try expect(try ends.send(4000, false));
+    try expectHeld(&ends, 0, 0);
+}
+
+test "however little room there is and whatever changes meanwhile, a client has all of it once it stays as it is" {
+    var random = std.Random.DefaultPrng.init(3);
+    const some = random.random();
+    for (0..30) |round| {
+        errdefer std.debug.print("\nround {d}\n", .{round});
+        var ends: Ends = undefined;
+        try ends.init(everything);
+        defer ends.deinit();
+        try layDown(&ends);
+        for (0..12) |_| {
+            const posed = ends.world.getComponentMut(ends.entity, components.PosedBones).?;
+            if (some.boolean()) posed.bones[some.uintLessThan(usize, posed.bones.len)].turn[2] = some.float(f32) * 90;
+            // Those that go leave what they were behind them.
+            if (some.uintLessThan(u32, 4) == 0) posed.bone_count = some.uintAtMost(u8, components.posed_bones_mod.max_bones);
+            const limbs = ends.world.getComponentMut(ends.entity, components.LimbIk).?;
+            if (some.uintLessThan(u32, 4) == 0) limbs.limb_count = some.uintAtMost(u8, 4);
+            const ragdoll = ends.world.getComponentMut(ends.entity, components.Ragdoll).?;
+            if (some.boolean()) ragdoll.joints[some.uintLessThan(usize, 16)].turn = math.quatFromNormAxisAngle(math.vec3(1, 0, 0), some.float(f32));
+            // The host may have to begin with what the client had at first.
+            if (some.uintLessThan(u32, 8) == 0) {
+                ends.baseline.deinit(allocator);
+                ends.baseline = try replication.defaultRecord(allocator, &ends.layout);
+            }
+            if (try ends.send(some.intRangeAtMost(usize, 3000, 9000), some.boolean())) try expectHeld(&ends, 0, 0);
+        }
+        for (0..14) |_| {
+            if (!try ends.send(4000, false)) break;
+        } else return error.NeverWhole;
+        var all = try ends.now();
+        defer all.deinit(allocator);
+        try expect(ends.baseline.eql(&all));
+        try expectHeld(&ends, ends.world.getComponent(ends.entity, components.LimbIk).?.limb_count, ends.world.getComponent(ends.entity, components.PosedBones).?.bone_count);
+    }
+}
+
+test "where a thing is goes in every part, however much of it is still on its way" {
+    var ends: Ends = undefined;
+    try ends.init("Transform.position, Quests");
+    defer ends.deinit();
+    var quests: Quests = .{};
+    fill(&quests, 64, 32, 7);
+    try ends.world.setComponent(ends.entity, Quests, quests);
+    for (1..5) |step| {
+        const at: f32 = @floatFromInt(step);
+        try ends.world.setComponent(ends.entity, components.Transform, .{ .position = math.vec3(at, 0, -at) });
+        try expect(try ends.send(7600, true));
+        for ([3]f32{ at, 0, -at }, replication.positionOf(&ends.layout, &ends.shown).?) |wanted, shown| try std.testing.expectApproxEqAbs(wanted, shown, 1e-3);
+        try expect(ends.from != 0);
     }
 }

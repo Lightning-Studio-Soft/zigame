@@ -21,7 +21,8 @@ const gltf = @import("../assets/gltf.zig");
 const bench_mod = @import("../harness/bench.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const story = @import("../story/story.zig");
-const face_mod = @import("../animation/face.zig");
+const animation = @import("../animation/animation.zig");
+const face_mod = animation.face;
 const watcher_mod = @import("../project/watcher.zig");
 const ui = @import("../ui/mod.zig");
 const audio_ops = @import("audio_ops.zig");
@@ -618,10 +619,25 @@ fn faceOf(ctx: *anyopaque, world: *const world_mod.World, entity: Entity) ?story
     const renderer = world.getComponent(entity, components.MeshRenderer) orelse return null;
     const entry = self.animation_library.get(renderer.getMesh()) orelse return null;
     const bounds = boundsOf(ctx, renderer.getMesh()) orelse return null;
-    const found = face_mod.of(&entry.model, entry.import_root, .{ bounds.min[1], bounds.max[1] }, world.getComponent(entity, components.Animator)) orelse return null;
+    const span: [2]f32 = .{ bounds.min[1], bounds.max[1] };
+    const turned = animation.bone_turns.of(self.animation_library.frameAllocator(), world, entity, &entry.model, 0);
+    var found = face_mod.of(&entry.model, entry.import_root, span, world.getComponent(entity, components.Animator), turned) orelse return null;
+    if (lyingFace(self, world, entity, entry, span)) |lying| found.eyes = math.lerp(found.eyes, lying.eyes, lying.share);
     const to_world = world_matrices.worldOf(world, entity);
     const eyes = math.mul(math.vec4(found.eyes[0], found.eyes[1], found.eyes[2], 1), to_world);
     return .{ .eyes = .{ eyes[0], eyes[1], eyes[2] }, .crown = found.crown * math.length3(to_world[1])[0] };
+}
+
+/// Where the face of one who fell is, and how much of that counts: all of it while they
+/// lie, less and less of it as they are back in their clips. Null for who stands.
+fn lyingFace(self: *Session, world: *const world_mod.World, entity: Entity, entry: *const animation.library.Entry, span: [2]f32) ?struct { eyes: math.Vec, share: f32 } {
+    const body = animation.body_pose.of(world, entity) orelse return null;
+    if (body.hold == .none) return null;
+    const scratch = self.animation_library.frameAllocator();
+    const plan = animation.layers.planOf(scratch, world, entity, &entry.model) orelse return null;
+    const pose = animation.layers.evaluate(scratch, &entry.model, &plan) catch return null;
+    const face = face_mod.inPose(&entry.model, entry.import_root, span, &pose) orelse return null;
+    return .{ .eyes = face.eyes, .share = if (body.hold == .limp) 1 else @max(body.placed, body.clip_share) };
 }
 
 /// A body a key holds in place has no speed of its own: what it fell or was
@@ -780,4 +796,5 @@ test {
     _ = @import("story_ops_skip_tests.zig");
     _ = @import("story_ops_left_tests.zig");
     _ = @import("story_agents_tests.zig");
+    _ = @import("film_fall_tests.zig");
 }

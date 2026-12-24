@@ -18,6 +18,7 @@ const agent_files = @import("../project/agent_files.zig");
 const fixture = @import("../ops/gate14/fixture.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const puppet = @import("../animation/puppet_fixture.zig");
+const climb = @import("../animation/climb_fixture.zig");
 const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 
@@ -244,6 +245,35 @@ test "the animation recipe, run as printed: the machine walks, runs, jumps and s
     }
     // The swing's event reached the trace.
     try expect(std.mem.indexOf(u8, try lastReply(&last, "events"), "hit") != null);
+}
+
+test "the characters recipe, run as printed: shot in the chest the hero falls, lies still and gets up, and check is clean" {
+    var fresh = try Fresh.init("Characters");
+    defer fresh.deinit();
+    const glb = try climb.climberGlb(allocator);
+    defer allocator.free(glb);
+    try fresh.session.project.writeFile("assets/models/hero.glb", glb);
+    var last = std.StringHashMap([]const u8).init(allocator);
+    defer last.deinit();
+    try runRecipe(&fresh, recipes.find("characters") orelse return error.RecipeMissing, &last);
+    const checked = try lastReply(&last, "check");
+    for ([_][]const u8{ "clip", "body", "Ragdoll", "ragdoll", "Script" }) |word| {
+        if (std.mem.indexOf(u8, checked, word) != null) {
+            std.debug.print("the characters recipe's check: {s}\n", .{checked});
+            return error.CheckNotClean;
+        }
+    }
+    // Only a shot that met it fells it, and it is told so once.
+    const played = try lastReply(&last, "play_look");
+    for ([_][]const u8{ "ragdoll_fell", "ragdoll_settled happened", "ragdoll_up happened" }) |needle| {
+        if (std.mem.indexOf(u8, played, needle) == null) {
+            std.debug.print("the play has no {s}: {s}\n", .{ needle, played });
+            return error.NotWhatTheRecipeSays;
+        }
+    }
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "ragdoll_stats"), "animated") != null);
+    // The body file it made is the one that fell.
+    try expect(fresh.session.project.exists("assets/models/hero.glb.body.json"));
 }
 
 test "the landscape recipe, run as printed over a map of ours: check is clean, the height is the file's, and the ball stands on it" {

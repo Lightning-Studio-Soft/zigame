@@ -75,6 +75,11 @@ test "pose bounds: and with bones that grow, each along its own axis" {
     try holdEveryPose(0x0eef, .{ .grows = true, .uneven = true });
 }
 
+test "pose bounds: and with clips that move what its own file gives as a matrix" {
+    try holdEveryPose(0xb0220, .{ .borrows = true });
+    try holdEveryPose(0x70a4, .{ .borrows = true, .grows = true, .still = true });
+}
+
 test "pose bounds: each thing a clip can do, where nothing else leaves room for it" {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -88,6 +93,7 @@ test "pose bounds: each thing a clip can do, where nothing else leaves room for 
         samplers: []const gltf.Sampler,
         time: f32,
         travels: bool = false,
+        borrowed: bool = false,
         morph: f32 = 0,
         /// How far the box may be from what is in it.
         room: f32,
@@ -138,9 +144,19 @@ test "pose bounds: each thing a clip can do, where nothing else leaves room for 
             .morph = 0.5,
             .room = 0.1,
         },
+        .{
+            .name = "a borrowed clip that lifts a bone its own file gives as a matrix",
+            .nodes = &.{.{ .has_matrix = true }},
+            .channels = &.{.{ .node = 0, .path = .translation, .sampler = 0 }},
+            .samplers = &.{.{ .times = &one, .values = &.{ 0, 0, 0, 0, 3, 0 }, .components = 3, .interpolation = .linear }},
+            .time = 1,
+            .borrowed = true,
+            .room = 0.1,
+        },
     }) |case| {
         const nodes = try memory.dupe(gltf.Node, case.nodes);
         var model = try skeletons.rowOf(&arena, case.over, nodes, case.channels, try memory.dupe(gltf.Sampler, case.samplers));
+        if (case.borrowed) model.animations[0].source = .borrowed;
         try pose_bounds.attach(allocator, &model);
         const primitive = &model.primitives[0];
         var plan = layers.Plan{ .base = .{} };

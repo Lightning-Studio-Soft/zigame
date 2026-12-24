@@ -27,6 +27,13 @@ so they need no prebuilt library and the fast `zig build test` covers physics.
   `water.zig` — the `Buoyancy` pools and the 2D submerged-area arithmetic;
   `jolt_vehicles.zig`, `box2d_vehicles.zig` — `Vehicle` in each engine;
   `ragdoll.zig` — a humanoid ragdoll written as ordinary entities with joints;
+  `body_fit.zig`, `skeleton_body.zig`, `body_plan.zig`, `body_cache.zig` — [a body from a
+  skeleton](#a-body-from-a-skeleton): fitted, read, ready to simulate;
+  `jolt_skeletons.zig` + `jolt_part_queries.zig` + `getting_up.zig` + `ragdoll_control.zig` —
+  [a character that falls](#a-character-that-falls), the rays that meet its parts, its way
+  up, and what a script asks of it; `ragdoll_rocking.zig` + `jolt_rocking.zig`,
+  `jolt_loose.zig`, `jolt_standing.zig` — what a push rocks, a limb that hangs, and
+  [standing by its own strength](#standing-by-its-own-strength);
   `kit.zig` — [the physics kit](#the-physics-kit) (`state.zig`, `active_ragdoll.zig` +
   `jolt_ragdolls.zig` + `ragdoll_pose.zig`, `destruction.zig`, `ropes.zig`,
   `impact_audio.zig`);
@@ -553,7 +560,10 @@ wheel plan.
 
 ### Ragdolls
 
-A ragdoll is not a component: it is eleven ordinary entities under one root —
+This is the doll made of boxes; a skinned character falls by the component of ["A character
+that falls"](#a-character-that-falls).
+
+The doll is not a component: it is eleven ordinary entities under one root —
 pelvis, chest, head, two upper arms, two forearms, two thighs, two shins — each a
 dynamic `RigidBody` with a box, sphere or capsule `Collider`, a `MeshRenderer` that
 shows it and a `Joint` to the part it hangs from. `src/physics/ragdoll.zig` →
@@ -610,6 +620,250 @@ a body drops the joints touching it first (`jolt_joints.dropTouching`, `dropAll`
 `reset`) — and wakes both bodies, or a pendulum that fell asleep on its rope stays in
 the air when you cut it (a test found exactly that).
 
+## A body from a skeleton
+
+A skinned character is one mesh, and its bones are not bodies. `zigame body <dir> make
+assets/hero.glb` (`make_body`, `/make_body`) works out the body it would have and writes
+it beside the model, `assets/hero.glb.body.json`: a capsule, a box or a ball for each
+stretch of it, a joint between each and the next, a weight. It works on any skeleton: a
+person, a fox, a six-legged creature, something with a tail or wings, whatever the bones
+are called and whichever way the model faces.
+
+```json
+{
+  "parts": [
+    {"bone":"Hips","shape":"box","from":[0, 0.93, 0],"to":[0, 1.12, 0],"width":0.28,"depth":0.18,"mass":7.57},
+    {"bone":"LeftThigh","from":[0.1, 0.92, 0],"to":[0.1, 0.53, 0],"radius":0.06,"mass":5.35,"axis":[-1, 0, 0],"bend":[-25, 100],"side":[-35, 35],"twist":[-25, 25]}
+  ],
+  "ignore": [
+    {"part":"LeftThigh","other":"RightThigh"}
+  ]
+}
+```
+
+The file is meant to be corrected by hand:
+
+| Key | What it says |
+| --- | --- |
+| `bone` | the part moves this bone and every bone under it that has no part of its own. Take a row out and its bones go with the part above |
+| `shape` | `capsule` (`from`, `to`, `radius`; the default), `box` (`from`, `to`, `width` along the axis, `depth`), `sphere` (`from`, `radius`) |
+| `from`, `to` | places on the model as it stands at rest, in metres, its import settings applied: what a picture of it shows. A character drawn bigger has a bigger body |
+| `mass` | kilograms, at the size the file is meant for: drawn at 1, or at 0.01 when the file is in centimetres (a body over 30 units long). Drawn twice as big it weighs eight times as much |
+| `axis`, `bend` | what the joint folds about, and the least and most degrees from the rest pose (the right-hand rule) |
+| `side`, `twist` | degrees sideways, square to the axis, and about the part's own length |
+| `ignore` | pairs of parts that pass through each other. Neighbours, and parts that overlap at rest, already do |
+
+A part's joint sits where its bone starts and holds it to the nearest part above.
+
+**How it is fitted** (`src/animation/rig.zig`, `src/physics/body_fit.zig`). First the
+skeleton is understood: which bone is the hips, which chains are legs, arms, a tail or
+wings, from three things put together — the flesh that follows each bone, the shape
+(what leaves the trunk and stands on the ground is a leg, a fox's `LeftForeArm` too), and
+the names where they say something. Fingers, hair and twist bones only ride along. Then
+each stretch gets the shape its flesh fills, by the vertices that follow it; a knee and
+an elbow fold the way they are bent at rest, or the way the model's own clips bend them,
+and **no clip of the model bends a joint past its limits**. Weights are the shapes'
+volumes, a person's held to what people weigh, and no part is more than fifteen times
+lighter than the one it hangs from, because a light part under a heavy one shakes.
+
+**A body has at most 32 parts.** A model with more limbs than that keeps its spine, its
+head, its arms and its legs, with fewer joints in each when it has many (a centipede's leg
+is one part). What is left goes to its other limbs, the longest first: tails, wings,
+tentacles. Limbs that hang from one bone, each about as long as the next, have a part each
+or none has: half of a skirt would swing and the other half stand. A limb without a part
+goes stiff with what it hangs from, and `zigame check`, `make_body` and `get_body` say how
+many do (`stiff_limbs`). To choose others, give their bones a row in the file. A bone that
+shares its name with one before it in the model has no part: a body names its bones, and a
+name means the first.
+
+**Look at it**: `zigame asset <dir> render assets/hero.glb --body` (`render_asset` with
+`body`) draws the shapes over the model from every side: blue on the character's own
+left, orange on its right, white in the middle; at each joint a yellow wedge is how far
+it bends and a pink arc how far sideways. `zigame body <dir> show assets/hero.glb`
+(`get_body`) prints a line per part.
+
+**What `zigame check` says** of it, each with its line: a bone the model has not (with the
+nearest name), two parts for one bone and a part with no size are errors, since the row
+does nothing; angles the wrong way round, a shape far from its bone, a part over twenty
+times lighter or heavier than the one above, a part with none above it and a pair naming
+no part are warnings. A body whose model is gone is a warning too.
+
+The file belongs to its model: `zigame asset ls` doesn't list it and `asset rm` takes it
+along. `make_body` never writes over one that is there unless told to (`replace`,
+`--force`). A stranger's file is safe to read (the fuzz target `skeleton_body`).
+
+## A character that falls
+
+`Ragdoll`, on the entity whose `MeshRenderer` draws a skinned model, makes a character
+that can go limp. Its clips play until it is told to fall; then its body ("A body from a
+skeleton") takes over from the pose it was in, every part with the speed its bones had. It
+lands, comes to rest, goes to sleep, and gets up where it lies, by a clip for the side it
+lies on. 3D only.
+
+```lua
+local hit = zigame.physics.raycast(muzzle, aim, 100)
+if hit and hit.ragdoll then
+  -- hit.bone "LeftUpperArm", hit.region "left arm", hit.part 10
+  zigame.ragdoll.fall(hit.entity, { x = aim.x * 90, y = 20, z = aim.z * 90 }, hit.part, hit.point)
+end
+```
+
+It needs nothing else: put it on the model, name the get-up clips if there are any, and set
+`get_up_after`. Without a body file one is fitted as the model loads. The ground has to be solid
+(`RigidBody` with `motion` static and a `Collider`, a `Terrain`, a `Planet`): `zigame check` says
+when nothing in the scene is.
+
+| Field | What it says |
+| --- | --- |
+| `body` | the body's file; empty: the one beside the model, or one fitted |
+| `state` | `animated`, `limp`, `getting_up`. Written by a scene, a script or an agent it is an order: a scene can start with someone lying |
+| `get_up_after` | seconds it lies still before it gets up by itself; 0: when told |
+| `knock_down` | the push that knocks it over, as the speed it gives the whole body, m/s (2: a hard shove). 0: no push does |
+| `rock`, `recover` | how far a lighter push rocks what it hits (0: not at all), and the seconds until it is back in its clip |
+| `loose` | bones that hang loose while its clips play: `LeftUpperArm`, `Tail 0.5` |
+| `from_back`, `from_front`, `from_left`, `from_right` | the clips that get up. A side with none takes the nearer of back and front; with none at all it rises without a clip |
+| `blend` | seconds from the pose it lies in to the clip's (more when an arm or a leg has far to go: none is swung faster than some 4 m/s), and from the clip's end to what plays after |
+| `stiffness` | how much of a part's own weight its limp joint holds: 0 a rag, 0.1 a sleeper, 1 stands stiff |
+| `hit_shapes` | while it plays its clips, rays meet its parts and say which bone, in place of its capsule |
+| `mass`, `layer` | the whole body's kilograms (0: what its file says); the collision layer it falls on (empty: its capsule's) |
+| `time`, `side`, `settled`, `position`, `rotation`, `joints` | how it lies now, kept by the engine, and why a save and a player who joins late find it lying where it lay |
+
+**What carries it** is the nearest of the entity itself and those above it with a
+`CharacterBody`, or with a `RigidBody` or a `NavAgent` right above a model; with none, the model itself.
+While the character is limp its capsule leaves the simulation and the entity follows the body:
+at the pelvis across the ground, its feet at the body's lowest point, facing as it did. So a
+camera, a health bar and a chasing enemy find it where it lies. Moving the carrier from a
+script moves the body with it. `move` and `jump` do nothing until it stands.
+
+**A character that plays its clips has no bodies**, and costs the simulation nothing.
+A ray or a sphere cast that comes near it works its pose out then, and tests each part.
+
+**Falling.** The bodies are made where the bones are drawn that very step. A joint that a
+clip holds past its range starts with that much range and loses it as the limb comes back;
+parts that overlap in the pose pass through each other until they are apart. A straight leg
+under the weight gives way at the knee, one a little sooner than the other, or a person let
+go of standing straight would stand on the bones of its legs. A push makes the part it hits at
+most 4 m/s faster: what is over goes on into the parts it hangs from, so a blow that throws the
+whole body doesn't tear one arm ahead of it.
+
+**Coming to rest.** Still means its parts no longer move against its pelvis and the pelvis
+no longer falls. The joints then stiffen over 0.4 s to what holds the pose, the body goes to
+sleep, and `settled` is written with every joint. It costs nothing more, and a push wakes it.
+
+**Getting up.** The side is the one that faces down. The character is placed where the clip's
+first pose lies over the body, head on head, on the ground that is there. With no room for its
+capsule to stand, there or a step beside it, it lies on and looks again four times a second:
+nobody is told until it does get up, `ragdoll_stats` says `no room to get up`, and a script reads
+`zigame.ragdoll.state(entity).no_room`. One without a capsule needs only the ground. The bodies
+go, the pose blends into the clip and the clip into what its `Animator` plays: `Animator` and
+`AnimationLayers` run on underneath through all of it and are never touched. Without a clip it
+goes from the pose it lies in straight to what they play, in as long as its farthest hand or
+foot needs.
+
+**Events**, about the carrier, with the model as `other` (`zigame.on(name, fn)`, and a
+`custom` reaction row): `ragdoll_hit` (a push that rocked it, `value` how hard), `ragdoll_fell`,
+`ragdoll_settled` (it went to sleep: one that gets up sooner never settles) and `ragdoll_up`,
+when its clips have it again.
+
+**A film has the last word.** While a time line moves the character or plays a clip of its own
+on it, it stands: `fall`, `push` and `get_up` answer `false`, and a push only rocks it. The film's
+own keys of `state` have it fall and get up (docs/STORY.md → "Somebody who falls").
+
+**What a game changes meanwhile.** Its weight, its layer and what carries it may change in the air
+or on the ground (a corpse on a layer of its own, a player destroyed while the model stays): the
+body goes on as it went, and one that lies still sleeps on, unless its new layer may let it through
+the floor. Another model, another body file or another size is another body, which takes the fall
+over from rest where the first one was.
+
+**See it.** `zigame ragdolls <dir> --seconds 3` and the tool `ragdoll_stats` list every one:
+how it lies, whether it lacks the room to get up, its body and weight, its clips, and why one
+can't fall. The debug layer `bodies` draws each body over its model. `zigame check` says it when
+there is no skeleton to fall with, a clip the model has not, a body file that is not there.
+
+**Limits.** A model drawn as no body can be plays its clips and falls once it can: one that its
+entity's negative scale mirrors (turn it round instead), a flat one, one far smaller or bigger
+than anything a simulation holds. Bones the model's own file mirrors are no such thing: they fall
+as the others do (docs/RENDERING.md → "Mirrored bones"), and so do bones it gives as matrices. A
+body with a bone whose matrix shears never falls, and `zigame check` names the bone. One on another:
+characters don't stop at a lying one, they walk through it.
+A world has room for 4,096 bodies, which are about 240 people of sixteen parts who fall at once. Of
+those that move, 12,288 may touch at once, and floors and walls have room of their own beside that. In
+a heap of more than about a hundred people more touch than that: some of their limbs pass through each
+other until they lie further apart, and nobody goes through the ground. The log says it once.
+Who is told to fall when no body is left goes on standing, the same ones on every machine of a match,
+and the log says that once too: take away some that lie before more fall.
+Two of the same history fall the same way to the last bit; a world loaded from a save with
+others in it solves in another order and does not.
+
+### A push that doesn't knock it over
+
+`zigame.ragdoll.push(entity, push, part, point)` pushes a character that plays its clips, and
+what comes of it is the push's own doing. One that gives the whole body `knock_down` m/s
+knocks it over, with every part as fast as it was. A lighter one rocks **the part it hit**: the
+arm swings out and back, the chest it hangs from gives a little, and in `recover` seconds it
+is in the clip again, whatever clip plays by then.
+
+```lua
+-- A shot: 8 kg m/s is a heavy rifle bullet. 110 throws a person of 55 kg off their feet.
+local hit = zigame.physics.raycast(muzzle, aim, 100)
+if hit and hit.ragdoll then
+  zigame.ragdoll.push(hit.entity, { x = aim.x * 8, y = aim.y * 8, z = aim.z * 8 }, hit.part, hit.point)
+end
+```
+
+Pushes add up while they are fresh (half a second), so a burst of shots that each only rock it
+can knock it over together. `zigame.physics.apply_impulse_at_point` on the character does the
+same to the part nearest the point.
+
+**What moves, and how far, is worked out from its body**: how heavy each part of the limb is,
+how the limb is bent, where on it the push lands. A joint does what the body file lets it: a
+knee doesn't give sideways, the hip above it does. The swing is laid over the clip and dies out
+on its own, so there is nothing in the simulation for it, nothing it can be stuck in, and it
+costs nothing until someone is hit. `rock` makes it wilder or calmer; 0 leaves the clip alone.
+
+Measured, a push of 0.5 m/s for the whole body on one limb: a person's hand goes 13 cm out, a
+fox's tail 16, both widest after 0.07 s and back in the clip after 0.6.
+
+### A limb that hangs loose
+
+`Ragdoll.loose` names bones that hang from the character while its clips play on: a broken arm
+(`LeftUpperArm`), a tail (`Tail`), a chain, two of them with a comma between. Each hangs with
+everything below it, on the joints its body file gives them, swings as the character runs,
+brushes the hip and the floor, and pushes a light crate away. A number makes it loose in part:
+`Tail 0.5` is held half way between where the clip has it and straight down, and lags behind a
+quick turn. Regions work as well as bones (`tail`, `left arm`). A push on what hangs moves it, and
+what is too much for it goes on into the part it hangs from, which rocks.
+
+Set it and clear it while playing, from a script or the inspector: the limb goes from where it
+is with the speed it had, and what is no longer named is back in the clip after `blend` seconds.
+Only a character with something loose has bodies. What hangs is met by no ray and by no
+character's capsule, and tells no script what it touches: a ray meets the pose that is drawn,
+as before. `zigame check` names a bone the model has not.
+
+### Standing by its own strength
+
+`ActiveRagdoll` ("Active ragdolls", below) beside a `Ragdoll` makes every part of the character a
+body, which does what its clips do by the strength of its joints. Nobody who only looks at it can
+tell: standing, walking and dashing it is where its clips had it a sixtieth of a second ago. But
+what touches it moves it. A crate that flies at it bounces off and leaves it swaying, a shove
+throws it off its stride and it catches itself, a swinging door takes its arm along.
+
+| `ActiveRagdoll` | On a skinned character |
+| --- | --- |
+| `strength` | how hard its joints follow the clip. A push that swings a person's hand 8 cm at 1 swings it 13 cm at 0.4, and its limbs start late; below 0.25 it can't hold itself up and goes down |
+| `balance` | how hard it is held over its feet, and how hard a push it takes: at 1 a person falls from one that gives them 2 m/s, at 0.5 from 1 |
+| `max_torque`, `frequency` | what one joint may use at least, N m (a heavy limb gets what it needs), and how fast it comes back to the clip, Hz |
+| `limp` | it goes down and stays down until it is off again |
+
+It falls as `Ragdoll` says, and gets up the same way, on its own strength again. What throws it is
+its balance and not `knock_down`: where its weight would come to a stop, counted from its
+feet. Its capsule still says where it is, so `move`, `jump`, stairs and platforms are as they
+were, and nobody is thrown by their own dash. Its feet go where the clips put them, and its legs
+meet only what moves: the ground holds up the capsule. `loose` works beside it.
+
+Every such character is a body per part, awake all the time. Use it for the one in front of the
+camera, and pushes that rock for a crowd.
+
 ## The physics kit
 
 the parts for a physics game: the
@@ -628,7 +882,7 @@ every scene load:
 
 | Component | Engines | On | Runtime state (never saved) |
 | --- | --- | --- | --- |
-| `ActiveRagdoll` | 3D | a ragdoll's root | the pose, the pelvis height, the balance target |
+| `ActiveRagdoll` | 3D | a ragdoll's root, or a skinned character with a `Ragdoll` | the pose, the pelvis height, the balance target |
 | `Grab` | 3D | a ragdoll's hand (a forearm) | what it holds |
 | `Breakable` | both | a body with a mesh | broken, the hit's impulse |
 | `Rope` | both (measured in 3D) | the hook | the links, how many are out, the slack |
@@ -648,15 +902,18 @@ order, entity ids sorted, so two saves of one simulation are the same bytes). It
 a file format: it lives in memory between a save and a restore in one process, and a
 state from another engine or another body set is refused as `StateMismatch` with
 nothing touched. So is one from an older layout: `state.version` goes up with every
-change after the header (5 since the ground's chunks and, in 2D, the forces waiting for the
-next step joined it), so a peer on an older build is refused rather than misread
+change after the header (6 since the bodies of skinned characters joined it: one that lies,
+a loose limb, one that stands by its strength; 5 since the ground's chunks and, in 2D, the
+forces waiting for the next step), so a peer on an older build is refused rather than misread
 (`review_phys_p8`).
 
 - **3D**: Jolt's own `PhysicsSystem::SaveState`/`RestoreState` over a
   `StateRecorderImpl` (`JPC_ZG_*` in zigame's C glue) — every body, the contact cache,
   every constraint's impulses, the warm-start ratio — plus what `jolt_world.zig` keeps
   beside Jolt: each character's controller and requests, each joint's value and whether
-  it snapped, the pairs touching. **Bit for bit**: a run saved at frame 100, run on to
+  it snapped, the pairs touching, what each `Ragdoll` that lies or falls is made of, and the pushes
+  that wait for the next step.
+  **Bit for bit**: a run saved at frame 100, run on to
   200, restored and run to 200 again ends on the same world digest
   (`0xecc5516249044ec6` both times, a 1035-byte state).
 - **2D**: Box2D v3 has no state recorder, so the state is every body's transform,
@@ -689,7 +946,8 @@ holds none: the world is empty again then, and what is kept beside it starts ane
 **To the bit.** From there the world steps to the same floats, contacts and events as one
 that never went anywhere (`rewind_tests.zig`: the same story told to two worlds, one of
 which hears wrong versions of it first, for up to eight ticks at a time; bodies, joints,
-ropes, characters, a car, a doll, water, meshes and height fields).
+ropes, characters, a car, a doll, water, meshes and height fields; `net/rollback_fall_tests.zig` does it
+to characters that are rocked, shot down, lifted and on their way up).
 
 - **3D**: Jolt cannot save which bodies there are, so its whole world is saved as memory.
   All it allocates, and the tables `jolt_world.zig` keeps beside it, come from one block at
@@ -709,10 +967,17 @@ ropes, characters, a car, a doll, water, meshes and height fields).
   as before, but no tick of it can be saved whole any more (`outgrown`): the match plays on,
   its guesses stand, and `net_status` says why.
 
-A save of a match with 200 bodies (the world and the scripts with them) is 2.4 MB and takes 0.4 ms
-in 3D, 0.5 MB and 0.3 ms in 2D; going back takes 0.7 ms and 0.2 ms at most (a release build, the
-best of three runs). In 3D 2 MB of it is what an empty Jolt world holds. A world nobody asks to go
-back uses none of this: it allocates from Jolt's ordinary heap and costs nothing more.
+A save of a small match in 3D (34 bodies, the world and the scripts with them) is 0.4 MB and takes
+0.2 ms, and going back 0.3 ms at most (a release build); 0.3 MB of it is what an empty Jolt world
+holds. With 60 people on the ground in one heap it is 3.5 MB and 1 ms, with 150 of them 8.4 MB and
+2.3 ms. In 2D a match with 200 bodies is 0.5 MB and takes 0.3 ms. A world nobody asks to go back uses
+none of this: it allocates from Jolt's ordinary heap and costs nothing more.
+
+- **Room for contacts costs nothing until something touches.** Such a world has the same room as any
+  other, and a save leaves out what is empty of the tables the contacts stand in
+  (`JoltWorld.idleRoom`, `StateBlock.saveWithout`): 8 MB of them in a quiet match. Jolt fills
+  those from the front and writes an entry before it reads it, so nothing depends on what stands in the
+  rest. A contact that is there takes 120 to 230 bytes of a save.
 
 ### A trial
 
@@ -752,6 +1017,10 @@ had: the answer says `"not_taken_back": ["the bodies' speeds"]`.
 `ops/lua_take_back_twin_tests.zig` does it with whole games, each call alone and in random mixes.
 
 ### Active ragdolls
+
+On a skinned character with a `Ragdoll` the same component makes it
+[stand by its own strength](#standing-by-its-own-strength), playing its clips. This is about
+the doll of boxes:
 
 `ActiveRagdoll` on a ragdoll's root (`make_ragdoll`'s entity, or any entity whose
 children are jointed bodies) turns every joint under it into a torque-limited position
@@ -888,6 +1157,9 @@ contacts. The client's own ragdoll is simulated with the full kit and corrected 
 `PhysicsWorld.shiftBody` — moving every part by the same step, keeping rotation and velocity
 (both engines) — never by a velocity: friction takes part of a velocity during the step, and
 Knockabout's corrections were 43 cm that way instead of 3 (`net/gate26_tests.zig`).
+
+A skinned character with a `Ragdoll` falls, lies and gets up as the host's does, in the same
+place, on every machine: docs/NETWORKING.md → "Characters that fall".
 
 ## Where physics runs in a frame
 
@@ -1119,6 +1391,12 @@ and characters never sleep, so a pickup, a kill volume and a standing player are
 never affected; this only bites a script that counts contacts between two solid
 bodies.
 
+**A character that falls is one thing all the while** (`jolt_touches.zig`). Its capsule goes and
+sixteen parts come, and back again as it gets up, but a zone it fell in never hears that it left
+and came: `began` once, with the first of it that touches, and `began == false` once, when none
+of it does any more. It touches on while it sleeps, unlike a crate, so a kill volume or a counter
+has it for as long as it lies there. A character without a capsule is in a zone only while it lies.
+
 ### `overlaps`
 
 `zigame.physics.overlaps(a, b)` answers the same question a `collision` event carries,
@@ -1131,7 +1409,8 @@ end
 ```
 
 It is the set of contacts you were told about minus the ones you were told ended, so
-it inherits the sleep rule above. The question is symmetric: `overlaps(a, b)` and
+it inherits the rules above: a crate that sleeps overlaps nothing, one who lies still
+does. The question is symmetric: `overlaps(a, b)` and
 `overlaps(b, a)` are the same.
 
 ## Queries
@@ -1192,7 +1471,7 @@ per-component binding code exists, and none is needed.
 | `zigame.physics.set_velocity(entity, {x, y, z})` | `true` if it reached a dynamic body or a character |
 | `zigame.physics.get_velocity(entity)` | `{x, y, z}` or `nil` |
 | `zigame.physics.velocity(entity)` | the same call under the name a character wants |
-| `zigame.physics.raycast(origin, direction, max_distance)` | `{entity, point, normal, distance}` or `nil` |
+| `zigame.physics.raycast(origin, direction, max_distance)` | `{entity, point, normal, distance}` or `nil`; on a character that can fall also `{ragdoll, part, bone, region}` |
 | `zigame.physics.move(entity, {x, y, z})` | `true` if it reached a `CharacterBody` |
 | `zigame.physics.jump(entity, speed)` | `true` if it reached a `CharacterBody` |
 | `zigame.physics.is_grounded(entity)` | `true`/`false`, or `nil` for something that is not a character |
@@ -1313,7 +1592,13 @@ ReleaseFast and the browser build all land on `0xe6953ecdb87bcd6c` (3D) and
 `0x41fa82d72912f9bd` (2D). The guard is real: with `-ffp-contract=off` taken out of
 the native Jolt build the 3D hash became `0x58c9c4af13091ae8` and the test failed. A
 Jolt/Box2D bump moves the hash everywhere at once — re-pin from the native run's
-message and confirm `web-test` agrees.
+message and confirm `web-test` agrees. Characters that fall are pinned there too, step by
+step: one that is pushed and swings back into its clip, two that fall over each other, lie
+and get up, one that keeps its feet by its own strength, on bodies fitted to them. **What a
+step works out itself is additions, multiplications, divisions and roots**, which every
+machine rounds alike. How a C library rounds the last bit of `exp`, `sin` or `log10` is its
+own business, so a character's step asks none: it takes `math/steady.zig` and `zmath`'s
+sines. (Linux's and the browser's agreed on each of 20,000 numbers; no other was tried.)
 
 ### A reset world is a fresh world
 
@@ -1702,7 +1987,9 @@ what grows on it, `ops/solid_growth_ops.zig`, sets a **ground hook** (`PhysicsWo
   it in of its way and of its speed. Where the ground or another body is in its way there, it is back
   where it was before the step, and so is a character. What a joint holds in its place, a door on the
   world or on a post, is stopped where it was: set aside, its hinge would pull it in again in every step.
-  What comes out of the ground is let go. For a
+  What comes out of the ground is let go. A limb of
+  one who falls is a body like any other here, but joints hold it: it is put back where it was before the
+  step, without its speed into the ground, and its joints bring it along. For a
   character it is the middle of the ball it stands on that counts: what touches a capsule above that
   pushes it aside, never up, and it would be stuck in the ground to the waist. A body whose collider is a
   `mesh` has no inside and falls through, as it does through every mesh.
@@ -1830,9 +2117,9 @@ Both 3D (Jolt) and 2D (Box2D) expose the same query and dynamics surface through
   the closest hits (the lower entity first at the same distance) and the lowest entities, in
   both engines, never the first ones a tree visited. Box2D sees every hit and keeps the best
   (`keepLowest`, `closerHit` in `box2d_world.zig`); Jolt's glue sorts all hits before its cap
-  (the closest 64 rays, the lowest 256 body ids for an overlap) and `jolt_world.zig` keeps
-  the lowest entities among them, so past 256 overlapping bodies the bodies considered are
-  the lowest body ids. Tests: `review_phys_p6_*`.
+  the closest 64 rays, an overlap answers every body there is, sixteen for one who lies, and
+  `jolt_world.zig` keeps the lowest entities among them. Tests: `review_phys_p6_*`,
+  `ragdoll_crowd_tests.zig`.
 - **Forces, torques, angular velocity, gravity, and teleport:** `apply_force`, `apply_force_at_point`, `apply_impulse_at_point`, `apply_torque`, `apply_angular_impulse`, `set_angular_velocity`, `angular_velocity`, `gravity`, `set_gravity`, `teleport`, and `break_now` (plus `zigame.ragdoll.state` and `zigame.ragdoll.held`). Mid-play `RigidBody.mass` edits retune mass/inertia and wake sleeping bodies in both engines.
 - **Continuous Collision Detection (`RigidBody.ccd`):** Enables swept motion (`LinearCast` in Jolt, `isBullet` in Box2D) to stop fast projectiles tunnelling through thin walls.
 - **Character walls, ceilings, triggers, and one-way platforms:** Both backends track steep wall contacts (`PhysicsWorld.wallInfo` / `zigame.physics.wall`), skip triggers on character probes, pass upward through `Collider.one_way` platforms and land on top, support `shiftBody` on `CharacterBody`, and enforce ceiling collisions and dynamic crate pushing in 2D. `PlayerController` reads the simulation's gravity for jump height and tilts a direct child `Camera` by `pitch` in `first_person` mode.
@@ -1864,7 +2151,17 @@ body (`false`, `nil`, no hits):
   says so once a play. What has to be faster than that is a raycast, not a body;
 - a `Transform` with a NaN or an infinity in it is no place: a body the entity has stays where it
   is, and a new one is made once there is a place for it; the log says so once a play. A body is
-  put no farther out than 1e14 m on any axis (`types.farthest`).
+  put no farther out than 1e14 m on any axis (`types.farthest`);
+- a character that falls takes its place and its last push from its `Ragdoll`, where a scene
+  file or another machine may have written anything: each number is held to ±1e6, and one
+  drawn at a place or a size past that has no body;
+- a clip with a key that is no number, or is past those ±1e6, plays as it did; a body that
+  falls out of such a pose starts from how the model stands at rest;
+- a model with flesh or bones past 1e9 of its own units, or with bones that hang from each
+  other in a circle, has no skeleton to make a body from: `zigame check` says that it never
+  falls, and `ragdoll_stats` why;
+- a character given another model by a script is its capsule to a ray until the next step,
+  which makes the new one's body.
 
 Jolt's C glue (`JoltPhysicsC_Zigame.cpp`, the query functions) applies the same rules
 again for any other caller. `src/physics/review_phys_tests.zig` swaps in counting assert
@@ -1899,10 +2196,8 @@ The limits that can be measured are, in `src/physics/limits_tests.zig`.
   and a `CharacterBody` does not float (it is driven, not simulated).
 - **`make_ragdoll` has no button** — its editor door is the `/make_ragdoll` chat
   command, not a menu item or a drag from a palette.
-- **Ragdolls from a skeleton.** The ragdoll is built from primitives in a fixed
-  humanoid layout; one body per bone of a skinned glTF, posed from the animation
-  and handed to physics when it goes limp (Jolt's `Ragdoll` + `SkeletonMapper`,
-  already compiled), is not built.
+- **`Ragdoll` in 2D**: a skinned character falls in 3D projects only, and no one stops at a
+  character that lies on the ground: they walk through it.
 - **The kit in 2D**: `ActiveRagdoll` and `Grab` are driven in the Jolt backend only —
   in a 2D project they do nothing (and nothing says so yet); a rope builds there from
   the same joints and holds its crate, but only the 3D one's swing is measured; a 2D

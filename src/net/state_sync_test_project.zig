@@ -247,6 +247,18 @@ fn place(spec: Spec, columns: usize, index: usize, step: i32, z: f32) [2]f32 {
     return .{ @floatFromInt(@as(i32, @intCast(index)) * step - step), z };
 }
 
+/// How many entities of `session` are called `name`: a script tells a test of
+/// something by an entity of that name.
+pub fn countNamed(session: *const ops_mod.Session, name: []const u8) u32 {
+    var count: u32 = 0;
+    var entities = session.world.entityIterator();
+    while (entities.next()) |entity| {
+        const found = session.world.getName(entity) orelse continue;
+        if (std.mem.eql(u8, found, name)) count += 1;
+    }
+    return count;
+}
+
 fn addToManifest(root: []const u8, keys: []const u8) !void {
     const path = try std.fs.path.join(allocator, &.{ root, "project.json" });
     defer allocator.free(path);

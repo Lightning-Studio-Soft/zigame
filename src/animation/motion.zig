@@ -194,7 +194,7 @@ pub fn evaluatePose(allocator: Allocator, model: *const gltf.Model, recipe: *con
 fn sampleLayer(pose: *Pose, model: *const gltf.Model, recipe: *const Recipe, layer: Layer) void {
     const clip = &model.animations[layer.clip];
     pose.sample(clip, layer.time);
-    if (recipe.root != no_root) root_motion.strip(pose.translations, model, clip, recipe.root, layer.time);
+    if (recipe.root != no_root and pose.follows(clip, recipe.root)) root_motion.strip(pose.translations, model, clip, recipe.root, layer.time);
 }
 
 /// The joint matrices of `skin` for `recipe` — `animator.evaluateSkin`'s

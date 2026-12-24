@@ -262,6 +262,15 @@ pub fn applyShift(world: *World, cells: Cells, cell: f32) void {
             }
         }
     }
+    // A character that lies says where in the world (docs/PHYSICS.md -> "A
+    // character that falls").
+    for (world.entitiesWith(components.Ragdoll)) |entity| {
+        const ragdoll = world.getComponentMut(entity, components.Ragdoll) orelse continue;
+        if (ragdoll.state == .animated) continue;
+        var position: [4]f32 = ragdoll.position;
+        for (0..3) |axis| position[axis] = shifted(position[axis], cells[axis], cell);
+        ragdoll.position = position;
+    }
     for (world.entitiesWith(components.ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, components.ParticleEmitter) orelse continue;
         if (emitter.local_space) continue;

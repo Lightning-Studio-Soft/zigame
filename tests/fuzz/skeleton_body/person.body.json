@@ -1,0 +1,12 @@
+{
+  "parts": [
+    {"bone":"Hips","shape":"box","from":[0, 0.93, 0],"to":[0, 1.12, 0],"width":0.28,"depth":0.18,"mass":7.57},
+    {"bone":"Head","shape":"sphere","from":[0, 1.7, 0.02],"radius":0.11,"mass":5,"axis":[-1, 0, 0],"bend":[-40, 40],"side":[-30, 30],"twist":[-60, 60]},
+    {"bone":"LeftThigh","from":[0.1, 0.92, 0],"to":[0.1, 0.53, 0],"radius":0.06,"mass":5.35,"axis":[-1, 0, 0],"bend":[-25, 100],"side":[-35, 35],"twist":[-25, 25]},
+    {"bone":"LeftShin","from":[0.1, 0.5, 0],"to":[0.1, 0.1, 0],"radius":0.05,"mass":3,"bend":[0, 140]},
+    {"bone":"Tail1","from":[0, 1, -0.2],"to":[0, 1, -0.4],"radius":0.03,"mass":0.6,"bend":[-30, 30],"side":[-30, 30]}
+  ],
+  "ignore": [
+    {"part":"Head","other":"LeftThigh"}
+  ]
+}

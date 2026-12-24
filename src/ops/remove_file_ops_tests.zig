@@ -441,6 +441,39 @@ test "a sound's settings, recipe and credit go with it, and come back with it" {
     try expectEqualStrings(credits, try fixture.read("credits.json"));
 }
 
+test "a character's body, its poses and the clips it borrows go with its model, but not a body another falls with" {
+    var fixture = try Fixture.init(true);
+    defer fixture.deinit();
+    const hero = "assets/models/hero.glb";
+    const own = [_][]const u8{ hero ++ ".body.json", hero ++ ".clips.json", hero ++ ".import.json", hero ++ ".poses.json" };
+    try fixture.write(hero, "glTF");
+    try fixture.write("assets/models/twin.glb", "glTF");
+    for (own) |file| try fixture.write(file, "{}");
+    try fixture.checkpoint("the hero, his twin and all that is beside him");
+    // Alone each of them is the model's.
+    for (own) |file| try fixture.expectStays(file, "is used by " ++ hero);
+
+    const twin = "{\"zigame_scene\": 1, \"entities\": [{\"id\": 1, \"name\": \"Twin\", \"components\": {\"MeshRenderer\": {\"mesh\": \"assets/models/twin.glb\"}, \"Ragdoll\": {\"body\": \"" ++ own[0] ++ "\"}}}]}";
+    try fixture.write("scenes/twin.json", twin);
+    const first = try fixture.remove(hero);
+    try expectEqualStrings("", first.refused);
+    try expectEqual(own.len - 1, first.with.len);
+    try expect(fixture.session.project.exists(own[0]));
+    for (own[1..]) |file| try expect(!fixture.session.project.exists(file));
+    try fixture.expectStays(own[0], own[0] ++ " is used by scenes/twin.json (Twin)");
+
+    try fixture.checkpoint("tidied");
+    try fixture.undo();
+    try fixture.write("scenes/twin.json", "{\"zigame_scene\": 1, \"entities\": []}");
+    const second = try fixture.remove(hero);
+    try expectEqualStrings("", second.refused);
+    for (own) |file| {
+        errdefer std.debug.print("{s} did not go with it\n", .{file});
+        try expect(!fixture.session.project.exists(file));
+    }
+    try expectEqual(own.len, second.with.len);
+}
+
 test "what is outside, the person's, or zigame's own stays, whoever uses it" {
     var fixture = try Fixture.init(true);
     defer fixture.deinit();

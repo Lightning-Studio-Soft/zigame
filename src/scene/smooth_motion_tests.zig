@@ -8,8 +8,10 @@ const component_meta = @import("../ecs/component_meta.zig");
 const hierarchy = @import("hierarchy.zig");
 const world_matrices = @import("world_matrices.zig");
 const smooth_motion = @import("smooth_motion.zig");
+const body_pose = @import("../animation/body_pose.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
+const BodyPose = body_pose.BodyPose;
 const World = world_mod.World;
 const Entity = world_mod.Entity;
 const Pose = smooth_motion.Pose;
@@ -421,6 +423,80 @@ test "a layer's clock is drawn between the step's two ends, row by row, and a ne
     // A character with no layers has nothing to sample.
     const plain = try animated(&world, "Run");
     try expect(!motion.presentation(0.5).?.layers(plain, &.{}, &shown));
+}
+
+// ─── A body the physics lays (animation/body_pose.zig) ──────────────────────
+
+fn lying(pelvis: [3]f32, turn: math.Quat) BodyPose {
+    var body = BodyPose{ .count = 1, .hold = .limp, .placed = 1, .pelvis = pelvis };
+    body.shares[0] = 1;
+    body.turns[0] = turn;
+    return body;
+}
+
+/// Where the frame draws the pelvis, for an entity drawn as it stands.
+fn pelvisDrawn(motion: *const smooth_motion.Motion, world: *const World, entity: Entity, alpha: f32) ![3]f32 {
+    const live = world.getComponent(entity, BodyPose) orelse return error.TestUnexpectedResult;
+    const matrix = hierarchy.worldMatrix(world, entity);
+    var shown = live.*;
+    _ = motion.presentation(alpha).?.body(entity, live, matrix, &shown);
+    const laid = body_pose.Laid{ .body = shown, .matrix = matrix };
+    const found = laid.pelvisAt();
+    return .{ found[0], found[1], found[2] };
+}
+
+test "a body is drawn between the step's two poses where they were in the world, though its entity jumped" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    const fallen = try spawn(&world, at(0, 0, 0), null);
+    try world.setComponent(fallen, BodyPose, lying(.{ 0, 1, 0 }, math.qidentity));
+    motion.beginStep(&world);
+    // It gets up two metres on: the entity goes there at once, the body stays.
+    place(&world, fallen, at(2, 0, 0));
+    try world.setComponent(fallen, BodyPose, lying(.{ -2, 0.8, 0.1 }, math.qidentity));
+    motion.endStep(&world);
+    const quarter = try pelvisDrawn(&motion, &world, fallen, 0.25);
+    try expectApprox(@as(f32, 0), quarter[0], 1e-5);
+    try expectApprox(@as(f32, 0.95), quarter[1], 1e-5);
+    try expectApprox(@as(f32, 0.025), quarter[2], 1e-5);
+
+    // Written since the step: drawn as written.
+    try world.setComponent(fallen, BodyPose, lying(.{ 5, 5, 5 }, math.qidentity));
+    var shown: BodyPose = undefined;
+    const live = world.getComponent(fallen, BodyPose).?;
+    try expect(!motion.presentation(0.5).?.body(fallen, live, hierarchy.worldMatrix(&world, fallen), &shown));
+}
+
+test "the step in which a character falls begins in the pose its clips had" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    const fallen = try spawn(&world, at(3, 0, 0), null);
+    motion.beginStep(&world);
+    try world.setComponent(fallen, body_pose.Began, .{ .laid = .{ .body = lying(.{ 0, 1, 0 }, math.qidentity), .matrix = hierarchy.worldMatrix(&world, fallen) } });
+    try world.setComponent(fallen, BodyPose, lying(.{ 0, 0.9, 0 }, math.qidentity));
+    motion.endStep(&world);
+    const half = try pelvisDrawn(&motion, &world, fallen, 0.5);
+    try expectApprox(@as(f32, 3), half[0], 1e-5);
+    try expectApprox(@as(f32, 0.95), half[1], 1e-5);
+}
+
+test "a body put elsewhere is drawn there at once" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    const fallen = try spawn(&world, at(600, 0, 0), null);
+    try world.setComponent(fallen, BodyPose, lying(.{ 0, 0.2, 0 }, math.qidentity));
+    motion.beginStep(&world);
+    // The floating origin moved the whole world.
+    place(&world, fallen, at(600 - 512, 0, 0));
+    try world.setComponent(fallen, BodyPose, lying(.{ 0, 0.19, 0 }, math.qidentity));
+    motion.endStep(&world);
+    try std.testing.expectEqual([3]f32{ 600 - 512, 0.19, 0 }, try pelvisDrawn(&motion, &world, fallen, 0.25));
 }
 
 test "through a long random run, a step's record is what comparing the whole world would decide" {

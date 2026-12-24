@@ -233,12 +233,17 @@ pub fn recentreOrigin(session: *Session) void {
             const spin = if (keeps_spin) simulation.getAngularVelocity(entity) else null;
             speeds.append(session.allocator, .{ .entity = entity, .velocity = velocity, .spin = spin }) catch break;
         }
+        // Whoever fell is found lying where it was, going as fast as it did.
+        const fallen = simulation.keepFallen(session.allocator, &session.world) catch &.{};
+        defer session.allocator.free(fallen);
         simulation.reset();
+        simulation.useModels(&session.animation_library);
         simulation.sync(&session.world);
         for (speeds.items) |speed| {
             _ = simulation.setVelocity(speed.entity, speed.velocity);
             if (speed.spin) |spin| _ = simulation.setAngularVelocity(speed.entity, spin);
         }
+        simulation.restoreFallen(fallen);
         session.procgen.bodies_stale = true;
         takeReset(session);
         height_terrain_ops.tick(session);
@@ -277,11 +282,14 @@ pub fn noteFilesOrigin(session: *Session) void {
     session.procgen.files_origin = floating_origin.placeOf(&session.world) orelse .{};
 }
 
-/// Whether this project's sky keeps its height over the land when the origin moves: told to the
-/// world, which is all that a renderer sees. As a run begins, and whenever another world takes the
-/// session's place.
+/// Whether this project's sky keeps its height over the land when the origin moves, its feet are
+/// planted on any leg, and a script's overlap finds everybody: told to the world, which is all that
+/// a renderer or a script sees. As a run begins, and whenever another world takes the session's place.
 pub fn tellSky(session: *Session) void {
-    session.world.sky_follows_origin = behaviour.of(session.project.manifest()).sky_follows_origin;
+    const does = behaviour.of(session.project.manifest());
+    session.world.sky_follows_origin = does.sky_follows_origin;
+    session.world.plants_every_leg = does.plant_every_leg;
+    session.world.overlaps_find_all = does.overlaps_find_all;
 }
 
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating

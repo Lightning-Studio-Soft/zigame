@@ -255,6 +255,11 @@ pub const Mailbox = struct {
         limb_stats: struct { allocator: Allocator, result: api.Error!api.LimbStats = undefined },
         nav_report: struct { allocator: Allocator, request: api.NavReportRequest, result: api.Error!api.NavReport = undefined },
         nav_route: struct { allocator: Allocator, request: api.NavRouteRequest, result: api.Error!api.NavRoute = undefined },
+        ragdoll_stats: struct { allocator: Allocator, result: api.Error!api.RagdollStats = undefined },
+        pose_bones: struct { allocator: Allocator, request: api.PoseBonesRequest, result: api.Error!api.PoseBonesReport = undefined },
+        borrow_clips: struct { allocator: Allocator, request: api.BorrowClipsRequest, result: api.Error!api.BorrowClipsReport = undefined },
+        make_body: struct { allocator: Allocator, request: api.MakeBodyRequest, result: api.Error!api.BodyReport = undefined },
+        get_body: struct { allocator: Allocator, request: api.GetBodyRequest, result: api.Error!api.BodyReport = undefined },
         crowd_spawn: struct { request: api.CrowdSpawnRequest, result: api.Error!api.CrowdSpawnResult = undefined },
         crowd_damage: struct { request: api.CrowdDamageRequest, result: api.Error!api.CrowdDamageResult = undefined },
         crowd_query: struct { allocator: Allocator, request: api.CrowdQueryRequest, result: api.Error!api.CrowdQueryResult = undefined },
@@ -676,6 +681,11 @@ pub const Mailbox = struct {
             .limb_stats => |*call| call.result = self.direct.limbStats(call.allocator),
             .nav_report => |*call| call.result = self.direct.navReport(call.allocator, call.request),
             .nav_route => |*call| call.result = self.direct.navRoute(call.allocator, call.request),
+            .ragdoll_stats => |*call| call.result = self.direct.ragdollStats(call.allocator),
+            .pose_bones => |*call| call.result = self.direct.poseBones(call.allocator, call.request),
+            .borrow_clips => |*call| call.result = self.direct.borrowClips(call.allocator, call.request),
+            .make_body => |*call| call.result = self.direct.makeBody(call.allocator, call.request),
+            .get_body => |*call| call.result = self.direct.getBody(call.allocator, call.request),
             .crowd_spawn => |*call| call.result = self.direct.crowdSpawn(call.request),
             .crowd_damage => |*call| call.result = self.direct.crowdDamage(call.request),
             .crowd_query => |*call| call.result = self.direct.crowdQuery(call.allocator, call.request),
@@ -910,6 +920,11 @@ pub const Mailbox = struct {
         .limbStats = proxyLimbStats,
         .navReport = proxyNavReport,
         .navRoute = proxyNavRoute,
+        .ragdollStats = proxyRagdollStats,
+        .poseBones = proxyPoseBones,
+        .borrowClips = proxyBorrowClips,
+        .makeBody = proxyMakeBody,
+        .getBody = proxyGetBody,
         .crowdSpawn = proxyCrowdSpawn,
         .crowdDamage = proxyCrowdDamage,
         .crowdQuery = proxyCrowdQuery,
@@ -2055,6 +2070,36 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .animation_graph = .{ .allocator = allocator, .request = graph } } };
         from(ctx).submit(&request);
         return request.call.animation_graph.result;
+    }
+
+    fn proxyMakeBody(ctx: *anyopaque, allocator: Allocator, make: api.MakeBodyRequest) api.Error!api.BodyReport {
+        var request = Request{ .call = .{ .make_body = .{ .allocator = allocator, .request = make } } };
+        from(ctx).submit(&request);
+        return request.call.make_body.result;
+    }
+
+    fn proxyGetBody(ctx: *anyopaque, allocator: Allocator, get: api.GetBodyRequest) api.Error!api.BodyReport {
+        var request = Request{ .call = .{ .get_body = .{ .allocator = allocator, .request = get } } };
+        from(ctx).submit(&request);
+        return request.call.get_body.result;
+    }
+
+    fn proxyRagdollStats(ctx: *anyopaque, allocator: Allocator) api.Error!api.RagdollStats {
+        var request = Request{ .call = .{ .ragdoll_stats = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.ragdoll_stats.result;
+    }
+
+    fn proxyPoseBones(ctx: *anyopaque, allocator: Allocator, pose: api.PoseBonesRequest) api.Error!api.PoseBonesReport {
+        var request = Request{ .call = .{ .pose_bones = .{ .allocator = allocator, .request = pose } } };
+        from(ctx).submit(&request);
+        return request.call.pose_bones.result;
+    }
+
+    fn proxyBorrowClips(ctx: *anyopaque, allocator: Allocator, borrow: api.BorrowClipsRequest) api.Error!api.BorrowClipsReport {
+        var request = Request{ .call = .{ .borrow_clips = .{ .allocator = allocator, .request = borrow } } };
+        from(ctx).submit(&request);
+        return request.call.borrow_clips.result;
     }
 
     fn proxyLimbStats(ctx: *anyopaque, allocator: Allocator) api.Error!api.LimbStats {

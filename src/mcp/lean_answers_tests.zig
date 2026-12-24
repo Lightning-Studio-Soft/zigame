@@ -18,6 +18,7 @@ const ops_mod = @import("../ops/ops.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const art_styles = @import("../project/art_styles.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const figures = @import("../animation/figure_fixture.zig");
 const frame_report_fixture = @import("../ops/frame_report_fixture.zig");
 const perf_mod = @import("../harness/perf.zig");
 const lag_comp = @import("../net/lag_comp.zig");
@@ -838,6 +839,70 @@ test "nav_report answers 120 agents who are cut off as a page and a count, and o
     @import("../ops/log_buffer.zig").push(.err, "nav_report: the entity has no NavAgent");
     const refused = try fixture.call("nav_report", "{\"entity\":1}");
     try expect(refused.failed and contains(refused.text, "the entity has no NavAgent"));
+}
+
+test "ragdoll_stats answers sixty characters as a page and a count, and every row through a filter or detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    for (0..60) |index| {
+        const name = try std.fmt.allocPrint(fixture.arena(), "Guard {d}", .{index + 1});
+        const guard = try fixture.session.ops().spawn(.{ .name = name, .components_json = "{\"Transform\":{},\"CharacterBody\":{}}" });
+        _ = try fixture.session.ops().spawn(.{ .name = "Model", .parent = guard, .components_json = "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"assets/guard.glb\"},\"Ragdoll\":{}}" });
+    }
+    const lean = try fixture.call("ragdoll_stats", "{}");
+    try holdsBudget("ragdoll_stats", lean.text, answer_budget.ceiling);
+    const page = try fixture.json(lean.text);
+    try expectEqual(@as(i64, 60), integer(page, "total"));
+    const shown = rows(page, "ragdolls");
+    try expect(shown.len >= 8 and shown.len < 60);
+    try expectEqual(@as(i64, @intCast(60 - shown.len)), integer(page, "more"));
+
+    const everything = try fixture.json((try fixture.call("ragdoll_stats", "{\"detail\":true}")).text);
+    try expectEqual(@as(usize, 60), rows(everything, "ragdolls").len);
+    // A filter narrows by the name of what carries it, too.
+    const one = try fixture.json((try fixture.call("ragdoll_stats", "{\"filter\":\"guard 17\"}")).text);
+    try expectEqual(@as(i64, 1), integer(one, "matched"));
+    try expect(contains((try fixture.call("ragdoll_stats", "{\"filter\":\"guard 17\"}")).text, "does not load"));
+}
+
+test "borrow_clips answers two hundred borrowed clips as a page and a count, and every one with detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    try project.writeFile("assets/hero.glb", try figures.heroGlb(fixture.arena()));
+    try project.writeFile("assets/stocky.glb", try figures.stockyGlb(fixture.arena()));
+    var file: std.Io.Writer.Allocating = .init(fixture.arena());
+    try file.writer.writeAll("{\"assets/hero.glb\": {\"clips\": {");
+    for (0..200) |index| try file.writer.print("{s}\"Greeting number {d}\": \"Clap\"", .{ if (index > 0) ", " else "", index + 1 });
+    try file.writer.writeAll("}}}");
+    try project.writeFile("assets/stocky.glb.clips.json", file.written());
+
+    const lean = try fixture.call("borrow_clips", "{\"model\":\"assets/stocky.glb\"}");
+    try holdsBudget("borrow_clips", lean.text, answer_budget.ceiling);
+    try expect(contains(lean.text, "plays 200 clips of assets/hero.glb"));
+    try expect(contains(lean.text, "more (detail lists them)"));
+    const everything = try fixture.call("borrow_clips", "{\"model\":\"assets/stocky.glb\",\"detail\":true}");
+    try expect(contains(everything.text, "\"Greeting number 200\""));
+    try expect(contains(everything.text, "ball_r follows"));
+}
+
+test "pose_bones answers a hundred and twenty poses as a page and a count, and every one with detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    try project.writeFile("assets/hero.glb", try figures.heroGlb(fixture.arena()));
+    var file: std.Io.Writer.Allocating = .init(fixture.arena());
+    try file.writer.writeAll("{\"poses\": {");
+    for (0..120) |index| try file.writer.print("{s}\"Guard, sword at angle {d}\": {{\"Head\": [0, {d}, 0]}}", .{ if (index > 0) ", " else "", index + 1, index });
+    try file.writer.writeAll("}}");
+    try project.writeFile("assets/hero.glb.poses.json", file.written());
+    const guard = try fixture.session.ops().spawn(.{ .name = "Guard", .components_json = "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"assets/hero.glb\"}}" });
+
+    const lean = try fixture.call("pose_bones", try std.fmt.allocPrint(fixture.arena(), "{{\"entity\":{d}}}", .{guard}));
+    try holdsBudget("pose_bones", lean.text, answer_budget.ceiling);
+    try expect(contains(lean.text, "more (detail names them)"));
+    const everything = try fixture.call("pose_bones", try std.fmt.allocPrint(fixture.arena(), "{{\"entity\":{d},\"detail\":true}}", .{guard}));
+    try expect(contains(everything.text, "\"Guard, sword at angle 120\""));
 }
 
 test "who_is_told and judged_shots answer a match of sixteen within the ceiling, and a longer list on request" {

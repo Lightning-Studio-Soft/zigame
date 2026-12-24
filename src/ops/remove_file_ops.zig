@@ -77,17 +77,17 @@ fn remove(session: *Session, arena: Allocator, given: []const u8, by: Remover, r
 
     // The scenes as they are open: the thing that used it may be gone already,
     // and its file is saved with the turn.
-    const use = try usage.useOf(arena, &session.project, try scene_file_ops.openScenes(session, arena, false), path);
+    const open = try scene_file_ops.openScenes(session, arena, false);
+    const use = try usage.useOf(arena, &session.project, open, path);
     result.users = try use.lines(arena);
     // A Blender file that nothing names is kept only where it would be lost.
     if (use.times != 0 and use.how != .source) return try usedSentence(arena, path, &use, result.users);
 
-    var with: std.ArrayList([]const u8) = .empty;
-    for (files) |file| if (usage.describes(file, path) and session.project.exists(file)) try with.append(arena, file);
+    const with = try usage.goingWith(arena, &session.project, open, path, files);
     var credits = asset_ops.creditsWithout(session, path);
     defer if (credits) |*list| list.deinit();
 
-    keepFirst(session, arena, path, with.items, credits != null, by, result) catch |err| switch (err) {
+    keepFirst(session, arena, path, with, credits != null, by, result) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return try std.fmt.allocPrint(arena, "Git could not keep {s} as it is first (the log says why), so Undo could not bring it back.", .{path}),
     };
@@ -95,14 +95,14 @@ fn remove(session: *Session, arena: Allocator, given: []const u8, by: Remover, r
     std.Io.Dir.cwd().deleteFile(session.io, absolute) catch |err|
         return try std.fmt.allocPrint(arena, "{s} could not be deleted ({s}).", .{ path, @errorName(err) });
     result.bytes = stat.size;
-    result.with = with.items;
-    for (with.items) |file| {
+    result.with = with;
+    for (with) |file| {
         const beside = session.project.resolve(arena, file) catch return error.OutOfMemory;
         std.Io.Dir.cwd().deleteFile(session.io, beside) catch |err| log.warn("remove_file: {s} stays ({s})", .{ file, @errorName(err) });
     }
     if (credits) |*list| credits_mod.write(session.allocator, &session.project, list) catch |err|
         log.warn("remove_file: the credit of {s} stays ({s})", .{ path, @errorName(err) });
-    try letGo(session, arena, path, with.items);
+    try letGo(session, arena, path, with);
     log.info("removed {s} ({d} bytes): nothing used it", .{ path, stat.size });
     return null;
 }

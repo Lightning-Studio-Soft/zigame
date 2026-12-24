@@ -61,6 +61,7 @@ pub const DebugOverlay = struct {
             .world = &session.world,
             .physics = session.physics,
             .chunks = &session.procgen.registry,
+            .models = &session.animation_library,
             .toggles = toggles,
             .view = view,
             .net = session.netView(),
