@@ -41,7 +41,7 @@ tools/zig build test                          # the core tests: no graphics card
 tools/zig build test:all -Dtest-filter=name   # only the tests whose name has that word
 tools/zig build test:all                      # everything; needs a graphics card or a software one
 tools/zig fmt --check build.zig src/ game/ tools/
-tools/verify.sh                               # all of it, as we run it before a merge
+tools/verify.sh                               # all of it, as we run it before a release
 ```
 
 - **A fix comes with a test that fails without it.**
@@ -92,8 +92,8 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
 - CI answers in a few minutes, on Linux, with what your change asks for: the tests nearest it, zigame's
   build with the templates' play tests, and the compile for Windows and macOS; for a docs change, the
   docs checks ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)). Everything runs every night, on Linux,
-  Windows and a Mac: a change that fails there is fixed or taken back first thing. Running `test:all`
-  yourself is optional and finds such a failure sooner.
+  Windows and a Mac: a change that fails there is fixed or taken back first thing. There is no
+  need to run the whole `test:all` for a pull request; we run it before a release.
 - **A change to what a person sees shows it**: screenshots, before and after, taken from a scratch
   home with the example projects (`zigame screenshot`, or the pictures the UI tests write). Look at
   each one and blur or crop anything personal: a name, email, account, home folder, machine name, a
