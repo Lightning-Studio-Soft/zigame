@@ -3,7 +3,6 @@
 const std = @import("std");
 const edits_mod = @import("edits.zig");
 const EditSquares = @import("edit_squares.zig").EditSquares;
-const steady_memory = @import("../util/steady_memory.zig");
 
 const Edit = edits_mod.Edit;
 const allocator = std.testing.allocator;
@@ -99,7 +98,7 @@ test "edit_squares: without the memory for it there is no answer, and later ther
     while (true) : (fail_index += 1) {
         var squares = EditSquares.init(base, wide, reach);
         defer squares.deinit(allocator);
-        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index, .resize_fail_index = 0 });
         squares.follow(failing.allocator(), log[0..20]);
         squares.follow(failing.allocator(), &log);
         if (!failing.has_induced_failure) break;

@@ -68,6 +68,10 @@ fn zg_surface(in: VertexOut) -> Surface {
     s.screen_uv = in.clip_position.xy / vec2<f32>(scene.screen_width, scene.screen_height);
     s.clip_position = in.clip_position;
     s.receive_shadows = in.receive_shadows;
+    // `ambient_image_based` doesn't ask where it is (`probe_ambient`).
+    probe_own_nearer = probe_nearer(s.world_position, maps.dp_dx, maps.dp_dy);
+    probe_own_position = s.world_position + probe_own_nearer;
+    probe_own_face = s.normal;
     return s;
 }
 
@@ -118,8 +122,12 @@ fn direct_light(s: Surface) -> vec3<f32> {
 }
 
 /// The ambient light at `s`: the sky's irradiance with an Environment, the
-/// scene's flat ambient without one.
+/// scene's flat ambient without one, and what really arrives there from all
+/// around with bounced light on.
 fn ambient_light(s: Surface) -> vec3<f32> {
+    if (PROBE_LIT) {
+        return probe_matte(probe_light(s.world_position + probe_own_nearer, s.normal, s.normal, s.normal, false), s.normal);
+    }
     if (env_active()) {
         return sh_irradiance(s.normal) * env.lighting.y;
     }

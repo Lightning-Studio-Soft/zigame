@@ -241,7 +241,7 @@ A sign, road paint, a bullet hole or oil lies across bricks, steps or two crates
 
 A sky of one colour, of several, from a real photo, or one that goes from dawn to a night with moon and stars by itself, with the light it throws, fog, lamps and shadows. [Read more](RENDERING.md#environment)
 
-- **Where:** `/set_environment` noon, sunset or night changes the hour at once; ask for anything finer. There is no ray tracing.
+- **Where:** `/set_environment` noon, sunset or night changes the hour at once; ask for anything finer.
 - **Say:** “Make it a foggy evening with warm light in the windows.”
 
 ### Light shafts, mist and haze
@@ -278,6 +278,13 @@ Up to 64 lamps and spots throw a shadow at once, the ones that matter most in th
 
 - **Where:** Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one.
 - **Say:** “Give every torch in the crypt its own shadow.”
+
+### Light that bounces off walls and floors
+
+Light goes on from what it falls on: a window lights the whole room, a red wall tints the white one beside it, a cave is dark deep inside. It follows doors that open and lamps that go out. Nothing to place, nothing to bake, and no ray tracing card needed. *New in 1.1.* [Read more](RENDERING.md#bounced-light)
+
+- **Where:** Ask for it. By hand: Bounced Light in the scene's Environment, medium to begin with. A new scene has it off. With it on, a room without a window or a lamp is dark, as a real one is.
+- **Say:** “Let the daylight from the window light the whole room.”
 
 ### Glow, colour and film effects over the picture
 
@@ -344,7 +351,7 @@ Record yourself playing and get a video with the game's sound (MP4 or AVI, not G
 
 The game alone, without the editor around it, in a picture of up to 4K. [Read more](RENDERING.md#capture)
 
-- **Where:** F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`.
+- **Where:** F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`. One whose light follows its true paths takes longer, in a terminal: `zigame screenshot <project> --path-traced`.
 - **Say:** “Take three good pictures of the game for its page.”
 
 ### The agent plays the game to check its work
@@ -738,7 +745,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; and 11 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; Light that bounces off walls and floors; and 12 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

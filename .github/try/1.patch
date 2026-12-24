@@ -1,0 +1,2127 @@
+diff --git a/try-light.sh b/try-light.sh
+new file mode 100644
+index 0000000..96563cd
+--- /dev/null
++++ b/try-light.sh
+@@ -0,0 +1,105 @@
++#!/usr/bin/env bash
++# try-light.sh <part>...: what the bounced light is checked with, a part after the other, each with how it ended.
++#   compile                    the program, every core test and every engine test compiled, none of them run
++#   others                     the format, the browser, a Mac, Windows, the docs
++#   core=<word>[+<word>]       the core tier's tests with these words
++#   engine=<word>[+<word>]     the engine's
++#   break=<patch>=<core or engine>=<word>[+<word>]   the same with proofs/<patch>.patch in: every test of proofs/<patch>.must has to fail
++#   with=<patch>               proofs/<patch>.patch in from here on, as the reviewers' own tests are
++#   pictures                   the scenes of tests/light, off, high and path-traced, into try-out/pictures/
++#   ask=<name>[+<name>]        more from the tests that look for a file of that name in the lab folder; ask=none ends it
++# Words are joined by "+": a test's name has commas. Nothing after a "compile" that fails is tried. Every test's time, and what the tests write down, go to try-out/.
++set -uo pipefail
++zig=${ZIG:-zig} FLAGS=${FLAGS:-}  # a machine that isn't GitHub's: ZIG=tools/zig
++bad=0 part_number=0
++mkdir -p try-out/times try-out/lab .zig-cache/light_lab
++here=$PWD
++command -v cygpath > /dev/null && here=$(cygpath -m "$PWD")  # Windows' own way to write a path
++command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }  # a Mac has none
++one() {
++  local name=$1 start=$SECONDS code; shift
++  echo "::group::$name"
++  "$@" 2>&1; code=$?
++  echo "::endgroup::"
++  echo "@@ $name: exit $code after $((SECONDS - start)) s"
++  [ $code = 0 ] || bad=1
++  return $code
++}
++words() { local word; for word in $(tr "+" " " <<< "$1"); do printf -- '-Dtest-filter=%s ' "$word"; done; }
++tests() {
++  local step=$1 list=$2; shift 2
++  part_number=$((part_number + 1)); mkdir -p "try-out/times/$part_number"  # each part's own, or a break's would replace them
++  timeout "${LIMIT:-5400}" "$zig" build "test:$step" $(words "$list") --summary new "-j${JOBS:-4}" "-Dtest-jobs=${JOBS:-4}" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$here/try-out/times/$part_number" "$@" $FLAGS
++}
++none() { "$zig" build "test:$1" -Dtest-seconds=0 -Dtest-jobs=200 -Dtest-shard=200 --summary new -j4 $FLAGS; }
++asked=
++for part in "$@"; do
++  case $part in
++    with=*)
++      git apply "proofs/${part#with=}.patch" || { echo "@@ $part does not apply"; bad=1; break; } ;;
++    ask=*)
++      for name in $asked; do rm -f ".zig-cache/light_lab/$name"; done
++      asked=$(tr "+" " " <<< "${part#ask=}"); [ "$asked" = none ] && asked=
++      for name in $asked; do : > ".zig-cache/light_lab/$name"; done ;;
++    compile)
++      one "the program" "$zig" build check --summary new -j4 $FLAGS
++      one "every core test compiled" none core
++      one "every engine test compiled" none engine
++      [ $bad = 0 ] || break ;;
++    others)
++      one "format" "$zig" fmt --check build.zig src/ game/ tools/
++      one "browser" "$zig" build web-check --summary new
++      one "mac" "$zig" build mac-check --summary new
++      one "windows" env PKG_CONFIG=zigame-no-pkg-config "$zig" build check -Dtarget=x86_64-windows-gnu --summary new
++      one "names of 1.0.0" "$zig" build surface -- check
++      one "tools" "$zig" build test:tools --summary new $FLAGS
++      one "docs" "$zig" build docs-site ;;
++    pictures)
++      one "pictures" bash proofs/pictures.sh ;;
++    core=* | engine=*)
++      one "$part" tests "${part%%=*}" "${part#*=}" ;;
++    break=*)
++      IFS='=' read -r _ patch step list <<< "$part"
++      git apply "proofs/$patch.patch" || { echo "@@ RESULT $patch: does not apply"; bad=1; continue; }
++      log=try-out/break-$patch.log; start=$SECONDS
++      # What the tests write down of it is kept apart, and nothing slow is asked for.
++      mv .zig-cache/light_lab ".zig-cache/light_lab_kept_$patch"; mkdir .zig-cache/light_lab
++      LIMIT=1500 tests "$step" "$list" > "$log" 2>&1; code=$?
++      git apply -R "proofs/$patch.patch"
++      cp .zig-cache/light_lab/said.txt "try-out/lab/said-$patch.txt" 2>/dev/null
++      mv .zig-cache/light_lab ".zig-cache/light_lab_$patch"; mv ".zig-cache/light_lab_kept_$patch" .zig-cache/light_lab
++      echo "== $patch with $step $list: exit $code after $((SECONDS - start)) s"
++      grep -aE "' (failed|terminated)|expected |: error: |panic|leaked|Build Summary" "$log" | awk '!seen[$0]++' | cut -c1-300 | head -n 20
++      if [ $code = 0 ]; then echo "@@ RESULT $patch: PASSED, nothing guards it"; bad=1
++      elif grep -qaE "compile (exe|test|lib|obj) .* [0-9]+ errors" "$log"; then echo "@@ RESULT $patch: does not compile"; bad=1
++      elif grep -qaE "' (failed|terminated)" "$log"; then
++        missed=0
++        [ -f "proofs/$patch.must" ] && while IFS= read -r name; do
++          grep -aE "' (failed|terminated)" "$log" | grep -qaF -- "$name" || { echo "@@ MISSED $patch: $name"; missed=1; }
++        done < "proofs/$patch.must"
++        if [ $missed = 0 ]; then echo "@@ RESULT $patch: fails as it should"; else echo "@@ RESULT $patch: fails, but not everywhere"; bad=1; fi
++      else echo "@@ RESULT $patch: no test failed by name"; tail -n 40 "$log" | cut -c1-300; bad=1; fi ;;
++  esac
++done
++# What the tests wrote down, and their pictures as PNG.
++if [ -n "$(ls -A .zig-cache/light_lab 2>/dev/null)" ]; then
++  mkdir -p try-out/lab
++  cp .zig-cache/light_lab/said.txt try-out/lab/ 2>/dev/null
++  "$(command -v python3 || command -v python)" - <<'PY'
++import pathlib, struct, zlib
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++for path in sorted(pathlib.Path(".zig-cache/light_lab").glob("*.ppm")):
++    data = path.read_bytes()
++    parts = data.split(b"\n", 3)
++    if len(parts) < 4 or parts[0] != b"P6":
++        print("not a picture:", path.name)
++        continue
++    width, height = map(int, parts[1].split())
++    rows = b"".join(b"\0" + parts[3][row * width * 3:(row + 1) * width * 3] for row in range(height))
++    out = pathlib.Path("try-out/lab") / (path.stem + ".png")
++    out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
++PY
++  echo "--- said.txt"; cat .zig-cache/light_lab/said.txt 2>/dev/null
++fi
++exit $bad
+diff --git a/proofs/lab.patch b/proofs/lab.patch
+new file mode 100644
+index 0000000..94fe4b2
+--- /dev/null
++++ b/proofs/lab.patch
+@@ -0,0 +1,2010 @@
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++index 37d2ebc..4d4cb71 100644
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -186,6 +186,13 @@ const least_light = 0.003;
++ /// How far a sun or a sky turns before the light it gives is learned again, as a cosine:
++ /// a quarter of a degree. That is one step as well.
++ const sun_step = 0.99999;
+++/// So many steps at once are a leap, and so many times as many as there were a picture.
+++const news_steps = 8;
+++/// A lamp that changes by less of its light than the first is no news, nor is one that does
+++/// by less than the second times as much as it did lately: which is forgotten by and by.
+++const least_swing = 0.1;
+++const swing_news = 2.5;
+++const swing_kept = 0.97;
++ /// Steps from any light to another that has nothing to do with it.
++ const most_steps = 1000;
++ /// What is left of what the probes know when the light changed everywhere.
++@@ -250,6 +257,8 @@ const Field = struct {
++     /// creeps is measured against that, whatever else changes meanwhile.
++     suns: std.ArrayList(GpuLight) = .empty,
++     lamps: std.ArrayList(GpuLight) = .empty,
+++    /// How much each of them changed of late, as `lampSwing` has it.
+++    lamp_swings: std.ArrayList(f32) = .empty,
++     sky: ?SkyLight = null,
++     sun_pace: Pace = .{},
++     sky_pace: Pace = .{},
++@@ -294,6 +303,7 @@ const Field = struct {
++         self.collector.deinit();
++         self.suns.deinit(self.allocator);
++         self.lamps.deinit(self.allocator);
+++        self.lamp_swings.deinit(self.allocator);
++         self.clusters.deinit(self.allocator);
++         self.allocator.destroy(self);
++     }
++@@ -331,17 +341,21 @@ const Field = struct {
++         // All the memory it takes, first: nothing is noted by halves.
++         try self.suns.ensureTotalCapacity(self.allocator, suns.len);
++         try self.lamps.ensureTotalCapacity(self.allocator, lamps.len);
+++        try self.lamp_swings.ensureTotalCapacity(self.allocator, lamps.len);
++         try self.clusters.ensureTotalCapacity(self.allocator, self.lamps.items.len + lamps.len);
++         const sky = SkyLight.of(uniforms, self.sky);
++-        const another_sky = self.sky_pace.hear(if (self.sky) |*before| before.stepsTo(&sky) else most_steps);
+++        const sky_off = if (self.sky) |*before| before.stepsTo(&sky) else most_steps;
+++        const suns_off = self.stepsTo(suns);
+++        const news = isNews(sky_off, &self.sky_pace) or isNews(suns_off, &self.sun_pace);
+++        const another_sky = self.sky_pace.hear(sky_off);
++         if (another_sky) self.sky = sky;
++-        const other_suns = self.sun_pace.hear(self.stepsTo(suns));
+++        const other_suns = self.sun_pace.hear(suns_off);
++         if (other_suns) {
++             self.suns.clearRetainingCapacity();
++             self.suns.appendSliceAssumeCapacity(suns);
++         }
++         const everywhere = another_sky or other_suns;
++-        if (everywhere) self.probes.unsettle(everywhere_rounds);
+++        if (everywhere) self.probes.unsettle(everywhere_rounds, news);
++         self.stirred = self.stirred or everywhere;
++         self.followLamps(lamps);
++ 
++@@ -373,7 +387,7 @@ const Field = struct {
++         if (scene.changed_all) {
++             scene.changed_all = false;
++             self.probes.reshape();
++-            self.probes.unsettle(everywhere_rounds);
+++            self.probes.unsettle(everywhere_rounds, false);
++             self.stirred = true;
++         }
++         if (scene.changes.items.len == 0) return;
++@@ -400,7 +414,7 @@ const Field = struct {
++                 self.cut = 0;
++                 self.since_cut = 0;
++                 self.stirred = true;
++-                return self.probes.catchUp(inputs, if (film) light_probes.all_rounds else cut_rounds);
+++                return self.probes.catchUp(inputs, if (film) light_probes.all_rounds else cut_rounds, film);
++             }
++         }
++         const rounds: u32 = if (film and passed > 1) @intFromFloat(@round(@min(passed, most_between))) else 1;
++@@ -420,6 +434,7 @@ const Field = struct {
++     /// seen to the memory.)
++     fn followLamps(self: *Field, lamps: []const GpuLight) void {
++         const before = self.lamps.items;
+++        for (self.lamp_swings.items) |*swing| swing.* *= swing_kept;
++         if (std.mem.eql(u8, std.mem.sliceAsBytes(before), std.mem.sliceAsBytes(lamps))) return;
++         const slack = self.collector.scene.slack;
++         self.clusters.clearRetainingCapacity();
++@@ -429,8 +444,17 @@ const Field = struct {
++             if (isAmong(sides[1], lamp, slack)) continue;
++             // As a thing whose first wave ends where its light does.
++             const at = [3]f32{ lamp.pos_x, lamp.pos_y, lamp.pos_z };
++-            self.clusters.appendAssumeCapacity(.{ .box = .{ .min = at, .max = at }, .size = @min(lamp.pos_w, 1.0e4) / light_probes.first_wave, .shape = false });
+++            // It is news where it does more than it did all the time.
+++            const swing = if (before.len != lamps.len) 1 else lampSwing(&before[index], &lamps[index]);
+++            const news = swing > least_swing and (index >= self.lamp_swings.items.len or swing > swing_news * self.lamp_swings.items[index]);
+++            self.clusters.appendAssumeCapacity(.{ .box = .{ .min = at, .max = at }, .size = @min(lamp.pos_w, 1.0e4) / light_probes.first_wave, .shape = false, .news = news });
++         };
+++        if (before.len == lamps.len and self.lamp_swings.items.len == lamps.len) {
+++            for (self.lamp_swings.items, before, lamps) |*swing, *was, *is| swing.* = @max(swing.*, lampSwing(was, is));
+++        } else {
+++            self.lamp_swings.clearRetainingCapacity();
+++            self.lamp_swings.appendNTimesAssumeCapacity(0, lamps.len);
+++        }
++         if (self.probes.disturb(self.clusters.items)) self.stirred = true;
++         self.lamps.clearRetainingCapacity();
++         self.lamps.appendSliceAssumeCapacity(lamps);
++@@ -471,12 +495,13 @@ const Field = struct {
++                 } else made: {
++                     if (count == most_clusters) break false;
++                     cells[count] = at;
++-                    self.clusters.appendAssumeCapacity(.{ .box = change.box, .size = size, .shape = change.shape });
+++                    self.clusters.appendAssumeCapacity(.{ .box = change.box, .size = size, .shape = change.shape, .news = change.shape });
++                     break :made &self.clusters.items[count];
++                 };
++                 cluster.box = trace_bvh.joined(cluster.box, change.box);
++                 cluster.size = @max(cluster.size, size);
++                 cluster.shape = cluster.shape or change.shape;
+++                cluster.news = cluster.shape;
++             } else true;
++             if (enough) return;
++         }
++@@ -532,6 +557,27 @@ fn lightOf(light: *const GpuLight) [3]f32 {
++     return .{ light.col_r * light.col_w, light.col_g * light.col_w, light.col_b * light.col_w };
++ }
++ 
+++/// Whether a sun or a sky that is `off` steps from what the probes last heard of leaps
+++/// there: one that goes on changing at `pace` does not.
+++fn isNews(off: f32, pace: *const Pace) bool {
+++    return off > news_steps and off > news_steps * pace.now();
+++}
+++
+++/// How much a lamp changes between two pictures, over how bright it is, from 0 to 1. One
+++/// that goes far off is another one.
+++fn lampSwing(before: *const GpuLight, now: *const GpuLight) f32 {
+++    const old = lightOf(before);
+++    const new = lightOf(now);
+++    var off: f32 = 0;
+++    var bright: f32 = 1.0e-6;
+++    for (old, new) |one, other| {
+++        off = @max(off, @abs(one - other));
+++        bright = @max(bright, @max(one, other));
+++    }
+++    const moved = @max(@abs(now.pos_x - before.pos_x), @abs(now.pos_y - before.pos_y), @abs(now.pos_z - before.pos_z));
+++    return @min(@max(off / bright, moved / @max(0.25 * now.pos_w, 0.1)), 1);
+++}
+++
++ /// Whether a light can be counted at all. What a script gets wrong for one picture
++ /// may not be a number, and what the probes learned of that would stay.
++ fn isLight(light: *const GpuLight) bool {
++@@ -781,4 +827,5 @@ test {
++     _ = @import("bounced_light_surfaces_tests.zig");
++     _ = @import("light_follow_tests.zig");
++     _ = @import("light_gate_tests.zig");
+++    _ = @import("light_even_tests.zig");
++ }
++diff --git a/src/gpu/held_memory.zig b/src/gpu/held_memory.zig
++index 81f904f..e361a4e 100644
++--- a/src/gpu/held_memory.zig
+++++ b/src/gpu/held_memory.zig
++@@ -471,7 +471,7 @@ fn bouncedLight(list: *List, renderer: *WorldRenderer) Error!void {
++     var bytes: u64 = 0;
++     for (light.fields()) |kept| if (kept) |field| {
++         const probes = &field.probes;
++-        bytes += try list.bytesOf(.{ probes.texture, probes.frame, probes.work, probes.rays, probes.memory, probes.places, probes.guides });
+++        bytes += try list.bytesOf(.{ probes.texture, probes.known.texture, probes.frame, probes.work, probes.rays, probes.memory, probes.places, probes.guides });
++         bytes += try metByRays(list, &field.collector.scene);
++     };
++     if (bytes != 0) try list.held.append(list.arena, .{
++diff --git b/src/gpu/light_even_tests.zig b/src/gpu/light_even_tests.zig
++new file mode 100644
++index 0000000..38c228e
++--- /dev/null
+++++ b/src/gpu/light_even_tests.zig
++@@ -0,0 +1,530 @@
+++//! Light that changes, changes evenly: the bounced light alone, on every surface a camera
+++//! sees, frame by frame between the light before and the light at rest. How far a square of
+++//! a wall has come, from 0 to 1, is nearly what the squares beside it have.
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const compute = @import("compute.zig");
+++const env_uniforms = @import("../environment/uniforms.zig");
+++const gpu_types = @import("gpu_types.zig");
+++const headless = @import("headless.zig");
+++const light_probes = @import("light_probes.zig");
+++const pipeline_share = @import("pipeline_share.zig");
+++const submit = @import("submit.zig");
+++const support = @import("trace_test_support.zig");
+++const trace_pass = @import("trace_pass.zig");
+++const world_renderer = @import("world_renderer.zig");
+++const Entity = @import("../ecs/sparse_set.zig").Entity;
+++const zm = @import("zmath");
+++const components = @import("../components/mod.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const Visit = @import("light_gate_tests.zig").Visit;
+++const lab = support.lab;
+++
+++const testing = std.testing;
+++const allocator = testing.allocator;
+++const Quality = components.EnvironmentBouncedLight;
+++
+++/// Pixels along a look, and along one of its squares.
+++const side = 128;
+++const square = 8;
+++const across = side / square;
+++
+++const looking_source = light_probes.shader ++
+++    \\
+++    \\struct Looking { to_world: mat4x4<f32>, eye: vec3<f32>, side: u32 };
+++    \\@group(0) @binding(20) var<uniform> looking: Looking;
+++    \\@group(0) @binding(21) var<storage, read_write> looked: array<vec4<f32>>;
+++    \\@compute @workgroup_size(8, 8)
+++    \\fn cs_even(@builtin(global_invocation_id) id: vec3<u32>) {
+++    \\    if (any(id.xy >= vec2<u32>(looking.side))) { return; }
+++    \\    let across = (vec2<f32>(id.xy) + 0.5) / f32(looking.side) * 2.0 - 1.0;
+++    \\    let near = looking.to_world * vec4<f32>(across.x, -across.y, 0.0, 1.0);
+++    \\    let far = looking.to_world * vec4<f32>(across.x, -across.y, 1.0, 1.0);
+++    \\    let start = looking.eye + near.xyz / near.w;
+++    \\    let along = normalize(far.xyz / far.w - near.xyz / near.w);
+++    \\    let hit = trace_seen(start, along, 1000.0);
+++    \\    var light = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+++    \\    if (hit.instance != TRACE_NOTHING) {
+++    \\        let surface = trace_surface(hit, start, along);
+++    \\        let way = abs(surface.face);
+++    \\        let axis = select(select(2u, 1u, way.y > way.z), 0u, way.x > max(way.y, way.z)) * 2u + select(0u, 1u, dot(surface.face, vec3<f32>(1.0)) > 0.0);
+++    \\        let moves = (trace_world[hit.instance * TRACE_INSTANCE_WORDS + 3u].w & TRACE_MOVES) != 0u;
+++    \\        light = vec4<f32>(probe_around(surface), select(f32(hit.instance * 8u + axis), -1.0, moves));
+++    \\    }
+++    \\    looked[id.y * looking.side + id.x] = light;
+++    \\}
+++;
+++
+++/// What the probes of a window light, as they are after its last picture: of a white
+++/// surface at every pixel, and in the fourth lane which side of which thing it is.
+++fn look(live: *world_renderer.WorldRenderer, eye: [3]f32, target: [3]f32) ![][4]f32 {
+++    const device = try headless.sharedDevice();
+++    const field = live.bounced.measured.?;
+++    const pipeline = &live.pipeline;
+++    const layout = trace_pass.bindGroupLayout(device.device, "even_look", &.{
+++        compute.uniformBufferEntry(0),
+++        compute.uniformBufferEntry(8),
+++        trace_pass.textureEntry(11, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
+++        trace_pass.samplerEntry(12),
+++        compute.uniformBufferEntry(20),
+++        compute.storageBufferEntry(21, false),
+++    });
+++    defer pipeline_share.releaseBindGroupLayout(layout);
+++    const scene = &field.collector.scene;
+++    const looker = trace_pass.pipeline(device.device, "even_look", looking_source, "cs_even", &.{ layout, scene.layout }, &.{});
+++    defer pipeline_share.releaseComputePipeline(looker);
+++    const Looking = extern struct { to_world: [16]f32, eye: [3]f32, side: u32 };
+++    const looking = Looking{ .to_world = @bitCast(support.Stage.toWorld(eye, target, 1.4)), .eye = eye, .side = side };
+++    const looking_buffer = compute.createUniformBuffer(device.device, "even_look", std.mem.asBytes(&looking));
+++    defer trace_pass.dropBuffer(looking_buffer);
+++    const bytes = side * side * 16;
+++    const looked = compute.createStorageBuffer(device.device, "even_look", bytes);
+++    defer trace_pass.dropBuffer(looked);
+++    const group = trace_pass.bindGroup(device.device, "even_look", layout, &.{
+++        trace_pass.bufferEntry(0, pipeline.uniform_buffer, 0, @sizeOf(gpu_types.SceneUniforms)),
+++        trace_pass.bufferEntry(8, pipeline.env_uniform_buffer, 0, @sizeOf(env_uniforms.EnvUniforms)),
+++        trace_pass.viewEntry(11, field.probes.view),
+++        trace_pass.samplerBinding(12, pipeline.env_sampler),
+++        trace_pass.bufferEntry(20, looking_buffer, 0, @sizeOf(Looking)),
+++        trace_pass.bufferEntry(21, looked, 0, bytes),
+++    });
+++    defer wgpu.wgpuBindGroupRelease(group);
+++    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = trace_pass.text("even_look") });
+++    const pass = trace_pass.begin(encoder, "even_look");
+++    wgpu.wgpuComputePassEncoderSetPipeline(pass, looker);
+++    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+++    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, try scene.bindGroup(), 0, null);
+++    wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, side / 8, side / 8, 1);
+++    trace_pass.end(pass);
+++    submit.submitEncoder(device.queue, encoder, "even_look");
+++    return support.readBuffer(allocator, [4]f32, device, looked, side * side);
+++}
+++
+++/// Where the room's camera stands, and a point it looks at.
+++const eye_of_room = [3]f32{ 6.55, 1.5, 5.15 };
+++const seen_in_room = [3]f32{ 5.8, 1.43, 4.49 };
+++
+++/// What changes the light of the room at once.
+++const Event = enum {
+++    /// Its shutter flies open, or shut.
+++    opens,
+++    shuts,
+++    /// A lamp in the middle of it goes on, or off.
+++    lit,
+++    unlit,
+++    /// A flash that lasts for six pictures.
+++    flash,
+++    /// The sun is somewhere else, twenty degrees on.
+++    sun,
+++    /// The shutter goes up in a quarter of a second.
+++    swings,
+++    /// The shutter flies open while a candle flickers beside the camera.
+++    candle,
+++    /// And while a torch does in its middle, which is most of its light before.
+++    torch,
+++    /// It flies open while somebody walks in.
+++    walks,
+++
+++    const flash_length = 6;
+++};
+++
+++/// The light of the squares of a look, and whose side each is: below 0 where it is not
+++/// one side of one thing that stands still.
+++const Squares = struct {
+++    light: [across * across][3]f32,
+++    whose: [across * across]f32,
+++
+++    fn of(pixels: []const [4]f32) Squares {
+++        var squares: Squares = undefined;
+++        for (0..across) |row| for (0..across) |column| {
+++            var sum = [3]f32{ 0, 0, 0 };
+++            const whose = pixels[(row * side + column) * square][3];
+++            var one = whose >= 0;
+++            for (0..square) |down| for (pixels[(row * square + down) * side + column * square ..][0..square]) |pixel| {
+++                one = one and pixel[3] == whose;
+++                for (&sum, pixel[0..3]) |*lane, value| lane.* += value / (square * square);
+++            };
+++            squares.light[row * across + column] = sum;
+++            squares.whose[row * across + column] = if (one) whose else -1;
+++        };
+++        return squares;
+++    }
+++};
+++
+++fn dot(one: [3]f32, other: [3]f32) f32 {
+++    return one[0] * other[0] + one[1] * other[1] + one[2] * other[2];
+++}
+++
+++/// How even the way from one light to another is at one moment of it.
+++const Evenness = struct {
+++    /// How far the light has come on average, from 0 to 1.
+++    come: f32,
+++    /// How far apart squares side by side are in that: 95 of 100 at most, and the worst.
+++    beside: f32,
+++    beside_most: f32,
+++    /// From the tenth to the ninetieth of 100 squares of one side of a thing, for the
+++    /// side where that is most.
+++    wall: f32,
+++    /// How far a square is from its place on an even way against the square beside it, in
+++    /// steps of a picture's 255: 95 of 100, and the worst.
+++    steps: f32,
+++    steps_most: f32,
+++
+++    /// The light as a picture has it whose brighter state is a medium grey.
+++    fn step(light: [3]f32, bright: f32) f32 {
+++        return 255 * std.math.pow(f32, std.math.clamp(dot(light, .{ 0.2126, 0.7152, 0.0722 }) * bright, 0, 1), 1.0 / 2.2);
+++    }
+++
+++    fn of(light: *const [across * across][3]f32, before: *const Squares, goal: *const Squares) Evenness {
+++        var progress: [across * across]f32 = @splat(std.math.nan(f32));
+++        var off: [across * across]f32 = @splat(std.math.nan(f32));
+++        var most: f32 = 0;
+++        var mean = [2]f32{ 0, 0 };
+++        for (before.light, goal.light, before.whose, goal.whose) |old, new, whose, later| {
+++            if (whose < 0 or later != whose) continue;
+++            const way = [3]f32{ new[0] - old[0], new[1] - old[1], new[2] - old[2] };
+++            most = @max(most, dot(way, way));
+++            mean[0] += dot(old, .{ 0.2126, 0.7152, 0.0722 });
+++            mean[1] += dot(new, .{ 0.2126, 0.7152, 0.0722 });
+++        }
+++        var count: f32 = 0;
+++        var come: f32 = 0;
+++        for (before.light, goal.light, before.whose, goal.whose, light, 0..) |old, new, whose, later, now, place| {
+++            if (whose < 0 or later != whose) continue;
+++            count += 1;
+++            const way = [3]f32{ new[0] - old[0], new[1] - old[1], new[2] - old[2] };
+++            // Where nearly nothing changes, nothing can be uneven.
+++            if (dot(way, way) < 0.02 * most) continue;
+++            progress[place] = dot(.{ now[0] - old[0], now[1] - old[1], now[2] - old[2] }, way) / dot(way, way);
+++        }
+++        const bright = 0.3 * count / @max(mean[0], mean[1]);
+++        var known: usize = 0;
+++        for (progress) |value| if (value == value) {
+++            come += value;
+++            known += 1;
+++        };
+++        come /= @floatFromInt(@max(known, 1));
+++        var wall: f32 = 0;
+++        for (before.whose, 0..) |whose, first| {
+++            if (progress[first] != progress[first] or std.mem.indexOfScalar(f32, before.whose[0..first], whose) != null) continue;
+++            var values: [across * across]f32 = undefined;
+++            var length: usize = 0;
+++            for (before.whose, progress) |other, value| if (other == whose and value == value) {
+++                values[length] = value;
+++                length += 1;
+++            };
+++            if (length < 8) continue;
+++            std.mem.sort(f32, values[0..length], {}, std.sort.asc(f32));
+++            wall = @max(wall, values[length * 9 / 10] - values[length / 10]);
+++            var sum: f32 = 0;
+++            for (values[0..length]) |value| sum += value;
+++            const even = sum / @as(f32, @floatFromInt(length));
+++            for (before.whose, 0..) |other, place| if (other == whose and progress[place] == progress[place]) {
+++                const old = before.light[place];
+++                const new = goal.light[place];
+++                var smooth: [3]f32 = undefined;
+++                for (&smooth, old, new) |*lane, one, two| lane.* = one + (two - one) * even;
+++                off[place] = step(light[place], bright) - step(smooth, bright);
+++            };
+++        }
+++        var apart: [2 * across * across]f32 = undefined;
+++        var apart_steps: [2 * across * across]f32 = undefined;
+++        var pairs: usize = 0;
+++        var pairs_steps: usize = 0;
+++        for (0..across) |row| for (0..across) |column| for ([2][2]usize{ .{ 0, 1 }, .{ 1, 0 } }) |way| {
+++            if (row + way[0] >= across or column + way[1] >= across) continue;
+++            const here = row * across + column;
+++            const there = (row + way[0]) * across + column + way[1];
+++            if (before.whose[here] != before.whose[there]) continue;
+++            const between = @abs(progress[here] - progress[there]);
+++            if (between == between) {
+++                apart[pairs] = between;
+++                pairs += 1;
+++            }
+++            const between_steps = @abs(off[here] - off[there]);
+++            if (between_steps == between_steps) {
+++                apart_steps[pairs_steps] = between_steps;
+++                pairs_steps += 1;
+++            }
+++        };
+++        if (pairs == 0 or pairs_steps == 0) return .{ .come = come, .beside = 9, .beside_most = 9, .wall = 9, .steps = 99, .steps_most = 99 };
+++        std.mem.sort(f32, apart[0..pairs], {}, std.sort.asc(f32));
+++        std.mem.sort(f32, apart_steps[0..pairs_steps], {}, std.sort.asc(f32));
+++        return .{
+++            .come = come,
+++            .beside = apart[pairs * 95 / 100],
+++            .beside_most = apart[pairs - 1],
+++            .wall = wall,
+++            .steps = apart_steps[pairs_steps * 95 / 100],
+++            .steps_most = apart_steps[pairs_steps - 1],
+++        };
+++    }
+++};
+++
+++/// Pictures of `width` x `height` in rows of `columns`, as one.
+++fn sheet(name: []const u8, width: usize, height: usize, columns: usize, pictures: []const []const u8) !void {
+++    const rows = pictures.len / columns;
+++    const whole = try allocator.alloc(u8, width * columns * height * rows * 4);
+++    defer allocator.free(whole);
+++    for (pictures[0 .. rows * columns], 0..) |picture, place| for (0..height) |row| {
+++        const start = ((place / columns * height + row) * columns + place % columns) * width * 4;
+++        @memcpy(whole[start..][0 .. width * 4], picture[row * width * 4 ..][0 .. width * 4]);
+++    };
+++    try lab.showPictures(name, @intCast(width * columns), @intCast(height * rows), &.{whole});
+++}
+++
+++/// Looks after a change: a second of a game.
+++const watched = 120;
+++
+++/// The room of `tests/light/`, with a shutter before its window and a lamp in its middle.
+++const Room = struct {
+++    visit: Visit,
+++    shutter: Entity,
+++    lamp: Entity,
+++    sun: Entity,
+++    noon: Transform,
+++    candle: Entity,
+++    camera: Entity,
+++    stands: zm.Vec,
+++    ticks: u32 = 0,
+++
+++    const width = 320;
+++    const height = 176;
+++
+++    fn open(quality: Quality) !Room {
+++        var visit = try Visit.open("room", "scenes/main.json");
+++        errdefer visit.close();
+++        visit.setQuality(quality);
+++        const world = &visit.session.world;
+++        const sun = for (world.entitiesWith(components.LightComponent)) |entity| {
+++            if (world.getComponent(entity, components.LightComponent).?.kind == .directional) break entity;
+++        } else return error.NoSun;
+++        const shutter = try world.createEntity();
+++        try world.setComponent(shutter, Transform, .{ .position = .{ -0.4, 1.5, 2.7, 1 }, .rotation = Transform.ident.rotation, .scale = .{ 0.1, 2.4, 3.4, 0 } });
+++        var mesh = components.MeshRenderer{};
+++        mesh.setMesh("cube");
+++        try world.setComponent(shutter, components.MeshRenderer, mesh);
+++        const lamp = try world.createEntity();
+++        try world.setComponent(lamp, Transform, .{ .position = .{ 3, 1.4, 2.4, 1 }, .rotation = Transform.ident.rotation, .scale = .{ 1, 1, 1, 0 } });
+++        try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .color = .{ 1, 0.7, 0.4, 1 }, .intensity = 0, .range = 10 });
+++        const candle = try world.createEntity();
+++        try world.setComponent(candle, Transform, .{ .position = .{ 5.6, 1.2, 4.2, 1 }, .rotation = Transform.ident.rotation, .scale = .{ 1, 1, 1, 0 } });
+++        try world.setComponent(candle, components.LightComponent, .{ .kind = .point, .color = .{ 1, 0.7, 0.4, 1 }, .intensity = 0, .range = 8 });
+++        const camera = world.entitiesWith(components.CameraComponent)[0];
+++        return .{
+++            .visit = visit,
+++            .shutter = shutter,
+++            .lamp = lamp,
+++            .sun = sun,
+++            .noon = world.getComponent(sun, Transform).?.*,
+++            .candle = candle,
+++            .camera = camera,
+++            .stands = world.getComponent(camera, Transform).?.position,
+++        };
+++    }
+++
+++    /// The room before `event`, `at` null, or `at` pictures after it.
+++    fn set(self: *Room, event: Event, at: ?usize) void {
+++        const world = &self.visit.session.world;
+++        const after = at != null;
+++        const wide = switch (event) {
+++            .opens, .candle, .torch, .walks => after,
+++            .swings => after,
+++            .shuts => !after,
+++            .sun => true,
+++            .lit, .unlit, .flash => false,
+++        };
+++        const height_now: f32 = if (event == .swings and after) 1.5 + 2.4 * @min(@as(f32, @floatFromInt(at.? + 1)) / 15, 1) else if (wide) 3.9 else 1.5;
+++        world.getComponentMut(self.shutter, Transform).?.position[1] = height_now;
+++        self.ticks += 1;
+++        world.getComponentMut(self.candle, components.LightComponent).?.intensity = if (event == .candle) 0.02 + 0.015 * @sin(@as(f32, @floatFromInt(self.ticks)) * 1.7) else 0;
+++        const camera = world.getComponentMut(self.camera, Transform).?;
+++        camera.position = self.stands;
+++        if (event == .walks) {
+++            const way: f32 = if (at) |now| @max(1 - @as(f32, @floatFromInt(now)) / 30, 0) else 1;
+++            camera.position[0] += 1.2 * way;
+++            camera.position[2] += 1.05 * way;
+++        }
+++        world.getComponentMut(self.lamp, components.LightComponent).?.intensity = switch (event) {
+++            .lit => if (after) 12 else 0,
+++            .unlit => if (after) 0 else 12,
+++            .flash => if (after and at.? < Event.flash_length) 40 else 0,
+++            .opens, .shuts, .sun, .swings, .candle, .walks => 0,
+++            .torch => flame: {
+++                const turn = @as(f32, @floatFromInt(self.ticks % 64)) / 64 * std.math.tau;
+++                break :flame 2 + 0.75 * @sin(turn * 5) + 0.5 * @sin(turn * 13 + 1);
+++            },
+++        };
+++        const aimed = world.getComponentMut(self.sun, Transform).?;
+++        aimed.* = self.noon;
+++        if (event == .sun and after) aimed.rotation = zm.qmul(self.noon.rotation, Transform.ident.withRotation(math.vec3_up, 0.35).rotation);
+++    }
+++
+++    fn renderer(self: *Room) *world_renderer.WorldRenderer {
+++        return &self.visit.renderer.world;
+++    }
+++
+++    fn frame(self: *Room) !void {
+++        const device = try headless.sharedDevice();
+++        _ = try self.visit.frame(width, height);
+++        _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+++    }
+++
+++    /// Goes on until the probes trace nothing any more.
+++    fn rest(self: *Room) !void {
+++        for (0..3) |_| try self.frame();
+++        for (0..3000) |_| {
+++            if (self.renderer().bounced.measured.?.probes.atRest()) return;
+++            try self.frame();
+++        }
+++        return error.NeverAtRest;
+++    }
+++
+++    fn light(self: *Room) ![][4]f32 {
+++        return look(self.renderer(), eye_of_room, seen_in_room);
+++    }
+++
+++    fn squares(self: *Room) !Squares {
+++        const pixels = try self.light();
+++        defer allocator.free(pixels);
+++        return .of(pixels);
+++    }
+++};
+++
+++/// A look as a picture of 255 steps, as bright as `Evenness.step` has it.
+++fn shownLook(pixels: []const [4]f32, bright: f32) ![]u8 {
+++    const picture = try allocator.alloc(u8, pixels.len * 4);
+++    for (pixels, 0..) |pixel, place| {
+++        for (pixel[0..3], picture[place * 4 ..][0..3]) |value, *lane| lane.* = @intFromFloat(255 * std.math.pow(f32, std.math.clamp(value * bright, 0, 1), 1.0 / 2.2));
+++        picture[place * 4 + 3] = 255;
+++    }
+++    return picture;
+++}
+++
+++/// A way to show what the probes learn: `share` of what is missing at every picture,
+++/// `poles` times one behind the other, after `wait` pictures in which nothing changes.
+++const Fade = struct { share: f32, poles: usize = 1, wait: usize = 0 };
+++const fades = [_]Fade{
+++    .{ .share = 1 },
+++    .{ .share = 0.34 },
+++    .{ .share = 0.2 },
+++    .{ .share = 0.12 },
+++    .{ .share = 0.08 },
+++    .{ .share = 0.4, .poles = 2 },
+++    .{ .share = 0.25, .poles = 2 },
+++    .{ .share = 0.34, .poles = 3 },
+++    .{ .share = 0.2, .wait = 4 },
+++    .{ .share = 0.2, .wait = 8 },
+++    .{ .share = 0.12, .wait = 6 },
+++};
+++
+++fn watch(event: Event, quality: Quality, number: usize) !void {
+++    var room = try Room.open(quality);
+++    defer room.visit.close();
+++    // Everything it needs is made before anything is measured.
+++    if (event == .flash) {
+++        room.set(.lit, 0);
+++        try room.rest();
+++    }
+++    room.set(event, null);
+++    try room.rest();
+++    if (event == .candle or event == .torch) for (0..64) |_| {
+++        room.set(event, null);
+++        try room.frame();
+++    };
+++    const before = try room.squares();
+++    // What a flash comes nearer to is the light as it would be with it.
+++    var goal: Squares = undefined;
+++    if (event == .flash) {
+++        room.visit.session.world.getComponentMut(room.lamp, components.LightComponent).?.intensity = 40;
+++        try room.rest();
+++        goal = try room.squares();
+++        room.set(event, null);
+++        try room.rest();
+++    }
+++    var pictures: std.ArrayList([]const u8) = .empty;
+++    defer {
+++        for (pictures.items) |picture| allocator.free(picture);
+++        pictures.deinit(allocator);
+++    }
+++    var looks: std.ArrayList([][4]f32) = .empty;
+++    defer {
+++        for (looks.items) |pixels| allocator.free(pixels);
+++        looks.deinit(allocator);
+++    }
+++    for (0..watched) |at| {
+++        room.set(event, at);
+++        try room.frame();
+++        const pixels = try room.light();
+++        try looks.append(allocator, pixels);
+++        if (at < 30 or at % 10 == 9) try pictures.append(allocator, try room.visit.shown());
+++    }
+++    if (event != .flash) {
+++        if (event == .torch) {
+++            // As bright as it was before.
+++            room.ticks = 63;
+++            room.set(event, watched);
+++        }
+++        try room.rest();
+++        goal = try room.squares();
+++    }
+++    var name: [96]u8 = undefined;
+++    if (event == .opens) try sheet(try std.fmt.bufPrint(&name, "even {s} {s} {d} game", .{ @tagName(event), @tagName(quality), number }), Room.width, Room.height, 5, pictures.items);
+++    var mean = [2]f32{ 0, 0 };
+++    for (before.light, goal.light) |old, new| {
+++        mean[0] += dot(old, .{ 0.2126, 0.7152, 0.0722 });
+++        mean[1] += dot(new, .{ 0.2126, 0.7152, 0.0722 });
+++    }
+++    const bright = 0.3 * across * across / @max(mean[0], mean[1]);
+++    var seen: [30][]const u8 = undefined;
+++    for (&seen, looks.items[0..seen.len]) |*picture, pixels| picture.* = try shownLook(pixels, bright);
+++    defer for (seen) |picture| allocator.free(picture);
+++    try sheet(try std.fmt.bufPrint(&name, "even {s} {s} {d} light", .{ @tagName(event), @tagName(quality), number }), side, side, 10, &seen);
+++    if (number < 2) lab.say("needed {any}\n", .{room.renderer().bounced.measured.?.probes.needs()});
+++    lab.say("even {s} {s}: light {d:.4} before, {d:.4} at rest\n", .{ @tagName(event), @tagName(quality), mean[0] / (across * across), mean[1] / (across * across) });
+++    for (fades[0..1], 0..) |fade, which| {
+++        var stages: [4][across * across][3]f32 = @splat(before.light);
+++        var worst = Evenness{ .come = 0, .beside = 0, .beside_most = 0, .wall = 0, .steps = 0, .steps_most = 0 };
+++        var arrived: usize = watched;
+++        var strongest: f32 = 0;
+++        for (looks.items, 0..) |pixels, at| {
+++            const learned = Squares.of(pixels);
+++            stages[0] = learned.light;
+++            if (at >= fade.wait) for (1..fade.poles + 1) |stage| {
+++                const from = stages[stage - 1];
+++                for (&stages[stage], from) |*shown, next| for (shown, next) |*lane, value| {
+++                    lane.* += (value - lane.*) * fade.share;
+++                };
+++            };
+++            const even = Evenness.of(&stages[fade.poles], &before, &goal);
+++            inline for (.{ "beside", "beside_most", "wall", "steps", "steps_most" }) |field| @field(worst, field) = @max(@field(worst, field), @field(even, field));
+++            if (even.come >= 0.9) arrived = @min(arrived, at);
+++            strongest = @max(strongest, even.come);
+++            if (which == 0 and (at < 12 or (at < 40 and at % 4 == 3) or at % 10 == 9)) lab.say("  {d:2}: come {d:.3}, beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ at, even.come, even.beside, even.beside_most, even.wall, even.steps, even.steps_most });
+++        }
+++        lab.say("  fade {d:.2} x {d} after {d}: 0.9 at {d}, most {d:.3}; beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ fade.share, fade.poles, fade.wait, arrived, strongest, worst.beside, worst.beside_most, worst.wall, worst.steps, worst.steps_most });
+++    }
+++}
+++
+++test "light_even: what a change of the light looks like on its way" {
+++    const tunes = [_]light_probes.Tune{
+++        .{ .share = 0.2, .rounds = 2 },
+++        .{ .share = 0.2, .rounds = 3 },
+++        .{ .share = 0.2, .rounds = 3, .burst = 4 },
+++        .{ .share = 0.2, .rounds = 4, .burst = 4 },
+++        .{ .share = 0.2, .rounds = 3, .burst = 4, .floor = 0.2 },
+++        .{ .share = 0.15, .rounds = 3, .burst = 4, .floor = 0.25 },
+++        .{ .share = 0.25, .rounds = 4, .burst = 4, .floor = 0.25 },
+++        .{ .share = 0.2, .rounds = 2, .floor = 0.25 },
+++    };
+++    for (tunes, 0..) |tune, number| {
+++        if ((number % 2 == 1) != lab.wants("other")) continue;
+++        light_probes.tune = tune;
+++        lab.say("== {d}: share {d:.2} after {d} rounds, {d} at most, burst {d}, floor {d:.2}\n", .{ number, tune.share, tune.rounds, tune.most, tune.burst, tune.floor });
+++        for ([_]Quality{ .low, .medium }) |quality| for ([_]Event{ .opens, .shuts, .lit, .flash, .swings, .candle, .torch, .sun }) |event| {
+++            if (quality == .low and event != .opens) continue;
+++            try watch(event, quality, number);
+++        };
+++    }
+++}
++diff --git a/src/gpu/light_gate_tests.zig b/src/gpu/light_gate_tests.zig
++index 42e86b4..c3b8531 100644
++--- a/src/gpu/light_gate_tests.zig
+++++ b/src/gpu/light_gate_tests.zig
++@@ -27,7 +27,7 @@ const allocator = testing.allocator;
++ const Quality = components.EnvironmentBouncedLight;
++ 
++ /// A project of `tests/light/`, copied to a temporary folder and opened there.
++-const Visit = struct {
+++pub const Visit = struct {
++     tmp: testing.TmpDir,
++     root: []const u8,
++     session: *Session,
++@@ -37,7 +37,7 @@ const Visit = struct {
++     /// How many frames it has drawn (`frame`).
++     frames: u64 = 0,
++ 
++-    fn open(name: []const u8, scene: []const u8) !Visit {
+++    pub fn open(name: []const u8, scene: []const u8) !Visit {
++         var tmp = testing.tmpDir(.{});
++         errdefer tmp.cleanup();
++         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
++@@ -54,21 +54,21 @@ const Visit = struct {
++         return .{ .tmp = tmp, .root = root, .session = session, .renderer = try .initOn(allocator, try headless.sharedDevice(), root), .files = files };
++     }
++ 
++-    fn close(self: *Visit) void {
+++    pub fn close(self: *Visit) void {
++         self.renderer.deinit();
++         self.session.deinit();
++         allocator.free(self.root);
++         self.tmp.cleanup();
++     }
++ 
++-    fn setQuality(self: *Visit, quality: Quality) void {
+++    pub fn setQuality(self: *Visit, quality: Quality) void {
++         const world = &self.session.world;
++         world.getComponentMut(environment.owner(world).?, components.Environment).?.bounced_light = quality;
++     }
++ 
++     /// The game's own view, path traced with so many samples a pixel if any.
++     /// The caller owns the pixels.
++-    fn picture(self: *Visit, width: u32, height: u32, samples: u32) ![]u8 {
+++    pub fn picture(self: *Visit, width: u32, height: u32, samples: u32) ![]u8 {
++         self.session.render_path_traced = if (samples == 0) null else .{ .samples = samples };
++         defer self.session.render_path_traced = null;
++         const backend = self.renderer.renderer();
++@@ -88,14 +88,14 @@ const Visit = struct {
++ 
++     /// One more frame of the game as it is played: the light goes on learning
++     /// from where the last frame left it.
++-    fn frame(self: *Visit, width: u32, height: u32) !perf.RenderStats {
+++    pub fn frame(self: *Visit, width: u32, height: u32) !perf.RenderStats {
++         self.frames += 1;
++         const backend = self.renderer.renderer();
++         return backend.renderFrame(self.session, width, height);
++     }
++ 
++     /// What the last such frame shows. The caller owns the pixels.
++-    fn shown(self: *Visit) ![]u8 {
+++    pub fn shown(self: *Visit) ![]u8 {
++         const device = try headless.sharedDevice();
++         return headless.readback(allocator, device.instance, device.device, device.queue, &self.renderer.frame_target.?);
++     }
++@@ -594,7 +594,7 @@ const Lively = enum {
++     /// The camera, a few steps to and fro.
++     walk,
++ 
++-    fn open(self: Lively) !Visit {
+++    pub fn open(self: Lively) !Visit {
++         return if (self == .lamp) Visit.open("street", "scenes/dusk.json") else Visit.open("room", "scenes/main.json");
++     }
++ 
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++index ca20c04..e3a439a 100644
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -27,6 +27,7 @@ const trace_visit = @import("trace_visit.zig");
++ const path_tracer = @import("path_tracer.zig");
++ const gpu_types = @import("gpu_types.zig");
++ const environment_maps = @import("environment_maps.zig");
+++const ProbeLight = @import("probe_light.zig").ProbeLight;
++ const env_uniforms = @import("../environment/uniforms.zig");
++ const ibl = @import("../environment/ibl.zig");
++ 
++@@ -35,8 +36,18 @@ const Box = trace_bvh.Box;
++ const EnvUniforms = env_uniforms.EnvUniforms;
++ const text = trace_pass.text;
++ 
++-pub const shader = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++
++-    @embedFile("../shaders/trace_scene.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/light_probe_update.wgsl");
+++/// Everything about them: for a shader whose surfaces show what the probes have to show.
+++pub const shader = before_probes ++ probes_shader ++ @embedFile("../shaders/light_probe_update.wgsl");
+++const before_probes = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++
+++    @embedFile("../shaders/trace_scene.wgsl");
+++const probes_shader = @embedFile("../shaders/light_probes.wgsl");
+++/// The same for the probes' own rays, which have what is known (`probe_light.zig`).
+++const learning_shader = before_probes ++ knowing: {
+++    const shown = "return textureSampleLevel(env_brdf_lut, env_sampler, at, 0.0);";
+++    @setEvalBranchQuota(1_000_000);
+++    const at = std.mem.indexOf(u8, probes_shader, shown).?;
+++    break :knowing probes_shader[0..at] ++ "return probe_lit_known(at);" ++ probes_shader[at + shown.len ..];
+++} ++ @embedFile("../shaders/light_probe_update.wgsl");
++ 
++ /// Levels a shader has room for (`EnvUniforms.probe_levels`).
++ pub const most_levels = 5;
++@@ -65,6 +76,13 @@ pub const Shape = struct {
++         return @max(table_side, self.size[2] * self.levels);
++     }
++ 
+++    /// The sides of the texture for what they know of light (`probe_light.zig`): two
+++    /// pictures a probe, and a row of means below for each row of them.
+++    fn knownTexels(self: Shape) [2]u32 {
+++        const rows = self.size[2] * self.levels;
+++        return .{ self.size[0] * self.size[1] * light_texels, rows * (2 * light_texels + 1) };
+++    }
+++
++     /// The sides of the texture they are kept in.
++     pub fn texels(self: Shape) [2]u32 {
++         const rows = self.size[2] * self.levels;
++@@ -99,7 +117,7 @@ const rays_in_group = 64;
++ /// of its `ProbePlace`.
++ const memory_words = 4 * light_texels * light_texels + reach_texels * reach_texels;
++ const guide_bytes = 128;
++-const place_bytes = 112;
+++const place_bytes = 160;
++ 
++ /// Rounds a pair of probes learns with much weight on the new, so that light
++ /// gets around (`PROBE_QUICK`), and how many more it learns for smoothness. Then
++@@ -110,14 +128,18 @@ pub const all_rounds = quick_rounds + slow_rounds;
++ /// Rounds the finest level's probes have when all learn at once (`catchUp`). What they
++ /// light is most of the picture, and in a dark place every ray too few is seen there.
++ pub const near_rounds = quick_rounds;
++-/// Rounds in which a probe may still look for a better place.
+++/// Rounds in which a probe that is new, or has just asked, may still look for a better
+++/// place.
++ const moving_rounds = 4;
+++/// Rounds without news of another shape after which a probe near one asks whether it
+++/// stands where it should: it was pushed off what is gone now, or is inside what came.
+++const steady_sights = 1;
++ /// Groups of rays one probe gets in a round at most.
++ const most_each = 4;
++ /// Where light has just changed a frame may trace so many times its groups, for
++ /// so many frames, and then not again before it was quiet for as long: things
++ /// that never stop get the usual.
++-const burst = 2;
+++const burst = 8;
++ const burst_updates = 40;
++ /// Groups of rays in a round of a still picture, which isn't in a frame's hurry.
++ const still_groups = 4096;
++@@ -154,6 +176,12 @@ const slowest_pace = 64;
++ /// and how wide its view is taken to be, as the cosine of its corners.
++ const seen_sooner = 4;
++ const seen_wide = 0.6;
+++/// What is tried out: the share shown at an update, rounds all have to know before
+++/// anything of them is shown and updates that waits at most, times the usual rays.
+++pub const Tune = struct { share: f32 = 0.2, rounds: u8 = 3, most: u32 = most_held, burst: u32 = 2, cut: u32 = 12, floor: f32 = 0.25 };
+++pub const most_held = 8;
+++pub var tune: Tune = .{};
+++const shown_updates = 32;
++ /// Updates a moving thing's surroundings count as a place to light after it left.
++ const passing_updates = 60;
++ /// How far beyond a surface a point asks for light, in steps (`PROBE_LIFT`), and
++@@ -195,6 +223,9 @@ pub const Disturbance = struct {
++     size: f32,
++     /// It stands still, so what the probes near it see is another shape.
++     shape: bool,
+++    /// It hasn't been changing all the time: light that comes with it, or goes, does so at
+++    /// once.
+++    news: bool = false,
++ };
++ 
++ /// What the rays need to know of the world.
++@@ -208,7 +239,8 @@ pub const Inputs = struct {
++ /// `ProbeFrame` in the shader.
++ const Frame = extern struct {
++     groups_each: u32,
++-    spare: [3]u32 = @splat(0),
+++    floor: f32,
+++    spare: [2]u32 = @splat(0),
++     before: [most_levels][4]f32,
++ };
++ 
++@@ -227,6 +259,13 @@ const flag_moves: u32 = 2;
++ const flag_still: u32 = 4;
++ const flag_sure: u32 = 8;
++ const flag_quiet: u32 = 16;
+++const flag_asks: u32 = 32;
+++const flag_renews: u32 = 64;
+++const flag_decides: u32 = 128;
+++/// Updates before a pair may begin anew once more, and how many times as long as nothing
+++/// was shown, everything is before that may happen again.
+++const renewed_updates = 40;
+++const shown_longer = 3;
++ 
++ const Pair = struct {
++     /// Rounds since the light around it last changed.
++@@ -237,12 +276,22 @@ const Pair = struct {
++     turn: u16 = 0,
++     /// Rounds left in which one alone may prove that its light is another one.
++     wary: u16 = 0,
+++    /// Rounds left in which it may move.
+++    moves: u8 = moving_rounds,
+++    /// What stands near it is another shape, and it hasn't asked for its place since.
+++    asks: bool = false,
++     /// The update until which there is something near to light.
++     needed: u32 = 0,
++     /// The batch it was last in.
++     taught: u32 = 0,
++     /// The camera saw what it lights, the last time that mattered (`noteSeen`).
++     seen: bool = false,
+++    /// Rounds since it last began anew, and whether it hasn't yet decided what of its new
+++    /// light is another one.
+++    heard: u8 = 0,
+++    renewed: bool = false,
+++    /// The update when it did.
+++    renewed_at: u32 = 0,
++ 
++     const always = std.math.maxInt(u32);
++ 
++@@ -252,6 +301,12 @@ const Pair = struct {
++         self.wary = wary_rounds;
++     }
++ 
+++    /// What stands near it is another shape.
+++    fn reshape(self: *Pair) void {
+++        self.sights = 0;
+++        self.asks = true;
+++    }
+++
++     /// Whether what changed around it has come to a stop, or never did change.
++     fn isQuiet(self: *const Pair) bool {
++         return self.wary <= wary_rounds - quiet_rounds;
++@@ -290,6 +345,18 @@ pub const LightProbes = struct {
++     /// All the probes know, and the ambient's table: `env_brdf_lut` while they are on.
++     texture: wgpu.WGPUTexture,
++     view: wgpu.WGPUTextureView,
+++    /// The light as they know it, on its way there.
+++    known: ProbeLight,
+++    /// Updates until all that is known is shown.
+++    unshown: u32 = 0,
+++    /// News: updates it may still take until every probe near it has decided, and nothing
+++    /// new is shown before. Then the updates until that may happen again.
+++    held: u32 = 0,
+++    waited: u32 = 0,
+++    shows: u32 = 0,
+++    /// Rounds every one of them still has to have before the picture after a cut has all
+++    /// its light, or 0.
+++    catching: u16 = 0,
++     frame: wgpu.WGPUBuffer,
++     work: wgpu.WGPUBuffer,
++     rays: wgpu.WGPUBuffer,
++@@ -357,7 +424,7 @@ pub const LightProbes = struct {
++         const pairs = try allocator.alloc(Pair, shape.pairs());
++         errdefer allocator.free(pairs);
++         @memset(pairs, .{});
++-        const rows = try allocator.alloc(Row, (waves.len + 1) * shape.size[1] * shape.size[2]);
+++        const rows = try allocator.alloc(Row, (waves.len + 2) * shape.size[1] * shape.size[2]);
++         errdefer allocator.free(rows);
++         const room = if (still) @max(shape.groups, still_groups) else shape.groups * burst;
++         var batch: std.ArrayList(Work) = try .initCapacity(allocator, room / 2);
++@@ -366,7 +433,8 @@ pub const LightProbes = struct {
++         const texture = wgpu.wgpuDeviceCreateTexture(device, &.{
++             .nextInChain = null,
++             .label = text("light_probes"),
++-            .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_CopyDst | wgpu.WGPUTextureUsage_CopySrc,
+++            .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_RenderAttachment |
+++                wgpu.WGPUTextureUsage_CopyDst | wgpu.WGPUTextureUsage_CopySrc,
++             .dimension = wgpu.WGPUTextureDimension_2D,
++             .size = .{ .width = sides[0], .height = sides[1], .depthOrArrayLayers = 1 },
++             .format = texture_format,
++@@ -377,6 +445,8 @@ pub const LightProbes = struct {
++         }) orelse return error.OutOfMemory;
++         errdefer trace_pass.dropTexture(texture, null);
++         try writeTable(allocator, queue, texture);
+++        var known: ProbeLight = try .init(device, shape.knownTexels());
+++        errdefer known.deinit();
++         const shared = [_]wgpu.WGPUBindGroupLayoutEntry{
++             compute.uniformBufferEntry(8),
++             compute.uniformBufferEntry(20),
++@@ -393,6 +463,7 @@ pub const LightProbes = struct {
++             .shape = shape,
++             .texture = texture,
++             .view = wgpu.wgpuTextureCreateView(texture, null) orelse return error.OutOfMemory,
+++            .known = known,
++             .frame = compute.createUniformBuffer(device, "probe_frame", std.mem.asBytes(&std.mem.zeroes(Frame))),
++             .work = storage(device, "probe_work", room / 2 * @sizeOf(Work)),
++             .rays = storage(device, "probe_rays", room * rays_in_group * 16),
++@@ -404,9 +475,11 @@ pub const LightProbes = struct {
++                 trace_pass.textureEntry(9, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
++                 trace_pass.textureEntry(11, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
++                 trace_pass.samplerEntry(12),
+++                trace_pass.textureEntry(17, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
++             })),
++             .writing = trace_pass.bindGroupLayout(device, "light_probes_write", &(shared ++ [_]wgpu.WGPUBindGroupLayoutEntry{
++                 trace_pass.storageTextureEntry(26, wgpu.WGPUTextureViewDimension_2D, texture_format),
+++                trace_pass.storageTextureEntry(27, wgpu.WGPUTextureViewDimension_2D, texture_format),
++             })),
++             .pairs = pairs,
++             .rows = rows,
++@@ -419,6 +492,7 @@ pub const LightProbes = struct {
++     pub fn deinit(self: *LightProbes) void {
++         for (self.pipelines.values) |held| if (held) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
++         trace_pass.dropTexture(self.texture, self.view);
+++        self.known.deinit();
++         for ([_]wgpu.WGPUBuffer{ self.frame, self.work, self.rays, self.memory, self.places, self.guides }) |buffer| trace_pass.dropBuffer(buffer);
++         pipeline_share.releaseBindGroupLayout(self.reading);
++         pipeline_share.releaseBindGroupLayout(self.writing);
++@@ -433,7 +507,7 @@ pub const LightProbes = struct {
++     pub fn byteCount(self: *const LightProbes) u64 {
++         const sides = self.shape.texels();
++         const room: u64 = self.room;
++-        return @as(u64, sides[0]) * sides[1] * 8 + room / 2 * @sizeOf(Work) + room * rays_in_group * 16 + room / 2 * memory_words * 8 +
+++        return @as(u64, sides[0]) * sides[1] * 8 + self.known.byteCount() + room / 2 * @sizeOf(Work) + room * rays_in_group * 16 + room / 2 * memory_words * 8 +
++             @as(u64, self.shape.probes()) * (place_bytes + guide_bytes);
++     }
++ 
++@@ -804,13 +878,34 @@ pub const LightProbes = struct {
++ 
++     /// The light may have changed everywhere: no more than `rounds` of what the
++     /// probes have learned still count.
++-    pub fn unsettle(self: *LightProbes, rounds: u16) void {
++-        for (self.pairs) |*pair| pair.stir(rounds);
+++    pub fn unsettle(self: *LightProbes, rounds: u16, news: bool) void {
+++        for (self.pairs) |*pair| {
+++            pair.stir(rounds);
+++            if (news) self.renew(pair);
+++        }
+++    }
+++
+++    /// What `pair` lights has changed all of a sudden. It begins anew, and until all who do
+++    /// know what is new nothing of it is shown.
+++    fn renew(self: *LightProbes, pair: *Pair) void {
+++        if (self.shows > 0 or tune.rounds == 0 or self.still) return;
+++        if (pair.renewed_at != 0 and self.updates < pair.renewed_at + renewed_updates) return;
+++        if (pair.rounds == 0 or !self.learns(pair.*)) return;
+++        pair.renewed = true;
+++        pair.renewed_at = self.updates + 1;
+++        pair.heard = 0;
+++        if (self.held == 0) self.held = tune.most;
+++    }
+++
+++    pub fn needs(self: *const LightProbes) [most_levels]u32 {
+++        var counts: [most_levels]u32 = @splat(0);
+++        for (self.pairs, 0..) |pair, index| counts[index * self.shape.levels / self.pairs.len] += @intFromBool(self.learns(.{ .needed = pair.needed }));
+++        return counts;
++     }
++ 
++     /// What stands still may be another shape everywhere.
++     pub fn reshape(self: *LightProbes) void {
++-        for (self.pairs) |*pair| pair.sights = 0;
+++        for (self.pairs) |*pair| pair.reshape();
++     }
++ 
++     /// Things changed, and with them the light around them. Whether one of them is so
++@@ -826,6 +921,7 @@ pub const LightProbes = struct {
++                 for (waves, 0..) |wave, number| self.coverNear(level, self.rowsOf(number), change.box, wave.reach * change.size + spacing);
++                 // No surface asks a probe farther away.
++                 if (change.shape) self.coverNear(level, self.rowsOf(waves.len), change.box, 2.5 * spacing);
+++                if (change.news) self.coverNear(level, self.rowsOf(waves.len + 1), change.box, first_wave * change.size + spacing);
++             }
++             const kept = self.keptOf(level);
++             for (self.rowsOf(waves.len), 0..) |shapes, index| {
++@@ -845,9 +941,11 @@ pub const LightProbes = struct {
++                 var left = shapes;
++                 while (left != 0) : (left &= left - 1) {
++                     const pair = kept.at(floor, row, @ctz(left));
++-                    pair.sights = 0;
+++                    pair.reshape();
++                     pair.stir(waves[waves.len - 1].rounds);
++                 }
+++                left = self.rowsOf(waves.len + 1)[index];
+++                while (left != 0) : (left &= left - 1) self.renew(kept.at(floor, row, @ctz(left)));
++             }
++         }
++         return matters;
++@@ -879,6 +977,9 @@ pub const LightProbes = struct {
++         self.cursor = 0;
++         self.due = .{ 0, 0 };
++         self.credit = burst_updates;
+++        self.catching = 0;
+++        self.showAgain();
+++        self.shows = 0;
++         self.aim = null;
++         self.origin = .{ 0, 0, 0 };
++     }
++@@ -922,7 +1023,7 @@ pub const LightProbes = struct {
++         }
++         if (self.credit == 0) return self.shape.groups;
++         self.credit -= 1;
++-        return self.room;
+++        return self.shape.groups * tune.burst;
++     }
++ 
++     /// Pick the pairs that learn next, those that know least first, and fill
++@@ -1017,19 +1118,31 @@ pub const LightProbes = struct {
++     /// Put a pair in the batch: its next round is this one.
++     fn teach(self: *LightProbes, pair: *Pair, level: usize, index: usize) void {
++         const quiet = pair.isQuiet();
+++        const renews = pair.renewed and pair.heard == 0;
+++        const decides = pair.renewed and pair.heard >= tune.rounds;
+++        const asks = pair.asks and pair.sights >= steady_sights and !renews and !decides;
+++        if (asks) {
+++            pair.asks = false;
+++            pair.moves = moving_rounds;
+++        }
++         self.batch.appendAssumeCapacity(.{
++             .number = self.numberOf(level, index),
++             .level = @intCast(level),
++             .sights = @floatFromInt(pair.sights),
++             .turn = pair.turn,
++             .rounds = @min(self.oldest[@intFromBool(pair.seen)], if (quiet and !self.still) @as(f32, @floatFromInt(pair.rounds + known_rounds)) else endless_rounds),
++-            .flags = (if (pair.rounds == 0) flag_new else 0) | (if (pair.rounds < moving_rounds) flag_moves else 0) | (if (self.still) flag_still else 0) | (if (self.still or pair.wary == 0) flag_sure else 0) | (if (quiet and pair.wary > 0) flag_quiet else 0),
+++            .flags = (if (pair.rounds == 0) flag_new else 0) | (if (pair.moves > 0) flag_moves else 0) | (if (asks) flag_asks else 0) | (if (self.still) flag_still else 0) |
+++                (if (self.still or pair.wary == 0) flag_sure else 0) | (if (quiet and pair.wary > 0) flag_quiet else 0) |
+++                (if (renews) flag_renews else 0) | (if (decides) flag_decides else 0),
++         });
++         pair.rounds += 1;
++         pair.wary -|= 1;
++         pair.sights +|= 1;
++         pair.turn +%= 1;
++         pair.taught = self.batches;
+++        pair.heard +|= 1;
+++        pair.moves -|= 1;
+++        if (decides) pair.renewed = false;
++     }
++ 
++     /// The round of `batch` never was: its pairs know what they knew before it.
++@@ -1059,30 +1172,73 @@ pub const LightProbes = struct {
++     pub fn update(self: *LightProbes, inputs: Inputs) !void {
++         self.updates += 1;
++         self.mark(inputs.scene, 1);
++-        try self.round(inputs, self.choose());
+++        if (self.catching > 0) {
+++            return self.hurry(inputs, cutGroups(self.shape), tune.share);
+++        }
+++        const each = self.choose();
+++        self.shows -|= 1;
+++        var share: f32 = tune.share;
+++        if (self.held > 0) {
+++            self.held -= 1;
+++            self.waited += 1;
+++            const decided = for (self.pairs) |pair| {
+++                if (pair.renewed and self.learns(pair)) break false;
+++            } else true;
+++            if (decided or self.held == 0) {
+++                self.showAgain();
+++            } else {
+++                share = 0;
+++            }
+++        }
+++        try self.round(inputs, each, if (each != null or self.unshown > 1) share else if (self.unshown == 1) 1 else null);
+++    }
+++
+++    /// What is new is shown from now on. Who hasn't decided keeps all of it.
+++    fn showAgain(self: *LightProbes) void {
+++        self.held = 0;
+++        self.shows = self.waited * shown_longer;
+++        self.waited = 0;
+++        for (self.pairs) |*pair| pair.renewed = false;
++     }
++ 
++     /// Learn `rounds` at once, and `near_rounds` near the camera: for the picture after a
++     /// cut, which can't show how light gets around. Whoever was there before it and has
++-    /// heard of no change lately goes on from what it knows. With `all_rounds` it waits for
++-    /// the light it ends with.
++-    pub fn catchUp(self: *LightProbes, inputs: Inputs, rounds: u16) !void {
+++    /// heard of no change lately goes on from what it knows. Of a window's picture that is
+++    /// as much as a frame may take, and the next ones go on with it. One that `waits` has
+++    /// it all: with `all_rounds` the light it ends with.
+++    pub fn catchUp(self: *LightProbes, inputs: Inputs, rounds: u16, waits: bool) !void {
++         self.updates += 1;
++         for (self.pairs) |*pair| if (pair.wary > 0) {
++             pair.* = .{ .turn = pair.turn };
++         };
++         for (&self.levels) |*level| level.stale = true;
++         self.mark(inputs.scene, most_levels);
+++        self.showAgain();
+++        self.catching = rounds;
+++        try self.hurry(inputs, if (waits) std.math.maxInt(u64) else cutGroups(self.shape), 1);
+++    }
+++
+++    /// Go on with what `catchUp` began for `groups` groups of rays, and show `share` of it.
+++    fn hurry(self: *LightProbes, inputs: Inputs, groups: u64, share: f32) !void {
++         self.hurried = true;
++         defer self.hurried = false;
++-        while (!self.hasLearned(rounds)) {
++-            try self.round(inputs, self.choose() orelse break);
+++        const traced = self.groups_traced;
+++        while (self.groups_traced - traced < groups) {
+++            const each = (if (self.hasLearned(self.catching)) self.chooseNear() else self.choose()) orelse {
+++                self.catching = 0;
+++                break;
+++            };
+++            try self.round(inputs, each, null);
++             // Not more than the graphics card takes in one go.
++-            if (rounds >= all_rounds) _ = wgpu.wgpuDevicePoll(self.device, 1, null);
+++            if (self.catching >= all_rounds) _ = wgpu.wgpuDevicePoll(self.device, 1, null);
++         }
++-        while (self.chooseNear()) |each| try self.round(inputs, each);
++         // Of a place with nothing in it the shaders still hear.
++-        try self.round(inputs, null);
+++        try self.round(inputs, null, share);
+++    }
+++
+++    /// Groups of rays a picture after a cut has.
+++    fn cutGroups(shape: Shape) u64 {
+++        return @min(shape.groups * tune.cut, 16384);
++     }
++ 
++     /// Fill `batch` with those of the finest level that haven't had `near_rounds`. How many
++@@ -1104,11 +1260,11 @@ pub const LightProbes = struct {
++         self.updates += 1;
++         self.mark(inputs.scene, most_levels);
++         while (self.choose()) |each| {
++-            try self.round(inputs, each);
+++            try self.round(inputs, each, null);
++             // Not more than the graphics card takes in one go.
++             _ = wgpu.wgpuDevicePoll(self.device, 1, null);
++         }
++-        try self.round(inputs, null);
+++        try self.round(inputs, null, 1);
++     }
++ 
++     /// Whether every probe that is needed has learned for `rounds` since the
++@@ -1133,15 +1289,15 @@ pub const LightProbes = struct {
++ 
++     /// Trace and blend `batch`, `each` groups of rays a probe. In a game a round that
++     /// a GPU error had dropped comes again; a picture that waits goes on without it.
++-    fn round(self: *LightProbes, inputs: Inputs, each: ?u32) !void {
+++    fn round(self: *LightProbes, inputs: Inputs, each: ?u32, shown: ?f32) !void {
++         const levels = self.levels[0..self.shape.levels];
++         var moved = false;
++-        var frame = Frame{ .groups_each = each orelse 0, .before = @splat(@splat(0)) };
+++        var frame = Frame{ .groups_each = each orelse 0, .floor = tune.floor, .before = @splat(@splat(0)) };
++         for (levels, frame.before[0..levels.len]) |*level, *before| {
++             moved = moved or !level.there_placed or !std.mem.eql(i32, &level.low, &level.there);
++             before.* = .{ @floatFromInt(level.there[0]), @floatFromInt(level.there[1]), @floatFromInt(level.there[2]), if (level.there_placed) 0 else 1 };
++         }
++-        if (each == null and !moved) return;
+++        if (each == null and !moved and shown == null) return;
++         errdefer if (each != null) self.unteach();
++         const scene_group = if (each != null) try inputs.scene.bindGroup() else null;
++         wgpu.wgpuQueueWriteBuffer(self.queue, self.frame, 0, &frame, @sizeOf(Frame));
++@@ -1163,10 +1319,12 @@ pub const LightProbes = struct {
++             trace_pass.viewEntry(9, inputs.sky.specular),
++             trace_pass.viewEntry(11, self.view),
++             trace_pass.samplerBinding(12, inputs.sky.sampler),
+++            trace_pass.viewEntry(17, self.known.view),
++         }));
++         defer wgpu.wgpuBindGroupRelease(reading);
++         const writing = trace_pass.bindGroup(self.device, "light_probes_write", self.writing, &(shared ++ [_]wgpu.WGPUBindGroupEntry{
++             trace_pass.viewEntry(26, self.view),
+++            trace_pass.viewEntry(27, self.known.view),
++         }));
++         defer wgpu.wgpuBindGroupRelease(writing);
++ 
++@@ -1187,10 +1345,13 @@ pub const LightProbes = struct {
++             for ([_]Entry{ .judge_probes, .blend_light, .blend_reach, .blend_guides }) |entry| self.run(blending, entry, inputs.scene, writing, pairs);
++             trace_pass.end(blending);
++         }
+++        if (shown) |share| self.known.show(encoder, self.view, inputs.sky.environment, self.shape.probes(), share);
++         if (!submit.submitEncoderChecked(self.queue, encoder, "light_probes")) {
++             if (each != null and !self.still and !self.hurried) self.unteach();
++             return;
++         }
+++        if (each != null) self.unshown = shown_updates;
+++        if (shown) |share| self.unshown = if (share >= 1) 0 else self.unshown -| 1;
++         for (levels) |*level| {
++             level.there = level.low;
++             level.there_placed = true;
++@@ -1208,9 +1369,9 @@ pub const LightProbes = struct {
++             else => self.writing,
++         };
++         if (held.* == null) held.* = if (entry == .trace_probes)
++-            trace_pass.pipeline(self.device, @tagName(entry), shader, @tagName(entry), &.{ layout, scene.layout }, &.{.{ .name = "PROBE_SHINE", .value = if (self.matte) 0 else 1 }})
+++            trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{ layout, scene.layout }, &.{.{ .name = "PROBE_SHINE", .value = if (self.matte) 0 else 1 }})
++         else
++-            trace_pass.pipeline(self.device, @tagName(entry), shader, @tagName(entry), &.{layout}, &.{});
+++            trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{layout}, &.{});
++         wgpu.wgpuComputePassEncoderSetPipeline(pass, held.*.?);
++         wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
++         wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, count, 1, 1);
++diff --git a/src/gpu/light_probes_tests.zig b/src/gpu/light_probes_tests.zig
++index 5f5610e..3fc6269 100644
++--- a/src/gpu/light_probes_tests.zig
+++++ b/src/gpu/light_probes_tests.zig
++@@ -2,6 +2,7 @@
++ //! surfaces, once with the light the probes have for them and once with the
++ //! light that really gets there.
++ const std = @import("std");
+++const zm = @import("zmath");
++ const wgpu = @import("wgpu");
++ 
++ const gpu_errors = @import("gpu_errors.zig");
++@@ -366,7 +367,7 @@ const Standing = struct { point: [3]f32, offset: [3]f32, inside: bool };
++ /// Where every probe of the finest level stands that knows anything. Freed by the caller.
++ fn standings(stage: *const Stage, probes: *const LightProbes) ![]Standing {
++     const size = probes.shape.size;
++-    const kept = try support.readBuffer(allocator, [28]f32, try headless.sharedDevice(), probes.places, size[0] * size[1] * size[2]);
+++    const kept = try support.readBuffer(allocator, [40]f32, try headless.sharedDevice(), probes.places, size[0] * size[1] * size[2]);
++     defer allocator.free(kept);
++     const low = stage.uniforms.probe_levels[0];
++     var known: std.ArrayList(Standing) = .empty;
++@@ -420,6 +421,48 @@ test "light_probes: one in a floor comes out on top, and one in a wall where it
++     }
++ }
++ 
+++test "light_probes: one that was pushed off what is gone stands in its own place again, and one that something came to goes out of it" {
+++    const device = try headless.sharedDevice();
+++    const grey = matte(.{ 0.5, 0.5, 0.5 });
+++    var stage = try Stage.init();
+++    defer stage.deinit();
+++    try stage.lightUp(1);
+++    try stage.stand(.{ -60, -0.4, -60 }, .{ 60, -0.2, 60 }, grey);
+++    // A step so high that the probes at 0.4 are in it, and one that goes past their ends.
+++    const box = trace_bvh.Box{ .min = .{ -60, -0.2, -3.1 }, .max = .{ 60, 0.7, 3.1 } };
+++    const matrix = zm.mul(zm.scaling(120, 0.9, 6.2), zm.translation(0, 0.25, 0));
+++    var step: ?trace_scene.InstanceId = try stage.scene.place(stage.box, matrix, grey);
+++    try stage.scene.commit();
+++    var probes = try LightProbes.init(allocator, device.device, device.queue, .{ .size = .{ 12, 6, 12 }, .levels = 2, .spacing = 1, .groups = 256 }, false);
+++    defer probes.deinit();
+++    probes.matte = true;
+++    const eye = [3]f32{ 0, 1.5, 0 };
+++    // There, gone, there again and gone in the end: as often as somebody digs and fills.
+++    for ([_]bool{ true, false, true, false }) |there| {
+++        if (there and step == null) step = try stage.scene.place(stage.box, matrix, grey);
+++        if (!there) if (step) |id| {
+++            stage.scene.remove(id);
+++            step = null;
+++        };
+++        try stage.scene.commit();
+++        _ = probes.disturb(&.{.{ .box = box, .size = 6.2, .shape = true, .news = true }});
+++        try learnAll(&stage, &probes, eye);
+++        const all = try standings(&stage, &probes);
+++        defer allocator.free(all);
+++        var within: usize = 0;
+++        for (all) |probe| {
+++            if (@abs(probe.point[1] - 0.4) > 0.01 or @abs(probe.point[2]) > 2) continue;
+++            within += 1;
+++            errdefer std.debug.print("a probe at {any} stands {any} off, inside: {}, a step there: {}\n", .{ probe.point, probe.offset, probe.inside, there });
+++            try testing.expect(!probe.inside);
+++            if (there) {
+++                try testing.expect(probe.offset[1] > 0.3 and probe.offset[1] < 0.6);
+++            } else for (probe.offset) |off| try testing.expect(@abs(off) < 0.12);
+++        }
+++        try testing.expect(within > 20);
+++    }
+++}
+++
++ const fine = light_probes.Quality.high.shape();
++ 
++ test "light_probes: a dark room beside a bright one stays dark" {
++@@ -579,7 +622,7 @@ test "light_probes: where the light goes on changing all learn by turns, none be
++     // A sun that races, or a lamp that flickers: in every picture it is another one.
++     const pictures = 48;
++     for (0..pictures) |_| {
++-        probes.unsettle(4);
+++        probes.unsettle(4, false);
++         try probes.update(stage.inputs());
++     }
++     var least: u16 = std.math.maxInt(u16);
++@@ -617,7 +660,7 @@ test "light_probes: while sun and sky race on, who lights what the camera sees l
++     probes.pace = 1;
++     const pictures = 48;
++     for (0..pictures) |_| {
++-        probes.unsettle(4);
+++        probes.unsettle(4, false);
++         try probes.update(stage.inputs());
++         for (probes.batch.items) |*work| try testing.expect(work.rounds < 24);
++     }
++@@ -672,7 +715,7 @@ test "light_probes: after a cut who is new learns at once, most near the camera,
++         probes.describe(&stage.uniforms);
++         try stage.upload();
++         const traced = probes.groups_traced;
++-        try probes.catchUp(stage.inputs(), 8);
+++        try probes.catchUp(stage.inputs(), 8, true);
++         var known: usize = 0;
++         for (probes.pairs, 0..) |pair, index| {
++             if (pair.needed == 0) continue;
++@@ -685,6 +728,69 @@ test "light_probes: after a cut who is new learns at once, most near the camera,
++     }
++ }
++ 
+++test "light_probes: light that is new all of a sudden is shown when all near it know it, and evenly from then on" {
+++    const device = try headless.sharedDevice();
+++    var stage = try Stage.init();
+++    defer stage.deinit();
+++    const grey = matte(.{ 0.5, 0.5, 0.5 });
+++    try stage.stand(.{ -60, -0.2, -60 }, .{ 60, 0, 60 }, grey);
+++    try stage.stand(.{ -2, 0, -2.2 }, .{ 2, 2, -2 }, grey);
+++    try stage.lightUp(1);
+++    try stage.scene.commit();
+++    // So few rays that a round of all takes several updates.
+++    var probes = try LightProbes.init(allocator, device.device, device.queue, .{ .size = .{ 12, 6, 12 }, .levels = 2, .spacing = 1, .groups = 64 }, false);
+++    defer probes.deinit();
+++    probes.matte = true;
+++    const eye = [3]f32{ 0, 1, 2 };
+++    const target = [3]f32{ 0, 0.3, -2 };
+++    const side = 16;
+++    try learnAll(&stage, &probes, eye);
+++    const before = try probeLook(&stage, &probes, eye, target, 1, side);
+++    defer allocator.free(before);
+++
+++    try stage.lightUp(4);
+++    try stage.upload();
+++    probes.unsettle(20, true);
+++    var looks: std.ArrayList([][4]f32) = .empty;
+++    defer {
+++        for (looks.items) |look| allocator.free(look);
+++        looks.deinit(allocator);
+++    }
+++    var waited: usize = 0;
+++    for (0..60) |_| {
+++        try probes.update(stage.inputs());
+++        const look = try probeLook(&stage, &probes, eye, target, 1, side);
+++        try looks.append(allocator, look);
+++        if (waited + 1 == looks.items.len and std.mem.eql(u8, std.mem.sliceAsBytes(look), std.mem.sliceAsBytes(before))) {
+++            waited += 1;
+++            continue;
+++        }
+++        if (looks.items.len == waited + 1) {
+++            for (probes.pairs) |pair| if (pair.needed != 0) try testing.expect(pair.turn > light_probes.all_rounds);
+++            // What is news now doesn't stop what has begun to show.
+++            probes.unsettle(20, true);
+++            try testing.expect(probes.held == 0);
+++        }
+++    }
+++    try learnAll(&stage, &probes, eye);
+++    const after = try probeLook(&stage, &probes, eye, target, 1, side);
+++    defer allocator.free(after);
+++    var widest: f32 = 0;
+++    for (looks.items) |look| {
+++        var least: f32 = 2;
+++        var most: f32 = -1;
+++        for (look, before, after) |now, old, new| {
+++            const come = (now[1] - old[1]) / (new[1] - old[1]);
+++            least = @min(least, come);
+++            most = @max(most, come);
+++        }
+++        widest = @max(widest, most - least);
+++    }
+++    say("news: nothing new for {d} updates, then no further apart than {d:.3}\n", .{ waited, widest });
+++    try testing.expect(waited >= 2 and waited <= light_probes.most_held);
+++    try testing.expect(widest < 0.2);
+++}
+++
++ test "light_probes: many changes at once reach whom each of them reaches, and nobody else" {
++     const device = try headless.sharedDevice();
++     var source = std.Random.DefaultPrng.init(11);
++diff --git b/src/gpu/probe_light.zig b/src/gpu/probe_light.zig
++new file mode 100644
++index 0000000..ae476e2
++--- /dev/null
+++++ b/src/gpu/probe_light.zig
++@@ -0,0 +1,141 @@
+++//! **What light probes know, and what of it is shown** (docs/RENDERING.md → "Bounced
+++//! light"). The probes of `light_probes.zig` learn by turns and from few rays each. What
+++//! they learn goes into a texture of its own, where only their own rays look for it, and
+++//! from there into the one every surface reads, a share of the difference at every
+++//! picture and all of them together: light that changes does so evenly
+++//! (`shaders/light_probe_show.wgsl`).
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const compute = @import("compute.zig");
+++const passes = @import("passes.zig");
+++const pipeline_share = @import("pipeline_share.zig");
+++const trace_pass = @import("trace_pass.zig");
+++const env_uniforms = @import("../environment/uniforms.zig");
+++
+++const text = trace_pass.text;
+++
+++const shader = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++
+++    @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/light_probe_show.wgsl");
+++
+++const format = wgpu.WGPUTextureFormat_RGBA16Float;
+++
+++/// Corners of what is drawn for a probe: two pictures of light and its mean.
+++const corners = 18;
+++
+++pub const ProbeLight = struct {
+++    device: wgpu.WGPUDevice,
+++    /// The learned light: the two pictures of every probe, and below them their means.
+++    texture: wgpu.WGPUTexture,
+++    view: wgpu.WGPUTextureView,
+++    sides: [2]u32,
+++    layout: wgpu.WGPUBindGroupLayout,
+++    /// For probes that go on from what they show, and for those that began anew.
+++    pipelines: [2]?wgpu.WGPURenderPipeline = .{ null, null },
+++
+++    /// Room for pictures of `sides` texels, all probes' together.
+++    pub fn init(device: wgpu.WGPUDevice, sides: [2]u32) !ProbeLight {
+++        const texture = wgpu.wgpuDeviceCreateTexture(device, &.{
+++            .nextInChain = null,
+++            .label = text("probe_light"),
+++            .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding,
+++            .dimension = wgpu.WGPUTextureDimension_2D,
+++            .size = .{ .width = sides[0], .height = sides[1], .depthOrArrayLayers = 1 },
+++            .format = format,
+++            .mipLevelCount = 1,
+++            .sampleCount = 1,
+++            .viewFormatCount = 0,
+++            .viewFormats = null,
+++        }) orelse return error.OutOfMemory;
+++        errdefer trace_pass.dropTexture(texture, null);
+++        var uniforms = compute.uniformBufferEntry(8);
+++        uniforms.visibility = wgpu.WGPUShaderStage_Vertex;
+++        var known = trace_pass.textureEntry(17, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float);
+++        known.visibility = wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment;
+++        return .{
+++            .device = device,
+++            .texture = texture,
+++            .view = wgpu.wgpuTextureCreateView(texture, null) orelse return error.OutOfMemory,
+++            .sides = sides,
+++            .layout = trace_pass.bindGroupLayout(device, "probe_light", &.{ uniforms, known }),
+++        };
+++    }
+++
+++    pub fn deinit(self: *ProbeLight) void {
+++        for (self.pipelines) |held| if (held) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+++        pipeline_share.releaseBindGroupLayout(self.layout);
+++        trace_pass.dropTexture(self.texture, self.view);
+++        self.* = undefined;
+++    }
+++
+++    /// Bytes of GPU memory it holds.
+++    pub fn byteCount(self: *const ProbeLight) u64 {
+++        return @as(u64, self.sides[0]) * self.sides[1] * 8;
+++    }
+++
+++    /// What `shown` has of `probes` probes goes on to what is known by `share` of the
+++    /// difference, and all the way where a probe began anew. `environment` holds the
+++    /// uniforms that say where they are kept.
+++    pub fn show(self: *ProbeLight, encoder: wgpu.WGPUCommandEncoder, shown: wgpu.WGPUTextureView, environment: wgpu.WGPUBuffer, probes: u32, share: f32) void {
+++        const group = trace_pass.bindGroup(self.device, "probe_light", self.layout, &.{
+++            trace_pass.bufferEntry(8, environment, 0, @sizeOf(env_uniforms.EnvUniforms)),
+++            trace_pass.viewEntry(17, self.view),
+++        });
+++        defer wgpu.wgpuBindGroupRelease(group);
+++        const attachment = wgpu.WGPURenderPassColorAttachment{
+++            .nextInChain = null,
+++            .view = shown,
+++            .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
+++            .resolveTarget = null,
+++            .loadOp = wgpu.WGPULoadOp_Load,
+++            .storeOp = wgpu.WGPUStoreOp_Store,
+++            .clearValue = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+++        };
+++        const pass = passes.beginRender(encoder, &.{
+++            .nextInChain = null,
+++            .label = text("probe_blend"),
+++            .colorAttachmentCount = 1,
+++            .colorAttachments = &attachment,
+++            .depthStencilAttachment = null,
+++            .occlusionQuerySet = null,
+++            .timestampWrites = null,
+++        });
+++        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, null);
+++        for (&self.pipelines, [_]f64{ share, 1 }, [_][]const u8{ "vs_probe_goes_on", "vs_probe_begins" }) |*held, part, entry| {
+++            if (part <= 0) continue;
+++            if (held.* == null) held.* = self.pipelineOf(entry);
+++            wgpu.wgpuRenderPassEncoderSetPipeline(pass, held.*.?);
+++            wgpu.wgpuRenderPassEncoderSetBlendConstant(pass, &.{ .r = part, .g = part, .b = part, .a = part });
+++            wgpu.wgpuRenderPassEncoderDraw(pass, corners, probes, 0, 0);
+++        }
+++        passes.endRender(pass);
+++    }
+++
+++    fn pipelineOf(self: *const ProbeLight, entry: []const u8) wgpu.WGPURenderPipeline {
+++        var wgsl = wgpu.WGPUShaderSourceWGSL{
+++            .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
+++            .code = text(shader),
+++        };
+++        const module = pipeline_share.shaderModule(self.device, &.{ .nextInChain = @ptrCast(&wgsl), .label = text("probe_light") });
+++        defer pipeline_share.releaseShaderModule(module);
+++        const layout = pipeline_share.pipelineLayout(self.device, &.{
+++            .nextInChain = null,
+++            .label = text("probe_light"),
+++            .bindGroupLayoutCount = 1,
+++            .bindGroupLayouts = &self.layout,
+++        });
+++        defer pipeline_share.releasePipelineLayout(layout);
+++        const part = wgpu.WGPUBlendComponent{ .operation = wgpu.WGPUBlendOperation_Add, .srcFactor = wgpu.WGPUBlendFactor_Constant, .dstFactor = wgpu.WGPUBlendFactor_OneMinusConstant };
+++        const blend = wgpu.WGPUBlendState{ .color = part, .alpha = part };
+++        const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = format, .blend = &blend, .writeMask = wgpu.WGPUColorWriteMask_All };
+++        return pipeline_share.renderPipeline(self.device, &.{
+++            .nextInChain = null,
+++            .label = text("probe_light"),
+++            .layout = layout,
+++            .vertex = .{ .nextInChain = null, .module = module, .entryPoint = text(entry), .constantCount = 0, .constants = null, .bufferCount = 0, .buffers = null },
+++            .primitive = .{ .nextInChain = null, .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_None, .unclippedDepth = @intFromBool(false) },
+++            .depthStencil = null,
+++            .multisample = .{ .nextInChain = null, .count = 1, .mask = 0xFFFFFFFF, .alphaToCoverageEnabled = @intFromBool(false) },
+++            .fragment = &.{ .nextInChain = null, .module = module, .entryPoint = text("fs_probe_shown"), .constantCount = 0, .constants = null, .targetCount = 1, .targets = &target },
+++        });
+++    }
+++};
++diff --git b/src/shaders/light_probe_show.wgsl b/src/shaders/light_probe_show.wgsl
++new file mode 100644
++index 0000000..48248b8
++--- /dev/null
+++++ b/src/shaders/light_probe_show.wgsl
++@@ -0,0 +1,62 @@
+++// What the light probes have learned goes over into what is shown, a share of the
+++// difference at every picture (docs/RENDERING.md -> "Bounced light"): the probes learn by
+++// turns, from few rays each, and all of them change together here. The pass draws over
+++// the part of the probes' texture that is light; the share is its blend constant.
+++//
+++// Concatenated after `light_probes.wgsl`.
+++
+++// The learned light: the rows of the texture's two pictures of light as they lie there,
+++// from the top, and below them one texel a probe, its mean light and in alpha how many
+++// rounds it has had since it began anew.
+++@group(0) @binding(17) var probe_known: texture_2d<f32>;
+++
+++// Rounds in which a probe that began anew is shown as it is: nothing was there before.
+++const PROBE_YOUNG: f32 = 3.0;
+++
+++struct ProbeShown {
+++    @builtin(position) position: vec4<f32>,
+++    // From a texel shown to the one it was learned in.
+++    @location(0) @interpolate(flat) back: vec2<i32>,
+++};
+++
+++// The corners of a probe's three squares: its two pictures of light, and its mean.
+++fn probe_shown(corner: u32, probe: u32, young: bool) -> ProbeShown {
+++    let size = vec3<u32>(env.probe_size.xyz);
+++    let slot = vec3<f32>(vec3<u32>(probe % size.x, probe / size.x % size.y, probe / (size.x * size.y) % size.z));
+++    let level = probe / (size.x * size.y * size.z);
+++    let row = slot.z + env.probe_size.z * f32(level);
+++    let light_rows = 2.0 * probe_shine_below();
+++    let learned = vec2<f32>(slot.x + env.probe_size.x * slot.y, light_rows + row);
+++    let rounds = textureLoad(probe_known, vec2<i32>(learned), 0).a;
+++    var first = probe_mean_texel(slot, level);
+++    var sides = 1.0;
+++    var back = learned - first;
+++    if (corner < 12u) {
+++        first = probe_light_corner(slot, level) + vec2<f32>(0.0, f32(corner / 6u) * probe_shine_below());
+++        sides = PROBE_LIGHT_TEXELS;
+++        back = vec2<f32>(0.0, -probe_light_top());
+++    }
+++    // Two triangles; none for a probe that knows nothing, or is the other pass's.
+++    let turn = corner % 6u;
+++    var across = vec2<f32>(f32(turn == 1u || turn == 2u || turn == 4u), f32(turn == 2u || turn == 4u || turn == 5u));
+++    if (rounds == 0.0 || (rounds <= PROBE_YOUNG) != young) {
+++        across = vec2<f32>(0.0);
+++    }
+++    let place = (first + across * sides) * env.probe_flags.yz;
+++    return ProbeShown(vec4<f32>(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0), vec2<i32>(back));
+++}
+++
+++@vertex
+++fn vs_probe_goes_on(@builtin(vertex_index) corner: u32, @builtin(instance_index) probe: u32) -> ProbeShown {
+++    return probe_shown(corner, probe, false);
+++}
+++
+++@vertex
+++fn vs_probe_begins(@builtin(vertex_index) corner: u32, @builtin(instance_index) probe: u32) -> ProbeShown {
+++    return probe_shown(corner, probe, true);
+++}
+++
+++@fragment
+++fn fs_probe_shown(in: ProbeShown) -> @location(0) vec4<f32> {
+++    return textureLoad(probe_known, vec2<i32>(in.position.xy) + in.back, 0);
+++}
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++index d0fdc25..79801cc 100644
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -12,7 +12,7 @@
++ struct ProbeFrame {
++     // Groups of 64 rays each probe of this round gets.
++     groups_each: u32,
++-    spare_a: u32,
+++    floor: f32,
++     spare_b: u32,
++     spare_c: u32,
++     // The number of each level's lowest probe a frame ago; .w 1 when there was none.
++@@ -43,6 +43,13 @@ const PROBE_STILL: u32 = 4u;
++ const PROBE_SURE: u32 = 8u;
++ // Something changed around it a moment ago, and has come to a stop.
++ const PROBE_QUIET: u32 = 16u;
+++// What stands near is another shape: its rays begin at its own point of the grid, and it
+++// stands there again if that is free.
+++const PROBE_ASKS: u32 = 32u;
+++// Something near it has changed all of a sudden: it learns anew, and what it knew stays
+++// shown. Some rounds later it finds out whether its light is another one.
+++const PROBE_RENEWS: u32 = 64u;
+++const PROBE_DECIDES: u32 = 128u;
++ 
++ struct ProbePlace {
++     // Off its point of the grid, in steps.
++@@ -61,15 +68,24 @@ struct ProbePlace {
++     // How far the last rounds have been off those two, all to the same side, over
++     // how far one is off as a rule.
++     drift_color: vec3<f32>,
++-    spare_a: f32,
+++    // Rounds it has had since it began anew.
+++    began: f32,
++     drift_way: vec3<f32>,
++-    spare_b: f32,
+++    // Its last rays began at its own point of the grid, where it can't stand.
+++    elsewhere: f32,
++     // To which side the last dozens of rounds were off, from -1 to 1 for each colour.
++     lean: vec3<f32>,
++     spare_c: f32,
++     // How far one group's idea of the light is off, squared, on average: of each
++     // colour, and in w of where more of it comes from.
++     varies: vec4<f32>,
+++    // Its color, its way, its age and how far off a group was when it
+++    // began to learn anew.
+++    old_color: vec3<f32>,
+++    old_age: f32,
+++    old_way: vec3<f32>,
+++    spare_d: f32,
+++    old_varies: vec4<f32>,
++ };
++ 
++ // What a ray brought back.
++@@ -99,6 +115,9 @@ const PROBE_SKY: f32 = 60000.0;
++ // Where each probe's light came from: 64 squares of all directions, two a word.
++ @group(0) @binding(25) var<storage, read_write> probe_guides: array<u32>;
++ @group(0) @binding(26) var probe_texture: texture_storage_2d<rgba16float, write>;
+++// The light as it was learned, before it is shown (`light_probe_show.wgsl`).
+++@group(0) @binding(17) var probe_known: texture_2d<f32>;
+++@group(0) @binding(27) var probe_learns: texture_storage_2d<rgba16float, write>;
++ 
++ const PROBE_PI: f32 = 3.14159265359;
++ const PROBE_GROUP: u32 = 64u;
++@@ -132,6 +151,9 @@ const PROBE_OLDEST: f32 = 240.0;
++ // around it are others.
++ const PROBE_LONGEST: f32 = 127.0;
++ const PROBE_FEW: f32 = 1.0;
+++// How far off the light of a probe that has just begun anew is, over how far one group of
+++// rays is by itself: its rounds count 1, then four over their number and three more.
+++const PROBE_FEW_ROUNDS: f32 = 0.75;
++ // How fast a probe notices that its rounds are off to one side, and how fast that
++ // this goes on and on.
++ const PROBE_DRIFT: f32 = 0.2;
++@@ -151,6 +173,9 @@ const PROBE_SQUEEZE: f32 = 0.06;
++ // only the probes in the floor under it, and one that leads back to where it came from.
++ const PROBE_SINK: f32 = 0.6;
++ const PROBE_BACK: f32 = 3.0;
+++// How much nearer to its own point of the grid a place has to be, in steps, for a probe
+++// that stands well to go there.
+++const PROBE_NEARER: f32 = 0.1;
++ 
++ // The place in the buffers of the probe kept in `slot`.
++ fn probe_index(slot: vec3<f32>, level: u32) -> u32 {
++@@ -193,8 +218,9 @@ fn forget_probes(@builtin(global_invocation_id) id: vec3<u32>) {
++     if (before.w == 0.0 && all(number >= before.xyz) && all(number < before.xyz + env.probe_size.xyz)) {
++         return;
++     }
++-    probe_places[id.x] = ProbePlace(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec4<f32>(0.0));
+++    probe_places[id.x] = ProbePlace(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec4<f32>(0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec4<f32>(0.0));
++     textureStore(probe_texture, vec2<i32>(probe_state_texel(slot, level)), vec4<f32>(0.0));
+++    textureStore(probe_learns, probe_known_mean(slot, level), vec4<f32>(0.0));
++     for (var word = 0u; word < PROBE_SQUARES / 2u; word++) {
++         probe_guides[id.x * (PROBE_SQUARES / 2u) + word] = 0u;
++     }
++@@ -202,6 +228,35 @@ fn forget_probes(@builtin(global_invocation_id) id: vec3<u32>) {
++ 
++ // ─── What the probes at work knew ──────────────────────────────────────────
++ 
+++// How sure a probe that learned anew is that its light is another one than it was: how
+++// far off what it was it is, over how far off so few rays are by themselves.
+++fn probe_is_new(place: ProbePlace) -> f32 {
+++    if (place.old_age <= 0.0) {
+++        return 1.0;
+++    }
+++    let more = max(max(place.color, place.old_color), vec3<f32>(1.0e-6));
+++    let brightest = max(max(more.r, more.g), more.b);
+++    let bright = max(max(probe_brightness(place.color), probe_brightness(place.old_color)), 1.0e-6);
+++    let usual = max(PROBE_FEW_ROUNDS * sqrt(max(place.varies, 0.5 * place.old_varies) / f32(probe_frame.groups_each)), 0.01 * vec4<f32>(max(more, vec3<f32>(0.1 * brightest)), bright));
+++    let off = vec4<f32>(abs(place.color - place.old_color), length(place.way - place.old_way)) / usual;
+++    return smoothstep(1.5, 3.5, max(max(off.x, off.y), max(off.z, off.w)));
+++}
+++
+++// Where the first texel of a probe's light is in `probe_known`, and its mean.
+++fn probe_known_corner(slot: vec3<f32>, level: u32) -> vec2<i32> {
+++    return vec2<i32>(probe_light_corner(slot, level) - vec2<f32>(0.0, probe_light_top()));
+++}
+++
+++fn probe_known_mean(slot: vec3<f32>, level: u32) -> vec2<i32> {
+++    return vec2<i32>(vec2<f32>(slot.x + env.probe_size.x * slot.y, 2.0 * probe_shine_below() + slot.z + env.probe_size.z * f32(level)));
+++}
+++
+++// What the rays have for `probe_lit`.
+++fn probe_lit_known(at: vec2<f32>) -> vec4<f32> {
+++    let texel = at / env.probe_flags.yz - vec2<f32>(0.0, probe_light_top());
+++    return textureSampleLevel(probe_known, env_sampler, texel / vec2<f32>(textureDimensions(probe_known)), 0.0);
+++}
+++
++ // A new probe's place in the pictures still holds what another knew: nothing of
++ // that may stay, not even as a last digit.
++ fn probe_kept(pair: ProbePair, known: vec4<f32>) -> vec2<u32> {
++@@ -213,8 +268,14 @@ fn probe_kept(pair: ProbePair, known: vec4<f32>) -> vec2<u32> {
++ fn remember_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) texel: vec3<u32>) {
++     let pair = probe_work[group.x];
++     for (var picture = 0u; picture < 4u; picture++) {
++-        let corner = probe_light_corner(probe_slot(probe_number(pair, picture % 2u)), pair.level) + vec2<f32>(0.0, f32(picture / 2u) * probe_shine_below());
++-        let known = textureLoad(env_brdf_lut, vec2<i32>(corner) + vec2<i32>(texel.xy), 0);
+++        let slot = probe_slot(probe_number(pair, picture % 2u));
+++        let corner = probe_known_corner(slot, pair.level) + vec2<i32>(0, i32(picture / 2u) * i32(probe_shine_below()));
+++        var known = textureLoad(probe_known, corner + vec2<i32>(texel.xy), 0);
+++        if ((pair.flags & PROBE_DECIDES) != 0u) {
+++            // What it was is what is shown all the while.
+++            let shown = textureLoad(env_brdf_lut, corner + vec2<i32>(texel.xy) + vec2<i32>(0, i32(probe_light_top())), 0);
+++            known = mix(shown, known, probe_is_new(probe_places[probe_index(slot, pair.level)]));
+++        }
++         probe_memory[group.x * PROBE_MEMORY + picture * 49u + texel.y * 7u + texel.x] = probe_kept(pair, known);
++     }
++ }
++@@ -229,6 +290,11 @@ fn remember_reach(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
++ 
++ // ─── The rays ──────────────────────────────────────────────────────────────
++ 
+++// Where a probe's rays begin, in steps off its own point of the grid.
+++fn probe_stands(probe: u32, flags: u32) -> vec3<f32> {
+++    return select(probe_places[probe].offset, vec3<f32>(0.0), (flags & PROBE_ASKS) != 0u);
+++}
+++
++ // How bright a square of directions was.
++ fn probe_guide(probe: u32, square: u32) -> f32 {
++     return unpack2x16float(probe_guides[probe * (PROBE_SQUARES / 2u) + square / 2u])[square % 2u];
++@@ -355,7 +421,7 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++     let number = probe_number(pair, group.x / each % 2u);
++     let probe = probe_index(probe_slot(number), pair.level);
++     let spacing = env.probe_levels[pair.level].w;
++-    let from_here = (number + PROBE_SHIFT + probe_places[probe].offset) * spacing + env.probe_origin.xyz;
+++    let from_here = (number + PROBE_SHIFT + probe_stands(probe, pair.flags)) * spacing + env.probe_origin.xyz;
++     let ray = group.x % each * PROBE_GROUP + local;
++     let chances = probe_chances(number, pair.level, pair.turn);
++     let way = probe_way(probe, ray, each * PROBE_GROUP, chances);
++@@ -444,9 +510,9 @@ fn probe_age_now(age: f32, share: vec4<f32>, sigmas: vec4<f32>, drift: vec4<f32>
++ fn probe_share(age: f32) -> f32 {
++     let before = age - 1.0;
++     if (before < PROBE_QUICK) {
++-        return max(4.0 / (before + 4.0), 0.4);
+++        return max(4.0 / (before + 4.0), probe_frame.floor);
++     }
++-    return 4.0 / (before - PROBE_QUICK + 10.0);
+++    return 4.0 / (before - PROBE_QUICK + 4.0 / probe_frame.floor);
++ }
++ 
++ // Metres it is free to go `along`, as far as `rays` rays from number `first` on tell.
++@@ -476,7 +542,7 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++     var away_from_backs = vec3<f32>(0.0);
++     var near_back = TRACE_SUN_FAR;
++     var back_counts = TRACE_SUN_FAR;
++-    let stood = probe_places[probe].offset;
+++    let stood = probe_stands(probe, pair.flags);
++     var near_front = TRACE_SUN_FAR;
++     var back_way = vec3<f32>(0.0);
++     var front_way = vec3<f32>(0.0);
++@@ -517,21 +583,27 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++     }
++     var place = probe_places[probe];
++     let was_inside = place.sights < 0.0;
++-    let knows = place.sights > 0.0 && place.leaves == 0.0 && (pair.flags & PROBE_NEW) == 0u;
+++    // The rays began at its own point of the grid, and it stands elsewhere.
+++    let asks = any(stood != place.offset);
+++    var knows = place.sights > 0.0 && place.leaves == 0.0 && (pair.flags & PROBE_NEW) == 0u;
++     let covered = covers > whole * 0.3;
++-    if (covered && knows) {
+++    if (covered && (knows || asks)) {
++         // It will soon be out again, and what it knew is true then.
+++        if ((pair.flags & PROBE_RENEWS) != 0u) {
+++            place.old_age = 0.0;
+++        }
++         place.age = -abs(place.age);
+++        place.elsewhere = select(0.0, 1.0, asks);
++         probe_places[probe] = place;
++         return;
++     }
++-    let inside = covered || backs > whole * select(0.3, 0.15, was_inside);
+++    let inside = covered || backs > whole * select(0.3, 0.15, was_inside && !asks);
++     var moved = false;
++     if ((pair.flags & PROBE_MOVES) != 0u && !covered) {
++         // Off the side it stands in, out through the one it is nearest to, or off
++         // what it is too near to.
++-        var wanted = place.offset;
++-        let through = place.offset + back_way * (near_back / spacing + PROBE_SQUEEZE);
+++        var wanted = stood;
+++        let through = stood + back_way * (near_back / spacing + PROBE_SQUEEZE);
++         if (inside && all(abs(through) <= vec3<f32>(PROBE_OUT))) {
++             wanted = through;
++         } else if (inside && backs < whole * 0.7) {
++@@ -543,11 +615,35 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++             let free = 0.5 * (probe_room(first, rays, -front_way) - near_front);
++             wanted -= front_way * max(min(PROBE_CLEAR * spacing - near_front, free) / spacing, 0.0);
++         }
+++        // What it was pushed off is gone when there is a place much nearer to its own.
+++        // There it begins anew, as one does that finds the world as it is now.
+++        let nearer = length(wanted) + PROBE_NEARER < length(place.offset);
+++        if (asks && (any(abs(wanted) > vec3<f32>(PROBE_ROAM)) || !(was_inside || nearer))) {
+++            place.age = -abs(place.age);
+++            place.elsewhere = 1.0;
+++            probe_places[probe] = place;
+++            return;
+++        }
+++        knows = knows && !asks;
++         if (all(abs(wanted) <= vec3<f32>(PROBE_ROAM))) {
++-            moved = length(wanted - place.offset) > 0.02;
+++            moved = length(wanted - stood) > 0.02;
++             place.offset = wanted;
++         }
++     }
+++    place.elsewhere = 0.0;
+++    if ((pair.flags & PROBE_DECIDES) != 0u) {
+++        let is_new = probe_is_new(place);
+++        place.color = mix(place.old_color, place.color, is_new);
+++        place.way = mix(place.old_way, place.way, is_new);
+++        place.age = exp2(mix(log2(max(place.old_age, 1.0)), log2(max(abs(place.age), 1.0)), is_new));
+++        place.old_age = 0.0;
+++    }
+++    if ((pair.flags & PROBE_RENEWS) != 0u) {
+++        place.old_color = place.color;
+++        place.old_way = place.way;
+++        place.old_varies = place.varies;
+++        place.old_age = select(0.0, abs(place.age), knows);
+++    }
++     let mean = color / max(whole, 1.0e-6);
++     let mean_way = way / max(whole, 1.0e-6);
++     let varies = spread_square - 2.0 * vec4<f32>(mean * spread_color, dot(mean_way, spread_way))
++@@ -583,6 +679,9 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++         );
++     }
++     var sights = clamp(min(place.sights, pair.sights), PROBE_FEW, PROBE_LONGEST);
+++    if ((pair.flags & PROBE_RENEWS) != 0u) {
+++        before = vec2<f32>(0.0, 1.0);
+++    }
++     if (!knows) {
++         before = vec2<f32>(0.0, 1.0);
++         sights = 0.0;
++@@ -598,9 +697,11 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++     place.sights = select(1.0, -1.0, inside) * (sights + 1.0);
++     // From another place everything is at another distance.
++     place.leaves = select(0.0, 1.0, moved);
+++    // From another place it goes on from what is shown, out of a wall it can't.
+++    place.began = select(min(place.began + 1.0, 100.0), 1.0, was_inside || (pair.flags & PROBE_NEW) != 0u);
++     probe_places[probe] = place;
++     textureStore(probe_texture, vec2<i32>(probe_state_texel(slot, pair.level)), vec4<f32>(place.offset, sign(place.sights)));
++-    textureStore(probe_texture, vec2<i32>(probe_mean_texel(slot, pair.level)), vec4<f32>(place.color, 1.0));
+++    textureStore(probe_learns, probe_known_mean(slot, pair.level), vec4<f32>(place.color, place.began));
++ }
++ 
++ // ─── What it learned ───────────────────────────────────────────────────────
++@@ -664,9 +765,9 @@ fn blend_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
++             weights += weight;
++         }
++         let known = group.x * PROBE_MEMORY + second * 49u + texel.y * 7u + texel.x;
++-        let corner = vec2<i32>(probe_light_corner(slot, pair.level)) + vec2<i32>(texel.xy);
++-        textureStore(probe_texture, corner, probe_learned(known, share, sum, weights, 0.25));
++-        textureStore(probe_texture, corner + vec2<i32>(0, i32(probe_shine_below())), probe_learned(known + PROBE_MEMORY_SHINE, share, shine_sum, shine_weights, 0.5 / (PROBE_SHINE_CONE + 1.0)));
+++        let corner = probe_known_corner(slot, pair.level) + vec2<i32>(texel.xy);
+++        textureStore(probe_learns, corner, probe_learned(known, share, sum, weights, 0.25));
+++        textureStore(probe_learns, corner + vec2<i32>(0, i32(probe_shine_below())), probe_learned(known + PROBE_MEMORY_SHINE, share, shine_sum, shine_weights, 0.5 / (PROBE_SHINE_CONE + 1.0)));
++     }
++ }
++ 
++@@ -699,6 +800,10 @@ fn blend_reach(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
++         // Every round counts as much as every other: it is the same things they see.
++         let rounds = abs(probe_places[probe_index(slot, pair.level)].sights);
++         let known = unpack2x16float(words[0][second]);
+++        if (probe_places[probe_index(slot, pair.level)].elsewhere != 0.0) {
+++            learned[second] = known;
+++            continue;
+++        }
++         // How near a flat wall is goes evenly with the direction: it is as near as
++         // `wall` reaches along it. This one goes through what the three texels know.
++         let wall = (normal_here * (known.x * length(way_here))
++diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
++index d3b6b23..5ab5042 100644
++--- a/src/shaders/light_probes.wgsl
+++++ b/src/shaders/light_probes.wgsl
++@@ -137,6 +137,12 @@ fn probe_within(level: f32, position: vec3<f32>) -> f32 {
++     return saturate(min(min(left.x, left.y), left.z) / PROBE_FADE);
++ }
++ 
+++// The probes' light at `at`, a share of the texture's sides: what is shown. The rays by
+++// which the probes learn have what is known instead (`light_probes.zig`).
+++fn probe_lit(at: vec2<f32>) -> vec4<f32> {
+++    return textureSampleLevel(env_brdf_lut, env_sampler, at, 0.0);
+++}
+++
++ struct ProbeLight {
++     // The light around the surface's normal, over pi: what a white matte surface
++     // sends on. In w, how much of what the surface faces is open sky.
++@@ -225,7 +231,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror:
++             // A little of the light behind a wall can be more than all there is here.
++             weight *= saturate(weight * weight * 25.0) * faces;
++             let corner_at = vec2<f32>(column, row) * light_step;
++-            let light = textureSampleLevel(env_brdf_lut, env_sampler, at_normal + corner_at, 0.0);
+++            let light = probe_lit(at_normal + corner_at);
++             // And where none sees the surface well, those with the most light are the
++             // most likely to stand behind that wall. So is one that sees past the edge
++             // of a roof, and by how far what it sees varies might see what is under it.
++@@ -234,7 +240,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror:
++             weight = max(weight, 1.0e-6 * joins * around * around) * mix(1.0 / (1.0 + bright * bright), 1.0, sure) * (near + 1.0e-4) * there;
++             total.matte += light * weight;
++             if (shiny) {
++-                total.mirror += textureSampleLevel(env_brdf_lut, env_sampler, at_mirror + corner_at, 0.0) * weight;
+++                total.mirror += probe_lit(at_mirror + corner_at) * weight;
++             }
++             weights += weight;
++         }

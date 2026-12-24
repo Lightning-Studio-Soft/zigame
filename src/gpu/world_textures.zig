@@ -345,7 +345,7 @@ pub fn askUnsaid(self: *WorldRenderer, row: u32) void {
 /// sees it too, from where it is and whichever way.
 fn askHere(self: *const WorldRenderer, row: u32, comptime ask: fn (*texture_stream.Streamed, f32, f32) void) void {
     askFrom(self, &self.texture_view, row, self.kept.table.rows.items(.seen)[row].drawn, ask);
-    var probes = self.probes.valueIterator();
+    var probes = self.shownCaptures().valueIterator();
     while (probes.next()) |capture| if (capture.sees) |*view| askFrom(self, view, row, false, ask);
 }
 

@@ -517,7 +517,13 @@ pub const PreviewScene = struct {
         return .{ .ctx = self, .vtable = &renderer_vtable };
     }
 
-    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory };
+    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory, .followPaths = followPathsForSession };
+
+    /// Go on with the path-traced picture the agent waits for, between two frames.
+    fn followPathsForSession(ctx: *anyopaque, nanoseconds: u64) anyerror!bool {
+        const self: *PreviewScene = @ptrCast(@alignCast(ctx));
+        return headless.followPaths(&self.renderer, nanoseconds);
+    }
 
     /// A saved camera view, through the preview's own renderer and HUD — what
     /// the agent's `screenshot` with a bookmark draws while the editor is open.

@@ -124,6 +124,7 @@ const decal_surface_mod = @import("decal_surface.zig");
 const world_decals = @import("world_decals.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
+const bounced_light = @import("bounced_light.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const atmosphere = @import("../environment/atmosphere.zig");
 const sky_model = @import("../environment/sky_model.zig");
@@ -596,6 +597,9 @@ pub const WorldRenderer = struct {
     /// The clouds of the sky (`gpu/world_clouds.zig`), made the first frame a
     /// scene has any.
     clouds: ?world_clouds.State = null,
+    /// The share of the sun's light that comes through this frame's clouds, on
+    /// average over the land; 1 without any.
+    sun_through: f32 = 1,
     /// Rain, snow and sand (`gpu/world_downfall.zig`), made the first frame any
     /// falls.
     downfall: ?world_downfall.State = null,
@@ -704,6 +708,11 @@ pub const WorldRenderer = struct {
     /// (docs/RENDERING.md → "Environment"). Nothing is built until a scene
     /// has an `Environment`.
     environment_maps: environment_maps_mod.EnvironmentMaps,
+    /// Light that bounces (docs/RENDERING.md → "Bounced light").
+    bounced: bounced_light.BouncedLight = .{},
+    /// Make the next pictures by following light's paths (docs/RENDERING.md →
+    /// "Path tracing"): seconds each, so only a still asks. Null draws as always.
+    path_traced: ?@import("path_tracer.zig").Options = null,
     /// The shadow-casting sun's cascade settings for this frame, from its
     /// `Light` (`collectLights`; the defaults when no sun casts).
     frame_sun: shadow.SunSettings = .{},
@@ -713,7 +722,11 @@ pub const WorldRenderer = struct {
     /// Reflection probes (docs/RENDERING.md → "Reflection probes"): the
     /// prefilter shared by all, and each probe entity's capture.
     probe_prefilter: reflection_probes.Prefilter,
-    probes: std.AutoHashMapUnmanaged(Entity, reflection_probes.Capture) = .empty,
+    probes: reflection_probes.Captures = .empty,
+    /// A still picture's own, and whether this picture shows those
+    /// (`shownCaptures`).
+    still_probes: reflection_probes.Captures = .empty,
+    still_probes_shown: bool = false,
     /// True while a probe's faces are being rendered: no post-processing, no
     /// overlay, no probe capture inside it, and every draw reflects the sky.
     capturing: bool = false,
@@ -923,11 +936,14 @@ pub const WorldRenderer = struct {
     /// one moment are the same picture, whatever was drawn before either
     /// (docs/RENDERING.md → "Render scale").
     film: bool = false,
+    /// With `film`: which one (`Session.film`), so that the light of the last film
+    /// is not that of the next one's first picture.
+    film_number: u64 = 0,
     /// **True while a picture is drawn to be measured** (`measured_frame.zig`),
     /// at another size than a window that goes on through this renderer, from
     /// another camera, or of another game. It goes on from the measured one
     /// before it, so it costs what a window's does, and the window's own past
-    /// is left as it is (`frame_past.zig`).
+    /// is left as it is (`frame_past.zig`), and so is its bounced light.
     measured: bool = false,
     /// How large the last frame was drawn and shown. A probe's faces are none.
     frame_size: FrameSize = .native(1, 1),
@@ -1031,9 +1047,8 @@ pub const WorldRenderer = struct {
         self.dropCloths();
         self.dropChunkBuffers();
         self.chunk_buffers.deinit(self.allocator);
-        var probe_iterator = self.probes.valueIterator();
-        while (probe_iterator.next()) |capture| capture.deinit();
-        self.probes.deinit(self.allocator);
+        reflection_probes.dropCaptures(&self.probes, self.allocator);
+        reflection_probes.dropCaptures(&self.still_probes, self.allocator);
         self.probe_prefilter.deinit();
         self.terrain_meshes.deinit(self.allocator);
         self.water_meshes.deinit(self.allocator);
@@ -1093,6 +1108,7 @@ pub const WorldRenderer = struct {
         self.overlay.deinit();
         self.environment_maps.deinit();
         if (self.sky_tables) |tables| self.allocator.destroy(tables);
+        self.bounced.deinit();
         self.styles.deinit(self.allocator);
         self.style_lookup.deinit(self.allocator);
         self.layer_params.deinit(self.allocator);
@@ -1271,6 +1287,12 @@ pub const WorldRenderer = struct {
         self.warmUp();
     }
 
+    /// Whether this render gets a path-traced picture ready and shows nothing
+    /// (`path_tracer.Part.start`): what only its look needs is left out.
+    pub fn startsPaths(self: *const WorldRenderer) bool {
+        return if (self.path_traced) |options| options.part == .start else false;
+    }
+
     /// Render `world` from `camera` into `target`. `time` is the scene's simulated
     /// seconds (shader animation).
     pub fn render(self: *WorldRenderer, world: *const World, camera: Camera, target: *const ColorTarget, time: f32) !void {
@@ -1300,6 +1322,7 @@ pub const WorldRenderer = struct {
         if (alone and !self.capturing) frame_past.startAfresh(self);
         // Before anything is drawn, the probes' pictures too.
         if (!self.capturing) self.takeShaderAnswers();
+        if (!self.capturing) self.bounced.open(.of(self), camera.position(), shadow.viewForward(camera.viewMatrix()));
         // Reflection probes that need a capture take it first, each by six
         // renders of this same world (docs/RENDERING.md → "Reflection probes").
         if (!self.capturing) {
@@ -1308,11 +1331,13 @@ pub const WorldRenderer = struct {
             // picture that is timed in its place; one that is read back loads
             // nothing beside it, and waits for this too.
             self.pipeline.builder.begin(self.allocator, self.assets.loading == .background or (self.work.clock != null and !self.readback));
-            try self.captureProbes(world, time, settings);
+            // Paths go to what is around by themselves.
+            if (!self.startsPaths()) try self.captureProbes(world, time, settings);
         }
         // The scene and its effects are drawn at `size.width` by `height`, the
-        // rest at the target's own size (docs/RENDERING.md → "Render scale").
-        const size: FrameSize = if (self.capturing) .native(target.width, target.height) else .of(settings.resolution, target.width, target.height);
+        // rest at the target's own size (docs/RENDERING.md → "Render scale"). A
+        // path-traced picture has every pixel: each gets paths of its own.
+        const size: FrameSize = if (self.capturing or self.path_traced != null) .native(target.width, target.height) else .of(settings.resolution, target.width, target.height);
         if (size.width != self.pipeline.width or size.height != self.pipeline.height) {
             self.pipeline.resize(size.width, size.height);
         }
@@ -1368,7 +1393,9 @@ pub const WorldRenderer = struct {
         // (docs/RENDERING.md → "TAA"); everything else — the shadow fit, the
         // motion vectors, the screen-space effects — keeps the true camera.
         // A picture rebuilt over time moves it too, and needs no TAA.
-        var early_post = activePostParamsWithSettings(world, time, settings);
+        const asked_post = activePostParamsWithSettings(world, time, settings);
+        const paths = if (self.capturing) null else self.path_traced;
+        var early_post = if (paths == null) asked_post else bounced_light.withoutGuesses(asked_post);
         if (alone and early_post != null) early_post.?.taa = false;
         const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = world.write_revision >> 40, .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
@@ -1439,6 +1466,7 @@ pub const WorldRenderer = struct {
         self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         try self.prepareOcclusion(world, view_proj, camera.position());
         var environment_uniforms = env_uniforms.disabled;
+        try bounced_light.begin(self, if (environment) |component| component.bounced_light else .off);
         if (environment) |component| {
             // An atmosphere sky lights the scene as the gradient it makes at
             // the camera (`atmosphere.Frame.gradientAt`), rounded so the
@@ -1458,7 +1486,11 @@ pub const WorldRenderer = struct {
                 .background = self.assets.loading == .background,
                 .moment = if (full_sky != null) .of(component, &self.atmosphere_frame.?) else null,
                 .jumped = self.sun_jumped,
+                .named = self.bounced.job != null,
             });
+            // With light that bounces, its probes stand where the table does, air or not.
+            maps.brdf_lut = self.bounced.tableOf(maps.brdf_lut);
+            maps.generation +%= self.bounced.generation;
             const brighter = if (full_sky) |now| world_air.follow(now, &maps) else 1;
             // A weather's haze (docs/RENDERING.md → "Weather"): more of the
             // scene's own air, else fog, once the light under it is known.
@@ -1485,6 +1517,7 @@ pub const WorldRenderer = struct {
             self.work.end(.air, airing);
             if (air == null) self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
             environment_uniforms = env_uniforms.pack(value, &maps.sh, environment_maps_mod.max_lod, maps.hdri_ready);
+            bounced_light.describe(self, &environment_uniforms);
             if (self.atmosphere_frame) |*sky_frame| env_uniforms.packAtmosphere(&environment_uniforms, sky_frame);
             // A picture rebuilt over time takes every sample for one of its shifted camera's, the sky's too.
             const lens = if (rebuilds) scene_camera.projectionMatrix(aspect) else proj;
@@ -1632,7 +1665,9 @@ pub const WorldRenderer = struct {
         // submit, before any particle pass reads their buffers) and draw each
         // straight from its buffer, after the CPU billboards.
         const stepping = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
-        try self.gpu_particles.update(world, &self.world_matrices, time, &self.particle_pipeline);
+        // The last render of a path-traced picture is of a moment that is over: the
+        // particles of the game that went on are not stepped back to it.
+        if (self.path_traced == null or self.path_traced.?.part != .end) try self.gpu_particles.update(world, &self.world_matrices, time, &self.particle_pipeline);
         self.work.end(.drawn_particles, stepping);
         try self.collectGpuParticles(world, camera.position());
         // Ribbons and trails: strips built on the CPU, drawn in the same pass
@@ -1714,7 +1749,8 @@ pub const WorldRenderer = struct {
         } else null);
         // What touches what, in the opaque picture alone (docs/RENDERING.md →
         // "Contact shadows"). Off, no pass.
-        const contact_reach = if (environment != null and !self.capturing) shadow_contact.reachOf(environment.?.contact_shadows) else 0;
+        // Traced paths find what touches what by themselves.
+        const contact_reach = if (environment != null and !self.capturing and paths == null) shadow_contact.reachOf(environment.?.contact_shadows) else 0;
         const contact = contact_reach > 0 and self.opaque_count > 0;
         const contact_reads = contact and !hdr;
         if (!contact_reads and !self.capturing) if (self.contact_pass) |*pass| pass.letGo();
@@ -1724,8 +1760,12 @@ pub const WorldRenderer = struct {
         const draws_layers = self.drawsLayers();
         const keeps_history = rebuilds or (follows_all and post_params != null and post_params.?.keepsHistory());
         const marks_layers = keeps_history and (draws_layers or (self.layer_change != null and self.layer_change.?.lingers(self.view_frame, world_identity)));
-        const one_pass = contact_reach == 0 and self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and !marks_layers;
+        const one_pass = contact_reach == 0 and self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and paths == null and !marks_layers;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
+        // Before what follows, behind which nothing may fail.
+        const learning = self.work.begin(self.bounced.used != null);
+        try bounced_light.learn(self, arena, world, data.gpu_lights[0..data.light_count], &environment_uniforms);
+        self.work.end(.bounced_light, learning);
         // The kept draws' instances and the crowds, now that every opaque draw
         // and its instances are uploaded; and first of all what hides them
         // (docs/RENDERING.md → "What hides what"). The passes are recorded
@@ -1737,6 +1777,21 @@ pub const WorldRenderer = struct {
         self.laidOut(self.pipeline.arrived);
         self.endShadowMaps(self.pipeline.arrived);
         if (!self.pipeline.arrived) world_downfall.lost(self);
+        if (paths) |options| {
+            try bounced_light.paintPaths(self, arena, .{
+                .world = world,
+                .camera = camera,
+                .time = time,
+                .eye = .{ camera.position()[0], camera.position()[1], camera.position()[2] },
+                .view_proj = view_proj,
+                .lights = data.gpu_lights[0..data.light_count],
+                .scene = &data.uniforms,
+                .environment = &environment_uniforms,
+                .width = target.width,
+                .height = target.height,
+            }, color_view, hdr, options);
+            if (self.startsPaths()) return;
+        }
         if (contact) self.drawContactShadows(color_view, &.{ .view = view, .projection = proj, .eye = camera_view.position, .forward = camera_view.forward, .reach = contact_reach }, size.width, size.height, hdr);
 
         // The outlines (docs/RENDERING.md → "Outlines"): every `Outline`'s
@@ -2186,6 +2241,7 @@ pub const WorldRenderer = struct {
 
     // In `world_lighting.zig`; re-declared as methods.
     pub const captureProbes = world_lighting.captureProbes;
+    pub const shownCaptures = world_lighting.shownCaptures;
     pub const warmScene = world_warmup.warmScene;
     pub const prepareProbeGroups = world_lighting.prepareProbeGroups;
     pub const probeGroupFor = world_lighting.probeGroupFor;

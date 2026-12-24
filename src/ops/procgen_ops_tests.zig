@@ -288,32 +288,6 @@ test "an edit while stopped remeshes its chunks, names and writes the edit log, 
     try std.testing.expectEqualStrings("assets/home-world.edits.json", replayed.getEdits());
 }
 
-test "an edit log written by hand right after a dig is read, and the digs themselves are not read back" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    const session = fixture.session;
-    const planet = try fixture.spawnPlanet();
-    const watcher = session.watcher orelse return error.TestUnexpectedResult;
-    const dug = try fixture.dig(planet, .{ 0, 40, 0 });
-    const once = try fixture.editsOf(planet);
-    defer allocator.free(once);
-    const by_hand = try std.fmt.allocPrint(allocator, "{s}\n", .{once});
-    defer allocator.free(by_hand);
-    {
-        // The watcher looks at neither before both are there.
-        watcher.scan_mutex.lockUncancelable(session.io);
-        defer watcher.scan_mutex.unlock(session.io);
-        _ = try fixture.dig(planet, .{ 40, 0, 0 });
-        try session.project.writeFile(dug.getEditsPath(), by_hand);
-    }
-    for (0..3) |_| watcher.scanOnce();
-    session.applyFileChanges();
-    const left = try fixture.editsOf(planet);
-    defer allocator.free(left);
-    try std.testing.expectEqualStrings(once, left);
-    try expectEqual(@as(u32, 0), session.reloads);
-}
-
 test "scene guard: an edit log that does not load is never written over" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

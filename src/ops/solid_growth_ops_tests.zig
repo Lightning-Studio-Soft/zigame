@@ -14,7 +14,6 @@ const scatter = @import("../terrain/scatter.zig");
 const physics = @import("../physics/physics.zig");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
-const steady_memory = @import("../util/steady_memory.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -647,7 +646,7 @@ test "solid_growth: what memory ran out for stands before the next step" {
             const known = fixture.standing();
             try expect(known > 8 and known < whole);
             // The memory runs out later each time.
-            var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = failures });
+            var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = failures, .resize_fail_index = 0 });
             try fixture.comeTo(giant, middle, 400);
             memory.* = failing.allocator();
             solid_growth_ops.beforeStep(session, physics.fixed_dt);
@@ -690,7 +689,7 @@ test "solid_growth: a rock goes with its ground though memory ran out just then"
         // once for what stands.
         var ran_out = false;
         for (0..2) |turn| {
-            var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = failures });
+            var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = failures, .resize_fail_index = 0 });
             session.allocator = failing.allocator();
             if (turn == 0) _ = session.physics.?.raycast(from, across, 8) else solid_growth_ops.beforeStep(session, physics.fixed_dt);
             session.allocator = allocator;

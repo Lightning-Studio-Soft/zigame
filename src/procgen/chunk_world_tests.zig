@@ -5,7 +5,6 @@ const std = @import("std");
 const chunk_world = @import("chunk_world.zig");
 const graph_mod = @import("graph.zig");
 const jobs = @import("../util/jobs.zig");
-const steady_memory = @import("../util/steady_memory.zig");
 
 const ChunkWorld = chunk_world.ChunkWorld;
 const ChunkKey = chunk_world.ChunkKey;
@@ -301,7 +300,7 @@ test "a walk of the octree there was no memory for leaves the list before it, an
     defer fresh.deinit();
     try fresh.update(eyes[1]);
     // It outlives what was made with it.
-    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
     var world = try ChunkWorld.init(failing.allocator(), &graph, small, .{ .chunk_allocator = allocator });
     defer world.deinit();
     try world.update(eyes[0]);
@@ -314,6 +313,7 @@ test "a walk of the octree there was no memory for leaves the list before it, an
         errdefer std.debug.print("allocation {d} failed: {d} chunks wanted, {d} before and {d} in a new world\n", .{ failures, world.wantedChunks().len, before.len, fresh.wantedChunks().len });
         // The memory runs out one allocation later each time.
         failing.fail_index = failing.alloc_index + failures;
+        failing.resize_fail_index = failing.resize_index;
         const done = if (world.update(eyes[1])) |_| true else |_| false;
         failing.fail_index = std.math.maxInt(usize);
         if (done) break;

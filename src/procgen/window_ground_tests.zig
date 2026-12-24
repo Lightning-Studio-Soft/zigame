@@ -12,7 +12,6 @@ const height_map = @import("../terrain/height_map.zig");
 const landscape = @import("../terrain/landscape.zig");
 const scatter = @import("../terrain/scatter.zig");
 const components = @import("../components/mod.zig");
-const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -342,7 +341,7 @@ test "window_ground: what a look had no memory to say, the next one says" {
 fn squaresSaid(fixture: *Fixture, watch: *window_ground.Watch, allocations: usize, ran_out: *bool) !usize {
     var said: std.ArrayList(window_ground.Square) = .empty;
     defer said.deinit(allocator);
-    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = allocations });
+    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = allocations, .resize_fail_index = 0 });
     watch.follow(failing.allocator(), &fixture.registry, land, scale, &said) catch {
         ran_out.* = true;
         said.clearRetainingCapacity();
