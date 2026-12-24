@@ -55,6 +55,9 @@ test {
     _ = @import("buses.zig");
     _ = @import("host_mode.zig");
     _ = @import("rerun.zig");
+    _ = @import("kept.zig");
+    _ = @import("kept_tests.zig");
+    _ = @import("kept_random_tests.zig");
     std.testing.refAllDecls(@This());
     _ = @import("audio_tests.zig");
     _ = @import("meter_tests.zig");

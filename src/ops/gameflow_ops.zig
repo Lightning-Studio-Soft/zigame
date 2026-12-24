@@ -620,7 +620,7 @@ fn startingGain(session: *Session, bus: []const u8) ?f32 {
 fn applyVolume(session: *Session, bus: []const u8, share: f32) void {
     const sound = session.audio orelse return;
     const start = startingGain(session, bus) orelse return;
-    _ = sound.setBusVolume(bus, start * share);
+    _ = sound.chooseBusVolume(bus, start * share);
 }
 
 /// **The game starts with the player's options**: every volume they set, and
@@ -1060,8 +1060,8 @@ pub fn opResetProgress(ctx: *anyopaque) api.Error!void {
     // The mixer back where the project starts it.
     if (session.audio) |sound| {
         const table = audio_buses.fromSettings(session.project.manifest().audio orelse .{}) catch audio_buses.Table.init();
-        _ = sound.setBusVolume(audio_buses.master_name, table.master);
-        for (table.all()) |*bus| _ = sound.setBusVolume(bus.getName(), bus.volume);
+        _ = sound.chooseBusVolume(audio_buses.master_name, table.master);
+        for (table.all()) |*bus| _ = sound.chooseBusVolume(bus.getName(), bus.volume);
     }
     log.info("progress reset: every level and option forgotten", .{});
 }

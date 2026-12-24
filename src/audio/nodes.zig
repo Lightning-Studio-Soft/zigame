@@ -55,6 +55,12 @@ fn initBase(graph: [*c]ma.ma_node_graph, base: *ma.ma_node_base, vtable: *const 
     return ma.ma_node_init(graph, &config, null, @ptrCast(base)) == ma.MA_SUCCESS;
 }
 
+/// Whether what a node puts out is heard from its next sample on. It goes on
+/// all the same, and no volume set on it is touched.
+pub fn setHeard(node: *ma.ma_node, heard: bool) void {
+    _ = ma.ma_node_set_output_bus_volume(node, 0, if (heard) 1 else 0);
+}
+
 /// The Zig node a miniaudio node pointer belongs to.
 fn owner(comptime Node: type, node: ?*ma.ma_node) *Node {
     const base: *ma.ma_node_base = @ptrCast(@alignCast(node.?));
