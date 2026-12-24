@@ -42,8 +42,6 @@ test "blender_wait: what a call reads beyond what it names" {
     try expectEqual(blender_wait.Reach.named, blender_wait.reach(&list));
     const checkpoint: Call = .{ .checkpoint = .{ .allocator = allocator, .request = .{ .summary = "a cap" } } };
     try expectEqual(blender_wait.Reach.project, blender_wait.reach(&checkpoint));
-    const begins: Call = .{ .start_history = .{ .allocator = allocator } };
-    try expectEqual(blender_wait.Reach.project, blender_wait.reach(&begins));
 }
 
 test "blender_wait: what only says which model an entity wears waits for none" {

@@ -95,7 +95,7 @@ const Fixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     /// `width` x `height` are PHYSICAL pixels; the logical window is that over
     /// `scale`, exactly as a real DPI change makes it.
@@ -121,8 +121,8 @@ const Fixture = struct {
         // dvui's own fades run on the wall clock; a settle that lands on a
         // different point of one is a different layout.
         harness.fixed_clock = true;
-        const scene = try ui_dump.Scene.create(allocator, &harness, session);
-        errdefer scene.destroy();
+        var scene = try ui_dump.Scene.init(allocator, &harness, session);
+        errdefer scene.deinit();
         var fixture: Fixture = .{ .tmp = tmp, .root = root, .session = session, .harness = harness, .scene = scene };
         try fixture.settle(ui_dump.Run.settle_frames);
         try fixture.select("Cube");
@@ -130,7 +130,7 @@ const Fixture = struct {
     }
 
     fn deinit(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -179,7 +179,7 @@ const FindingKey = struct { rule: ui_lint.Rule, line: u32 };
 /// The lint's findings in the drawer's and the preview's own files — the two
 /// this change draws in — as keys, printing each under `what`.
 fn paneFindings(fixture: *Fixture, what: []const u8, keys: *std.ArrayList(FindingKey)) !void {
-    var dump = try ui_dump.captureUi(allocator, &fixture.harness, fixture.scene, .{ .scale = fixture.harness.scale });
+    var dump = try ui_dump.captureUi(allocator, &fixture.harness, &fixture.scene, .{ .scale = fixture.harness.scale });
     defer dump.deinit();
     var findings = try dump.lint(allocator, .{});
     defer findings.deinit();
@@ -325,8 +325,8 @@ test "dragging the drawer's edge widens it, and the editor's settings keep the w
         // Wide again, and a fresh editor over the same settings starts there.
         try dragEdge(&fixture, -80 * scale);
         try expectApproxEqAbs(@as(f32, 440), (try readSettings(&store)).drawer_width.?, 0.6);
-        const reopened = try ui_dump.Scene.create(allocator, &fixture.harness, fixture.session);
-        defer reopened.destroy();
+        var reopened = try ui_dump.Scene.init(allocator, &fixture.harness, fixture.session);
+        defer reopened.deinit();
         reopened.preview.settings_store = &store;
         reopened.preview.drawer.state.open = true;
         reopened.preview.drawer.reveal = 1;
@@ -390,7 +390,7 @@ test "the scene title never meets the chips, the selection pill or the drawer" {
         try fixture.session.ops().saveScene("scenes/the_whole_boss_fight_level_for_chapter_two.json");
         try fixture.settle(ui_dump.Run.settle_frames);
 
-        var dump = try ui_dump.captureUi(allocator, &fixture.harness, fixture.scene, .{ .scale = size.scale });
+        var dump = try ui_dump.captureUi(allocator, &fixture.harness, &fixture.scene, .{ .scale = size.scale });
         defer dump.deinit();
         const bar = taggedRect(&dump, preview_pane.toolbar_tag) orelse return error.NoToolbar;
         const drawer = fixture.drawerRect();

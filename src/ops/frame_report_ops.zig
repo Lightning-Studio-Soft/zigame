@@ -840,7 +840,7 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
             const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
             if (probe.realtime) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
-        .air => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
+        .air, .bounced_light => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
         // What comes in is told by how much of it there is.
         .native, .texts, .saving, .loading => {},
     }

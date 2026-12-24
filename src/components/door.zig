@@ -81,7 +81,6 @@ pub const meta = component_meta.describeWithRows(Door, .{
     .name = "Door",
     .category = "Behaviour",
     .description = "Slides out of the way (or vanishes) when open. Switches address it by link name.",
-    .also = "gate open lock",
 }, &fields, &rows);
 
 /// Below this the `move` counts as "no move at all" and the door vanishes.

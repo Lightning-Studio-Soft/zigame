@@ -14,7 +14,6 @@ const headless = @import("../gpu/headless.zig");
 const bench_ops = @import("../ops/bench_ops.zig");
 const gpu_times = @import("../ops/gpu_times.zig");
 const budget_readings = @import("../ops/budget_readings.zig");
-const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -38,10 +37,10 @@ fn runSnapshotList(init: std.process.Init, invocation: Invocation, out: *Writer)
     const list = session.ops().listSnapshots(arena) catch |err| return describeOpsError(err, out);
     defer Session.freeSnapshotSummaries(arena, list);
     if (list.len == 0) {
-        try out.print("no snapshots in {s}/{s} yet (`zigame snapshot {f} <name>` writes one)\n", .{
+        try out.print("no snapshots in {s}/{s} yet (`zigame snapshot {s} <name>` writes one)\n", .{
             invocation.dir.?,
             Session.snapshot_dir,
-            shell_word.of(invocation.dir.?),
+            invocation.dir.?,
         });
         return exit_ok;
     }
@@ -316,7 +315,7 @@ pub fn runEvents(init: std.process.Init, invocation: Invocation, out: *Writer) !
     const path = (try outputPath(arena, dir, "--trace", relative, out)) orelse return exit_failure;
     const text = std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => {
-            try out.print("zigame: no event trace at {s}. Run the game first (`zigame run {f} --headless --seconds 2`), or read the live trace over MCP.\n", .{ path, shell_word.of(dir) });
+            try out.print("zigame: no event trace at {s}. Run the game first (`zigame run {s} --headless --seconds 2`), or read the live trace over MCP.\n", .{ path, dir });
             return exit_failure;
         },
         else => return err,

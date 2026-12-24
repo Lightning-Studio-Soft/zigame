@@ -50,7 +50,7 @@ const Fixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     subject: Entity,
 
     fn open() !*Fixture {
@@ -113,8 +113,8 @@ const Fixture = struct {
             .scene = undefined,
             .subject = subject,
         };
-        self.scene = try ui_dump.Scene.create(allocator, &self.harness, session);
-        errdefer self.scene.destroy();
+        self.scene = try ui_dump.Scene.init(allocator, &self.harness, session);
+        errdefer self.scene.deinit();
         self.drawer().state.open = true;
         try self.settle(ui_dump.Run.settle_frames);
         self.drawer().state.selectAndOpen(subject);
@@ -124,7 +124,7 @@ const Fixture = struct {
     }
 
     fn deinit(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);

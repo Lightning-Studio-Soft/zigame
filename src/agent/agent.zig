@@ -176,5 +176,4 @@ pub const Host = union(Provider) {
 
 test {
     std.testing.refAllDecls(@This());
-    _ = @import("host_open_files_tests.zig");
 }

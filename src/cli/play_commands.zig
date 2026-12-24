@@ -13,7 +13,6 @@ const standalone = @import("../runtime/standalone.zig");
 const replay_engine = @import("../ops/replay_engine.zig");
 const engine_handover = @import("engine_handover.zig");
 const engine_start = @import("../package/engine_store_start.zig");
-const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -316,7 +315,7 @@ fn watchThere(init: std.process.Init, invocation: Invocation, engine: @import(".
 pub fn runReplayList(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const action = invocation.rest()[0];
     if (!std.mem.eql(u8, action, "ls")) {
-        try out.print("zigame: the only replay action is `ls` (run one with `zigame run {f} --replay <file>`)\n", .{shell_word.of(invocation.dir.?)});
+        try out.print("zigame: the only replay action is `ls` (run one with `zigame run {s} --replay <file>`)\n", .{invocation.dir.?});
         return exit_usage;
     }
     const session = (try openSession(init, invocation.dir.?, out)) orelse return exit_failure;
@@ -325,9 +324,11 @@ pub fn runReplayList(init: std.process.Init, invocation: Invocation, out: *Write
     const list = session.ops().listReplays(arena) catch |err| return describeOpsError(err, out);
     defer Session.freeReplaySummaries(arena, list);
     if (list.len == 0) {
-        try out.print("no recordings in {s}/" ++ Session.replay_dir ++ " yet (`zigame run {f} --record " ++ Session.replay_dir ++ "/bug.replay` makes one)\n", .{
+        try out.print("no recordings in {s}/{s} yet (`zigame run {s} --record {s}/bug.replay` makes one)\n", .{
             invocation.dir.?,
-            shell_word.of(invocation.dir.?),
+            Session.replay_dir,
+            invocation.dir.?,
+            Session.replay_dir,
         });
         return exit_ok;
     }
@@ -345,9 +346,11 @@ pub fn runReplayList(init: std.process.Init, invocation: Invocation, out: *Write
         if (summary.recorded_on.len != 0) try out.print("  (recorded on zigame {s})", .{summary.recorded_on});
         try out.writeByte('\n');
     }
-    try out.print("{d} recording(s) in " ++ Session.replay_dir ++ "/ (`zigame run {f} --replay " ++ Session.replay_dir ++ "/<name>.replay --digest`)\n", .{
+    try out.print("{d} recording(s) in {s}/ (`zigame run {s} --replay {s}/<name>.replay --digest`)\n", .{
         list.len,
-        shell_word.of(invocation.dir.?),
+        Session.replay_dir,
+        invocation.dir.?,
+        Session.replay_dir,
     });
     return exit_ok;
 }

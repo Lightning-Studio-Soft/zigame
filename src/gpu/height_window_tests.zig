@@ -8,7 +8,6 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const land_paint = @import("land_paint_support.zig");
-const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const png = @import("../image/png.zig");
@@ -358,7 +357,7 @@ test "height_window: ground nobody dug looks as it does without the volume" {
         defer allocator.free(before);
         const after = try with.draw(camera, "window-again-gone.png");
         defer allocator.free(after);
-        try reference_picture.expectExact((try headless.sharedDevice()).repeats, before, after);
+        try expectEqual(@as(usize, 0), support.differingBytes(before, after));
     }
 }
 
@@ -498,7 +497,7 @@ test "height_window: what grew where it was dug is gone, and the rest stands as 
     const anew = try headless.renderToPixels(allocator, &fresh, device.instance, &with.world, camera.camera(), width, height, 0, null);
     defer allocator.free(anew);
     try expectEqual(left, fresh.height_scatter.drawn);
-    try reference_picture.expectExact(device.repeats, anew, dug);
+    try expectEqual(@as(usize, 0), support.differingBytes(anew, dug));
 
     // The digging taken back, and the volume with it: all of it again.
     _ = try with.cave.?.world.truncateEdits(0);

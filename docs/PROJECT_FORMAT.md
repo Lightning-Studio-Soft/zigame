@@ -73,9 +73,7 @@ MyGame/
                       "*.replay.perf.json" (a measurement of one computer: docs/PRIVACY.md)
   .github/workflows/zigame-publish.yml   optional: "Publish from GitHub" (`zigame publish-workflow`),
                       builds every platform on a pushed v* tag — docs/PACKAGING.md; never bundled
-  .git/               `Project.create` runs `git init` + a first commit when git is installed; a project
-                      made without it gets both from `zigame start-history` (docs/HISTORY.md → "A project
-                      without a history")
+  .git/               `Project.create` runs `git init` + a first commit when git is installed
 ```
 
 `Project.open(allocator, dir)` reads the manifest and refreshes `.zigame/schema/` for the
@@ -253,8 +251,7 @@ fallback, including `enabled:false`. Without that component, the project default
 apply to preview, screenshots and standalone rendering. No active camera also uses
 the fallback. Missing/null `post_process` leaves global effects unset. `color_tint`
 is three RGB numbers here. Other field names and defaults match `PostProcess`. The
-Rendering page edits the fields it has a row for and keeps every other saved field;
-Apply writes only what was changed on it.
+Rendering page edits the fields it has a row for and keeps every other saved field.
 
 `/settings` → **Rendering**, `zigame rendering <dir> ls|set <json-object>`, and
 `get_rendering_settings` / `set_rendering_settings` share this configuration. The
@@ -264,16 +261,14 @@ null resets a field, or removes the complete fallback when used for `post_proces
 Unknown existing fields are preserved; unknown patch fields are rejected. Values
 must be finite and within the renderer's supported bounds. The complete candidate
 is validated before atomic replacement, so errors preserve file bytes and live
-defaults. Apply works during play/pause and does not replace the simulation. A hand
-edit of the file counts at once too ("Hot reload", below). Packaged games retain the
-same manifest defaults.
+defaults. Apply works during play/pause and does not replace the simulation. Direct
+file edits take effect on reopen. Packaged games retain the same manifest defaults.
 
 `rendering.air_quality` (`auto`, `low`, `medium`, `high`) is how fine the lit fog of
 `Environment.air` is worked out, whatever the camera; missing or null is `auto`
 (docs/RENDERING.md → "Air that light shines through"). `rendering.cloud_quality`, with the same
 words, is how large and how closely the clouds are drawn (docs/RENDERING.md → "Clouds"), and
 `rendering.weather_quality` how many drops and flakes fall (docs/RENDERING.md → "Rain, snow and sand").
-All three are rows of `/settings` → **Rendering**, under "Air and weather".
 
 The fallback carries the stylized stages too — `edges`, `edge_color` (three numbers),
 `edge_thickness`, `pixelate`, `posterize`, `dither`, `halftone`, `halftone_size`, `painterly`,
@@ -295,8 +290,7 @@ holds by drawing the scene smaller or larger (15 to 500, 0 for none). `upscaler`
 becomes the screen's size: `temporal` (the default) rebuilds it from the frames before it and smooths
 edges, at a `scale` of 1 too, where only a flat 2D game is shown as it was drawn; `spatial` uses one
 frame alone. `sharpness` (0 to 1, 0.5) is how crisp `temporal` finishes it. A missing or null block
-draws at the screen's size, as before there was one. `/settings` → **Rendering** has all of them in
-its first group, in percent.
+draws at the screen's size, as before there was one.
 
 ### Art style
 
@@ -341,13 +335,12 @@ budget on 45 of the last 60 frames (1212.0 MB, GPU textures 1100.0 MB)`).
 ONE number, not one per system: the display sets it (33.3 for a 30 Hz game, 8.3 for 120
 Hz), and which system took the time is what the warning answers. The game makes 60 steps a
 second at any budget: at 33.3 a picture owes two of them, and `zigame perf` and `bench` hold
-both to it. `/settings` → **Performance** (all three), `zigame perf <dir> ls|set <json-object>`, the
-agent's `get_perf_settings` / `set_perf_settings` (`{"settings":{"budget_ms":33.3}}`) and the
-overlay's **30 Hz / 60 Hz / 120 Hz** buttons share one op (from the editor, one `edit:` checkpoint).
-`null` resets it to the default; unknown keys are refused and unrelated ones survive; an
-out-of-range value refuses the manifest (`zigame check` names the line). Allowed while playing — it
-moves the line, not the game — and the live session takes it at once, and a hand edit of the file
-too.
+both to it. `zigame perf <dir> ls|set <json-object>`, the agent's `get_perf_settings` / `set_perf_settings`
+(`{"settings":{"budget_ms":33.3}}`) and the overlay's **30 Hz / 60 Hz / 120 Hz** buttons
+(one `edit:` checkpoint) share one op. `null` resets it to the default; unknown keys are
+refused and unrelated ones survive; an out-of-range value refuses the manifest (`zigame
+check` names the line). Allowed while playing — it moves the line, not the game — and the
+live session takes it at once; a hand edit takes effect on reopen.
 
 #### How big the download is
 
@@ -393,8 +386,8 @@ steps); a lower rate adds up to a tick of input latency. Rollback and state sync
 every 60 Hz frame and ignore it. They are the GAME's: every peer must agree, so they live in the
 game's files, and the game identity a packet carries hashes the manifest — two peers that disagree
 never meet. Another value refuses the manifest (`zigame check` names the line). The doors are one
-op pair like the other project settings: `/settings` → **Network**, `zigame network <dir> ls|set
-<json-object>`, the `get_net_settings` / `set_net_settings` tools and `/get_net_settings` `/set_net_settings` in the
+op pair like the other project settings: `zigame network <dir> ls|set <json-object>`, the
+`get_net_settings` / `set_net_settings` tools and `/get_net_settings` `/set_net_settings` in the
 chat (`{"tick_rate": 30}`, null resets one); a set is refused while a match is live, since every
 peer plays the settings it started with. `net_simulate` says the rate it ran at (`lockstep at
 30 Hz`, `tick_rate` in `--json`).
@@ -458,7 +451,7 @@ default as `null`, so the file lists only what the project changed). Unknown key
 patch are refused; other keys already in `editor` survive. Allowed while playing — nothing
 in the world changes. The editor's gizmo reads the LIVE manifest every frame, so a step
 saved through the running editor's session (its sheet, its MCP server) is the next drag's
-step, and so is one from a hand edit or a `zigame snap` in another process ("Hot reload", below).
+step; a hand edit or a `zigame snap` from another process takes effect on reopen.
 
 `editor.cameras` is the list `Ctrl+1…9` recalls and `Ctrl+Shift+1…9` and the `/camera`
 sheet write, one entry per slot, in slot order:
@@ -659,8 +652,7 @@ A development build (one built without `-Drelease=true`) opens every project its
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
   `signing`, `turbo`) are always the zigame you started, and so are `upgrade`, which plays the
-  project on both versions, `behaviour` and `saves`, which ask about this version, and
-  `start-history`, so that an older project can begin the history an upgrade needs.
+  project on both versions, and `behaviour` and `saves`, which ask about this version.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".
@@ -937,7 +929,7 @@ components`; a test fails when the table has drifted).
 | `Screens` | The game's list of screens: a name and a file each, which come up on start, and which one the pause action toggles. One per scene, like Variables. | `pause_screen` string "" — Which screen the pause action toggles; empty turns that off.<br>`pause_action` string "" — The action that toggles it (an action, never a key). Empty means pause.<br>`screens` up to 12 Screen rows — Every screen this game can show, and which come up when the scene starts. |
 | `SaveSlots` | The saved games as buttons: every save newest first with Load and Delete (asked twice), or one Continue for the newest. It emits click after a slot's load is asked for, so a reaction row does the rest. | `mode` enum `list` — list shows every save, newest first, with Load and Delete; latest is one Continue button for the newest save, and takes no room when there is none.<br>`row_text` string "{slot} · {playtime}" — What a slot's button says: {slot}, {scene}, {playtime} and {when} come from the save; @key looks the line up in strings.json.<br>`empty_text` string "No saved games" — Shown in a list with no saves. Empty takes no room at all.<br>`delete_text` string "Delete" — The delete button on each row. Empty leaves it out: a list that only loads.<br>`confirm_text` string "Confirm" — What the delete button says once pressed; pressing it again deletes the save.<br>`prompt_text` string "Delete {slot}?" — What the row says while a delete waits for the second press. {slot} is the save's name.<br>`max_rows` int 4 (1…8) — At most this many saves are listed, newest first. There is no scrolling: a screen is a menu.<br>`row_height` number 0 (0…512) — A row's height in pixels at 1080p; 0 takes the theme's button height.<br>`gap` number 12 (0…128) — Space between rows, pixels at 1080p.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [720,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Prefab` | Marks an entity as part of a prefab instance: which file, which instance and which of the prefab's entities it is. Written by make_prefab and instantiate; a saved scene stores the instance as one entry instead. | `source` string "" — The prefab file this instance was made from, e.g. prefabs/player.json. Set on the instance root only.<br>`root` entity none — The instance root this entity belongs to (itself, on the root).<br>`local` int 0 (0…) — This entity's id inside the prefab file: what the scene file's ids and overrides are keyed by. |
-| `Environment` | The scene's sky (colour, gradient, HDRI or atmosphere; atmosphere_model full has a true sunset), its light and reflections, fog, air that light shines through (god rays), and sun shadows. One per scene. | `sky` enum `gradient` — color is one colour everywhere, gradient runs zenith to horizon to ground, hdri is a .hdr panorama, atmosphere is the light a planet's air scatters.<br>`sky_color` color [0.3,0.45,0.7,1] — The sky when Sky is color. Linear light, tone-mapped with the scene.<br>`zenith_color` color [0.06,0.16,0.45,1] — Gradient: the sky straight overhead.<br>`horizon_color` color [0.32,0.4,0.52,1] — Gradient: the sky at eye level. Fog of the same colour melts into it.<br>`ground_color` color [0.1,0.09,0.08,1] — Gradient: below the horizon, which the underside of everything reflects.<br>`hdri` string "" — Hdri: a Radiance .hdr panorama under assets/, e.g. assets/skies/dusk.hdr.<br>`hdri_rotation` number 0 (-360…360) — Hdri: turns the panorama about the vertical axis, in degrees.<br>`sky_intensity` number 1 (0…100) — Multiplies the whole sky: what you see, the light it throws and its reflections.<br>`ambient_intensity` number 1 (0…10) — Multiplies the soft light the sky throws on every surface. 0 leaves only the lights.<br>`reflection_intensity` number 1 (0…10) — Multiplies the sky's reflection in shiny and metal surfaces. 0 turns reflections off.<br>`fog` enum `none` — none, linear (from Fog Start to Fog End) or exponential (Fog Density per metre).<br>`fog_color` color [0.32,0.4,0.52,1] — The colour far things fade to. Match the horizon for a seamless distance.<br>`fog_start` number 10 (0…100000) — Linear fog: metres from the camera where it begins.<br>`fog_end` number 80 (0…100000) — Linear fog: metres from the camera where it is complete. Must be past Fog Start.<br>`fog_density` number 0.02 (0…10) — Exponential fog: how much it thickens per metre. 0.02 hides things ~150 m away.<br>`fog_height` number 0 (-100000…100000) — Exponential fog: the height in metres at which it has Fog Density.<br>`fog_height_falloff` number 0 (0…10) — Exponential fog: how fast it thins going up, per metre. 0 is the same at every height.<br>`shadow_quality` enum `high` — The sun's shadow: low (1024², one tap), medium (2048², 3x3 filter) or high (4096², 3x3 filter).<br>`shadow_memory` int 128 (0…4096) — How many megabytes of graphics memory shadows may use to draw faster while something moves among many things that stand still. The picture is the same with less. 0 uses none.<br>`shadow_lights` int 0 (0…64) — How many lamps and spot lights can have a shadow at once, up to 64. The ones that matter most in the picture come first. 0 is eight of each.<br>`contact_shadows` number 0 (0…5) — Small shadows where things touch, such as under a cup on a table: how many metres they reach. 0.3 suits a room, 0 is off.<br>`time_of_day` number 12 (0…24) — Atmosphere: the hour that places the sun. 6 rises in +X, 12 is overhead at the top of the world, 18 sets.<br>`day_length` number 0 (0…86400) — Atmosphere: seconds a whole day takes while playing. 0 holds the clock.<br>`sun_tilt` number 25 (-89…89) — Atmosphere: degrees the sun's path leans from straight overhead, toward +Z.<br>`sun_intensity` number 20 (0…1000) — Atmosphere: how bright the sunlight the air scatters is.<br>`atmosphere_height` number 0 (0…1000000) — Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet).<br>`atmosphere_density` number 1 (0…100) — Atmosphere: above 1 thickens the air, below thins it.<br>`air` bool false — Fog in depth that light shines through: shafts of sun, cones under lamps. FogVolumes add to it.<br>`air_density` number 0.02 (0…10) — Fog per metre at and below Air Height. 0.02 is haze, 0.1 thick fog.<br>`air_color` color [1,1,1,1] — What the fog scatters. White keeps the colour of the light in it.<br>`air_height` number 0 (-100000…100000) — The height in metres up to which the fog is even; above, it thins.<br>`air_height_falloff` number 0.05 (0…10) — How fast the fog thins above Air Height, per metre. 0 never thins, and hides the sky.<br>`air_anisotropy` number 0.5 (-0.9…0.9) — How much light goes on ahead: 0 all around, 0.8 a bright halo toward the light.<br>`air_distance` number 100 (1…2000) — How far ahead shadows and lamps shine through the fog, in metres. Nearer is finer.<br>`air_ambient` number 1 (0…10) — Multiplies the sky's light in the fog.<br>`air_light` number 1 (0…100) — Multiplies the sun's and the lamps' light in the fog.<br>`air_noise` number 0 (0…1) — How ragged the fog is: 0 even, 1 with clear gaps.<br>`air_noise_size` number 12 (0.1…10000) — Metres across one patch of the noise.<br>`air_wind` vec3 [0,0,0] — Metres a second the noise drifts.<br>`atmosphere_model` enum `simple` — Atmosphere: simple, or full: true dusk and dawn, haze before far hills, a moon and stars.<br>`aerial_perspective` number 1 (0…10) — Full sky: how strong the haze in front of far things is.<br>`sun_size` number 0.53 (0.05…20) — Full sky: degrees across the sun and the moon. 0.53 is the real one.<br>`moon_phase` number 0.5 (0…1) — Full sky: 0 new, 0.25 half, 0.5 full (rises as the sun sets), 0.75 half.<br>`moon_intensity` number 1 (0…1000) — Full sky: multiplies the moonlight and the moon's face.<br>`stars` number 1 (0…100) — Full sky: how bright the stars are. 0 shows none. |
+| `Environment` | The scene's sky (colour, gradient, HDRI or atmosphere; atmosphere_model full has a true sunset), its light and reflections, fog, air that light shines through (god rays), and sun shadows. One per scene. | `sky` enum `gradient` — color is one colour everywhere, gradient runs zenith to horizon to ground, hdri is a .hdr panorama, atmosphere is the light a planet's air scatters.<br>`sky_color` color [0.3,0.45,0.7,1] — The sky when Sky is color. Linear light, tone-mapped with the scene.<br>`zenith_color` color [0.06,0.16,0.45,1] — Gradient: the sky straight overhead.<br>`horizon_color` color [0.32,0.4,0.52,1] — Gradient: the sky at eye level. Fog of the same colour melts into it.<br>`ground_color` color [0.1,0.09,0.08,1] — Gradient: below the horizon, which the underside of everything reflects.<br>`hdri` string "" — Hdri: a Radiance .hdr panorama under assets/, e.g. assets/skies/dusk.hdr.<br>`hdri_rotation` number 0 (-360…360) — Hdri: turns the panorama about the vertical axis, in degrees.<br>`sky_intensity` number 1 (0…100) — Multiplies the whole sky: what you see, the light it throws and its reflections.<br>`ambient_intensity` number 1 (0…10) — Multiplies the soft light the sky throws on every surface. 0 leaves only the lights.<br>`reflection_intensity` number 1 (0…10) — Multiplies the sky's reflection in shiny and metal surfaces. 0 turns reflections off.<br>`fog` enum `none` — none, linear (from Fog Start to Fog End) or exponential (Fog Density per metre).<br>`fog_color` color [0.32,0.4,0.52,1] — The colour far things fade to. Match the horizon for a seamless distance.<br>`fog_start` number 10 (0…100000) — Linear fog: metres from the camera where it begins.<br>`fog_end` number 80 (0…100000) — Linear fog: metres from the camera where it is complete. Must be past Fog Start.<br>`fog_density` number 0.02 (0…10) — Exponential fog: how much it thickens per metre. 0.02 hides things ~150 m away.<br>`fog_height` number 0 (-100000…100000) — Exponential fog: the height in metres at which it has Fog Density.<br>`fog_height_falloff` number 0 (0…10) — Exponential fog: how fast it thins going up, per metre. 0 is the same at every height.<br>`shadow_quality` enum `high` — The sun's shadow: low (1024², one tap), medium (2048², 3x3 filter) or high (4096², 3x3 filter).<br>`shadow_memory` int 128 (0…4096) — How many megabytes of graphics memory shadows may use to draw faster while something moves among many things that stand still. The picture is the same with less. 0 uses none.<br>`shadow_lights` int 0 (0…64) — How many lamps and spot lights can have a shadow at once, up to 64. The ones that matter most in the picture come first. 0 is eight of each.<br>`contact_shadows` number 0 (0…5) — Small shadows where things touch, such as under a cup on a table: how many metres they reach. 0.3 suits a room, 0 is off.<br>`time_of_day` number 12 (0…24) — Atmosphere: the hour that places the sun. 6 rises in +X, 12 is overhead at the top of the world, 18 sets.<br>`day_length` number 0 (0…86400) — Atmosphere: seconds a whole day takes while playing. 0 holds the clock.<br>`sun_tilt` number 25 (-89…89) — Atmosphere: degrees the sun's path leans from straight overhead, toward +Z.<br>`sun_intensity` number 20 (0…1000) — Atmosphere: how bright the sunlight the air scatters is.<br>`atmosphere_height` number 0 (0…1000000) — Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet).<br>`atmosphere_density` number 1 (0…100) — Atmosphere: above 1 thickens the air, below thins it.<br>`bounced_light` enum `off` — Light goes on from surface to surface, live, without lightmaps or a ray tracing card. Turn it on for rooms, caves and streets, and give each a window or a lamp: they get only the light that comes in. Costs GPU time: low, medium or high.<br>`air` bool false — Fog in depth that light shines through: shafts of sun, cones under lamps. FogVolumes add to it.<br>`air_density` number 0.02 (0…10) — Fog per metre at and below Air Height. 0.02 is haze, 0.1 thick fog.<br>`air_color` color [1,1,1,1] — What the fog scatters. White keeps the colour of the light in it.<br>`air_height` number 0 (-100000…100000) — The height in metres up to which the fog is even; above, it thins.<br>`air_height_falloff` number 0.05 (0…10) — How fast the fog thins above Air Height, per metre. 0 never thins, and hides the sky.<br>`air_anisotropy` number 0.5 (-0.9…0.9) — How much light goes on ahead: 0 all around, 0.8 a bright halo toward the light.<br>`air_distance` number 100 (1…2000) — How far ahead shadows and lamps shine through the fog, in metres. Nearer is finer.<br>`air_ambient` number 1 (0…10) — Multiplies the sky's light in the fog.<br>`air_light` number 1 (0…100) — Multiplies the sun's and the lamps' light in the fog.<br>`air_noise` number 0 (0…1) — How ragged the fog is: 0 even, 1 with clear gaps.<br>`air_noise_size` number 12 (0.1…10000) — Metres across one patch of the noise.<br>`air_wind` vec3 [0,0,0] — Metres a second the noise drifts.<br>`atmosphere_model` enum `simple` — Atmosphere: simple, or full: true dusk and dawn, haze before far hills, a moon and stars.<br>`aerial_perspective` number 1 (0…10) — Full sky: how strong the haze in front of far things is.<br>`sun_size` number 0.53 (0.05…20) — Full sky: degrees across the sun and the moon. 0.53 is the real one.<br>`moon_phase` number 0.5 (0…1) — Full sky: 0 new, 0.25 half, 0.5 full (rises as the sun sets), 0.75 half.<br>`moon_intensity` number 1 (0…1000) — Full sky: multiplies the moonlight and the moon's face.<br>`stars` number 1 (0…100) — Full sky: how bright the stars are. 0 shows none. |
 | `SubScenes` | The scenes loaded under this one whenever it is opened: the levels under a persistent scene that holds the player and the UI. One per scene, like Screens. | `scenes` up to 7 Scene rows — The scenes loaded under this one, additively, whenever it is opened: the levels under a persistent scene. |
 | `Joint` | Holds this body to another one or to the world: fixed, ball, hinge, slider, distance or cone, with limits, springs, a motor and a break force. | `kind` enum `hinge` — fixed welds, point is a ball joint, hinge turns about the axis, slider moves along it, distance keeps two points apart, cone swings within a cone.<br>`target` entity none — The other body (an entity with a RigidBody). None holds this one to the world.<br>`anchor` vec3 [0,0,0] — Where the joint sits, in this entity's own space. A door's hinge is at its edge.<br>`axis` vec3 [0,1,0] — The hinge axis, the slider's direction or the cone's centre line, in this entity's own space.<br>`limited` bool false — Whether the limits below apply (hinge, slider, cone twist).<br>`limit_min` number -45 (-3600…3600) — Lowest angle in degrees (hinge, cone twist) or position in metres (slider), from where it starts.<br>`limit_max` number 45 (-3600…3600) — Highest angle in degrees or position in metres.<br>`cone_angle` number 45 (0…179) — Cone only: how far in degrees the body may swing off the axis.<br>`target_anchor` vec3 [0,0,0] — Distance only: the other end, in the target's own space, or a world position when there is no target.<br>`min_distance` number 0 (0…10000) — Distance only: the shortest the two ends may get, in metres.<br>`max_distance` number 0 (0…10000) — Distance only: the longest, in metres. Both 0 is a rod as long as the ends are apart at the start.<br>`spring_frequency` number 0 (0…1000) — Softness of the limits and of a distance joint, in hertz: 0 is rigid, 2 a lazy spring.<br>`spring_damping` number 0.5 (0…1) — How quickly the spring stops bouncing: 0 forever, 1 not at all.<br>`motor` enum `off` — Hinge and slider: off, turn at a velocity, or turn to a position and hold it.<br>`motor_target` number 0 (-100000…100000) — Velocity motor: degrees (or metres) per second. Position motor: the angle (or position) to hold.<br>`motor_max_force` number 0 (0…1000000000) — Strongest the motor may push, in newton-metres or newtons. 0 is as strong as it needs to be.<br>`friction` number 0 (0…1000000000) — Friction in a free hinge, slider or cone: a door that stays where it is pushed.<br>`break_force` number 0 (0…1000000000) — The force in newtons that snaps the joint (it emits broke). 0 never breaks.<br>`collide_connected` bool false — Whether the two bodies still collide with each other. Off suits chains and ragdolls.<br>`enabled` bool true — Off takes the joint out of the simulation without forgetting it. |
 | `Buoyancy` | A body of water: every dynamic body reaching into its box floats (by the ratio Buoyancy), feels drag, and drifts with the flow. The surface is the top face. | `size` vec3 [5,1,5] — Half-extents of the water in metres. The surface is the top face.<br>`offset` vec3 [0,0,0] — The water's centre relative to this entity, in metres.<br>`buoyancy` number 1.5 (0…20) — Water density over the body's: 1 stays put, 2 floats half out of the water, 0.5 sinks.<br>`linear_drag` number 0.5 (0…100) — How hard moving through the water slows a body.<br>`angular_drag` number 0.05 (0…100) — How hard the water slows a body's spin.<br>`flow` vec3 [0,0,0] — The current in metres per second: what a floating body drifts with.<br>`enabled` bool true — Off drains the pool without deleting it. |
@@ -1171,6 +1163,10 @@ The world around the scene lives in one `Environment` component (docs/RENDERING.
   most important first. 0, the default, is eight of each (docs/RENDERING.md → "More lights with shadows").
 - **`contact_shadows`** (1.1.0) is how far the fine shadows where things touch reach, in metres: 0.3
   suits a room, 0, the default, is off (docs/RENDERING.md → "Contact shadows").
+- **`bounced_light`** (1.1.0) is `off`, `low`, `medium` or `high`: light that reaches a surface by way of
+  others, and the sky's light only where the sky is seen, so a room is lit by its window. There is
+  nothing to place or bake (docs/RENDERING.md → "Bounced light"). A file has the field only when it
+  is on.
 - **`zigame check`** refuses an `hdri` sky with no file, a path that leaves the project, a
   file that is missing or is not a Radiance file (naming why: not `#?RADIANCE`, rotated,
   cut short, a broken scanline, larger than 16384 × 8192), and linear fog whose end is not
@@ -1906,8 +1902,8 @@ ONE `edit:` checkpoint):
 | --- | --- | --- | --- |
 | `listPackages` | `zigame packages [dir] ls [--json]` | `list_packages` | every package: state (ok, modified, missing, invalid, unrecorded) with the reason, version, description, url, rev, and the behaviours and prefabs it offers as the paths a scene names |
 | `addPackage` | `zigame add [dir] <url>[#rev] [--rev R]`, `zigame packages [dir] add <url>` | `add_package` (asks) | fetch at `rev` (a branch, a tag or a commit; default the repository's default branch; `url#rev` works too), read `package.json`, lay it down as `packages/<name>/`, pin `name, url, rev, hash`; refused for a name already added, a folder in the way, a URL or rev starting with `-` |
-| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back. Refused while a `.env` is in its folder that no checkpoint holds |
-| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced, and while a `.env` is in it that no checkpoint holds |
+| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back |
+| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced |
 
 Adding and updating fetch someone else's code, so those two MCP tools ask the person first
 (`requires_user_interaction`). Removing is a project edit the turn's checkpoint keeps, so the
@@ -2349,8 +2345,8 @@ MCP tools have the same names. Each list **replaces** that source's bindings and
 leaves the others alone, so "jump is also the A button" is one call. Writing
 rewrites the WHOLE map into `project.json` — half a map in the file would
 silently delete the other half — and the live session re-reads the file it just
-wrote, so what the game believes is what is on disk. A field of an action that
-this zigame does not know stays. Every scene load re-reads it too.
+wrote, so what the game believes is what is on disk. Every scene load re-reads
+it too.
 
 **Gamepads.** SDL3 controllers are opened lazily by whichever host asks for
 input first and re-scanned every quarter second, so plugging one in mid-game
@@ -2904,11 +2900,6 @@ always allows or denies, per project or for every project, and whether every pro
 corrupt means nothing is, so every tool asks. A sixth, `tripo.json`, is the person's own
 Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
 
-Several zigames write them: two editors, or an editor and a command. Each file is replaced
-whole, so nobody reads half of one, and whoever changes a file reads it again first, in its
-turn: what the other one wrote a moment ago stays (`util/whole_file.zig`). `writing.lock`
-beside them is that turn. It is empty and stays there; delete it when you like.
-
 | File | Windows | elsewhere | Written by |
 | --- | --- | --- | --- |
 | `recent.json` | `%APPDATA%\zigame\recent.json` | `$XDG_CONFIG_HOME/zigame/recent.json`, else `~/.config/zigame/recent.json` | every project open (`editor/project_runtime.zig`). `ZIGAME_RECENT_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
@@ -2936,7 +2927,7 @@ beside them is that turn. It is empty and stays there; delete it when you like.
   again moves it up instead of adding a row (paths compare case-insensitively on Windows).
 - The welcome sheet also writes it when you remove an entry (✕, **Remove all**; the folder
   stays) and when **Locate…** points a moved project at its new folder.
-- Written **whole**, and in turns: windows that open projects at the same moment are all in it.
+- Written **atomically**: `recent.json.tmp` next to it, then renamed over it.
 - Unknown keys are ignored on read, so a newer engine's file still opens; a corrupt file,
   a wrong shape or an entry without a path all read as "nothing remembered".
 - Recorded on **every** project open — from the welcome sheet, from `zigame editor <dir>`,
@@ -3149,14 +3140,11 @@ follows. The rules, each covered by a test in `watcher_tests.zig` / `ops_tests.z
   still reported. A write announced before the scan reported the last confirmed one keeps
   that signature beside its arm, so the late report of the first does not use up the arm
   of the second (`merge_lane` saves the scene, then git writes the merge: on Windows the
-  merge came back as an edit and the reload lost what the person changed meanwhile). A write
-  confirmed while a scan is under way is later than all that scan can report, so that report
-  is dropped and the next scan judges the file (an agent dug fifteen times, each dig a save:
-  the scene was loaded again and Play stopped). An arm that is never confirmed
-  expires after 40 scans (two seconds), so a write that never happened cannot hide a later
-  edit by the user. A batch the engine writes **and applies itself** (a merge) uses
-  `Watcher.settleFiles(paths)` once it is on disk: each file is known as it is, and nothing
-  queued or armed for it is left.
+  merge came back as an edit and the reload lost what the person changed meanwhile). An
+  arm that is never confirmed expires after 40 scans (two seconds), so a write that never
+  happened cannot hide a later edit by the user. A batch the engine writes **and applies
+  itself** (a merge) uses `Watcher.settleFiles(paths)` once it is on disk: each file is
+  known as it is, and nothing queued or armed for it is left.
 - **A prefab** (`prefabs/*.json`) modified on disk rebuilds every instance in the live world
   that uses it, directly or through a nested prefab, **in place**: its entities keep their
   ids (so the selection and every reference survive) and each instance keeps its overrides —
@@ -3439,9 +3427,9 @@ undoes it with a revert. Code: `Session.opCheckpoint` / `Session.undoLastCheckpo
   worktrees"). Tests must never change the engine's HEAD.
 - **Everything else the commits are good for** — the checkpoint list, rollback with its
   confirmation plan, named versions, forks, compare and the kept-aside sets under
-  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the seventeen
-  ops with their CLI commands (`zigame history|start-history|rollback|version|fork|aside`) and
-  the ten MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
+  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the sixteen
+  ops with their CLI commands (`zigame history|rollback|version|fork|aside`) and the nine
+  MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
   actions and have no MCP tool.
 
 ## The agent guide

@@ -105,5 +105,4 @@ pub const meta = component_meta.describe(CameraComponent, .{
     .name = "Camera",
     .category = "Rendering",
     .description = "Camera used for rendering the scene.",
-    .also = "view eye lens zoom field of view",
 }, &fields);

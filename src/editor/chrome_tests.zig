@@ -398,9 +398,9 @@ test "nothing the editor draws covers the game's own HUD corner" {
     // defect disappears from the measurement while staying in the product.
     var fixture = try HudFixture.open();
     defer fixture.deinit();
-    try fixture.harness.drawPicture(fixture.scene);
+    try fixture.harness.drawPicture(&fixture.scene);
 
-    var dump = try ui_dump.captureUi(allocator, &fixture.harness, fixture.scene, .{
+    var dump = try ui_dump.captureUi(allocator, &fixture.harness, &fixture.scene, .{
         .pane = .preview,
         .scale = report_scale,
     });
@@ -509,7 +509,7 @@ const HudFixture = struct {
     root: []u8,
     session: *Session,
     harness: harness_mod.Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     fn open() !HudFixture {
         var tmp = std.testing.tmpDir(.{});
@@ -528,8 +528,8 @@ const HudFixture = struct {
         errdefer harness.deinit();
         harness.scale = report_scale;
         harness.fixed_clock = true;
-        const scene = try ui_dump.Scene.create(allocator, &harness, session);
-        errdefer scene.destroy();
+        var scene = try ui_dump.Scene.init(allocator, &harness, session);
+        errdefer scene.deinit();
         var fixture: HudFixture = .{
             .tmp = tmp,
             .root = root,
@@ -550,7 +550,7 @@ const HudFixture = struct {
     }
 
     fn deinit(self: *HudFixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -561,8 +561,8 @@ const HudFixture = struct {
 test "the compact toolbar at 1.75 aligns with the game and leaves a visible gutter" {
     var fixture = try HudFixture.open();
     defer fixture.deinit();
-    try fixture.harness.drawPicture(fixture.scene);
-    var measured = try ui_dump.lintUi(allocator, &fixture.harness, fixture.scene, .{ .pane = .preview, .scale = report_scale });
+    try fixture.harness.drawPicture(&fixture.scene);
+    var measured = try ui_dump.lintUi(allocator, &fixture.harness, &fixture.scene, .{ .pane = .preview, .scale = report_scale });
     defer measured.findings.deinit();
     defer measured.dump.deinit();
     const picture = lintRect(fixture.scene.preview.content_rect.?);

@@ -1,0 +1,1537 @@
+//! **Light probes the engine places by itself** (docs/RENDERING.md → "Bounced
+//! light"): grids of them around the camera, each twice as wide as the one
+//! inside it, that move with it by whole steps. A probe knows for every
+//! direction the light that arrives there and how far away things are; a lit
+//! surface takes its bounced light from the eight around it that can see it
+//! (`shaders/light_probes.wgsl`).
+//!
+//! Probes learn from rays (`shaders/light_probe_update.wgsl`), a budget of them
+//! a frame, spent first on those that know least. One that has learned enough is
+//! left alone until something changes, so a scene at rest costs no rays and
+//! can't flicker. Which probes get them is decided here, from what happened in
+//! the scene and never from what the graphics card found: the same frames give
+//! the same light.
+//!
+//! After Majercik and others, "Dynamic Diffuse Global Illumination with
+//! Ray-Traced Irradiance Fields" (2019) and "Scaling Probe-Based Real-Time
+//! Dynamic Global Illumination for Production" (2021).
+const std = @import("std");
+const wgpu = @import("wgpu");
+const compute = @import("compute.zig");
+const pipeline_share = @import("pipeline_share.zig");
+const submit = @import("submit.zig");
+const trace_bvh = @import("trace_bvh.zig");
+const trace_pass = @import("trace_pass.zig");
+const trace_scene = @import("trace_scene.zig");
+const trace_visit = @import("trace_visit.zig");
+const path_tracer = @import("path_tracer.zig");
+const gpu_types = @import("gpu_types.zig");
+const environment_maps = @import("environment_maps.zig");
+const ProbeLight = @import("probe_light.zig").ProbeLight;
+const env_uniforms = @import("../environment/uniforms.zig");
+const ibl = @import("../environment/ibl.zig");
+
+const Allocator = std.mem.Allocator;
+const Box = trace_bvh.Box;
+const EnvUniforms = env_uniforms.EnvUniforms;
+const text = trace_pass.text;
+
+/// Everything about them: for a shader whose surfaces show what the probes have to show.
+pub const shader = before_probes ++ probes_shader ++ @embedFile("../shaders/light_probe_update.wgsl");
+const before_probes = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++
+    @embedFile("../shaders/trace_scene.wgsl");
+const probes_shader = @embedFile("../shaders/light_probes.wgsl");
+/// The same for the probes' own rays, which have what is known (`probe_light.zig`).
+const learning_shader = before_probes ++ knowing: {
+    const shown = "return textureSampleLevel(env_brdf_lut, env_sampler, at, 0.0);";
+    @setEvalBranchQuota(1_000_000);
+    const at = std.mem.indexOf(u8, probes_shader, shown).?;
+    break :knowing probes_shader[0..at] ++ "return probe_lit_known(at);" ++ probes_shader[at + shown.len ..];
+} ++ @embedFile("../shaders/light_probe_update.wgsl");
+
+/// Levels a shader has room for (`EnvUniforms.probe_levels`).
+pub const most_levels = 5;
+
+/// How many probes there are and how many rays they get.
+pub const Shape = struct {
+    /// Probes along the sides of a level. They learn in pairs side by side, so
+    /// the first is even.
+    size: [3]u32,
+    levels: u32,
+    /// Metres between two probes of the first level; twice that in the next.
+    spacing: f32,
+    /// Groups of 64 rays a frame may trace.
+    groups: u32,
+    /// While nothing new is shown until enough is known of it (`LightProbes.held`).
+    rush: u32 = 0,
+    /// And for a picture after a cut (`catchUp`).
+    cut: u32 = 12288,
+
+    /// The most groups there are in a round of one frame.
+    fn room(self: Shape) u32 {
+        return @max(self.groups * burst, self.rush);
+    }
+
+    pub fn probes(self: Shape) u32 {
+        return self.size[0] * self.size[1] * self.size[2] * self.levels;
+    }
+
+    fn pairs(self: Shape) u32 {
+        return self.probes() / 2;
+    }
+
+    /// Texels down to where the probes' light begins (`probe_light_top`).
+    fn lightTop(self: Shape) u32 {
+        return @max(table_side, self.size[2] * self.levels);
+    }
+
+    /// The sides of the texture for what they know of light (`probe_light.zig`): two
+    /// pictures a probe, and a row of means below for each row of them.
+    fn knownTexels(self: Shape) [2]u32 {
+        const rows = self.size[2] * self.levels;
+        return .{ self.size[0] * self.size[1] * light_texels, rows * (2 * light_texels + 1) };
+    }
+
+    /// The sides of the texture they are kept in.
+    pub fn texels(self: Shape) [2]u32 {
+        const rows = self.size[2] * self.levels;
+        return .{
+            @max(self.size[0] * self.size[1] * light_texels, self.size[0] / 2 * self.size[1] * reach_texels, table_side + 2 * self.size[0] * self.size[1]),
+            self.lightTop() + rows * 2 * light_texels + rows * reach_texels,
+        };
+    }
+};
+
+pub const Quality = enum {
+    low,
+    medium,
+    high,
+
+    pub fn shape(self: Quality) Shape {
+        return switch (self) {
+            .low => .{ .size = .{ 16, 8, 16 }, .levels = 4, .spacing = 1, .groups = 512, .rush = 2048 },
+            .medium => .{ .size = .{ 20, 10, 20 }, .levels = 5, .spacing = 0.75, .groups = 1024, .rush = 3072 },
+            .high => .{ .size = .{ 24, 12, 24 }, .levels = 5, .spacing = 0.5, .groups = 2048, .rush = 4096, .cut = 16384 },
+        };
+    }
+};
+
+const table_side = environment_maps.brdf_lut_size;
+/// Texels along a probe's two pictures of light and its one of distance.
+const light_texels = 7;
+const reach_texels = 15;
+const texture_format = wgpu.WGPUTextureFormat_RGBA16Float;
+const rays_in_group = 64;
+/// `vec2<u32>` of `probe_memory` a pair needs, and bytes of a probe's guide and
+/// of its `ProbePlace`.
+const memory_words = 4 * light_texels * light_texels + reach_texels * reach_texels;
+const guide_bytes = 128;
+const place_bytes = 160;
+
+/// Rounds a pair of probes learns with much weight on the new, so that light
+/// gets around (`PROBE_QUICK`), and how many more it learns for smoothness. Then
+/// it rests.
+const quick_rounds = 16;
+const slow_rounds = 96;
+pub const all_rounds = quick_rounds + slow_rounds;
+/// Rounds the finest level's probes have when all learn at once (`catchUp`). What they
+/// light is most of the picture, and in a dark place every ray too few is seen there.
+pub const near_rounds = quick_rounds;
+/// Rounds in which a probe that is new, or has just asked, may still look for a better
+/// place.
+const moving_rounds = 4;
+/// Rounds without news of another shape after which a probe near one asks whether it
+/// stands where it should: it was pushed off what is gone now, or is inside what came.
+const steady_sights = 1;
+/// Groups of rays one probe gets in a round at most.
+const most_each = 4;
+/// Where light has just changed a frame may trace so many times its groups, for
+/// so many frames, and then not again before it was quiet for as long: things
+/// that never stop get the usual.
+const burst = 2;
+const burst_updates = 40;
+/// Groups of rays in a round of a still picture, which isn't in a frame's hurry.
+const still_groups = 4096;
+/// The share of a frame's rays that goes around among all who still learn, so
+/// that something that never stops moving can't keep them from it.
+const shared_out = 4;
+/// What a change does to the probes around it: up to so many times its own size
+/// away, no more than so many rounds of what a pair has learned still count.
+/// How much of its light then gives way, the graphics card finds out from the
+/// rays (`judge_probes`).
+pub const waves = [_]struct { reach: f32, rounds: u16 }{
+    .{ .reach = 3, .rounds = 20 },
+    .{ .reach = 10, .rounds = 44 },
+    .{ .reach = 40, .rounds = 60 },
+};
+/// Rounds in which one alone may prove that a pair's light is another one, after
+/// it was told of a change (`judge_probes`). So few rays are off by a lot now and
+/// then, and where nothing has changed that is all it can be. Many rounds that are
+/// off to the same side prove it at any time.
+const wary_rounds = 40;
+/// Rounds without news after which what changed has come to a stop: the light
+/// goes where it will stay. From then on only what a pair learned since counts, and
+/// so many rounds more: whatever was before is gone by the time the pair rests.
+const quiet_rounds = 4;
+const known_rounds = 20;
+/// More than any pair's: all that it knows counts (`PROBE_OLDEST`).
+const endless_rounds: f32 = 1.0e6;
+/// While sun and sky go on changing (`LightProbes.pace`), how many steps the light may be
+/// behind them: the faster they go, the fewer rounds of what a pair knows count.
+const most_behind = 4;
+/// Updates in which they change by one step when that begins to matter.
+const slowest_pace = 64;
+/// How many turns a pair whose light the camera sees has meanwhile for one of another's,
+/// and how wide its view is taken to be, as the cosine of its corners.
+const seen_sooner = 4;
+const seen_wide = 0.6;
+/// The part of what is known and not yet shown that an update shows. After light has waited
+/// it is less at first: so much more at each update, up to the most.
+const shown_share = 0.2;
+const shown_rise = 0.06;
+const shown_most = 0.3;
+/// Levels whose light waits when something changes all of a sudden, and rounds the first
+/// one's probes and the others' learn before anything of that is shown.
+const news_levels = 2;
+const news_rounds = [2]u8{ 4, 1 };
+/// Updates the light of a lamp that went on waits at least.
+const flash_updates = 8;
+/// Metres across from which a thing that starts to move, or stops, may let light in.
+const large = 1.5;
+/// How many rounds count at most of what a probe knew when sun or sky are somewhere else.
+const leapt_rounds = 12;
+/// Updates nothing new is shown at most, and in all when more happens meanwhile.
+pub const most_held = 8;
+const most_waited = 12;
+/// Updates in which the shown light rises to its usual pace, and until what was shown is
+/// nearly what is known.
+const rising_updates = 12;
+const settled_updates = 20;
+/// How much of an update with news still counts in the next one, and how many may count for
+/// the light to wait again: beside what never stops it doesn't.
+const busy_kept = 0.97;
+const most_busy = 2;
+const shown_updates = 32;
+/// Updates a moving thing's surroundings count as a place to light after it left.
+const passing_updates = 60;
+/// How far beyond a surface a point asks for light, in steps (`PROBE_LIFT`), and
+/// a little more for one level's rounding.
+const reach_out = 0.3;
+/// Where probe 0 stands, in steps (`PROBE_SHIFT`).
+pub const shift = [3]f32{ 0.38, 0.4, 0.38 };
+/// Strides the levels may be ahead of the camera, and from how many steps of the
+/// first level on they go there at once.
+const most_strides = 12;
+const leap = 8;
+/// By how many steps a level moves along each side: the pairs lie along x.
+const strides = [3]f32{ 2, 1, 1 };
+/// How many steps what the levels lie around may be off a level's own middle
+/// before the level moves (`PROBE_SWAY`): a little more than half of that, so
+/// that it doesn't move to and fro over one line.
+pub const sway = [3]f32{ 1.1, 0.6, 0.6 };
+/// How far below a camera that looks down the levels' middles lie, of their
+/// heights: what is to be seen is there. It is half of that when it looks
+/// straight ahead, because it is nearer to the ground than to a ceiling, and
+/// nothing when it looks up.
+const sunken = 0.125;
+/// The last part of that, over which a level draws in, and how much of it it
+/// spreads out again in a frame.
+const draw_in = 0.2;
+const spread_a_frame = 1.0 / 32.0;
+
+/// Rounds until light that has changed has got around.
+const fresh_rounds = waves[0].rounds + quick_rounds;
+
+/// How many times its own size away a change still matters most.
+pub const first_wave = waves[0].reach;
+
+/// A thing that changed, and with it the light around it.
+pub const Disturbance = struct {
+    /// Where it was, and where it is.
+    box: Box,
+    /// How many metres across it is.
+    size: f32,
+    /// It stands still, so what the probes near it see is another shape.
+    shape: bool,
+    /// It hasn't been changing all the time: light that comes with it, or goes, does so at
+    /// once.
+    news: bool = false,
+    /// It only takes light away.
+    dims: bool = false,
+};
+
+/// What the rays need to know of the world.
+pub const Inputs = struct {
+    /// As of its last `commit`.
+    scene: *trace_scene.TraceScene,
+    /// The sky, whose uniforms `describe` has been at.
+    sky: path_tracer.Sky,
+};
+
+/// `ProbeFrame` in the shader.
+const Frame = extern struct {
+    groups_each: u32,
+    waits: u32,
+    spare: [2]u32 = @splat(0),
+    before: [most_levels][4]f32,
+};
+
+/// `ProbePair` in the shader.
+const Work = extern struct {
+    number: [3]i32,
+    level: u32,
+    sights: f32,
+    turn: u32,
+    flags: u32,
+    rounds: f32,
+};
+
+const flag_new: u32 = 1;
+const flag_moves: u32 = 2;
+const flag_still: u32 = 4;
+const flag_sure: u32 = 8;
+const flag_quiet: u32 = 16;
+const flag_asks: u32 = 32;
+const flag_renews: u32 = 64;
+const flag_decides: u32 = 128;
+const flag_again: u32 = 256;
+const flag_lost: u32 = 512;
+const flag_leapt: u32 = 1024;
+
+const Pair = struct {
+    /// Rounds since the light around it last changed.
+    rounds: u16 = 0,
+    /// Rounds since what stands near it last did.
+    sights: u16 = 0,
+    /// Rounds since it came to be: which rays the next one has.
+    turn: u16 = 0,
+    /// Rounds left until it no longer matters that something changed.
+    wary: u16 = 0,
+    /// Rounds left in which one alone may prove that its light is another one.
+    jumpy: u16 = 0,
+    /// Rounds left in which it may move.
+    moves: u8 = moving_rounds,
+    /// What stands near it is another shape, and it hasn't asked for its place since.
+    asks: bool = false,
+    /// The update until which there is something near to light.
+    needed: u32 = 0,
+    /// The batch it was last in.
+    taught: u32 = 0,
+    /// The camera saw what it lights, the last time that mattered (`noteSeen`).
+    seen: bool = false,
+    /// Rounds since it last began anew, and whether it hasn't yet decided what of its new
+    /// light is another one: it does after so many. Once more before it did (`flag_again`).
+    heard: u8 = 0,
+    renewed: bool = false,
+    wants: u8 = 0,
+    again: bool = false,
+
+    const always = std.math.maxInt(u32);
+
+    /// Its light may be another one: no more than `rounds` of what it learned count. Where
+    /// it is `sudden`, one round may prove it.
+    fn stir(self: *Pair, rounds: u16, sudden: bool) void {
+        self.rounds = @min(self.rounds, rounds);
+        self.wary = wary_rounds;
+        if (sudden) self.jumpy = wary_rounds;
+    }
+
+    /// What stands near it is another shape.
+    fn reshape(self: *Pair) void {
+        self.sights = 0;
+        self.asks = true;
+    }
+
+    /// Whether what changed around it has come to a stop, or never did change.
+    fn isQuiet(self: *const Pair) bool {
+        return self.wary <= wary_rounds - quiet_rounds;
+    }
+};
+
+const Level = struct {
+    /// The number of the lowest probe in the endless grid.
+    low: [3]i32 = .{ 0, 0, 0 },
+    placed: bool = false,
+    /// How much of it surfaces may ask: 1 for all, 0 for no more than is there
+    /// wherever the levels' middle lies between two steps. A level draws in
+    /// before it moves and spreads out again afterwards, so nothing jumps.
+    spread: f32 = 1,
+    /// Where the graphics card has it.
+    there: [3]i32 = .{ 0, 0, 0 },
+    there_placed: bool = false,
+    /// What stands still has to be looked at again to know where probes are needed.
+    stale: bool = true,
+};
+
+/// Probes that came with a step of the camera and haven't been looked at.
+const Fresh = struct { level: u32, low: [3]i32, high: [3]i32 };
+
+/// The pairs of a level that lie along x, a bit each. What a hundred boxes cover
+/// together is found out in these, and a pair is visited once.
+const Row = u16;
+
+const Entry = enum { forget_probes, remember_light, remember_reach, trace_probes, judge_probes, blend_light, blend_reach, blend_guides };
+
+pub const LightProbes = struct {
+    allocator: Allocator,
+    device: wgpu.WGPUDevice,
+    queue: wgpu.WGPUQueue,
+    shape: Shape,
+    /// All the probes know, and the ambient's table: `env_brdf_lut` while they are on.
+    texture: wgpu.WGPUTexture,
+    view: wgpu.WGPUTextureView,
+    /// The light as they know it, on its way there.
+    known: ProbeLight,
+    /// Updates until all that is known is shown.
+    unshown: u32 = 0,
+    /// News: updates it may still take until every probe near it has decided, and nothing
+    /// new is shown before; how many it took by now; whether they are all of light that went
+    /// out; and that what is shown is not what was known when they came.
+    held: u32 = 0,
+    waited: u32 = 0,
+    dims: bool = false,
+    lost: bool = false,
+    /// It takes at least so many, and all light is another one.
+    least: u32 = 0,
+    all_new: bool = false,
+    /// Updates since then, and which of the first ones the next is, or 0 (`shown_rise`).
+    since: u32 = settled_updates,
+    rising: u32 = 0,
+    /// Updates with news of late, and for which one it was said whether the light waits.
+    busy: f32 = 0,
+    asked: u32 = 0,
+    may_wait: bool = false,
+    /// Rounds every one of them still has to have before the picture after a cut has all
+    /// its light, or 0. And whether that picture waits for it.
+    catching: u16 = 0,
+    patient: bool = false,
+    /// Groups of rays that picture still has.
+    left: u64 = 0,
+    frame: wgpu.WGPUBuffer,
+    work: wgpu.WGPUBuffer,
+    rays: wgpu.WGPUBuffer,
+    memory: wgpu.WGPUBuffer,
+    places: wgpu.WGPUBuffer,
+    guides: wgpu.WGPUBuffer,
+    /// Of the passes that read the texture, and of those that write it.
+    reading: wgpu.WGPUBindGroupLayout,
+    writing: wgpu.WGPUBindGroupLayout,
+    pipelines: std.EnumArray(Entry, ?wgpu.WGPUComputePipeline) = .initFill(null),
+    levels: [most_levels]Level = @splat(.{}),
+    pairs: []Pair,
+    /// For each wave, and for what is another shape, the rows of one level.
+    rows: []Row,
+    fresh: std.ArrayList(Fresh) = .empty,
+    /// With room for the largest round there is.
+    batch: std.ArrayList(Work),
+    batches: u32 = 0,
+    /// Surfaces are matte and nothing else: a test's.
+    matte: bool = false,
+    /// Rounds until a pair rests.
+    rounds: u16 = all_rounds,
+    /// Groups of rays there have been.
+    groups_traced: u64 = 0,
+    /// How often they have been updated.
+    updates: u32 = 0,
+    /// Groups of rays a round has room for.
+    room: u32,
+    /// Whether they are for pictures that wait for them.
+    still: bool,
+    /// Updates that may still trace `burst` times as much.
+    credit: u32 = burst_updates,
+    /// The pair the shared-out rays go on from.
+    cursor: usize = 0,
+    /// Whose turn it is among those who know equally little (`choose`), by `Pair.seen`.
+    due: [2]u32 = .{ 0, 0 },
+    /// How many steps of what counts as another light sun and sky change by in an update.
+    pace: f32 = 0,
+    /// How many rounds count at most because of that, by `Pair.seen`.
+    oldest: [2]f32 = @splat(endless_rounds),
+    /// Where the camera is, and which way it looks.
+    eye: [3]f32 = .{ 0, 0, 0 },
+    looks: [3]f32 = .{ 0, 0, 0 },
+    /// None of the finest level's probes is one it had the picture before: the
+    /// camera is somewhere else. Whoever reacts to it takes it back.
+    elsewhere: bool = false,
+    /// Rounds are made at once, not one a frame (`catchUp`).
+    hurried: bool = false,
+    /// The scene's still tree the levels were last looked at with.
+    still_version: u64 = 0,
+    /// What the levels lie around, and how far ahead of the camera that is: on
+    /// its way to `aim`, null before there was one.
+    middle: [3]f32 = .{ 0, 0, 0 },
+    ahead: f32 = 0,
+    /// Where the levels' grids begin (`shiftOrigin`).
+    origin: [3]f32 = .{ 0, 0, 0 },
+    /// How far below `middle` each level's own lies, of its height.
+    sinks: f32 = 0,
+    aim: ?f32 = null,
+
+    /// `still`: for pictures that wait until everything is learned (`settle`).
+    pub fn init(allocator: Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, shape: Shape, still: bool) !LightProbes {
+        std.debug.assert(shape.levels >= 1 and shape.levels <= most_levels);
+        std.debug.assert(shape.size[0] % 2 == 0 and shape.size[0] / 2 <= @bitSizeOf(Row));
+        const pairs = try allocator.alloc(Pair, shape.pairs());
+        errdefer allocator.free(pairs);
+        @memset(pairs, .{});
+        const rows = try allocator.alloc(Row, (waves.len + 3) * shape.size[1] * shape.size[2]);
+        errdefer allocator.free(rows);
+        const room = if (still) @max(shape.groups, still_groups) else shape.room();
+        var batch: std.ArrayList(Work) = try .initCapacity(allocator, room / 2);
+        errdefer batch.deinit(allocator);
+        const sides = shape.texels();
+        const texture = wgpu.wgpuDeviceCreateTexture(device, &.{
+            .nextInChain = null,
+            .label = text("light_probes"),
+            .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_RenderAttachment |
+                wgpu.WGPUTextureUsage_CopyDst | wgpu.WGPUTextureUsage_CopySrc,
+            .dimension = wgpu.WGPUTextureDimension_2D,
+            .size = .{ .width = sides[0], .height = sides[1], .depthOrArrayLayers = 1 },
+            .format = texture_format,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+            .viewFormatCount = 0,
+            .viewFormats = null,
+        }) orelse return error.OutOfMemory;
+        errdefer trace_pass.dropTexture(texture, null);
+        try writeTable(allocator, queue, texture);
+        var known: ProbeLight = try .init(device, shape.knownTexels());
+        errdefer known.deinit();
+        const shared = [_]wgpu.WGPUBindGroupLayoutEntry{
+            compute.uniformBufferEntry(8),
+            compute.uniformBufferEntry(20),
+            compute.storageBufferEntry(21, true),
+            compute.storageBufferEntry(22, false),
+            compute.storageBufferEntry(23, false),
+            compute.storageBufferEntry(24, false),
+            compute.storageBufferEntry(25, false),
+        };
+        return .{
+            .allocator = allocator,
+            .device = device,
+            .queue = queue,
+            .shape = shape,
+            .texture = texture,
+            .view = wgpu.wgpuTextureCreateView(texture, null) orelse return error.OutOfMemory,
+            .known = known,
+            .frame = compute.createUniformBuffer(device, "probe_frame", std.mem.asBytes(&std.mem.zeroes(Frame))),
+            .work = storage(device, "probe_work", room / 2 * @sizeOf(Work)),
+            .rays = storage(device, "probe_rays", room * rays_in_group * 16),
+            .memory = storage(device, "probe_memory", room / 2 * memory_words * 8),
+            .places = storage(device, "probe_places", @as(u64, shape.probes()) * place_bytes),
+            .guides = storage(device, "probe_guides", @as(u64, shape.probes()) * guide_bytes),
+            .reading = trace_pass.bindGroupLayout(device, "light_probes_read", &(shared ++ [_]wgpu.WGPUBindGroupLayoutEntry{
+                compute.uniformBufferEntry(0),
+                trace_pass.textureEntry(9, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
+                trace_pass.textureEntry(11, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
+                trace_pass.samplerEntry(12),
+                trace_pass.textureEntry(17, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
+            })),
+            .writing = trace_pass.bindGroupLayout(device, "light_probes_write", &(shared ++ [_]wgpu.WGPUBindGroupLayoutEntry{
+                trace_pass.storageTextureEntry(26, wgpu.WGPUTextureViewDimension_2D, texture_format),
+                trace_pass.storageTextureEntry(27, wgpu.WGPUTextureViewDimension_2D, texture_format),
+            })),
+            .pairs = pairs,
+            .rows = rows,
+            .batch = batch,
+            .room = room,
+            .still = still,
+        };
+    }
+
+    pub fn deinit(self: *LightProbes) void {
+        for (self.pipelines.values) |held| if (held) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
+        trace_pass.dropTexture(self.texture, self.view);
+        self.known.deinit();
+        for ([_]wgpu.WGPUBuffer{ self.frame, self.work, self.rays, self.memory, self.places, self.guides }) |buffer| trace_pass.dropBuffer(buffer);
+        pipeline_share.releaseBindGroupLayout(self.reading);
+        pipeline_share.releaseBindGroupLayout(self.writing);
+        self.allocator.free(self.pairs);
+        self.allocator.free(self.rows);
+        self.fresh.deinit(self.allocator);
+        self.batch.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    /// Bytes of GPU memory the probes hold.
+    pub fn byteCount(self: *const LightProbes) u64 {
+        const sides = self.shape.texels();
+        const room: u64 = self.room;
+        return @as(u64, sides[0]) * sides[1] * 8 + self.known.byteCount() + room / 2 * @sizeOf(Work) + room * rays_in_group * 16 + room / 2 * memory_words * 8 +
+            @as(u64, self.shape.probes()) * (place_bytes + guide_bytes);
+    }
+
+    fn storage(device: wgpu.WGPUDevice, label: []const u8, size: u64) wgpu.WGPUBuffer {
+        return compute.createStorageBuffer(device, label, size);
+    }
+
+    /// The ambient's table goes in the texture's corner (`env_brdf`).
+    fn writeTable(allocator: Allocator, queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture) Allocator.Error!void {
+        const pairs = try ibl.brdfLut(allocator, table_side, environment_maps.brdf_lut_samples);
+        defer allocator.free(pairs);
+        const texels = try allocator.alloc([4]f16, table_side * table_side);
+        defer allocator.free(texels);
+        for (texels, 0..) |*texel, index| texel.* = .{ @floatCast(pairs[index * 2]), @floatCast(pairs[index * 2 + 1]), 0, 1 };
+        wgpu.wgpuQueueWriteTexture(
+            queue,
+            &.{ .texture = texture, .mipLevel = 0, .origin = .{ .x = 0, .y = 0, .z = 0 }, .aspect = wgpu.WGPUTextureAspect_All },
+            texels.ptr,
+            texels.len * 8,
+            &.{ .offset = 0, .bytesPerRow = table_side * 8, .rowsPerImage = table_side },
+            &.{ .width = table_side, .height = table_side, .depthOrArrayLayers = 1 },
+        );
+    }
+
+    // ─── Where they are ───────────────────────────────────────────────────────
+
+    /// Metres between two probes of level `index`.
+    pub fn spacingOf(self: *const LightProbes, index: usize) f32 {
+        return self.shape.spacing * @as(f32, @floatFromInt(@as(u32, 1) << @intCast(index)));
+    }
+
+    /// How many steps of level `index` past its probe 0 a place is, `at` metres along `axis`.
+    fn stepsTo(self: *const LightProbes, index: usize, axis: usize, at: f32) f32 {
+        return (at - self.origin[axis]) / self.spacingOf(index) - shift[axis];
+    }
+
+    /// And where that many steps lead.
+    fn metresTo(self: *const LightProbes, index: usize, axis: usize, steps: f32) f32 {
+        return (steps + shift[axis]) * self.spacingOf(index) + self.origin[axis];
+    }
+
+    /// The world's origin moved, and all there is stands `by` metres from where it
+    /// stood. The probes go along with what they know.
+    pub fn shiftOrigin(self: *LightProbes, by: [3]f64) void {
+        const coarsest = self.shape.levels - 1;
+        for (by, 0..) |metres, axis| {
+            // Whole times across the coarsest level are whole times across all of
+            // them, and a probe that far on is kept in the same place.
+            const across: f64 = self.spacingOf(coarsest) * @as(f32, @floatFromInt(self.shape.size[axis]));
+            const begins = self.origin[axis] + metres;
+            const times = @round(begins / across);
+            if (!(@abs(times) < 1.0e5)) return self.forget();
+            self.origin[axis] = @floatCast(begins - times * across);
+            const steps = @as(i32, @intFromFloat(times)) * @as(i32, @intCast(self.shape.size[axis]));
+            for (self.levels[0..self.shape.levels], 0..) |*level, index| {
+                level.low[axis] += steps << @intCast(coarsest - index);
+                level.there[axis] += steps << @intCast(coarsest - index);
+            }
+            for (self.fresh.items) |*slab| {
+                slab.low[axis] += steps << @intCast(coarsest - slab.level);
+                slab.high[axis] += steps << @intCast(coarsest - slab.level);
+            }
+        }
+    }
+
+    /// Put the levels where they are of most use to a camera at `eye` that looks
+    /// `ahead`: around it, or, when nothing of `scene` that stands still is near
+    /// it, around the first thing it looks at.
+    pub fn place(self: *LightProbes, scene: *const trace_scene.TraceScene, eye: [3]f32, ahead: [3]f32) void {
+        self.eye = eye;
+        self.looks = ahead;
+        const aim = self.lookAhead(scene, eye, ahead);
+        const off = aim - self.ahead;
+        const leaps = self.aim == null or @abs(off) > leap * self.shape.spacing;
+        self.ahead = if (leaps or @abs(off) < 0.01) aim else self.ahead + off * 0.1;
+        self.aim = aim;
+        // Around what a far camera looks at they lie as they are.
+        const near = 1 - std.math.clamp(self.ahead / self.halfHigh(0), 0, 1);
+        self.sinks = sunken * near * std.math.clamp(0.5 - ahead[1], 0, 1);
+        self.follow(along(eye, ahead, self.ahead));
+    }
+
+    /// How far ahead of the camera that is, in strides as long as the room there
+    /// is. It stays what it was while something still is near there.
+    fn lookAhead(self: *const LightProbes, scene: *const trace_scene.TraceScene, eye: [3]f32, ahead: [3]f32) f32 {
+        const near = self.halfHigh(0);
+        if (self.aim) |kept| {
+            const alone = !trace_visit.meets(scene, around(eye, near), self.shape.spacing);
+            if (alone == (kept > 0) and trace_visit.meets(scene, around(along(eye, ahead, kept), near * 1.5), self.shape.spacing)) return kept;
+        }
+        var gone: f32 = 0;
+        for (0..most_strides) |_| {
+            var room_there: f32 = 0;
+            for (0..self.shape.levels) |level| {
+                const half = self.halfHigh(level);
+                if (trace_visit.meets(scene, around(along(eye, ahead, gone), half), self.spacingOf(level))) break;
+                room_there = half;
+            }
+            if (room_there == 0) return gone;
+            gone += room_there;
+        }
+        // Nothing is to be seen that way.
+        return 0;
+    }
+
+    /// Half the height of a level.
+    fn halfHigh(self: *const LightProbes, level: usize) f32 {
+        return @as(f32, @floatFromInt(self.shape.size[1] - 1)) / 2 * self.spacingOf(level);
+    }
+
+    fn along(from: [3]f32, way: [3]f32, far: f32) [3]f32 {
+        return .{ from[0] + way[0] * far, from[1] + way[1] * far, from[2] + way[2] * far };
+    }
+
+    fn around(middle: [3]f32, half: f32) Box {
+        return .{
+            .min = .{ middle[0] - half, middle[1] - half, middle[2] - half },
+            .max = .{ middle[0] + half, middle[1] + half, middle[2] + half },
+        };
+    }
+
+    /// Put the levels around `middle`. They move by whole steps, and a probe that
+    /// is still in its level stays where it is and keeps what it knows.
+    pub fn follow(self: *LightProbes, middle: [3]f32) void {
+        for (&self.middle, middle) |*at, wanted| at.* = if (std.math.isFinite(wanted)) std.math.clamp(wanted, -4.0e6, 4.0e6) else 0;
+        for (self.levels[0..self.shape.levels], 0..) |*level, index| {
+            var low = level.low;
+            var spread: f32 = 1;
+            for (&low, self.wantedLow(index), strides, sway) |*number, wanted, stride, most| {
+                var off = @abs(wanted - @as(f32, @floatFromInt(number.*)));
+                if (!level.placed or off > most) {
+                    number.* = @intFromFloat(@round(wanted / stride) * stride);
+                    off = @abs(wanted - @as(f32, @floatFromInt(number.*)));
+                }
+                spread = @min(spread, (most - off) / draw_in);
+            }
+            const moves = !level.placed or !std.mem.eql(i32, &low, &level.low);
+            const alone = !level.placed or self.apart(low, level.low);
+            if (index == 0 and alone) self.elsewhere = true;
+            level.spread = if (alone) spread else if (moves) 0 else @min(spread, level.spread + spread_a_frame);
+            if (!moves) continue;
+            const before: ?[3]i32 = if (level.placed) level.low else null;
+            level.low = low;
+            level.placed = true;
+            self.forgetPairs(index, before);
+            self.noteFresh(@intCast(index), before) catch {
+                // Without the memory to say which probes are new, all are looked at.
+                level.stale = true;
+            };
+        }
+    }
+
+    /// Whether a level at one place has no probe it had at the other.
+    fn apart(self: *const LightProbes, low: [3]i32, other: [3]i32) bool {
+        for (low, other, self.shape.size) |here, there, count| if (@abs(here - there) >= count) return true;
+        return false;
+    }
+
+    /// Whether `point` lies among the probes of a level.
+    pub fn holds(self: *const LightProbes, level: usize, point: [3]f32) bool {
+        const held = &self.levels[level];
+        for (point, held.low, self.shape.size, 0..) |at, low, count, axis| {
+            const number = self.stepsTo(level, axis, at) - @as(f32, @floatFromInt(low));
+            if (!(number >= 0 and number <= @as(f32, @floatFromInt(count - 1)))) return false;
+        }
+        return held.placed;
+    }
+
+    /// Where the lowest probe of a level would be if it could stand anywhere.
+    pub fn wantedLow(self: *const LightProbes, index: usize) [3]f32 {
+        var low: [3]f32 = undefined;
+        for (&low, self.middleOf(index), self.shape.size, 0..) |*wanted, at, count, axis| {
+            wanted.* = self.stepsTo(index, axis, at) - @as(f32, @floatFromInt(count - 1)) / 2;
+        }
+        return low;
+    }
+
+    /// Where the middle of a level would be then.
+    fn middleOf(self: *const LightProbes, index: usize) [3]f32 {
+        const high_up = @as(f32, @floatFromInt(self.shape.size[1])) * self.spacingOf(index);
+        return .{ self.middle[0], self.middle[1] - self.sinks * high_up, self.middle[2] };
+    }
+
+    fn high(self: *const LightProbes, low: [3]i32) [3]i32 {
+        var end: [3]i32 = undefined;
+        for (&end, low, self.shape.size) |*number, first, count| number.* = first + @as(i32, @intCast(count)) - 1;
+        return end;
+    }
+
+    fn within(number: [3]i32, low: [3]i32, last: [3]i32) bool {
+        for (number, low, last) |value, least, most| if (value < least or value > most) return false;
+        return true;
+    }
+
+    /// The pair of the probe `number`.
+    fn pairAt(self: *const LightProbes, level: usize, number: [3]i32) *Pair {
+        const size = self.shape.size;
+        const column: usize = @intCast(@divExact(@mod(number[0] - @mod(number[0], 2), @as(i32, @intCast(size[0]))), 2));
+        const floor: usize = @intCast(@mod(number[1], @as(i32, @intCast(size[1]))));
+        const row: usize = @intCast(@mod(number[2], @as(i32, @intCast(size[2]))));
+        return &self.pairs[column + size[0] / 2 * (floor + size[1] * (row + size[2] * level))];
+    }
+
+    /// The rows of wave `number`, or of what is another shape.
+    fn rowsOf(self: *LightProbes, number: usize) []Row {
+        const count = self.shape.size[1] * self.shape.size[2];
+        return self.rows[number * count ..][0..count];
+    }
+
+    /// Put the pairs from the probe `first` to the probe `last` of a level, both
+    /// in it, among those of `rows`.
+    fn cover(self: *const LightProbes, level: usize, rows: []Row, first: [3]i32, last: [3]i32) void {
+        const low = self.levels[level].low;
+        const from = @divFloor(first[0] - low[0], 2);
+        const to = @divFloor(last[0] - low[0], 2);
+        if (from > to or first[1] > last[1] or first[2] > last[2]) return;
+        const all = ~@as(Row, 0);
+        const word = (all << @intCast(from)) & (all >> @intCast(@bitSizeOf(Row) - 1 - to));
+        const wide: usize = self.shape.size[1];
+        const floor: usize = @intCast(first[1] - low[1]);
+        const floors: usize = @intCast(last[1] - first[1] + 1);
+        for (@intCast(first[2] - low[2])..@intCast(last[2] - low[2] + 1)) |row| {
+            for (rows[row * wide + floor ..][0..floors]) |*held| held.* |= word;
+        }
+    }
+
+    /// Goes through the pairs of a level by where they are in its rows.
+    const Kept = struct {
+        /// A level's pairs, as they are kept.
+        pairs: []Pair,
+        size: [3]usize,
+        /// Where the lowest one is kept.
+        lowest: [3]usize,
+
+        fn at(self: *const Kept, floor: usize, row: usize, column: usize) *Pair {
+            const wrapped = [3]usize{ (self.lowest[0] + column) % self.size[0], (self.lowest[1] + floor) % self.size[1], (self.lowest[2] + row) % self.size[2] };
+            return &self.pairs[wrapped[0] + self.size[0] * (wrapped[1] + self.size[1] * wrapped[2])];
+        }
+    };
+
+    fn keptOf(self: *const LightProbes, level: usize) Kept {
+        const count = self.pairs.len / self.shape.levels;
+        var kept = Kept{ .pairs = self.pairs[level * count ..][0..count], .size = .{ self.shape.size[0] / 2, self.shape.size[1], self.shape.size[2] }, .lowest = undefined };
+        for (&kept.lowest, self.levels[level].low, self.shape.size) |*lowest, low, size| lowest.* = @intCast(@mod(low, @as(i32, @intCast(size))));
+        kept.lowest[0] /= 2;
+        return kept;
+    }
+
+    /// Whoever left the level is somebody else now.
+    fn forgetPairs(self: *LightProbes, index: usize, before: ?[3]i32) void {
+        const low = self.levels[index].low;
+        const last = self.high(low);
+        var number = low;
+        while (number[2] <= last[2]) : (number[2] += 1) {
+            number[1] = low[1];
+            while (number[1] <= last[1]) : (number[1] += 1) {
+                number[0] = low[0];
+                while (number[0] <= last[0]) : (number[0] += 2) {
+                    if (before) |old| if (within(number, old, self.high(old))) continue;
+                    self.pairAt(index, number).* = .{};
+                }
+            }
+        }
+    }
+
+    /// Slabs of probes that weren't there `before`, to be looked at.
+    fn noteFresh(self: *LightProbes, index: u32, before: ?[3]i32) Allocator.Error!void {
+        const low = self.levels[index].low;
+        const last = self.high(low);
+        const old = before orelse return self.fresh.append(self.allocator, .{ .level = index, .low = low, .high = last });
+        const old_last = self.high(old);
+        for (0..3) |axis| {
+            if (low[axis] == old[axis]) continue;
+            var slab: Fresh = .{ .level = index, .low = low, .high = last };
+            if (low[axis] > old[axis]) slab.low[axis] = @max(low[axis], old_last[axis] + 1) else slab.high[axis] = @min(last[axis], old[axis] - 1);
+            try self.fresh.append(self.allocator, slab);
+        }
+    }
+
+    /// Tell the shaders where they are. For the uniforms of every frame.
+    pub fn describe(self: *const LightProbes, uniforms: *EnvUniforms) void {
+        const size = self.shape.size;
+        const sides = self.shape.texels();
+        for (uniforms.probe_levels[0..self.shape.levels], uniforms.probe_bands[0..self.shape.levels], self.levels[0..self.shape.levels], 0..) |*lanes, *band, *level, index| {
+            lanes.* = .{ @floatFromInt(level.low[0]), @floatFromInt(level.low[1]), @floatFromInt(level.low[2]), self.spacingOf(index) };
+            band.* = .{ 0, 0, 0, 1 - level.spread };
+            for (band[0..3], self.middleOf(index), level.low, self.wantedLow(index)) |*at, middle, low, wanted| {
+                at.* = middle + (@as(f32, @floatFromInt(low)) - wanted) * self.spacingOf(index) * level.spread;
+            }
+        }
+        uniforms.probe_origin = .{ self.origin[0], self.origin[1], self.origin[2], 0 };
+        uniforms.probe_size = .{ @floatFromInt(size[0]), @floatFromInt(size[1]), @floatFromInt(size[2]), @floatFromInt(self.shape.levels) };
+        uniforms.probe_flags[1] = 1 / @as(f32, @floatFromInt(sides[0]));
+        uniforms.probe_flags[2] = 1 / @as(f32, @floatFromInt(sides[1]));
+    }
+
+    // ─── Which of them are needed ─────────────────────────────────────────────
+
+    /// Finds the pairs around the surfaces it meets.
+    const Marker = struct {
+        probes: *const LightProbes,
+        level: usize,
+        rows: []Row,
+
+        pub fn meet(self: *Marker, box: Box) void {
+            const low = self.probes.levels[self.level].low;
+            const last = self.probes.high(low);
+            var first: [3]i32 = undefined;
+            var end: [3]i32 = undefined;
+            for (&first, &end, box.min, box.max, low, last, 0..) |*start, *stop, least, most, lowest, highest, axis| {
+                const from = @floor(std.math.clamp(self.probes.stepsTo(self.level, axis, least) - reach_out, -1.0e7, 1.0e7));
+                const to = @floor(std.math.clamp(self.probes.stepsTo(self.level, axis, most) + reach_out, -1.0e7, 1.0e7)) + 1;
+                start.* = @max(@as(i32, @intFromFloat(from)), lowest);
+                stop.* = @min(@as(i32, @intFromFloat(to)), highest);
+            }
+            self.probes.cover(self.level, self.rows, first, end);
+        }
+    };
+
+    fn look(self: *LightProbes, scene: *const trace_scene.TraceScene, which: trace_visit.Which, level: usize, low: [3]i32, last: [3]i32, until: u32) void {
+        var region: Box = undefined;
+        for (&region.min, &region.max, low, last, 0..) |*least, *most, first, end, axis| {
+            least.* = self.metresTo(level, axis, @as(f32, @floatFromInt(first)) - 1 - reach_out);
+            most.* = self.metresTo(level, axis, @as(f32, @floatFromInt(end)) + 1 + reach_out);
+        }
+        const rows = self.rowsOf(0);
+        @memset(rows, 0);
+        var marker = Marker{ .probes = self, .level = level, .rows = rows };
+        trace_visit.visit(scene, which, region, self.spacingOf(level) / 2, &marker);
+        const kept = self.keptOf(level);
+        for (rows, 0..) |row, index| {
+            var left = row;
+            while (left != 0) : (left &= left - 1) {
+                const pair = kept.at(index % kept.size[1], index / kept.size[1], @ctz(left));
+                pair.needed = @max(pair.needed, until);
+            }
+        }
+    }
+
+    /// Find out which probes have anything near to light. Of the levels that have
+    /// to be looked at all over again, no more than `stale` are.
+    fn mark(self: *LightProbes, scene: *const trace_scene.TraceScene, stale: u32) void {
+        const levels = self.levels[0..self.shape.levels];
+        if (scene.still_version != self.still_version) {
+            for (levels) |*level| level.stale = true;
+            self.still_version = scene.still_version;
+        }
+        var left = stale;
+        for (levels, 0..) |*level, index| {
+            if (!level.stale or left == 0) continue;
+            left -= 1;
+            level.stale = false;
+            const count = self.pairs.len / self.shape.levels;
+            for (self.pairs[index * count ..][0..count]) |*pair| if (pair.needed == Pair.always) {
+                pair.needed = 0;
+            };
+            self.look(scene, .still, index, level.low, self.high(level.low), Pair.always);
+        }
+        for (self.fresh.items) |slab| {
+            if (levels[slab.level].stale) continue;
+            self.look(scene, .still, slab.level, slab.low, slab.high, Pair.always);
+        }
+        self.fresh.clearRetainingCapacity();
+        for (levels, 0..) |*level, index| self.look(scene, .loose, index, level.low, self.high(level.low), self.updates + passing_updates);
+    }
+
+    // ─── What they learn ──────────────────────────────────────────────────────
+
+    /// The light may have changed everywhere: no more than `rounds` of what the
+    /// probes have learned still count.
+    pub fn unsettle(self: *LightProbes, rounds: u16, news: bool) void {
+        for (self.pairs, 0..) |*pair, index| {
+            pair.stir(rounds, news);
+            if (news) self.renew(pair, index * self.shape.levels / self.pairs.len, false);
+        }
+        if (news and self.held > 0) self.all_new = true;
+    }
+
+    /// What `pair` lights has changed all of a sudden. It begins anew, and until all who do
+    /// know what is new nothing of it is shown. Light that only went out (`dims`) is soon
+    /// known: there is less of it to be wrong about.
+    fn renew(self: *LightProbes, pair: *Pair, level: usize, dims: bool) void {
+        if (self.still or pair.rounds == 0 or !self.learns(pair.*) or !self.lightWaits()) return;
+        const wants = if (dims) 1 else news_rounds[@min(level, 1)];
+        pair.again = pair.renewed and (pair.again or pair.heard > 0);
+        pair.wants = if (pair.renewed) @max(pair.wants, wants) else wants;
+        pair.renewed = true;
+        pair.heard = 0;
+        pair.jumpy = 0;
+        // It learns before those that know what they knew, and after who knows nothing.
+        pair.rounds = @min(pair.rounds, 1 + news_rounds[0] -| wants);
+        self.dims = self.dims and dims;
+    }
+
+    /// Whether the light waits for the news of this update. More of it begins the wait again,
+    /// but where there is always some, light would stand still.
+    fn lightWaits(self: *LightProbes) bool {
+        if (self.asked == self.updates + 1) return self.may_wait;
+        self.asked = self.updates + 1;
+        self.may_wait = self.busy < most_busy and self.waited < most_waited and self.catching == 0;
+        self.busy += 1;
+        if (!self.may_wait) return false;
+        if (self.held == 0) {
+            self.lost = self.since < settled_updates;
+            self.dims = true;
+            self.least = 0;
+            self.all_new = false;
+        }
+        self.held = @min(most_held, most_waited - self.waited);
+        return true;
+    }
+
+    /// Whether the light waits for a change: it came all at once, or something large begins to
+    /// let it in or has done so.
+    fn isNews(self: *const LightProbes, change: *const Disturbance) bool {
+        return (change.news or (change.shape and change.size >= large)) and self.isNear(change);
+    }
+
+    /// Whether what a change does to the light is seen well: it reaches into the finest level,
+    /// and is no smaller than a step.
+    fn isNear(self: *const LightProbes, change: *const Disturbance) bool {
+        if (change.size < self.shape.spacing) return false;
+        const far = change.size * if (change.shape) 0.5 else first_wave;
+        const low = self.levels[0].low;
+        for (change.box.min, change.box.max, low, self.high(low), 0..) |least, most, lowest, highest, axis| {
+            if (!(self.stepsTo(0, axis, most + far) >= @as(f32, @floatFromInt(lowest)) and self.stepsTo(0, axis, least - far) <= @as(f32, @floatFromInt(highest)))) return false;
+        }
+        return true;
+    }
+
+    /// What stands still may be another shape everywhere.
+    pub fn reshape(self: *LightProbes) void {
+        for (self.pairs) |*pair| pair.reshape();
+    }
+
+    /// Things changed, and with them the light around them. Whether one of them is so
+    /// near to a probe that is needed that its light may be another one now: farther
+    /// away it only drifts.
+    pub fn disturb(self: *LightProbes, changes: []const Disturbance) bool {
+        if (changes.len == 0) return false;
+        const dims = for (changes) |*change| {
+            if ((change.news or change.shape) and !change.dims) break false;
+        } else true;
+        var matters = false;
+        for (0..self.shape.levels) |level| {
+            const spacing = self.spacingOf(level);
+            @memset(self.rows, 0);
+            for (changes) |*change| {
+                for (waves, 0..) |wave, number| self.coverNear(level, self.rowsOf(number), change.box, wave.reach * change.size + spacing);
+                // No surface asks a probe farther away.
+                if (change.shape) self.coverNear(level, self.rowsOf(waves.len), change.box, 2.5 * spacing);
+                if (change.news) self.coverNear(level, self.rowsOf(waves.len + 1), change.box, waves[waves.len - 1].reach * change.size + spacing);
+                if (level < news_levels and self.isNews(change)) self.coverNear(level, self.rowsOf(waves.len + 2), change.box, first_wave * change.size + spacing);
+            }
+            const kept = self.keptOf(level);
+            for (self.rowsOf(waves.len), 0..) |shapes, index| {
+                const floor = index % kept.size[1];
+                const row = index / kept.size[1];
+                // The strongest wave there is counts, and they are in that order.
+                var had: Row = 0;
+                for (waves, 0..) |wave, number| {
+                    var left = self.rowsOf(number)[index] & ~had;
+                    had |= left;
+                    while (left != 0) : (left &= left - 1) {
+                        const pair = kept.at(floor, row, @ctz(left));
+                        pair.stir(wave.rounds, false);
+                        matters = matters or (number == 0 and self.learns(pair.*));
+                    }
+                }
+                var left = shapes;
+                while (left != 0) : (left &= left - 1) {
+                    const pair = kept.at(floor, row, @ctz(left));
+                    pair.reshape();
+                    pair.stir(waves[waves.len - 1].rounds, false);
+                }
+                left = self.rowsOf(waves.len + 1)[index];
+                while (left != 0) : (left &= left - 1) kept.at(floor, row, @ctz(left)).jumpy = wary_rounds;
+                left = self.rowsOf(waves.len + 2)[index];
+                while (left != 0) : (left &= left - 1) self.renew(kept.at(floor, row, @ctz(left)), level, dims);
+            }
+        }
+        // A flash is over by then, and none of it is shown when it is.
+        if (self.held > 0) for (changes) |*change| {
+            if (change.news and !change.shape and !change.dims) self.least = flash_updates;
+        };
+        return matters;
+    }
+
+    /// Put the pairs of a level no farther than `far` metres from `box` among those of `rows`.
+    fn coverNear(self: *const LightProbes, level: usize, rows: []Row, box: Box, far: f32) void {
+        const low = self.levels[level].low;
+        var first: [3]i32 = undefined;
+        var last: [3]i32 = undefined;
+        for (&first, &last, box.min, box.max, low, self.high(low), 0..) |*start, *stop, least, most, lowest, highest, axis| {
+            const under: f32 = @floatFromInt(lowest - 1);
+            const over: f32 = @floatFromInt(highest + 1);
+            start.* = @intFromFloat(@ceil(std.math.clamp(self.stepsTo(level, axis, least - far), under, over)));
+            stop.* = @intFromFloat(@floor(std.math.clamp(self.stepsTo(level, axis, most + far), under, over)));
+            start.* = @max(start.*, lowest);
+            stop.* = @min(stop.*, highest);
+        }
+        self.cover(level, rows, first, last);
+    }
+
+    /// Start over: nobody knows anything, and nothing that happened counts.
+    pub fn forget(self: *LightProbes) void {
+        @memset(self.pairs, .{});
+        self.levels = @splat(.{});
+        self.fresh.clearRetainingCapacity();
+        self.updates = 0;
+        self.batches = 0;
+        self.cursor = 0;
+        self.due = .{ 0, 0 };
+        self.credit = burst_updates;
+        self.catching = 0;
+        self.showAgain();
+        self.rising = 0;
+        self.since = settled_updates;
+        self.busy = 0;
+        self.asked = 0;
+        self.aim = null;
+        self.origin = .{ 0, 0, 0 };
+    }
+
+    /// Note which pairs light what the camera sees: those in a cone that begins a little
+    /// behind it, for what is right beside it is seen as well.
+    fn noteSeen(self: *LightProbes) void {
+        const size = self.shape.size;
+        for (0..self.shape.levels) |level| {
+            const kept = self.keptOf(level);
+            const from = along(self.eye, self.looks, -2 * self.spacingOf(level));
+            // Along each axis, how much farther ahead of there a probe is, and how far off, squared.
+            var parts: [3][2 * @bitSizeOf(Row)][2]f32 = undefined;
+            for (&parts, self.levels[level].low, size, from, self.looks, 0..) |*steps, low, count, start, way, axis| {
+                for (steps[0..count], 0..) |*part, step| {
+                    const off = self.metresTo(level, axis, @floatFromInt(low + @as(i32, @intCast(step)))) - start;
+                    part.* = .{ off * way, off * off };
+                }
+            }
+            for (parts[2][0..size[2]], 0..) |back, row| for (parts[1][0..size[1]], 0..) |up, floor| for (0..size[0] / 2) |column| {
+                const side = parts[0][2 * column];
+                const ahead = side[0] + up[0] + back[0];
+                const far = side[1] + up[1] + back[1];
+                kept.at(floor, row, column).seen = ahead > 0 and ahead * ahead > seen_wide * seen_wide * far;
+            };
+        }
+    }
+
+    /// Whether a pair still has something to learn.
+    fn learns(self: *const LightProbes, pair: Pair) bool {
+        return pair.needed != 0 and pair.needed >= self.updates and pair.rounds < self.rounds;
+    }
+
+    /// Groups of rays the next round may have when `fresh` pairs wait for light
+    /// that has just changed.
+    fn allowance(self: *LightProbes, fresh: u32) u32 {
+        if (self.still or self.hurried) return self.room;
+        if (self.held > 0) return @max(self.shape.rush, self.shape.groups);
+        if (fresh == 0) {
+            self.credit = @min(self.credit + 1, burst_updates);
+            return self.shape.groups;
+        }
+        if (self.credit == 0) return self.shape.groups;
+        self.credit -= 1;
+        return self.shape.groups * burst;
+    }
+
+    /// Pick the pairs that learn next, those that know least first, and fill
+    /// `batch` with them. How many groups of rays each probe gets, or null when
+    /// nobody has anything to learn.
+    fn choose(self: *LightProbes) ?u32 {
+        self.batch.clearRetainingCapacity();
+        self.batches += 1;
+        const races = self.pace * slowest_pace > 1 and !self.still and !self.hurried;
+        if (races) self.noteSeen();
+        var waiting: [all_rounds]u32 = @splat(0);
+        var total: u32 = 0;
+        var seen: u32 = 0;
+        for (self.pairs) |pair| {
+            if (!self.learns(pair)) continue;
+            waiting[pair.rounds] += 1;
+            total += 1;
+            seen += @intFromBool(races and pair.seen);
+        }
+        var fresh: u32 = 0;
+        for (waiting[0..fresh_rounds]) |count| fresh += count;
+        const groups = self.allowance(fresh);
+        if (total == 0) return null;
+        const each = std.math.clamp(groups / (2 * total), 1, most_each);
+        const places = @max(groups / (2 * each), 1);
+        const levels = self.shape.levels;
+        const count = self.pairs.len / levels;
+        // From round number 17 on one counts 4 over the pair's age less 7 (`probe_share`), and
+        // over that share the light is behind by what changes between two rounds.
+        for (&self.oldest, [_]f32{ 1, seen_sooner }) |*oldest, turns| {
+            const all_turns: f32 = @floatFromInt(total + seen * (seen_sooner - 1));
+            const rounds = @min(@as(f32, @floatFromInt(places)) * turns / all_turns, 1);
+            oldest.* = if (races) 7 + 4 * most_behind * rounds / self.pace else endless_rounds;
+        }
+        // Some go around among everybody, but for the moment in which the light waits.
+        var left = places;
+        if (total > places and self.held == 0) {
+            var turns = places / shared_out;
+            for (0..self.pairs.len) |step| {
+                if (turns == 0) break;
+                const index = (self.cursor + step) % self.pairs.len;
+                const pair = &self.pairs[index];
+                if (!self.learns(pair.*)) continue;
+                waiting[pair.rounds] -= 1;
+                self.teach(pair, index / count, index % count);
+                left -= 1;
+                turns -= 1;
+                if (turns == 0) self.cursor = index + 1;
+            }
+        }
+        var limit: u16 = 0;
+        while (limit < all_rounds and waiting[limit] <= left) : (limit += 1) left -= waiting[limit];
+        // Not everyone who knows `limit` rounds can have another. Every so-many-th does, and
+        // the next time the one beside it: a room would brighten from one side, and where
+        // light changes in every frame the same few would learn.
+        const by_turns = limit > 0 and limit < all_rounds;
+        var equals = [2]u32{ 0, 0 };
+        if (by_turns) for (self.pairs) |pair| {
+            if (pair.rounds == limit and pair.taught != self.batches and self.learns(pair)) equals[@intFromBool(races and pair.seen)] += 1;
+        };
+        // How many of them it is this time, and who is next.
+        const all_turns = @max(equals[0] + equals[1] * seen_sooner, 1);
+        const sooner = @min(equals[1], (left * seen_sooner * equals[1] + all_turns - 1) / all_turns);
+        const has = [2]u32{ left - sooner, sooner };
+        var due = [2]u32{ 0, 0 };
+        for (&due, &self.due, equals, has) |*next, *held, of, gets| {
+            next.* = if (of > 0) held.* % of else 0;
+            held.* = next.* + gets;
+        }
+        // The wide levels' first light is soon there for everything.
+        for (0..levels) |turn| {
+            const level = if (limit == 0) levels - 1 - turn else turn;
+            for (self.pairs[level * count ..][0..count], 0..) |*pair, index| {
+                if (pair.taught == self.batches or pair.rounds > limit or !self.learns(pair.*)) continue;
+                if (pair.rounds == limit) {
+                    if (by_turns) {
+                        const kind = @intFromBool(races and pair.seen);
+                        due[kind] += has[kind];
+                        if (due[kind] < equals[kind]) continue;
+                        due[kind] -= equals[kind];
+                    } else {
+                        if (left == 0) continue;
+                        left -= 1;
+                    }
+                }
+                self.teach(pair, level, index);
+            }
+        }
+        return each;
+    }
+
+    /// Put a pair in the batch: its next round is this one.
+    fn teach(self: *LightProbes, pair: *Pair, level: usize, index: usize) void {
+        const quiet = pair.isQuiet();
+        const renews = pair.renewed and pair.heard == 0;
+        const decides = pair.renewed and pair.heard >= pair.wants and self.waited + 2 >= self.least;
+        const asks = pair.asks and pair.sights >= steady_sights and !renews and !decides;
+        if (asks) {
+            pair.asks = false;
+            pair.moves = moving_rounds;
+        }
+        self.batch.appendAssumeCapacity(.{
+            .number = self.numberOf(level, index),
+            .level = @intCast(level),
+            .sights = @floatFromInt(pair.sights),
+            .turn = pair.turn,
+            .rounds = @min(self.oldest[@intFromBool(pair.seen)], if (decides and self.all_new) leapt_rounds else if (quiet and !self.still) @as(f32, @floatFromInt(pair.rounds + known_rounds)) else endless_rounds),
+            .flags = (if (pair.rounds == 0) flag_new else 0) | (if (pair.moves > 0) flag_moves else 0) | (if (asks) flag_asks else 0) | (if (self.still) flag_still else 0) |
+                (if (self.still or pair.jumpy == 0) flag_sure else 0) | (if (quiet and pair.wary > 0) flag_quiet else 0) |
+                (if (renews) flag_renews else 0) | (if (decides) flag_decides else 0) | (if (decides and self.all_new) flag_leapt else 0) |
+                (if (renews and pair.again) flag_again else 0) | (if (renews and self.lost) flag_lost else 0),
+        });
+        pair.rounds += 1;
+        pair.wary -|= 1;
+        pair.jumpy -|= 1;
+        pair.sights +|= 1;
+        pair.turn +%= 1;
+        pair.taught = self.batches;
+        pair.heard +|= 1;
+        pair.moves -|= 1;
+        if (decides) pair.renewed = false;
+    }
+
+    /// The round of `batch` never was: its pairs know what they knew before it.
+    fn unteach(self: *LightProbes) void {
+        for (self.batch.items) |*work| {
+            const pair = self.pairAt(work.level, work.number);
+            pair.rounds -= 1;
+            pair.sights -= 1;
+        }
+    }
+
+    /// The first probe of the pair kept at `index` in a level.
+    fn numberOf(self: *const LightProbes, level: usize, index: usize) [3]i32 {
+        const size = self.shape.size;
+        const low = self.levels[level].low;
+        const slot = [3]i32{
+            @intCast(index % (size[0] / 2) * 2),
+            @intCast(index / (size[0] / 2) % size[1]),
+            @intCast(index / (size[0] / 2 * size[1])),
+        };
+        var number: [3]i32 = undefined;
+        for (&number, slot, low, size) |*value, at, first, count| value.* = first + @mod(at - first, @as(i32, @intCast(count)));
+        return number;
+    }
+
+    /// One frame's learning.
+    pub fn update(self: *LightProbes, inputs: Inputs) !void {
+        self.updates += 1;
+        self.mark(inputs.scene, 1);
+        self.busy *= busy_kept;
+        if (self.catching > 0) {
+            return self.hurry(inputs, self.shape.cut, shown_share);
+        }
+        const each = self.choose();
+        if (self.held > 0) {
+            self.held -= 1;
+            self.waited += 1;
+            const decided = for (self.pairs) |pair| {
+                if (pair.renewed and self.learns(pair)) break false;
+            } else true;
+            if ((decided and self.waited >= self.least) or self.held == 0) self.showAgain();
+        }
+        const share = self.shareShown();
+        try self.round(inputs, each, if (each != null or self.unshown > 1) share else if (self.unshown == 1) 1 else null);
+    }
+
+    /// How much of what is known and not yet shown this update shows: nothing while the light
+    /// waits, then a little and more each time, and the usual from then on.
+    fn shareShown(self: *LightProbes) f32 {
+        if (self.held > 0) return 0;
+        self.since +|= 1;
+        if (self.rising == 0) return shown_share;
+        const share = @min(shown_rise * @as(f32, @floatFromInt(self.rising)), shown_most);
+        self.rising = if (self.rising < rising_updates) self.rising + 1 else 0;
+        return share;
+    }
+
+    /// What is new is shown from now on. Who hasn't decided keeps all of it.
+    fn showAgain(self: *LightProbes) void {
+        if (self.held > 0 or self.waited > 0) {
+            self.since = 0;
+            self.rising = if (self.dims) 3 else 1;
+        }
+        self.held = 0;
+        self.waited = 0;
+        for (self.pairs) |*pair| pair.renewed = false;
+    }
+
+    /// Learn `rounds` at once, and `near_rounds` near the camera: for the picture after a
+    /// cut, which can't show how light gets around. Whoever was there before it and has
+    /// heard of no change lately goes on from what it knows. Of a window's picture that is
+    /// as much as a frame may take, and the next ones go on with it. One that `waits` has
+    /// it all: with `all_rounds` the light it ends with.
+    pub fn catchUp(self: *LightProbes, inputs: Inputs, rounds: u16, waits: bool) !void {
+        self.updates += 1;
+        for (self.pairs) |*pair| if (pair.wary > 0) {
+            pair.* = .{ .turn = pair.turn };
+        };
+        for (&self.levels) |*level| level.stale = true;
+        self.mark(inputs.scene, most_levels);
+        self.showAgain();
+        self.rising = 0;
+        self.since = settled_updates;
+        self.catching = rounds;
+        self.patient = waits;
+        self.oldest = @splat(endless_rounds);
+        try self.hurry(inputs, if (waits) std.math.maxInt(u64) else self.shape.cut, 1);
+    }
+
+    /// Go on with what `catchUp` began for `groups` groups of rays, and show `share` of it.
+    fn hurry(self: *LightProbes, inputs: Inputs, groups: u64, share: f32) !void {
+        self.hurried = true;
+        defer self.hurried = false;
+        if (!self.patient) self.noteSeen();
+        const traced = self.groups_traced;
+        while (self.groups_traced - traced < groups) {
+            self.left = groups - (self.groups_traced - traced);
+            const each = self.chooseNew() orelse {
+                self.catching = 0;
+                break;
+            };
+            try self.round(inputs, each, null);
+            // Not more than the graphics card takes in one go.
+            if (self.catching >= all_rounds) _ = wgpu.wgpuDevicePoll(self.device, 1, null);
+        }
+        // Of a place with nothing in it the shaders still hear.
+        try self.round(inputs, null, share);
+    }
+
+    /// Who is next after a cut. A picture that waits for all has them learn at one pace. For
+    /// one that doesn't, those are first that light what it shows.
+    fn chooseNew(self: *LightProbes) ?u32 {
+        if (!self.patient) if (self.chooseSeen()) |each| return each;
+        return if (self.hasLearned(self.catching)) self.chooseNear() else self.choose();
+    }
+
+    /// Fill `batch` with those the camera sees the light of that know least, until they have
+    /// what `catchUp` gives everybody. Of the wide levels each one looks around once: that
+    /// is the light the others' rays find. How many groups of rays each probe gets, or null
+    /// when all have.
+    fn chooseSeen(self: *LightProbes) ?u32 {
+        self.batch.clearRetainingCapacity();
+        self.batches += 1;
+        const levels = self.shape.levels;
+        const count = self.pairs.len / levels;
+        var least: u16 = std.math.maxInt(u16);
+        for (self.pairs, 0..) |pair, index| {
+            if (self.learns(pair) and pair.rounds < self.firstRounds(pair, index / count)) least = @min(least, pair.rounds);
+        }
+        for (0..levels) |turn| {
+            const level = levels - 1 - turn;
+            for (self.pairs[level * count ..][0..count], 0..) |*pair, index| {
+                if (self.batch.items.len == self.room / 2) break;
+                if (pair.rounds == least and self.learns(pair.*) and pair.rounds < self.firstRounds(pair.*, level)) self.teach(pair, level, index);
+            }
+        }
+        if (self.batch.items.len == 0) return null;
+        // More rays a round where there are enough for all the rounds: light needs those to
+        // get around.
+        const pairs: u32 = @intCast(self.batch.items.len);
+        const rounds = @max(self.catching -| least, 1);
+        const each: u32 = @intCast(std.math.clamp(@min(self.room, self.left / rounds) / (2 * pairs), 1, most_each));
+        return each;
+    }
+
+    /// Rounds a pair has before those have more that light nothing to be seen.
+    fn firstRounds(self: *const LightProbes, pair: Pair, level: usize) u16 {
+        if (!pair.seen) return @intFromBool(level > 0);
+        return if (level == 0) near_rounds else self.catching;
+    }
+
+    /// Fill `batch` with those of the finest level that haven't had `near_rounds`. How many
+    /// groups of rays each probe gets, or null when all have.
+    fn chooseNear(self: *LightProbes) ?u32 {
+        self.batch.clearRetainingCapacity();
+        self.batches += 1;
+        for (self.pairs[0 .. self.pairs.len / self.shape.levels], 0..) |*pair, index| {
+            if (self.batch.items.len == self.room / 2) break;
+            if (self.learns(pair.*) and pair.rounds < near_rounds) self.teach(pair, 0, index);
+        }
+        if (self.batch.items.len == 0) return null;
+        const pairs: u32 = @intCast(self.batch.items.len);
+        return std.math.clamp(self.room / (2 * pairs), 1, most_each);
+    }
+
+    /// Learn until there is nothing left to learn.
+    pub fn settle(self: *LightProbes, inputs: Inputs) !void {
+        self.updates += 1;
+        self.mark(inputs.scene, most_levels);
+        while (self.choose()) |each| {
+            try self.round(inputs, each, null);
+            // Not more than the graphics card takes in one go.
+            _ = wgpu.wgpuDevicePoll(self.device, 1, null);
+        }
+        try self.round(inputs, null, 1);
+    }
+
+    /// Whether every probe that is needed has learned for `rounds` since the
+    /// light around it last changed.
+    pub fn hasLearned(self: *const LightProbes, rounds: u16) bool {
+        for (self.pairs) |pair| if (self.learns(pair) and pair.rounds < rounds) return false;
+        return true;
+    }
+
+    /// Whether every probe that is needed has learned for `rounds` since what stands
+    /// near it last changed, even if a lamp flickers there all the time.
+    pub fn hasSeen(self: *const LightProbes, rounds: u16) bool {
+        for (self.pairs) |pair| if (self.learns(pair) and pair.sights < rounds) return false;
+        return true;
+    }
+
+    /// Whether every probe that is needed has learned all it can, and all of it is shown.
+    pub fn atRest(self: *const LightProbes) bool {
+        for (self.pairs) |pair| if (self.learns(pair)) return false;
+        return self.unshown == 0;
+    }
+
+    /// Trace and blend `batch`, `each` groups of rays a probe. In a game a round that
+    /// a GPU error had dropped comes again; a picture that waits goes on without it.
+    fn round(self: *LightProbes, inputs: Inputs, each: ?u32, shown: ?f32) !void {
+        const levels = self.levels[0..self.shape.levels];
+        var moved = false;
+        var frame = Frame{ .groups_each = each orelse 0, .waits = @intFromBool(shown != null and shown.? == 0), .before = @splat(@splat(0)) };
+        for (levels, frame.before[0..levels.len]) |*level, *before| {
+            moved = moved or !level.there_placed or !std.mem.eql(i32, &level.low, &level.there);
+            before.* = .{ @floatFromInt(level.there[0]), @floatFromInt(level.there[1]), @floatFromInt(level.there[2]), if (level.there_placed) 0 else 1 };
+        }
+        if (each == null and !moved and shown == null) return;
+        errdefer if (each != null) self.unteach();
+        const scene_group = if (each != null) try inputs.scene.bindGroup() else null;
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.frame, 0, &frame, @sizeOf(Frame));
+        const pairs: u32 = @intCast(self.batch.items.len);
+        self.groups_traced += pairs * 2 * frame.groups_each;
+        if (each != null) wgpu.wgpuQueueWriteBuffer(self.queue, self.work, 0, self.batch.items.ptr, self.batch.items.len * @sizeOf(Work));
+
+        const shared = [_]wgpu.WGPUBindGroupEntry{
+            trace_pass.bufferEntry(8, inputs.sky.environment, 0, @sizeOf(EnvUniforms)),
+            trace_pass.bufferEntry(20, self.frame, 0, @sizeOf(Frame)),
+            wholeEntry(21, self.work),
+            wholeEntry(22, self.rays),
+            wholeEntry(23, self.memory),
+            wholeEntry(24, self.places),
+            wholeEntry(25, self.guides),
+        };
+        const reading = trace_pass.bindGroup(self.device, "light_probes_read", self.reading, &(shared ++ [_]wgpu.WGPUBindGroupEntry{
+            trace_pass.bufferEntry(0, inputs.sky.scene, 0, @sizeOf(gpu_types.SceneUniforms)),
+            trace_pass.viewEntry(9, inputs.sky.specular),
+            trace_pass.viewEntry(11, self.view),
+            trace_pass.samplerBinding(12, inputs.sky.sampler),
+            trace_pass.viewEntry(17, self.known.view),
+        }));
+        defer wgpu.wgpuBindGroupRelease(reading);
+        const writing = trace_pass.bindGroup(self.device, "light_probes_write", self.writing, &(shared ++ [_]wgpu.WGPUBindGroupEntry{
+            trace_pass.viewEntry(26, self.view),
+            trace_pass.viewEntry(27, self.known.view),
+        }));
+        defer wgpu.wgpuBindGroupRelease(writing);
+
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = text("light_probes") }) orelse return error.OutOfMemory;
+        if (moved) {
+            const pass = trace_pass.begin(encoder, "probe_blend");
+            self.run(pass, .forget_probes, inputs.scene, writing, std.math.divCeil(u32, self.shape.probes(), rays_in_group) catch unreachable);
+            trace_pass.end(pass);
+        }
+        if (each) |groups| {
+            const tracing = trace_pass.begin(encoder, "probe_rays");
+            wgpu.wgpuComputePassEncoderSetBindGroup(tracing, 1, scene_group, 0, null);
+            self.run(tracing, .trace_probes, inputs.scene, reading, pairs * 2 * groups);
+            trace_pass.end(tracing);
+            const blending = trace_pass.begin(encoder, "probe_blend");
+            self.run(blending, .remember_light, inputs.scene, reading, pairs);
+            self.run(blending, .remember_reach, inputs.scene, reading, pairs);
+            for ([_]Entry{ .judge_probes, .blend_light, .blend_reach, .blend_guides }) |entry| self.run(blending, entry, inputs.scene, writing, pairs);
+            trace_pass.end(blending);
+        }
+        if (shown) |share| self.known.show(encoder, self.view, inputs.sky.environment, self.shape.probes(), share);
+        if (!submit.submitEncoderChecked(self.queue, encoder, "light_probes")) {
+            if (each != null and !self.still and !self.hurried) self.unteach();
+            return;
+        }
+        if (each != null) self.unshown = shown_updates;
+        if (shown) |share| self.unshown = if (share >= 1) 0 else self.unshown -| 1;
+        for (levels) |*level| {
+            level.there = level.low;
+            level.there_placed = true;
+        }
+    }
+
+    fn wholeEntry(binding: u32, buffer: wgpu.WGPUBuffer) wgpu.WGPUBindGroupEntry {
+        return trace_pass.bufferEntry(binding, buffer, 0, wgpu.wgpuBufferGetSize(buffer));
+    }
+
+    fn run(self: *LightProbes, pass: wgpu.WGPUComputePassEncoder, entry: Entry, scene: *const trace_scene.TraceScene, group: wgpu.WGPUBindGroup, count: u32) void {
+        const held = self.pipelines.getPtr(entry);
+        const layout = switch (entry) {
+            .remember_light, .remember_reach, .trace_probes => self.reading,
+            else => self.writing,
+        };
+        if (held.* == null) held.* = if (entry == .trace_probes)
+            trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{ layout, scene.layout }, &.{.{ .name = "PROBE_SHINE", .value = if (self.matte) 0 else 1 }})
+        else
+            trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{layout}, &.{});
+        wgpu.wgpuComputePassEncoderSetPipeline(pass, held.*.?);
+        wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+        wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, count, 1, 1);
+    }
+};
+
+test {
+    _ = @import("light_probes_tests.zig");
+}

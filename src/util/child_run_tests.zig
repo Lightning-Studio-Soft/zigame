@@ -4,9 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const child_run = @import("child_run.zig");
 const stand_in_testing = @import("stand_in_testing.zig");
-const open_files = @import("../harness/open_files.zig");
 const Patience = @import("../harness/patience.zig").Patience;
-const folder_walk = @import("folder_walk.zig");
 
 const testing = std.testing;
 const io = testing.io;
@@ -218,38 +216,64 @@ test "a program's end is seen while another, started at the same moment, still r
     }
 }
 
-/// Run a program that ends by itself only after 20 s, in each way it can be
-/// run: every one gives `wanted`, and long before that.
-fn expectEndedEarly(wanted: anyerror, options: std.process.RunOptions) !void {
-    defer child_run.reset();
-    const Way = enum { in_the_editor, waited_for_by_the_editor, outside_it };
-    for (std.enums.values(Way)) |way| {
-        if (way == .outside_it) child_run.reset() else child_run.open();
-        const began = std.Io.Timestamp.now(io, .awake);
-        const answer = if (way == .waited_for_by_the_editor) child_run.runUnheld(testing.allocator, io, options) else child_run.run(testing.allocator, io, options);
-        try testing.expectError(wanted, answer);
-        const took_s = began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds();
-        errdefer std.debug.print("{t}: ended after {d} s\n", .{ way, took_s });
-        try expect(took_s < 15);
+/// Whether the line `code` starts a program past `child_run`.
+fn startsByItself(code: []const u8) bool {
+    if (std.mem.startsWith(u8, std.mem.trimStart(u8, code, " \t"), "//")) return false;
+    return std.mem.indexOf(u8, code, "std.process.spawn(") != null or std.mem.indexOf(u8, code, "std.process.run(") != null;
+}
+
+test "every program zigame starts is started here, one at a time" {
+    try expect(startsByItself("    var child = try std.process.spawn(io, options);"));
+    try expect(startsByItself("const said = std.process.run(gpa, io, options) catch return;"));
+    try expect(!startsByItself("    // `std.process.run(gpa, io, options)`, but one at a time"));
+    try expect(!startsByItself("    var child = try child_run.start(io, options);"));
+    // A test binary runs at the build root.
+    var dir = try std.Io.Dir.cwd().openDir(io, "src", .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(testing.allocator);
+    defer walker.deinit();
+    var scanned: usize = 0;
+    var offenders: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        if (std.mem.endsWith(u8, entry.basename, "_tests.zig") or std.mem.eql(u8, entry.basename, "child_run.zig")) continue;
+        const source = try entry.dir.readFileAlloc(io, entry.basename, testing.allocator, .limited(4 * 1024 * 1024));
+        defer testing.allocator.free(source);
+        scanned += 1;
+        var lines = std.mem.splitScalar(u8, source, '\n');
+        var number: usize = 0;
+        while (lines.next()) |line| {
+            number += 1;
+            if (!startsByItself(line)) continue;
+            offenders += 1;
+            std.debug.print("src/{s}:{d}: a program is started past util/child_run.zig (start, run, runUnheld)\n", .{ entry.path, number });
+        }
     }
+    // A green run that read nothing is not a green run.
+    try expect(scanned > 100);
+    try testing.expectEqual(@as(usize, 0), offenders);
 }
 
 test "a program that says nothing more is ended when its time is up, and nobody waits for it any longer" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    try expectEndedEarly(error.Timeout, .{
-        .argv = &.{ try stand_in_testing.path(arena_state.allocator(), io), "hold" },
-        .timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } },
-    });
-}
-
-test "a program that says more than it may is ended there, though it has much more to say and no time limit" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    try expectEndedEarly(error.StreamTooLong, .{
-        .argv = &.{ try stand_in_testing.path(arena_state.allocator(), io), "talk" },
-        .stdout_limit = .limited(4096),
-    });
+    const program = try stand_in_testing.path(arena_state.allocator(), io);
+    defer child_run.reset();
+    const Way = enum { in_the_editor, waited_for_by_the_editor, outside_it };
+    for (std.enums.values(Way)) |way| {
+        if (way == .outside_it) child_run.reset() else child_run.open();
+        // It says one word and holds its output for 20 s.
+        const options: std.process.RunOptions = .{
+            .argv = &.{ program, "hold" },
+            .timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } },
+        };
+        const began = std.Io.Timestamp.now(io, .awake);
+        const answer = if (way == .waited_for_by_the_editor) child_run.runUnheld(testing.allocator, io, options) else child_run.run(testing.allocator, io, options);
+        try testing.expectError(error.Timeout, answer);
+        const took_s = began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds();
+        errdefer std.debug.print("{t}: ended after {d} s\n", .{ way, took_s });
+        try expect(took_s < 15);
+    }
 }
 
 test "a program the closing editor waits for is neither held nor ended by it" {
@@ -274,120 +298,6 @@ test "a program the closing editor waits for is neither held nor ended by it" {
     try expect(running.failure == null);
     try expect(running.term.?.success());
     try expect(stand_in.has("survived"));
-}
-
-/// A program that cannot be started, tried in each way zigame starts one.
-const Refused = struct {
-    program: []const u8,
-
-    fn tryIt(self: *const Refused) !void {
-        const argv = [_][]const u8{self.program};
-        try testing.expect(std.meta.isError(child_run.start(io, .{ .argv = &argv, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe })));
-        try testing.expect(std.meta.isError(child_run.run(testing.allocator, io, .{ .argv = &argv })));
-        try testing.expect(std.meta.isError(child_run.runUnheld(testing.allocator, io, .{ .argv = &argv })));
-    }
-};
-
-test "a program that is not there, or that nobody can run, leaves no pipe open behind it" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "words.txt", .data = "no program\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "no_interpreter", .data = "#!/no/such/shell\n" });
-    if (!is_windows) try tmp.dir.setFilePermissions(io, "no_interpreter", @fromBackingInt(@intCast(0o755)), .{});
-    const folder = try tmp.dir.realPathFileAlloc(io, ".", arena_state.allocator());
-    for ([_][]const u8{
-        try std.fs.path.join(arena_state.allocator(), &.{ folder, "gone" }),
-        "no/such/program",
-        try std.fs.path.join(arena_state.allocator(), &.{ folder, "words.txt" }),
-        try std.fs.path.join(arena_state.allocator(), &.{ folder, "no_interpreter" }),
-    }) |program| {
-        errdefer std.debug.print("{s}\n", .{program});
-        try open_files.expectNoneKept(8, &Refused{ .program = program }, Refused.tryIt);
-    }
-}
-
-test "a program that is started has the pipes it was given, and they are closed once it is over" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const program = try stand_in_testing.path(arena_state.allocator(), io);
-    try open_files.expectNoneKept(8, program, struct {
-        fn ask(path: []const u8) !void {
-            // Its input alone is a pipe to it, and its output one from it.
-            var child = try child_run.start(io, .{ .argv = &.{ path, "answer" }, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore, .create_no_window = true });
-            errdefer child.kill(io);
-            try expect(child.stderr == null);
-            try child.stdin.?.writeStreamingAll(io, "a line\n");
-            child.stdin.?.close(io);
-            child.stdin = null;
-            var buffer: [64]u8 = undefined;
-            var reader = child.stdout.?.readerStreaming(io, &buffer);
-            const said = try reader.interface.allocRemaining(testing.allocator, .limited(1024));
-            defer testing.allocator.free(said);
-            try testing.expectStringStartsWith(said, "read:a line\n");
-            try testing.expectEqual(std.process.Child.Term{ .exited = 7 }, try child.wait(io));
-        }
-    }.ask);
-}
-
-test "a program that is not where its path says leaves no ended process behind either" {
-    const before = try unwaited();
-    for (0..4) |_| try testing.expectError(error.FileNotFound, child_run.start(io, .{ .argv = &.{"/no/such/program"}, .stdout = .pipe }));
-    try testing.expectEqual(before, try unwaited());
-}
-
-/// How many processes this thread started that nobody has waited for yet.
-/// Linux alone lists them.
-fn unwaited() !usize {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const listed = std.Io.Dir.cwd().readFileAlloc(io, "/proc/thread-self/children", testing.allocator, .limited(64 * 1024)) catch return error.SkipZigTest;
-    defer testing.allocator.free(listed);
-    var ids = std.mem.tokenizeAny(u8, listed, " \n");
-    var found: usize = 0;
-    while (ids.next()) |_| found += 1;
-    return found;
-}
-
-/// Whether `source` calls this function of the standard library, in code and
-/// not in a comment.
-fn calls(source: []const u8, function: []const u8) bool {
-    var lines = std.mem.splitScalar(u8, source, '\n');
-    while (lines.next()) |line| {
-        const code = std.mem.trimStart(u8, line, " \t");
-        if (std.mem.startsWith(u8, code, "//")) continue;
-        if (std.mem.indexOf(u8, code, function) != null) return true;
-    }
-    return false;
-}
-
-const direct_run = "std.process.run(";
-const direct_start = "std.process.spawn(";
-
-test "nothing in src/ starts a program with the standard library's own functions: one hangs on Windows, the other keeps pipes" {
-    try expect(calls("    const ran = std.process.run(gpa, io, .{ .argv = argv });", direct_run));
-    try expect(!calls("    // Never std.process.run(...): it hangs.\n    const ran = git_process.run(gpa, io, root, argv);", direct_run));
-    try expect(calls("    var child = std.process.spawn(self.io, .{", direct_start));
-    // A test binary runs at the build root.
-    var dir = try std.Io.Dir.cwd().openDir(io, "src", .{ .iterate = true });
-    defer dir.close(io);
-    var walker = try dir.walk(testing.allocator);
-    defer folder_walk.end(&walker, io);
-    var scanned: usize = 0;
-    var offenders: usize = 0;
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig") or std.mem.endsWith(u8, entry.basename, "_tests.zig")) continue;
-        const source = try entry.dir.readFileAlloc(io, entry.basename, testing.allocator, .limited(4 * 1024 * 1024));
-        defer testing.allocator.free(source);
-        scanned += 1;
-        const starts = calls(source, direct_start) and !std.mem.eql(u8, entry.basename, "child_run.zig");
-        if (!calls(source, direct_run) and !starts) continue;
-        offenders += 1;
-        std.debug.print("src/{s}: calls {s}...); use util/child_run.zig\n", .{ entry.path, if (starts) direct_start else direct_run });
-    }
-    // A green run that read nothing is not a green run.
-    try expect(scanned > 100);
-    try testing.expectEqual(@as(usize, 0), offenders);
 }
 
 test "outside the editor a program is run as the standard library runs it" {

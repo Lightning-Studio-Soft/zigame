@@ -175,10 +175,6 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try @import("subtitle_check.zig").checkProject(allocator, project, &collector);
     // A compressed model put in by hand (docs/ASSETS.md -> "Compressed models").
     try @import("packed_check.zig").checkProject(allocator, project, &collector);
-    // What stays out of a build for the keys that may be in it (docs/PACKAGING.md -> "What is copied, and what is not").
-    try @import("private_files.zig").checkProject(allocator, project, &collector);
-    // Keys in the project's history: the one that signs updates, and a `.env`.
-    try @import("history_keys_check.zig").checkProject(allocator, project, &collector);
     // The game's own files against `perf.download_budget_mb`.
     try @import("download_check.zig").checkProject(allocator, project, &collector);
     try fight_check.movesets(allocator, &collector, project);

@@ -221,6 +221,7 @@ pub const Ws = struct {
         }
         self.endAll();
         self.tasks.cancel(self.io);
+        if (self.side == .host) self.listener.deinit(self.io);
         self.free();
     }
 
@@ -365,21 +366,13 @@ pub const Ws = struct {
     /// Unblocks a listener parked in `accept` by connecting to it once.
     fn wake(self: *Ws) void {
         const stream = self.own.connect(self.io, .{ .mode = .stream }) catch |err| {
-            switch (err) {
-                // Somebody else's connection ended it before this one
-                // (`mcp.Server.wake`).
-                error.ConnectionRefused, error.ConnectionResetByPeer => {},
-                else => log.warn("ws: could not wake the listener: {s}", .{@errorName(err)}),
-            }
+            log.warn("ws: could not wake the listener: {s}", .{@errorName(err)});
             return;
         };
         stream.close(self.io);
     }
 
     fn listenLoop(self: *Ws) void {
-        // Closed as soon as nobody accepts any more, so that `wake` is refused
-        // there and never waits behind a hundred others (`mcp.Server.listenLoop`).
-        defer self.listener.socket.close(self.io);
         while (!self.stopping.load(.acquire)) {
             const stream = self.listener.accept(self.io) catch |err| {
                 if (self.stopping.load(.acquire)) return;

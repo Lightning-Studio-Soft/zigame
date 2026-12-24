@@ -555,8 +555,6 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
         return;
     };
     const before: ?*planet.Instance = if (gone_on) |existing| planet.Registry.hold(existing) else null;
-    // The one before may go with it.
-    const window = if (set) |found| (if (found.made) found.window else found.window.hold()) else null;
     const instance = session.procgen.registry.create(entity, graph, spec, .{
         .pool = session.procgen.poolOf(session),
         // The workers' memory: the Session's own counts for one thread.
@@ -565,12 +563,12 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
         .io = session.io,
     }, signature) catch |err| {
         log.warn("entity {d}: no world ({s})", .{ entity, @errorName(err) });
-        if (window) |held| held.destroy();
+        if (set) |found| found.drop();
         if (before) |held| session.procgen.registry.letGo(held);
         return;
     };
     if (set) |found| {
-        instance.window = window;
+        instance.window = found.window;
         instance.terrain = found.terrain;
     }
     instance.setFallbackMaterial(material);
@@ -1028,7 +1026,6 @@ fn saveEdits(session: *Session, instance: *planet.Instance, out: *api.EditPlanet
     defer session.allocator.free(json);
     if (session.watcher) |watcher| watcher.expectWrite(path) catch {};
     try session.project.writeFile(path, json);
-    if (session.watcher) |watcher| watcher.confirmWrite(path) catch {};
     // Named once it is there: a component never names a file that was not written.
     if (!own) {
         if (named.len > 0) log.info("entity {d}: {s} is another world's too; from here on its own edits are in {s}", .{ instance.entity, named, path });

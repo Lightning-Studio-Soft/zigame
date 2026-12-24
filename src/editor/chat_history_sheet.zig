@@ -9,8 +9,6 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const history_cards = @import("history_cards.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const Context = @import("context.zig").Context;
 const chat_pane = @import("chat_pane.zig");
@@ -83,7 +81,7 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
             .gravity_y = 0.5,
         });
         var branch_buffer: [96]u8 = undefined;
-        const branch = if (self.history_missing) "" else std.fmt.bufPrint(&branch_buffer, "on {s}", .{self.history.branch}) catch "";
+        const branch = std.fmt.bufPrint(&branch_buffer, "on {s}", .{self.history.branch}) catch "";
         dvui.labelNoFmt(@src(), branch, .{ .ellipsize = true }, .{
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = theme.text_ghost },
@@ -96,29 +94,18 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
         }
     }
 
-    if (self.history_missing) return self.drawNoHistory(chat_pane.history_start_tag);
-
     drawTabs(sheet);
 
-    if (sheet.searched != sheet.tab) {
-        sheet.searched = sheet.tab;
-        sheet.search.reset();
+    if (sheet.tab == .checkpoints) {
+        // Tagged so a test (and `zigame ui dump`) can aim at the field.
+        var filter_cell = dvui.box(@src(), .{}, .{ .expand = .horizontal, .tag = history_filter_tag });
+        defer filter_cell.deinit();
+        _ = ds.textInput(@src(), &sheet.filter)
+            .size(.sm)
+            .placeholder("filter by caption, id, file or badge")
+            .expand(.horizontal)
+            .draw();
     }
-    const many = switch (sheet.tab) {
-        .checkpoints => self.history.rows.len,
-        .versions => self.versions.len,
-        .forks => self.forks.len,
-    };
-    sheet.search.draw(@src(), many, .{
-        .tag = history_filter_tag,
-        .clear_tag = history_clear_tag,
-        .always = sheet.tab == .checkpoints,
-        .placeholder = switch (sheet.tab) {
-            .checkpoints => "Search by caption, id, file or badge",
-            .versions => "Search versions",
-            .forks => "Search forks",
-        },
-    });
 
     // dvui's scroll container reports its whole content height as its
     // minimum size; this box caps what the list can claim so the sheet
@@ -139,42 +126,8 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
     switch (sheet.tab) {
         .checkpoints => self.drawCheckpointRows(sheet),
         .versions => self.drawVersionRows(sheet, ctx),
-        .forks => self.drawForkRows(sheet),
+        .forks => self.drawForkRows(),
     }
-}
-
-/// **A project without a history** (docs/HISTORY.md → "A project without a
-/// history"), in the place of its checkpoints: what one is good for, and the
-/// button that begins it. Nothing begins one by itself. While git takes the
-/// files in, what is going on in the button's place.
-pub fn drawNoHistory(self: *ChatPane, start_tag: []const u8) void {
-    const theme = ds.tokens.current;
-    var column = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
-    defer column.deinit();
-    const begins = self.session.history_start.busy();
-    theme_dvui.words(@src(), if (begins) "This project's history is beginning." else "This project has no history yet.", .{
-        .font = ds.fontMedium(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-    });
-    theme_dvui.words(@src(), if (begins)
-        "Git is taking in every file of the project, which can take minutes for a big one. Go on working: Undo and checkpoints are there once it is done."
-    else
-        "Start one, and everything that changes from then on can be undone and rolled back. What is in the project now is the first checkpoint.", .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-    });
-    if (!begins) {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .expand = .horizontal,
-            .padding = .{ .x = layout.snap(layout.text_inset) },
-        });
-        defer row.deinit();
-        if (layout.button(@src(), "Start one", .filled).tag(start_tag).draw()) self.queue(.history_start);
-    }
-    if (self.history_start_problem.len > 0) theme_dvui.words(@src(), self.history_start_problem, .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme.onDangerSoft() },
-    });
 }
 
 /// **The sheet's tabs, whole at any width.** Where the column is narrower
@@ -235,9 +188,9 @@ pub fn focusSheet(self: *ChatPane, floating: *dvui.FloatingWidget) void {
 /// event and that is the only lever over a widget we cannot wrap.
 ///
 /// **One owner per key, innermost first**: an open "Save version" field
-/// closes, then the search's words go, then the sheet closes. The completion
-/// popup outranks them all: it is the smaller, more immediate thing Esc is for,
-/// and it is drawn later in the frame, so it could not defend itself here.
+/// closes, then the sheet. The completion popup outranks both — it is the
+/// smaller, more immediate thing Esc is for, and it is drawn later in the
+/// frame, so it could not defend itself here.
 pub fn consumeSheetKeys(self: *ChatPane) void {
     const sheet = if (self.sheet) |*value| value else return;
     // The table itself is pure and tested (`history_cards.escapeOwner`), so
@@ -261,9 +214,7 @@ pub fn consumeSheetKeys(self: *ChatPane) void {
                 sheet.naming = null;
                 sheet.name_focused = false;
             },
-            .sheet => if (!sheet.search.clear()) {
-                self.sheet = null;
-            },
+            .sheet => self.sheet = null,
             else => {},
         }
         return;
@@ -275,66 +226,30 @@ pub fn consumeSheetKeys(self: *ChatPane) void {
 /// **Compare with current**.
 pub fn drawCheckpointRows(self: *ChatPane, sheet: *HistorySheet) void {
     const theme = ds.tokens.current;
-    const query = sheet.search.text();
-    const kept = self.drawAsideRows(query);
+    self.drawAsideRows();
+    const query = std.mem.trim(u8, std.mem.sliceTo(&sheet.filter, 0), " \t\r\n");
     var indices: [history_cards.max_sheet_rows]usize = undefined;
     const count = history_cards.filter(&self.history, query, &indices);
-    const taken = sheet.search.settle(count);
     if (count == 0) {
-        if (query.len > 0) {
-            search_field.nothing(@src(), if (kept == 0 and self.aside.len > 0) "checkpoint or kept file" else "checkpoint", query);
-            return drawOlderLine(self);
-        }
-        theme_dvui.words(@src(), if (self.history_problem.len > 0) self.history_problem else "No checkpoints yet.", .{
+        dvui.labelNoFmt(@src(), "no checkpoint matches", .{}, .{
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme.text_muted },
         });
         return;
     }
-    for (indices[0..count], 0..) |index, slot| {
-        const row = self.history.rows[index];
-        // Only asks: the card says what changes, and waits for an answer.
-        if (taken == slot and !row.is_current) self.queue(.{ .history_plan = .{ .target = .from(row.id), .action = .rollback } });
-        self.drawCheckpointRow(sheet, index, slot);
-    }
-    drawOlderLine(self);
+    for (indices[0..count], 0..) |index, slot| self.drawCheckpointRow(sheet, index, slot);
 }
-
-/// The line under the checkpoints when the sheet read only the newest of them.
-pub const older_tag = "history.older";
-
-/// **Where the reading stopped**: an older checkpoint is still there, though neither
-/// the list nor its search has it.
-fn drawOlderLine(self: *ChatPane) void {
-    if (!self.history.older) return;
-    const theme = ds.tokens.current;
-    const words = std.fmt.comptimePrint("Only the newest {d} are listed and searched. Ask the agent for an older one, or run zigame history --limit {d}.", .{ history_cards.list_limit, 10 * history_cards.list_limit });
-    theme_dvui.words(@src(), words, .{
-        .tag = older_tag,
-        .font = ds.font(theme.font_size_sm),
-        .color_text = .{ .color = theme.text_muted },
-        .padding = ds.paddingXY(theme.space_xs, theme.space_xs),
-    });
-}
-
-/// The first kept-aside sets that are left, by their place on the sheet.
-pub const aside_tags = [_][]const u8{ "history.aside-1", "history.aside-2" };
 
 /// The kept-aside sets, above the checkpoints: a rollback that kept files
 /// instead of deleting them leaves them under `.zigame/aside/<id>/`, and a
 /// set nobody can see is a set nobody restores. **Restore** goes through
-/// the same confirmation card everything else does. The words typed look for
-/// them too: one stays after each such rollback, so they can be many. Returns how
-/// many are left. The keys go through the checkpoints only: Enter restores nothing.
-pub fn drawAsideRows(self: *ChatPane, query: []const u8) usize {
+/// the same confirmation card everything else does.
+pub fn drawAsideRows(self: *ChatPane) void {
+    if (self.aside.len == 0) return;
     const theme = ds.tokens.current;
-    var shown: usize = 0;
     for (self.aside, 0..) |set, slot| {
-        if (!history_cards.asideMatches(set, query)) continue;
-        defer shown += 1;
         var block = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
             .id_extra = slot,
-            .tag = if (shown < aside_tags.len) aside_tags[shown] else null,
             .expand = .horizontal,
             .background = true,
             // A tinted ROW, not a panel: chip-sized, so the accent's own
@@ -377,7 +292,6 @@ pub fn drawAsideRows(self: *ChatPane, query: []const u8) usize {
         });
         text.deinit();
     }
-    return shown;
 }
 
 pub fn drawCheckpointRow(self: *ChatPane, sheet: *HistorySheet, index: usize, slot: usize) void {
@@ -398,7 +312,6 @@ pub fn drawCheckpointRow(self: *ChatPane, sheet: *HistorySheet, index: usize, sl
         .padding = ds.padding(theme.space_xs),
     });
     defer block.deinit();
-    sheet.search.mark(slot, block.data());
 
     {
         var top = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
@@ -537,8 +450,6 @@ pub const history_row_changes_tag = "history_row_changes";
 
 /// The `/history` Checkpoints tab's filter field.
 pub const history_filter_tag = "history-filter";
-/// The button that clears the search of any of the three tabs.
-pub const history_clear_tag = "history-filter-clear";
 
 pub fn rowChangesOpen(sheet: *const HistorySheet, row: history_cards.Row) bool {
     const open = sheet.changes_open orelse return false;
@@ -554,7 +465,7 @@ pub fn toggleRowChanges(self: *ChatPane, sheet: *HistorySheet, row: history_card
         sheet.changes_open = null;
         return;
     }
-    const is_first = index + 1 == self.history.rows.len and !self.history.older;
+    const is_first = index + 1 == self.history.rows.len and self.history.rows.len < history_cards.list_limit;
     const base = if (is_first) checkpoint_summary.empty_tree else "";
     self.row_changes = checkpoint_summary.compute(self.session.ops(), self.allocator, self.history_arena.allocator(), base, row.id);
     sheet.changes_open = .from(row.id);
@@ -670,11 +581,7 @@ pub fn drawVersionRows(self: *ChatPane, sheet: *HistorySheet, ctx: *Context) voi
         });
         return;
     }
-    var left = list_find.order(sheet.search.text(), history_cards.VersionRow, self.versions, versionEntry);
-    const taken = sheet.search.settle(left.count());
-    var position: usize = 0;
-    while (left.next()) |slot| : (position += 1) {
-        const version = self.versions[slot];
+    for (self.versions, 0..) |version, slot| {
         var block = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
             .id_extra = slot,
             .expand = .horizontal,
@@ -682,10 +589,8 @@ pub fn drawVersionRows(self: *ChatPane, sheet: *HistorySheet, ctx: *Context) voi
             .color_fill = .{ .color = theme.surface_0 },
             .corners = dvui.CornerRect.round(theme.radius_md),
             .padding = ds.padding(theme.space_xs),
-            .tag = rowTag(position, first_version_tag),
         });
         defer block.deinit();
-        sheet.search.mark(position, block.data());
         {
             var top = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
             defer top.deinit();
@@ -710,8 +615,7 @@ pub fn drawVersionRows(self: *ChatPane, sheet: *HistorySheet, ctx: *Context) voi
         });
         var actions = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer actions.deinit();
-        // Only asks: the card says what changes, and waits for an answer.
-        if (ds.button(@src(), "Roll back").variant(.outlined).size(.sm).draw() or taken == position) {
+        if (ds.button(@src(), "Roll back").variant(.outlined).size(.sm).draw()) {
             self.queue(.{ .history_plan = .{ .target = .from(version.commit), .action = .rollback } });
         }
         if (ds.button(@src(), "Compare").variant(.ghost).size(.sm).draw()) {
@@ -736,26 +640,12 @@ pub fn drawVersionRows(self: *ChatPane, sheet: *HistorySheet, ctx: *Context) voi
             }
         }
     }
-    if (position == 0) search_field.nothing(@src(), "version", sheet.search.text());
-}
-
-/// The first row of the Versions and of the Forks tab.
-pub const first_version_tag = "history-version";
-pub const first_fork_tag = "history-fork";
-
-/// What the search reads of a version, and of a fork.
-fn versionEntry(row: *const history_cards.VersionRow) list_find.Entry {
-    return .{ .name = row.name, .about = row.caption, .also = row.commit_short, .place = row.slug };
-}
-
-fn forkEntry(row: *const history_cards.ForkRow) list_find.Entry {
-    return .{ .name = row.name, .group = row.lane, .about = row.tip_caption, .also = row.tip_short, .place = row.branch };
 }
 
 /// The Forks tab: every fork with its ahead/behind, **Switch** (through
 /// the confirmation card), **Make this the main line**, **Keep both** and
 /// **Compare with current**, each with the one line that says what it does.
-pub fn drawForkRows(self: *ChatPane, sheet: *HistorySheet) void {
+pub fn drawForkRows(self: *ChatPane) void {
     const theme = ds.tokens.current;
     if (self.forks.len == 0) {
         dvui.labelNoFmt(@src(), "No forks yet. Fork from a checkpoint to try something without moving the main line.", .{}, .{
@@ -765,14 +655,8 @@ pub fn drawForkRows(self: *ChatPane, sheet: *HistorySheet) void {
         });
         return;
     }
-    const query = sheet.search.text();
-    // Not one of the forks: it is there while nothing is searched for.
-    if (query.len == 0) self.drawMainLineRow();
-    var left = list_find.order(query, history_cards.ForkRow, self.forks, forkEntry);
-    const taken = sheet.search.settle(left.count());
-    var position: usize = 0;
-    while (left.next()) |slot| : (position += 1) {
-        const entry = self.forks[slot];
+    self.drawMainLineRow();
+    for (self.forks, 0..) |entry, slot| {
         // 4 px between a row's lines, like a checkpoint row's: at 2 px
         // (`space_3xs`) each one sat off the lint's grid at 175 %.
         var block = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
@@ -784,10 +668,8 @@ pub fn drawForkRows(self: *ChatPane, sheet: *HistorySheet) void {
             .border = dvui.Rect.all(theme.border_width),
             .corners = dvui.CornerRect.round(theme.radius_md),
             .padding = ds.padding(theme.space_xs),
-            .tag = rowTag(position, first_fork_tag),
         });
         defer block.deinit();
-        sheet.search.mark(position, block.data());
         {
             var top = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
             defer top.deinit();
@@ -835,7 +717,7 @@ pub fn drawForkRows(self: *ChatPane, sheet: *HistorySheet) void {
         var actions = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer actions.deinit();
         if (!entry.is_current) {
-            if (ds.button(@src(), "Switch").variant(.outlined).size(.sm).draw() or taken == position) {
+            if (ds.button(@src(), "Switch").variant(.outlined).size(.sm).draw()) {
                 self.queue(.{ .history_plan = .{ .target = .from(entry.slug), .action = .switch_fork } });
             }
         } else {
@@ -851,7 +733,6 @@ pub fn drawForkRows(self: *ChatPane, sheet: *HistorySheet) void {
             self.queue(.{ .history_compare = .from(entry.branch) });
         }
     }
-    if (position == 0) search_field.nothing(@src(), "fork", query);
 }
 
 /// **The main line, above the forks**: where every fork is measured from,

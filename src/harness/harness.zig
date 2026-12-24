@@ -41,7 +41,6 @@
 //! | `air_scenes.zig` | the four generated scenes made of air and sky: night street, valley, church, cave |
 //! | `patience.zig` | how a test waits for another thread: no deadline, a line every minute naming the wait |
 //! | `stack_depth.zig` | how many bytes of the stack a call takes, for a test that holds it to a number |
-//! | `open_files.zig` | how many files this program has open, for a test that a piece of work closes its own |
 const std = @import("std");
 
 pub const digest = @import("digest.zig");
@@ -73,7 +72,6 @@ pub const land_scene = @import("land_scene.zig");
 pub const air_scenes = @import("air_scenes.zig");
 pub const patience = @import("patience.zig");
 pub const stack_depth = @import("stack_depth.zig");
-pub const open_files = @import("open_files.zig");
 
 pub const EventLog = events.EventLog;
 pub const EventKind = events.Kind;
@@ -96,7 +94,6 @@ test {
     _ = bench;
     _ = patience;
     _ = stack_depth;
-    _ = open_files;
     _ = machine;
     _ = guards;
     _ = golden;

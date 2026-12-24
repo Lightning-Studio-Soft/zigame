@@ -1,0 +1,718 @@
+diff --git a/try-light.sh b/try-light.sh
+new file mode 100644
+index 0000000..96563cd
+--- /dev/null
++++ b/try-light.sh
+@@ -0,0 +1,105 @@
++#!/usr/bin/env bash
++# try-light.sh <part>...: what the bounced light is checked with, a part after the other, each with how it ended.
++#   compile                    the program, every core test and every engine test compiled, none of them run
++#   others                     the format, the browser, a Mac, Windows, the docs
++#   core=<word>[+<word>]       the core tier's tests with these words
++#   engine=<word>[+<word>]     the engine's
++#   break=<patch>=<core or engine>=<word>[+<word>]   the same with proofs/<patch>.patch in: every test of proofs/<patch>.must has to fail
++#   with=<patch>               proofs/<patch>.patch in from here on, as the reviewers' own tests are
++#   pictures                   the scenes of tests/light, off, high and path-traced, into try-out/pictures/
++#   ask=<name>[+<name>]        more from the tests that look for a file of that name in the lab folder; ask=none ends it
++# Words are joined by "+": a test's name has commas. Nothing after a "compile" that fails is tried. Every test's time, and what the tests write down, go to try-out/.
++set -uo pipefail
++zig=${ZIG:-zig} FLAGS=${FLAGS:-}  # a machine that isn't GitHub's: ZIG=tools/zig
++bad=0 part_number=0
++mkdir -p try-out/times try-out/lab .zig-cache/light_lab
++here=$PWD
++command -v cygpath > /dev/null && here=$(cygpath -m "$PWD")  # Windows' own way to write a path
++command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }  # a Mac has none
++one() {
++  local name=$1 start=$SECONDS code; shift
++  echo "::group::$name"
++  "$@" 2>&1; code=$?
++  echo "::endgroup::"
++  echo "@@ $name: exit $code after $((SECONDS - start)) s"
++  [ $code = 0 ] || bad=1
++  return $code
++}
++words() { local word; for word in $(tr "+" " " <<< "$1"); do printf -- '-Dtest-filter=%s ' "$word"; done; }
++tests() {
++  local step=$1 list=$2; shift 2
++  part_number=$((part_number + 1)); mkdir -p "try-out/times/$part_number"  # each part's own, or a break's would replace them
++  timeout "${LIMIT:-5400}" "$zig" build "test:$step" $(words "$list") --summary new "-j${JOBS:-4}" "-Dtest-jobs=${JOBS:-4}" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$here/try-out/times/$part_number" "$@" $FLAGS
++}
++none() { "$zig" build "test:$1" -Dtest-seconds=0 -Dtest-jobs=200 -Dtest-shard=200 --summary new -j4 $FLAGS; }
++asked=
++for part in "$@"; do
++  case $part in
++    with=*)
++      git apply "proofs/${part#with=}.patch" || { echo "@@ $part does not apply"; bad=1; break; } ;;
++    ask=*)
++      for name in $asked; do rm -f ".zig-cache/light_lab/$name"; done
++      asked=$(tr "+" " " <<< "${part#ask=}"); [ "$asked" = none ] && asked=
++      for name in $asked; do : > ".zig-cache/light_lab/$name"; done ;;
++    compile)
++      one "the program" "$zig" build check --summary new -j4 $FLAGS
++      one "every core test compiled" none core
++      one "every engine test compiled" none engine
++      [ $bad = 0 ] || break ;;
++    others)
++      one "format" "$zig" fmt --check build.zig src/ game/ tools/
++      one "browser" "$zig" build web-check --summary new
++      one "mac" "$zig" build mac-check --summary new
++      one "windows" env PKG_CONFIG=zigame-no-pkg-config "$zig" build check -Dtarget=x86_64-windows-gnu --summary new
++      one "names of 1.0.0" "$zig" build surface -- check
++      one "tools" "$zig" build test:tools --summary new $FLAGS
++      one "docs" "$zig" build docs-site ;;
++    pictures)
++      one "pictures" bash proofs/pictures.sh ;;
++    core=* | engine=*)
++      one "$part" tests "${part%%=*}" "${part#*=}" ;;
++    break=*)
++      IFS='=' read -r _ patch step list <<< "$part"
++      git apply "proofs/$patch.patch" || { echo "@@ RESULT $patch: does not apply"; bad=1; continue; }
++      log=try-out/break-$patch.log; start=$SECONDS
++      # What the tests write down of it is kept apart, and nothing slow is asked for.
++      mv .zig-cache/light_lab ".zig-cache/light_lab_kept_$patch"; mkdir .zig-cache/light_lab
++      LIMIT=1500 tests "$step" "$list" > "$log" 2>&1; code=$?
++      git apply -R "proofs/$patch.patch"
++      cp .zig-cache/light_lab/said.txt "try-out/lab/said-$patch.txt" 2>/dev/null
++      mv .zig-cache/light_lab ".zig-cache/light_lab_$patch"; mv ".zig-cache/light_lab_kept_$patch" .zig-cache/light_lab
++      echo "== $patch with $step $list: exit $code after $((SECONDS - start)) s"
++      grep -aE "' (failed|terminated)|expected |: error: |panic|leaked|Build Summary" "$log" | awk '!seen[$0]++' | cut -c1-300 | head -n 20
++      if [ $code = 0 ]; then echo "@@ RESULT $patch: PASSED, nothing guards it"; bad=1
++      elif grep -qaE "compile (exe|test|lib|obj) .* [0-9]+ errors" "$log"; then echo "@@ RESULT $patch: does not compile"; bad=1
++      elif grep -qaE "' (failed|terminated)" "$log"; then
++        missed=0
++        [ -f "proofs/$patch.must" ] && while IFS= read -r name; do
++          grep -aE "' (failed|terminated)" "$log" | grep -qaF -- "$name" || { echo "@@ MISSED $patch: $name"; missed=1; }
++        done < "proofs/$patch.must"
++        if [ $missed = 0 ]; then echo "@@ RESULT $patch: fails as it should"; else echo "@@ RESULT $patch: fails, but not everywhere"; bad=1; fi
++      else echo "@@ RESULT $patch: no test failed by name"; tail -n 40 "$log" | cut -c1-300; bad=1; fi ;;
++  esac
++done
++# What the tests wrote down, and their pictures as PNG.
++if [ -n "$(ls -A .zig-cache/light_lab 2>/dev/null)" ]; then
++  mkdir -p try-out/lab
++  cp .zig-cache/light_lab/said.txt try-out/lab/ 2>/dev/null
++  "$(command -v python3 || command -v python)" - <<'PY'
++import pathlib, struct, zlib
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++for path in sorted(pathlib.Path(".zig-cache/light_lab").glob("*.ppm")):
++    data = path.read_bytes()
++    parts = data.split(b"\n", 3)
++    if len(parts) < 4 or parts[0] != b"P6":
++        print("not a picture:", path.name)
++        continue
++    width, height = map(int, parts[1].split())
++    rows = b"".join(b"\0" + parts[3][row * width * 3:(row + 1) * width * 3] for row in range(height))
++    out = pathlib.Path("try-out/lab") / (path.stem + ".png")
++    out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
++PY
++  echo "--- said.txt"; cat .zig-cache/light_lab/said.txt 2>/dev/null
++fi
++exit $bad
+diff --git a/proofs/lab.patch b/proofs/lab.patch
+new file mode 100644
+index 0000000..191f688
+--- /dev/null
++++ b/proofs/lab.patch
+@@ -0,0 +1,601 @@
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++index ece270bec..833298059 100644
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -391,9 +391,9 @@ const Field = struct {
++             self.probes.unsettle(everywhere_rounds, false);
++             self.stirred = true;
++         }
++-        if (scene.changes.items.len == 0) return;
++         self.gather(scene.changes.items);
++         if (self.probes.disturb(self.clusters.items)) self.stirred = true;
+++        self.probes.followSwing(self.clusters.items);
++     }
++ 
++     /// Spend this picture's rays, `time` being the scene's seconds. Where nothing is
++diff --git a/src/gpu/bounced_light_tests.zig b/src/gpu/bounced_light_tests.zig
++index 2cdcfaa6e..8072367ef 100644
++--- a/src/gpu/bounced_light_tests.zig
+++++ b/src/gpu/bounced_light_tests.zig
++@@ -282,7 +282,7 @@ fn platformAt(index: usize) f32 {
++     return 30 * @as(f32, @floatFromInt(index));
++ }
++ 
++-/// A ball, a car and an armchair on every one of `platforms`, the sun behind them:
+++/// A ball, a car, an armchair and larger things on every one of `platforms`, the sun behind them:
++ /// where they touch the floor no lamp shines.
++ fn platformScene(world: *World) !void {
++     const stone = painted(.{ 0.6, 0.6, 0.6 }, 0, 0.9);
++@@ -302,6 +302,21 @@ fn platformScene(world: *World) !void {
++             wheel.scale = math.vec3(0.6, 0.2, 0.6);
++             try stand(world, "cylinder", wheel, black);
++         };
+++        // Beyond them what is larger than a step, a ball and a low stage, and two crates with a
+++        // slot between them that lies halfway between two rows of probes.
+++        const beyond = left + 8;
+++        const step_length: f32 = switch (platform.quality) {
+++            .low => 1,
+++            .medium => 0.75,
+++            else => 0.5,
+++        };
+++        try build(world, .{ beyond, 0, -4 }, .{ beyond + 12, top, 4 }, stone);
+++        var hull = Transform.ident.translate(math.vec3(beyond + 2, top + 1.5, 0));
+++        hull.scale = math.vec3(3, 3, 3);
+++        try stand(world, "sphere", hull, painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9));
+++        try build(world, .{ beyond + 4.2, top + 0.24, -1.5 }, .{ beyond + 7.2, top + 0.9, 1.5 }, painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9));
+++        const slot = (@floor((beyond + 9.5) / step_length) + 0.88) * step_length;
+++        for ([_][2]f32{ .{ slot - 1.2, slot - 0.12 }, .{ slot + 0.12, slot + 1.2 } }) |ends| try build(world, .{ ends[0], top, -0.8 }, .{ ends[1], top + 1.2, 0.8 }, painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9));
++         const chair = left - 4.5;
++         try build(world, .{ chair - 0.36, top + 0.2, -0.16 }, .{ chair + 0.36, top + 0.44, 0.58 }, red);
++         try build(world, .{ chair - 0.36, top + 0.44, -0.22 }, .{ chair + 0.36, top + 1, -0.04 }, red);
++@@ -325,6 +340,9 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
++         .{ .name = "ball", .eye = .{ -1.6, 0.62, 3.2 }, .target = .{ -2, 0.12, 0.3 }, .high = 10 },
++         .{ .name = "car", .eye = .{ 2.1, 0.8, 5.5 }, .target = .{ 1.5, 0.14, 0 }, .high = 14 },
++         .{ .name = "chair", .eye = .{ -4, 0.62, 3.4 }, .target = .{ -4.5, 0.12, 0.2 }, .high = 12 },
+++        .{ .name = "hull", .eye = .{ 10.4, 0.5, 5 }, .target = .{ 10, 0.1, 0.6 }, .high = 14 },
+++        .{ .name = "stage", .eye = .{ 14.4, 0.4, 6.5 }, .target = .{ 13.7, 0.05, 0.5 }, .high = 12 },
+++        .{ .name = "slot", .eye = .{ 17.3, 2.6, 4 }, .target = .{ 17.6, 0.6, 0 }, .high = 24 },
++     };
++     const across = 256;
++     const down = 128;
++diff --git a/src/gpu/light_even_tests.zig b/src/gpu/light_even_tests.zig
++index de74c713b..2a0b1e1a8 100644
++--- a/src/gpu/light_even_tests.zig
+++++ b/src/gpu/light_even_tests.zig
++@@ -118,8 +118,9 @@ const Event = enum {
++     flash,
++     /// The sun is somewhere else, twenty degrees on.
++     sun,
++-    /// The shutter goes up in a quarter of a second.
+++    /// The shutter goes up in a quarter of a second, or in a whole one.
++     swings,
+++    creeps,
++     /// The shutter flies open while a candle flickers beside the camera.
++     candle,
++     /// And while a torch does in its middle, which is most of its light before.
++@@ -351,13 +352,17 @@ const Room = struct {
++         const world = &self.visit.session.world;
++         const after = at != null;
++         const wide = switch (event) {
++-            .opens, .candle, .torch, .walks => after,
++-            .swings => after,
+++            .opens, .swings, .creeps, .candle, .torch, .walks => after,
++             .shuts => !after,
++             .sun => true,
++             .lit, .unlit, .flash, .dug, .filled => false,
++         };
++-        const height_now: f32 = if (event == .swings and after) 1.5 + 2.4 * @min(@as(f32, @floatFromInt(at.? + 1)) / 15, 1) else if (wide) 3.9 else 1.5;
+++        const takes: f32 = switch (event) {
+++            .swings => 15,
+++            .creeps => 60,
+++            else => 1,
+++        };
+++        const height_now: f32 = if (after and wide) 1.5 + 2.4 * @min(@as(f32, @floatFromInt(at.? + 1)) / takes, 1) else if (wide) 3.9 else 1.5;
++         world.getComponentMut(self.shutter, Transform).?.position[1] = height_now;
++         self.ticks += 1;
++         world.getComponentMut(self.candle, components.LightComponent).?.intensity = if (event == .candle) 0.02 + 0.015 * @sin(@as(f32, @floatFromInt(self.ticks)) * 1.7) else 0;
++@@ -372,7 +377,7 @@ const Room = struct {
++             .lit => if (after) 12 else 0,
++             .unlit => if (after) 0 else 12,
++             .flash => if (after and at.? < Event.flash_length) 40 else 0,
++-            .opens, .shuts, .sun, .swings, .candle, .walks, .dug, .filled => 0,
+++            .opens, .shuts, .sun, .swings, .creeps, .candle, .walks, .dug, .filled => 0,
++             .torch => flame: {
++                 const turn = @as(f32, @floatFromInt(self.ticks % 64)) / 64 * std.math.tau;
++                 break :flame 2 + 0.75 * @sin(turn * 5) + 0.5 * @sin(turn * 13 + 1);
++@@ -625,7 +630,8 @@ test "light_even: the light of a hole dug into a cave comes evenly, and goes onc
++ test "light_even: so does the light of a door that swings, or that opens beside a flame or somebody who walks in" {
++     if (!try support.tracesFast()) return error.SkipZigTest;
++     var even = true;
++-    for (qualities(.low)) |quality| even = try watch(Room, .swings, quality, .{ .arrives = 40, .beside = 0.17, .wall = 0.5, .steps = 22, .steps_most = 34 }) and even;
+++    for (qualities(null)) |quality| even = try watch(Room, .swings, quality, .{ .arrives = 40, .beside = 0.15, .wall = 0.4, .steps = 11, .steps_most = 20 }) and even;
+++    for (qualities(.medium)) |quality| even = try watch(Room, .creeps, quality, .{ .arrives = 80, .beside = 0.15, .wall = 0.4, .steps = 11, .steps_most = 20 }) and even;
++     for (qualities(.medium)) |quality| {
++         even = try watch(Room, .candle, quality, .{ .arrives = 28, .beside = 0.15, .wall = 0.4, .steps = 10, .steps_most = 18 }) and even;
++         even = try watch(Room, .torch, quality, .{ .arrives = 28, .beside = 0.17, .wall = 0.45, .steps = 9, .steps_most = 21 }) and even;
++diff --git a/src/gpu/light_probes.zig b/src/gpu/light_probes.zig
++index 88819f230..e3f805a51 100644
++--- a/src/gpu/light_probes.zig
+++++ b/src/gpu/light_probes.zig
++@@ -139,7 +139,7 @@ pub const all_rounds = quick_rounds + slow_rounds;
++ pub const near_rounds = quick_rounds;
++ /// Rounds in which a probe that is new, or has just asked, may still look for a better
++ /// place.
++-const moving_rounds = 4;
+++const moving_rounds = 5;
++ /// Rounds without news of another shape after which a probe near one asks whether it
++ /// stands where it should: it was pushed off what is gone now, or is inside what came.
++ const steady_sights = 1;
++@@ -150,6 +150,8 @@ const most_each = 4;
++ /// that never stop get the usual.
++ const burst = 2;
++ const burst_updates = 40;
+++/// The same after a sun or a sky that leapt: every probe has to learn anew.
+++const leapt_updates = 80;
++ /// Groups of rays in a round of a still picture, which isn't in a frame's hurry.
++ const still_groups = 4096;
++ /// The share of a frame's rays that goes around among all who still learn, so
++@@ -203,6 +205,15 @@ const leapt_rounds = 12;
++ /// Updates nothing new is shown at most, and in all when more happens meanwhile.
++ pub const most_held = 8;
++ const most_waited = 12;
+++/// Updates before those for which it waits at most while a door swings, and pictures in
+++/// which something didn't move after which it stands.
+++pub const longest_swing = 18;
+++const swing_stops = 2;
+++/// Pictures after that by which the scene has said so.
+++const most_said_later = trace_scene.stop_commits + 2;
+++/// What part of its size something is off at most from one picture to the next when it goes on
+++/// moving.
+++const leap_part = trace_scene.leap_part;
++ /// Updates in which the shown light rises to its usual pace, and until what was shown is
++ /// nearly what is known.
++ const rising_updates = 12;
++@@ -260,6 +271,22 @@ pub const Disturbance = struct {
++     dims: bool = false,
++ };
++ 
+++/// Something large that moves, as a door does: it lets in more light with every picture. What
+++/// a probe learns meanwhile is never the light there is, and each learns it at another moment.
+++const Swing = struct {
+++    box: Box,
+++    size: f32,
+++    /// The update in which it began.
+++    began: u32,
+++    /// Pictures since it last moved, and whether it has moved after the first.
+++    rests: u32 = 0,
+++    moved: bool = false,
+++    /// The light waits for it. If not, it did for as long as it may.
+++    waits: bool = true,
+++    /// It stands, and the light around it has begun anew since.
+++    stands: bool = false,
+++};
+++
++ /// What the rays need to know of the world.
++ pub const Inputs = struct {
++     /// As of its last `commit`.
++@@ -394,6 +421,8 @@ pub const LightProbes = struct {
++     /// It takes at least so many, and all light is another one.
++     least: u32 = 0,
++     all_new: bool = false,
+++    /// What began to move with the last news of that kind.
+++    swing: ?Swing = null,
++     /// Updates since then, and which of the first ones the next is, or 0 (`shown_rise`).
++     since: u32 = settled_updates,
++     rising: u32 = 0,
++@@ -602,6 +631,10 @@ pub const LightProbes = struct {
++     /// The world's origin moved, and all there is stands `by` metres from where it
++     /// stood. The probes go along with what they know.
++     pub fn shiftOrigin(self: *LightProbes, by: [3]f64) void {
+++        if (self.swing) |*swing| for (&swing.box.min, &swing.box.max, by) |*least, *most, metres| {
+++            least.* = @floatCast(least.* + metres);
+++            most.* = @floatCast(most.* + metres);
+++        };
++         const coarsest = self.shape.levels - 1;
++         for (by, 0..) |metres, axis| {
++             // Whole times across the coarsest level are whole times across all of
++@@ -933,7 +966,10 @@ pub const LightProbes = struct {
++             pair.stir(rounds, news);
++             if (news) self.renew(pair, index * self.shape.levels / self.pairs.len, false);
++         }
++-        if (news and self.held > 0) self.all_new = true;
+++        if (news and self.held > 0) {
+++            self.all_new = true;
+++            self.credit = leapt_updates;
+++        }
++     }
++ 
++     /// What `pair` lights has changed all of a sudden. It begins anew, and until all who do
++@@ -941,7 +977,12 @@ pub const LightProbes = struct {
++     /// known: there is less of it to be wrong about.
++     fn renew(self: *LightProbes, pair: *Pair, level: usize, dims: bool) void {
++         if (self.still or pair.rounds == 0 or !self.learns(pair.*) or !self.lightWaits()) return;
++-        const wants = if (dims) 1 else news_rounds[@min(level, 1)];
+++        beginAnew(pair, if (dims) 1 else news_rounds[@min(level, 1)]);
+++        self.dims = self.dims and dims;
+++    }
+++
+++    /// `pair` learns anew, and decides after `wants` rounds what of it is another light.
+++    fn beginAnew(pair: *Pair, wants: u8) void {
++         pair.again = pair.renewed and (pair.again or pair.heard > 0);
++         pair.wants = if (pair.renewed) @max(pair.wants, wants) else wants;
++         pair.renewed = true;
++@@ -949,7 +990,76 @@ pub const LightProbes = struct {
++         pair.jumpy = 0;
++         // It learns before those that know what they knew, and after who knows nothing.
++         pair.rounds = @min(pair.rounds, 1 + news_rounds[0] -| wants);
++-        self.dims = self.dims and dims;
+++    }
+++
+++    /// Whether the light waits for something that still moves.
+++    fn swings(self: *const LightProbes) bool {
+++        const swing = self.swing orelse return false;
+++        return swing.waits and swing.moved and self.held > 0;
+++    }
+++
+++    /// Something large has begun to move with this update's news. Two doors are one.
+++    fn expectSwing(self: *LightProbes, change: *const Disturbance) void {
+++        var swing = Swing{ .box = change.box, .size = change.size, .began = self.updates };
+++        if (self.swing) |held| if (held.began == swing.began or self.swings()) {
+++            swing = held;
+++            swing.box = trace_bvh.joined(held.box, change.box);
+++            swing.size = @max(held.size, change.size);
+++        };
+++        self.swing = swing;
+++    }
+++
+++    /// Hear once a picture what has changed, after `disturb`. While something large that began
+++    /// to move goes on, nobody decides and nothing new is shown. Once it stands, or has taken
+++    /// long enough, all it concerns most begin anew: from then on they learn one and the same
+++    /// light.
+++    pub fn followSwing(self: *LightProbes, changes: []const Disturbance) void {
+++        const swing = if (self.swing) |*held| held else return;
+++        if (self.updates == swing.began) return;
+++        swing.rests += 1;
+++        var said = false;
+++        var moves: ?Box = null;
+++        // Where it was and where it is may be two of them.
+++        for (0..2) |_| for (changes) |*change| {
+++            if (change.size < large or !areNear(change.box, moves orelse swing.box, leap_part * change.size)) continue;
+++            said = said or change.shape;
+++            moves = if (moves) |box| trace_bvh.joined(box, change.box) else change.box;
+++            swing.size = @max(swing.size, change.size);
+++        };
+++        // The scene says some pictures later that it stands, and once.
+++        if (swing.stands and (said or swing.rests > most_said_later)) {
+++            self.swing = null;
+++            return;
+++        }
+++        if (moves) |box| {
+++            swing.box = box;
+++            swing.rests = 0;
+++            swing.moved = true;
+++            swing.stands = false;
+++        }
+++        const late = swing.waits and self.updates - swing.began >= longest_swing;
+++        const stops = !swing.stands and swing.rests >= swing_stops;
+++        swing.stands = swing.stands or stops;
+++        if (!swing.moved or !(stops or late)) return;
+++        const waited = self.swings();
+++        swing.waits = false;
+++        if (!waited and !self.lightWaits()) return;
+++        self.held = most_held;
+++        self.waited = 0;
+++        self.dims = false;
+++        for (0..@min(news_levels, self.shape.levels)) |level| {
+++            const rows = self.rowsOf(0);
+++            @memset(rows, 0);
+++            self.coverNear(level, rows, swing.box, first_wave * swing.size + self.spacingOf(level));
+++            const kept = self.keptOf(level);
+++            for (rows, 0..) |row, index| {
+++                var left = row;
+++                while (left != 0) : (left &= left - 1) {
+++                    const pair = kept.at(index % kept.size[1], index / kept.size[1], @ctz(left));
+++                    if (pair.rounds > 0 and self.learns(pair.*)) beginAnew(pair, news_rounds[@min(level, 1)]);
+++                }
+++            }
+++        }
++     }
++ 
++     /// Whether the light waits for the news of this update. More of it begins the wait again,
++@@ -973,7 +1083,21 @@ pub const LightProbes = struct {
++     /// Whether the light waits for a change: it came all at once, or something large begins to
++     /// let it in or has done so.
++     fn isNews(self: *const LightProbes, change: *const Disturbance) bool {
++-        return (change.news or (change.shape and change.size >= large)) and self.isNear(change);
+++        return (change.news or (change.shape and change.size >= large and !self.isSaid(change))) and self.isNear(change);
+++    }
+++
+++    /// Whether it is what `swing` was, and says what the light has heard: that it stands.
+++    fn isSaid(self: *const LightProbes, change: *const Disturbance) bool {
+++        const swing = self.swing orelse return false;
+++        return swing.stands and areNear(change.box, swing.box, leap_part * change.size);
+++    }
+++
+++    /// Whether there are at most `slack` metres between two boxes along each axis.
+++    fn areNear(one: Box, other: Box, slack: f32) bool {
+++        for (one.min, one.max, other.min, other.max) |least, most, other_least, other_most| {
+++            if (least > other_most + slack or other_least > most + slack) return false;
+++        }
+++        return true;
++     }
++ 
++     /// Whether what a change does to the light is seen well: it reaches into the finest level,
++@@ -1039,10 +1163,12 @@ pub const LightProbes = struct {
++                 while (left != 0) : (left &= left - 1) self.renew(kept.at(floor, row, @ctz(left)), level, dims);
++             }
++         }
++-        // A flash is over by then, and none of it is shown when it is.
++-        if (self.held > 0) for (changes) |*change| {
++-            if (change.news and !change.shape and !change.dims) self.least = flash_updates;
++-        };
+++        const waits = self.held > 0 and self.may_wait and self.asked == self.updates + 1;
+++        for (changes) |*change| {
+++            // A flash is over by then, and none of it is shown when it is.
+++            if (self.held > 0 and change.news and !change.shape and !change.dims) self.least = flash_updates;
+++            if (waits and change.shape and change.size >= large and self.isNews(change)) self.expectSwing(change);
+++        }
++         return matters;
++     }
++ 
++@@ -1078,6 +1204,7 @@ pub const LightProbes = struct {
++         self.since = settled_updates;
++         self.busy = 0;
++         self.asked = 0;
+++        self.swing = null;
++         self.aim = null;
++         self.origin = .{ 0, 0, 0 };
++     }
++@@ -1115,7 +1242,8 @@ pub const LightProbes = struct {
++     /// that has just changed.
++     fn allowance(self: *LightProbes, fresh: u32) u32 {
++         if (self.still or self.hurried) return self.room;
++-        if (self.held > 0) return @max(self.shape.rush, self.shape.groups);
+++        // What is learned while a door swings is soon learned anew.
+++        if (self.held > 0) return if (self.swings()) self.shape.groups else @max(self.shape.rush, self.shape.groups);
++         if (fresh == 0) {
++             self.credit = @min(self.credit + 1, burst_updates);
++             return self.shape.groups;
++@@ -1218,7 +1346,7 @@ pub const LightProbes = struct {
++     fn teach(self: *LightProbes, pair: *Pair, level: usize, index: usize) void {
++         const quiet = pair.isQuiet();
++         const renews = pair.renewed and pair.heard == 0;
++-        const decides = pair.renewed and pair.heard >= pair.wants and self.waited + 2 >= self.least;
+++        const decides = pair.renewed and pair.heard >= pair.wants and self.waited + 2 >= self.least and !self.swings();
++         const asks = pair.asks and pair.sights >= steady_sights and !renews and !decides;
++         if (asks) {
++             pair.asks = false;
++@@ -1278,7 +1406,7 @@ pub const LightProbes = struct {
++             return self.hurry(inputs, self.shape.cut, shown_share);
++         }
++         const each = self.choose();
++-        if (self.held > 0) {
+++        if (self.held > 0 and !self.swings()) {
++             self.held -= 1;
++             self.waited += 1;
++             const decided = for (self.pairs) |pair| {
++diff --git a/src/gpu/light_probes_tests.zig b/src/gpu/light_probes_tests.zig
++index 3bd54bbcf..af0dc7f57 100644
++--- a/src/gpu/light_probes_tests.zig
+++++ b/src/gpu/light_probes_tests.zig
++@@ -763,17 +763,83 @@ test "light_probes: the first picture after a cut has light where the camera loo
++     }
++ }
++ 
++-test "light_probes: light that is new all of a sudden is shown when all near it know it, and evenly from then on" {
++-    const device = try headless.sharedDevice();
++-    var stage = try Stage.init();
++-    defer stage.deinit();
+++/// So few rays that a round of all takes more than one update.
+++const few_rays = light_probes.Shape{ .size = .{ 12, 6, 12 }, .levels = 2, .spacing = 1, .groups = 256, .rush = 1024 };
+++
+++/// Ground under the open sky, and a wall on it.
+++fn standWall(stage: *Stage) !void {
++     const grey = matte(.{ 0.5, 0.5, 0.5 });
++     try stage.stand(.{ -60, -0.2, -60 }, .{ 60, 0, 60 }, grey);
++     try stage.stand(.{ -2, 0, -2.2 }, .{ 2, 2, -2 }, grey);
++     try stage.lightUp(1);
++     try stage.scene.commit();
++-    // So few rays that a round of all takes more than one update.
++-    var probes = try LightProbes.init(allocator, device.device, device.queue, .{ .size = .{ 12, 6, 12 }, .levels = 2, .spacing = 1, .groups = 256, .rush = 1024 }, false);
+++}
+++
+++test "light_probes: the light of something large that swings comes once it stands, evenly, and waits no longer than it may" {
+++    const device = try headless.sharedDevice();
+++    var stage = try Stage.init();
+++    defer stage.deinit();
+++    try standWall(&stage);
+++    var probes = try LightProbes.init(allocator, device.device, device.queue, few_rays, false);
+++    defer probes.deinit();
+++    probes.matte = true;
+++    const eye = [3]f32{ 0, 1, 2 };
+++    const target = [3]f32{ 0, 0.3, -2 };
+++    const side = 16;
+++    const narrow = 0.5;
+++    const box = trace_bvh.Box{ .min = .{ -4, 0, -4 }, .max = .{ 4, 2, 4 } };
+++    // For a quarter of a second, and for longer than the light may wait.
+++    for ([_]usize{ 15, 60 }) |length| {
+++        try stage.lightUp(4);
+++        probes.forget();
+++        try learnAll(&stage, &probes, eye);
+++        const after = try probeLook(&stage, &probes, eye, target, narrow, side);
+++        defer allocator.free(after);
+++        try stage.lightUp(1);
+++        probes.forget();
+++        try learnAll(&stage, &probes, eye);
+++        const before = try probeLook(&stage, &probes, eye, target, narrow, side);
+++        defer allocator.free(before);
+++
+++        var shown: usize = 0;
+++        var held_again: usize = 0;
+++        var widest: f32 = 0;
+++        for (0..length + 40) |at| {
+++            if (at < length) try stage.lightUp(1 + 3 * @as(f32, @floatFromInt(at + 1)) / @as(f32, @floatFromInt(length)));
+++            const change = [_]light_probes.Disturbance{.{ .box = box, .size = 8, .shape = at == 0 or at == length + 9 }};
+++            // As a scene says it: it began, it goes on, and some pictures later it stands.
+++            const changes = change[0..@intFromBool(at < length or at == length + 9)];
+++            _ = probes.disturb(changes);
+++            probes.followSwing(changes);
+++            try probes.update(stage.inputs());
+++            const look = try probeLook(&stage, &probes, eye, target, narrow, side);
+++            defer allocator.free(look);
+++            var least: f32 = 2;
+++            var most: f32 = -1;
+++            for (look, before, after) |now, old, new| {
+++                const come = (now[1] - old[1]) / (new[1] - old[1]);
+++                least = @min(least, come);
+++                most = @max(most, come);
+++            }
+++            widest = @max(widest, most - least);
+++            if (shown == 0 and most > 0.01) shown = at;
+++            if (shown > 0 and at > length) held_again += @intFromBool(probes.held > 0);
+++        }
+++        say("swing of {d}: nothing new before picture {d}, no further apart than {d:.3}, and it waited again for {d}\n", .{ length, shown, widest, held_again });
+++        try testing.expect(widest < 0.2);
+++        if (length == 15) {
+++            try testing.expect(shown > length and shown <= length + 1 + light_probes.most_held);
+++            try testing.expectEqual(@as(usize, 0), held_again);
+++        } else try testing.expect(shown <= light_probes.longest_swing + light_probes.most_held);
+++    }
+++}
+++
+++test "light_probes: light that is new all of a sudden is shown when all near it know it, and evenly from then on" {
+++    const device = try headless.sharedDevice();
+++    var stage = try Stage.init();
+++    defer stage.deinit();
+++    try standWall(&stage);
+++    var probes = try LightProbes.init(allocator, device.device, device.queue, few_rays, false);
++     defer probes.deinit();
++     probes.matte = true;
++     const eye = [3]f32{ 0, 1, 2 };
++diff --git a/src/gpu/trace_scene.zig b/src/gpu/trace_scene.zig
++index c2bb6208f..2382304da 100644
++--- a/src/gpu/trace_scene.zig
+++++ b/src/gpu/trace_scene.zig
++@@ -333,10 +333,10 @@ fn topTree(allocator: Allocator, boxes: []const Box) Allocator.Error!trace_bvh.T
++ /// Commits without moving before something may go back to the still tree.
++ const rest_commits = 60;
++ /// Commits without moving before rays no longer hear that something moves.
++-const stop_commits = 10;
+++pub const stop_commits = 10;
++ /// What part of its size a thing has to be from where it was, and what part of its glow has
++ /// to be another one, from one picture to the next, to be a sudden change.
++-const leap_part = 0.25;
+++pub const leap_part = 0.25;
++ const flare_part = 0.5;
++ /// Fewer than this many standing still in the moving tree are left there.
++ const fewest_to_settle = 32;
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++index 7adcc716a..738b5a482 100644
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -93,7 +93,9 @@ struct ProbePlace {
++     old_color: vec3<f32>,
++     old_age: f32,
++     old_way: vec3<f32>,
++-    spare_d: f32,
+++    // Beside it the next probe stands at its own point: a bit each for ahead along x and z,
+++    // and for behind.
+++    served: f32,
++     old_varies: vec4<f32>,
++ };
++ 
++@@ -184,6 +186,9 @@ const PROBE_SQUEEZE: f32 = 0.06;
++ // only the probes in the floor under it, and one that leads back to where it came from.
++ const PROBE_SINK: f32 = 0.6;
++ const PROBE_BACK: f32 = 3.0;
+++// How many times as far it goes to a side where no other stands: from inside a crate into
+++// the slot beside it, which nobody else sees, and not out at the crate's end.
+++const PROBE_ALONE: f32 = 3.0;
++ // How much nearer to its own point of the grid a place has to be, in steps, for a probe
++ // that stands well to go there.
++ const PROBE_NEARER: f32 = 0.1;
++@@ -312,12 +317,43 @@ fn probe_part(number: vec3<f32>, level: u32) -> f32 {
++     return select(1.0, clamp(shown / max(known, 1.0e-6), 0.0, 16.0), count > 0.0);
++ }
++ 
+++// `ProbePlace.served` of the probe with this number.
+++fn probe_served(number: vec3<f32>, level: u32) -> f32 {
+++    let low = env.probe_levels[level].xyz;
+++    var sides = 0u;
+++    for (var way = 0u; way < 4u; way++) {
+++        let along = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), way % 2u == 0u);
+++        let there = number + select(-along, along, way < 2u);
+++        if (any(there < low) || any(there >= low + env.probe_size.xyz)) {
+++            continue;
+++        }
+++        let state = textureLoad(env_brdf_lut, vec2<i32>(probe_state_texel(probe_slot(there), level)), 0);
+++        if (state.w > 0.0 && all(abs(state.xyz) <= vec3<f32>(1.5 * PROBE_CLEAR))) {
+++            sides |= 1u << way;
+++        }
+++    }
+++    return f32(sides);
+++}
+++
+++// Whether `along` leads to the side, and to one of `sides`.
+++fn probe_leads(along: vec3<f32>) -> bool {
+++    return abs(along.y) < 0.5;
+++}
+++
+++fn probe_leads_to(along: vec3<f32>, sides: u32) -> bool {
+++    let across = abs(along.x) > abs(along.z);
+++    let way = select(1u, 0u, across) + select(2u, 0u, select(along.z, along.x, across) > 0.0);
+++    return probe_leads(along) && (sides & (1u << way)) != 0u;
+++}
+++
++ @compute @workgroup_size(7, 7)
++ fn remember_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) texel: vec3<u32>) {
++     let pair = probe_work[group.x];
++     if (all(texel.xy < vec2<u32>(2u, 1u))) {
++         let number = probe_number(pair, texel.x);
++-        probe_places[probe_index(probe_slot(number), pair.level)].part = probe_part(number, pair.level);
+++        let probe = probe_index(probe_slot(number), pair.level);
+++        probe_places[probe].part = probe_part(number, pair.level);
+++        probe_places[probe].served = probe_served(number, pair.level);
++     }
++     for (var picture = 0u; picture < 4u; picture++) {
++         let slot = probe_slot(probe_number(pair, picture % 2u));
++@@ -595,6 +631,10 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++     var near_back = TRACE_SUN_FAR;
++     var back_counts = TRACE_SUN_FAR;
++     let stood = probe_stands(probe, pair.flags);
+++    let served = u32(probe_places[probe].served + 0.5);
+++    var near_side = TRACE_SUN_FAR;
+++    var side_counts = TRACE_SUN_FAR;
+++    var side_way = vec3<f32>(0.0);
++     var near_front = TRACE_SUN_FAR;
++     var back_way = vec3<f32>(0.0);
++     var front_way = vec3<f32>(0.0);
++@@ -623,6 +663,11 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++             backs += told.weight;
++             away_from_backs -= told.along * told.weight;
++             let counts = -told.away * (1.0 + select(0.0, PROBE_SINK, told.along.y < -0.5) + select(0.0, PROBE_BACK, dot(told.along, stood) < 0.0));
+++            if (counts < side_counts && probe_leads(told.along) && !probe_leads_to(told.along, served)) {
+++                side_counts = counts;
+++                near_side = -told.away;
+++                side_way = told.along;
+++            }
++             if (counts < back_counts) {
++                 back_counts = counts;
++                 near_back = -told.away;
++@@ -633,6 +678,10 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++             front_way = told.along;
++         }
++     }
+++    if (probe_leads_to(back_way, served) && side_counts < PROBE_ALONE * back_counts && near_side < PROBE_OUT * spacing) {
+++        near_back = near_side;
+++        back_way = side_way;
+++    }
++     var place = probe_places[probe];
++     let was_inside = place.sights < 0.0;
++     // The rays began at its own point of the grid, and it stands elsewhere.
++@@ -651,7 +700,8 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
++     }
++     let inside = covered || backs > whole * select(0.3, 0.15, was_inside && !asks);
++     var moved = false;
++-    if ((pair.flags & PROBE_MOVES) != 0u && !covered) {
+++    // In its first round it doesn't know yet where the others stand.
+++    if ((pair.flags & PROBE_MOVES) != 0u && !covered && !(inside && (pair.flags & PROBE_NEW) != 0u)) {
++         // Off the side it stands in, out through the one it is nearest to, or off
++         // what it is too near to.
++         var wanted = stood;

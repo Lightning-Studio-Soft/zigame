@@ -37,6 +37,8 @@ const procgen_ops = @import("procgen_ops.zig");
 const height_terrain_ops = @import("height_terrain_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const capture_ops = @import("capture_ops.zig");
+const path_trace_background = @import("path_trace_background.zig");
+const path_trace_ops = @import("path_trace_ops.zig");
 const fighting_ops = @import("fighting_ops.zig");
 const vat_ops = @import("vat_ops.zig");
 const asset_render_ops = @import("asset_render_ops.zig");
@@ -51,7 +53,6 @@ const run_lua_ops = @import("run_lua_ops.zig");
 const blender_ops = @import("blender_ops.zig");
 const blender_background = @import("blender_background.zig");
 const lane_background = @import("lane_background.zig");
-const history_background = @import("history_background.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const replay_watch = @import("replay_watch.zig");
 const tests_background = @import("tests_background.zig");
@@ -235,6 +236,11 @@ pub const Renderer = struct {
         /// (docs/TESTING.md → "What holds the memory?"). Everything is
         /// `arena`'s. Null: the backend cannot say.
         describeMemory: ?*const fn (ctx: *anyopaque, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held = null,
+
+        /// Go on for about `nanoseconds` with the path-traced picture a render was
+        /// asked to start (`Session.render_path_part`): true once its last render can
+        /// show it. Null: the backend makes such a picture in one render only.
+        followPaths: ?*const fn (ctx: *anyopaque, nanoseconds: u64) anyerror!bool = null,
     };
 
     pub fn render(self: Renderer, allocator: Allocator, world: *const World, camera: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {
@@ -281,6 +287,12 @@ pub const Renderer = struct {
     pub fn describeMemory(self: Renderer, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held {
         const describe = self.vtable.describeMemory orelse return &.{};
         return describe(self.ctx, arena, session, width, height);
+    }
+
+    /// Go on with a path-traced picture (`VTable.followPaths`), or `error.NotSupported`.
+    pub fn followPaths(self: Renderer, nanoseconds: u64) anyerror!bool {
+        const follow = self.vtable.followPaths orelse return error.NotSupported;
+        return follow(self.ctx, nanoseconds);
     }
 };
 
@@ -488,6 +500,9 @@ pub const Session = struct {
     /// pixel whatever the project's render scale (docs/RENDERING.md → "Render
     /// scale").
     picture: enum { moment, film, photo } = .moment,
+    /// With `picture` a film's: **which film it is** (`capture_ops.Run`), a number no
+    /// other one has.
+    film: u64 = 0,
     /// **The view of what the picture costs that the editor's preview shows**
     /// (docs/RENDERING.md → "Views of what a picture costs"). For as long as
     /// somebody looks: no file has it, and closing the performance panel ends
@@ -497,6 +512,11 @@ pub const Session = struct {
     /// `screenshot` sets both for its one call and clears them.
     render_view: api.DebugView = .none,
     render_view_seen: ?*api.DebugViewSeen = null,
+    /// How the render IN PROGRESS follows light's paths, for the one
+    /// `screenshot` that asked (`ops/path_trace_ops.zig`).
+    render_path_traced: ?api.PathTraced = null,
+    /// Which part of that picture it makes.
+    render_path_part: path_trace_ops.Part = .whole,
     /// **What a person tuned while the scene was playing**:
     /// the drawer and the gizmo record
     /// into it while `play_state != .stopped`, a fresh Play empties it, a load
@@ -568,6 +588,8 @@ pub const Session = struct {
     /// **Recordings another version plays, off the frame**
     /// (`replay_background.Jobs`): the agent's `replay` and the person's.
     replays: replay_background.Jobs = .{},
+    /// **Path-traced pictures between the frames** (`path_trace_background.Jobs`).
+    path_pictures: path_trace_background.Jobs = .{},
     /// The project's own play tests (`run_tests_ops.State`): the executable a
     /// long suite may start helpers from, and where a run started.
     play_tests: run_tests_ops.State = .{},
@@ -584,8 +606,6 @@ pub const Session = struct {
     /// (`blender_background.Jobs`): the agent's calls and the exports of the
     /// `.blend` files saved under `art/`. Closing ends them all.
     blender_jobs: blender_background.Jobs = .{},
-    /// The history that is begun off the frame (`history_background.Jobs`).
-    history_start: history_background.Jobs = .{},
     /// Why the last `publish` could not sign, in the signing tool's own words:
     /// what the `/publish` sheet shows beside `error.SigningFailed`.
     publish_failure: publish_ops.Failure = .{},
@@ -1187,11 +1207,11 @@ pub const Session = struct {
         self.bus = components.EventBus.init(self.allocator);
         // Every call from another thread is the agent's (`agentOps`).
         self.mailbox = Mailbox.init(io, self.agentOps());
-        // Its replay (of another version's recording), merge_lane, run_tests, lane_new and Blender
-        // calls run off the frame once a host steps them (replay_background.zig hands on to
-        // merge_background.zig, it to tests_background.zig, then lane_background.zig,
-        // history_background.zig and blender_background.zig, which also stands first: a call waits
-        // there for the file Blender is writing).
+        // Its path-traced pictures, replay (of another version's recording), merge_lane, run_tests,
+        // lane_new and Blender calls run off the frame once a host steps them
+        // (path_trace_background.zig hands on to replay_background.zig, it to merge_background.zig,
+        // then tests_background.zig, lane_background.zig and blender_background.zig, which also
+        // stands first: a call waits there for the file Blender is writing).
         self.mailbox.deferrer = blender_background.waitingDeferrer(self);
         log.info("project opened: {s} ({s})", .{ self.project.manifest().name, self.project.root });
         var engine_note: [192]u8 = undefined;
@@ -1407,13 +1427,12 @@ pub const Session = struct {
         self.keepEditTrail();
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
+        self.path_pictures.deinit(self);
         self.merges.deinit(self);
         // Another version that plays a recording is ended.
         self.replays.deinit(self);
         self.play_tests.jobs.deinit(self);
         self.lanes.jobs.deinit(self);
-        // A history that is begun is stopped, and the project left without one.
-        self.history_start.deinit(self);
         self.pictures.deinit(allocator);
         replay_watch.end(self);
         // Every Blender is ended, a call still waiting for one fails (a host
@@ -1512,23 +1531,16 @@ pub const Session = struct {
         return .{ .ctx = self, .vtable = &agent_vtable };
     }
 
-    /// Owner thread: the agent's turn was stopped, or the agent is gone. What
-    /// Blender makes for it ends, and so do its calls that wait for a history to
-    /// begin: a file it asked to remove would be gone minutes after Stop.
-    pub fn stopAgentsWork(self: *Session) void {
-        _ = self.blender_jobs.stop(self);
-        self.history_start.stop(self);
-    }
-
     /// Owner thread, once per frame: run the queued thread-safe calls, then
     /// apply what changed on disk (hot reload).
     pub fn pump(self: *Session) usize {
-        // A host that pumps once a frame: git's work, Blender's and another version's run off it.
+        // A host that pumps once a frame: git's work, Blender's, another version's and a
+        // path-traced picture's run off it.
+        path_trace_background.step(self, true);
         replay_background.step(self, true);
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
-        history_background.step(self, true);
         blender_background.step(self, true);
         // The watcher's changes from earlier frames first: by now the agent's
         // lines of the frame each was seen in are folded (docs/HISTORY.md →
@@ -1548,11 +1560,11 @@ pub const Session = struct {
     /// wakes the mailbox), run them, then apply what changed on disk.
     pub fn pumpBlocking(self: *Session) usize {
         const ran = self.mailbox.pumpBlocking();
+        path_trace_background.step(self, false);
         replay_background.step(self, false);
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
-        history_background.step(self, false);
         blender_background.step(self, false);
         edit_trail_ops.settle(self);
         self.applyFileChanges();
@@ -1882,7 +1894,7 @@ pub const Session = struct {
         .deleteScene = scene_ops.opDeleteScene,
         .setStartScene = scene_ops.opSetStartScene,
         .setActiveScene = scene_ops.opSetActiveScene,
-        .screenshot = capture_ops.opScreenshot,
+        .screenshot = path_trace_ops.opScreenshot,
         .capture = capture_ops.opCapture,
         .playSound = audio_ops.opPlaySound,
         .playCue = cue_ops.opPlayCue,
@@ -2061,7 +2073,6 @@ pub const Session = struct {
         .setDebugDraw = transform_ops.opSetDebugDraw,
         .debugView = transform_ops.opDebugView,
         .history = history_ops.opHistory,
-        .startHistory = history_ops.opStartHistory,
         .planRollback = history_ops.opPlanRollback,
         .rollback = history_ops.opRollback,
         .returnToLatest = history_ops.opReturnToLatest,
@@ -2530,6 +2541,8 @@ test {
     _ = @import("capture_ops.zig");
     // `play_look`: the same digests as the calls one by one, `until`, a failure in the middle.
     _ = @import("play_look_ops.zig");
+    _ = @import("path_trace_ops.zig");
+    _ = @import("path_trace_background.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet.
     _ = @import("asset_render_ops.zig");
     // The Lua on docs/SCRIPTING.md: every example of the page runs.
@@ -2746,7 +2759,6 @@ test {
     _ = @import("merge_lane_ops.zig");
     // lane_new off the frame: the editor's frames run while git makes the copy.
     _ = @import("lane_background.zig");
-    _ = @import("history_background.zig");
     _ = @import("tests_background.zig");
     _ = @import("test_children.zig");
     _ = @import("merge_background.zig");

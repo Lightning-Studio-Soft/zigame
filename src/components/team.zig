@@ -60,7 +60,6 @@ pub const meta = component_meta.describe(Team, .{
     .name = "Team",
     .category = "General",
     .description = "Whose side this is on: a team and a party by name, for the entity and everything under it. Replicated's Audience tells a thing to one of them only.",
-    .also = "faction friend enemy ally squad",
 }, &fields);
 
 /// The `Team` that counts for `entity`: its own, or the nearest one above it.

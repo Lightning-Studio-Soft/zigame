@@ -50,9 +50,6 @@ pub const Command = enum {
     replay,
     /// `zigame history [dir]` — the checkpoint list (docs/HISTORY.md).
     history,
-    /// `zigame start-history [dir]` — the first checkpoint of a project that
-    /// has no history.
-    start_history,
     /// `zigame checkpoint <dir> <summary>` — save the project's work as one.
     checkpoint,
     /// `zigame trail <dir>` — what the person changed in this copy, the agent's
@@ -682,6 +679,8 @@ pub const Invocation = struct {
     debug_draw: ?api.DebugDraw = null,
     /// `screenshot --view overdraw`: what the picture costs, in its place.
     debug_view: api.DebugView = .none,
+    /// `screenshot --path-traced [<samples>]`: follow light's paths.
+    path_traced: ?api.PathTraced = null,
     template: Template = .sandbox3d,
     /// `new --example <name>`: a finished example instead of a template.
     example: ?Example = null,
@@ -1284,6 +1283,16 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.progress = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--path-traced")) {
+            invocation.path_traced = .{};
+            // Behind the folder a number can only say how many.
+            const counted = invocation.positional_count > 1 and index + 1 < args.len;
+            if (counted and !std.meta.isError(std.fmt.parseInt(i64, args[index + 1], 10))) {
+                index += 1;
+                try applyOption(&invocation, "path-traced", args[index]);
+            }
+            continue;
+        }
         // `--keep-world` is the default; naming it is allowed so a script can
         // be explicit, and `--local` is how you turn it off.
         if (std.mem.eql(u8, arg, "--keep-world")) {
@@ -1505,9 +1514,9 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 2;
         },
         // ─── Checkpoint history ──────────────────────────────────────────
-        .history, .start_history => {
-            // The folder is optional: the project you are standing in is the
-            // common case.
+        .history => {
+            // The one history command whose directory is optional: reading the
+            // checkpoints of the project you are standing in is the common case.
             if (found.len > 2) return error.TooManyArguments;
             if (found.len == 2) invocation.dir = found[1];
         },
@@ -2303,8 +2312,6 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "agent_model")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
-    if (std.mem.eql(u8, name, "start-history")) return .start_history;
-    if (std.mem.eql(u8, name, "start_history")) return null;
     if (std.mem.eql(u8, name, "remove-file")) return .remove_file;
     if (std.mem.eql(u8, name, "remove_file")) return null;
     if (std.mem.eql(u8, name, "agent_files")) return null;
@@ -2345,6 +2352,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.debug_draw = api.DebugDraw.parse(value, null) catch return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "view")) {
         invocation.debug_view = api.DebugView.parse(value) orelse return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "path-traced")) {
+        const samples = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+        if (samples == 0 or samples > api.PathTraced.most_samples) return error.InvalidOptionValue;
+        invocation.path_traced = .{ .samples = samples };
     } else if (std.mem.eql(u8, key, "template")) {
         invocation.template = std.meta.stringToEnum(Template, value) orelse return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "example")) {
@@ -2781,7 +2792,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tripo <dir> budget [credits]", .text = "The project's cap on Tripo credits (art/tripo/budget.json; 500 until you name one): alone it prints the cap and what the jobs have spent and hold; with a number it sets it. Yours alone: no tool can raise it, and tripo_generate refuses a job past it." },
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
-    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden]", .tool = "screenshot" },
+    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]", .tool = "screenshot" },
     .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered, at the project's own render scale, into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
@@ -2868,7 +2879,6 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tool <dir> ls [--json]", .tool = "list_project_tools" },
     .{ .syntax = "zigame tool <dir> <name> [json] [--json]", .tool = "call_project_tool" },
     .{ .syntax = "zigame history [dir] [--limit N] [--json]", .tool = "history" },
-    .{ .syntax = "zigame start-history [dir] [--json]", .tool = "start_history" },
     .{ .syntax = "zigame trail <dir> [--since N] [--json]", .tool = "edit_trail" },
     .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which copies them to .zigame/aside/ first) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
     .{ .syntax = "zigame rollback <dir> --latest (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Return to latest: roll forward to the checkpoint the line was at before the rollbacks. Same required flags, same plan." },
@@ -3062,7 +3072,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownCommand => "unknown command",
         error.UnknownOption => "unknown option",
         error.MissingOptionValue => "option needs a value",
-        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
+        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8, --path-traced=1..16384)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
         error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit, read or unpack",

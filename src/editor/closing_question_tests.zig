@@ -28,7 +28,7 @@ const Editor = struct {
     tmp: std.testing.TmpDir,
     harness: harness_mod.Harness,
     session: *ops.Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     /// The scene's file while a folder stands in its place.
     blocked: ?[]u8 = null,
 
@@ -46,15 +46,15 @@ const Editor = struct {
         self.session = try ops.Session.open(allocator, io, root);
         errdefer self.session.deinit();
         try self.session.loadDefaultScene();
-        self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);
+        self.scene = try .init(allocator, &self.harness, self.session);
         self.scene.live_preview = true;
         self.scene.claim_window_keys = true;
-        try self.harness.settle(self.scene, 4);
+        try self.harness.settle(&self.scene, 4);
     }
 
     fn close(self: *Editor) void {
         if (self.blocked) |text| allocator.free(text);
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         self.harness.deinit();
         self.tmp.cleanup();
@@ -95,8 +95,8 @@ const Editor = struct {
     /// The dialog up, over a hand edit that could not be saved.
     fn ask(self: *Editor) !void {
         try self.block();
-        try expect(!closing_question.asked(self.scene, .person));
-        try self.harness.settle(self.scene, 16);
+        try expect(!closing_question.asked(&self.scene, .person));
+        try self.harness.settle(&self.scene, 16);
         try expect(self.scene.closing.open);
     }
 
@@ -110,8 +110,8 @@ const Editor = struct {
     }
 
     fn look(self: *Editor) !bool {
-        const closes = closing_question.answered(self.scene);
-        if (!closes) try self.harness.settle(self.scene, 16);
+        const closes = closing_question.answered(&self.scene);
+        if (!closes) try self.harness.settle(&self.scene, 16);
         return closes;
     }
 
@@ -136,7 +136,7 @@ const Editor = struct {
 
     fn click(self: *Editor, tag: []const u8) !bool {
         const rect = (try self.find(tag)) orelse return error.TagNotFound;
-        try self.harness.clickAt(self.scene, rect.center().x, rect.center().y);
+        try self.harness.clickAt(&self.scene, rect.center().x, rect.center().y);
         return self.look();
     }
 };
@@ -146,7 +146,7 @@ test "a close with a hand edit still waiting saves it and asks nothing" {
     try editor.open(1);
     defer editor.close();
     _ = try editor.edit("Just added");
-    try expect(closing_question.asked(editor.scene, .person));
+    try expect(closing_question.asked(&editor.scene, .person));
     try expect(!editor.scene.closing.open);
     try expect(try editor.holds("Just added"));
     // Its checkpoint is still to be made, once the window is gone.
@@ -158,7 +158,7 @@ test "with nothing unsaved a close asks nothing and writes nothing, whatever the
     try editor.open(1);
     defer editor.close();
     try editor.block();
-    try expect(closing_question.asked(editor.scene, .person));
+    try expect(closing_question.asked(&editor.scene, .person));
     try expect(!editor.scene.closing.open);
 }
 
@@ -195,20 +195,20 @@ test "Esc, Cancel and a click beside the dialog all go back to the editor with t
     try expect(!restart.isRequested());
     try expectEqualStrings("Just added", editor.session.world.getName(made).?);
 
-    try expect(!closing_question.asked(editor.scene, .person));
-    try editor.harness.settle(editor.scene, 16);
+    try expect(!closing_question.asked(&editor.scene, .person));
+    try editor.harness.settle(&editor.scene, 16);
     try expect(!try editor.click(Question.cancel_tag));
     try expect(!editor.scene.closing.open);
 
-    try expect(!closing_question.asked(editor.scene, .person));
-    try editor.harness.settle(editor.scene, 16);
-    try editor.harness.clickAt(editor.scene, 40, 600);
+    try expect(!closing_question.asked(&editor.scene, .person));
+    try editor.harness.settle(&editor.scene, 16);
+    try editor.harness.clickAt(&editor.scene, 40, 600);
     try expect(!try editor.look());
     try expect(!editor.scene.closing.open);
 
     // And the next close still knows it is not saved.
     try editor.unblock();
-    try expect(closing_question.asked(editor.scene, .person));
+    try expect(closing_question.asked(&editor.scene, .person));
     try expect(try editor.holds("Just added"));
 }
 
@@ -222,7 +222,7 @@ test "Close without saving closes, and no checkpoint claims the edit" {
     try expect(!editor.scene.preview.pending.isPending());
     // The teardown does not try the save again.
     try editor.unblock();
-    closing_question.settle(editor.scene);
+    closing_question.settle(&editor.scene);
     try expect(!try editor.holds("Just added"));
 }
 
@@ -234,14 +234,14 @@ test "a second click on the X with the dialog up changes nothing; a signal close
     try editor.ask();
     _ = try editor.key(.enter);
     const before = editor.scene.closing;
-    try expect(!closing_question.asked(editor.scene, .person));
+    try expect(!closing_question.asked(&editor.scene, .person));
     try expect(std.meta.eql(before, editor.scene.closing));
     // The editor draws its own X on Windows and Linux: a click on it is a
     // click beside the dialog, and is no Cancel.
-    try editor.harness.clickAt(editor.scene, 1260, 20);
+    try editor.harness.clickAt(&editor.scene, 1260, 20);
     try expect(!try editor.look());
     try expect(editor.scene.closing.open);
-    try expect(closing_question.asked(editor.scene, .system));
+    try expect(closing_question.asked(&editor.scene, .system));
 }
 
 test "a signal, or a scripted editor, is never asked, and what can be saved is" {
@@ -250,12 +250,12 @@ test "a signal, or a scripted editor, is never asked, and what can be saved is" 
     defer editor.close();
     _ = try editor.edit("Just added");
     try editor.block();
-    try expect(closing_question.asked(editor.scene, .system));
+    try expect(closing_question.asked(&editor.scene, .system));
     try expect(!editor.scene.closing.open);
     editor.scene.closing = .{};
     try editor.unblock();
     _ = try editor.edit("Added after");
-    try expect(closing_question.asked(editor.scene, .system));
+    try expect(closing_question.asked(&editor.scene, .system));
     try expect(try editor.holds("Added after"));
 }
 
@@ -266,7 +266,7 @@ test "a project opened to be read only is closed without a question" {
     _ = try editor.edit("Just added");
     try editor.block();
     editor.session.project.side_files = false;
-    try expect(closing_question.asked(editor.scene, .person));
+    try expect(closing_question.asked(&editor.scene, .person));
 }
 
 test "while the game plays, what is saved is the scene as it was when Play was pressed, with one scene and with several" {
@@ -285,7 +285,7 @@ test "while the game plays, what is saved is the scene as it was when Play was p
         try editor.session.ops().setPlayState(.playing);
         _ = try editor.session.ops().spawn(.{ .name = "Made by the game" });
         try editor.unblock();
-        try expect(closing_question.asked(editor.scene, .person));
+        try expect(closing_question.asked(&editor.scene, .person));
         try expect(try editor.holds("Before Play"));
         try expect(!try editor.holds("Made by the game"));
     }
@@ -298,7 +298,7 @@ test "what is behind the dialog hears no key and no click, and is as it was afte
     const made = try editor.edit("Just added");
     editor.scene.preview.drawer.state.selection.set(made);
     editor.scene.preview.openSettings();
-    try editor.harness.settle(editor.scene, 16);
+    try editor.harness.settle(&editor.scene, 16);
     try editor.ask();
     // Delete deletes the selection, and Ctrl+P plays, from anywhere else.
     try expect(!try editor.key(.delete));
@@ -326,21 +326,21 @@ test "a save by itself that fails is said in the chat once, and so is the one th
     try editor.open(1);
     defer editor.close();
     const count = editor.scene.chat.convo.count();
-    closing_question.tellSaves(editor.scene);
+    closing_question.tellSaves(&editor.scene);
     try expectEqual(count, editor.scene.chat.convo.count());
     try editor.block();
     for (0..3) |_| {
         _ = try editor.edit("Just added");
         editor.scene.preview.flushCheckpoint();
-        closing_question.tellSaves(editor.scene);
-        closing_question.tellSaves(editor.scene);
+        closing_question.tellSaves(&editor.scene);
+        closing_question.tellSaves(&editor.scene);
     }
     try expectEqual(count + 1, editor.scene.chat.convo.count());
     try expect(std.mem.startsWith(u8, lastLine(&editor), "The scene “main” could not be saved. Its file could not be read"));
     try editor.unblock();
     _ = try editor.edit("Just added");
     editor.scene.preview.flushCheckpoint();
-    for (0..2) |_| closing_question.tellSaves(editor.scene);
+    for (0..2) |_| closing_question.tellSaves(&editor.scene);
     try expectEqual(count + 2, editor.scene.chat.convo.count());
     try expectEqualStrings("The scene is saved again.", lastLine(&editor));
 }
@@ -361,19 +361,19 @@ test "the dialog and the chat's line are drawn whole, at 100 % and at 175 %, ove
         _ = try editor.edit("Just added");
         try editor.block();
         editor.scene.preview.flushCheckpoint();
-        closing_question.tellSaves(editor.scene);
-        try editor.harness.settle(editor.scene, 24);
+        closing_question.tellSaves(&editor.scene);
+        try editor.harness.settle(&editor.scene, 24);
         try editor.picture("closing-chat-line", scale);
         try editor.unblock();
         try editor.ask();
-        try editor.harness.settle(editor.scene, 24);
+        try editor.harness.settle(&editor.scene, 24);
         try editor.picture("closing-dialog", scale);
         const dialog = (try editor.find(Question.tag)).?;
         for ([_][]const u8{ Question.try_tag, Question.close_tag, Question.cancel_tag }) |tag| {
             const button = (try editor.find(tag)) orelse return error.ButtonNotDrawn;
             try expect(dialog.contains(button.topLeft()) and dialog.contains(button.bottomRight()));
         }
-        var result = try editor.harness.lintUi(editor.scene, allocator);
+        var result = try editor.harness.lintUi(&editor.scene, allocator);
         defer result.dump.deinit();
         defer result.findings.deinit();
         for (result.findings.items) |finding| {

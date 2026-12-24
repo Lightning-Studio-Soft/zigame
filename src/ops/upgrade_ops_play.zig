@@ -29,7 +29,6 @@ const engine_store = @import("../package/engine_store.zig");
 const engine_start = @import("../package/engine_store_start.zig");
 const program_path = @import("../util/program_path.zig");
 const tied_child = @import("../util/tied_child.zig");
-const whole_file = @import("../util/whole_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -156,7 +155,7 @@ const Engine = struct {
             return;
         };
         // The copy's `project.json` as it was, whatever happens below.
-        defer whole_file.replace(self.io, manifest_path, original, .{}) catch |err| log.warn("upgrade: the copy's project.json was not put back: {s}", .{@errorName(err)});
+        defer engine_store.writeWhole(self.arena, self.io, manifest_path, original) catch |err| log.warn("upgrade: the copy's project.json was not put back: {s}", .{@errorName(err)});
         var found: std.ArrayList(upgrade.Picture) = .empty;
         for (scenes, 0..) |scene, index| {
             const patch = try std.fmt.allocPrint(self.arena, "{{\"default_scene\":{f}}}", .{std.json.fmt(scene, .{})});
@@ -164,7 +163,7 @@ const Engine = struct {
                 try found.append(self.arena, .{ .scene = scene, .problem = "project.json does not parse" });
                 continue;
             };
-            whole_file.replace(self.io, manifest_path, switched, .{}) catch {
+            engine_store.writeWhole(self.arena, self.io, manifest_path, switched) catch {
                 try found.append(self.arena, .{ .scene = scene, .problem = "the copy's project.json could not be written" });
                 continue;
             };

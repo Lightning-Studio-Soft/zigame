@@ -70,6 +70,7 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
 /// of its colour reaches the picture: a translucent one's alpha.
 fn reflection_of(in: VertexOut, albedo: vec3<f32>, opacity: f32, metallic: f32, roughness: f32, normal: vec3<f32>, occlusion: f32) -> ReflectionSurface {
     let view_dir = normalize(scene.camera_pos - in.world_position);
+    let asks = in.world_position + probe_nearer(in.world_position, dpdx(in.world_position), dpdy(in.world_position));
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
@@ -79,8 +80,15 @@ fn reflection_of(in: VertexOut, albedo: vec3<f32>, opacity: f32, metallic: f32, 
     var replaced: vec3<f32>;
     if (env_active()) {
         let brdf = env_brdf(n_dot_v, roughness);
-        weight = fresnel * brdf.x + brdf.y;
-        replaced = env_specular_sample(reflect(-view_dir, normal), roughness) * weight * env.lighting.z;
+        // As `ambient_image_based` weighs it, or `probe_ambient`.
+        weight = select(fresnel, f0, PROBE_LIT) * brdf.x + brdf.y;
+        let mirror = reflect(-view_dir, normal);
+        if (PROBE_LIT) {
+            let around = probe_light(asks, normalize(in.world_normal), normal, probe_lean(mirror, normal, roughness), roughness < PROBE_DULL);
+            replaced = probe_mirror(around, mirror, normal, roughness) * weight;
+        } else {
+            replaced = env_specular_sample(mirror, roughness) * weight * env.lighting.z;
+        }
     } else {
         // No Environment: the flat ambient term is all the light from around
         // a surface has, and the metal's share of it stood in for a reflection.

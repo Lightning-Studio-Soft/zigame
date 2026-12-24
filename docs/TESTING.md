@@ -973,10 +973,9 @@ zigame perf <dir> [--frames N | --replay R] [--scene S] [--render WxH] [--json]
 ```
 
 One answer for a person and for an agent: `zigame perf`, the `get_perf` tool and the **Why** page
-of the editor's performance panel (`F3`, or `/settings` → Performance → **Why is it slow?**) are one
-op (`perfReport`, `ops/frame_report_ops.zig`). It begins with the verdict, then names what costs the
-most, on whom, and the next step (`/get_perf` in the chat is these sentences alone). The numbers come
-after that:
+of the editor's performance panel are one op (`perfReport`, `ops/frame_report_ops.zig`). It begins
+with the verdict, then names what costs the most, on whom, and the next step (`/get_perf` in the chat
+is these sentences alone). The numbers come after that:
 
 ```
 Too slow: a frame takes 32.6 ms on the CPU, and 60 pictures a second leave 16.6 ms.
@@ -1003,9 +1002,10 @@ of the budget or more, its next step is there too, for a slower computer than th
 - **What the processor makes for a picture beside its models** has a time of its own as well
   (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
   of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
-  the pictures a `ReflectionProbe` takes, and the textures and models that are brought in from the disk. The report
-  says whose the most of it is and which field to set. What is left is told as "the rest of the picture", its
-  models and its lights, and which of them was not measured.
+  the pictures a `ReflectionProbe` takes, what the rays of `bounced_light` have to know of what moved, and the
+  textures and models that are brought in from the disk. The report says whose the most of it is and which field
+  to set. What is left is told as "the rest of the picture", its models and its lights, and which of them was not
+  measured.
 - **Textures that come and go** are told with the reason: "the scene asks for 800 MB of textures and their budget
   is 512 MB, so they come and go", and the next step names `rendering.textures.budget_mb` with what it is now.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
@@ -1045,7 +1045,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   counts for nothing. What is told by another name is not counted for a model, though it changes with it: the
   shadows it casts are the lights', and the decals on it, what is drawn again under them, particles and
   effects have a time of their own. Nor is a light held to what takes as long in the dark: what lies under the
-  decals, how things move, an effect. The world is as it was afterwards.
+  decals, how things move, an effect. The rays of `bounced_light` are left out of every picture: it learns the
+  most right after something was taken away. The world is as it was afterwards.
 - **The depth in a surface and what wears it** are each tried by themselves: where both are dear, each is told
   by itself, and a texture is taken off with the depth left in, so its time holds none of the depth's. A
   `Terrain` is in every picture; what is tried of it is these two. As a game plays nothing is taken away: there
@@ -1244,7 +1245,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects, the light that bounces and what it bounces off; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1647,14 +1648,12 @@ way. A big one that is made in one function and returned through three more take
 times over: the editor's two panes are half a megabyte, and opening them took 12 MB. A program's
 first thread has 16 MB, and what else lies on it depends on which test of the process came first. So
 such an overflow comes by chance, and it ends the whole test program where a failure would name one
-test. The engine's tests get 32 MB (`build.zig`), because the measurement below paints 16 of them. No
-test needs more than 9 MB of its own: 8.9 on Windows and 7.5 on Linux, for the lanes' views, merging and
-the fixtures that still keep a `PreviewPane` by value.
+test. The engine's tests get 32 MB (`build.zig`), because many of them still hand the panes on by
+value.
 
 What is big is therefore made where it stays, on the heap: `ui_dump.Scene.create`, `Shell.init` and
 `PreviewPane.initInPlace` fill their own place with `self.* = .{ … }`, where `self.* = try T.init(…)`
-makes the value on the stack first. A fixture keeps the pointer (`scene: *ui_dump.Scene`), never the
-scene itself. A test holds the number:
+makes the value on the stack first. A test holds the number:
 
 ```zig
 const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
@@ -1666,21 +1665,6 @@ const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
 it wrote into. The room it paints (16 MB here) has to be deeper than the call can go. "The editor
 opens in a small part of a program's stack" (`src/editor/ui_dump_tests.zig`) holds the editor's panes,
 a sheet and the shell to 4 MB.
-
-### What a piece of work leaves open
-
-A file, a pipe or a folder that is never closed fails nothing until there are too many of them: a
-program that a Mac's Finder started may have 256 open, one of a Linux desktop 1,024, and zigame asks
-for 4,096. So work that opens something is done a few times over, and what is open is counted:
-
-```zig
-try open_files.expectNoneKept(8, session, struct {
-    fn importAgain(live: *Session) !void { … }
-}.importAgain);
-```
-
-`harness/open_files.zig` counts every file, folder, pipe and socket this program has open, on Windows
-everything it has a handle to. The first time is left out, since some files are opened once and kept.
 
 ### The perf monitor
 
@@ -2300,10 +2284,8 @@ that each row starts below the one before it.
 `settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
 at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
 `.zig-cache/ui-review/settings/`. In the smallest window it holds that every page keeps room for a
-setting and that every word of it is whole, neither cut off nor broken inside
-(`ui_lint.wordsCut`, `ui_lint.wordsBroken`), what is scrolled out of sight too. Opened at any
-setting, as the search and the tour open it, a page shows that one from its first line, as much as
-there is room for.
+setting and that no word is broken inside (`ui_lint.wordsBroken`). Opened at any setting, as the
+search and the tour open it, a page shows that one from its first line, as much as there is room for.
 
 ### The blur under a sheet
 
@@ -3348,7 +3330,6 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   out, answering input, every draw call a no-op. A test that looks at pixels, or counts what drawing
   makes, sets `harness.drawn = true` a frame before the one it needs (a blur shows a frame late);
   `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
-  `Harness.resize` gives the open window another size.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   On macOS it is `SDL_VIDEO_DRIVER=dummy`: SDL gives an offscreen window an OpenGL context there,

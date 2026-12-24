@@ -12,7 +12,6 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
-const search_field = @import("search_field.zig");
 const drawer = @import("inspect_drawer.zig");
 const catalog = @import("settings_catalog.zig");
 
@@ -96,10 +95,10 @@ pub fn narrow() bool {
     return page_width < narrow_width;
 }
 
-/// Whether a control `width` wide leaves the words of its row less than `least`.
-fn crowds(width: f32, least: f32) bool {
+/// Whether a control `width` wide leaves the words of its row too little.
+fn crowds(width: f32) bool {
     const theme = ds.tokens.current;
-    return page_width - 2 * layout.snap(theme.space_sm) - layout.snap(theme.space_md) - width < least;
+    return page_width - 2 * layout.snap(theme.space_sm) - layout.snap(theme.space_md) - width < least_words;
 }
 
 /// Scroll to `setting` and outline it: the search's answer was pressed.
@@ -125,14 +124,6 @@ pub fn pointed() ?Pointed {
 pub fn forget() void {
     wanted = null;
     pointed_at = null;
-}
-
-/// Whether the search or the tour has just asked for `setting`: a page that
-/// keeps it behind "More" (`Card.more`) opens that.
-pub fn asked(setting: Setting) bool {
-    if (wanted) |target| if (target.setting == setting and target.settling > 0) return true;
-    if (pointed_at) |target| if (target.setting == setting and target.settling > 0) return true;
-    return false;
 }
 
 /// The setting outlined now, for a test.
@@ -265,7 +256,7 @@ pub const Card = struct {
         const group = self.open(src, id);
         // How wide the control was when it last stood beside the words.
         const beside = dvui.dataGetPtrDefault(null, group.data().id, "beside", f32, 0);
-        const stacked = options.control == .below or (options.control == .wide and narrow()) or crowds(beside.*, options.words_need);
+        const stacked = options.control == .below or (options.control == .wide and narrow()) or crowds(beside.*);
         const line = dvui.box(@src(), .{ .dir = if (stacked) .vertical else .horizontal, .gap = layout.snap(if (stacked) theme.space_sm else theme.space_md) }, .{ .expand = .horizontal });
         var result: Row = .{ .setting = setting, .group = group, .line = line, .cell = undefined, .stacked = stacked, .options = options };
         if (stacked) _ = result.drawWords();
@@ -302,29 +293,9 @@ pub const Card = struct {
         words(@src(), id, text, color, tag);
     }
 
-    /// **A line that opens what only a few people look for**: the caller draws
-    /// those rows after it while `is_open` says so.
-    pub fn more(self: *Card, src: std.builtin.SourceLocation, id: usize, tag: []const u8, is_open: *bool) void {
-        const group = self.open(src, 0x5000 + id);
-        defer group.deinit();
-        const button = layout.button(@src(), "More", .ghost)
-            .expand(.horizontal)
-            .gravityX(0)
-            .padding(ds.paddingXY(text_inset, 0))
-            .iconFirst()
-            .tag(tag);
-        // Two names: the name is the picture's key in dvui's icon cache.
-        const pressed = if (is_open.*)
-            button.icon("settings_more_open", ds.icons.chevron_down).draw()
-        else
-            button.icon("settings_more_shut", ds.icons.chevron_right).draw();
-        if (pressed) is_open.* = !is_open.*;
-    }
-
     /// A row that is one button, for the search: the setting's name, where it
-    /// is and its help. True when it was pressed. `keys` is not null on the row the
-    /// keys are on, and true as they come to it.
-    pub fn link(self: *Card, src: std.builtin.SourceLocation, index: usize, setting: Setting, tag: []const u8, keys: ?bool) bool {
+    /// is and its help. True when it was pressed.
+    pub fn link(self: *Card, src: std.builtin.SourceLocation, index: usize, setting: Setting, tag: []const u8) bool {
         const theme = ds.tokens.current;
         const info = setting.info();
         var button: dvui.ButtonWidget = undefined;
@@ -344,7 +315,6 @@ pub const Card = struct {
         defer button.deinit();
         button.processEvents();
         button.drawBackground();
-        if (keys) |arrived| search_field.pointAt(button.data(), arrived);
         if (self.rows > 0) hairline(button.data().borderRectScale());
         self.rows += 1;
         const column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
@@ -374,9 +344,6 @@ pub const RowOptions = struct {
     /// A `.wide` control goes under the words on a narrow page, a `.below` one
     /// always (a path, a certificate's name).
     control: enum { small, wide, below } = .small,
-    /// The least its words may get beside the control; with less, they get the
-    /// whole row and the control stands under them.
-    words_need: f32 = least_words,
     /// The name's colour, when it says something is wrong.
     name_color: ?dvui.Color = null,
     /// The name is a path or a person's own words: one line, cut with "…".
@@ -403,8 +370,7 @@ pub const Row = struct {
         self.cell.deinit();
         if (!self.stacked) if (dvui.minSizeGet(cell_id)) |size| {
             const beside = dvui.dataGetPtrDefault(null, self.group.data().id, "beside", f32, 0);
-            const need = self.options.words_need;
-            if (crowds(size.w, need) != crowds(beside.*, need)) dvui.refresh(null, @src(), id);
+            if (crowds(size.w) != crowds(beside.*)) dvui.refresh(null, @src(), id);
             beside.* = size.w;
         };
         const control = naturalHeight(cell_id, cell_margin);
@@ -415,41 +381,6 @@ pub const Row = struct {
         self.line.deinit();
         if (self.setting) |setting| mark(setting, self.group.data().borderRectScale(), self.group.data().borderRectScale());
         self.group.deinit();
-    }
-
-    /// **A few values side by side** as the row's control, the `chosen` one
-    /// filled. On a page too narrow for all of them, those without room stand on
-    /// a line under the others: what the page's edge cuts off cannot be pressed.
-    /// The one that was pressed, the chosen one too, or null.
-    pub fn choose(self: *Row, labels: []const []const u8, tags: []const []const u8, chosen: ?usize) ?usize {
-        const theme = ds.tokens.current;
-        const gap = layout.snap(theme.space_sm);
-        // Beside its words the row gives the values what they ask for, and on
-        // its first frame a box does not know its width yet.
-        const given = if (self.stacked) self.cell.data().contentRect().w else 0;
-        const room = if (given > 0) given else dvui.max_float_safe;
-        var pressed: ?usize = null;
-        const lines = dvui.box(@src(), .{ .dir = .vertical, .gap = gap }, .{});
-        defer lines.deinit();
-        var from: usize = 0;
-        while (from < labels.len) {
-            const count = sideBySide(labels[from..], room, gap);
-            const line = dvui.box(@src(), .{}, .{ .id_extra = from });
-            defer line.deinit();
-            // One group of values, not a row of a table over the next one.
-            const side = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{});
-            defer side.deinit();
-            for (labels[from..][0..count], tags[from..][0..count], from..) |label, tag, index| {
-                const on = chosen == index;
-                // Only the ones that are not chosen have a border: with as much
-                // more padding the chosen one is as wide, and a choice moves none.
-                const around = layout.snap(theme.space_md) + if (on) ds.border(theme.border_width).x else 0;
-                const value = ds.button(@src(), label).idExtra(index).tag(tag).size(.sm).variant(if (on) .filled else .outlined);
-                if (value.padding(ds.paddingXY(around, 0)).draw()) pressed = index;
-            }
-            from += count;
-        }
-        return pressed;
     }
 
     /// The name over its help. Answers how tall they ask to be.
@@ -471,22 +402,6 @@ pub const Row = struct {
         return naturalHeight(column_id, margin);
     }
 };
-
-/// How many of `labels`, from the first on, stand side by side in `room` as the
-/// values of a row (`Row.choose`).
-fn sideBySide(labels: []const []const u8, room: f32, gap: f32) usize {
-    const theme = ds.tokens.current;
-    const around = 2 * (layout.snap(theme.space_md) + ds.border(theme.border_width).x);
-    var used: f32 = 0;
-    for (labels, 0..) |label, index| {
-        // The font of the design system's small button.
-        used += layout.snapUp(ds.fontBold(theme.font_size_sm).textSize(label).w) + around;
-        if (index > 0) used += gap;
-        // The first has no other place to go.
-        if (index > 0 and used > room + 0.01) return index;
-    }
-    return labels.len;
-}
 
 /// How tall a closed box asks to be, without its margin. Not the rect it was
 /// given: that is laid out from the last frame's margin, so centring by it moved
@@ -511,7 +426,11 @@ pub fn textColumn() f32 {
 pub fn card(src: std.builtin.SourceLocation, id: usize, title: ?[]const u8) Card {
     const theme = ds.tokens.current;
     const outer = dvui.box(src, .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = id, .expand = .horizontal });
-    if (title) |text| heading(text);
+    if (title) |text| dvui.labelNoFmt(@src(), text, .{}, .{
+        .font = ds.fontMedium(theme.font_size_md),
+        .color_text = .{ .color = chrome.onGlass(.primary) },
+        .padding = .{ .x = textColumn() },
+    });
     const surface = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .background = true,
@@ -519,17 +438,6 @@ pub fn card(src: std.builtin.SourceLocation, id: usize, title: ?[]const u8) Card
         .corners = dvui.CornerRect.round(layout.snap(theme.radius_md)),
     });
     return .{ .outer = outer, .surface = surface };
-}
-
-/// A card's title: on one line, or wrapped on a page too narrow for all of it.
-fn heading(text: []const u8) void {
-    const options: dvui.Options = .{
-        .font = ds.fontMedium(ds.tokens.current.font_size_md),
-        .color_text = .{ .color = chrome.onGlass(.primary) },
-        .padding = .{ .x = textColumn() },
-    };
-    if (options.fontGet().textSize(text).w > page_width - textColumn()) return chrome.words(@src(), text, options);
-    dvui.labelNoFmt(@src(), text, .{}, options);
 }
 
 /// A card's fill on the sheet's glass: a step up from it, not a panel of its own.

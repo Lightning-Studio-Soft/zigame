@@ -855,7 +855,7 @@ pub fn drawEntityRef(
         "",
         false,
         if (self.tagged_field_now) scalar_field_tag else null,
-        .{ .mixed = mixed, .placeholder = "Search entities", .noun = "entity" },
+        .{ .mixed = mixed },
     );
     if (!changed or choice >= count) return;
     if (!mixed and choice == before) return;

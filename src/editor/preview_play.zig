@@ -9,8 +9,6 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
 const world_renderer = @import("../gpu/world_renderer.zig");
@@ -524,15 +522,6 @@ pub fn drawSnapshotField(self: *PreviewPane) void {
     }
 }
 
-/// The snapshots' search, and its clear button.
-pub const snapshot_search_tag = "preview-snapshot-search";
-pub const snapshot_search_clear_tag = "preview-snapshot-search-clear";
-
-/// What the search reads of a snapshot: its name, and its scene.
-fn snapshotEntry(row: *const preview_pane.SnapshotRow) list_find.Entry {
-    return .{ .name = row.nameText(), .about = row.detailText() };
-}
-
 /// The Load-snapshot sheet: a transient list of `snapshots/*.json` over the
 /// preview (D10 — never chrome), closed by Esc, its own `×` or the button.
 pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
@@ -549,12 +538,6 @@ pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
     // A key opened it (F1, a chip pressed with Enter): the keyboard goes
     // with it (`theme_dvui.focusGlassOnPress`).
     theme_dvui.focusGlassOnPress(sheet);
-    // The search has the keyboard, and a field's keys never reach the pane's
-    // own Esc (`preview_input.escapeStack`).
-    if (dvui.focusedSubwindowId() == dvui.subwindowCurrentId() and self.snapshot_search.escaped()) {
-        self.show_snapshots = false;
-        return;
-    }
 
     {
         // One control height, like every other sheet's header: a taller
@@ -579,29 +562,25 @@ pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
     }
 
     if (self.snapshot_row_count == 0) {
-        theme_dvui.words(@src(), "No snapshots yet — press Snapshot while the game is running.", .{
+        dvui.labelNoFmt(@src(), "No snapshots yet — press Snapshot while the game is running.", .{}, .{
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme_dvui.onGlass(.muted) },
+            .expand = .horizontal,
         });
         return;
     }
 
-    self.snapshot_search.draw(@src(), self.snapshot_row_count, .{ .tag = snapshot_search_tag, .clear_tag = snapshot_search_clear_tag, .placeholder = "Search snapshots" });
     var scroll = ds.scrollArea(@src()).expand(.both).draw();
     defer scroll.deinit();
     var list = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_3xs }, .{ .expand = .horizontal });
     defer list.deinit();
-    var left = list_find.order(self.snapshot_search.text(), preview_pane.SnapshotRow, self.snapshot_rows[0..self.snapshot_row_count], snapshotEntry);
-    const taken = self.snapshot_search.settle(left.count());
-    var position: usize = 0;
-    while (left.next()) |index| : (position += 1) {
+    for (0..self.snapshot_row_count) |index| {
         const row = &self.snapshot_rows[index];
         var entry = dvui.box(@src(), .{ .dir = .vertical, .gap = 0 }, .{
             .id_extra = index,
             .expand = .horizontal,
         });
         defer entry.deinit();
-        self.snapshot_search.mark(position, entry.data());
         var button = ds.button(@src(), row.nameText())
             .variant(.ghost)
             .size(.sm)
@@ -609,8 +588,8 @@ pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             .gravityX(0)
             .disabled(row.broken);
         // One tag, on the first row only: a tag name may appear once a frame.
-        if (position == 0) button = button.tag(snapshot_row_tag);
-        const clicked = button.draw() or taken == position;
+        if (index == 0) button = button.tag(snapshot_row_tag);
+        const clicked = button.draw();
         if (row.detail_len > 0) {
             dvui.labelNoFmt(@src(), row.detailText(), .{ .ellipsize = true }, .{
                 .font = ds.fontMono(theme.font_size_sm),
@@ -626,7 +605,6 @@ pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             return;
         }
     }
-    if (position == 0) search_field.nothing(@src(), "snapshot", self.snapshot_search.text());
     theme_dvui.leftOut(@src(), "Not listed: {d} more in snapshots/ (this list goes by name).", self.snapshots_left_out);
 }
 

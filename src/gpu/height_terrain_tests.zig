@@ -215,7 +215,7 @@ test "height_terrain: a still camera writes nothing again and draws the same byt
     defer allocator.free(second);
     try expectEqual(stats.copied, renderer.height_terrains.stats.copied);
     try expectEqual(stats.written, renderer.height_terrains.stats.written);
-    try reference_picture.expectExact(device.repeats, first, second);
+    try expectEqual(@as(usize, 0), support.differingBytes(first, second));
 
     // The map gone (its file is being read again), nothing is drawn and the
     // tiles are let go.

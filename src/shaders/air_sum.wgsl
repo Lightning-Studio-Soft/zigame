@@ -1,5 +1,5 @@
-// The second pass of `air.wgsl`, which says what it does. Concatenated after
-// `scene_uniforms.wgsl`, `environment.wgsl` and `air.wgsl`.
+// The second pass of `air.wgsl`, which says what it does. Concatenated after it
+// and all that stands before it.
 
 @group(2) @binding(0) var light_in: texture_3d<f32>;
 @group(2) @binding(1) var light_before: texture_3d<f32>;

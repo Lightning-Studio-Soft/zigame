@@ -241,7 +241,9 @@ the metallic-roughness and normal maps after `if (in.unlit > 0.5) { return … }
 719:30: 'textureSample' must only be called from uniform control flow"*). Take every
 implicit-derivative read above the first per-fragment branch (the `…Level` and `…Compare…
 Level` variants are exempt), and let `node tools/web/check.mjs` compile them: its render check
-fails on any WGSL error.
+fails on any WGSL error. It draws the top-down template, and a courtyard with its light bounced
+(`tests/light/courtyard`, for the shaders that trace rays). What neither of them draws, it does not
+compile.
 
 **A game's own shader** can be refused as well, on a page that draws the engine's without a word. The
 browser answers an error scope in a later task of the page (`wgpuInstanceProcessEvents` has nothing to
@@ -303,8 +305,9 @@ platform.
 
 Captures land in `.zig-cache/web-gpu-check/`: `native.png`, `web-render.png`,
 `render-diff.png` (|web − native| × 8), the same three of the smaller scene (`*-scaled.png`),
-`web-surface.png`, `web-present.png`, `smoke-*.png` and `page.png` (the page as a person sees it,
-taken over the DevTools protocol).
+the courtyard's `native-light.png`, `web-light.png` and `light-diff.png`, `web-surface.png`,
+`web-present.png`, `smoke-*.png` and `page.png` (the page as a person sees it, taken over the
+DevTools protocol).
 
 ### Not implemented
 

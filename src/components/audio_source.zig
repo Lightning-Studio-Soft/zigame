@@ -116,5 +116,4 @@ pub const meta = component_meta.describe(AudioSource, .{
     .name = "AudioSource",
     .category = "Audio",
     .description = "A sound this entity plays. Needs a Transform when Spatial is on.",
-    .also = "effect sfx noise speaker",
 }, &fields);

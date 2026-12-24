@@ -226,7 +226,7 @@ zig-out/bin/zigame lanes <dir> [ls] | new [name] [--agent-id ID] [--label TEXT] 
                                                # (a name or agent id that has one reuses it); stop stops its worker where one runs
                                                # (the editor, `zigame mcp`; a terminal runs none and says so); rm takes it away and
                                                # keeps its branch as fork/<name> (--discard deletes it; --force with
-                                               # files not in a checkpoint, or a .env), uploads it with your Upload setting, and past your
+                                               # files not in a checkpoint), uploads it with your Upload setting, and past your
                                                # limit of kept lane copies deletes the oldest and names them; your own forks are
                                                # never deleted. rm is yours alone: no agent
                                                # tool does it. --json
@@ -559,9 +559,12 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
-                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                              [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]
                                                # --view draws what the picture costs in its place, and says what that shows
-                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs");
+                                               # --path-traced follows light's paths instead of drawing: soft shadows and light
+                                               # over many bounces, in seconds a picture (256 samples a pixel by default,
+                                               # 1 to 16384; docs/RENDERING.md -> "Path tracing")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
                                                # how you SEE a collider that is missing, thin, grey (no
@@ -676,9 +679,6 @@ zig-out/bin/zigame checkpoint <dir> <summary> [--picture <p.png>|game|editor|<sa
 zig-out/bin/zigame undo <dir>                  # git revert of the last `agent:`/`edit:`/`merge:`/`upgrade:` checkpoint + scene reload
 zig-out/bin/zigame redo <dir>                  # revert that revert: put back what undo took away (Ctrl+Y)
 zig-out/bin/zigame history [dir] [--limit N] [--json]                                    # the checkpoint list (docs/HISTORY.md)
-zig-out/bin/zigame start-history [dir] [--json]                                          # a project without a history (made while Git was not installed) gets one: what is in
-                                               # its folder now is the first checkpoint, but for what can hold keys, which it names
-                                               # (docs/HISTORY.md → "A project without a history")
 zig-out/bin/zigame trail <dir> [--since N] [--json]                                       # what the person changed in this copy, the agent's `edit_trail` (docs/HISTORY.md → "The edit trail")
 zig-out/bin/zigame rollback <dir> <id>|--latest (--delete|--keep-aside) (--save-first|--discard) [--json]
                                                # restore an older checkpoint's tree as a NEW commit; prints the plan and
@@ -738,8 +738,7 @@ zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
 zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays
-                                               # or when a file it changes was changed in the project since), leave deletes the copy.
-                                               # again and take exit 1 when no upgrade is being tried
+                                               # or when a file it changes was changed in the project since), leave deletes the copy
 zig-out/bin/zigame behaviour <dir> [ls] [--json]
                                                # what this zigame does otherwise than an older one with the same game: each change by
                                                # name, whether the project has it, and what both ways do. An upgraded project keeps the

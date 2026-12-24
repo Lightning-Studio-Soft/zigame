@@ -63,5 +63,4 @@ pub const meta = component_meta.describe(Image, .{
     .name = "Image",
     .category = "UI",
     .description = "A picture on a screen: a logo, an icon or a panel background, from a file under assets/.",
-    .also = "logo icon",
 }, &fields);

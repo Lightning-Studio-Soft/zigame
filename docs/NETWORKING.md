@@ -335,8 +335,8 @@ message it accepts to reading back the same once written again.
 ### The lockstep tick rate
 
 A project may run lockstep slower than the 60 Hz fixed step: `project.json` → `"net": {
-"tick_rate": 30 }` (Settings → Network; docs/PROJECT_FORMAT.md → "Network"; 60, 30, 20 or 15; read
-and checked by `project/net_settings.zig`). It is the game's,
+"tick_rate": 30 }` (docs/PROJECT_FORMAT.md → "Network"; 60, 30, 20 or 15; read and checked by
+`project/net_settings.zig`). It is the game's,
 so every peer agrees by construction — the game identity hashes the manifest. The shared
 `Driver` reads it at its first frame: a tick's first frame sends this slot's frame and takes
 everyone's, and its later frames step the game again on the same frames, so the game still
@@ -676,7 +676,7 @@ until something says otherwise:
 | **something solid hides it** | `Replicated.sight` | the enemies of a match where seeing them first counts |
 
 A project says it once for every `Replicated` thing: `project.json` → `"net": { "relevance": 60,
-"sight": true }` (Settings → Network; docs/PROJECT_FORMAT.md → "Network"); a thing's own `relevance` counts instead. **`always`
+"sight": true }` (docs/PROJECT_FORMAT.md → "Network"); a thing's own `relevance` counts instead. **`always`
 lifts the last three**: the score, the round timer, what the whole match must know. So does having no
 `Transform`. A client's own things are always told to it, and one with no player yet has all that is
 not for others.
@@ -781,7 +781,7 @@ self.id` as with any ray. A mesh, convex or plane collider is not a player shape
 ### Fair hits
 
 Lag compensation answers a script's ray at a player. With `fair_hits` on, the host judges **every
-blow of a player where that player saw the others** (Settings → Network has it, with the two times below):
+blow of a player where that player saw the others**:
 
 ```json
 "net": { "fair_hits": true }

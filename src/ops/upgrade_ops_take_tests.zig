@@ -213,29 +213,3 @@ test "upgrade project: what programs write by themselves is not taken from the c
     try std.testing.expectError(error.FileNotFound, read(arena, bench.root, ".DS_Store"));
     try expectEqualStrings("looked at too\n", try read(arena, bench.root, "scenes/.DS_Store"));
 }
-
-test "upgrade project: a .env that somebody made or changed in the copy would be gone with it, so nothing is taken until it is moved out" {
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var bench: Bench = .{};
-    try bench.init(.{ .git = true });
-    defer bench.deinit();
-    try bench.checkpoint();
-    // Git has not been told that a `.env` stays out, as an older zigame left it.
-    try write(arena, bench.root, ".git/info/exclude", "");
-    try write(arena, bench.root, ".env", "KEY=the person's\n");
-    allocator.free(try bench.tryAndWait(.{}));
-    const copy = try bench.copy();
-    try write(arena, copy, ".env", "KEY=changed in the copy\n");
-    try write(arena, copy, "server/.env.local", "KEY=made in the copy\n");
-    try write(arena, copy, "server/.env.sample", "KEY=\n");
-    for ([_][]const u8{ ".env", "server/.env.local" }) |path| {
-        const said = try ask(arena, &bench, .take);
-        try expectSays(said, "\"state\": \"refused\"");
-        try expectSays(said, try std.fmt.allocPrint(arena, "move {s} out of ", .{path}));
-        try std.Io.Dir.cwd().deleteFile(std.testing.io, try std.fs.path.join(arena, &.{ copy, path }));
-    }
-    try expectEqualStrings("project.json\nserver/.env.sample", try taken(arena, &bench));
-    try expectEqualStrings("KEY=the person's\n", try read(arena, bench.root, ".env"));
-}

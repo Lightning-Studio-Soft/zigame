@@ -22,7 +22,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const signing = @import("../package/signing.zig");
-const whole_file = @import("../util/whole_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -38,6 +37,9 @@ pub const max_file_bytes: usize = 4096;
 
 /// Longer than any Tripo key (`tsk_` and some 60 characters).
 pub const max_key_len: usize = 256;
+
+/// The file's mode on POSIX: the person's alone.
+const private_file: std.Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
 
 /// `<config dir>/zigame/tripo.json`, or null when the environment names no
 /// home at all. Caller frees.
@@ -130,10 +132,9 @@ pub fn load(allocator: Allocator, io: std.Io, path: []const u8) !?[]u8 {
 }
 
 /// Write `key` (already `clean`) to `path`, creating its folder, the file the
-/// person's alone, whatever mode the one before had: that one is replaced, and
-/// stays where the new one cannot be written. The text is made on this stack
-/// and wiped after; `allocator` is unused, kept so every caller reads the same
-/// as `load`'s.
+/// person's alone. A file already there is replaced, never appended to. The
+/// text is made on this stack and wiped after; `allocator` is unused, kept so
+/// every caller reads the same as `load`'s.
 pub fn save(allocator: Allocator, io: std.Io, path: []const u8, key: []const u8) !void {
     _ = allocator;
     var text_bytes: [max_file_bytes]u8 = undefined;
@@ -142,7 +143,13 @@ pub fn save(allocator: Allocator, io: std.Io, path: []const u8, key: []const u8)
     std.json.Stringify.value(File{ .zigame_tripo = format_version, .api_key = key }, .{ .whitespace = .indent_2 }, &writer) catch return KeyError.TooLong;
     const text = writer.buffered();
     if (std.fs.path.dirname(path)) |parent| try Dir.cwd().createDirPath(io, parent);
-    try whole_file.replace(io, path, text, .{ .private = true });
+    // A file created earlier with a wider mode keeps it on truncation; gone
+    // first, the new one is made with the private mode.
+    Dir.cwd().deleteFile(io, path) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => |other| return other,
+    };
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text, .flags = .{ .permissions = private_file } });
 }
 
 /// What a status line may say of the key: whether one is set, never what.

@@ -712,9 +712,9 @@ pub fn build(b: *std.Build) void {
             .test_runner = sharding.testRunner(),
             .use_llvm = use_llvm,
         });
-        // A test that measures how deep the editor goes as it opens paints 16 MB of the stack
-        // for that, as much as a program's first thread has. No test needs more than 9 MB of
-        // its own (docs/TESTING.md → "The stack a call takes").
+        // Many of the editor's tests hand its panes on by value: half a megabyte, of which a
+        // Debug build keeps a copy for every way out of each function on the way. The usual
+        // 16 MB are too few for some (docs/TESTING.md → "The stack a call takes").
         full_tests.stack_size = 32 * 1024 * 1024;
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
         const engine_step = b.step("test:engine", "Run the whole engine's test binary (src/engine.zig) alone: `test:all` without the browser game's compile, which CI's GPU jobs split with -Dtest-part (docs/TESTING.md -> \"CI\")");
@@ -736,7 +736,6 @@ fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .root_module = b.createModule(.{ .root_source_file = b.path("tests/stand_in/main.zig"), .target = target, .optimize = optimize }),
         .use_llvm = use_llvm,
     });
-    exe.root_module.addAnonymousImport("exit_code", .{ .root_source_file = b.path("src/util/exit_code.zig") });
     const place = b.addOptions();
     place.addOptionPath("exe", exe.getEmittedBin());
     return place;

@@ -37,7 +37,6 @@ const player_options = @import("../runtime/player_options.zig");
 const player_settings = @import("../runtime/player_settings.zig");
 const read_aloud_ops = @import("read_aloud_ops.zig");
 const save_ops = @import("save_ops.zig");
-const staged_file = @import("../util/staged_file.zig");
 const touch_layout = @import("../project/touch_layout.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -246,7 +245,7 @@ fn store(self: *Session) !void {
 /// Written beside the file and then put in its place, so whoever reads it has
 /// the whole of one or of the other.
 fn putInPlace(io: std.Io, file: []const u8, text: []const u8) !void {
-    var staged = try staged_file.create(.cwd(), io, file, .{ .replace = true, .make_path = true });
+    var staged = try std.Io.Dir.cwd().createFileAtomic(io, file, .{ .replace = true, .make_path = true });
     defer staged.deinit(io);
     var writer = staged.file.writer(io, &.{});
     writer.interface.writeAll(text) catch |err| return writer.err orelse err;

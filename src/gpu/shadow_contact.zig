@@ -77,7 +77,9 @@ pub const ContactPass = struct {
     queue: wgpu.WGPUQueue,
     /// For the picture as it is shown, and for one with light in it still.
     layouts: [2]wgpu.WGPUBindGroupLayout,
-    pipelines: [2]wgpu.WGPURenderPipeline,
+    /// The same two, first for frames without light probes, then for those with
+    /// them (docs/RENDERING.md → "Bounced light"), and either once there is one.
+    pipelines: [2]?[2]wgpu.WGPURenderPipeline = @splat(null),
     buffer: wgpu.WGPUBuffer,
     color_format: wgpu.WGPUTextureFormat,
     picture: ?Picture = null,
@@ -90,9 +92,7 @@ pub const ContactPass = struct {
         reach: f32,
     };
 
-    pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, color_format: wgpu.WGPUTextureFormat, scene_layout: wgpu.WGPUBindGroupLayout) ContactPass {
-        const module = forward.createShaderModule(device, "contact_shadows", source);
-        defer pipeline_share.releaseShaderModule(module);
+    pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, color_format: wgpu.WGPUTextureFormat) ContactPass {
         var entries: [3]wgpu.WGPUBindGroupLayoutEntry = @splat(std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry));
         entries[0].binding = 8;
         entries[0].visibility = wgpu.WGPUShaderStage_Fragment;
@@ -104,26 +104,37 @@ pub const ContactPass = struct {
         entries[2].visibility = wgpu.WGPUShaderStage_Fragment;
         entries[2].texture = .{ .sampleType = wgpu.WGPUTextureSampleType_UnfilterableFloat, .viewDimension = wgpu.WGPUTextureViewDimension_2D };
         var layouts: [2]wgpu.WGPUBindGroupLayout = undefined;
-        var pipelines: [2]wgpu.WGPURenderPipeline = undefined;
-        for (&layouts, &pipelines, [_]usize{ 3, 2 }, [_]bool{ false, true }) |*layout, *pipeline, count, hdr| {
+        for (&layouts, [_]usize{ 3, 2 }) |*layout, count| {
             layout.* = pipeline_share.bindGroupLayout(device, &.{ .label = label("contact_shadows"), .entryCount = count, .entries = &entries });
-            const groups = [_]wgpu.WGPUBindGroupLayout{ scene_layout, layout.* };
-            const pipeline_layout = pipeline_share.pipelineLayout(device, &.{ .label = label("contact_shadows"), .bindGroupLayoutCount = groups.len, .bindGroupLayouts = &groups });
-            defer pipeline_share.releasePipelineLayout(pipeline_layout);
-            pipeline.* = pipelineFor(device, module, pipeline_layout, if (hdr) post_pipeline.hdr_format else color_format, hdr);
         }
         return .{
             .device = device,
             .queue = queue,
             .layouts = layouts,
-            .pipelines = pipelines,
             .color_format = color_format,
             .buffer = wgpu.wgpuDeviceCreateBuffer(device, &.{ .label = label("contact_shadows"), .usage = wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, .size = @sizeOf(Frame) }),
         };
     }
 
+    /// Make what `render` draws with, for frames with light probes (`probes`) or
+    /// without, unless it is there.
+    pub fn ensure(self: *ContactPass, scene_layout: wgpu.WGPUBindGroupLayout, probes: bool) void {
+        const made = &self.pipelines[@intFromBool(probes)];
+        if (made.* != null) return;
+        const module = forward.createShaderModule(self.device, "contact_shadows", source);
+        defer pipeline_share.releaseShaderModule(module);
+        var pipelines: [2]wgpu.WGPURenderPipeline = undefined;
+        for (&pipelines, self.layouts, [_]bool{ false, true }) |*pipeline, layout, hdr| {
+            const groups = [_]wgpu.WGPUBindGroupLayout{ scene_layout, layout };
+            const pipeline_layout = pipeline_share.pipelineLayout(self.device, &.{ .label = label("contact_shadows"), .bindGroupLayoutCount = groups.len, .bindGroupLayouts = &groups });
+            defer pipeline_share.releasePipelineLayout(pipeline_layout);
+            pipeline.* = pipelineFor(self.device, module, pipeline_layout, if (hdr) post_pipeline.hdr_format else self.color_format, hdr, probes);
+        }
+        made.* = pipelines;
+    }
+
     pub fn deinit(self: *ContactPass) void {
-        for (self.pipelines) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        for (self.pipelines) |made| for (made orelse continue) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         for (self.layouts) |layout| pipeline_share.releaseBindGroupLayout(layout);
         self.letGo();
         wgpu.wgpuBufferRelease(self.buffer);
@@ -156,8 +167,9 @@ pub const ContactPass = struct {
     }
 
     /// Darken `target` by what `depth_view`, its own opaque depth, shows. Without
-    /// `hdr` it gets what is in `pictureView`, darkened.
-    pub fn render(self: *ContactPass, scene_group: wgpu.WGPUBindGroup, target: wgpu.WGPUTextureView, depth_view: wgpu.WGPUTextureView, view: *const View, width: u32, height: u32, hdr: bool) void {
+    /// `hdr` it gets what is in `pictureView`, darkened. After `ensure` for the same
+    /// `probes`.
+    pub fn render(self: *ContactPass, scene_group: wgpu.WGPUBindGroup, target: wgpu.WGPUTextureView, depth_view: wgpu.WGPUTextureView, view: *const View, width: u32, height: u32, hdr: bool, probes: bool) void {
         const frame = Frame.of(view, width, height);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.buffer, 0, &frame, @sizeOf(Frame));
         const entries = [_]wgpu.WGPUBindGroupEntry{
@@ -176,7 +188,7 @@ pub const ContactPass = struct {
             .storeOp = wgpu.WGPUStoreOp_Store,
         };
         const pass = passes.beginRender(encoder, &.{ .label = label("contact_shadows"), .colorAttachmentCount = 1, .colorAttachments = &attachment });
-        wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipelines[which]);
+        wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipelines[@intFromBool(probes)].?[which]);
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, scene_group, 0, null);
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, group, 0, null);
         wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
@@ -185,20 +197,21 @@ pub const ContactPass = struct {
     }
 };
 
-fn pipelineFor(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, layout: wgpu.WGPUPipelineLayout, format: wgpu.WGPUTextureFormat, hdr: bool) wgpu.WGPURenderPipeline {
+fn pipelineFor(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, layout: wgpu.WGPUPipelineLayout, format: wgpu.WGPUTextureFormat, hdr: bool, probes: bool) wgpu.WGPURenderPipeline {
     // What is there times what is written; its alpha stays.
     const blend = wgpu.WGPUBlendState{
         .color = .{ .srcFactor = wgpu.WGPUBlendFactor_Dst, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
         .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_Zero, .dstFactor = wgpu.WGPUBlendFactor_One, .operation = wgpu.WGPUBlendOperation_Add },
     };
     const target = wgpu.WGPUColorTargetState{ .format = format, .blend = if (hdr) &blend else null, .writeMask = wgpu.WGPUColorWriteMask_All };
+    const constants = forward.probeConstant(probes);
     return pipeline_share.renderPipeline(device, &.{
         .label = label("contact_shadows"),
         .layout = layout,
         .vertex = .{ .module = module, .entryPoint = label("vs_contact") },
         .primitive = .{ .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_None },
         .multisample = .{ .count = 1, .mask = 0xFFFFFFFF },
-        .fragment = &.{ .module = module, .entryPoint = label(if (hdr) "fs_contact_hdr" else "fs_contact"), .targetCount = 1, .targets = &target },
+        .fragment = &.{ .module = module, .entryPoint = label(if (hdr) "fs_contact_hdr" else "fs_contact"), .constantCount = constants.len, .constants = &constants, .targetCount = 1, .targets = &target },
     });
 }
 

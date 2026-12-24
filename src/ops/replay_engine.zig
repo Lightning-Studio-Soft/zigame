@@ -32,12 +32,12 @@ const files_mod = @import("../project/upgrade_files.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_release = @import("../package/engine_release.zig");
+const engine_start = @import("../package/engine_store_start.zig");
 const compiler = @import("../native/compiler.zig");
 const replay_file = @import("../harness/replay.zig");
 const output_file = @import("../harness/output_file.zig");
 const player_settings = @import("../runtime/player_settings.zig");
 const scratch_dir = @import("../util/scratch_dir.zig");
-const shell_word = @import("../util/shell_word.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
 const play = upgrade_ops.play;
@@ -170,9 +170,9 @@ pub fn drawnHere(session: *Session, arena: Allocator, dir: []const u8, path: []c
     const place: Place = try .of(session, arena);
     const choice = try choose(&place, arena, recorder, this_engine);
     const next = if (choice.engine) |engine|
-        try std.fmt.allocPrint(arena, ": `zigame run {f} --replay {f} --watch` plays it on {s}{s}", .{
-            shell_word.of(dir), shell_word.of(path),
-            engine.version,     try engine_versions_ops.inPlaceOf(arena, recorder, engine.version),
+        try std.fmt.allocPrint(arena, ": `zigame run {s} --replay {s} --watch` plays it on {s}{s}", .{
+            try engine_start.typed(arena, dir), try engine_start.typed(arena, path),
+            engine.version,                     try engine_versions_ops.inPlaceOf(arena, recorder, engine.version),
         })
     else if (choice.away.len > 0)
         try std.fmt.allocPrint(arena, ": {s}", .{choice.away})

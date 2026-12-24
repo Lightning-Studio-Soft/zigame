@@ -11,7 +11,6 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const headless = @import("../gpu/headless.zig");
 const asset_render_ops = @import("../ops/asset_render_ops.zig");
-const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -239,7 +238,7 @@ fn runAssetList(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         return exit_ok;
     }
     if (list.len == 0) {
-        try out.print("no assets in {s}/assets yet (`zigame asset {f} add <file>` brings one in)\n", .{ invocation.dir.?, shell_word.of(invocation.dir.?) });
+        try out.print("no assets in {s}/assets yet (`zigame asset {s} add <file>` brings one in)\n", .{ invocation.dir.?, invocation.dir.? });
         return exit_ok;
     }
     var unused: u32 = 0;

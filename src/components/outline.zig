@@ -55,5 +55,4 @@ pub const meta = component_meta.describe(Outline, .{
     .name = "Outline",
     .category = "Rendering",
     .description = "An inked line around the mesh (an inverted hull): a width in screen pixels, one colour, thinned by the vertex colours' alpha when asked.",
-    .also = "toon ink edge highlight border",
 }, &fields);

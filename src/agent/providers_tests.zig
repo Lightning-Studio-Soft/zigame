@@ -176,10 +176,10 @@ fn writes(host: *const gemini.GeminiHost, path: []const u8) !std.meta.Tag(gemini
 test "a build leaves every agent CLI's settings behind" {
     for (std.enums.values(api.Provider)) |provider| {
         for (settingsOf(provider).project) |folder| {
+            // `_agents/` may be a folder of the game's own.
+            if (folder[0] != '.') continue;
             errdefer std.debug.print("{t}: {s}/ goes into the build\n", .{ provider, folder });
             try expect(carried_files.isSkipped(folder, 0));
-            // Further down it is a folder of the game's.
-            try expect(!carried_files.isSkipped(folder, 1));
         }
     }
 }

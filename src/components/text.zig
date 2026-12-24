@@ -146,5 +146,4 @@ pub const meta = component_meta.describe(Text, .{
     .name = "Text",
     .category = "UI",
     .description = "Words on a screen, inside a box: wrapping, alignment, weight, outline and shadow. {name} shows a game variable and @key a line from strings.json.",
-    .also = "label caption title",
 }, &fields);

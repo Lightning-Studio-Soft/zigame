@@ -14,7 +14,6 @@ const voxel_ground_ops = @import("voxel_ground_ops.zig");
 const components = @import("../components/mod.zig");
 const physics = @import("../physics/physics.zig");
 const math = @import("../math/vec.zig");
-const steady_memory = @import("../util/steady_memory.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -403,7 +402,7 @@ const Drop = struct {
         const session = fixture.session;
         const simulation = session.physics.?;
         const world = &session.procgen.registry.get(fixture.land).?.world;
-        failing.* = .init(steady_memory.allocator, .{});
+        failing.* = .init(allocator, .{});
         _ = try world.truncateEdits(0);
         simulation.reset();
         voxel_ground_ops.forget(session);
@@ -426,13 +425,13 @@ const Drop = struct {
             if (step == steps) break;
             if (step == dug_before) _ = try world.edit(.{ .op = .dig, .center = pit, .radius = 5 });
             if (step == starved) {
-                failing.* = .init(steady_memory.allocator, .{ .fail_index = failures });
+                failing.* = .init(allocator, .{ .fail_index = failures, .resize_fail_index = 0 });
                 session.allocator = failing.allocator();
             }
             simulation.step(physics.fixed_dt);
             session.allocator = allocator;
             self.ran_out = self.ran_out or failing.has_induced_failure;
-            failing.* = .init(steady_memory.allocator, .{});
+            failing.* = .init(allocator, .{});
             simulation.writeBack(&session.world);
         }
         return self;
@@ -441,7 +440,7 @@ const Drop = struct {
 
 test "voxel_ground: what there is no memory to carry stays where it is, and goes on a step later" {
     // It outlives what was made with it.
-    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
     for ([_]bool{ false, true }) |seamless| {
         var fixture = try Fixture.init();
         defer fixture.deinit();
@@ -486,7 +485,7 @@ test "voxel_ground: what there is no memory to carry stays where it is, and goes
 }
 
 test "voxel_ground: a question there was no memory to answer is answered right the next time" {
-    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const session = fixture.session;
@@ -506,12 +505,12 @@ test "voxel_ground: a question there was no memory to answer is answered right t
             simulation.reset();
             voxel_ground_ops.forget(session);
             try expect(voxel_ground_ops.tick(session));
-            failing = .init(steady_memory.allocator, .{ .fail_index = failures });
+            failing = .init(allocator, .{ .fail_index = failures, .resize_fail_index = 0 });
             session.allocator = failing.allocator();
             _ = if (kind == 0) @intFromBool(simulation.raycast(eye, along, 300) != null) else simulation.overlapSphere(right.point, 1, .{}, &near);
             session.allocator = allocator;
             const ran_out = failing.has_induced_failure;
-            failing = .init(steady_memory.allocator, .{});
+            failing = .init(allocator, .{});
             const found = simulation.raycast(eye, along, 300) orelse return error.TestUnexpectedResult;
             try expectEqual(right.distance, found.distance);
             try expectEqual(@as(usize, 1), simulation.overlapSphere(right.point, 1, .{}, &near));

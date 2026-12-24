@@ -403,6 +403,10 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // The trees rays are traced through, and a mesh packed for them: pure, and
+    // only the traced scene (not in this tier) uses them.
+    _ = @import("gpu/trace_bvh.zig");
+    _ = @import("gpu/trace_mesh.zig");
     // A kept texture, level by level: pure, and only the texture cook reads it.
     _ = @import("assets/level_file.zig");
     // Which levels of which textures are held: pure, for the texture stream.
@@ -515,8 +519,6 @@ test {
     _ = @import("project/texture_check.zig");
     _ = @import("image/picture_head.zig");
     _ = @import("project/carried_files.zig");
-    _ = @import("project/private_files.zig");
-    _ = @import("project/history_keys_check.zig");
     _ = @import("project/download_check.zig");
     _ = @import("assets/gltf_lights.zig");
     _ = @import("assets/converted_import.zig");
@@ -546,12 +548,6 @@ test {
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
     _ = @import("util/held_file.zig");
-    _ = @import("util/shell_word.zig");
-    _ = @import("util/exit_code.zig");
-    // A Mac's Finder starts a program with room for 256 open files.
-    _ = @import("util/open_file_limit.zig");
-    // A list or a setting that two zigames write at the same moment.
-    _ = @import("util/whole_file.zig");
     // An HTTP body that stops in the middle is an error, not the program's end.
     _ = @import("util/http_fetch.zig");
     // A child of the shared blocking Io inherits the process's environment.
@@ -562,12 +558,6 @@ test {
     _ = @import("util/repo_template_tests.zig");
     // A copy that cannot be written fails with why; std's copyFile panicked.
     _ = @import("util/copy_file_tests.zig");
-    // A walk through folders that stops early closes the ones it was in.
-    _ = @import("util/folder_walk.zig");
-    // A file that can't be made beside the one it replaces closes the folder.
-    _ = @import("util/staged_file.zig");
-    // A lock that two zigames make at the same moment is there for both.
-    _ = @import("util/shared_file.zig");
     // A test that makes allocations fail counts the same ones on every run.
     _ = @import("util/steady_memory_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.
@@ -660,7 +650,6 @@ test {
     _ = @import("ui/subtitle_box.zig");
     _ = @import("ecs/entity_ref.zig");
     _ = @import("ecs/sparse_index.zig");
-    _ = @import("editor/list_find.zig");
     _ = @import("net/client_actions.zig");
     _ = @import("net/host_actions.zig");
     _ = @import("net/shelf.zig");
@@ -694,7 +683,6 @@ test {
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
     _ = @import("history/left_out.zig");
-    _ = @import("history/beginning.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
     _ = @import("video/avi.zig");
