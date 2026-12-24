@@ -8,6 +8,7 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const upgrade_ops = @import("../ops/upgrade_ops.zig");
 const upgrade = @import("../project/upgrade.zig");
+const shell_word = @import("../util/shell_word.zig");
 const command_session = @import("command_session.zig");
 
 const Invocation = args_mod.Invocation;
@@ -41,7 +42,7 @@ pub fn runWith(arena: std.mem.Allocator, io: std.Io, session: *Session, invocati
             const taken = try steps.act(.{ .action = .take });
             if (!invocation.json) {
                 try out.print("{s}\n", .{taken.note});
-                if (std.mem.eql(u8, taken.state, "taken")) try out.print("Undo it with `zigame undo {s}`.\n", .{invocation.dir.?});
+                if (std.mem.eql(u8, taken.state, "taken")) try out.print("Undo it with `zigame undo {f}`.\n", .{shell_word.of(invocation.dir.?)});
                 try out.flush();
                 return if (std.mem.eql(u8, taken.state, "taken")) exit_ok else exit_failure;
             }
@@ -75,10 +76,22 @@ const Steps = struct {
     }
 };
 
-/// Print `answer` (JSON or words) and choose the exit code: 1 for a refusal
-/// or a try that failed.
+/// Whether the command did what it was asked to do.
+fn isDone(state: []const u8, action: api.UpgradeAction) bool {
+    if (std.mem.eql(u8, state, "refused") or std.mem.eql(u8, state, "failed")) return false;
+    return switch (action) {
+        // With no try to go on from, nothing is written and nothing is played.
+        .take => std.mem.eql(u8, state, "taken"),
+        .again => !std.mem.eql(u8, state, "none"),
+        .start, .report, .leave => true,
+    };
+}
+
+/// Print `answer` (JSON or words) and choose the exit code: 1 for a refusal,
+/// a try that failed, and a step that had no try to go on from.
 fn finish(arena: std.mem.Allocator, answer: upgrade_ops.Answer, invocation: Invocation, out: *Writer) !u8 {
-    const good = !std.mem.eql(u8, answer.state, "refused") and !std.mem.eql(u8, answer.state, "failed");
+    const action = invocation.upgrade_action orelse .start;
+    const good = isDone(answer.state, action);
     if (invocation.json) {
         try out.print("{s}\n", .{try upgrade_ops.answerJson(arena, answer)});
         return if (good) exit_ok else exit_failure;
@@ -86,8 +99,8 @@ fn finish(arena: std.mem.Allocator, answer: upgrade_ops.Answer, invocation: Invo
     if (answer.report != null) {
         try writeReport(answer, out);
         if (std.mem.eql(u8, answer.state, "reported")) {
-            const dir = invocation.dir.?;
-            try out.print("Take it: `zigame upgrade {s} take`. Leave it: `zigame upgrade {s} leave`. Fix the copy, then `zigame upgrade {s} again`.\n", .{ dir, dir, dir });
+            const dir = shell_word.of(invocation.dir.?);
+            try out.print("Take it: `zigame upgrade {f} take`. Leave it: `zigame upgrade {f} leave`. Fix the copy, then `zigame upgrade {f} again`.\n", .{ dir, dir, dir });
         }
     } else {
         try out.print("{s}{s}\n", .{ if (good) "" else "zigame: ", answer.note });
@@ -102,8 +115,8 @@ fn finish(arena: std.mem.Allocator, answer: upgrade_ops.Answer, invocation: Invo
 fn writeNext(answer: upgrade_ops.Answer, invocation: Invocation, out: *Writer) !void {
     try out.writeAll("The project is as it was. ");
     if (answer.copy.len == 0 and (invocation.upgrade_action orelse .start) == .start) return out.writeAll("Once that is seen to, give the same command again.\n");
-    const dir = invocation.dir.?;
-    try out.print("Try again: `zigame upgrade {s} again`. Leave it: `zigame upgrade {s} leave`.\n", .{ dir, dir });
+    const dir = shell_word.of(invocation.dir.?);
+    try out.print("Try again: `zigame upgrade {f} again`. Leave it: `zigame upgrade {f} leave`.\n", .{ dir, dir });
 }
 
 fn writeReport(answer: upgrade_ops.Answer, out: *Writer) !void {

@@ -662,6 +662,7 @@ const ToolName = enum {
     get_debug_draw,
     set_debug_draw,
     history,
+    start_history,
     plan_rollback,
     save_version,
     list_versions,
@@ -1178,6 +1179,7 @@ fn callTool(
         .get_debug_draw => try settings_tools.getDebugDraw(ctx, out),
         .set_debug_draw => try settings_tools.setDebugDraw(ctx, args, out),
         .history => try history_tools.history(ctx, args, out),
+        .start_history => try history_tools.startHistory(ctx, out),
         .plan_rollback => try history_tools.planRollback(ctx, args, out),
         .save_version => try history_tools.saveVersion(ctx, args, out),
         .list_versions => try history_tools.listVersions(ctx, out),
@@ -1238,7 +1240,7 @@ pub fn describeOpsError(err: api.Error) []const u8 {
 pub fn describeHistoryError(err: api.HistoryError) []const u8 {
     return switch (err) {
         error.NotAProject => "NotAProject: the folder has no project.json, so there is no history here",
-        error.NotARepository => "NotARepository: the project is not the root of its own git repository, so there is no checkpoint history",
+        error.NotARepository => "NotARepository: this project has no checkpoint history yet; start_history begins one, when the person wants it",
         error.DetachedHead => "DetachedHead: HEAD is not on a branch; nothing is safe to do until it is",
         error.OperationInProgress => "OperationInProgress: a merge, rebase, revert, cherry-pick or bisect is half-finished; finish or abort it first",
         error.DeletedChoiceRequired => "DeletedChoiceRequired: files would be deleted and only a human may choose (delete or keep aside)",
@@ -1248,6 +1250,7 @@ pub fn describeHistoryError(err: api.HistoryError) []const u8 {
         error.AlreadyAtLatest => "AlreadyAtLatest: nothing was rolled back, so there is nothing to return to",
         error.NotOnFork => "NotOnFork: the fork has to be checked out first, which is the person's action",
         error.UncommittedChanges => "UncommittedChanges: the project has uncommitted work this cannot step around",
+        error.EnvInTheWay => "EnvInTheWay: a .env that no checkpoint holds would be written over; the person has to move it out of the project first (see logs)",
         error.TreeNotClean => "TreeNotClean: the write finished but left the tree dirty (see logs)",
         error.PlayInProgress => "PlayInProgress: the game is playing and this rewrites files under it; stop first",
         else => |narrow| describeOpsError(@errorCast(narrow)),

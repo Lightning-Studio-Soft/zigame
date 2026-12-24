@@ -23,6 +23,7 @@
 //! ```
 const std = @import("std");
 const blocking_io = @import("util/blocking_io.zig");
+const open_file_limit = @import("util/open_file_limit.zig");
 
 /// Validates that a type satisfies the Game interface at comptime.
 pub fn assertGameInterface(comptime T: type) void {
@@ -43,6 +44,7 @@ pub fn assertGameInterface(comptime T: type) void {
 /// runs headless (servers, tools).
 pub fn run(comptime GameType: type) !void {
     assertGameInterface(GameType);
+    open_file_limit.raise();
 
     const allocator = std.heap.smp_allocator;
 

@@ -28,7 +28,7 @@ test "carried files: the largest first, two alike by name, and nothing of the wo
     // measurements beside a recording.
     try write(&tmp, "data/engine.perf.json", 20);
     // None of these ships, however large.
-    for ([_][]const u8{ "dist/My Game/game", ".zigame/cooked/a.png", ".git/objects/ab", "assets/hero.blend", "studio.pfx", "bug.replay.perf.json", "AGENTS.md" }) |path| try write(&tmp, path, 90_000);
+    for ([_][]const u8{ "dist/My Game/game", ".zigame/cooked/a.png", ".git/objects/ab", "assets/hero.blend", "studio.pfx", "bug.replay.perf.json", "AGENTS.md", ".env", "server/.env.local" }) |path| try write(&tmp, path, 90_000);
 
     const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
     const files = try carried_files.list(arena, testing.io, root);

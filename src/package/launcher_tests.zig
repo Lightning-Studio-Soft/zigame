@@ -136,6 +136,66 @@ test "a launch file that is not ours is a box, never the editor" {
     try expect(std.mem.indexOf(u8, recorder.message(), "zigame-launch.json cannot be used (NotALaunchFile)") != null);
 }
 
+test "a game's file that says nothing of its game is told, and never opens the editor" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const Case = struct { name: []const u8, there: bool = true, updated: bool = false, engine: bool = false };
+    for ([_]Case{
+        // Nobody can read it: a virus scanner has it, or took it away.
+        .{ .name = "Moon Run.exe", .there = false },
+        // The update that was put in its place carries no game.
+        .{ .name = "Sun Run.exe", .updated = true },
+        // The engine is the engine all the same, and with another name too.
+        .{ .name = "zigame-1.1.0.exe", .there = false, .engine = true },
+        .{ .name = "my engine.exe", .engine = true },
+    }) |case| {
+        errdefer std.debug.print("with {s}\n", .{case.name});
+        const exe = try sandbox.sub(case.name);
+        defer allocator.free(exe);
+        if (case.there) try support.writeMinimalPe(allocator, io, exe);
+        var recorder = launcher.Recorder{};
+        var output: std.Io.Writer.Allocating = .init(allocator);
+        defer output.deinit();
+        const started = try launcher.start(.{
+            .allocator = allocator,
+            .io = io,
+            .exe_path = exe,
+            .games = sandbox.path(),
+            .updated = case.updated,
+            .teller = .{ .out = &output.writer, .notice = recorder.notice(), .interactive = true },
+        });
+        try expectEqual(@as(std.meta.Tag(launcher.Start), if (case.engine) .engine else .refused), std.meta.activeTag(started));
+        try expectEqual(@as(usize, if (case.engine) 0 else 1), recorder.count);
+        if (case.engine) continue;
+        try expectEqualStrings(case.name[0 .. case.name.len - ".exe".len], recorder.title());
+        try expect(std.mem.indexOf(u8, recorder.message(), "This game's file cannot be used.") != null);
+    }
+}
+
+test "a folder bundle whose launcher cannot be read plays all the same" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var built = try sandbox.folderBundle();
+    defer built.deinit();
+    const exe = try std.fs.path.join(allocator, &.{ built.root, built.executable_name });
+    defer allocator.free(exe);
+    try std.Io.Dir.cwd().deleteFile(io, exe);
+
+    var recorder = launcher.Recorder{};
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    defer output.deinit();
+    var started = try launcher.start(.{
+        .allocator = allocator,
+        .io = io,
+        .exe_path = exe,
+        .games = built.root,
+        .teller = .{ .out = &output.writer, .notice = recorder.notice(), .interactive = true },
+    });
+    try expect(started == .play);
+    started.play.deinit(allocator);
+    try expectEqual(@as(usize, 0), recorder.count);
+}
+
 test "a folder bundle whose game folder was left behind names what is missing" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
@@ -285,6 +345,63 @@ fn damagePayload(single: []const u8) !void {
     try expectEqual(@as(usize, 1), try file.readPositionalAll(io, &byte, at));
     byte[0] ^= 0xFF;
     try file.writePositionalAll(io, &byte, at);
+}
+
+test "a one-file game that lost an unpacked file says so once, opens no editor, and the next start unpacks it again beside a copy that plays" {
+    const Case = struct { lost: []const u8, damaged: ?[]const u8 = null };
+    for ([_]Case{
+        .{ .lost = launch.file_name },
+        .{ .lost = launch.file_name, .damaged = "{" },
+        .{ .lost = "game" ++ std.fs.path.sep_str ++ "project.json" },
+    }) |case| for ([_]bool{ false, true }) |still_plays| {
+        errdefer std.debug.print("without {s} (damaged: {}), a copy still plays: {}\n", .{ case.lost, case.damaged != null, still_plays });
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        const single = try sandbox.singleFile();
+        defer allocator.free(single);
+        const games = try sandbox.sub("games");
+        defer allocator.free(games);
+        var recorder = launcher.Recorder{};
+        var output: std.Io.Writer.Allocating = .init(allocator);
+        defer output.deinit();
+        const options: launcher.StartOptions = .{
+            .allocator = allocator,
+            .io = io,
+            .exe_path = single,
+            .games = games,
+            .teller = .{ .out = &output.writer, .notice = recorder.notice(), .interactive = true },
+        };
+        var first = try launcher.start(options);
+        try expect(first == .play);
+        const dir = try allocator.dupe(u8, first.play.found.dir);
+        defer allocator.free(dir);
+        defer if (still_plays) first.play.deinit(allocator);
+        if (!still_plays) first.play.deinit(allocator);
+        var folder = try std.Io.Dir.cwd().openDir(io, dir, .{});
+        defer folder.close(io);
+        // What the copy that plays has written: the next start deletes nothing in there.
+        try folder.writeFile(io, .{ .sub_path = "its-own.txt", .data = "" });
+        if (case.damaged) |text| try folder.writeFile(io, .{ .sub_path = case.lost, .data = text }) else try folder.deleteFile(io, case.lost);
+
+        var second = try launcher.start(options);
+        defer if (second == .play) second.play.deinit(allocator);
+        try expect(second == .refused);
+        try expectEqual(@as(usize, 1), recorder.count);
+        try expectEqualStrings("My Game", recorder.title());
+        try expect(std.mem.endsWith(u8, recorder.message(), "Start the game again: it unpacks them once more."));
+
+        var third = try launcher.start(options);
+        defer if (third == .play) third.play.deinit(allocator);
+        try expect(third == .play);
+        try expectEqualStrings(dir, third.play.found.dir);
+        try expectEqual(@as(usize, 1), recorder.count);
+        try expect(Sandbox.has(dir, &.{"its-own.txt"}));
+        // Whole again, so the one after it unpacks nothing.
+        var fourth = try launcher.start(options);
+        defer if (fourth == .play) fourth.play.deinit(allocator);
+        try expect(fourth == .play);
+        try expect(!fourth.play.unpacked.?.extracted);
+    };
 }
 
 /// A temp directory with its absolute path, a "My Game" project and a

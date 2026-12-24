@@ -610,6 +610,9 @@ pub const Fitted = struct {
     width: f32,
     /// It never gets taller than this, nor than the window: the list scrolls.
     most: f32 = dvui.max_float_safe,
+    /// It stays as tall as it was, whatever is in it: a search narrows its list,
+    /// and nothing jumps while somebody types.
+    still: bool = false,
 };
 
 /// What `fittedSheetRect` gave a sheet in the last frame.
@@ -634,7 +637,7 @@ pub fn fittedSheetRect(free: dvui.Rect, fitted: Fitted) dvui.Rect {
         hidden.y -= 2 * (free.y + free.h);
         return hidden;
     };
-    const height = if (placed != null and ds.anim.inert()) placed.?.height else asked;
+    const height = if (placed != null and (fitted.still or ds.anim.inert())) placed.?.height else asked;
     var rect = sheetRect(free, fitted.width, height);
     if (placed) |last| if (last.room == free.h) {
         const margin = layout.snap(ds.tokens.current.space_md);
@@ -1648,7 +1651,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // The ops make their own checkpoint: nothing to record here.
-            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = sound_sheet_mod.sheet_tag, .list = sound_sheet_mod.list_tag, .width = 704, .most = 640 }))) {
+            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = sound_sheet_mod.sheet_tag, .list = sound_sheet_mod.list_tag, .width = 704 }))) {
                 .none => {},
                 .close => self.sound_sheet.open = false,
             }

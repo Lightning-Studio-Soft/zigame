@@ -9,6 +9,8 @@ const commands = @import("commands.zig");
 const package = @import("../package/package.zig");
 const project_mod = @import("../project/project.zig");
 const standalone = @import("../runtime/standalone.zig");
+const held_file = @import("../util/held_file.zig");
+const exit_code = @import("../util/exit_code.zig");
 
 const Allocator = std.mem.Allocator;
 const Invocation = args_mod.Invocation;
@@ -36,17 +38,69 @@ pub fn isLauncherInvocation(invocation: Invocation) bool {
 /// neither is there — the plain `zigame` binary, which then carries on as the
 /// CLI and the editor.
 pub fn runLaunchedGame(init: std.process.Init, invocation: Invocation, out: *Writer) !?u8 {
-    // The updater's step 1, "before anything else" (`update.zig`): swap in a
-    // build staged by a *previous* run, and sweep the `.old` a swap before
-    // that left behind. This targets wherever the running executable itself
-    // sits — the same place regardless of `--single-file` (its unpack folder,
-    // below, is a different location the game plays FROM, not the exe's own).
+    return launch(.{
+        .allocator = init.gpa,
+        .io = init.io,
+        .given = try init.minimal.args.toSlice(init.arena.allocator()),
+        .teller = launcherTeller(invocation, out),
+    }, Machine{ .init = init, .invocation = invocation });
+}
+
+/// What `launch` starts from.
+pub const Launch = struct {
+    allocator: Allocator,
+    io: std.Io,
+    /// The arguments this process has.
+    given: []const []const u8,
+    teller: package.launcher.Teller,
+    /// The program, and where a game of one file is unpacked: null for this one
+    /// and this machine's own place (`launcher.StartOptions`). A test names both.
+    exe_path: ?[]const u8 = null,
+    games: ?[]const u8 = null,
+};
+
+/// What `launch` does to this machine, behind one door for its tests.
+const Machine = struct {
+    init: std.process.Init,
+    invocation: Invocation,
+
+    /// Another program, in this one's place (`playSwapped`).
+    pub fn start(self: Machine, argv: []const []const u8) anyerror!u8 {
+        return (Starter{ .io = self.init.io }).start(argv);
+    }
+
+    /// From here on this process is the game.
+    pub fn becomeTheGame(_: Machine) void {
+        // A shipped game does not narrate its frame loop to a console.
+        package.console_log.setStderrLevel(.warn);
+        // …and it does not write into its own bundle either: from here on every
+        // project this process opens is read-only.
+        project_mod.setSideFilesDefault(false);
+    }
+
+    pub fn check(_: Machine, home: package.update.Home, config: *const package.launch.Config) void {
+        startUpdateCheck(home, config);
+    }
+
+    pub fn play(self: Machine, found: *const package.launch.Found) anyerror!void {
+        _ = try standalone.runLaunched(self.init.gpa, self.init.io, found, .{
+            .headless = self.invocation.headless,
+            .seconds = self.invocation.seconds,
+        });
+    }
+};
+
+/// `runLaunchedGame`, whose program is started and played by `machine`.
+pub fn launch(options: Launch, machine: anytype) !?u8 {
+    // This targets wherever the running executable itself sits — the same place
+    // regardless of `--single-file` (its unpack folder, below, is a different
+    // location the game plays FROM, not the exe's own).
     var exe_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    if (currentExecutable(init.io, &exe_path_buffer)) |exe| {
-        const swap = package.update.applyPendingIn(init.gpa, init.io, exe.dir, exe.name);
-        package.update.sweepIn(init.gpa, init.io, exe.dir, exe.name);
-        const given = try init.minimal.args.toSlice(init.arena.allocator());
-        if (playSwapped(init.gpa, swap, exe.path, given, Starter{ .io = init.io })) |code| return code;
+    const exe: ?Program = if (options.exe_path) |path| .at(path) else currentExecutable(options.io, &exe_path_buffer);
+    var swap: package.update.Swap = .{};
+    if (exe) |program| {
+        swap = package.update.applyPendingIn(options.allocator, options.io, program.dir, program.name);
+        if (playUpdate(options.allocator, options.io, swap, program.path, options.given, machine)) |code| return code;
     }
 
     // The single file unpacked, or the launch file found — and every way that
@@ -55,31 +109,33 @@ pub fn runLaunchedGame(init: std.process.Init, invocation: Invocation, out: *Wri
     // through to the editor: a line on stdout and, unless headless, a message
     // box titled with the game's name, since a GUI launcher has no console
     // (`package/launcher.zig`, docs/PACKAGING.md -> "When a game cannot start").
-    const teller = launcherTeller(invocation, out);
-    var started = try package.launcher.start(.{ .allocator = init.gpa, .io = init.io, .teller = teller });
+    const teller = options.teller;
+    var started = try package.launcher.start(.{
+        .allocator = options.allocator,
+        .io = options.io,
+        .teller = teller,
+        .exe_path = options.exe_path,
+        .games = options.games,
+        .updated = swap.swapped,
+    });
     const play = switch (started) {
         .engine => return null,
         .refused => return exit_failure,
         .play => |*ready| ready,
     };
-    defer play.deinit(init.gpa);
+    defer play.deinit(options.allocator);
     const found = &play.found;
-
-    // A shipped game does not narrate its frame loop to a console.
-    package.console_log.setStderrLevel(.warn);
-    // …and it does not write into its own bundle either: from here on every
-    // project this process opens is read-only.
-    project_mod.setSideFilesDefault(false);
+    machine.becomeTheGame();
 
     // The updater's step 2, "beside" play, never before it (`update.zig`): a
     // launch file with no `update` block never touches this at all.
-    if (currentExecutable(init.io, &exe_path_buffer)) |exe| startUpdateCheck(exe.dir, found.config());
+    if (exe) |program| {
+        machine.check(.{ .exe_dir = program.dir, .one_file = if (play.unpacked != null) program.name else "" }, found.config());
+        tellKeptOut(teller, play.title(), program.path, swap);
+    }
 
-    out.flush() catch {};
-    _ = standalone.runLaunched(init.gpa, init.io, found, .{
-        .headless = invocation.headless,
-        .seconds = invocation.seconds,
-    }) catch |err| {
+    teller.out.flush() catch {};
+    machine.play(found) catch |err| {
         const title = play.title();
         switch (err) {
             error.NotAProject, error.FileNotFound, error.NotDir => teller.refuse(title, "This game's files are missing: {s} names {s}, which cannot be opened ({s}). Keep the game's files together, or download it again.", .{ package.launch.file_name, found.project_dir, @errorName(err) }),
@@ -90,6 +146,27 @@ pub fn runLaunchedGame(init: std.process.Init, invocation: Invocation, out: *Wri
         return exit_failure;
     };
     return exit_ok;
+}
+
+/// Tell the player of a version that is downloaded and that something beside their
+/// game keeps out (`Swap.in_the_way`): nobody looks into the log, and they would
+/// play the old one for ever.
+pub fn tellKeptOut(teller: package.launcher.Teller, title: []const u8, program: []const u8, swap: package.update.Swap) void {
+    const name = swap.in_the_way orelse return;
+    const file = std.fs.path.basename(program);
+    teller.tell(title, "Version {s} of this game is downloaded, but cannot be put in place: \"{s}\" in {s} is in its way, and may belong to something else. Move {s} into a folder of its own and start it there: then it updates itself. Until then you play the version you have.", .{ swap.version(), name, std.fs.path.dirname(program) orelse ".", file });
+}
+
+/// After `applyPendingIn`: let the version it put in place play (`playSwapped`)
+/// and return its exit code. Null when this process plays: there was none, and
+/// what the last swap left behind is swept, or its program does not start, and
+/// the one before it is back in its place.
+pub fn playUpdate(allocator: Allocator, io: std.Io, swap: package.update.Swap, program: []const u8, given: []const []const u8, starter: anytype) ?u8 {
+    if (playSwapped(allocator, swap, program, given, starter)) |code| return code;
+    const dir = std.fs.path.dirname(program) orelse program;
+    const name = std.fs.path.basename(program);
+    if (swap.swapped and swap.settled) package.update.takeBack(allocator, io, dir, name, swap) else package.update.sweepIn(allocator, io, dir, name);
+    return null;
 }
 
 /// After a swap this process is the old version's program, and the game beside
@@ -105,7 +182,7 @@ pub fn playSwapped(allocator: Allocator, swap: package.update.Swap, program: []c
     argv[0] = program;
     if (given.len > 1) @memcpy(argv[1..], given[1..]);
     return starter.start(argv) catch |err| {
-        std.log.scoped(.update).warn("{s} was not started ({s}); the old program plays the new version this once", .{ program, @errorName(err) });
+        std.log.scoped(.update).warn("{s} was not started ({s}); the program before it plays", .{ program, @errorName(err) });
         return null;
     };
 }
@@ -118,13 +195,12 @@ const Starter = struct {
 
     fn start(self: Starter, argv: []const []const u8) anyerror!u8 {
         if (std.process.can_replace) return std.process.replace(self.io, .{ .argv = argv });
-        var child = try child_run.start(self.io, .{ .argv = argv });
-        // It plays now: whatever happens to the wait, this process does not play too.
-        const term = child.wait(self.io) catch return exit_failure;
-        return switch (term) {
-            .exited => |code| code,
-            else => exit_failure,
+        var tries: held_file.Tries = .{};
+        var child = while (true) {
+            break child_run.start(self.io, .{ .argv = argv }) catch |err| if (tries.again(self.io, err)) continue else return err;
         };
+        // It plays now: whatever happens to the wait, this process does not play too.
+        return exit_code.own(exit_code.wait(self.io, &child) catch return exit_failure);
     }
 };
 
@@ -135,6 +211,17 @@ pub fn launcherTeller(invocation: Invocation, out: *Writer) package.launcher.Tel
     return .{ .out = out, .interactive = !invocation.headless };
 }
 
+/// A program's path, the folder it is in and its file name there.
+pub const Program = struct {
+    path: []const u8,
+    dir: []const u8,
+    name: []const u8,
+
+    fn at(path: []const u8) Program {
+        return .{ .path = path, .dir = std.fs.path.dirname(path) orelse path, .name = std.fs.path.basename(path) };
+    }
+};
+
 /// The running executable's own directory and file name (borrowed from
 /// `buffer`) — where an update gets swapped in, independent of
 /// `--single-file`'s separate unpack folder (`package.single_file.
@@ -142,10 +229,9 @@ pub fn launcherTeller(invocation: Invocation, out: *Writer) package.launcher.Tel
 /// executable ITSELF sits, which is what a swap renames). Null when the OS
 /// will not say (`ExePathUnavailable`); the updater is then simply skipped,
 /// never a reason to refuse to play.
-pub fn currentExecutable(io: std.Io, buffer: *[std.Io.Dir.max_path_bytes]u8) ?struct { path: []const u8, dir: []const u8, name: []const u8 } {
+pub fn currentExecutable(io: std.Io, buffer: *[std.Io.Dir.max_path_bytes]u8) ?Program {
     const length = std.process.executablePath(io, buffer) catch return null;
-    const path = buffer[0..length];
-    return .{ .path = path, .dir = std.fs.path.dirname(path) orelse path, .name = std.fs.path.basename(path) };
+    return .at(buffer[0..length]);
 }
 
 /// Best-effort background update check + stage (`update.zig`'s "2. play"):
@@ -172,9 +258,9 @@ pub fn currentExecutable(io: std.Io, buffer: *[std.Io.Dir.max_path_bytes]u8) ?st
 /// (that one logged), and otherwise `runForLaunch`, which verifies the
 /// manifest's signature before anything is downloaded. The worker used to call
 /// `update.run` with an empty key turned into null, which checked NOTHING.
-fn startUpdateCheck(exe_dir: []const u8, config: *const package.launch.Config) void {
+fn startUpdateCheck(home: package.update.Home, config: *const package.launch.Config) void {
     const allocator = std.heap.page_allocator;
-    const job = (package.update.LaunchCheck.init(allocator, exe_dir, config) catch return) orelse return;
+    const job = (package.update.LaunchCheck.init(allocator, home, config) catch return) orelse return;
     const worker = allocator.create(UpdateCheckWorker) catch {
         var unused = job;
         unused.deinit(allocator);
@@ -253,7 +339,7 @@ pub fn runUpdateCheck(init: std.process.Init, invocation: Invocation, out: *Writ
     try out.flush();
 
     var fetcher = package.update.HttpFetcher{ .allocator = init.gpa, .io = init.io };
-    const outcome = package.update.runForLaunch(init.gpa, init.io, fetcher.fetcher(), dir, config);
+    const outcome = package.update.runForLaunch(init.gpa, init.io, fetcher.fetcher(), .{ .exe_dir = dir }, config);
     try out.print("{s}\n", .{outcome.describe()});
     return exit_ok;
 }

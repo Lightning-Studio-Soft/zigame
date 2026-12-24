@@ -33,7 +33,8 @@
 //!   tool asks. Never a crash.
 //! - Paths compare the way `editor/recent.zig` compares them (case-insensitively
 //!   on Windows, either separator).
-//! - Writes are atomic (`permissions.json.tmp`, then a rename).
+//! - Writes are whole, and two zigames that write at the same moment both keep
+//!   what they added (`util/whole_file.zig`).
 //! - **A test build never touches the person's own file**: `filePath` answers
 //!   null in one, unless `override_variable` names a file.
 //!
@@ -45,6 +46,7 @@ const builtin = @import("builtin");
 
 const Allocator = std.mem.Allocator;
 const tool_table = @import("../ops/api/tool_table.zig");
+const whole_file = @import("../util/whole_file.zig");
 const log = @import("../util/log.zig").scoped(.permissions);
 const is_windows = builtin.os.tag == .windows;
 
@@ -668,13 +670,41 @@ fn isDigestText(text: []const u8) bool {
 /// Read the store at `path`. Missing reads as empty; unreadable or corrupt
 /// as empty with a log line.
 pub fn loadFile(allocator: Allocator, io: std.Io, path: []const u8) Store {
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes)) catch |err| {
-        if (err != error.FileNotFound) log.warn("{s} not read ({s}); nothing is always allowed", .{ path, @errorName(err) });
+    return loadToChange(allocator, io, path) catch |err| {
+        log.warn("{s} not read ({s}); nothing is always allowed", .{ path, @errorName(err) });
         return Store.init(allocator);
     };
+}
+
+/// `loadFile` for one that is written back: a store that is there and cannot be
+/// read now is an error, so an empty one never takes its place.
+fn loadToChange(allocator: Allocator, io: std.Io, path: []const u8) !Store {
+    const read = whole_file.read(allocator, io, path, max_file_bytes) catch |err| switch (err) {
+        error.StreamTooLong => null, // No store of ours.
+        else => return err,
+    };
+    const bytes = read orelse return Store.init(allocator);
     defer allocator.free(bytes);
     return decode(allocator, bytes);
 }
+
+/// The store in the file at `path`, to change and write back in this program's
+/// turn: what another one allowed or denied until then stays in it.
+const Change = struct {
+    turn: whole_file.Turn,
+    store: Store,
+
+    fn begin(allocator: Allocator, io: std.Io, path: []const u8) !Change {
+        var turn: whole_file.Turn = .take(io, path);
+        errdefer turn.end(io);
+        return .{ .turn = turn, .store = try loadToChange(allocator, io, path) };
+    }
+
+    fn end(self: *Change, io: std.Io) void {
+        self.store.deinit();
+        self.turn.end(io);
+    }
+};
 
 /// **How many times this process has written a store**: a running
 /// agent compares it with what it last saw, so a change made in the editor —
@@ -688,18 +718,12 @@ pub fn generation() u32 {
     return saves.load(.acquire);
 }
 
-/// Write the store to `path` atomically, creating its folder.
+/// Write the store to `path` whole, creating its folder.
 pub fn saveFile(store: *const Store, allocator: Allocator, io: std.Io, path: []const u8) !void {
     const json = try store.encode(allocator);
     defer allocator.free(json);
     if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
-    const temp = try std.mem.concat(allocator, u8, &.{ path, ".tmp" });
-    defer allocator.free(temp);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = temp, .data = json });
-    std.Io.Dir.cwd().rename(temp, std.Io.Dir.cwd(), path, io) catch |err| {
-        std.Io.Dir.cwd().deleteFile(io, temp) catch {};
-        return err;
-    };
+    try whole_file.replace(io, path, json, .{});
     _ = saves.fetchAdd(1, .acq_rel);
 }
 
@@ -829,13 +853,16 @@ pub fn rememberIn(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []c
         log.info("no per-user config directory; {s} is allowed for this session only", .{key.tool});
         return false;
     };
-    var store = loadFile(allocator, io, path);
-    defer store.deinit();
-    store.allowIn(root, key, nowSeconds(io), scope) catch |err| {
+    var changing = Change.begin(allocator, io, path) catch |err| {
+        log.warn("{s} not read ({s}); {s} will ask again", .{ path, @errorName(err), key.tool });
+        return false;
+    };
+    defer changing.end(io);
+    changing.store.allowIn(root, key, nowSeconds(io), scope) catch |err| {
         log.warn("\"always allow {s}\" not recorded ({s})", .{ key.tool, @errorName(err) });
         return false;
     };
-    saveFile(&store, allocator, io, path) catch |err| {
+    saveFile(&changing.store, allocator, io, path) catch |err| {
         log.warn("{s} not written ({s}); {s} will ask again", .{ path, @errorName(err), key.tool });
         return false;
     };
@@ -845,20 +872,20 @@ pub fn rememberIn(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []c
 /// **Always deny `tool`** for `scope` in the file at `file`; whether it
 /// was new. The person's door only (Settings, `zigame permissions deny`, `/deny_permission`).
 pub fn denyIn(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8, tool: []const u8, scope: Scope) !bool {
-    var store = loadFile(allocator, io, file);
-    defer store.deinit();
-    const added = try store.deny(root, tool, nowSeconds(io), scope);
-    try saveFile(&store, allocator, io, file);
+    var changing: Change = try .begin(allocator, io, file);
+    defer changing.end(io);
+    const added = try changing.store.deny(root, tool, nowSeconds(io), scope);
+    try saveFile(&changing.store, allocator, io, file);
     return added;
 }
 
 /// Turn the switch on or off for the project at `root` in the file at
 /// `file`. The person's door only; the caller has checked trust.
 pub fn setBypassIn(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8, on: bool) !void {
-    var store = loadFile(allocator, io, file);
-    defer store.deinit();
-    try store.setBypass(root, on, nowSeconds(io));
-    try saveFile(&store, allocator, io, file);
+    var changing: Change = try .begin(allocator, io, file);
+    defer changing.end(io);
+    try changing.store.setBypass(root, on, nowSeconds(io));
+    try saveFile(&changing.store, allocator, io, file);
 }
 
 /// Forget `tool` in the project at `root` in the file at `file`; whether it
@@ -869,10 +896,10 @@ pub fn forget(allocator: Allocator, io: std.Io, file: []const u8, root: []const 
 
 /// Take `tool` off one list in the file at `file`; whether it was there.
 pub fn forgetRule(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8, tool: []const u8, kind: Kind, scope: Scope) !bool {
-    var store = loadFile(allocator, io, file);
-    defer store.deinit();
-    if (!store.forgetRule(root, tool, kind, scope)) return false;
-    try saveFile(&store, allocator, io, file);
+    var changing: Change = try .begin(allocator, io, file);
+    defer changing.end(io);
+    if (!changing.store.forgetRule(root, tool, kind, scope)) return false;
+    try saveFile(&changing.store, allocator, io, file);
     return true;
 }
 
@@ -880,11 +907,11 @@ pub fn forgetRule(allocator: Allocator, io: std.Io, file: []const u8, root: []co
 /// that was. The person's door only ("Ask again for everything", `zigame
 /// permissions reset`).
 pub fn forgetAll(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8) !usize {
-    var store = loadFile(allocator, io, file);
-    defer store.deinit();
-    const count = store.reset(root);
+    var changing: Change = try .begin(allocator, io, file);
+    defer changing.end(io);
+    const count = changing.store.reset(root);
     if (count == 0) return 0;
-    try saveFile(&store, allocator, io, file);
+    try saveFile(&changing.store, allocator, io, file);
     return count;
 }
 

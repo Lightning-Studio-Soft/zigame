@@ -13,6 +13,7 @@
 //! (docs/TESTING.md → "The state digest"): they live in files that open no GPU, and the
 //! scan does not look there.
 const std = @import("std");
+const folder_walk = @import("../util/folder_walk.zig");
 const build_ui_paths = @import("ui_paths");
 
 const allocator = std.testing.allocator;
@@ -181,7 +182,7 @@ test "no test compares a picture with a stored hash, or asks which GPU it runs o
     };
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     var scanned: usize = 0;
     var offenders: usize = 0;
     files: while (try walker.next(io)) |entry| {

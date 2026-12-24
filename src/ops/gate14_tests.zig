@@ -655,10 +655,10 @@ test "gate 14 step 8: a second publish delivers 1.0.1 through the updater to the
     var fetcher = fixture.FolderFetcher{ .base = fixture.update_base, .folder = std.fs.path.dirname(manifest.path).? };
     var found = (try @import("../package/launch.zig").findIn(allocator, io, first_unpack.dir)).?;
     defer found.deinit(allocator);
-    const outcome = update.runForLaunch(allocator, io, fetcher.fetcher(), tester.downloads, found.config());
+    const outcome = update.runForLaunch(allocator, io, fetcher.fetcher(), .{ .exe_dir = tester.downloads, .one_file = "Gate14.exe" }, found.config());
     try expectEqual(update.Outcome.available, outcome);
     try expect(fetcher.calls >= 2);
-    var pending = (try update.readPending(allocator, io, tester.downloads)) orelse return error.NothingStaged;
+    var pending = (try update.readPending(allocator, io, .{ .exe_dir = tester.downloads, .one_file = "Gate14.exe" })) orelse return error.NothingStaged;
     pending.deinit();
 
     const swap = update.applyPendingIn(allocator, io, tester.downloads, "Gate14.exe");
@@ -1201,7 +1201,7 @@ test "gate 14 step 15: the tester's download carries its own digest, and a damag
     var fetcher = fixture.FolderFetcher{ .base = fixture.update_base, .folder = std.fs.path.dirname(manifest.path).? };
     var found = (try @import("../package/launch.zig").findIn(allocator, io, unpacked.dir)).?;
     defer found.deinit(allocator);
-    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, fetcher.fetcher(), tester.downloads, found.config()));
+    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, fetcher.fetcher(), .{ .exe_dir = tester.downloads, .one_file = "Gate14.exe" }, found.config()));
     const swap = update.applyPendingIn(allocator, io, tester.downloads, "Gate14.exe");
     try expect(swap.swapped);
     var next = try tester.unpack(installed);

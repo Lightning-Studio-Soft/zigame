@@ -276,6 +276,7 @@ pub const ConsoleProcess = struct {
     pub fn destroy(self: *ConsoleProcess) void {
         self.stop();
         if (self.left_alone) return;
+        self.threaded.deinit();
         self.allocator.free(self.command);
         self.allocator.destroy(self);
     }
@@ -751,6 +752,7 @@ pub const Probe = struct {
             thread.join();
             self.thread = null;
         }
+        self.threaded.deinit();
         if (self.executable.len > 0) self.allocator.free(self.executable);
         self.allocator.destroy(self);
     }

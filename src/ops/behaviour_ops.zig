@@ -120,10 +120,13 @@ fn listed(session: *Session, arena: Allocator, what: []const u8) error{OutOfMemo
     const rows = behaviour.rows();
     const changes = try arena.alloc(Answer.One, rows.len);
     var off: usize = 0;
+    var by_hand: usize = 0;
     var unknown: usize = 0;
     for (rows, changes) |change, *slot| {
         slot.* = .{ .name = change.name, .on = said.isOn(change), .since = change.since, .now = change.now, .before = change.before };
         off += @intFromBool(!slot.on);
+        // The version it is as did this one the new way already.
+        by_hand += @intFromBool(!slot.on and !said.isFromBefore(change));
         unknown += @intFromBool(formats.isAfter(change.since, said.engine));
     }
     const state = if (unknown != 0)
@@ -132,7 +135,12 @@ fn listed(session: *Session, arena: Allocator, what: []const u8) error{OutOfMemo
     else if (off == 0)
         "it does everything the way the newest zigame does"
     else
-        try std.fmt.allocPrint(arena, "{d} of {d} {s} still the way zigame {s} did it", .{ off, rows.len, if (off == 1) "is" else "are", said.version() });
+        try std.fmt.allocPrint(arena, "{d} of {d} {s} still the way {s} did it", .{
+            off,
+            rows.len,
+            if (off == 1) "is" else "are",
+            if (by_hand == 0) try std.fmt.allocPrint(arena, "zigame {s}", .{said.version()}) else "an older zigame",
+        });
     return .{
         .engine = said.engine,
         .as = said.version(),

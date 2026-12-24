@@ -1,0 +1,136 @@
+//! **A file that several zigames write**: two commands at the same moment, two
+//! editors, an editor and a command beside it. `replace` puts a whole file in
+//! place, so whoever reads it gets the old one or the new one, and two writers
+//! never share a file on the way. Whoever changes what others change too, such
+//! as a list they all add to, takes its `Turn` first and reads the file then:
+//!
+//! ```zig
+//! var turn: whole_file.Turn = .take(io, path);
+//! defer turn.end(io);
+//! var list = try load(io, path);
+//! list.add(one);
+//! try whole_file.replace(io, path, list.encode(), .{});
+//! ```
+const std = @import("std");
+const held_file = @import("held_file.zig");
+const shared_file = @import("shared_file.zig");
+const staged_file = @import("staged_file.zig");
+
+const Allocator = std.mem.Allocator;
+const Dir = std.Io.Dir;
+const log = @import("log.zig").scoped(.files);
+
+/// Whose the file is, and what happens where it cannot be replaced.
+pub const Options = struct {
+    /// The person's alone, such as a key, whoever could read the one before.
+    private: bool = false,
+    /// Written where it is, as an ordinary write does, when it is a link or
+    /// when its folder takes no new file; and refused, as that is, when this
+    /// program may not write the file: somebody made it read-only.
+    in_place: bool = false,
+};
+
+/// `0600` where a file has such a mode; Windows keeps the folder's.
+pub const private_file: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o600) else .default_file;
+
+/// Write `bytes` to `path`, in a folder that is there. The file is written
+/// under a name of its own beside it and then takes its place; one that
+/// another program has open is asked for again (`held_file.zig`). It keeps the
+/// permissions of the one before: a script stays a program.
+pub fn replace(io: std.Io, path: []const u8, bytes: []const u8, options: Options) !void {
+    const cwd = Dir.cwd();
+    if (options.in_place) if (cwd.statFile(io, path, .{ .follow_symlinks = false })) |there| {
+        if (there.kind == .sym_link) return cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
+        try mayWrite(io, path);
+    } else |_| {};
+    const permissions: std.Io.File.Permissions = if (options.private)
+        private_file
+    else if (cwd.statFile(io, path, .{})) |there| there.permissions else |_| .default_file;
+    put(io, path, bytes, permissions) catch |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied, error.FileBusy => {
+            if (!options.in_place) return err;
+            try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
+        },
+        else => return err,
+    };
+}
+
+/// Taking its place asks only whether the folder may be written.
+fn mayWrite(io: std.Io, path: []const u8) error{ AccessDenied, PermissionDenied }!void {
+    var tries: held_file.Tries = .{};
+    while (true) {
+        const file = Dir.cwd().openFile(io, path, .{ .mode = .write_only }) catch |err| switch (err) {
+            error.AccessDenied, error.PermissionDenied => |refused| if (tries.again(io, err)) continue else return refused,
+            // Whatever else it is, the write says it.
+            else => return,
+        };
+        return file.close(io);
+    }
+}
+
+fn put(io: std.Io, path: []const u8, bytes: []const u8, permissions: std.Io.File.Permissions) !void {
+    var staged = try staged_file.create(.cwd(), io, path, .{ .replace = true, .permissions = permissions });
+    defer staged.deinit(io);
+    try staged.file.writeStreamingAll(io, bytes);
+    var tries: held_file.Tries = .{};
+    while (true) {
+        staged.replace(io) catch |err| if (tries.again(io, err)) continue else return err;
+        return;
+    }
+}
+
+/// The file at `path`, or null when there is none. One that another program
+/// has open is asked for again, so that a list that is busy for a moment is not
+/// taken for an empty one. Caller frees.
+pub fn read(allocator: Allocator, io: std.Io, path: []const u8, limit: usize) !?[]u8 {
+    var tries: held_file.Tries = .{};
+    while (true) return Dir.cwd().readFileAlloc(io, path, allocator, .limited(limit)) catch |err| {
+        if (err == error.FileNotFound or err == error.NotDir) return null;
+        if (tries.again(io, err)) continue;
+        return err;
+    };
+}
+
+/// What a `Turn` locks: one file for all those of a folder. It stays there,
+/// the lock does not: the system lets go of it when a program ends.
+pub const lock_name = "writing.lock";
+
+/// How long a turn is waited for, and how often it is asked for meanwhile.
+const longest_wait_ms = 2_000;
+const pause_ms = 5;
+
+/// **One at a time**, from the read to the write of a file that others change
+/// too. It is over in a moment, so whoever still has it after two seconds
+/// hangs, and then it is not waited for any longer. Never one inside another
+/// in the same folder.
+pub const Turn = struct {
+    lock: ?std.Io.File = null,
+
+    /// Wait for the turn to change `path`, and make its folder. Where a file
+    /// cannot be locked there are no turns, and it is still replaced whole.
+    pub fn take(io: std.Io, path: []const u8) Turn {
+        const folder_path = std.fs.path.dirname(path) orelse ".";
+        Dir.cwd().createDirPath(io, folder_path) catch return .{};
+        var folder = Dir.cwd().openDir(io, folder_path, .{}) catch return .{};
+        defer folder.close(io);
+        const lock = shared_file.create(folder, io, lock_name, .{}) catch return .{};
+        var waited_ms: u32 = 0;
+        while (waited_ms < longest_wait_ms) : (waited_ms += pause_ms) {
+            if (lock.tryLock(io, .exclusive) catch break) return .{ .lock = lock };
+            std.Io.sleep(io, .fromMilliseconds(pause_ms), .awake) catch break;
+        } else log.warn("{s}: another zigame has not finished with it; writing it all the same", .{path});
+        lock.close(io);
+        return .{};
+    }
+
+    pub fn end(self: *Turn, io: std.Io) void {
+        const lock = self.lock orelse return;
+        lock.unlock(io);
+        lock.close(io);
+        self.lock = null;
+    }
+};
+
+test {
+    _ = @import("whole_file_tests.zig");
+}

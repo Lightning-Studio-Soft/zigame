@@ -12,6 +12,7 @@ const runtimes = @import("runtimes.zig");
 const store_mod = @import("engine_store.zig");
 const list_mod = @import("engine_store_list.zig");
 const copy_file = @import("../util/copy_file.zig");
+const whole_file = @import("../util/whole_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -143,14 +144,14 @@ fn already(engine: store_mod.Engine, named: []const u8) Kept {
 
 fn copyInto(store: *const store_mod.Store, arena: Allocator, source: []const u8, from: []const u8, root: []const u8, folder: []const u8, path: []const u8) !void {
     // Git's word first: the program is never there without it.
-    try store_mod.writeWhole(arena, store.io, try std.fs.path.join(arena, &.{ root, ignore_file }), ignore_contents);
+    try whole_file.replace(store.io, try std.fs.path.join(arena, &.{ root, ignore_file }), ignore_contents, .{});
     // The proof beside an engine only the signed list names.
     const proof = try std.fs.path.join(arena, &.{ from, list_mod.file_name });
     const list: ?[]const u8 = Dir.cwd().readFileAlloc(store.io, proof, arena, list_mod.file_limit) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,
     };
-    if (list) |bytes| try store_mod.writeWhole(arena, store.io, try std.fs.path.join(arena, &.{ folder, list_mod.file_name }), bytes);
+    if (list) |bytes| try whole_file.replace(store.io, try std.fs.path.join(arena, &.{ folder, list_mod.file_name }), bytes, .{});
     try copy_file.copyFile(Dir.cwd(), source, Dir.cwd(), path, store.io, .{});
 }
 

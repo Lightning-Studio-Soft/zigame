@@ -579,10 +579,9 @@ pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
     }
 
     if (self.snapshot_row_count == 0) {
-        dvui.labelNoFmt(@src(), "No snapshots yet — press Snapshot while the game is running.", .{}, .{
+        theme_dvui.words(@src(), "No snapshots yet — press Snapshot while the game is running.", .{
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-            .expand = .horizontal,
         });
         return;
     }

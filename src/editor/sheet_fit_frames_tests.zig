@@ -26,6 +26,8 @@ const console = @import("console.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const layout = @import("layout.zig");
+const upgrade = @import("../project/upgrade.zig");
+const upgrade_ops = @import("../ops/upgrade_ops.zig");
 const Shell = @import("shell.zig").Shell;
 const Session = @import("../ops/ops.zig").Session;
 
@@ -119,6 +121,31 @@ fn neededBy(editor: *Editor, one: Fitted) !f32 {
     const panel = asked(editor, one.tag) orelse return error.NoSheet;
     const list = if (one.list) |tag| (asked(editor, tag) orelse return error.NoList) - layout.list_viewport else 0;
     return panel + @max(0, list);
+}
+
+/// How many of the words in `panel` end in "…" for want of room, and which.
+fn cutWordsIn(widgets: []const ui_lint.Widget, panel: Rect, what: []const u8, scale: f32) usize {
+    var count: usize = 0;
+    for (widgets) |*widget| {
+        if (!widget.visible) continue;
+        const middle = widget.physical.y + widget.physical.h / 2;
+        const centre = widget.physical.x + widget.physical.w / 2;
+        if (middle < panel.y or middle > panel.y + panel.h or centre < panel.x or centre > panel.x + panel.w) continue;
+        const cut = ui_lint.wordsCut(widgets, widget);
+        if (cut == 0) continue;
+        std.debug.print("{s} at {d}: \"{s}\" ({s}:{d}) is cut by {d:.1} px\n", .{ what, scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, cut });
+        count += 1;
+    }
+    return count;
+}
+
+/// The same for the frame just drawn.
+fn cutWords(editor: *Editor, tag: []const u8, what: []const u8) !usize {
+    const panel = drawn(editor, tag) orelse return error.NoSheet;
+    var result = try editor.harness.lintUi(editor.scene, allocator);
+    defer result.dump.deinit();
+    defer result.findings.deinit();
+    return cutWordsIn(result.dump.frame.widgets, panel, what, editor.harness.scale);
 }
 
 /// The height the window has for a sheet.
@@ -543,6 +570,11 @@ pub fn faultsInTheSmallestWindow(scales: []const f32) !usize {
                 std.debug.print("{s} at {d}: the sheet leaves the picture\n", .{ one.name(), scale });
                 failed += 1;
             }
+            switch (one.sheet) {
+                // Under these lists stands a hint of one line, which is cut there.
+                .scenes, .camera, .prefabs => {},
+                else => failed += try cutWords(editor, one.tag, one.name()),
+            }
             const foot = drawn(editor, one.button orelse continue) orelse return error.NoButton;
             // What the list is left with once everything else has its height.
             const list = panel.h / scale - (asked(editor, one.tag) orelse return error.NoSheet) + layout.list_viewport;
@@ -556,7 +588,7 @@ pub fn faultsInTheSmallestWindow(scales: []const f32) !usize {
     return failed;
 }
 
-test "sheet_fit: the smallest window keeps every sheet's buttons and a row of its list in sight" {
+test "sheet_fit: the smallest window keeps every sheet's buttons, a row of its list and its words in sight" {
     try std.testing.expectEqual(@as(usize, 0), try faultsInTheSmallestWindow(&.{ 1, 1.75, 2 }));
 }
 
@@ -641,7 +673,7 @@ test "sheet_fit: Art style says whole what a click did" {
 fn cutOff(editor: *Editor, tag: []const u8) !usize {
     const given = heightOf(editor, tag) orelse return error.NoLine;
     const wanted = asked(editor, tag) orelse return error.NoLine;
-    var result = try editor.harness.lintUi(&editor.scene, allocator);
+    var result = try editor.harness.lintUi(editor.scene, allocator);
     defer result.dump.deinit();
     defer result.findings.deinit();
     const widgets = result.dump.frame.widgets;
@@ -681,11 +713,19 @@ test "sheet_fit: Screens and the sound designer say whole what went wrong" {
         fixture.openSheet(preview, .sound);
         const smallest = window[0] == Shell.min_window_width;
         const top = if (smallest) try listScrolledAway(editor) else 0;
+        try editor.frames(settled);
+        const one_line = if (smallest) 0 else asked(editor, sound_sheet.status_tag) orelse return error.NoLine;
         preview.sound_sheet.say(true, "assets/sounds/a_door_that_closes_slowly.wav could not be written: the disk is full. Free some room, then press Save again.", .{});
         try editor.framesToPicture(settled);
         try editor.save("sheets-fit-review/sound-problem-in-{d}.png", .{window[0]});
         failed += try cutOff(editor, sound_sheet.status_tag);
-        if (!smallest) continue;
+        if (!smallest) {
+            // One line there is as tall as its letters, less than the way to
+            // the second: any taller, it stands above the buttons' middle.
+            const two_lines = asked(editor, sound_sheet.status_tag) orelse return error.NoLine;
+            try std.testing.expect(one_line < two_lines - one_line);
+            continue;
+        }
         // No room beside the buttons there: it stands first in the list, which is back at its top.
         const said = drawn(editor, sound_sheet.status_tag) orelse return error.NoLine;
         const kinds = drawn(editor, "sounds.mode.sound") orelse return error.NoKinds;
@@ -729,6 +769,36 @@ test "sheet_fit: Scenes and the snapshots say how many their lists leave out" {
     fixture.openSheet(preview, .prefabs);
     try editor.frames(settled);
     try std.testing.expect(drawn(editor, theme_dvui.left_out_tag) == null);
+}
+
+test "sheet_fit: a search over many scenes leaves the smallest window a whole row, the field for a new scene and its button" {
+    var failed: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try Editor.create("platformer_game", Shell.min_window_width, Shell.min_window_height, scale);
+        defer editor.destroy();
+        for (0..scenes_sheet.max_rows) |index| {
+            var path: [32]u8 = undefined;
+            try editor.session.ops().createScene(try std.fmt.bufPrint(&path, "scenes/room{d:0>2}.json", .{index}));
+        }
+        try editor.frames(4);
+        fixture.openSheet(&editor.scene.preview, .scenes);
+        try editor.framesToPicture(settled);
+        try editor.save("sheets-fit-review/smallest-scenes-with-a-search@{d}.png", .{scale});
+        try std.testing.expect(drawn(editor, scenes_sheet.search_tag) != null);
+        const panel = drawn(editor, scenes_sheet.sheet_tag) orelse return error.NoSheet;
+        const list = drawn(editor, scenes_sheet.list_tag) orelse return error.NoList;
+        const last = drawn(editor, "scenes.rename.0") orelse return error.NoButton;
+        const row = (last.y + last.h - list.y) / scale;
+        // What the list is left with once everything else has its height: with
+        // less than it asks for, the field and the button under it are squeezed.
+        const room = panel.h / scale - (asked(editor, scenes_sheet.sheet_tag) orelse return error.NoSheet) + layout.list_viewport;
+        if (room + 1 < row) {
+            std.debug.print("Scenes with a search at {d}: {d:.0} px are left for a row of {d:.0}\n", .{ scale, room, row });
+            failed += 1;
+        }
+        failed += try cutWords(editor, scenes_sheet.sheet_tag, "Scenes with a search");
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
 test "sheet_fit: the longest name a sheet takes leaves every button of its row whole" {
@@ -915,8 +985,7 @@ test "sheet_fit: the fitted sheets lint clean and cut no words at every scale" {
         for (sheets) |one| {
             try openAndSettle(editor, one.sheet);
             const panel = drawn(editor, one.tag) orelse return error.NoSheet;
-            const edge = panel.y + panel.h;
-            var result = try editor.harness.lintUi(&editor.scene, allocator);
+            var result = try editor.harness.lintUi(editor.scene, allocator);
             defer result.dump.deinit();
             defer result.findings.deinit();
             for (result.findings.items) |finding| {
@@ -924,16 +993,7 @@ test "sheet_fit: the fitted sheets lint clean and cut no words at every scale" {
                 std.debug.print("{s} at {d}: {s}:{d}: {s}: {s}\n", .{ one.name(), scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
                 failed += 1;
             }
-            for (result.dump.frame.widgets) |*widget| {
-                if (!widget.visible) continue;
-                const middle = widget.physical.y + widget.physical.h / 2;
-                const centre = widget.physical.x + widget.physical.w / 2;
-                if (middle < panel.y or middle > edge or centre < panel.x or centre > panel.x + panel.w) continue;
-                const cut = ui_lint.wordsCut(result.dump.frame.widgets, widget);
-                if (cut == 0) continue;
-                std.debug.print("{s} at {d}: \"{s}\" ({s}:{d}) is cut by {d:.1} px\n", .{ one.name(), scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, cut });
-                failed += 1;
-            }
+            failed += cutWordsIn(result.dump.frame.widgets, panel, one.name(), scale);
         }
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
@@ -979,7 +1039,7 @@ test "sheet_fit_cross: every sheet has its cross in a narrow window, the state g
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
-test "sheet_fit_merge: the merge sheet keeps the buttons of each of its pages and a row of its list in a narrow window" {
+test "sheet_fit_merge: the merge sheet keeps the buttons of each of its pages and a row of its list in a narrow window, and cuts no words" {
     var failed: usize = 0;
     const pages = [_]struct { page: merge_sheet.Page, buttons: []const []const u8 }{
         .{ .page = .planning, .buttons = &.{merge_sheet.cancel_tag} },
@@ -1004,6 +1064,7 @@ test "sheet_fit_merge: the merge sheet keeps the buttons of each of its pages an
             try std.testing.expectEqual(one.page, preview.merge_sheet.page);
             try editor.save("sheets-fit-review/merge-{s}-in-{d}x{d}.png", .{ @tagName(one.page), window[0], window[1] });
             const panel = drawn(editor, merge_sheet.sheet_tag) orelse return error.NoSheet;
+            failed += try cutWords(editor, merge_sheet.sheet_tag, @tagName(one.page));
             for (one.buttons) |tag| {
                 const button = drawn(editor, tag) orelse Rect{};
                 if (@min(button.w, button.h) + 1 >= layout.control_height and button.y + button.h <= panel.y + panel.h) continue;
@@ -1015,6 +1076,95 @@ test "sheet_fit_merge: the merge sheet keeps the buttons of each of its pages an
             const list = panel.h - (asked(editor, merge_sheet.sheet_tag) orelse return error.NoSheet) + layout.list_viewport;
             if (list + 1 >= layout.control_height) continue;
             std.debug.print("the merge sheet's {s} in a window of {d}x{d}: {d:.0} px are left for its list\n", .{ @tagName(one.page), window[0], window[1], list });
+            failed += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "sheet_fit_upgrade: the Upgrade card keeps the buttons of each of its pages in the smallest window, and its words scroll" {
+    var failed: usize = 0;
+    const differences = [_]upgrade.Difference{
+        .{ .severity = .broken, .kind = .@"test", .name = "jumps", .what = "it fails now: the player never leaves the ground" },
+        .{ .severity = .looks, .kind = .picture, .name = "scenes/level1.json", .what = "3.0% of the pixels differ, the most by 20% at 0,0" },
+    };
+    const steps = [_]upgrade.Step{ .{ .from = "1.0.0", .to = "1.1.0" }, .{ .from = "1.1.0", .to = "1.2.0" } };
+    const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = &differences, .steps = &steps, .compared = .{ .missed = 2 }, .one_sided = true, .one_sided_reason = "zigame 1.0.0 is not on this computer." };
+    const put_back = "zigame was closed while it was writing this upgrade into the project. Changed since, so left as you have it: scripts/player.lua (the checkpoint before has what it was).";
+    const pages = [_]struct { name: []const u8, answer: upgrade_ops.Answer, buttons: []const []const u8 }{
+        .{ .name = "start", .answer = .{ .state = "none", .note = "", .from = "1.0.0", .to = "1.2.0" }, .buttons = &.{ upgrade_card.done_tag, upgrade_card.try_tag } },
+        .{ .name = "elsewhere", .answer = .{ .state = "running", .note = "", .phase = upgrade_ops.played_elsewhere, .from = "1.0.0", .to = "1.2.0" }, .buttons = &.{upgrade_card.done_tag} },
+        .{ .name = "report", .answer = .{ .state = "reported", .note = "", .from = "1.0.0", .to = "1.2.0", .copy = "copy", .put_back = put_back, .report = report }, .buttons = &.{ upgrade_card.leave_tag, upgrade_card.again_tag, upgrade_card.take_tag } },
+        .{ .name = "failed", .answer = .{ .state = "failed", .note = "zigame 1.2.0 cannot read the project's own scripts/player.lua: line 12: 'end' expected near <eof>", .from = "1.0.0", .to = "1.2.0", .copy = "copy", .put_back = put_back }, .buttons = &.{ upgrade_card.done_tag, upgrade_card.leave_tag, upgrade_card.again_tag } },
+        .{ .name = "taken", .answer = .{ .state = "taken", .note = "", .from = "1.0.0", .to = "1.2.0", .put_back = put_back }, .buttons = &.{upgrade_card.done_tag} },
+    };
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try Editor.create("platformer_game", Shell.min_window_width, Shell.min_window_height, scale);
+        defer editor.destroy();
+        const card = &editor.scene.preview.upgrade_card;
+        try editor.frames(4);
+        for (pages) |one| {
+            fixture.openSheet(&editor.scene.preview, .upgrade);
+            card.nothing = null;
+            card.answer = one.answer;
+            // Never asked how far the other zigame is.
+            card.asked_ns = std.math.maxInt(i64);
+            try editor.framesToPicture(settled);
+            try editor.save("sheets-fit-review/upgrade-{s}@{d}.png", .{ one.name, scale });
+            failed += try cutWords(editor, upgrade_card.card_tag, one.name);
+            const panel = drawn(editor, upgrade_card.card_tag) orelse return error.NoSheet;
+            var top = panel.y + panel.h;
+            for (one.buttons) |tag| {
+                const button = drawn(editor, tag) orelse Rect{};
+                top = @min(top, button.y);
+                if (@min(button.w, button.h) / scale + 1 >= layout.control_height and button.x >= panel.x and button.x + button.w <= panel.x + panel.w and button.y + button.h <= panel.y + panel.h) continue;
+                std.debug.print("Upgrade's page {s} at {d}: {s} is {d:.0}x{d:.0} px in sight\n", .{ one.name, scale, tag, button.w / scale, button.h / scale });
+                failed += 1;
+            }
+            for (0..12) |_| try editor.frameWith(Wheel{ .at = .{ .x = panel.x + panel.w / 2, .y = panel.y + panel.h / 2 } });
+            try editor.frames(settled);
+            const words = drawn(editor, upgrade_card.words_tag) orelse return error.NoWords;
+            if (words.y + words.h <= top + 1) continue;
+            std.debug.print("Upgrade's page {s} at {d}: its words end {d:.0} px under its buttons' top\n", .{ one.name, scale, (words.y + words.h - top) / scale });
+            failed += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "sheet_fit_sound: in a narrow, tall window the sound designer is as tall as the window lets it, and Play moves nothing in it" {
+    var failed: usize = 0;
+    const one = for (sheets) |one| {
+        if (one.sheet == .sound) break one;
+    } else unreachable;
+    for ([_][2]f32{ .{ Shell.min_window_width, 1100 }, .{ 760, 900 }, .{ 760, 1100 } }) |window| {
+        const editor = try Editor.create("platformer_game", window[0], window[1], 1);
+        defer editor.destroy();
+        try editor.frames(4);
+        const sound = &editor.scene.preview.sound_sheet;
+        fixture.openSheet(&editor.scene.preview, .sound);
+        for ([_]sound_sheet.Mode{ .sound, .music }) |mode| {
+            sound.mode = mode;
+            sound.status_len = 0;
+            try editor.framesToPicture(settled);
+            try editor.save("sheets-fit-review/tall-{s}-in-{d}x{d}.png", .{ @tagName(mode), window[0], window[1] });
+            const height = heightOf(editor, one.tag) orelse return error.NoSheet;
+            const needed = try neededBy(editor, one);
+            const room = try roomIn(editor);
+            if (height + 1 < @min(needed, room)) {
+                std.debug.print("{s} in a window of {d}x{d}: the sheet stops at {d:.0} px, {d:.0} would show all of it and {d:.0} are free\n", .{ @tagName(mode), window[0], window[1], height, needed, room });
+                failed += 1;
+            }
+            const button = drawn(editor, sound_sheet.play_tag) orelse return error.NoButton;
+            const list = drawn(editor, sound_sheet.list_tag) orelse return error.NoList;
+            try editor.click(sound_sheet.play_tag);
+            try editor.framesToPicture(settled);
+            try editor.save("sheets-fit-review/tall-{s}-played-in-{d}x{d}.png", .{ @tagName(mode), window[0], window[1] });
+            try std.testing.expect(sound.status_len > 0);
+            const button_after = drawn(editor, sound_sheet.play_tag) orelse return error.NoButton;
+            const list_after = drawn(editor, sound_sheet.list_tag) orelse return error.NoList;
+            if (@abs(button_after.y - button.y) <= 1 and @abs(list_after.h - list.h) <= 1) continue;
+            std.debug.print("{s} in a window of {d}x{d}: Play moves the buttons by {d:.0} px and makes the list {d:.0} px taller\n", .{ @tagName(mode), window[0], window[1], button_after.y - button.y, list_after.h - list.h });
             failed += 1;
         }
     }
@@ -1105,7 +1255,7 @@ fn physical(rect: ui_lint.Rect) Rect {
 
 /// Where the widget is whose words are `text`, or start with it.
 fn saying(editor: *Editor, text: []const u8, whole: bool) !?Rect {
-    var result = try editor.harness.lintUi(&editor.scene, allocator);
+    var result = try editor.harness.lintUi(editor.scene, allocator);
     defer result.dump.deinit();
     defer result.findings.deinit();
     for (result.dump.frame.widgets) |widget| {
@@ -1121,7 +1271,7 @@ fn saying(editor: *Editor, text: []const u8, whole: bool) !?Rect {
 const RoomOver = struct { needed: f32, given: f32, view: Rect };
 
 fn roomOver(editor: *Editor) !RoomOver {
-    var result = try editor.harness.lintUi(&editor.scene, allocator);
+    var result = try editor.harness.lintUi(editor.scene, allocator);
     defer result.dump.deinit();
     defer result.findings.deinit();
     const widgets = result.dump.frame.widgets;
@@ -1271,7 +1421,7 @@ test "log_room_small: every word and button of the log drawer is whole in the sm
             var words: [64]u8 = undefined;
             const what = over.name(&words);
             std.debug.print("log_room measured: smallest at {d}, {s}: the drawer is {d:.0} px tall, a sheet has {d:.0}\n", .{ scale, what, try logHeight(editor), try roomIn(editor) });
-            var result = try editor.harness.lintUi(&editor.scene, allocator);
+            var result = try editor.harness.lintUi(editor.scene, allocator);
             defer result.dump.deinit();
             defer result.findings.deinit();
             for (result.findings.items) |finding| {

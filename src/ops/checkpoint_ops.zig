@@ -116,7 +116,7 @@ fn trimmed(text: []const u8) []const u8 {
 /// parsing `git commit`'s own "1 file changed" line would not be.
 const HeadInfo = struct { sha: []u8, files_changed: u32 };
 
-fn headShaAndFiles(self: *Session, allocator: Allocator) api.Error!HeadInfo {
+pub fn headShaAndFiles(self: *Session, allocator: Allocator) api.Error!HeadInfo {
     const head = try git(self, allocator, &.{ "git", "log", "-1", "--root", "--format=%H", "--name-only", "HEAD" });
     defer freeGitResult(allocator, head);
     if (!head.ok) return fail("git log", trimmed(head.stderr), error.GitFailed);
@@ -256,13 +256,43 @@ pub fn opCheckpoint(ctx: *anyopaque, allocator: Allocator, request: api.Checkpoi
     return commitFiles(self, allocator, request, if (scene_saved) " (scene saved)" else "");
 }
 
+/// **Nothing in `.zigame/` gets into a commit**, the key that signs the game's
+/// updates least of all. A project's own `.gitignore` may bring back in what the
+/// repository leaves out (`!*.*`); one in the folder itself outranks both. What
+/// somebody staged of it before is staged no more, and stays on the disk.
+pub fn keepOwnFolderOut(self: *Session) !void {
+    const path = ".zigame/.gitignore";
+    if (self.project.readFile(self.allocator, path, 1 << 12)) |text| {
+        defer self.allocator.free(text);
+        if (left_out.hasLine(text, "*")) return;
+    } else |_| {}
+    // First: when git cannot do it now, the next checkpoint asks again.
+    if (self.project.exists(".git")) {
+        const unstaged = try git(self, self.allocator, &.{ "git", "reset", "-q", "--", ".zigame" });
+        defer freeGitResult(self.allocator, unstaged);
+        if (!unstaged.ok) return fail("git reset", trimmed(unstaged.stderr), error.GitFailed);
+    }
+    try self.project.writeFile(path, "*\n");
+}
+
+/// `keepOwnFolderOut` before a commit, which is made all the same without it.
+pub fn keepOwnFolderOutOfCommit(self: *Session) void {
+    if (!self.project.exists(".zigame")) return;
+    keepOwnFolderOut(self) catch |err| log.warn("no .zigame/.gitignore ({s}): the checkpoint may take in files that are not the game", .{@errorName(err)});
+}
+
 /// The commit half of a checkpoint: the project's files as they are on disk.
 /// `saved_note` is for the log.
 pub fn commitFiles(self: *Session, allocator: Allocator, request: api.CheckpointRequest, saved_note: []const u8) api.Error!api.CheckpointResult {
+    if (self.history_start.busy()) {
+        log.info("no checkpoint while the history begins: the next one holds \"{s}\"{s}", .{ request.summary, saved_note });
+        return .{ .commit = try allocator.dupe(u8, ""), .files_changed = 0 };
+    }
+    keepOwnFolderOutOfCommit(self);
     {
         var scratch: std.heap.ArenaAllocator = .init(allocator);
         defer scratch.deinit();
-        left_out.ensure(scratch.allocator(), self.io, self.project.root) catch |err| log.warn("measurements of this computer are not kept out of the checkpoint ({s})", .{@errorName(err)});
+        left_out.ensure(scratch.allocator(), self.io, self.project.root) catch |err| log.warn(left_out.not_told, .{@errorName(err)});
     }
     const add = try git(self, allocator, &.{ "git", "add", "-A" });
     defer freeGitResult(allocator, add);
@@ -306,7 +336,13 @@ pub fn commitFiles(self: *Session, allocator: Allocator, request: api.Checkpoint
 /// **The files Git has or would take**, as it spells them: none that
 /// `.gitignore` leaves out. Null when the project has no repository of its own.
 pub fn keptFiles(self: *Session, arena: Allocator) error{OutOfMemory}!?[]const []const u8 {
-    const listed = gitRaw(self, arena, &.{ "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard" }) catch |err| switch (err) {
+    return keptFilesIn(self, arena, &.{});
+}
+
+/// `keptFiles` at or under one of `places` alone; none: everywhere.
+pub fn keptFilesIn(self: *Session, arena: Allocator, places: []const []const u8) error{OutOfMemory}!?[]const []const u8 {
+    const look = [_][]const u8{ "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--" };
+    const listed = gitRaw(self, arena, try std.mem.concat(arena, []const u8, &.{ &look, places })) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
@@ -410,12 +446,15 @@ const stack_depth = "200";
 /// `readStack` returns beside them.
 const StackEntry = struct { sha: []const u8, subject: []const u8 };
 
-/// The last `stack_depth` commits, newest first. Both halves are the
-/// caller's to free (`freeStack`), and `text` must outlive `entries`.
+/// The last `stack_depth` commits, newest first. The one the history begins with
+/// is not among them, whatever it is called: taking it back would take every file away.
+/// Both halves are the caller's to free (`freeStack`), and `text` must outlive `entries`.
 const Stack = struct { text: []u8, entries: []StackEntry };
 
 fn readStack(self: *Session, allocator: Allocator, comptime what: []const u8) api.Error!Stack {
-    const result = try git(self, allocator, &.{ "git", "log", "-n", stack_depth, "--format=%H %s", "HEAD" });
+    // No history yet (`history_background.zig`), so nothing in it to take back.
+    if (self.history_start.busy()) return .{ .text = try allocator.dupe(u8, ""), .entries = try allocator.alloc(StackEntry, 0) };
+    const result = try git(self, allocator, &.{ "git", "log", "-n", stack_depth, "--min-parents=1", "--format=%H %s", "HEAD" });
     errdefer allocator.free(result.stdout);
     defer allocator.free(result.stderr);
     if (!result.ok) return fail(what, trimmed(result.stderr), error.GitFailed);
@@ -459,9 +498,17 @@ const FilesOf = struct { sha: []const u8, files: []const []const u8 };
 
 /// **Take commits back, newest first, as ONE commit** named after `subject`:
 /// all of `shas`, then `by_file`. Null when it is done, else what Git said, with
-/// the project as it was.
+/// the project as it was. A `.env` that no checkpoint at hand holds stays as it is.
 fn revertAsOne(self: *Session, arena: Allocator, shas: []const []const u8, by_file: []const FilesOf, subject: []const u8) api.Error!?[]const u8 {
-    if (shas.len == 1 and by_file.len == 0) {
+    var touched: std.ArrayList([]const u8) = .empty;
+    for (shas) |sha| try touched.appendSlice(arena, try changedIn(self, arena, sha));
+    for (by_file) |commit| try touched.appendSlice(arena, commit.files);
+    const only_here = left_out.onlyHere(arena, self.io, self.project.root, touched.items) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.GitFailed, error.IoFailed => return fail("undo: a .env that no checkpoint holds", @errorName(err), error.GitFailed),
+    };
+    for (only_here) |file| log.info("{s} stays as it is on the disk: no checkpoint at hand holds it", .{file});
+    if (shas.len == 1 and by_file.len == 0 and only_here.len == 0) {
         const revert = try git(self, arena, &.{ "git", "revert", "--no-edit", shas[0] });
         if (revert.ok) return null;
         // Leave no revert in progress behind (best effort).
@@ -480,20 +527,31 @@ fn revertAsOne(self: *Session, arena: Allocator, shas: []const []const u8, by_fi
     if (!clean.ok) return "something is staged";
     // A revert refuses over edits that are not committed; a restore would not.
     for (by_file) |commit| {
-        const same = try git(self, arena, try std.mem.concat(arena, []const u8, &.{ &.{ "git", "--literal-pathspecs", "diff", "--quiet", "HEAD", "--" }, commit.files }));
+        const files = try left_out.others(arena, only_here, commit.files);
+        if (files.len == 0) continue;
+        const same = try git(self, arena, try std.mem.concat(arena, []const u8, &.{ &.{ "git", "--literal-pathspecs", "diff", "--quiet", "HEAD", "--" }, files }));
         if (!same.ok) return "a file has edits that are not committed";
     }
-    const revert = try git(self, arena, try std.mem.concat(arena, []const u8, &.{ &.{ "git", "revert", "--no-commit" }, shas }));
-    if (!revert.ok) {
-        if (git(self, arena, &.{ "git", "revert", "--abort" })) |_| {} else |_| {}
-        return trimmed(revert.stderr);
+    if (only_here.len > 0) {
+        if (try revertAllBut(self, arena, shas, only_here)) |said| {
+            if (git(self, arena, &.{ "git", "reset", "-q", "--merge" })) |_| {} else |_| {}
+            return said;
+        }
+    } else {
+        const revert = try git(self, arena, try std.mem.concat(arena, []const u8, &.{ &.{ "git", "revert", "--no-commit" }, shas }));
+        if (!revert.ok) {
+            if (git(self, arena, &.{ "git", "revert", "--abort" })) |_| {} else |_| {}
+            return trimmed(revert.stderr);
+        }
     }
     const all = try arena.alloc([]const u8, shas.len + by_file.len);
     @memcpy(all[0..shas.len], shas);
     const problem = for (by_file, all[shas.len..]) |commit, *sha| {
         sha.* = commit.sha;
+        const files = try left_out.others(arena, only_here, commit.files);
+        if (files.len == 0) continue;
         const before = try std.mem.concat(arena, u8, &.{ "--source=", commit.sha, "^" });
-        const restore = try git(self, arena, try std.mem.concat(arena, []const u8, &.{ &.{ "git", "--literal-pathspecs", "restore", before, "--staged", "--worktree", "--" }, commit.files }));
+        const restore = try git(self, arena, try std.mem.concat(arena, []const u8, &.{ &.{ "git", "--literal-pathspecs", "restore", before, "--staged", "--worktree", "--" }, files }));
         if (!restore.ok) break trimmed(restore.stderr);
     } else done: {
         // A turn that made a file and took it away again changes nothing here.
@@ -503,6 +561,36 @@ fn revertAsOne(self: *Session, arena: Allocator, shas: []const []const u8, by_fi
     // Only the revert is staged: this takes it out and leaves the rest alone.
     if (git(self, arena, &.{ "git", "reset", "-q", "--merge" })) |_| {} else |_| {}
     return problem;
+}
+
+/// `git revert --no-commit` of `shas`, but for `files`: a revert writes the
+/// history's own over an ignored file, and one that is given up deletes it. Null
+/// when it is done, else what Git said, with some of it staged.
+fn revertAllBut(self: *Session, arena: Allocator, shas: []const []const u8, files: []const []const u8) api.Error!?[]const u8 {
+    const patch = ".zigame/undo.patch";
+    const absolute = try std.fs.path.join(arena, &.{ self.project.root, patch });
+    const folder = std.fs.path.dirname(absolute).?;
+    const cwd = std.Io.Dir.cwd();
+    cwd.createDirPath(self.io, folder) catch |err| return @errorName(err);
+    // A project can come with links of its own, and git writes through one.
+    const there = cwd.statFile(self.io, folder, .{ .follow_symlinks = false }) catch |err| return @errorName(err);
+    if (there.kind == .sym_link) return ".zigame is a link, so what Undo has to write cannot go there";
+    cwd.deleteFile(self.io, absolute) catch |err| if (err != error.FileNotFound) return @errorName(err);
+    defer cwd.deleteFile(self.io, absolute) catch {};
+    for (shas) |sha| {
+        const before = try std.mem.concat(arena, u8, &.{ sha, "^" });
+        const look = [_][]const u8{ "git", "diff-tree", "-p", "--binary", "--full-index", "--no-renames", "--output=" ++ patch, sha, before };
+        const made = try git(self, arena, try left_out.allBut(arena, &look, files));
+        if (!made.ok) return trimmed(made.stderr);
+        const stat = cwd.statFile(self.io, absolute, .{}) catch |err| return @errorName(err);
+        // It changed nothing else, which `git apply` calls an error.
+        if (stat.size == 0) continue;
+        // `git apply` takes a file for changed that was only written again.
+        _ = try git(self, arena, &.{ "git", "update-index", "-q", "--refresh" });
+        const applied = try git(self, arena, &.{ "git", "apply", "--index", "--3way", "--whitespace=nowarn", patch });
+        if (!applied.ok) return trimmed(applied.stderr);
+    }
+    return null;
 }
 
 /// **Undo the checkpoint `entries[target]` as ONE commit**, and with it the
@@ -597,7 +685,10 @@ fn revertBody(arena: Allocator, shas: []const []const u8) error{OutOfMemory}![]c
 pub fn undoLastCheckpoint(self: *Session, allocator: Allocator) UndoError!UndoResult {
     const stack = try readStack(self, allocator, "undo: git log");
     defer freeStack(allocator, stack);
-    if (stack.entries.len == 0) return fail("undo", "no commit to revert", error.GitFailed);
+    if (stack.entries.len == 0) {
+        log.err("undo: nothing to undo: the history has only its first checkpoint", .{});
+        return error.NotAnAgentCheckpoint;
+    }
     const subjects = try subjectsOf(allocator, stack.entries);
     defer allocator.free(subjects);
 
@@ -710,7 +801,10 @@ pub const RedoError = error{
 pub fn redoLastUndo(self: *Session, allocator: Allocator) RedoError!RedoResult {
     const stack = try readStack(self, allocator, "redo: git log");
     defer freeStack(allocator, stack);
-    if (stack.entries.len == 0) return fail("redo", "no commit to redo", error.GitFailed);
+    if (stack.entries.len == 0) {
+        log.err("redo: nothing to put back: the history has only its first checkpoint", .{});
+        return error.NotAnUndo;
+    }
     const subjects = try subjectsOf(allocator, stack.entries);
     defer allocator.free(subjects);
 

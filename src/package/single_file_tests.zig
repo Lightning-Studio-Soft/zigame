@@ -6,6 +6,7 @@ const builtin = @import("builtin");
 const bundle = @import("bundle.zig");
 const launch = @import("launch.zig");
 const single_file = @import("single_file.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 const project_mod = @import("../project/project.zig");
 const support = @import("signing_test_support.zig");
 
@@ -70,6 +71,320 @@ test "a second start trusts the marker and the trailer's digest, and reads nothi
     defer second.deinit();
     try expect(!second.extracted);
     try expectEqualStrings(first.dir, second.dir);
+}
+
+// ─── Several starts of one file at the same moment ───────────────────────────
+
+/// A first start that a second one comes into, before its `at`-th file is made.
+/// The second waits for its turn as long as `unpack_wait_ms` says, and nothing
+/// may be deleted under it, as while a virus scanner has a file open.
+const Met = struct {
+    var vtable: std.Io.VTable = undefined;
+    var second_table: std.Io.VTable = undefined;
+    var left: usize = 0;
+    var single: []const u8 = "";
+    var games: []const u8 = "";
+    var met = false;
+    var said: ?anyerror = null;
+    /// Files the first start made shorter while the second one played them.
+    var cut_short: usize = 0;
+    /// What the second one plays may be written by nobody else.
+    var keeps = false;
+
+    fn set(path: []const u8, folder: []const u8, at: usize, second_keeps: bool) std.Io {
+        keeps = second_keeps;
+        single = path;
+        games = folder;
+        left = at;
+        met = false;
+        said = null;
+        cut_short = 0;
+        vtable = io.vtable.*;
+        vtable.dirCreateFile = create;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn create(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
+        if (left == 0 and !met) {
+            met = true;
+            second_table = io.vtable.*;
+            second_table.dirDeleteFile = deleteFile;
+            var damage: single_file.Damage = undefined;
+            if (single_file.launchIn(allocator, .{ .userdata = io.userdata, .vtable = &second_table }, single, games, &damage)) |prepared| {
+                var plays = prepared.?;
+                plays.deinit();
+            } else |err| said = err;
+        }
+        left -|= 1;
+        const before = if (met) sizeOf(dir, path) else 0;
+        if (keeps and before > 0) return error.AccessDenied;
+        const file = try io.vtable.dirCreateFile(ctx, dir, path, options);
+        if (before > 0 and sizeOf(dir, path) < before) cut_short += 1;
+        return file;
+    }
+
+    fn sizeOf(dir: std.Io.Dir, path: []const u8) u64 {
+        return if (dir.statFile(io, path, .{})) |stat| stat.size else |_| 0;
+    }
+
+    fn deleteFile(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8) std.Io.Dir.DeleteFileError!void {
+        _ = dir.statFile(io, path, .{}) catch return io.vtable.dirDeleteFile(ctx, dir, path);
+        return error.FileBusy;
+    }
+};
+
+/// Every file of `whole` is in `other` with the same bytes, and no other is.
+fn expectSameFiles(whole: []const u8, other: []const u8) !void {
+    var found: [2]usize = @splat(0);
+    for ([_][]const u8{ whole, other }, &found) |path, *files| {
+        var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+        defer dir.close(io);
+        var walker = try dir.walk(allocator);
+        defer folder_walk.end(&walker, io);
+        while (try walker.next(io)) |entry| {
+            if (entry.kind != .file) continue;
+            files.* += 1;
+            errdefer std.debug.print("{s}\n", .{entry.path});
+            const wanted = try std.fs.path.join(allocator, &.{ whole, entry.path });
+            defer allocator.free(wanted);
+            const expected = try std.Io.Dir.cwd().readFileAlloc(io, wanted, allocator, .limited(1 << 26));
+            defer allocator.free(expected);
+            const bytes = try dir.readFileAlloc(io, entry.path, allocator, .limited(1 << 26));
+            defer allocator.free(bytes);
+            try expect(std.mem.eql(u8, expected, bytes));
+        }
+    }
+    try expectEqual(found[0], found[1]);
+}
+
+/// How long a start waits for its turn, for one test.
+fn waitFor(milliseconds: u32) u32 {
+    defer single_file.unpack_wait_ms = milliseconds;
+    return single_file.unpack_wait_ms;
+}
+
+test "a start that comes into a slow one plays a whole game, and takes nothing away from it" {
+    const usual = waitFor(1);
+    defer _ = waitFor(usual);
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const single = try sandbox.buildSingleFile(.{});
+    defer allocator.free(single);
+    const clean = try sandbox.sub("clean");
+    defer allocator.free(clean);
+    var damage: single_file.Damage = undefined;
+    var alone = (try single_file.launchIn(allocator, io, single, clean, &damage)).?;
+    defer alone.deinit();
+    for ([_]bool{ false, true }) |keeps| {
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            errdefer std.debug.print("the second start came before file {d} of the first, and keeps its files: {}\n", .{ at, keeps });
+            var name: [32]u8 = undefined;
+            const games = try sandbox.sub(try std.fmt.bufPrint(&name, "games-{}-{d}", .{ keeps, at }));
+            defer allocator.free(games);
+            var first = (try single_file.launchIn(allocator, Met.set(single, games, at, keeps), single, games, &damage)).?;
+            defer first.deinit();
+            if (!Met.met) break;
+            try expectEqual(@as(?anyerror, null), Met.said);
+            try expectEqual(@as(usize, 0), Met.cut_short);
+            try expectSameFiles(alone.dir, first.dir);
+        }
+        try expect(at > alone.files);
+    }
+}
+
+/// A first start that begins a second one, on a thread of its own, once it has
+/// made some files, and goes on when that one is over or has begun to wait.
+const Together = struct {
+    var vtable: std.Io.VTable = undefined;
+    var left: usize = 0;
+    var single: []const u8 = "";
+    var games: []const u8 = "";
+    var thread: ?std.Thread = null;
+    var over: std.atomic.Value(bool) = .init(false);
+    var unpacked: anyerror!bool = false;
+
+    fn set(path: []const u8, folder: []const u8) std.Io {
+        single = path;
+        games = folder;
+        left = 8;
+        thread = null;
+        over = .init(false);
+        vtable = io.vtable.*;
+        vtable.dirCreateFile = create;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn create(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
+        if (left == 0 and thread == null) {
+            thread = std.Thread.spawn(.{}, second, .{}) catch null;
+            for (0..100) |_| {
+                if (over.load(.acquire)) break;
+                std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
+            }
+        }
+        left -|= 1;
+        return io.vtable.dirCreateFile(ctx, dir, path, options);
+    }
+
+    fn second() void {
+        defer over.store(true, .release);
+        var damage: single_file.Damage = undefined;
+        if (single_file.launchIn(allocator, io, single, games, &damage)) |prepared| {
+            var plays = prepared.?;
+            defer plays.deinit();
+            unpacked = plays.extracted;
+        } else |err| unpacked = err;
+    }
+};
+
+test "of two first starts at the same moment one unpacks the game, and the other plays what is there then" {
+    const usual = waitFor(120_000);
+    defer _ = waitFor(usual);
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const single = try sandbox.buildSingleFile(.{});
+    defer allocator.free(single);
+    const games = try sandbox.sub("games");
+    defer allocator.free(games);
+    var damage: single_file.Damage = undefined;
+    const started = single_file.launchIn(allocator, Together.set(single, games), single, games, &damage);
+    if (Together.thread) |thread| thread.join();
+    var first = (try started).?;
+    defer first.deinit();
+    try expect(first.extracted);
+    try expect(!try Together.unpacked);
+}
+
+/// A folder that a start left half written, beside the lock that it may still have.
+fn halfWritten(single: []const u8, games: []const u8) ![]u8 {
+    var damage: single_file.Damage = undefined;
+    var prepared = (try single_file.launchIn(allocator, io, single, games, &damage)).?;
+    defer prepared.deinit();
+    var dir = try std.Io.Dir.cwd().openDir(io, prepared.dir, .{});
+    defer dir.close(io);
+    try dir.deleteFile(io, single_file.marker_name);
+    try dir.deleteFile(io, launch.file_name);
+    try dir.writeFile(io, .{ .sub_path = "game/project.json", .data = "{" });
+    return allocator.dupe(u8, prepared.dir);
+}
+
+test "a start that hangs while it unpacks keeps no other one from playing, and a whole game waits for nobody" {
+    const usual = waitFor(30);
+    defer _ = waitFor(usual);
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const single = try sandbox.buildSingleFile(.{});
+    defer allocator.free(single);
+    const games = try sandbox.sub("games");
+    defer allocator.free(games);
+    const dir = try halfWritten(single, games);
+    defer allocator.free(dir);
+    const lock_path = try std.mem.concat(allocator, u8, &.{ dir, single_file.unpacking_suffix });
+    defer allocator.free(lock_path);
+    const hangs = try std.Io.Dir.cwd().openFile(io, lock_path, .{ .mode = .read_write });
+    defer hangs.close(io);
+    try expect(try hangs.tryLock(io, .exclusive));
+
+    var damage: single_file.Damage = undefined;
+    var start = (try single_file.launchIn(allocator, io, single, games, &damage)).?;
+    defer start.deinit();
+    try expect(start.extracted);
+    const clean = try sandbox.sub("clean");
+    defer allocator.free(clean);
+    var alone = (try single_file.launchIn(allocator, io, single, clean, &damage)).?;
+    defer alone.deinit();
+    try expectSameFiles(alone.dir, start.dir);
+
+    // It still hangs, and whoever waited for it now would never be done.
+    _ = waitFor(std.math.maxInt(u32));
+    var next = (try single_file.launchIn(allocator, io, single, games, &damage)).?;
+    defer next.deinit();
+    try expect(!next.extracted);
+}
+
+/// A disk whose files cannot be locked.
+const NoLocks = struct {
+    var vtable: std.Io.VTable = undefined;
+
+    fn set() std.Io {
+        vtable = io.vtable.*;
+        vtable.fileTryLock = tryLock;
+        vtable.dirCreateFile = create;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn tryLock(_: ?*anyopaque, _: std.Io.File, _: std.Io.File.Lock) std.Io.File.LockError!bool {
+        return error.FileLocksUnsupported;
+    }
+
+    fn create(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
+        if (options.lock != .none) return error.FileLocksUnsupported;
+        return io.vtable.dirCreateFile(ctx, dir, path, options);
+    }
+};
+
+test "on a disk that keeps no locks a half-written game is unpacked again, without a wait" {
+    const usual = waitFor(std.math.maxInt(u32));
+    defer _ = waitFor(usual);
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const single = try sandbox.buildSingleFile(.{});
+    defer allocator.free(single);
+    const games = try sandbox.sub("games");
+    defer allocator.free(games);
+    const dir = try halfWritten(single, games);
+    defer allocator.free(dir);
+    const stray = try std.fs.path.join(allocator, &.{ dir, "stray.txt" });
+    defer allocator.free(stray);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = stray, .data = "of no game" });
+
+    var damage: single_file.Damage = undefined;
+    var start = (try single_file.launchIn(allocator, NoLocks.set(), single, games, &damage)).?;
+    defer start.deinit();
+    try expect(start.extracted);
+    // Whoever may still be writing in there loses nothing.
+    try std.Io.Dir.cwd().deleteFile(io, stray);
+    const clean = try sandbox.sub("clean");
+    defer allocator.free(clean);
+    var alone = (try single_file.launchIn(allocator, io, single, clean, &damage)).?;
+    defer alone.deinit();
+    try expectSameFiles(alone.dir, dir);
+}
+
+/// A disk on which another program keeps every file from being deleted.
+const Kept = struct {
+    var vtable: std.Io.VTable = undefined;
+
+    fn set() std.Io {
+        vtable = io.vtable.*;
+        vtable.dirDeleteFile = deleteFile;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn deleteFile(_: ?*anyopaque, _: std.Io.Dir, _: []const u8) std.Io.Dir.DeleteFileError!void {
+        return error.FileBusy;
+    }
+};
+
+test "a half-written game is unpacked again where nobody may delete what is there of it" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const single = try sandbox.buildSingleFile(.{});
+    defer allocator.free(single);
+    const games = try sandbox.sub("games");
+    defer allocator.free(games);
+    const dir = try halfWritten(single, games);
+    defer allocator.free(dir);
+    var damage: single_file.Damage = undefined;
+    var start = (try single_file.launchIn(allocator, Kept.set(), single, games, &damage)).?;
+    defer start.deinit();
+    try expect(start.extracted);
+    const clean = try sandbox.sub("clean");
+    defer allocator.free(clean);
+    var alone = (try single_file.launchIn(allocator, io, single, clean, &damage)).?;
+    defer alone.deinit();
+    try expectSameFiles(alone.dir, dir);
 }
 
 test "a payload damaged after the build is refused before anything is unpacked" {
@@ -264,6 +579,26 @@ test "a trailer whose numbers do not describe the file is damage, not a payload"
     defer payload.close();
     try expectEqual(single_file.Damage.inconsistent, (try single_file.locate(&payload.reader)).damaged);
     try expect(std.mem.indexOf(u8, single_file.Damage.inconsistent.describe(), "Download it again") != null);
+}
+
+/// This program's own file, which nobody may open: a virus scanner has it.
+const HeldProgram = struct {
+    var vtable: std.Io.VTable = undefined;
+
+    fn set() std.Io {
+        vtable = io.vtable.*;
+        vtable.processExecutableOpen = open;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn open(_: ?*anyopaque, _: std.Io.Dir.OpenFileOptions) std.process.OpenExecutableError!std.Io.File {
+        return error.AccessDenied;
+    }
+};
+
+test "a program whose own file cannot be read is not taken for one without a game" {
+    var damage: single_file.Damage = undefined;
+    try expectError(error.ProgramUnreadable, single_file.prepareSelf(allocator, HeldProgram.set(), &damage));
 }
 
 test "the plain engine binary carries no payload and nothing after its image" {

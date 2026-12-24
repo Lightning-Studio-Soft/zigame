@@ -64,6 +64,7 @@ const history_mod = @import("../history/history.zig");
 const publish_settings = @import("../project/publish_settings.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const validate_mod = @import("../project/validate.zig");
+const private_files = @import("../project/private_files.zig");
 const icon_mod = @import("../project/icon.zig");
 const bundle = @import("../package/bundle.zig");
 const update = @import("../package/update.zig");
@@ -82,8 +83,8 @@ const platform_tools = @import("../package/platform_tools.zig");
 const signing = @import("../package/signing.zig");
 const web = @import("../package/web.zig");
 const native_compiler = @import("../native/compiler.zig");
-const log = @import("../util/log.zig").scoped(.publish);
 const child_run = @import("../util/child_run.zig");
+const log = @import("../util/log.zig").scoped(.publish);
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -964,6 +965,12 @@ pub fn publish(session: *Session, allocator: Allocator, request: api.PublishRequ
     }
     if (std.mem.eql(u8, launcher_mode, modeName(.debug))) try warnings.append(scratch, "This zigame is a Debug build, so the game ships a Debug launcher (larger and slower). Publish from a ReleaseFast zigame for players.");
     try warnUnsigned(scratch, artefacts.items, &warnings);
+    for (try private_files.leftBehind(scratch, session.io, session.project.root)) |found| {
+        try warnings.append(scratch, try std.fmt.allocPrint(scratch, "{s}: {f}.", .{ found.file, found }));
+    }
+    if (try private_files.envLeftBehind(scratch, session.io, session.project.root)) |found| {
+        try warnings.append(scratch, try std.fmt.allocPrint(scratch, "{s}: {f}.", .{ found.file, found }));
+    }
 
     const changelog_path = try std.fs.path.join(scratch, &.{ folder, publish_changelog.file_name });
     Dir.cwd().writeFile(session.io, .{ .sub_path = changelog_path, .data = section }) catch return fail("publish", changelog_path, error.IoFailed);

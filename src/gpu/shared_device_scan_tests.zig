@@ -26,6 +26,7 @@
 //! The rule itself, and what it cost when it was broken:
 //! docs/TESTING.md.
 const std = @import("std");
+const folder_walk = @import("../util/folder_walk.zig");
 const build_ui_paths = @import("ui_paths");
 
 const allocator = std.testing.allocator;
@@ -213,7 +214,7 @@ test "every test file draws on the shared GPU device" {
     defer dir.close(std.testing.io);
 
     var walker = try dir.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, std.testing.io);
 
     var offenders: usize = 0;
     var scanned: usize = 0;

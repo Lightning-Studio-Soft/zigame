@@ -270,6 +270,18 @@ test "nested files use forward slashes; files outside the watched subdirs are ig
     try expect(seen_scene and seen_asset);
 }
 
+test "what Git writes in a repository inside assets/ is no change of the game's" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const watcher = try sandbox.watch(.{ .subdirs = &.{"assets"} });
+    defer watcher.deinit();
+    try sandbox.write("assets/kit/.git/index", "one");
+    try sandbox.write("assets/kit/wall.png", "png");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "assets/kit/wall.png", .created);
+}
+
 test "a missing watched subdirectory is not an error" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

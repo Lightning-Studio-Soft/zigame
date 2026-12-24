@@ -7,6 +7,7 @@ const args_mod = @import("args.zig");
 const mcp_tools = @import("../mcp/tools.zig");
 const behaviour_ops = @import("../ops/behaviour_ops.zig");
 const Session = @import("../ops/ops.zig").Session;
+const shell_word = @import("../util/shell_word.zig");
 
 const Writer = std.Io.Writer;
 
@@ -28,7 +29,7 @@ pub fn run(arena: std.mem.Allocator, session: *Session, invocation: args_mod.Inv
     for (answer.changes) |change| {
         try out.print("  {s:<3} {s} (since {s})\n      on:  {s}\n      off: {s}\n", .{ if (change.on) "on" else "off", change.name, change.since, change.now, change.before });
     }
-    if (answer.checkpoint != null) try out.print("Undo it with `zigame undo {s}`.\n", .{invocation.dir.?});
+    if (answer.checkpoint != null) try out.print("Undo it with `zigame undo {f}`.\n", .{shell_word.of(invocation.dir.?)});
     return 0;
 }
 

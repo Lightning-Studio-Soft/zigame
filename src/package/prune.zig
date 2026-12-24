@@ -29,6 +29,7 @@
 //! The lock files themselves are left in place (zero bytes each): deleting a
 //! lock file another process may be waiting on would let a third one take a
 //! fresh "lock" on a new file while the folder is in use. They cost nothing.
+//! So does the one that a start locks while it unpacks (`<Name>-<id>.unpacking`).
 //!
 //! Best effort throughout: a folder that cannot be deleted is logged and left,
 //! and nothing here can fail a start.
@@ -37,6 +38,7 @@ const single_file = @import("single_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
+const shared_file = @import("../util/shared_file.zig");
 const log = @import("../util/log.zig").scoped(.launch);
 
 /// Unpacked versions a start keeps besides the one it plays (when that one is
@@ -68,7 +70,7 @@ pub fn hold(allocator: Allocator, io: std.Io, dir: []const u8) !InUse {
     const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ dir, lock_suffix });
     defer allocator.free(path);
     if (std.fs.path.dirname(path)) |parent| try Dir.cwd().createDirPath(io, parent);
-    const file = try Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .shared });
+    const file = try shared_file.create(.cwd(), io, path, .{ .lock = .shared });
     return .{ .file = file, .io = io };
 }
 
@@ -177,7 +179,7 @@ const Outcome = enum { deleted, in_use, failed };
 fn deleteVersion(io: std.Io, dir: Dir, name: []const u8) Outcome {
     var lock_buffer: [Dir.max_path_bytes]u8 = undefined;
     const lock_name = std.fmt.bufPrint(&lock_buffer, "{s}{s}", .{ name, lock_suffix }) catch return .failed;
-    const lock = dir.createFile(io, lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+    const lock = shared_file.create(dir, io, lock_name, .{ .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
         error.WouldBlock => return .in_use,
         else => {
             log.warn("{s}: not removed, its lock could not be taken ({s})", .{ name, @errorName(err) });

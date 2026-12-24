@@ -1218,10 +1218,32 @@ test "a repository with no commit yet lists nothing, and names its branch" {
     defer subject.deinit();
     const listed = try subject.list(allocator, .{});
     defer listed.deinit();
+    try expect(try subject.isUnborn(allocator));
     try expectEqual(@as(usize, 0), listed.checkpoints.len);
     try expectEqualStrings("", listed.head);
     try expectEqualStrings("trunk", listed.branch);
     try expectEqualStrings("trunk", listed.main_line);
+}
+
+test "a branch that leads to no commit any more is a damaged history, not an empty one" {
+    try requireGit();
+    const allocator = std.testing.allocator;
+    // Its file emptied by a crash, and its file gone.
+    for ([_]bool{ true, false }) |emptied| {
+        var repo = try seeded();
+        defer repo.deinit();
+        if (emptied) {
+            try repo.write(".git/refs/heads/master", "");
+        } else {
+            const branch = try repo.path(".git/refs/heads/master");
+            defer allocator.free(branch);
+            try std.Io.Dir.cwd().deleteFile(std.testing.io, branch);
+        }
+        var subject = try repo.open();
+        defer subject.deinit();
+        try expect(!try subject.isUnborn(allocator));
+        try expectError(error.GitFailed, subject.list(allocator, .{}));
+    }
 }
 
 test "a linked worktree's history is its own branch" {

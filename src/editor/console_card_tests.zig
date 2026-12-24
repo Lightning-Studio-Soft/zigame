@@ -3,6 +3,8 @@ const builtin = @import("builtin");
 const console_card = @import("console_card.zig");
 const ConsoleProcess = console_card.ConsoleProcess;
 const bench = @import("../harness/bench.zig");
+const open_files = @import("../harness/open_files.zig");
+const stand_in = @import("../util/stand_in_testing.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
@@ -237,6 +239,42 @@ test "a sign-in probe reports unknown for an executable that cannot run, and nev
     defer probe.destroy();
 
     try testing.expectEqual(console_card.ProbeAnswer{ .sign_in = .unknown }, waitForAnswer(probe));
+}
+
+test "a sign-in question leaves nothing open once it is answered" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = if (is_windows) "agent.cmd" else "agent";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = if (is_windows) "@exit /b 1\r\n" else "#!/bin/sh\nexit 1\n" });
+    if (!is_windows) try tmp.dir.setFilePermissions(testing.io, name, @fromBackingInt(@intCast(0o755)), .{});
+    const agent = try tmp.dir.realPathFileAlloc(testing.io, name, testing.allocator);
+    defer testing.allocator.free(agent);
+    // Asked when a chat opens; the person may not have the agent at all.
+    for ([_][]const u8{ agent, "/no/such/agent" }) |executable| {
+        errdefer std.debug.print("{s}\n", .{executable});
+        try open_files.expectNoneKept(8, executable, struct {
+            fn ask(asked: []const u8) !void {
+                const probe = try console_card.Probe.start(testing.allocator, .{ .sign_in = .{ .provider = .claude, .executable = asked } });
+                defer probe.destroy();
+                _ = waitForAnswer(probe);
+            }
+        }.ask);
+    }
+}
+
+test "a command in a card leaves nothing open, whether it ended by itself or was stopped" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try open_files.expectNoneKept(8, try stand_in.path(arena_state.allocator(), testing.io), struct {
+        fn run(path: []const u8) !void {
+            const ended = try ConsoleProcess.start(testing.allocator, &.{ path, "ends", "0" }, ".", "ends");
+            defer ended.destroy();
+            waitUntilDone(ended);
+            const stopped = try ConsoleProcess.start(testing.allocator, &.{ path, "hold" }, ".", "hold");
+            defer stopped.destroy();
+            stopped.stop();
+        }
+    }.run);
 }
 
 test "copyLines keeps the newest lines that fit and reports the rest as skipped" {

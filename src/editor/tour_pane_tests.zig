@@ -36,6 +36,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const ops = @import("../ops/ops.zig");
 const update = @import("../package/update.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const Rect = tour.Rect;
 const allocator = std.testing.allocator;
@@ -78,7 +79,7 @@ pub const Editor = struct {
     session: *ops.Session,
     network: Network,
     harness: harness_mod.Harness,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     store: settings.Store,
     /// One pass a frame instead of the loop's two: enough to measure with, in
     /// half the time.
@@ -119,7 +120,7 @@ pub const Editor = struct {
         // Only measured, unless somebody will look at it. A test that reads a
         // pixel sets it itself.
         self.harness.drawn = pictures;
-        self.scene = try ui_dump.Scene.init(allocator, &self.harness, self.session);
+        self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);
         self.scene.title_bar = true;
         // The game in its picture, and the pictures of the art styles, only
         // for somebody who will look at them.
@@ -136,7 +137,7 @@ pub const Editor = struct {
 
     pub fn destroy(self: *Editor) void {
         self.session.setRenderer(null);
-        self.scene.deinit();
+        self.scene.destroy();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -251,7 +252,7 @@ pub const Editor = struct {
         self.scene.live_preview = false;
         defer self.scene.live_preview = live;
         self.scene.pass = .only;
-        return ui_dump.captureUi(allocator, &self.harness, &self.scene, .{ .pane = pane, .scale = self.harness.scale });
+        return ui_dump.captureUi(allocator, &self.harness, self.scene, .{ .pane = pane, .scale = self.harness.scale });
     }
 
     pub fn key(self: *Editor, code: dvui.enums.Key) !void {
@@ -764,7 +765,7 @@ fn filesOf(root: []const u8) !u64 {
     var folder = try std.Io.Dir.cwd().openDir(blocking_io.io(), root, .{ .iterate = true });
     defer folder.close(blocking_io.io());
     var walker = try folder.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, blocking_io.io());
     // The walk's order is the file system's, so the sum may not depend on it.
     var sum: u64 = 0;
     while (try walker.next(blocking_io.io())) |entry| {
@@ -1175,7 +1176,7 @@ test "a closed tour draws nothing" {
     defer editor.destroy();
     try editor.frames(8);
     editor.scene.pass = .only;
-    var dump = try ui_dump.captureUi(allocator, &editor.harness, &editor.scene, .{ .pane = .tour, .scale = 1 });
+    var dump = try ui_dump.captureUi(allocator, &editor.harness, editor.scene, .{ .pane = .tour, .scale = 1 });
     defer dump.deinit();
     try expectEqual(@as(usize, 0), dump.frame.widgets.len);
 }

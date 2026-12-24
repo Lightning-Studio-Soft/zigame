@@ -524,6 +524,7 @@ pub const StubOps = struct {
         .setDebugDraw = setDebugDrawFn,
         .debugView = debugViewFn,
         .history = historyFn,
+        .startHistory = startHistoryFn,
         .planRollback = planRollbackFn,
         .rollback = rollbackFn,
         .returnToLatest = returnToLatestFn,
@@ -1459,6 +1460,12 @@ pub const StubOps = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.note("warning", "history: the stub has no project repository", .{}) catch {};
+        return error.NotSupported;
+    }
+
+    fn startHistoryFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.HistoryError!api.CheckpointResult {
+        _ = fromCtx(ctx);
+        _ = allocator;
         return error.NotSupported;
     }
 

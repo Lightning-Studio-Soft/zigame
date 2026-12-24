@@ -32,6 +32,7 @@ const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegi
 const store = @import("../package/engine_store.zig");
 const json_depth = @import("../util/json_depth.zig");
 const json_rewrite = @import("../util/json_rewrite.zig");
+const whole_file = @import("../util/whole_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -153,7 +154,7 @@ fn writeAnew(arena: Allocator, io: std.Io, root: []const u8, version: ?[]const u
         };
         var took: std.ArrayList(*const formats.Step) = .empty;
         const now = try old_ways.forward(scratch, file.path, bytes, version, &took) orelse continue;
-        store.writeWhole(scratch, io, absolute, now) catch |err| return watch.failed(file.path, .written, err);
+        whole_file.replace(io, absolute, now, .{}) catch |err| return watch.failed(file.path, .written, err);
         for (took.items) |step| {
             for (told.items) |*seen| {
                 if (seen.step != step) continue;
@@ -201,7 +202,7 @@ fn writeNewNames(arena: Allocator, io: std.Io, root: []const u8, given: ?*const 
             },
         };
         const now = try old_names.rewrite(scratch, bytes, found);
-        if (!std.mem.eql(u8, now, bytes)) store.writeWhole(scratch, io, absolute, now) catch |err| return watch.failed(file.path, .written, err);
+        if (!std.mem.eql(u8, now, bytes)) whole_file.replace(io, absolute, now, .{}) catch |err| return watch.failed(file.path, .written, err);
         for (found) |one| {
             if (one.left.len != 0) {
                 try left.add("{s}:{d}: {f}. {s}", .{ file.path, one.line, one.use, one.left });
@@ -297,7 +298,7 @@ fn setKey(arena: Allocator, io: std.Io, root: []const u8, key: []const u8, value
     if (value) |now| try file.object.put(arena, key, now) else _ = file.object.orderedRemove(key);
     const written = try json_rewrite.rewrite(arena, bytes, file);
     if (written.ptr == bytes.ptr) return;
-    store.writeWhole(arena, io, path, written) catch |err| return watch.failed(manifest_mod.file_name, .written, err);
+    whole_file.replace(io, path, written, .{}) catch |err| return watch.failed(manifest_mod.file_name, .written, err);
 }
 
 fn contains(list: []const []const u8, wanted: []const u8) bool {

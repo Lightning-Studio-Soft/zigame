@@ -197,18 +197,14 @@ pub fn writeSecret(allocator: Allocator, io: std.Io, project_dir: []const u8, pa
     try std.Io.Dir.cwd().createDirPath(io, dir);
     const path = try std.fs.path.join(allocator, &.{ dir, secret_file_name });
     defer allocator.free(path);
-    if (std.Io.Dir.cwd().access(io, path, .{})) |_| {
-        return error.PathAlreadyExists;
-    } else |err| switch (err) {
-        error.FileNotFound => {},
-        else => |other| return other,
-    }
     const contents = try renderSecret(allocator, pair);
     defer allocator.free(contents);
     try std.Io.Dir.cwd().writeFile(io, .{
         .sub_path = path,
         .data = contents,
-        .flags = .{ .permissions = owner_only_permissions },
+        // `error.PathAlreadyExists` from the write itself: of two that make a
+        // key at once, one is told, and neither takes the other's.
+        .flags = .{ .permissions = owner_only_permissions, .exclusive = true },
     });
 }
 

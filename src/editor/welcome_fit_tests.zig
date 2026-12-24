@@ -302,7 +302,9 @@ test "the projects that can't be found fold into one line that Show opens, and R
     const file = try std.fs.path.join(testing.allocator, &.{ root, "recent.json" });
     defer testing.allocator.free(file);
 
-    const fit = try Fit.open(sizes[0], try fixtureSheet(30, 20, .{ .recent_file = file }));
+    const made = try fixtureSheet(30, 20, .{ .recent_file = file });
+    try recent.saveFile(&made.recent, testing.allocator, std.testing.io, file);
+    const fit = try Fit.open(sizes[0], made);
     defer fit.close();
     fit.harness.drawn = true;
     const sheet = &fit.scene.sheet;
@@ -350,6 +352,7 @@ test "removing a recent row forgets it and leaves the folder, and the rows under
 
     var made = try fixtureSheet(6, 0, .{ .recent_file = file });
     try made.recent.touch(.{ .path = kept, .name = "Kept", .opened_at = fixture_now - 60 });
+    try recent.saveFile(&made.recent, testing.allocator, std.testing.io, file);
     made.reload();
     const fit = try Fit.open(sizes[2], made);
     defer fit.close();
@@ -379,6 +382,7 @@ test "removing a recent row forgets it and leaves the folder, and the rows under
     // Forgotten in the file, still on the disk.
     var saved = recent.loadFile(testing.allocator, std.testing.io, file);
     defer saved.deinit();
+    try testing.expectEqual(@as(usize, 6), saved.items().len);
     for (saved.items()) |entry| try testing.expect(!std.mem.eql(u8, entry.path, kept));
     try std.Io.Dir.cwd().access(std.testing.io, kept, .{});
 
@@ -587,6 +591,7 @@ test "a project that moved is found again by picking the folder it moved to" {
     });
     defer sheet.deinit();
     try sheet.recent.touch(.{ .path = old_place, .name = "Moved", .opened_at = 5 });
+    try recent.saveFile(&sheet.recent, testing.allocator, std.testing.io, file);
     sheet.reload();
     try testing.expectEqual(welcome.Found.missing, sheet.rows[0].found);
 

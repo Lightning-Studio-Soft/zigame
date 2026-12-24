@@ -226,6 +226,49 @@ test "/scenes: new, add, edit here, duplicate, rename, start, unload and open wi
     }
 }
 
+test "/scenes: a scene that has no row in a long list is found by part of its name, and opens" {
+    var harness = try openAt(1.75);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var fixture = try Fixture.init(&harness);
+    defer fixture.deinit();
+    const session = fixture.session;
+    const sheet = &fixture.preview.scenes_sheet;
+    // A list that is read at a glance needs no search.
+    fixture.preview.openScenes();
+    try fixture.settle(6);
+    try expect(!hasTag(&harness, scenes_sheet.search_tag));
+
+    for (0..scenes_sheet.max_rows) |index| {
+        var path: [32]u8 = undefined;
+        try session.ops().createScene(try std.fmt.bufPrint(&path, "scenes/room{d:0>2}.json", .{index}));
+    }
+    fixture.preview.openScenes();
+    try fixture.settle(24);
+    try expect(sheet.left_out > 0 and sheet.indexOf("scenes/room99.json") == null);
+    const whole = harness.window().tags.get(scenes_sheet.sheet_tag).?.rect;
+
+    try click(&fixture, scenes_sheet.search_tag);
+    try typeText(&fixture, "ROOM99");
+    try expectEqual(@as(usize, 1), sheet.count);
+    try expectEqual(@as(usize, 0), sheet.left_out);
+    // Nothing jumps while somebody types.
+    try expectEqual(whole, harness.window().tags.get(scenes_sheet.sheet_tag).?.rect);
+    try expectEqual(@as(usize, 0), try ownFindings(&fixture, &harness, &.{"scenes_sheet.zig"}, "scenes sheet, searched"));
+    // Without the words the list is whole again, and so after each way to be rid of them.
+    try click(&fixture, scenes_sheet.search_clear_tag);
+    try expectEqual(scenes_sheet.max_rows, sheet.count);
+    try expect(sheet.left_out > 0);
+    try typeText(&fixture, "room99");
+    try expectEqual(@as(usize, 1), sheet.count);
+    try fixture.chord(.escape, .none);
+    try expectEqual(scenes_sheet.max_rows, sheet.count);
+    try expect(sheet.open);
+    try typeText(&fixture, "room99");
+    try click(&fixture, scenes_sheet.rowTag("scenes.open.", try rowOf(&fixture, "scenes/room99.json")));
+    try expectEqualStrings("scenes/room99.json", session.scene_path.?);
+}
+
 test "the tree groups the roots by scene under a header each, and a header click moves the edit target, at 1.0 and 1.75" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try openAt(scale);

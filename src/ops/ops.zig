@@ -51,6 +51,7 @@ const run_lua_ops = @import("run_lua_ops.zig");
 const blender_ops = @import("blender_ops.zig");
 const blender_background = @import("blender_background.zig");
 const lane_background = @import("lane_background.zig");
+const history_background = @import("history_background.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const replay_watch = @import("replay_watch.zig");
 const tests_background = @import("tests_background.zig");
@@ -583,6 +584,8 @@ pub const Session = struct {
     /// (`blender_background.Jobs`): the agent's calls and the exports of the
     /// `.blend` files saved under `art/`. Closing ends them all.
     blender_jobs: blender_background.Jobs = .{},
+    /// The history that is begun off the frame (`history_background.Jobs`).
+    history_start: history_background.Jobs = .{},
     /// Why the last `publish` could not sign, in the signing tool's own words:
     /// what the `/publish` sheet shows beside `error.SigningFailed`.
     publish_failure: publish_ops.Failure = .{},
@@ -1186,9 +1189,9 @@ pub const Session = struct {
         self.mailbox = Mailbox.init(io, self.agentOps());
         // Its replay (of another version's recording), merge_lane, run_tests, lane_new and Blender
         // calls run off the frame once a host steps them (replay_background.zig hands on to
-        // merge_background.zig, it to tests_background.zig, then lane_background.zig and
-        // blender_background.zig, which also stands first: a call waits there for the file
-        // Blender is writing).
+        // merge_background.zig, it to tests_background.zig, then lane_background.zig,
+        // history_background.zig and blender_background.zig, which also stands first: a call waits
+        // there for the file Blender is writing).
         self.mailbox.deferrer = blender_background.waitingDeferrer(self);
         log.info("project opened: {s} ({s})", .{ self.project.manifest().name, self.project.root });
         var engine_note: [192]u8 = undefined;
@@ -1409,6 +1412,8 @@ pub const Session = struct {
         self.replays.deinit(self);
         self.play_tests.jobs.deinit(self);
         self.lanes.jobs.deinit(self);
+        // A history that is begun is stopped, and the project left without one.
+        self.history_start.deinit(self);
         self.pictures.deinit(allocator);
         replay_watch.end(self);
         // Every Blender is ended, a call still waiting for one fails (a host
@@ -1507,6 +1512,14 @@ pub const Session = struct {
         return .{ .ctx = self, .vtable = &agent_vtable };
     }
 
+    /// Owner thread: the agent's turn was stopped, or the agent is gone. What
+    /// Blender makes for it ends, and so do its calls that wait for a history to
+    /// begin: a file it asked to remove would be gone minutes after Stop.
+    pub fn stopAgentsWork(self: *Session) void {
+        _ = self.blender_jobs.stop(self);
+        self.history_start.stop(self);
+    }
+
     /// Owner thread, once per frame: run the queued thread-safe calls, then
     /// apply what changed on disk (hot reload).
     pub fn pump(self: *Session) usize {
@@ -1515,6 +1528,7 @@ pub const Session = struct {
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
+        history_background.step(self, true);
         blender_background.step(self, true);
         // The watcher's changes from earlier frames first: by now the agent's
         // lines of the frame each was seen in are folded (docs/HISTORY.md →
@@ -1538,6 +1552,7 @@ pub const Session = struct {
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
+        history_background.step(self, false);
         blender_background.step(self, false);
         edit_trail_ops.settle(self);
         self.applyFileChanges();
@@ -2046,6 +2061,7 @@ pub const Session = struct {
         .setDebugDraw = transform_ops.opSetDebugDraw,
         .debugView = transform_ops.opDebugView,
         .history = history_ops.opHistory,
+        .startHistory = history_ops.opStartHistory,
         .planRollback = history_ops.opPlanRollback,
         .rollback = history_ops.opRollback,
         .returnToLatest = history_ops.opReturnToLatest,
@@ -2730,6 +2746,7 @@ test {
     _ = @import("merge_lane_ops.zig");
     // lane_new off the frame: the editor's frames run while git makes the copy.
     _ = @import("lane_background.zig");
+    _ = @import("history_background.zig");
     _ = @import("tests_background.zig");
     _ = @import("test_children.zig");
     _ = @import("merge_background.zig");

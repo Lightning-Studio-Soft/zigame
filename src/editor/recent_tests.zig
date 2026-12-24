@@ -54,13 +54,11 @@ test "a saved list round-trips through the file, most recent first" {
     try testing.expectEqualStrings("/games/first", reloaded.items()[1].path);
 }
 
-test "saving is atomic: no .tmp file is left behind" {
+test "saving is atomic: nothing is left beside the list" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     const file = try sandbox.sub(testing.allocator, "recent.json");
     defer testing.allocator.free(file);
-    const temp = try std.mem.concat(testing.allocator, u8, &.{ file, ".tmp" });
-    defer testing.allocator.free(temp);
 
     var list = recent.List.init(testing.allocator);
     defer list.deinit();
@@ -68,8 +66,65 @@ test "saving is atomic: no .tmp file is left behind" {
     try recent.saveFile(&list, testing.allocator, std.testing.io, file);
     try recent.saveFile(&list, testing.allocator, std.testing.io, file); // overwrite an existing file
 
-    try std.Io.Dir.cwd().access(std.testing.io, file, .{});
-    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, temp, .{}));
+    var folder = try std.Io.Dir.cwd().openDir(std.testing.io, sandbox.path(), .{ .iterate = true });
+    defer folder.close(std.testing.io);
+    var iterator = folder.iterate();
+    var seen: usize = 0;
+    while (try iterator.next(std.testing.io)) |entry| : (seen += 1) try testing.expectEqualStrings("recent.json", entry.name);
+    try testing.expectEqual(@as(usize, 1), seen);
+}
+
+/// A window that opens projects while others do.
+const Window = struct {
+    file: []const u8,
+    index: usize,
+    failure: ?anyerror = null,
+
+    const projects = 6;
+
+    fn open(self: *Window) void {
+        var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
+        defer threaded.deinit();
+        for (0..projects) |number| {
+            var buffer: [64]u8 = undefined;
+            const root = std.fmt.bufPrint(&buffer, "/games/{d}-{d}", .{ self.index, number }) catch unreachable;
+            recent.noteIn(std.heap.page_allocator, threaded.io(), self.file, root, "One") catch |err| {
+                self.failure = err;
+            };
+        }
+    }
+};
+
+test "projects that several windows open at the same moment are all in the list" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const file = try sandbox.sub(testing.allocator, "cfg/recent.json");
+    defer testing.allocator.free(file);
+    var windows: [4]Window = undefined;
+    for (&windows, 0..) |*window, index| window.* = .{ .file = file, .index = index };
+    var threads: [windows.len]std.Thread = undefined;
+    for (&windows, &threads) |*window, *thread| thread.* = try std.Thread.spawn(.{}, Window.open, .{window});
+    for (threads) |thread| thread.join();
+    for (windows) |window| if (window.failure) |err| return err;
+    var list = recent.loadFile(testing.allocator, std.testing.io, file);
+    defer list.deinit();
+    try testing.expectEqual(@as(usize, windows.len * Window.projects), list.items().len);
+}
+
+test "a row that is removed or found again leaves what another window opened meanwhile" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const file = try sandbox.sub(testing.allocator, "cfg/recent.json");
+    defer testing.allocator.free(file);
+    for ([_][]const u8{ "/games/old", "/games/moved" }) |root| try recent.noteIn(testing.allocator, std.testing.io, file, root, "");
+    // Read by this window's sheet; then another window opens one.
+    try recent.noteIn(testing.allocator, std.testing.io, file, "/games/new", "");
+    try recent.change(testing.allocator, std.testing.io, file, &.{ .{ .path = "/games/old" }, .{ .path = "/games/moved", .to = "/games/here" } });
+    var list = recent.loadFile(testing.allocator, std.testing.io, file);
+    defer list.deinit();
+    try testing.expectEqual(@as(usize, 2), list.items().len);
+    try testing.expectEqualStrings("/games/new", list.items()[0].path);
+    try testing.expectEqualStrings("/games/here", list.items()[1].path);
 }
 
 test "opening a project again moves it to the front instead of duplicating it" {

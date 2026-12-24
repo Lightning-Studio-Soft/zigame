@@ -9,6 +9,7 @@
 //! writer's three error fields read in turn; nothing in src/ calls std's
 //! (`copy_file_tests.zig` scans for it).
 const std = @import("std");
+const staged_file = @import("staged_file.zig");
 const Io = std.Io;
 const Dir = Io.Dir;
 const File = Io.File;
@@ -38,7 +39,7 @@ pub fn copyFile(
         break :blk stat.permissions;
     };
 
-    var atomic_file = try dest_dir.createFileAtomic(io, dest_path, .{
+    var atomic_file = try staged_file.create(dest_dir, io, dest_path, .{
         .permissions = permissions,
         .make_path = options.make_path,
         .replace = options.replace,

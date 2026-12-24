@@ -4,6 +4,7 @@
 //! right on AMD and Apple (2026-12-13; docs/RENDERING.md → "What a lit pixel
 //! costs"). Only that card can fail the pictures, so this fails everywhere.
 const std = @import("std");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 const shader_dir = "src/shaders";
@@ -64,7 +65,7 @@ test "no shader writes a lane of a local vector by a running index" {
     var dir = try std.Io.Dir.cwd().openDir(io, shader_dir, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     var read: usize = 0;
     var wrong: usize = 0;
     while (try walker.next(io)) |entry| {

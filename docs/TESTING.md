@@ -1647,12 +1647,14 @@ way. A big one that is made in one function and returned through three more take
 times over: the editor's two panes are half a megabyte, and opening them took 12 MB. A program's
 first thread has 16 MB, and what else lies on it depends on which test of the process came first. So
 such an overflow comes by chance, and it ends the whole test program where a failure would name one
-test. The engine's tests get 32 MB (`build.zig`), because many of them still hand the panes on by
-value.
+test. The engine's tests get 32 MB (`build.zig`), because the measurement below paints 16 of them. No
+test needs more than 9 MB of its own: 8.9 on Windows and 7.5 on Linux, for the lanes' views, merging and
+the fixtures that still keep a `PreviewPane` by value.
 
 What is big is therefore made where it stays, on the heap: `ui_dump.Scene.create`, `Shell.init` and
 `PreviewPane.initInPlace` fill their own place with `self.* = .{ … }`, where `self.* = try T.init(…)`
-makes the value on the stack first. A test holds the number:
+makes the value on the stack first. A fixture keeps the pointer (`scene: *ui_dump.Scene`), never the
+scene itself. A test holds the number:
 
 ```zig
 const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
@@ -1664,6 +1666,21 @@ const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
 it wrote into. The room it paints (16 MB here) has to be deeper than the call can go. "The editor
 opens in a small part of a program's stack" (`src/editor/ui_dump_tests.zig`) holds the editor's panes,
 a sheet and the shell to 4 MB.
+
+### What a piece of work leaves open
+
+A file, a pipe or a folder that is never closed fails nothing until there are too many of them: a
+program that a Mac's Finder started may have 256 open, one of a Linux desktop 1,024, and zigame asks
+for 4,096. So work that opens something is done a few times over, and what is open is counted:
+
+```zig
+try open_files.expectNoneKept(8, session, struct {
+    fn importAgain(live: *Session) !void { … }
+}.importAgain);
+```
+
+`harness/open_files.zig` counts every file, folder, pipe and socket this program has open, on Windows
+everything it has a handle to. The first time is left out, since some files are opened once and kept.
 
 ### The perf monitor
 
@@ -3331,6 +3348,7 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   out, answering input, every draw call a no-op. A test that looks at pixels, or counts what drawing
   makes, sets `harness.drawn = true` a frame before the one it needs (a blur shows a frame late);
   `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
+  `Harness.resize` gives the open window another size.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   On macOS it is `SDL_VIDEO_DRIVER=dummy`: SDL gives an offscreen window an OpenGL context there,

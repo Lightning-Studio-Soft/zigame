@@ -892,7 +892,7 @@ test "upgrade project: a file taken from the copy, and one the upgrade wrote ane
     try write(arena, copy, "tools/build.sh", "#!/bin/sh\n");
     try Dir.cwd().setFilePermissions(io, tool, .executable_file, .{});
     // As a step of the upgrade writes a file.
-    try @import("../package/engine_store.zig").writeWhole(arena, io, tool, "#!/bin/sh\necho built\n");
+    try @import("../util/whole_file.zig").replace(io, tool, "#!/bin/sh\necho built\n", .{});
     const taken = try bench.call(.{ .action = .take });
     defer allocator.free(taken);
     try expectSays(taken, "\"state\": \"taken\"");

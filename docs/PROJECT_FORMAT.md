@@ -73,7 +73,9 @@ MyGame/
                       "*.replay.perf.json" (a measurement of one computer: docs/PRIVACY.md)
   .github/workflows/zigame-publish.yml   optional: "Publish from GitHub" (`zigame publish-workflow`),
                       builds every platform on a pushed v* tag — docs/PACKAGING.md; never bundled
-  .git/               `Project.create` runs `git init` + a first commit when git is installed
+  .git/               `Project.create` runs `git init` + a first commit when git is installed; a project
+                      made without it gets both from `zigame start-history` (docs/HISTORY.md → "A project
+                      without a history")
 ```
 
 `Project.open(allocator, dir)` reads the manifest and refreshes `.zigame/schema/` for the
@@ -657,7 +659,8 @@ A development build (one built without `-Drelease=true`) opens every project its
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
   `signing`, `turbo`) are always the zigame you started, and so are `upgrade`, which plays the
-  project on both versions, and `behaviour` and `saves`, which ask about this version.
+  project on both versions, `behaviour` and `saves`, which ask about this version, and
+  `start-history`, so that an older project can begin the history an upgrade needs.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".
@@ -1903,8 +1906,8 @@ ONE `edit:` checkpoint):
 | --- | --- | --- | --- |
 | `listPackages` | `zigame packages [dir] ls [--json]` | `list_packages` | every package: state (ok, modified, missing, invalid, unrecorded) with the reason, version, description, url, rev, and the behaviours and prefabs it offers as the paths a scene names |
 | `addPackage` | `zigame add [dir] <url>[#rev] [--rev R]`, `zigame packages [dir] add <url>` | `add_package` (asks) | fetch at `rev` (a branch, a tag or a commit; default the repository's default branch; `url#rev` works too), read `package.json`, lay it down as `packages/<name>/`, pin `name, url, rev, hash`; refused for a name already added, a folder in the way, a URL or rev starting with `-` |
-| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back |
-| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced |
+| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back. Refused while a `.env` is in its folder that no checkpoint holds |
+| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced, and while a `.env` is in it that no checkpoint holds |
 
 Adding and updating fetch someone else's code, so those two MCP tools ask the person first
 (`requires_user_interaction`). Removing is a project edit the turn's checkpoint keeps, so the
@@ -2901,6 +2904,11 @@ always allows or denies, per project or for every project, and whether every pro
 corrupt means nothing is, so every tool asks. A sixth, `tripo.json`, is the person's own
 Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
 
+Several zigames write them: two editors, or an editor and a command. Each file is replaced
+whole, so nobody reads half of one, and whoever changes a file reads it again first, in its
+turn: what the other one wrote a moment ago stays (`util/whole_file.zig`). `writing.lock`
+beside them is that turn. It is empty and stays there; delete it when you like.
+
 | File | Windows | elsewhere | Written by |
 | --- | --- | --- | --- |
 | `recent.json` | `%APPDATA%\zigame\recent.json` | `$XDG_CONFIG_HOME/zigame/recent.json`, else `~/.config/zigame/recent.json` | every project open (`editor/project_runtime.zig`). `ZIGAME_RECENT_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
@@ -2928,7 +2936,7 @@ Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
   again moves it up instead of adding a row (paths compare case-insensitively on Windows).
 - The welcome sheet also writes it when you remove an entry (✕, **Remove all**; the folder
   stays) and when **Locate…** points a moved project at its new folder.
-- Written **atomically**: `recent.json.tmp` next to it, then renamed over it.
+- Written **whole**, and in turns: windows that open projects at the same moment are all in it.
 - Unknown keys are ignored on read, so a newer engine's file still opens; a corrupt file,
   a wrong shape or an entry without a path all read as "nothing remembered".
 - Recorded on **every** project open — from the welcome sheet, from `zigame editor <dir>`,
@@ -3431,9 +3439,9 @@ undoes it with a revert. Code: `Session.opCheckpoint` / `Session.undoLastCheckpo
   worktrees"). Tests must never change the engine's HEAD.
 - **Everything else the commits are good for** — the checkpoint list, rollback with its
   confirmation plan, named versions, forks, compare and the kept-aside sets under
-  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the sixteen
-  ops with their CLI commands (`zigame history|rollback|version|fork|aside`) and the nine
-  MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
+  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the seventeen
+  ops with their CLI commands (`zigame history|start-history|rollback|version|fork|aside`) and
+  the ten MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
   actions and have no MCP tool.
 
 ## The agent guide

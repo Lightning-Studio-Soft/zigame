@@ -196,7 +196,7 @@ const Gate = struct {
     session: *Session,
     agent: *AgentSession,
     server: *mcp.Server,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     harness: *Harness,
     model: stand_in.Model,
     /// Every "Allow once" this test pressed.
@@ -276,7 +276,7 @@ const Gate = struct {
             .session = session,
             .agent = agent,
             .server = server,
-            .scene = try ui_dump.Scene.init(allocator, harness, session),
+            .scene = try ui_dump.Scene.create(allocator, harness, session),
             .harness = harness,
             .model = .{ .allocator = allocator, .io = io, .dir_path = cli_dir, .project_root = root, .mcp_url = mcp_url },
         };
@@ -307,7 +307,7 @@ const Gate = struct {
         self.session.mailbox.close();
         self.model.abandon();
         self.session.setRenderer(null);
-        self.scene.deinit();
+        self.scene.destroy();
         self.agent.destroy();
         self.server.stop();
         self.session.deinit();

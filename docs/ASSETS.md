@@ -1334,7 +1334,8 @@ its copy, so a web export has it like any other file.
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
 sidecar, **how often the project names it**, and the first place that does
-(`scenes/main.json:12`). One scan (`src/assets/usage.zig`) answers for that list and its
+(`scenes/main.json:12`). A folder whose name begins with a dot is left out (the
+`.git` of a repository inside `assets/`). One scan (`src/assets/usage.zig`) answers for that list and its
 `/assets` → Delete unused, for `zigame asset rm`, and for the agent's `remove_file`, which takes
 files of any kind (docs/PROJECT_FORMAT.md → "Removing a file"). It is generic: it parses the
 JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own

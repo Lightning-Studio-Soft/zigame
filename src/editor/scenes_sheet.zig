@@ -51,8 +51,8 @@ pub const search_clear_tag = "scenes.search.clear";
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 620;
 
-/// Most rows the sheet lists, and searches. A project with more scenes than this
-/// lists the first ones (sorted) and the CLI lists them all.
+/// Most rows the sheet lists. A project with more scenes than this lists the
+/// first ones (sorted), and a search looks through all of them.
 pub const max_rows: usize = 128;
 
 /// Longest path a row holds (the room a `load_scene` row has, and some).
@@ -103,7 +103,10 @@ pub const ScenesSheet = struct {
     open: bool = false,
     rows: [max_rows]Row = @splat(.{}),
     count: usize = 0,
-    /// Scenes past `max_rows`: the last line of the list says how many.
+    /// Every scene of the project, listed or not.
+    total: usize = 0,
+    /// Scenes past `max_rows`, of those that are looked for: the last line of the
+    /// list says how many.
     left_out: usize = 0,
     search: search_field.Search = .{},
     /// How many scenes are loaded (Unload is offered only while it is not the
@@ -131,6 +134,11 @@ pub const ScenesSheet = struct {
         self.refresh(session, allocator);
     }
 
+    /// Whether the list holds only what a search finds.
+    pub fn searching(self: *const ScenesSheet) bool {
+        return self.search.text().len > 0;
+    }
+
     /// Re-read the list through the op — after every change, so the sheet
     /// shows what the files and the session say.
     pub fn refresh(self: *ScenesSheet, session: *Session, allocator: Allocator) void {
@@ -142,12 +150,14 @@ pub const ScenesSheet = struct {
         defer Session.freeSceneList(allocator, list);
         self.rows = @splat(.{});
         self.count = 0;
-        self.left_out = list.len -| max_rows;
+        self.total = list.len;
+        self.left_out = 0;
         self.loaded_count = 0;
+        // With a row for each, the words choose among the rows (`draw`).
+        const words = if (list.len > max_rows) self.search.text() else "";
         for (list) |scene| {
             if (scene.loaded) self.loaded_count += 1;
-            if (self.count == max_rows) continue;
-            const row = &self.rows[self.count];
+            var row: Row = .{};
             const taken = @min(scene.path.len, row.path_text.len);
             @memcpy(row.path_text[0..taken], scene.path[0..taken]);
             row.path_len = @intCast(taken);
@@ -156,6 +166,12 @@ pub const ScenesSheet = struct {
             row.active = scene.active;
             row.start = scene.start;
             row.entities = scene.entities;
+            if (!list_find.matches(words, entryOf(&row))) continue;
+            if (self.count == max_rows) {
+                self.left_out += 1;
+                continue;
+            }
+            self.rows[self.count] = row;
             self.count += 1;
         }
     }
@@ -320,10 +336,12 @@ pub const ScenesSheet = struct {
             if (self.renaming != null) {
                 self.renaming = null;
                 self.problem = "";
-            } else if (!self.search.clear()) return .close;
+            } else if (!self.search.clear()) {
+                return .close;
+            } else self.lookAgain(session, allocator);
         }
 
-        const crowded = search_field.crowds(self.count);
+        const crowded = search_field.crowds(self.total);
         {
             var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
                 .expand = .horizontal,
@@ -342,6 +360,7 @@ pub const ScenesSheet = struct {
         if (!crowded) self.drawSearch(false);
         // Other rows are wanted: a name half typed belongs to one that may go.
         if (self.search.follow) self.renaming = null;
+        if (self.search.typed) self.lookAgain(session, allocator);
 
         var outcome: Outcome = .none;
         {
@@ -366,14 +385,14 @@ pub const ScenesSheet = struct {
                 if (asked != .none) outcome = asked;
                 if (taken == position) outcome = self.openRow(index);
             }
-            if (position == 0 and self.count > 0) search_field.nothing(@src(), "scene", self.search.text());
-            if (self.count == 0) {
+            if (position == 0 and self.total > 0) search_field.nothing(@src(), "scene", self.search.text());
+            if (self.total == 0) {
                 dvui.labelNoFmt(@src(), "No scenes in scenes/ yet.", .{}, .{
                     .font = ds.font(theme.font_size_md),
                     .color_text = .{ .color = theme_dvui.onGlass(.muted) },
                 });
             }
-            theme_dvui.leftOut(@src(), "Not listed: {d} more in scenes/. To open one, type /load_scene and its path in the chat.", self.left_out);
+            theme_dvui.leftOut(@src(), "Not listed: {d} more in scenes/. Type part of a name above to find one.", self.left_out);
         }
 
         // The status line and the footer in a box of their own: the footer's
@@ -428,7 +447,13 @@ pub const ScenesSheet = struct {
     }
 
     fn drawSearch(self: *ScenesSheet, beside_title: bool) void {
-        self.search.draw(@src(), self.count, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search scenes", .in_row = beside_title, .under_title = !beside_title });
+        self.search.draw(@src(), self.total, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search scenes", .in_row = beside_title, .under_title = !beside_title });
+    }
+
+    /// Other words: with more scenes than rows, they are looked for in all of
+    /// them, not in the rows there are.
+    fn lookAgain(self: *ScenesSheet, session: *Session, allocator: Allocator) void {
+        if (self.total > max_rows) self.refresh(session, allocator);
     }
 
     /// One scene: its path and what it is, then the actions. A narrow sheet has

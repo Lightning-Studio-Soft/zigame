@@ -309,7 +309,13 @@ pub fn build(options: Options, report: ?*Report) !Result {
         const length = std.process.executablePath(io, &exe_path_buffer) catch return Error.ExePathUnavailable;
         break :blk exe_path_buffer[0..length];
     };
-    const executable_extension = if (options.target) |wanted| wanted.extension() else std.fs.path.extension(exe_path);
+    // Any other dot is part of the program's own name: `zigame-1.0.0`.
+    const executable_extension = if (options.target) |wanted|
+        wanted.extension()
+    else if (std.ascii.endsWithIgnoreCase(exe_path, ".exe"))
+        exe_path[exe_path.len - ".exe".len ..]
+    else
+        "";
     if (executable_extension.len == 0 and takesGameDir(sanitised, options.target)) return Error.NameOfGameDir;
     const windows_launcher = options.customize_windows_executable and std.ascii.eqlIgnoreCase(executable_extension, ".exe");
     // A player's Windows executable is a GUI program (`pe_subsystem.zig`): a

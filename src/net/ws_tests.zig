@@ -349,6 +349,21 @@ test "a host closes while one client says nothing and another never hangs up, th
     try expectEqual(@as(?u16, null), try silent.closedWith());
 }
 
+test "a host that takes no more joiners closes its door, so closing it never waits there behind the others" {
+    const host = try listenOrSkip();
+    defer host.destroy();
+    host.stopping.store(true, .release);
+    // It ends with the next one that comes, whoever that is, or has not begun
+    // yet and ends at once, and then a Mac resets who stands at the door.
+    if (host.own.connect(std.testing.io, .{ .mode = .stream })) |last| last.close(std.testing.io) else |err| switch (err) {
+        error.ConnectionRefused, error.ConnectionResetByPeer => {},
+        else => return err,
+    }
+    host.thread.?.join();
+    host.thread = null;
+    try std.testing.expectError(error.ConnectionRefused, host.own.connect(std.testing.io, .{ .mode = .stream }));
+}
+
 test "the joiner's own frames are masked and the host's answer is checked: a joiner to something that is not a WebSocket host gives up" {
     if (!ws.available) return error.SkipZigTest;
     // A plain TCP listener that answers like a web server.

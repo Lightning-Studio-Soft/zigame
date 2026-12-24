@@ -179,6 +179,23 @@ test "a connection that comes to a server that is stopping is closed unread" {
     waitActive(harness.server, 0, "the connection to be closed");
 }
 
+test "a server that takes nobody in any more closes its door, so stop never waits at it behind the others" {
+    var harness = try Harness.start(.{});
+    defer harness.stop();
+    const address = harness.server.listener.socket.address;
+    harness.server.stopping.store(true, .release);
+    // It ends with the next one that comes, whoever that is, or has not begun
+    // yet and ends at once, and then a Mac resets who stands at the door.
+    if (address.connect(io, .{ .mode = .stream })) |last| last.close(io) else |err| switch (err) {
+        error.ConnectionRefused, error.ConnectionResetByPeer => {},
+        else => return err,
+    }
+    harness.server.wait();
+    // At a door that is only not opened, a hundred can stand, and the next one
+    // waits two minutes.
+    try testing.expectError(error.ConnectionRefused, address.connect(io, .{ .mode = .stream }));
+}
+
 test "stop says in the log what it still waits for" {
     var approver: GatedApprover = .{ .deaf = true };
     var harness = try Harness.start(.{ .approve = approver.handler(), .stop_patience_ms = 20 });

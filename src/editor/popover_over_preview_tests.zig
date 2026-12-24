@@ -23,7 +23,7 @@ const cover_tag = "test.popover-over-picture";
 const Shell = struct {
     tmp: std.testing.TmpDir,
     session: *Session,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     harness: *Harness,
     /// Draw the popover.
     cover: bool = false,
@@ -43,14 +43,14 @@ const Shell = struct {
         self.* = .{
             .tmp = tmp,
             .session = session,
-            .scene = try ui_dump.Scene.init(allocator, harness, session),
+            .scene = try ui_dump.Scene.create(allocator, harness, session),
             .harness = harness,
         };
         return self;
     }
 
     fn deinit(self: *Shell) void {
-        self.scene.deinit();
+        self.scene.destroy();
         self.session.deinit();
         self.tmp.cleanup();
         allocator.destroy(self);

@@ -65,6 +65,7 @@ const builtin = @import("builtin");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.watcher);
+const folder_walk = @import("../util/folder_walk.zig");
 
 /// What happened to a file between two scans.
 pub const Kind = enum { created, modified, deleted };
@@ -649,7 +650,7 @@ pub const Watcher = struct {
         var dir = std.Io.Dir.cwd().openDir(self.io, absolute, .{ .iterate = true }) catch return;
         defer dir.close(self.io);
         var walker = try dir.walkSelectively(self.allocator);
-        defer walker.deinit();
+        defer folder_walk.end(&walker, self.io);
         while (true) {
             const next = walker.next(self.io) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -658,7 +659,9 @@ pub const Watcher = struct {
             };
             const entry = next orelse break;
             switch (entry.kind) {
-                .directory => walker.enter(self.io, entry) catch |err| switch (err) {
+                // A repository inside `assets/` keeps thousands of files in its
+                // `.git`, none of them the game's.
+                .directory => if (entry.basename[0] != '.') walker.enter(self.io, entry) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => {},
                 },
@@ -908,7 +911,7 @@ fn looseRefsDigest(allocator: Allocator, io: std.Io, common_dir: []const u8) All
     var dir = std.Io.Dir.cwd().openDir(io, refs_path, .{ .iterate = true }) catch return .{ .sum = 0, .count = 0 };
     defer dir.close(io);
     var walker = try dir.walkSelectively(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     var buffer: [max_ref_bytes]u8 = undefined;
     while (true) {
         const next = walker.next(io) catch |err| switch (err) {

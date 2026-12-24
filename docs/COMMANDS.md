@@ -226,7 +226,7 @@ zig-out/bin/zigame lanes <dir> [ls] | new [name] [--agent-id ID] [--label TEXT] 
                                                # (a name or agent id that has one reuses it); stop stops its worker where one runs
                                                # (the editor, `zigame mcp`; a terminal runs none and says so); rm takes it away and
                                                # keeps its branch as fork/<name> (--discard deletes it; --force with
-                                               # files not in a checkpoint), uploads it with your Upload setting, and past your
+                                               # files not in a checkpoint, or a .env), uploads it with your Upload setting, and past your
                                                # limit of kept lane copies deletes the oldest and names them; your own forks are
                                                # never deleted. rm is yours alone: no agent
                                                # tool does it. --json
@@ -676,6 +676,9 @@ zig-out/bin/zigame checkpoint <dir> <summary> [--picture <p.png>|game|editor|<sa
 zig-out/bin/zigame undo <dir>                  # git revert of the last `agent:`/`edit:`/`merge:`/`upgrade:` checkpoint + scene reload
 zig-out/bin/zigame redo <dir>                  # revert that revert: put back what undo took away (Ctrl+Y)
 zig-out/bin/zigame history [dir] [--limit N] [--json]                                    # the checkpoint list (docs/HISTORY.md)
+zig-out/bin/zigame start-history [dir] [--json]                                          # a project without a history (made while Git was not installed) gets one: what is in
+                                               # its folder now is the first checkpoint, but for what can hold keys, which it names
+                                               # (docs/HISTORY.md → "A project without a history")
 zig-out/bin/zigame trail <dir> [--since N] [--json]                                       # what the person changed in this copy, the agent's `edit_trail` (docs/HISTORY.md → "The edit trail")
 zig-out/bin/zigame rollback <dir> <id>|--latest (--delete|--keep-aside) (--save-first|--discard) [--json]
                                                # restore an older checkpoint's tree as a NEW commit; prints the plan and
@@ -735,7 +738,8 @@ zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
 zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays
-                                               # or when a file it changes was changed in the project since), leave deletes the copy
+                                               # or when a file it changes was changed in the project since), leave deletes the copy.
+                                               # again and take exit 1 when no upgrade is being tried
 zig-out/bin/zigame behaviour <dir> [ls] [--json]
                                                # what this zigame does otherwise than an older one with the same game: each change by
                                                # name, whether the project has it, and what both ways do. An upgraded project keeps the

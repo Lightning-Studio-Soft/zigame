@@ -11,6 +11,7 @@ const git_words = @import("upgrade_ops_git.zig");
 const upgrade = @import("../project/upgrade.zig");
 const files_mod = @import("../project/upgrade_files.zig");
 const manifest_mod = @import("../project/manifest.zig");
+const shared_file = @import("../util/shared_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -37,7 +38,7 @@ pub const Turn = struct {
         if (std.fs.path.dirname(folder)) |parent| Dir.cwd().createDirPath(io, parent) catch {};
         var waited: u32 = 0;
         while (true) : (waited += 10) {
-            const file = Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+            const file = shared_file.create(.cwd(), io, path, .{ .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
                 error.WouldBlock => {
                     if (patience == .none or waited >= patience_ms) return null;
                     std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};

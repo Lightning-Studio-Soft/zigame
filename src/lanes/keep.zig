@@ -32,6 +32,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const git_mod = @import("../history/git.zig");
 const git_process = @import("../util/git_process.zig");
+const whole_file = @import("../util/whole_file.zig");
 const signing = @import("../package/signing.zig");
 
 const Allocator = std.mem.Allocator;
@@ -85,9 +86,13 @@ pub fn defaultPath(allocator: Allocator) ?[]u8 {
 /// The settings in `path`; the defaults when there is none, or it is missing
 /// or unreadable.
 pub fn load(arena: Allocator, io: std.Io, path: ?[]const u8) Settings {
-    const file = path orelse return .{};
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(max_file_bytes)) catch return .{};
-    return parse(arena, bytes);
+    return (loadToChange(arena, io, path orelse return .{}) catch null) orelse .{};
+}
+
+/// `load`, for whoever writes the file after it: null when there is none, and
+/// one that cannot be read is an error, never the defaults written over it.
+pub fn loadToChange(arena: Allocator, io: std.Io, path: []const u8) !?Settings {
+    return parse(arena, try whole_file.read(arena, io, path, max_file_bytes) orelse return null);
 }
 
 /// Settings from `bytes`, read as a stranger's: unknown keys and wrong types
@@ -113,7 +118,7 @@ pub fn save(arena: Allocator, io: std.Io, path: []const u8, settings: Settings) 
         .upload = settings.upload,
     }, .{ .whitespace = .indent_2 });
     if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });
+    try whole_file.replace(io, path, json, .{ .in_place = true });
 }
 
 // ─── marking a kept fork ────────────────────────────────────────────────

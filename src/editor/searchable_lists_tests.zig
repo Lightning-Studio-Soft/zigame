@@ -15,7 +15,6 @@ const physics_settings = @import("../project/physics_settings.zig");
 const sfx = @import("../sound_design/sfx.zig");
 const templates = @import("../project/templates.zig");
 const Session = @import("../ops/ops.zig").Session;
-const ColorTarget = @import("../gpu/world_renderer.zig").ColorTarget;
 const screens_mod = @import("../components/screens.zig");
 const debug_menu = @import("debug_menu.zig");
 const demo_mod = @import("lane_views_demo.zig");
@@ -1212,15 +1211,11 @@ test "list picks: long accented words stay whole letters, and the keyboard goes 
     try std.testing.expectEqualStrings("hello", editor.typedIn());
 }
 
-/// The open editor in a window of that size, and what its pictures are drawn into.
+/// The open editor in a window of that size.
 fn resize(editor: *Editor, window: tour_pane_tests.Window) !void {
-    const harness = &editor.harness;
-    harness.scale = window.scale;
-    harness.width = @intFromFloat(@round(window.width * window.scale));
-    harness.height = @intFromFloat(@round(window.height * window.scale));
-    const target = try ColorTarget.create(harness.device.device, harness.width, harness.height);
-    harness.target.deinit();
-    harness.target = target;
+    const width: u32 = @intFromFloat(@round(window.width * window.scale));
+    const height: u32 = @intFromFloat(@round(window.height * window.scale));
+    try editor.harness.resize(width, height, window.scale);
     try editor.frames(20);
 }
 

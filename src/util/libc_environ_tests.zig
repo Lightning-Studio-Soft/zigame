@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const libc_environ = @import("libc_environ.zig");
+const folder_walk = @import("folder_walk.zig");
 
 const applies = builtin.os.tag == .linux and builtin.link_libc;
 
@@ -77,7 +78,7 @@ test "every SDL start in src/ goes through startSdl, which detaches libc's envir
     };
     defer dir.close(std.testing.io);
     var walker = try dir.walk(std.testing.allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, std.testing.io);
     var scanned: usize = 0;
     var offenders: usize = 0;
     while (try walker.next(std.testing.io)) |entry| {

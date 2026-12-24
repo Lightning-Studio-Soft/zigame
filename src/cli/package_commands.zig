@@ -10,6 +10,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const args = @import("args.zig");
 const mcp_tools = @import("../mcp/tools.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Writer = std.Io.Writer;
 
@@ -152,7 +153,7 @@ pub fn tool(arena: std.mem.Allocator, ops: api.Ops, command: ToolCommand, out: *
     }
     const result = ops.callProjectTool(arena, .{ .name = command.name, .arguments_json = command.arguments orelse "{}", .checkpoint = .direct_edit }) catch |err| switch (err) {
         error.NotFound => {
-            try out.print("zigame: no project tool called \"{s}\" (`zigame tool {s} ls` lists them and what failed to register)\n", .{ command.name, command.dir });
+            try out.print("zigame: no project tool called \"{s}\" (`zigame tool {f} ls` lists them and what failed to register)\n", .{ command.name, shell_word.of(command.dir) });
             return exit_failure;
         },
         else => {

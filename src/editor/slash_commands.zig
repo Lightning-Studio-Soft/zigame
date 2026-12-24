@@ -657,6 +657,7 @@ pub const commands = [_]Command{
 
     // ─── History ───────────────────────────────────────────────────────────
     .{ .name = "checkpoint", .tool = "checkpoint", .usage = "/checkpoint <caption>", .help = "Commit what is on disk now as a checkpoint of your own.", .positionals = &.{"summary"}, .required = 1, .raw = true, .builder = .checkpoint },
+    .{ .name = "start_history", .tool = "start_history", .usage = "/start_history", .help = "Begin the history of a project that has none: what is in its folder now is the first checkpoint (start_history).", .checkpoint = .never },
     .{ .name = "plan_rollback", .tool = "plan_rollback", .usage = "/plan_rollback <checkpoint id>", .positionals = &.{"id"}, .required = 1 },
     .{ .name = "save_version", .tool = "save_version", .usage = "/save_version <name> [--at <checkpoint id>]", .positionals = &.{"name"}, .required = 1, .rest = true, .options = &.{opt(.at, "at")}, .checkpoint = .never },
     .{ .name = "list_versions", .tool = "list_versions", .usage = "/list_versions" },

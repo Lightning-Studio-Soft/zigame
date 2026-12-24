@@ -25,11 +25,16 @@ pub const again_tag = "upgrade.again";
 pub const leave_tag = "upgrade.leave";
 pub const done_tag = "upgrade.done";
 pub const close_tag = "upgrade.close";
+/// Everything the card says under its title.
+pub const words_tag = "upgrade.words";
 /// The rows a report shows; the rest are counted under them.
 pub const max_rows = 30;
 /// As tall as what is in it (`fittedSheetRect`); past this the list scrolls.
 pub const max_height: f32 = 600;
 pub const width: f32 = 520;
+/// With less room than this a row of three buttons is whole only when they
+/// stand closer together.
+const narrow_row: f32 = 260;
 
 /// What the pane does after a frame of the card.
 pub const Outcome = enum { none, close, taken };
@@ -132,6 +137,71 @@ pub const UpgradeCard = struct {
         var body = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .both });
         defer body.deinit();
         const answer = self.answer orelse upgrade_ops.Answer{ .state = "none", .note = "" };
+        // Before the words: their place is taken from the bottom, so in a low
+        // window the words scroll and the buttons stay.
+        const clicked = self.drawButtons(answer);
+        self.drawWords(session, answer);
+        // Only now: a click resets the memory the words are drawn from.
+        if (clicked) |does| outcome = self.act(session, answer, does);
+        return outcome;
+    }
+
+    /// The buttons of the page `answer` is on, and what the pressed one does.
+    fn drawButtons(self: *UpgradeCard, answer: upgrade_ops.Answer) ?Does {
+        const close: Button = .{ .caption = "Close", .tag = done_tag, .variant = .outlined, .does = .close };
+        const buttons: []const Button = if (runs(answer))
+            (if (isElsewhere(answer)) &.{close} else &.{.{ .caption = "Stop", .tag = stop_tag, .variant = .outlined, .does = .leave }})
+        else if (std.mem.eql(u8, answer.state, "reported")) &.{
+            .{ .caption = "Leave it", .tag = leave_tag, .variant = .ghost, .does = .leave_and_close },
+            .{ .caption = "Play it again", .tag = again_tag, .variant = .outlined, .does = .again },
+            .{ .caption = "Take it", .tag = take_tag, .variant = .filled, .does = .take },
+        } else if (std.mem.eql(u8, answer.state, "failed")) &.{
+            .{ .caption = "Close", .tag = done_tag, .variant = .ghost, .does = .close },
+            .{ .caption = "Leave it", .tag = leave_tag, .variant = .outlined, .does = .leave },
+            .{ .caption = "Try again", .tag = again_tag, .variant = .filled, .does = .again },
+        } else if (std.mem.eql(u8, answer.state, "taken") or self.nothing != null) &.{close} else &.{
+            .{ .caption = "Close", .tag = done_tag, .variant = .ghost, .does = .close },
+            .{ .caption = "Try it on a copy", .tag = try_tag, .variant = .filled, .does = .start },
+        };
+        const theme = ds.tokens.current;
+        const narrow = dvui.parentGet().data().contentRect().w < narrow_row;
+        // At the right and the bottom of the card: what goes on comes last.
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(if (narrow) theme.space_2xs else theme.space_sm) }, .{ .gravity_x = 1, .gravity_y = 1, .margin = .{ .y = layout.snap(theme.space_sm) } });
+        defer row.deinit();
+        var clicked: ?Does = null;
+        for (buttons, 0..) |button, index| {
+            if (ds.button(@src(), button.caption).idExtra(index).variant(button.variant).size(.sm).tag(button.tag).draw()) clicked = button.does;
+        }
+        return clicked;
+    }
+
+    /// What the pressed button does, and what the pane does after.
+    fn act(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer, does: Does) Outcome {
+        switch (does) {
+            .close => return .close,
+            .start => self.click(session, .{ .action = .start }),
+            .leave => self.click(session, .{ .action = .leave }),
+            .leave_and_close => {
+                self.click(session, .{ .action = .leave });
+                if (self.problem == null) return .close;
+            },
+            // Without a copy there is nothing to play again: it begins anew.
+            .again => self.click(session, .{ .action = if (answer.copy.len > 0) .again else .start }),
+            .take => {
+                self.click(session, .{ .action = .take });
+                if (self.answer) |now| if (std.mem.eql(u8, now.state, "taken")) return .taken;
+            },
+        }
+        return .none;
+    }
+
+    /// What the card says of `answer`, in the room the title and the buttons leave.
+    fn drawWords(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) void {
+        const theme = ds.tokens.current;
+        var scroll = ds.scrollArea(@src()).expand(.both).draw();
+        defer scroll.deinit();
+        var column = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .tag = words_tag });
+        defer column.deinit();
         const arena = self.arena.?.allocator();
         const from = if (answer.from.len > 0) answer.from else session.project.manifest().engine;
         const to = if (answer.to.len > 0) answer.to else session.engine_versions_host.ours;
@@ -140,56 +210,42 @@ pub const UpgradeCard = struct {
         if (answer.put_back) |words| banner(@src(), words, theme.warning);
         if (self.problem) |why| banner(@src(), why, theme.destructive);
 
-        const next: Outcome = if (runs(answer))
-            self.drawRunning(session, answer)
+        if (runs(answer))
+            self.sayRunning(answer)
         else if (std.mem.eql(u8, answer.state, "reported"))
-            self.drawReport(session, answer)
+            self.sayReport(answer)
         else if (std.mem.eql(u8, answer.state, "taken"))
-            drawTaken(answer)
+            sayTaken(answer)
         else if (std.mem.eql(u8, answer.state, "failed"))
-            self.drawFailed(session, answer)
+            self.sayFailed(answer)
         else
-            self.drawStart(session, from, to);
-        return if (next != .none) next else outcome;
+            self.sayStart(from, to);
     }
 
-    /// No try yet: what one does, and the button that starts it.
-    fn drawStart(self: *UpgradeCard, session: *Session, from: []const u8, to: []const u8) Outcome {
+    /// No try yet: what one does.
+    fn sayStart(self: *UpgradeCard, from: []const u8, to: []const u8) void {
         const arena = self.arena.?.allocator();
-        if (self.nothing) |why| {
-            paragraph(@src(), sentence(arena, why), .secondary);
-            return closeRow();
-        }
+        if (self.nothing) |why| return paragraph(@src(), sentence(arena, why), .secondary);
         const played = if (std.mem.eql(u8, from, to))
             "Some of this project is still written the way an older zigame wrote it. A copy is played, written anew and played again,"
         else
             fmt(arena, "A copy of the project is played on zigame {s}, brought forward to {s} and played again,", .{ from, to });
         paragraph(@src(), fmt(arena, "{s} and every difference is listed here, the worst first: how scenes and screens look, tests, replays and speed.", .{played}), .secondary);
         paragraph(@src(), "The project is not touched until you take it, and Undo brings it back. Nothing is downloaded.", .muted);
-        var row = buttonRow();
-        defer row.deinit();
-        if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
-        if (ds.button(@src(), "Try it on a copy").variant(.filled).size(.sm).tag(try_tag).draw()) self.click(session, .{ .action = .start });
-        return .none;
     }
 
-    fn drawRunning(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
+    fn sayRunning(self: *UpgradeCard, answer: upgrade_ops.Answer) void {
         const arena = self.arena.?.allocator();
         if (isElsewhere(answer)) {
             paragraph(@src(), "Another zigame is trying it on a copy: a second window, or a command line. What it finds is shown here once it is done.", .secondary);
-            paragraph(@src(), "The project is not touched. Stop it where it runs.", .muted);
-            return closeRow();
+            return paragraph(@src(), "The project is not touched. Stop it where it runs.", .muted);
         }
         const phase = if (self.phase) |known| known.words() else answer.phase;
         paragraph(@src(), sentence(arena, fmt(arena, "trying it on a copy: {s}…", .{phase})), .secondary);
         paragraph(@src(), "The project is not touched. You can close this card; the try goes on, and the card shows it again.", .muted);
-        var row = buttonRow();
-        defer row.deinit();
-        if (ds.button(@src(), "Stop").variant(.outlined).size(.sm).tag(stop_tag).draw()) self.click(session, .{ .action = .leave });
-        return .none;
     }
 
-    fn drawReport(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
+    fn sayReport(self: *UpgradeCard, answer: upgrade_ops.Answer) void {
         const arena = self.arena.?.allocator();
         const found = answer.report orelse upgrade.Report{ .from = answer.from, .to = answer.to };
         const real = found.real();
@@ -205,86 +261,44 @@ pub const UpgradeCard = struct {
         const missed = found.compared.missed;
         if (missed > 0) banner(@src(), fmt(arena, "{d} thing{s} could not be compared. The rows \"{s}\" say why.", .{ missed, plural(missed), severityWord(.missed) }), ds.tokens.current.warning);
         if (found.one_sided) banner(@src(), sentence(arena, fmt(arena, "only zigame {s} played it, so nothing is compared with {s}. {s}", .{ found.to, found.from, found.one_sided_reason })), ds.tokens.current.warning);
-        var clicked: enum { none, leave, again, take } = .none;
-        {
-            var row = buttonRow();
-            defer row.deinit();
-            if (ds.button(@src(), "Leave it").variant(.ghost).size(.sm).tag(leave_tag).draw()) clicked = .leave;
-            if (ds.button(@src(), "Play it again").variant(.outlined).size(.sm).tag(again_tag).draw()) clicked = .again;
-            if (ds.button(@src(), "Take it").variant(.filled).size(.sm).tag(take_tag).draw()) clicked = .take;
+        const shown = found.differences[0..@min(found.differences.len, max_rows)];
+        for (shown, 0..) |difference, index| differenceRow(arena, difference, index);
+        if (answer.differences > shown.len) paragraph(@src(), fmt(arena, "And {d} more.", .{answer.differences - shown.len}), .muted);
+        if (!found.one_sided) {
+            const compared = found.compared;
+            paragraph(@src(), fmt(arena, "Compared: {d} picture{s}, {d} screen{s}, {d} test{s}, {d} replay{s}{s}.", .{
+                compared.pictures,                            plural(compared.pictures),
+                compared.screens,                             plural(compared.screens),
+                compared.tests,                               plural(compared.tests),
+                compared.replays,                             plural(compared.replays),
+                if (compared.bench) " and the bench" else "",
+            }), .muted);
         }
-        {
-            var scroll = ds.scrollArea(@src()).expand(.both).draw();
-            defer scroll.deinit();
-            var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .expand = .horizontal });
-            defer list.deinit();
-            const shown = found.differences[0..@min(found.differences.len, max_rows)];
-            for (shown, 0..) |difference, index| differenceRow(arena, difference, index);
-            if (answer.differences > shown.len) paragraph(@src(), fmt(arena, "And {d} more.", .{answer.differences - shown.len}), .muted);
-            if (!found.one_sided) {
-                const compared = found.compared;
-                paragraph(@src(), fmt(arena, "Compared: {d} picture{s}, {d} screen{s}, {d} test{s}, {d} replay{s}{s}.", .{
-                    compared.pictures,                            plural(compared.pictures),
-                    compared.screens,                             plural(compared.screens),
-                    compared.tests,                               plural(compared.tests),
-                    compared.replays,                             plural(compared.replays),
-                    if (compared.bench) " and the bench" else "",
-                }), .muted);
-            }
-            for (found.steps) |step| {
-                var names: std.ArrayList(u8) = .empty;
-                for (step.changed, 0..) |change, at| names.print(arena, "{s}{s}", .{ if (at > 0) ", " else "", change.path }) catch {};
-                paragraph(@src(), fmt(arena, "Brought forward {s} → {s}: {s}.", .{ step.from, step.to, if (names.items.len > 0) names.items else "no file changed" }), .muted);
-            }
-            paragraph(@src(), "Fix what is named in the copy, then play it again: only the copy changes.", .muted);
-            // A path, as long as the computer makes it: cut in a narrow card.
-            if (answer.copy.len > 0) chrome.oneLine(@src(), answer.copy, .{}, .{ .font = ds.fontMono(ds.tokens.current.font_size_sm), .color_text = .{ .color = chrome.onGlass(.muted) }, .padding = dvui.Rect.all(0), .expand = .horizontal });
+        for (found.steps, 0..) |step, index| {
+            var names: std.ArrayList(u8) = .empty;
+            for (step.changed, 0..) |change, at| names.print(arena, "{s}{s}", .{ if (at > 0) ", " else "", change.path }) catch {};
+            numberedParagraph(@src(), index, fmt(arena, "Brought forward {s} → {s}: {s}.", .{ step.from, step.to, if (names.items.len > 0) names.items else "no file changed" }), .muted);
         }
-        // Only now: a click resets the memory the list is drawn from.
-        switch (clicked) {
-            .none => {},
-            .again => self.click(session, .{ .action = .again }),
-            .leave => {
-                self.click(session, .{ .action = .leave });
-                return if (self.problem == null) .close else .none;
-            },
-            .take => {
-                self.click(session, .{ .action = .take });
-                if (self.answer) |now| if (std.mem.eql(u8, now.state, "taken")) return .taken;
-            },
-        }
-        return .none;
+        paragraph(@src(), "Fix what is named in the copy, then play it again: only the copy changes.", .muted);
+        // A path, as long as the computer makes it: cut in a narrow card.
+        if (answer.copy.len > 0) chrome.oneLine(@src(), answer.copy, .{}, .{ .font = ds.fontMono(ds.tokens.current.font_size_sm), .color_text = .{ .color = chrome.onGlass(.muted) }, .padding = dvui.Rect.all(0), .expand = .horizontal });
     }
 
-    /// It stopped: why, and what goes on from here.
-    fn drawFailed(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
+    /// It stopped: why, and what became of the project.
+    fn sayFailed(self: *UpgradeCard, answer: upgrade_ops.Answer) void {
         banner(@src(), sentence(self.arena.?.allocator(), answer.note), ds.tokens.current.destructive);
         paragraph(@src(), "The project is as it was.", .muted);
-        var row = buttonRow();
-        defer row.deinit();
-        if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
-        if (ds.button(@src(), "Leave it").variant(.outlined).size(.sm).tag(leave_tag).draw()) {
-            self.click(session, .{ .action = .leave });
-            return .none;
-        }
-        // Without a copy there is nothing to play again: it begins anew.
-        if (ds.button(@src(), "Try again").variant(.filled).size(.sm).tag(again_tag).draw()) self.click(session, .{ .action = if (answer.copy.len > 0) .again else .start });
-        return .none;
     }
 };
 
-fn drawTaken(answer: upgrade_ops.Answer) Outcome {
+/// What a press of a button does.
+const Does = enum { close, start, leave, leave_and_close, again, take };
+const Button = struct { caption: []const u8, tag: []const u8, variant: ds.tokens.Variant, does: Does };
+
+fn sayTaken(answer: upgrade_ops.Answer) void {
     var buffer: [256]u8 = undefined;
     const said = std.fmt.bufPrint(&buffer, "The project runs on zigame {s} now, as one checkpoint. Undo brings back {s}.", .{ answer.to, answer.from }) catch "The project runs on the new zigame now, as one checkpoint.";
     paragraph(@src(), said, .primary);
-    return closeRow();
-}
-
-fn closeRow() Outcome {
-    var row = buttonRow();
-    defer row.deinit();
-    if (ds.button(@src(), "Close").variant(.outlined).size(.sm).tag(done_tag).draw()) return .close;
-    return .none;
 }
 
 fn runs(answer: upgrade_ops.Answer) bool {
@@ -337,16 +351,13 @@ pub fn severityWord(severity: upgrade.Severity) []const u8 {
     };
 }
 
-/// The buttons, at the right and the bottom of the card: what goes on comes
-/// last. Their place is taken from the bottom, so a list drawn after them
-/// gets the room that is left, however much it asks for.
-fn buttonRow() *dvui.BoxWidget {
-    const theme = ds.tokens.current;
-    return dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .gravity_x = 1, .gravity_y = 1, .margin = .{ .y = layout.snap(theme.space_sm) } });
+fn paragraph(src: std.builtin.SourceLocation, text: []const u8, style: ds.LabelStyle) void {
+    numberedParagraph(src, 0, text, style);
 }
 
-fn paragraph(src: std.builtin.SourceLocation, text: []const u8, style: ds.LabelStyle) void {
-    chrome.words(src, text, .{ .font = ds.font(ds.tokens.current.font_size_md), .color_text = .{ .color = chrome.onGlass(style) }, .padding = dvui.Rect.all(0) });
+/// The `index`th paragraph of a loop.
+fn numberedParagraph(src: std.builtin.SourceLocation, index: usize, text: []const u8, style: ds.LabelStyle) void {
+    chrome.words(src, text, .{ .id_extra = index, .font = ds.font(ds.tokens.current.font_size_md), .color_text = .{ .color = chrome.onGlass(style) }, .padding = dvui.Rect.all(0) });
 }
 
 /// Words on a tint of `tint`, edged with it: a refusal, or a side that

@@ -12,6 +12,7 @@ const headless = @import("../gpu/headless.zig");
 const rows_input = @import("rows_input.zig");
 const replay_engine = @import("../ops/replay_engine.zig");
 const video_capture = @import("../ops/video_capture.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -58,7 +59,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
         // A bookmark nobody saved is the person's typo, not a crash: say which
         // views there are (`zigame camera . ls`).
         error.NotFound => {
-            try out.print("zigame: no camera bookmark called \"{s}\" (see `zigame camera {s} ls`)\n", .{ invocation.camera_bookmark orelse "", invocation.dir.? });
+            try out.print("zigame: no camera bookmark called \"{s}\" (see `zigame camera {f} ls`)\n", .{ invocation.camera_bookmark orelse "", shell_word.of(invocation.dir.?) });
             return exit_failure;
         },
         else => return err,
@@ -133,7 +134,7 @@ pub fn runCapture(init: std.process.Init, invocation: Invocation, out: *Writer) 
             if (invocation.replay) |path| {
                 try out.print("zigame: no replay at {s} (a relative path is resolved against the project)\n", .{path});
             } else {
-                try out.print("zigame: no camera bookmark called \"{s}\" (see `zigame camera {s} ls`)\n", .{ invocation.camera_bookmark orelse "", invocation.dir.? });
+                try out.print("zigame: no camera bookmark called \"{s}\" (see `zigame camera {f} ls`)\n", .{ invocation.camera_bookmark orelse "", shell_word.of(invocation.dir.?) });
             }
             return exit_failure;
         },
@@ -490,7 +491,7 @@ pub fn runPrefab(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 return exit_ok;
             }
             if (list.len == 0) {
-                try out.print("no prefabs in {s}/prefabs yet (`zigame prefab {s} make <id>` saves one)\n", .{ invocation.dir.?, invocation.dir.? });
+                try out.print("no prefabs in {s}/prefabs yet (`zigame prefab {f} make <id>` saves one)\n", .{ invocation.dir.?, shell_word.of(invocation.dir.?) });
                 return exit_ok;
             }
             for (list) |summary| {

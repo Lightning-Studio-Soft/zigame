@@ -15,6 +15,7 @@ const offers = @import("../project/offers.zig");
 const project_entries = @import("../knowhow/project_entries.zig");
 const sources = @import("../knowhow/sources.zig");
 const Session = @import("ops.zig").Session;
+const folder_walk = @import("../util/folder_walk.zig");
 const ThisComputer = @import("this_computer.zig");
 
 const Allocator = std.mem.Allocator;
@@ -82,6 +83,7 @@ fn projectEntries(session: *Session, arena: Allocator) error{OutOfMemory}![]cons
         var dir = std.Io.Dir.cwd().openDir(session.io, absolute, .{ .iterate = true }) catch continue;
         defer dir.close(session.io);
         var walker = try dir.walk(arena);
+        defer folder_walk.end(&walker, session.io);
         while (walker.next(session.io) catch null) |found| {
             if (entries.items.len == project_entries.max_files) break;
             if (found.kind != .file or !std.mem.endsWith(u8, found.path, folder.extension)) continue;

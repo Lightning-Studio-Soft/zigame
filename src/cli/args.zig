@@ -50,6 +50,9 @@ pub const Command = enum {
     replay,
     /// `zigame history [dir]` — the checkpoint list (docs/HISTORY.md).
     history,
+    /// `zigame start-history [dir]` — the first checkpoint of a project that
+    /// has no history.
+    start_history,
     /// `zigame checkpoint <dir> <summary>` — save the project's work as one.
     checkpoint,
     /// `zigame trail <dir>` — what the person changed in this copy, the agent's
@@ -1502,9 +1505,9 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 2;
         },
         // ─── Checkpoint history ──────────────────────────────────────────
-        .history => {
-            // The one history command whose directory is optional: reading the
-            // checkpoints of the project you are standing in is the common case.
+        .history, .start_history => {
+            // The folder is optional: the project you are standing in is the
+            // common case.
             if (found.len > 2) return error.TooManyArguments;
             if (found.len == 2) invocation.dir = found[1];
         },
@@ -2300,6 +2303,8 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "agent_model")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
+    if (std.mem.eql(u8, name, "start-history")) return .start_history;
+    if (std.mem.eql(u8, name, "start_history")) return null;
     if (std.mem.eql(u8, name, "remove-file")) return .remove_file;
     if (std.mem.eql(u8, name, "remove_file")) return null;
     if (std.mem.eql(u8, name, "agent_files")) return null;
@@ -2863,6 +2868,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tool <dir> ls [--json]", .tool = "list_project_tools" },
     .{ .syntax = "zigame tool <dir> <name> [json] [--json]", .tool = "call_project_tool" },
     .{ .syntax = "zigame history [dir] [--limit N] [--json]", .tool = "history" },
+    .{ .syntax = "zigame start-history [dir] [--json]", .tool = "start_history" },
     .{ .syntax = "zigame trail <dir> [--since N] [--json]", .tool = "edit_trail" },
     .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which copies them to .zigame/aside/ first) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
     .{ .syntax = "zigame rollback <dir> --latest (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Return to latest: roll forward to the checkpoint the line was at before the rollbacks. Same required flags, same plan." },

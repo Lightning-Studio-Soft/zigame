@@ -479,7 +479,7 @@ pub fn drawPublishSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassScen
 }
 
 pub fn drawScenesSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = fittedSheetRect(free, .{ .tag = scenes_sheet_mod.sheet_tag, .list = scenes_sheet_mod.list_tag, .width = scenes_sheet_mod.sheet_width });
+    const rect = fittedSheetRect(free, .{ .tag = scenes_sheet_mod.sheet_tag, .list = scenes_sheet_mod.list_tag, .width = scenes_sheet_mod.sheet_width, .still = self.scenes_sheet.searching() });
     switch (self.scenes_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
         .none => {},
         .close => {

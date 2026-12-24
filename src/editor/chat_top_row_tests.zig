@@ -23,7 +23,7 @@ const expect = std.testing.expect;
 const Fixture = struct {
     tmp: std.testing.TmpDir,
     session: *ops.Session,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     harness: *Harness,
 
     fn init(harness: *Harness) !*Fixture {
@@ -40,13 +40,13 @@ const Fixture = struct {
         self.session = try ops.Session.open(allocator, blocking_io.io(), root);
         errdefer self.session.deinit();
         try self.session.loadDefaultScene();
-        self.scene = try ui_dump.Scene.init(allocator, harness, self.session);
+        self.scene = try ui_dump.Scene.create(allocator, harness, self.session);
         self.harness = harness;
         return self;
     }
 
     fn deinit(self: *Fixture) void {
-        self.scene.deinit();
+        self.scene.destroy();
         self.session.deinit();
         self.tmp.cleanup();
         allocator.destroy(self);
@@ -75,7 +75,7 @@ const Fixture = struct {
 
     /// Whether the history button's tooltip is drawn this frame.
     fn historyTipShown(self: *Fixture) !bool {
-        var dump = try ui_dump.captureUi(allocator, self.harness, &self.scene, .{ .pane = .shell, .scale = self.harness.scale });
+        var dump = try ui_dump.captureUi(allocator, self.harness, self.scene, .{ .pane = .shell, .scale = self.harness.scale });
         defer dump.deinit();
         for (dump.frame.widgets) |widget| {
             // "Checkpoints — now at …" (the timeline's own title is the word alone).

@@ -84,7 +84,7 @@ pub const Editor = struct {
     session: *Session,
     agent: *AgentSession,
     server: *mcp.Server,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     harness: *Harness,
     model: stand_in.Model,
 
@@ -146,7 +146,7 @@ pub const Editor = struct {
             .session = session,
             .agent = agent,
             .server = server,
-            .scene = try ui_dump.Scene.init(allocator, harness, session),
+            .scene = try ui_dump.Scene.create(allocator, harness, session),
             .harness = harness,
             .model = .{ .allocator = allocator, .io = io, .dir_path = cli_dir, .project_root = root, .mcp_url = mcp_url },
         };
@@ -165,7 +165,7 @@ pub const Editor = struct {
         self.agent.host.claude.pending.cancelAll();
         self.session.mailbox.close();
         self.model.abandon();
-        self.scene.deinit();
+        self.scene.destroy();
         self.agent.destroy();
         self.server.stop();
         self.session.deinit();

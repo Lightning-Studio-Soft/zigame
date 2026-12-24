@@ -36,6 +36,7 @@ const name_mod = @import("name.zig");
 const metadata = @import("metadata.zig");
 const linux = @import("linux.zig");
 const tree = @import("tree.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -346,7 +347,7 @@ const Plan = struct {
         var source = try Dir.cwd().openDir(io, bundle_dir, .{ .iterate = true });
         defer source.close(io);
         var walker = try source.walk(self.allocator);
-        defer walker.deinit();
+        defer folder_walk.end(&walker, io);
         while (try walker.next(io)) |entry| {
             if (entry.kind != .file) continue;
             const relative = try self.allocator.dupe(u8, entry.path);
