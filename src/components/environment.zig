@@ -278,6 +278,7 @@ pub const meta = component_meta.describe(Environment, .{
     .name = "Environment",
     .category = "Rendering",
     .description = "The scene's sky (colour, gradient, HDRI or atmosphere; atmosphere_model full has a true sunset), its light and reflections, fog, air that light shines through (god rays), and sun shadows. One per scene.",
+    .also = "background weather day night sun ambient",
 }, &fields);
 
 // ─── Finding it ─────────────────────────────────────────────────────────────

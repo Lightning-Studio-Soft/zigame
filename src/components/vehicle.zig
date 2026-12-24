@@ -445,6 +445,7 @@ pub const meta = component_meta.describeWithRows(Vehicle, .{
     .name = "Vehicle",
     .category = "Physics",
     .description = "A car (two to eight wheels), motorcycle or tracked vehicle on this dynamic body: suspension, tyres, engine, automatic gearbox; driven from the input map or by setting throttle and steering.",
+    .also = "truck bike drive wheel",
 }, &fields, &rows);
 
 /// **The driver, from the input map.** Every action name that is not empty

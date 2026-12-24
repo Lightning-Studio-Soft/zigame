@@ -109,4 +109,5 @@ pub const meta = component_meta.describe(Lod, .{
     .name = "Lod",
     .category = "Rendering",
     .description = "Simpler meshes for the MeshRenderer beside it as the camera moves away, and nothing past a distance.",
+    .also = "level of detail distance fast",
 }, &fields);

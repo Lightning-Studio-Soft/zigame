@@ -112,17 +112,21 @@ pub fn rebuildHistory(self: *ChatPane) void {
 
     // No main line: the strip draws the branch, never the main line, and
     // reading it is a `git config` process of its own.
-    const log_result = ops.history(self.allocator, .{ .limit = history_cards.list_limit, .main_line = false }) catch |err| {
+    // One more than is listed: it only tells whether there are older ones.
+    const log_result = ops.history(self.allocator, .{ .limit = history_cards.list_limit + 1, .main_line = false }) catch |err| {
         // A detached HEAD or a half-finished merge is a state to NAME, not
         // an empty strip: the person can act on the words.
         self.history_problem = whyNoHistory(err, ThisComputer.of(self.session).has(.git));
         return;
     };
     defer log_result.deinit();
-    self.history = history_cards.build(arena, log_result, seconds) catch |err| {
+    var listed = log_result;
+    listed.checkpoints = listed.checkpoints[0..@min(listed.checkpoints.len, history_cards.list_limit)];
+    self.history = history_cards.build(arena, listed, seconds) catch |err| {
         log.err("history model: {s}", .{@errorName(err)});
         return;
     };
+    self.history.older = log_result.checkpoints.len > listed.checkpoints.len;
 }
 
 /// What every refusal comes from on a computer without git.

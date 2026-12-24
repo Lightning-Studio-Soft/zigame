@@ -165,6 +165,7 @@ pub fn drawPick(self: *lane_views.LaneViews, unix_now: i64) void {
     const rect = button.data().borderRectScale().r;
     if (button.clicked()) {
         self.play_menu_open = !self.play_menu_open;
+        if (self.play_menu_open) self.play_search.reset();
         self.menu_view = null;
     }
     button.deinit();

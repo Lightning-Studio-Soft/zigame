@@ -59,6 +59,9 @@ pub const PaletteEntry = struct {
     title: []const u8,
     /// One line under it, so a non-developer knows what they are about to get.
     hint: []const u8,
+    /// The words people use for it that its title and hint lack: what the search
+    /// over the palette reads besides them.
+    also: []const u8,
     /// The name the entity is spawned with, made unique against the scene by
     /// `hierarchy.uniqueName`.
     base_name: []const u8,
@@ -75,9 +78,10 @@ pub const PaletteEntry = struct {
 /// over the game view, and "why is my game looking at the wrong place" is a much
 /// worse first minute than ticking Active in the drawer.
 pub const palette = [_]PaletteEntry{
-    .{ .kind = .empty, .title = "Empty", .hint = "A group to parent things under", .base_name = "Empty" },
+    .{ .kind = .empty, .also = "group folder parent", .title = "Empty", .hint = "A group to parent things under", .base_name = "Empty" },
     .{
         .kind = .cube,
+        .also = "block shape mesh",
         .title = "Cube",
         .hint = "1 m box",
         .base_name = "Cube",
@@ -85,6 +89,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .sphere,
+        .also = "shape mesh",
         .title = "Sphere",
         .hint = "0.5 m ball",
         .base_name = "Sphere",
@@ -92,6 +97,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .plane,
+        .also = "ground shape mesh",
         .title = "Plane",
         .hint = "10 m floor",
         .base_name = "Ground",
@@ -99,6 +105,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .sun,
+        .also = "daylight",
         .title = "Sun",
         .hint = "Directional light, angled like the templates",
         .base_name = "Sun",
@@ -107,6 +114,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .point_light,
+        .also = "bulb torch",
         .title = "Point light",
         .hint = "A lamp, 10 m of range",
         .base_name = "Light",
@@ -114,6 +122,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .camera,
+        .also = "view",
         .title = "Camera",
         .hint = "Spawns inactive so it cannot steal the view",
         .base_name = "Camera",
@@ -121,6 +130,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .sprite,
+        .also = "picture image 2d",
         .title = "Sprite",
         .hint = "A 1 m quad; drop a PNG on it later",
         .base_name = "Sprite",
@@ -128,6 +138,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .label,
+        .also = "hud words",
         .title = "Label",
         .hint = "One line of screen text",
         .base_name = "Label",
@@ -135,6 +146,7 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .particles,
+        .also = "effect fire smoke sparks",
         .title = "Particles",
         .hint = "An emitter with the default burst",
         .base_name = "Particles",
@@ -142,27 +154,28 @@ pub const palette = [_]PaletteEntry{
     },
     .{
         .kind = .sound,
+        .also = "audio music noise",
         .title = "Sound",
         .hint = "An AudioSource waiting for a clip",
         .base_name = "Sound",
         .components_json = "\"AudioSource\":{}",
     },
-    .{ .kind = .screen, .title = "Screen", .hint = "A root for a menu or HUD", .base_name = "Screen", .screen_space = true, .components_json = "\"Screen\":{\"name\":\"screen\"}" },
-    .{ .kind = .panel, .title = "Panel", .hint = "A background or a row of widgets", .base_name = "Panel", .screen_space = true, .components_json = "\"Panel\":{\"size\":[480,320],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}" },
-    .{ .kind = .text, .title = "Text", .hint = "Wrapping words, variables or translations", .base_name = "Text", .screen_space = true, .components_json = "\"Text\":{\"text\":\"Text\",\"size\":[320,64],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}" },
-    .{ .kind = .button, .title = "Button", .hint = "A label and a reaction when pressed", .base_name = "Button", .screen_space = true, .components_json = "\"Button\":{\"label\":\"Button\",\"size\":[260,56]}" },
-    .{ .kind = .bar, .title = "Bar", .hint = "Health or progress bound to a value", .base_name = "Bar", .screen_space = true, .components_json = "\"Bar\":{}" },
-    .{ .kind = .image, .title = "Image", .hint = "A texture placed on the screen", .base_name = "Image", .screen_space = true, .components_json = "\"Image\":{}" },
+    .{ .kind = .screen, .also = "page", .title = "Screen", .hint = "A root for a menu or HUD", .base_name = "Screen", .screen_space = true, .components_json = "\"Screen\":{\"name\":\"screen\"}" },
+    .{ .kind = .panel, .also = "box container", .title = "Panel", .hint = "A background or a row of widgets", .base_name = "Panel", .screen_space = true, .components_json = "\"Panel\":{\"size\":[480,320],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}" },
+    .{ .kind = .text, .also = "label", .title = "Text", .hint = "Wrapping words, variables or translations", .base_name = "Text", .screen_space = true, .components_json = "\"Text\":{\"text\":\"Text\",\"size\":[320,64],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}" },
+    .{ .kind = .button, .also = "click press", .title = "Button", .hint = "A label and a reaction when pressed", .base_name = "Button", .screen_space = true, .components_json = "\"Button\":{\"label\":\"Button\",\"size\":[260,56]}" },
+    .{ .kind = .bar, .also = "life", .title = "Bar", .hint = "Health or progress bound to a value", .base_name = "Bar", .screen_space = true, .components_json = "\"Bar\":{}" },
+    .{ .kind = .image, .also = "picture logo", .title = "Image", .hint = "A texture placed on the screen", .base_name = "Image", .screen_space = true, .components_json = "\"Image\":{}" },
     // The slot picker (docs/UI.md -> "Saved games"): a pick loads the save and
     // closes the screen it is on; a `show_screen hud` row is the person's to add.
-    .{ .kind = .save_slots, .title = "Save slots", .hint = "Every save, newest first: load or delete", .base_name = "Saves", .screen_space = true, .components_json = "\"SaveSlots\":{\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}" },
-    .{ .kind = .continue_button, .title = "Continue", .hint = "Loads the newest save; hidden until one exists", .base_name = "Continue", .screen_space = true, .components_json = "\"SaveSlots\":{\"mode\":\"latest\",\"row_text\":\"Continue\",\"size\":[260,0],\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}" },
+    .{ .kind = .save_slots, .also = "saved games", .title = "Save slots", .hint = "Every save, newest first: load or delete", .base_name = "Saves", .screen_space = true, .components_json = "\"SaveSlots\":{\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}" },
+    .{ .kind = .continue_button, .also = "load saved", .title = "Continue", .hint = "Loads the newest save; hidden until one exists", .base_name = "Continue", .screen_space = true, .components_json = "\"SaveSlots\":{\"mode\":\"latest\",\"row_text\":\"Continue\",\"size\":[260,0],\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}" },
     // The finished game's widgets (docs/UI.md -> "The level select",
     // "Options", "Credits"): each fills itself in when its screen is shown.
-    .{ .kind = .level_select, .title = "Level select", .hint = "The game's levels: open, locked, best times", .base_name = "Levels", .screen_space = true, .components_json = "\"LevelSelect\":{}" },
-    .{ .kind = .volume_setting, .title = "Volume", .hint = "A volume the player sets, kept for them", .base_name = "Volume", .screen_space = true, .components_json = "\"Setting\":{\"setting\":\"volume.master\",\"label\":\"Volume\"}" },
-    .{ .kind = .fullscreen_setting, .title = "Full screen", .hint = "Full screen or a window, kept for the player", .base_name = "Fullscreen", .screen_space = true, .components_json = "\"Setting\":{\"setting\":\"fullscreen\",\"label\":\"Full screen\"}" },
-    .{ .kind = .credits, .title = "Credits", .hint = "Every asset's author and licence, from credits.json", .base_name = "Credits", .screen_space = true, .components_json = "\"Credits\":{}" },
+    .{ .kind = .level_select, .also = "map", .title = "Level select", .hint = "The game's levels: open, locked, best times", .base_name = "Levels", .screen_space = true, .components_json = "\"LevelSelect\":{}" },
+    .{ .kind = .volume_setting, .also = "sound audio option", .title = "Volume", .hint = "A volume the player sets, kept for them", .base_name = "Volume", .screen_space = true, .components_json = "\"Setting\":{\"setting\":\"volume.master\",\"label\":\"Volume\"}" },
+    .{ .kind = .fullscreen_setting, .also = "window option", .title = "Full screen", .hint = "Full screen or a window, kept for the player", .base_name = "Fullscreen", .screen_space = true, .components_json = "\"Setting\":{\"setting\":\"fullscreen\",\"label\":\"Full screen\"}" },
+    .{ .kind = .credits, .also = "authors thanks", .title = "Credits", .hint = "Every asset's author and licence, from credits.json", .base_name = "Credits", .screen_space = true, .components_json = "\"Credits\":{}" },
 };
 
 /// Room for the longest palette payload plus its `Transform`.

@@ -86,6 +86,7 @@ pub const meta = component_meta.describe(Rope, .{
     .name = "Rope",
     .category = "Physics",
     .description = "A rope from this entity to a target: jointed links built at Play and drawn as tubes; its length winches live.",
+    .also = "cable chain wire",
 }, &fields);
 
 test {

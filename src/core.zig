@@ -646,6 +646,7 @@ test {
     _ = @import("ui/subtitle_box.zig");
     _ = @import("ecs/entity_ref.zig");
     _ = @import("ecs/sparse_index.zig");
+    _ = @import("editor/list_find.zig");
     _ = @import("net/client_actions.zig");
     _ = @import("net/host_actions.zig");
     _ = @import("net/shelf.zig");

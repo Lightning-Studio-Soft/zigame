@@ -70,6 +70,7 @@ pub const meta = component_meta.describeWithRows(Breakable, .{
     .name = "Breakable",
     .category = "Physics",
     .description = "Past a threshold impulse, its body and mesh become one dynamic piece per node of a pre-fractured glTF; broke fires.",
+    .also = "destroy smash shatter fracture",
 }, &fields, &rows);
 
 /// The event a breakable emits the frame it shatters, about its own entity.

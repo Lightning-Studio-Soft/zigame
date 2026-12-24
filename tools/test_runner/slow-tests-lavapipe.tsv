@@ -4,7 +4,9 @@
 # The format and the recipe are slow-tests.tsv's, from the gpu-test-times artifacts of
 # two whole runs, the mean of each file; a GPU machine's weights would put the
 # Windows-only and Blender files, empty there, on shards of their own.
+472192592219	editor.settings_keys_tests
 456728666615	gpu.gate22_tests
+332708073771	editor.settings_pages_tests
 323000000000	gpu.kept_draws_render_tests
 296800000000	ops.hillside_tests
 268000000000	editor.sheet_blur_tests
@@ -16,7 +18,6 @@
 190000000000	ops.voxel_ground_ops_tests
 186930416101	gpu.climb_render_tests
 184000000000	ops.ground_underfoot_tests
-183482201826	editor.settings_pages_tests
 167479495254	editor.gate7_tests
 163000000000	gpu.kept_draws_random_tests
 156000000000	ops.ground_hosts_tests

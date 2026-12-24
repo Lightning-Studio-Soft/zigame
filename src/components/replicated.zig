@@ -120,6 +120,7 @@ pub const meta = component_meta.describe(Replicated, .{
     .name = "Replicated",
     .category = "Network",
     .description = "Part of a networked game's shared state: the host sends what changed (fields named, velocity) to every client.",
+    .also = "multiplayer online sync",
 }, &fields);
 
 test {

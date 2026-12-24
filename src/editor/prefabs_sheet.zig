@@ -11,6 +11,9 @@
 //! - **Make prefab** (the footer): the selected entity and its children become
 //!   `prefabs/<name>.json`, and the entity its first instance.
 //!
+//! From the eleventh prefab on they can be searched by typing, and Enter places
+//! the one the keys are on.
+//!
 //! Everything it shows is `ops.listPrefabs` — the same answer `zigame prefab
 //! ls` and the agent's `list_prefabs` get — and every verb is one op
 //! (`instantiate`, `make_prefab`) the preview records as one direct edit.
@@ -22,6 +25,8 @@ const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.prefabs);
 
@@ -35,12 +40,15 @@ pub const list_tag = "prefabs.list";
 /// The footer's "Make prefab" (from the selection).
 pub const make_tag = "prefabs.make";
 pub const problem_tag = "prefabs.problem";
+/// The search and its clear button, in a project with many prefabs.
+pub const search_tag = "prefabs.search";
+pub const search_clear_tag = "prefabs.search.clear";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 480;
 
-/// Rows held at once; a project with more says so.
-pub const max_rows: usize = 32;
+/// Rows held at once, and so all that is searched; a project with more says so.
+pub const max_rows: usize = 256;
 /// Longest prefab path a row keeps (the same ceiling a link has).
 pub const max_path_len: usize = 128;
 pub const max_name_len: usize = 64;
@@ -62,7 +70,7 @@ const place_tags = tagList("prefabs.place.");
 
 fn tagList(comptime prefix: []const u8) [max_rows][]const u8 {
     comptime {
-        @setEvalBranchQuota(100_000);
+        @setEvalBranchQuota(1_000_000);
         var list: [max_rows][]const u8 = undefined;
         for (0..max_rows) |index| list[index] = prefix ++ std.fmt.comptimePrint("{d}", .{index});
         return list;
@@ -153,6 +161,7 @@ pub const PrefabsSheet = struct {
     count: usize = 0,
     /// More prefabs than `max_rows` exist.
     truncated: bool = false,
+    search: search_field.Search = .{},
     problem_buffer: [120]u8 = @splat(0),
     problem_len: usize = 0,
     /// The row a press started on, and where — a drag out waits on it.
@@ -167,6 +176,7 @@ pub const PrefabsSheet = struct {
 
     pub fn show(self: *PrefabsSheet, session: *Session, allocator: Allocator) void {
         self.open = true;
+        self.search.reset();
         self.setProblem("");
         self.cancelDrag();
         self.refresh(session, allocator);
@@ -235,9 +245,10 @@ pub const PrefabsSheet = struct {
             event.handled = true;
             if (self.dragging) {
                 self.cancelDrag();
-            } else return .close;
+            } else if (!self.search.clear()) return .close;
         }
 
+        const crowded = search_field.crowds(self.count);
         {
             var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
                 .expand = .horizontal,
@@ -250,9 +261,10 @@ pub const PrefabsSheet = struct {
                 .color_text = .{ .color = theme_dvui.onGlass(.primary) },
                 .gravity_y = 0.5,
             });
-            ds.spacer(@src());
+            if (crowded) self.drawSearch(true) else ds.spacer(@src());
             if (ds.iconButton(@src(), "close_prefabs", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw()) return .close;
         }
+        if (!crowded) self.drawSearch(false);
 
         var outcome: Outcome = .none;
         {
@@ -280,13 +292,19 @@ pub const PrefabsSheet = struct {
                     .color_text = .{ .color = theme_dvui.onGlass(.muted) },
                 });
             }
-            for (self.rows[0..self.count], 0..) |*row, index| {
-                if (self.drawRow(row, index)) outcome = .{ .place = index };
+            var left = list_find.order(self.search.text(), Row, self.visibleRows(), entryOf);
+            const taken = self.search.settle(left.count());
+            var position: usize = 0;
+            while (left.next()) |index| : (position += 1) {
+                const row = &self.rows[index];
+                const placed = self.drawRow(row, index, position);
+                if (placed or (taken == position and row.problem_len == 0)) outcome = .{ .place = index };
             }
+            if (position == 0 and self.count > 0) search_field.nothing(@src(), "prefab", self.search.text());
         }
         if (self.followDrag()) |dropped| outcome = dropped;
 
-        {
+        if (self.problem_len > 0 or self.truncated or !crowded) {
             var status = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
@@ -294,7 +312,7 @@ pub const PrefabsSheet = struct {
             });
             defer status.deinit();
             const has_problem = self.problem_len > 0;
-            const hint = if (self.truncated) "More prefabs than fit: the first 32 are listed." else "Drag a prefab onto the picture to add one there.";
+            const hint = if (self.truncated) std.fmt.comptimePrint("More prefabs than fit: the first {d} are listed.", .{max_rows}) else "Drag a prefab onto the picture to add one there.";
             dvui.labelNoFmt(@src(), if (has_problem) self.problem() else hint, .{ .ellipsize = true }, .{
                 .expand = .horizontal,
                 .gravity_y = 0.5,
@@ -338,10 +356,14 @@ pub const PrefabsSheet = struct {
         return outcome;
     }
 
+    fn drawSearch(self: *PrefabsSheet, beside_title: bool) void {
+        self.search.draw(@src(), self.count, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search prefabs", .in_row = beside_title, .under_title = !beside_title });
+    }
+
     /// One prefab: its glyph, its name over its file and usage, and Place.
     /// True when Place was pressed. A press on the rest of the row starts a
     /// possible drag out (`followDrag`).
-    fn drawRow(self: *PrefabsSheet, row: *const Row, index: usize) bool {
+    fn drawRow(self: *PrefabsSheet, row: *const Row, index: usize, position: usize) bool {
         const theme = ds.tokens.current;
         const height = layout.snap(row_height);
         var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
@@ -356,6 +378,7 @@ pub const PrefabsSheet = struct {
             .tag = rowTag(index),
         });
         const rect = line.data().borderRectScale().r;
+        self.search.mark(position, line.data());
         glyph(index, row.problem_len == 0);
         {
             // Long words are cut, so that Place keeps its room.
@@ -439,6 +462,11 @@ pub const PrefabsSheet = struct {
         return null;
     }
 };
+
+/// What the search reads of a prefab.
+fn entryOf(row: *const Row) list_find.Entry {
+    return .{ .name = row.name(), .place = row.path(), .about = row.problem() };
+}
 
 /// A row: a name over a second line, both in the small face.
 const row_height: f32 = 44;

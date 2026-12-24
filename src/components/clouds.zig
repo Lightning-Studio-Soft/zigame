@@ -55,6 +55,7 @@ pub const meta = component_meta.describe(Clouds, .{
     .name = "Clouds",
     .category = "Rendering",
     .description = "The clouds of the scene's sky: coverage, kind (a sheet, heaps, towers), heights, colour, drift and shadow. One per scene; a Weather brings its own over them.",
+    .also = "cloudy overcast",
 }, &fields);
 
 /// The entity whose clouds count, or null when no entity has any.

@@ -61,6 +61,7 @@ const document_sheet = @import("document_sheet.zig");
 const chat_links = @import("chat_links.zig");
 const chat_log = @import("chat_log.zig");
 const history_cards = @import("history_cards.zig");
+const search_field = @import("search_field.zig");
 const history_thumbs = @import("history_thumbs.zig");
 const prompt_chips = @import("prompt_chips.zig");
 const prompts_mod = @import("../project/prompts.zig");
@@ -139,6 +140,7 @@ pub const source_files = [_][]const u8{
     "chat_pictures.zig",
     "tip_line.zig",
     "whats_new.zig",
+    "search_field.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -368,8 +370,10 @@ pub const SheetRequest = struct {
 
 pub const HistorySheet = struct {
     tab: HistoryTab = .checkpoints,
-    /// The filter field's text (`\0`-terminated, as every `ds.textInput` is).
-    filter: [64]u8 = @splat(0),
+    /// The words the tab is searched for, and the row the keys are on.
+    search: search_field.Search = .{},
+    /// The tab that search was made on: another one starts with its own.
+    searched: HistoryTab = .checkpoints,
     /// The row the inline name field ("Save version", "Fork from here") is
     /// open on, by short sha.
     naming: ?HistoryRef = null,

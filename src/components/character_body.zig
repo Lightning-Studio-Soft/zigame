@@ -138,6 +138,7 @@ pub const meta = component_meta.describe(CharacterBody, .{
     .name = "CharacterBody",
     .category = "Physics",
     .description = "A walking character: upright capsule, climbs steps, reports ground state, rides moving platforms (move and jump are relative to what it stands on: never add a platform's speed yourself), crouches. Needs a Transform; replaces RigidBody.",
+    .also = "player walk jump ground capsule",
 }, &fields);
 
 /// The two events a character emits about its own feet, by name, so

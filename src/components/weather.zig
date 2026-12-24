@@ -112,6 +112,7 @@ pub const meta = component_meta.describe(Weather, .{
     .name = "Weather",
     .category = "Rendering",
     .description = "The scene's weather: clear, cloudy, overcast, rain, storm, snow, fog or sandstorm, with wind. Game state: a script writes kind and reads wetness and snow_depth.",
+    .also = "climate raining snowing foggy thunder lightning wet",
 }, &fields);
 
 /// The entity carrying the scene's `Weather`: the lowest id, or null.

@@ -232,6 +232,31 @@ test "an action rebound in project.json by hand is the one the game reads" {
     try expect(fixture.session.input_map.down(snapshot, "jump"));
 }
 
+test "what somebody wrote into an action by hand and zigame does not know stays when the map is written" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.setManifestKeyByHand("input",
+        \\{"jump":{"keys":["J"],"later":{"steps":[1,2.5],"note":"mine"},"seconds":0.4,"trigger":"hold"},"fire":{"keys":["F"],"later":true}}
+    );
+    fixture.sync();
+    // Another action rebound, the same one, and one of its own fields taken back.
+    try fixture.ops().setInputMap(.{ .action = "fire", .keys = &.{"G"} });
+    try fixture.ops().setInputMap(.{ .action = "jump", .keys = &.{"K"}, .extras = .{ .trigger = .press } });
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const document = try std.json.parseFromSliceLeaky(std.json.Value, arena, fixture.session.project.manifest_text, .{});
+    const actions = document.object.get("input").?.object;
+    const jump = actions.get("jump").?.object;
+    try expectEqualStrings("{\"steps\":[1,2.5],\"note\":\"mine\"}", try std.json.Stringify.valueAlloc(arena, jump.get("later").?, .{}));
+    try expectEqualStrings("[\"K\"]", try std.json.Stringify.valueAlloc(arena, jump.get("keys").?, .{}));
+    try expect(jump.get("trigger") == null);
+    try expect(actions.get("fire").?.object.get("later").?.bool);
+    // An action that is removed takes it along.
+    try fixture.ops().setInputMap(.{ .action = "fire", .remove = true });
+    try expect(std.mem.indexOf(u8, fixture.session.project.manifest_text, "\"later\": true") == null);
+}
+
 test "a line changed in strings.json by hand re-resolves every @key, on a shown screen, while stopped" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

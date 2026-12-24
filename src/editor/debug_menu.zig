@@ -3,6 +3,9 @@
 //! each row is one layer's checkbox — colliders, triggers, character probes,
 //! the camera frustum, light and audio ranges, waypoints, contact points.
 //!
+//! The layers are searched by typing, by name and by what each one draws; Enter
+//! switches the one the keys are on. In a low window the rows scroll.
+//!
 //! It draws and answers; it changes nothing itself. A ticked box comes back as
 //! the new set, and the pane hands that to `ops.setDebugDraw` — the same op
 //! the agent's `set_debug_draw` calls — so the preview, a screenshot and the
@@ -11,6 +14,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 const toggles_mod = @import("../debug_draw/toggles.zig");
 
 const Toggles = toggles_mod.Toggles;
@@ -21,6 +26,9 @@ pub const width: f32 = 244;
 /// The glass panel's tag, and each row's (`debug-draw-colliders`, …), so a
 /// test finds a row by name rather than by a coordinate.
 pub const menu_tag = "preview-debug-menu";
+/// The search over the rows, and its clear button.
+pub const search_tag = "preview-debug-search";
+pub const search_clear_tag = "preview-debug-search-clear";
 
 /// The tag of one layer's row: `debug-draw-<layer>`.
 pub fn rowTag(layer: Layer) []const u8 {
@@ -67,10 +75,11 @@ pub fn columnHeight(scale: f32, measured: ?f32) f32 {
     return count * rowHeight(scale) + (count - 1) * rowGap(scale);
 }
 
-/// The panel's height: the rows' column, the padding and the glass edges.
+/// The panel's height: the search, the rows' column, the padding and the glass
+/// edges.
 pub fn height(scale: f32, glass_edges: f32, measured: ?f32) f32 {
     const padding = layout.snapAt(ds.tokens.current.space_2xs, scale);
-    return columnHeight(scale, measured) + 2 * padding + glass_edges;
+    return search_field.height() + rowGap(scale) + columnHeight(scale, measured) + 2 * padding + glass_edges;
 }
 
 /// The gap between two rows: on the 4 px grid (`ui_lint` → grid), which the
@@ -87,14 +96,32 @@ pub const Drawn = struct {
     column: dvui.Id,
 };
 
-/// Draw the rows inside an already-open panel.
-pub fn drawRows(current: Toggles) Drawn {
+/// What the search reads of a layer: "collision" finds the colliders by what
+/// they are described as.
+fn entryOf(layer: *const Layer) list_find.Entry {
+    return .{ .name = layer.label(), .about = layer.description(), .place = @tagName(layer.*) };
+}
+
+/// Draw the search and the rows inside an already-open panel.
+pub fn drawRows(current: Toggles, search: *search_field.Search) Drawn {
     var result: ?Toggles = null;
     const scale = dvui.windowNaturalScale();
     const row_height = rowHeight(scale);
+    search.draw(@src(), rows, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search layers" });
+    var scroll = ds.scrollArea(@src()).expand(.both).draw();
+    defer scroll.deinit();
     var column = dvui.box(@src(), .{ .dir = .vertical, .gap = rowGap(scale) }, .{ .expand = .horizontal });
     defer column.deinit();
-    for (std.meta.tags(Layer), 0..) |layer, index| {
+    const layers = std.meta.tags(Layer);
+    var left = list_find.order(search.text(), Layer, layers, entryOf);
+    const taken = search.settle(left.count());
+    var position: usize = 0;
+    while (left.next()) |index| : (position += 1) {
+        const layer = layers[index];
+        // The keys' row, as wide as the menu: the cell in it is not.
+        const strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal });
+        defer strip.deinit();
+        search.mark(position, strip.data());
         var on = current.get(layer);
         // `ds.checkbox` has no tag door: the tag goes on a cell exactly one
         // control high (the pattern `settings_sheet.zig` uses), which is where
@@ -106,18 +133,23 @@ pub fn drawRows(current: Toggles) Drawn {
             .min_size_content = .{ .w = 0, .h = row_height },
             .tag = rowTag(layer),
         });
-        const toggled = ds.checkbox(@src(), &on)
+        var toggled = ds.checkbox(@src(), &on)
             .size(.sm)
             .idExtra(index)
             .label(layer.label())
             .draw();
         cell.deinit();
+        if (taken == position) {
+            on = !on;
+            toggled = true;
+        }
         if (toggled) {
             var changed = result orelse current;
             changed.set(layer, on);
             result = changed;
         }
     }
+    if (position == 0) search_field.nothing(@src(), "layer", search.text());
     return .{ .changed = result, .column = column.data().id };
 }
 

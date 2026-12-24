@@ -25,6 +25,8 @@ const input_map = @import("../runtime/input_map.zig");
 const action_map_mod = @import("../runtime/action_map.zig");
 const action_extras = @import("../runtime/action_extras.zig");
 const action_context = @import("../runtime/action_context.zig");
+const json_depth = @import("../util/json_depth.zig");
+const manifest_mod = @import("../project/manifest.zig");
 const haptics_mod = @import("../runtime/haptics.zig");
 const local_players = @import("../runtime/local_players.zig");
 const Entity = api.Entity;
@@ -1102,14 +1104,46 @@ fn removeContext(map: *action_map_mod.ActionMap, name: []const u8) ?[]const u8 {
 
 /// The live map as the JSON `project.json` stores under `input`.
 fn inputMapJson(self: *Session, allocator: Allocator) Allocator.Error![]u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     var jws: std.json.Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
-    writeInputMap(&jws, &self.input_map) catch return error.OutOfMemory;
+    writeInputMap(&jws, &self.input_map, storedActions(self, arena_state.allocator())) catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
 
-fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap) !void {
+/// The actions as the file on disk has them; null when it has none to be read.
+fn storedActions(self: *Session, arena: Allocator) ?std.json.ObjectMap {
+    const bytes = self.project.readFile(arena, manifest_mod.file_name, manifest_mod.max_bytes) catch return null;
+    const document = json_depth.parseLeaky(arena, bytes, .{}) catch return null;
+    if (document != .object) return null;
+    const actions = document.object.get("input") orelse return null;
+    return if (actions == .object) actions.object else null;
+}
+
+/// **What the file says of an action that this zigame does not know stays**: a
+/// field of a later one, or somebody's own note.
+fn writeUnknown(jws: *std.json.Stringify, action: std.json.Value) !void {
+    if (action != .object) return;
+    var fields = action.object.iterator();
+    while (fields.next()) |field| {
+        if (isKnownField(field.key_ptr.*)) continue;
+        try jws.objectField(field.key_ptr.*);
+        try jws.write(field.value_ptr.*);
+    }
+}
+
+fn isKnownField(name: []const u8) bool {
+    inline for (.{ action_map_mod.ActionJson, action_extras.Extras }) |Known| {
+        inline for (comptime std.meta.fieldNames(Known)) |known| {
+            if (std.mem.eql(u8, name, known)) return true;
+        }
+    }
+    return false;
+}
+
+fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap, stored: ?std.json.ObjectMap) !void {
     try jws.beginObject();
     // The switch is written only when it is OFF: on is the default, and a
     // file that never mentioned rumble should not start to.
@@ -1186,6 +1220,7 @@ fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap)
             try jws.objectField("description");
             try jws.write(action.getDescription());
         }
+        if (stored) |actions| if (actions.get(action.getName())) |own| try writeUnknown(jws, own);
         try jws.endObject();
     }
     try jws.endObject();

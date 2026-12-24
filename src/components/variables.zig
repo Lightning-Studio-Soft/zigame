@@ -172,6 +172,7 @@ pub const meta = component_meta.describeWithRows(Variables, .{
     .name = "Variables",
     .category = "Game",
     .description = "The game's own numbers: score, lives, keys. One per scene; a Label shows one with {name}.",
+    .also = "score coins counter",
 }, &fields, &rows);
 
 // ─── Finding the table ──────────────────────────────────────────────────────

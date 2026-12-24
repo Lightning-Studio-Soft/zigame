@@ -51,6 +51,7 @@ pub const meta = component_meta.describe(Persist, .{
     .name = "Persist",
     .category = "Behaviour",
     .description = "Marks an entity as part of a saved game: save writes all of its components, load puts them back.",
+    .also = "save load",
 }, &fields);
 
 test {

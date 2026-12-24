@@ -8,7 +8,9 @@
 //! default, turned on only through a confirmation that says what will run
 //! without asking; last, **Turbo mode**'s switch (`permissions_turbo.zig`:
 //! the policies with Turn on, the state, a copy of safe). The chat's
-//! `/permissions` opens it.
+//! `/permissions` opens it. Once the two lists hold more than ten tools they are
+//! searched by typing, by name; Enter does nothing there, because all a row does
+//! is go away.
 //!
 //! `zigame permissions <dir> ls|add|deny|rm|reset|bypass` and the `/` commands
 //! are the same ops (`list_permissions`, `add_permission`,
@@ -22,6 +24,8 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 const rows = @import("settings_rows.zig");
 const recent = @import("recent.zig");
 const catalog = @import("permissions_catalog.zig");
@@ -56,8 +60,13 @@ pub const bypass_cancel_tag = "permissions.bypass.cancel";
 pub const bypass_off_tag = "permissions.bypass.off";
 /// The box the page scrolls in: its rect is what of the page is on screen.
 pub const viewport_tag = "permissions.viewport";
-/// Rows drawn at most per list; the rest are counted (`zigame permissions ls` lists all).
+/// The search over both lists, and its clear button.
+pub const search_tag = "permissions.search";
+pub const search_clear_tag = "permissions.search.clear";
+/// Rows drawn at most per list; the rest are counted, and the search finds them.
 pub const max_rows: usize = 12;
+/// Tools read of each list, and so all that is searched.
+pub const max_read: usize = 1024;
 /// Each Always allowed row's Remove button, by row.
 pub const remove_tags = rowTags("permissions.remove");
 /// Each Always denied row's Remove button, by row.
@@ -101,7 +110,7 @@ pub const Row = struct {
 };
 
 pub const Page = struct {
-    /// The rows `show` read, at most `max_rows` of each list. On the heap,
+    /// The rows `show` read, at most `max_read` of each list. On the heap,
     /// allocated when the lists are read (never on the draw path) and freed
     /// by the next read and by `deinit`: the page lives inside the preview
     /// pane, whose size every test fixture that holds one on the stack pays
@@ -110,7 +119,7 @@ pub const Page = struct {
     rows: []Row = &.{},
     denied_rows: []Row = &.{},
     rows_allocator: ?Allocator = null,
-    /// How many each list holds (past `max_rows` too).
+    /// How many each list holds (past `max_read` too).
     total: usize = 0,
     denied_total: usize = 0,
     /// The store is a file on this computer (false: none — an Always allow
@@ -124,6 +133,9 @@ pub const Page = struct {
     trusted: bool = true,
     /// The confirmation is open (Skip every prompt… was pressed).
     confirming: bool = false,
+    /// The search over both lists. It does not ask for the keyboard: the arrow
+    /// keys go through Settings' pages.
+    search: search_field.Search = .{ .opening = false },
     /// Add's field (a typed name, or a suggestion's).
     typed: [max_tool_bytes]u8 = @splat(0),
     /// The field held the keyboard last frame (its border is the accent then).
@@ -160,8 +172,8 @@ pub const Page = struct {
             return;
         };
         defer listed.deinit();
-        const allowed_count = @min(listed.tools.len, max_rows);
-        const denied_count = @min(listed.denied.len, max_rows);
+        const allowed_count = @min(listed.tools.len, max_read);
+        const denied_count = @min(listed.denied.len, max_read);
         const storage = allocator.alloc(Row, allowed_count + denied_count) catch {
             self.setMessage(true, "The permissions could not be read.", .{});
             return;
@@ -192,17 +204,18 @@ pub const Page = struct {
         self.message_len = 0;
         self.confirming = false;
         self.typed = @splat(0);
+        self.search = .{ .opening = false };
         self.all_projects = false;
         self.turbo.forget();
         self.show(session, allocator);
     }
 
-    /// Every Always allowed row this frame shows.
+    /// Every Always allowed row that was read.
     pub fn slice(self: *const Page) []const Row {
         return self.rows;
     }
 
-    /// Every Always denied row this frame shows.
+    /// Every Always denied row that was read.
     pub fn deniedSlice(self: *const Page) []const Row {
         return self.denied_rows;
     }
@@ -332,36 +345,40 @@ pub const Page = struct {
                 rows.paragraph(@src(), 2, "Every permission prompt is skipped in this project: the agent runs everything without asking, except what you always deny.", theme.destructive, null);
             }
             const now = recent.nowSeconds(session.io);
+            self.search.draw(@src(), self.rows.len + self.denied_rows.len, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search the tools you allowed or denied" });
+            const query = self.search.text();
+            const allowed_left = countOf(query, self.rows);
+            const denied_left = countOf(query, self.denied_rows);
+            if (query.len > 0 and allowed_left + denied_left == 0) search_field.nothing(@src(), "tool", query);
             // With no file to keep them in there is no list to head: the words
-            // above say so.
-            if (self.rows.len > 0 or (self.read_ok and self.kept)) {
+            // above say so. While something is searched for, a list without it
+            // is not there.
+            if ((self.rows.len > 0 or (self.read_ok and self.kept)) and (query.len == 0 or allowed_left > 0)) {
                 var card = rows.card(@src(), 201, "Always allowed");
                 defer card.end();
                 card.setting = .always_allowed;
                 if (self.read_ok and self.kept and self.rows.len == 0) {
                     card.note(@src(), 3, "Nothing yet. Always allow on the chat's approval card adds a tool here, and so does Add below.", chrome.onGlass(.weak), null);
                 }
-                for (self.rows, 0..) |*entry, index| {
-                    if (drawRow(&card, entry, index, now, remove_tags[index])) clicked = .{ .list = .allow, .index = index };
-                }
-                if (self.total > self.rows.len) more(&card, 4, self.total - self.rows.len);
+                if (drawList(&card, self.rows, query, 0, now, &remove_tags)) |index| clicked = .{ .list = .allow, .index = index };
+                const all = if (query.len > 0) allowed_left else self.total;
+                if (all > max_rows) more(&card, 4, all - max_rows);
                 for (self.rows) |*entry| {
                     if (!entry.project_tool) continue;
                     card.note(@src(), 5, "A project tool (project_…) is allowed for its tools file as it was then: edit the file and it asks again.", chrome.onGlass(.weak), null);
                     break;
                 }
             }
-            {
+            if (query.len == 0 or denied_left > 0) {
                 var card = rows.card(@src(), 202, "Always denied");
                 defer card.end();
                 card.setting = .always_denied;
                 if (self.read_ok and self.denied_rows.len == 0) {
                     card.note(@src(), 6, "Nothing. A tool you deny is refused with no card, even while every prompt is skipped, and the agent is told why.", chrome.onGlass(.weak), null);
                 }
-                for (self.denied_rows, 0..) |*entry, index| {
-                    if (drawRow(&card, entry, max_rows + index, now, remove_denied_tags[index])) clicked = .{ .list = .deny, .index = index };
-                }
-                if (self.denied_total > self.denied_rows.len) more(&card, 7, self.denied_total - self.denied_rows.len);
+                if (drawList(&card, self.denied_rows, query, max_rows, now, &remove_denied_tags)) |index| clicked = .{ .list = .deny, .index = index };
+                const all = if (query.len > 0) denied_left else self.denied_total;
+                if (all > max_rows) more(&card, 7, all - max_rows);
             }
             add_kind = self.drawAdd();
             bypass_to = self.drawBypass();
@@ -422,7 +439,7 @@ pub const Page = struct {
             for (catalog.tools) |name| {
                 if (count == max_suggestions) break;
                 if (std.mem.eql(u8, name, typed)) continue;
-                if (typed.len > 0 and !containsIgnoreCase(name, typed)) continue;
+                if (!list_find.matches(typed, .{ .name = name })) continue;
                 picks[count] = name;
                 count += 1;
             }
@@ -553,19 +570,35 @@ fn drawRow(card: *rows.Card, entry: *const Row, index: usize, now: i64, tag: []c
     return ds.button(@src(), "Remove").size(.sm).variant(.outlined).tag(tag).draw();
 }
 
-/// Whether `haystack` holds `needle`, ASCII letters in either case.
-fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len > haystack.len) return false;
-    var start: usize = 0;
-    while (start + needle.len <= haystack.len) : (start += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[start..][0..needle.len], needle)) return true;
+/// What the search reads of a row.
+fn entryOf(entry: *const Row) list_find.Entry {
+    return .{
+        .name = entry.name(),
+        .group = if (entry.all_projects) "every project" else "this project",
+        .about = if (entry.project_tool) "project tool" else "",
+    };
+}
+
+fn countOf(query: []const u8, list: []const Row) usize {
+    return list_find.order(query, Row, list, entryOf).count();
+}
+
+/// The first `max_rows` of `list` that the search leaves, their ids from
+/// `first_id` on. Answers the row whose Remove was pressed, by its place in the
+/// whole list.
+fn drawList(card: *rows.Card, list: []const Row, query: []const u8, first_id: usize, now: i64, tags: *const [max_rows][]const u8) ?usize {
+    var pressed: ?usize = null;
+    var left = list_find.order(query, Row, list, entryOf);
+    for (tags, 0..) |tag, position| {
+        const index = left.next() orelse break;
+        if (drawRow(card, &list[index], first_id + position, now, tag)) pressed = index;
     }
-    return false;
+    return pressed;
 }
 
 fn more(card: *rows.Card, id_extra: usize, count: usize) void {
     var more_buffer: [96]u8 = undefined;
-    card.note(@src(), id_extra, std.fmt.bufPrint(&more_buffer, "and {d} more (`zigame permissions . ls` lists them all)", .{count}) catch "and more", chrome.onGlass(.weak), null);
+    card.note(@src(), id_extra, std.fmt.bufPrint(&more_buffer, "and {d} more: type a name above to find one", .{count}) catch "and more", chrome.onGlass(.weak), null);
 }
 
 /// How many tools are allowed and denied, in words.

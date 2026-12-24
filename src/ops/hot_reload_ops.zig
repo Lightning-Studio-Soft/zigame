@@ -84,6 +84,8 @@ pub const State = struct {
     /// `project.json` changes applied, and refused.
     manifest_reloads: u32 = 0,
     manifest_failures: u32 = 0,
+    /// The one on disk cannot be read: broken, or gone.
+    manifest_broken: bool = false,
     /// `strings.json` changes applied, and refused.
     strings_reloads: u32 = 0,
     strings_failures: u32 = 0,
@@ -168,6 +170,7 @@ fn partOf(key: []const u8) Part {
 
 fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     if (kind == .deleted) {
+        session.hot_reload.manifest_broken = true;
         log.warn("project.json: deleted on disk; the loaded settings are kept", .{});
         return;
     }
@@ -180,7 +183,12 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
         return;
     };
     // Nothing new: the engine's own write read back, or a save of the same bytes.
-    if (std.mem.eql(u8, bytes, project.manifest_text)) return;
+    // But a sheet that could not read the broken file reads the mended one.
+    if (std.mem.eql(u8, bytes, project.manifest_text)) {
+        if (session.hot_reload.manifest_broken) project.manifest_revision +%= 1;
+        session.hot_reload.manifest_broken = false;
+        return;
+    }
 
     // ─── Everything is read and checked before anything is applied ───────
     const parsed = manifest_mod.parse(project.allocator, bytes) catch |err| switch (err) {
@@ -296,6 +304,7 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     if (parts.contains(.theme)) bundled_font_ops.ensureTheme(session, &session.theme);
 
     session.hot_reload.manifest_reloads += 1;
+    session.hot_reload.manifest_broken = false;
     var names: std.Io.Writer.Allocating = .init(scratch);
     for (changed, 0..) |key, index| {
         if (index > 0) names.writer.writeAll(", ") catch break;
@@ -359,6 +368,7 @@ fn refuseKey(session: *Session, bytes: []const u8, key: []const u8, what: []cons
 
 fn refuseManifest(session: *Session, comptime format: []const u8, args: anytype) void {
     session.hot_reload.manifest_failures += 1;
+    session.hot_reload.manifest_broken = true;
     refuse(&session.hot_reload, format, args);
 }
 

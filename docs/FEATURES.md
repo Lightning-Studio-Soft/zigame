@@ -248,7 +248,7 @@ A sky of one colour, of several, from a real photo, or one that goes from dawn t
 
 Fog that light shines through: sunbeams in a church window, a cone under a street lamp, haze that the wind carries, mist that lies over one pond. *New in 1.1.* [Read more](RENDERING.md#air-that-light-shines-through)
 
-- **Where:** Ask for it. By hand: turn on Air in the scene's Environment. An object with a FogVolume is mist in one place.
+- **Where:** Turn on Air in the scene's Environment, or ask for it. An object with a FogVolume is mist in one place. How fine all of it is drawn: Settings → Rendering, Air quality.
 - **Say:** “Let the sun fall through the church windows in shafts.”
 
 ### Clouds, rain, snow and storms
@@ -372,14 +372,14 @@ zigame reads the whole project and names the file and the line of what is wrong;
 
 zigame finds what costs the most, down to the line of a script, and says what helps. It also shows how long each frame takes, every slow moment of the last ten minutes, what fills the memory, and where on the picture the cost is. *New in 1.1.* [Read more](TESTING.md#why-is-it-slow)
 
-- **Where:** Press F3, then Why. Beside it: Frames, 10 min, Memory and Views.
+- **Where:** Press F3, then Why. Beside it: Frames, 10 min, Memory and Views. What the game may take of time, memory and download, with a warning when it takes more: Settings → Performance.
 - **Say:** “The game stutters in the forest. Find out why, and make it faster.”
 
 ### More frames from fewer pixels
 
 The scene is drawn with fewer pixels and rebuilt from the pictures before it to the screen's full size; text and buttons stay sharp. It can hold a frame rate you name by itself. *New in 1.1.* [Read more](RENDERING.md#render-scale)
 
-- **Where:** Ask for it, or write rendering.resolution into project.json. A Setting on the options screen lets each player choose.
+- **Where:** Settings → Rendering: a smaller size, and a frame rate to hold. A Setting on the game's options screen lets each player choose for themselves.
 - **Say:** “It runs at 40 frames a second. Draw it smaller, keep it sharp and hold 60.”
 
 ### Room for large textures
@@ -418,7 +418,7 @@ Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts 
 
 Each player's computer is told only what that player may know: their team, their room, what they can see. A shot counts where the player saw its target, and a skill starts at once while the host checks it. *New in 1.1.* [Read more](NETWORKING.md#who-is-told)
 
-- **Where:** Ask for it. While the game runs, `/who_is_told` says which player knows of what, and `/judged_shots` how the last shots came out. In a terminal, `zigame net told <project>` says the first of the two.
+- **Where:** Settings → Network: only what a player could see, how far they hear of things, and Fair hits. While the game runs, `/who_is_told` says which player knows of what, and `/judged_shots` how the last shots came out. In a terminal, `zigame net told <project>` says the first of the two.
 - **Say:** “Make the match fair: nobody may know what is behind a wall.”
 
 ### Controls a player can change

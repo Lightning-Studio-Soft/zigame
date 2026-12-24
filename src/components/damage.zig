@@ -51,6 +51,7 @@ pub const meta = component_meta.describe(Damage, .{
     .name = "Damage",
     .category = "Behaviour",
     .description = "How much this hurts and who it may hurt. Applied by a Hitbox or a Projectile to a Health.",
+    .also = "hurt attack hit",
 }, &fields);
 
 test {

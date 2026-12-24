@@ -30,6 +30,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
+const list_find = @import("list_find.zig");
 
 /// **What a chord's `ctrl` means here: the platform's primary modifier.** Cmd
 /// on macOS — every Mac app has it, and so do dvui's own text fields — and
@@ -553,6 +554,14 @@ pub fn bindingText(buffer: []u8, binding: Binding) []const u8 {
             return writer.buffered();
         },
     }
+}
+
+/// Whether the F1 sheet's search leaves this row: by its key ("ctrl+d"), what it
+/// does, or its heading.
+pub fn isFound(query: []const u8, entry: *const Entry) bool {
+    var buffer: [40]u8 = undefined;
+    const texts = [_][]const u8{ bindingText(&buffer, entry.binding), entry.description, entry.group.title() };
+    return list_find.foundIn(query, &.{&texts});
 }
 
 /// `chordFor(action)` printed into `buffer`, or "" when the action has no key.

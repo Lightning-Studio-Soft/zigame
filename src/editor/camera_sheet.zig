@@ -475,7 +475,8 @@ pub const CameraSheet = struct {
 /// The chord column, logical pixels: `Ctrl+9` in the small mono face.
 const key_column: f32 = 52;
 /// A row with a text entry in it: the Settings fields' cell height, whole at
-/// 1.0, 1.75 and 2.0 (`assets_sheet.filter_cell_height` says why 28 clips).
+/// 1.0, 1.75 and 2.0. A `ds.textInput` is 28.17 tall with a 4 px margin over and
+/// under it, so a cell of 28 clips its text in half and one of 32 its descenders.
 const field_height: f32 = 40;
 
 test {

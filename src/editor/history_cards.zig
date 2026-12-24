@@ -30,6 +30,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const history = @import("../history/history.zig");
 const picture_files = @import("../history/picture_files.zig");
+const list_find = @import("list_find.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -44,8 +45,8 @@ pub const max_files_named: usize = 3;
 /// File paths one list of the confirmation card names before the rest become
 /// "and N more". Deletions are the reason the card exists, so this is generous.
 pub const max_confirm_files: usize = 12;
-/// Rows the `/history` sheet draws at once. The filter is how a longer history
-/// is reached.
+/// Rows the `/history` sheet draws at once: all it reads. It says so when there are
+/// older ones (`Model.older`), for its search does not find those.
 pub const max_sheet_rows: usize = list_limit;
 
 /// Where a checkpoint's picture is, its size and how many are kept
@@ -167,6 +168,8 @@ pub const Row = struct {
 /// which is the direction a strip reads.
 pub const Model = struct {
     rows: []const Row = &.{},
+    /// There are checkpoints before the last of `rows`, which nothing here lists.
+    older: bool = false,
     /// Indices into `rows`, oldest first: the strip's chips.
     strip_indices: []const usize = &.{},
     head: []const u8 = "",
@@ -351,9 +354,10 @@ pub fn undoWhat(row: *const Row, buffer: []u8) []const u8 {
     return std.fmt.bufPrint(buffer, "\"{s}\"", .{row.caption}) catch row.caption;
 }
 
-/// The rows whose caption, short id, kind, lane, file paths, version or fork names
-/// contain `query` (case-insensitive), newest first, into `out`. Returns how
-/// many were written; an empty query matches everything.
+/// The rows that have every word of `query` in their caption, short id, kind,
+/// lane, file paths, version or fork names, newest first, into `out`: a history
+/// keeps its order whatever is searched for. Returns how many were written; an
+/// empty query matches everything.
 pub fn filter(model: *const Model, query: []const u8, out: []usize) usize {
     var count: usize = 0;
     for (model.rows, 0..) |row, index| {
@@ -366,29 +370,7 @@ pub fn filter(model: *const Model, query: []const u8, out: []usize) usize {
 }
 
 fn rowMatches(row: Row, query: []const u8) bool {
-    if (query.len == 0) return true;
-    if (containsIgnoreCase(row.caption, query)) return true;
-    if (containsIgnoreCase(row.short, query)) return true;
-    if (containsIgnoreCase(kindLabel(row.kind), query)) return true;
-    if (containsIgnoreCase(row.lane, query)) return true;
-    if (containsIgnoreCase(row.files_detail, query)) return true;
-    for (row.versions) |name| {
-        if (containsIgnoreCase(name, query)) return true;
-    }
-    for (row.forks) |name| {
-        if (containsIgnoreCase(name, query)) return true;
-    }
-    return false;
-}
-
-fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len == 0) return true;
-    if (needle.len > haystack.len) return false;
-    var start: usize = 0;
-    while (start + needle.len <= haystack.len) : (start += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[start..][0..needle.len], needle)) return true;
-    }
-    return false;
+    return list_find.foundIn(query, &.{ &.{ row.caption, row.short, kindLabel(row.kind), row.lane, row.files_detail }, row.versions, row.forks });
 }
 
 fn filesText(arena: Allocator, checkpoint: api.Checkpoint) Allocator.Error![]const u8 {
@@ -728,8 +710,16 @@ pub const AsideRow = struct {
     summary: []const u8,
     /// "scripts/spin.lua, assets/enemy.png".
     files: []const u8,
+    /// Every file of the set, for the search: `files` names the first of them.
+    paths: []const []const u8 = &.{},
     when: []const u8,
 };
+
+/// Whether every word of `query` is in a kept-aside set's row or in the path of any
+/// file it holds.
+pub fn asideMatches(row: AsideRow, query: []const u8) bool {
+    return list_find.foundIn(query, &.{ &.{ row.summary, row.id }, row.paths });
+}
 
 /// Build the kept-aside rows, newest set first.
 pub fn buildAside(arena: Allocator, list: api.AsideList, now_seconds: i64) Allocator.Error![]const AsideRow {
@@ -745,8 +735,11 @@ pub fn buildAside(arena: Allocator, list: api.AsideList, now_seconds: i64) Alloc
         if (set.files.len > named) {
             names.writer.print(" +{d} more", .{set.files.len - named}) catch return error.OutOfMemory;
         }
+        const paths = try arena.alloc([]const u8, set.files.len);
+        for (set.files, paths) |file, *path| path.* = try arena.dupe(u8, file.path);
         row.* = .{
             .id = try arena.dupe(u8, set.id),
+            .paths = paths,
             .reason = try arena.dupe(u8, set.reason),
             .summary = try std.fmt.allocPrint(arena, "{d} file{s} kept from a {s}", .{
                 set.files.len,

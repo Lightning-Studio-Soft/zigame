@@ -163,15 +163,23 @@ pub const Mix = struct {
             defer line.end();
             var fraction = fractionFromVolume(bus.volume);
             const across = layout.snap(slider_width);
+            const gap = layout.snap(theme.space_sm);
+            // On the narrowest page the number and the meter are under the
+            // slider: it asks for all its width itself, and they would get none.
+            const given = line.cell.data().contentRect().w;
+            const parted = line.stacked and given > 0 and given < across + value_column + layout.snap(meter_width) + 4 * gap;
+            const parts = if (parted) dvui.box(@src(), .{ .dir = .vertical, .gap = gap }, .{ .expand = .horizontal }) else null;
+            defer if (parts) |box| box.deinit();
             var track = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = if (line.stacked) .horizontal else .none,
-                .min_size_content = .{ .w = if (line.stacked) 0 else across },
+                .min_size_content = .{ .w = if (line.stacked) 0 else across, .h = if (parted) layout.snap(layout.control_height) else 0 },
                 .max_size_content = .{ .w = if (line.stacked) dvui.max_float_safe else across, .h = dvui.max_float_safe },
-                .gravity_y = 0.5,
+                .gravity_y = if (parted) 0 else 0.5,
                 .tag = if (index == 0) first_bus_tag else null,
             });
             const slid = ds.slider(@src(), &fraction).size(.sm).idExtra(index).expand(.horizontal).draw();
             track.deinit();
+            const under = if (parted) dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{}) else null;
             var value_buffer: [16]u8 = undefined;
             dvui.labelNoFmt(@src(), std.fmt.bufPrint(&value_buffer, "{d:.2}", .{bus.volume}) catch "", .{}, .{
                 .font = ds.fontMono(theme.font_size_sm),
@@ -181,6 +189,7 @@ pub const Mix = struct {
                 .gravity_y = 0.5,
             });
             meter(index, bus.rms);
+            if (under) |box| box.deinit();
             if (!slid) continue;
             const volume = volumeFromFraction(fraction);
             session.ops().setBusVolume(.{ .bus = bus.name(), .volume = volume }) catch |err| {

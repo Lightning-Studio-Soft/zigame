@@ -55,6 +55,7 @@ pub const meta = component_meta.describe(Buoyancy, .{
     .name = "Buoyancy",
     .category = "Physics",
     .description = "A body of water: every dynamic body reaching into its box floats (by the ratio Buoyancy), feels drag, and drifts with the flow. The surface is the top face.",
+    .also = "swim float boat",
 }, &fields);
 
 test {

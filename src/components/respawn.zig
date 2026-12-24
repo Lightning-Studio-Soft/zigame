@@ -74,6 +74,7 @@ pub const meta = component_meta.describeWithRows(Respawn, .{
     .name = "Respawn",
     .category = "Behaviour",
     .description = "Brings the entity back at the last Checkpoint after a delay, instead of removing it.",
+    .also = "die death again",
 }, &fields, &rows);
 
 /// Count the wait down and bring back whatever is ready.

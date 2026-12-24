@@ -15,11 +15,16 @@
 //! `edit:` checkpoint; a change to what is LOADED (add, unload, edit here) is
 //! live session state and only a note. Delete is not here: it stays the CLI's
 //! `zigame scenes rm`, refused while anything names the file.
+//!
+//! From the eleventh scene on they can be searched by typing, and Enter opens
+//! the one the keys are on.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 const drawer = @import("inspect_drawer.zig");
 const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
@@ -39,13 +44,16 @@ pub const new_tag = "scenes.new";
 /// The rename field while it is open.
 pub const name_field_tag = "scenes.name";
 pub const problem_tag = "scenes.problem";
+/// The search and its clear button, in a project with many scenes.
+pub const search_tag = "scenes.search";
+pub const search_clear_tag = "scenes.search.clear";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 620;
 
-/// Most rows the sheet lists. A project with more scenes than this lists the
-/// first ones (sorted) and the CLI lists them all.
-pub const max_rows: usize = 24;
+/// Most rows the sheet lists, and searches. A project with more scenes than this
+/// lists the first ones (sorted) and the CLI lists them all.
+pub const max_rows: usize = 128;
 
 /// Longest path a row holds (the room a `load_scene` row has, and some).
 const max_path: usize = 128;
@@ -54,7 +62,7 @@ const max_path: usize = 128;
 /// (a dvui tag must be unique in a frame and outlive it, so they are comptime).
 pub fn rowTag(comptime prefix: []const u8, index: usize) []const u8 {
     const tags = comptime blk: {
-        @setEvalBranchQuota(100_000);
+        @setEvalBranchQuota(1_000_000);
         var list: [max_rows][]const u8 = undefined;
         for (0..max_rows) |row| list[row] = prefix ++ std.fmt.comptimePrint("{d}", .{row});
         break :blk list;
@@ -97,6 +105,7 @@ pub const ScenesSheet = struct {
     count: usize = 0,
     /// Scenes past `max_rows`: the last line of the list says how many.
     left_out: usize = 0,
+    search: search_field.Search = .{},
     /// How many scenes are loaded (Unload is offered only while it is not the
     /// last one).
     loaded_count: usize = 0,
@@ -116,6 +125,7 @@ pub const ScenesSheet = struct {
 
     pub fn show(self: *ScenesSheet, session: *Session, allocator: Allocator) void {
         self.open = true;
+        self.search.reset();
         self.renaming = null;
         self.problem = "";
         self.refresh(session, allocator);
@@ -299,8 +309,9 @@ pub const ScenesSheet = struct {
         defer sheet.deinit();
         theme_dvui.focusGlassOnPress(sheet);
 
-        // Esc: close the name field first, then the sheet. Taken before any
-        // widget of the sheet draws, because a focused field would eat it.
+        // Esc: close the name field first, then forget the words, then close the
+        // sheet. Taken before any widget of the sheet draws, because a focused
+        // field would eat it.
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
             const key = event.evt.key;
@@ -309,9 +320,10 @@ pub const ScenesSheet = struct {
             if (self.renaming != null) {
                 self.renaming = null;
                 self.problem = "";
-            } else return .close;
+            } else if (!self.search.clear()) return .close;
         }
 
+        const crowded = search_field.crowds(self.count);
         {
             var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
                 .expand = .horizontal,
@@ -324,9 +336,12 @@ pub const ScenesSheet = struct {
                 .color_text = .{ .color = theme_dvui.onGlass(.primary) },
                 .gravity_y = 0.5,
             });
-            ds.spacer(@src());
+            if (crowded) self.drawSearch(true) else ds.spacer(@src());
             if (ds.iconButton(@src(), "close_scenes", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw()) return .close;
         }
+        if (!crowded) self.drawSearch(false);
+        // Other rows are wanted: a name half typed belongs to one that may go.
+        if (self.search.follow) self.renaming = null;
 
         var outcome: Outcome = .none;
         {
@@ -343,10 +358,15 @@ pub const ScenesSheet = struct {
                 .padding = .{ .w = layout.snap(theme.space_md) },
             });
             defer list.deinit();
-            for (0..self.count) |index| {
-                const asked = self.drawRow(session, allocator, index, sheet_rect.w < narrow_sheet);
+            var left = list_find.order(self.search.text(), Row, self.rows[0..self.count], entryOf);
+            const taken = self.search.settle(left.count());
+            var position: usize = 0;
+            while (left.next()) |index| : (position += 1) {
+                const asked = self.drawRow(session, allocator, index, position, sheet_rect.w < narrow_sheet);
                 if (asked != .none) outcome = asked;
+                if (taken == position) outcome = self.openRow(index);
             }
+            if (position == 0 and self.count > 0) search_field.nothing(@src(), "scene", self.search.text());
             if (self.count == 0) {
                 dvui.labelNoFmt(@src(), "No scenes in scenes/ yet.", .{}, .{
                     .font = ds.font(theme.font_size_md),
@@ -361,7 +381,7 @@ pub const ScenesSheet = struct {
         // compares the rows of one container).
         var bottom = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
         defer bottom.deinit();
-        {
+        if (self.problem.len > 0 or !crowded) {
             var status = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.snap(layout.control_height) },
@@ -400,9 +420,20 @@ pub const ScenesSheet = struct {
         return outcome;
     }
 
+    fn openRow(self: *ScenesSheet, index: usize) Outcome {
+        const path = self.rows[index].path();
+        self.open_len = @min(path.len, self.open_path.len);
+        @memcpy(self.open_path[0..self.open_len], path[0..self.open_len]);
+        return .{ .open = self.open_path[0..self.open_len] };
+    }
+
+    fn drawSearch(self: *ScenesSheet, beside_title: bool) void {
+        self.search.draw(@src(), self.count, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search scenes", .in_row = beside_title, .under_title = !beside_title });
+    }
+
     /// One scene: its path and what it is, then the actions. A narrow sheet has
     /// no room for them beside each other: there the actions go under the words.
-    fn drawRow(self: *ScenesSheet, session: *Session, allocator: Allocator, index: usize, narrow: bool) Outcome {
+    fn drawRow(self: *ScenesSheet, session: *Session, allocator: Allocator, index: usize, position: usize, narrow: bool) Outcome {
         const theme = ds.tokens.current;
         const renaming = self.renaming == index;
         const height = if (renaming) layout.snap(field_height) else layout.control_height;
@@ -416,6 +447,7 @@ pub const ScenesSheet = struct {
             .max_size_content = .{ .w = dvui.max_float_safe, .h = tall },
         });
         defer line.deinit();
+        self.search.mark(position, line.data());
         const row = &self.rows[index];
 
         if (renaming) {
@@ -483,10 +515,7 @@ pub const ScenesSheet = struct {
         defer actions.deinit();
 
         if (action("scenes_open", ds.icons.folder_open, index, 0, rowTag("scenes.open.", index), "Open: replace everything with this scene")) {
-            const taken = @min(row.path_len, self.open_path.len);
-            @memcpy(self.open_path[0..taken], row.path()[0..taken]);
-            self.open_len = taken;
-            return .{ .open = self.open_path[0..self.open_len] };
+            return self.openRow(index);
         }
         // ⚠ **An action that does not apply is a GAP, not a disabled button.**
         // A disabled icon-only `ds` button draws its glyph at the size's
@@ -524,6 +553,16 @@ pub const ScenesSheet = struct {
         return .none;
     }
 };
+
+/// What the search reads of a scene: "start" finds the one the game opens with.
+fn entryOf(row: *const Row) list_find.Entry {
+    return .{
+        .name = std.fs.path.stem(row.path()),
+        .place = row.path(),
+        .about = if (row.start) "start" else "",
+        .also = if (row.loaded) "loaded open" else "",
+    };
+}
 
 /// "start · base · 3", "loaded · new here · 12", "" — what a row IS, in words.
 pub fn describe(row: *const Row, buffer: []u8) []const u8 {

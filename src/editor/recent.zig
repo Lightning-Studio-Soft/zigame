@@ -26,6 +26,7 @@
 //! per-user directory through `user_paths.zig`.
 const std = @import("std");
 const builtin = @import("builtin");
+const list_find = @import("list_find.zig");
 const user_paths = @import("user_paths.zig");
 
 const Allocator = std.mem.Allocator;
@@ -299,12 +300,7 @@ pub fn shortPath(buffer: []u8, path: []const u8, home: []const u8) []const u8 {
 /// Whether `entry` answers a search: every word of `query` is in its name or
 /// its path, whatever the case. An empty query matches everything.
 pub fn matches(entry: Entry, query: []const u8) bool {
-    var words = std.mem.tokenizeAny(u8, query, " \t");
-    while (words.next()) |word| {
-        if (std.ascii.findIgnoreCase(entry.name, word) == null and
-            std.ascii.findIgnoreCase(entry.path, word) == null) return false;
-    }
-    return true;
+    return list_find.foundIn(query, &.{&.{ entry.name, entry.path }});
 }
 
 /// Wall-clock Unix seconds.

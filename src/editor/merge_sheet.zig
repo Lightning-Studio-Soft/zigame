@@ -14,12 +14,17 @@
 //! the sheet closes, the status strip and the lane's view say it is merging,
 //! and a notice says what came of it. A merge that finds new conflicts (main
 //! moved meanwhile) reopens on the conflict page with the same parts.
+//!
+//! Both pages are searched by typing from the eleventh row on. Enter ticks the
+//! part the keys are on; a conflict has two sides, so Enter chooses neither.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 const source_mod = @import("lane_views_source.zig");
 const fitText = @import("chat_mentions.zig").fitText;
 
@@ -38,6 +43,9 @@ pub const planning_tag = "merge-planning";
 /// The list on either page, whose height the sheet takes
 /// (`preview_pane.fittedSheetRect`).
 pub const list_tag = "merge-list";
+/// The search of either page, and its clear button.
+pub const search_tag = "merge-search";
+pub const search_clear_tag = "merge-search-clear";
 /// Rows and choices past this many draw untagged.
 pub const max_tagged = 24;
 /// Each row's checkbox, in the order the parts page lists them.
@@ -50,6 +58,9 @@ pub const sheet_width: f32 = 620;
 /// With less room than this across, a sentence beside two buttons is a word a
 /// line, and pushes the list and the footer off a low sheet.
 const narrow_room: f32 = 320;
+/// And with less than this, while something is searched for, that sentence is left
+/// out: its second line is the list's.
+const sentence_room: f32 = 360;
 
 fn tagList(comptime prefix: []const u8) [max_tagged][]const u8 {
     var out: [max_tagged][]const u8 = undefined;
@@ -100,6 +111,9 @@ pub const MergeSheet = struct {
     kept_entities: std.ArrayList([]u8) = .empty,
     notice: source_mod.Text(200) = .{},
     notice_fresh: bool = false,
+    search: search_field.Search = .{},
+    /// The page the search was made on: the next one starts with its own.
+    searched: Page = .closed,
     /// The sheet's floating window as of the last frame it drew: the pointer
     /// events dvui routes to it (`floating_win`), for `holdPointer`.
     window: ?dvui.Id = null,
@@ -235,6 +249,7 @@ pub const MergeSheet = struct {
 
     /// Free the answer and the rows built on it.
     fn drop(self: *MergeSheet) void {
+        self.searched = .closed;
         if (self.answer) |answer| answer.deinit();
         self.answer = null;
         self.rows.clearRetainingCapacity();
@@ -370,9 +385,36 @@ pub const MergeSheet = struct {
         rows[file].take = any;
     }
 
-    /// Every conflict the merge meets to one side.
+    /// Every conflict the merge meets to one side: of what is searched for, while
+    /// something is, so that nothing out of sight changes.
     pub fn chooseAll(self: *MergeSheet, side: api.MergeSide) void {
-        for (self.choices.items) |*choice| choice.* = side;
+        const answer = self.answer orelse return;
+        const query = self.search.text();
+        for (answer.conflicts, self.choices.items) |*conflict, *choice| {
+            if (list_find.matches(query, conflictEntry(conflict))) choice.* = side;
+        }
+    }
+
+    /// Whether the search finds row `index` itself.
+    fn isFound(self: *const MergeSheet, query: []const u8, index: usize) bool {
+        const row = self.rows.items[index];
+        var buffer: [64]u8 = undefined;
+        const what = self.whatOf(row, &buffer);
+        return list_find.matches(query, if (row.entity != null)
+            .{ .name = row.name, .group = row.path, .about = what }
+        else
+            .{ .name = std.fs.path.basename(row.path), .place = row.path, .about = what });
+    }
+
+    /// Whether the search leaves row `index`: what it finds, and the file over an
+    /// entity it finds.
+    fn isLeft(self: *const MergeSheet, query: []const u8, index: usize) bool {
+        if (self.isFound(query, index)) return true;
+        if (self.rows.items[index].entity != null) return false;
+        for (index + 1..self.entitiesEnd(index)) |under| {
+            if (self.isFound(query, under)) return true;
+        }
+        return false;
     }
 
     /// **Merge**: send the request, keep its parts for a retry, close.
@@ -449,9 +491,9 @@ pub const MergeSheet = struct {
         for (held.events[0..held.count]) |event| event.handled = false;
     }
 
-    /// **Esc closes the sheet**, taken before the views and the main picture
-    /// draw: they come first in the frame and have an Esc of their own (the
-    /// grid back, the drawer shut).
+    /// **Esc forgets the words of the search, and then closes the sheet**, taken
+    /// before the views and the main picture draw: they come first in the frame
+    /// and have an Esc of their own (the grid back, the drawer shut).
     pub fn takeEscape(self: *MergeSheet) void {
         if (!self.isOpen()) return;
         for (dvui.events()) |*event| {
@@ -459,7 +501,7 @@ pub const MergeSheet = struct {
             const key = event.evt.key;
             if (key.action != .down or key.code != .escape) continue;
             event.handled = true;
-            self.close();
+            if (!self.search.clear()) self.close();
             return;
         }
     }
@@ -480,6 +522,10 @@ pub const MergeSheet = struct {
         defer sheet.deinit();
         theme_dvui.focusGlassOnPress(sheet);
         const room = @max(0, rect.w - 2 * padding);
+        if (self.searched != self.page) {
+            self.searched = self.page;
+            self.search.reset();
+        }
         switch (self.page) {
             .closed => {},
             .planning => self.drawPlanning(),
@@ -506,7 +552,12 @@ pub const MergeSheet = struct {
 
     /// The title row and its ×; true when × was pressed.
     fn header(self: *MergeSheet, title: []const u8) bool {
-        _ = self;
+        return self.headerWith(title, null);
+    }
+
+    /// `header`, with the search over `searched` entries beside the title: in a low
+    /// window it takes no row from the list (as in Prefabs and Scenes).
+    fn headerWith(self: *MergeSheet, title: []const u8, searched: ?usize) bool {
         const theme = ds.tokens.current;
         var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
             .expand = .horizontal,
@@ -517,12 +568,13 @@ pub const MergeSheet = struct {
         var wrap = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
         const closed = ds.iconButton(@src(), "close_merge", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw();
         wrap.deinit();
-        dvui.labelNoFmt(@src(), title, .{ .ellipsize = true }, .{
+        dvui.labelNoFmt(@src(), title, .{ .ellipsize = searched == null }, .{
             .font = ds.fontMedium(theme.font_size_lg),
             .color_text = .{ .color = theme.text_primary },
             .gravity_y = 0.5,
-            .expand = .horizontal,
+            .expand = if (searched == null) .horizontal else .none,
         });
+        if (searched) |total| self.search.draw(@src(), total, .{ .tag = search_tag, .clear_tag = search_clear_tag, .in_row = true });
         return closed;
     }
 
@@ -606,7 +658,21 @@ pub const MergeSheet = struct {
         const theme = ds.tokens.current;
         var title_buffer: [96]u8 = undefined;
         if (self.header(std.fmt.bufPrint(&title_buffer, "Merge {s} into main", .{self.lane.slice()}) catch "Merge into main")) return self.close();
-        sentence(if (self.rows.items.len == 0) "Nothing to merge: main has it all." else "What it changed since it began. Untick what to leave out.");
+        const total = self.rows.items.len;
+        // In a low window its lines are the list's.
+        if (!search_field.crowds(total)) sentence(if (total == 0) "Nothing to merge: main has it all." else "What it changed since it began. Untick what to leave out.");
+        self.search.draw(@src(), total, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search the changes", .under_title = true });
+        const query = self.search.text();
+        var left: usize = 0;
+        var first_found: ?usize = null;
+        for (0..total) |index| {
+            if (!self.isLeft(query, index)) continue;
+            if (first_found == null and self.isFound(query, index)) first_found = left;
+            left += 1;
+        }
+        // Onto what was found, not onto the file it is in.
+        if (self.search.typed and query.len > 0) self.search.at = first_found;
+        const picked = self.search.settle(left);
         {
             var viewport = listViewport(@src());
             defer viewport.deinit();
@@ -614,7 +680,18 @@ pub const MergeSheet = struct {
             defer scroll.deinit();
             var list = listBox(@src(), theme.space_2xs);
             defer list.deinit();
-            for (0..self.rows.items.len) |index| self.drawRow(index, room - listSides());
+            // In the list, where its lines push no button off the sheet.
+            if (left == 0 and total > 0) search_field.nothingInset(@src(), "change", query);
+            var position: usize = 0;
+            for (0..total) |index| {
+                if (!self.isLeft(query, index)) continue;
+                if (picked == position) {
+                    self.rows.items[index].take = !self.rows.items[index].take;
+                    self.toggled(index);
+                }
+                self.drawRow(index, position, room - listSides());
+                position += 1;
+            }
         }
         var footer = footerBox(@src());
         defer footer.deinit();
@@ -635,7 +712,7 @@ pub const MergeSheet = struct {
         line(std.fmt.bufPrint(&count_buffer, "{d} of {d} ticked · Undo takes the merge back", .{ taken, self.rows.items.len }) catch "", theme.text_muted, 1);
     }
 
-    fn drawRow(self: *MergeSheet, index: usize, room: f32) void {
+    fn drawRow(self: *MergeSheet, index: usize, position: usize, room: f32) void {
         const theme = ds.tokens.current;
         const row = &self.rows.items[index];
         const indent: f32 = if (row.entity != null) layout.snap(theme.space_xl) else 0;
@@ -648,6 +725,7 @@ pub const MergeSheet = struct {
             .id_extra = index,
         });
         defer strip.deinit();
+        self.search.mark(position, strip.data());
         const what_font = ds.font(theme.font_size_sm);
         dvui.labelNoFmt(@src(), what, .{}, .{
             .font = what_font,
@@ -689,8 +767,18 @@ pub const MergeSheet = struct {
 
     fn drawConflicts(self: *MergeSheet, source: Source, room: f32) void {
         const theme = ds.tokens.current;
-        if (self.header("Both copies changed these")) return self.close();
         const narrow = room < narrow_room;
+        const total = self.relevantConflicts();
+        const low = search_field.crowds(total);
+        if (self.headerWith(if (low) "Conflicts" else "Both copies changed these", if (low) total else null)) return self.close();
+        if (!low) self.search.draw(@src(), total, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search the conflicts", .under_title = true });
+        const query = self.search.text();
+        var left: usize = 0;
+        if (self.answer) |answer| for (answer.conflicts) |*conflict| {
+            left += @intFromBool(self.relevant(conflict.*) and list_find.matches(query, conflictEntry(conflict)));
+        };
+        _ = self.search.settle(left);
+        const asks = query.len == 0 or room >= sentence_room;
         {
             // A copy's name can be long: the sentence wraps, and the row grows.
             var choose = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
@@ -698,10 +786,10 @@ pub const MergeSheet = struct {
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
             });
             defer choose.deinit();
-            if (layout.button(@src(), "All main", .outlined).tag(all_main_tag).gravityX(1).draw()) self.chooseAll(.main);
-            if (layout.button(@src(), "All this copy", .outlined).tag(all_lane_tag).gravityX(1).draw()) self.chooseAll(.lane);
+            if (layout.button(@src(), if (query.len > 0) "Main for these" else "All main", .outlined).tag(all_main_tag).disabled(left == 0).gravityX(1).draw()) self.chooseAll(.main);
+            if (layout.button(@src(), if (query.len > 0) "Copy for these" else "All this copy", .outlined).tag(all_lane_tag).disabled(left == 0).gravityX(1).draw()) self.chooseAll(.lane);
             const inset = layout.snap(layout.text_inset);
-            if (!narrow) self.askWhich(.{ .padding = .{ .x = inset, .w = inset }, .gravity_y = 0.5 });
+            if (asks and !narrow) self.askWhich(.{ .padding = .{ .x = inset, .w = inset }, .gravity_y = 0.5 });
         }
         {
             var viewport = listViewport(@src());
@@ -710,28 +798,31 @@ pub const MergeSheet = struct {
             defer scroll.deinit();
             var list = listBox(@src(), theme.space_sm);
             defer list.deinit();
-            if (narrow) self.askWhich(.{ .padding = dvui.Rect.all(0) });
+            if (left == 0 and total > 0) search_field.nothingInset(@src(), "conflict", query) else if (asks and narrow) self.askWhich(.{ .padding = dvui.Rect.all(0) });
             if (self.answer) |answer| {
                 var shown: usize = 0;
                 for (answer.conflicts, 0..) |conflict, index| {
-                    if (!self.relevant(conflict)) continue;
+                    if (!self.relevant(conflict) or !list_find.matches(query, conflictEntry(&conflict))) continue;
                     self.drawConflict(conflict, index, shown, room - listSides());
                     shown += 1;
                 }
             }
         }
+        const still_open = self.openConflicts();
+        var count_buffer: [64]u8 = undefined;
+        const chosen = std.fmt.bufPrint(&count_buffer, "{d} of {d} chosen", .{ total - still_open, total }) catch "";
+        // Why Merge waits, also for a conflict the search hides. Three buttons leave
+        // it no room in a narrow window: there it has a line of its own.
+        if (narrow) line(chosen, theme.text_muted, 2);
         var footer = footerBox(@src());
         defer footer.deinit();
-        const still_open = self.openConflicts();
         if (layout.button(@src(), "Merge", .filled).tag(go_tag).disabled(still_open > 0).gravityX(1).draw()) {
             if (still_open == 0) self.startMerge(source);
             return;
         }
         if (layout.button(@src(), "Cancel", .ghost).tag(cancel_tag).gravityX(1).draw()) return self.close();
         if (self.has_parts and layout.button(@src(), "Back", .ghost).tag(back_tag).gravityX(1).draw()) self.page = .parts;
-        var count_buffer: [64]u8 = undefined;
-        const all = self.relevantConflicts();
-        line(std.fmt.bufPrint(&count_buffer, "{d} of {d} chosen", .{ all - still_open, all }) catch "", theme.text_muted, 2);
+        if (!narrow) line(chosen, theme.text_muted, 2);
     }
 
     /// What is asked of each choice.
@@ -757,6 +848,7 @@ pub const MergeSheet = struct {
             .id_extra = index,
         });
         defer block.deinit();
+        self.search.mark(shown, block.data());
         var title_buffer: [160]u8 = undefined;
         const title = if (conflict.entity) |id|
             (if (conflict.field.len > 0)
@@ -819,6 +911,17 @@ fn conflictsIn(conflicts: []const api.MergeConflict, path: []const u8) u32 {
     var count: u32 = 0;
     for (conflicts) |conflict| count += @intFromBool(std.mem.eql(u8, conflict.path, path));
     return count;
+}
+
+/// What the search reads of a conflict.
+fn conflictEntry(conflict: *const api.MergeConflict) list_find.Entry {
+    return .{
+        .name = if (conflict.name.len > 0) conflict.name else std.fs.path.basename(conflict.path),
+        .group = conflict.component,
+        .about = conflict.what,
+        .also = conflict.field,
+        .place = conflict.path,
+    };
 }
 
 fn plural(count: usize) []const u8 {

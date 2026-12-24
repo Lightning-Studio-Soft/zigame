@@ -69,6 +69,7 @@ const merge_sheet_mod = @import("merge_sheet.zig");
 const settings_mod = @import("settings.zig");
 const overlay_mod = @import("../gpu/overlay_pipeline.zig");
 const debug_menu = @import("debug_menu.zig");
+const search_field = @import("search_field.zig");
 const debug_draw = @import("../debug_draw/debug_draw.zig");
 const debug_draw_file = @import("../project/debug_draw_file.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -169,7 +170,7 @@ const transform_json_bytes: usize = 224;
 pub const snapshot_name_bytes: usize = 48;
 /// Snapshots the Load sheet lists. A project with more has older ones cut off,
 /// which is a listing, not a loss: `load_snapshot <name>` still reaches them.
-pub const max_snapshot_rows: usize = 32;
+pub const max_snapshot_rows: usize = 128;
 /// The perf line's fixed buffer — formatted once every
 /// `harness_cards.perf_interval_frames` simulated frames, never per frame.
 const perf_bytes: usize = 96;
@@ -509,6 +510,9 @@ pub const shortcut_tour_tag = "preview-shortcut-tour";
 pub const shortcut_features_tag = "preview-shortcut-features";
 /// The first key on that sheet: what the tour points at there.
 pub const shortcut_first_key_tag = "preview-shortcut-first-key";
+/// The search over the keys, and its clear button.
+pub const shortcut_search_tag = "preview-shortcut-search";
+pub const shortcut_search_clear_tag = "preview-shortcut-search-clear";
 /// The engine's name and version in the F1 sheet's header.
 pub const version_caption_tag = "preview-shortcut-version";
 /// What that caption says: `zigame 1.0.0`, from `version.zig`.
@@ -531,6 +535,10 @@ pub const restart_tag = "preview-time-restart";
 pub const overflow_step_tag = "preview-overflow-step";
 /// The `⋯` menu's Load-snapshot row: the Load chip of a narrow pane.
 pub const overflow_load_tag = "preview-overflow-load";
+/// The search over the `⋯` menu, once it has more than ten rows, and its clear
+/// button.
+pub const overflow_search_tag = "preview-overflow-search";
+pub const overflow_search_clear_tag = "preview-overflow-search-clear";
 /// The time menu's width: five speed buttons that never elide their `0.25×`.
 pub const time_menu_width: f32 = 300;
 
@@ -698,6 +706,7 @@ pub const source_files = [_][]const u8{
     "preview_toolbar.zig",
     "preview_status.zig",
     "help_menu.zig",
+    "search_field.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -712,7 +721,7 @@ pub fn ownsSourceFile(src_file: []const u8) bool {
 /// the sheet owns no allocation and the op's result is freed immediately.
 /// A file that could not be read is LISTED with its reason and not offered:
 /// the point of the sheet is to see what is there.
-const SnapshotRow = struct {
+pub const SnapshotRow = struct {
     name: [snapshot_name_bytes]u8 = @splat(0),
     name_len: usize = 0,
     /// "scenes/main.json · frame 412", or the reason it is unreadable.
@@ -966,6 +975,11 @@ pub const PreviewPane = struct {
     snapshot_row_count: usize = 0,
     /// Snapshots the sheet has no row for: the last line of its list says how many.
     snapshots_left_out: usize = 0,
+    /// The searches of the snapshots sheet and of the debug-draw menu.
+    snapshot_search: search_field.Search = .{},
+    debug_search: search_field.Search = .{},
+    shortcut_search: search_field.Search = .{},
+    overflow_search: search_field.Search = .{},
     /// **The `/assets` sheet** (docs/ASSETS.md): every file in the project,
     /// with its kind, size, where-used count and thumbnail. Transient, like
     /// every other sheet — it opens on a command and closes on Esc.
@@ -2322,7 +2336,6 @@ pub const PreviewPane = struct {
     pub const chip = preview_toolbar.chip;
     pub const chipEnabled = preview_toolbar.chipEnabled;
     const drawOverflowSheet = preview_toolbar.drawOverflowSheet;
-    pub const overflowRow = preview_toolbar.overflowRow;
     pub const toolbarPlan = preview_toolbar.toolbarPlan;
     const drawDivider = preview_toolbar.drawDivider;
 };
