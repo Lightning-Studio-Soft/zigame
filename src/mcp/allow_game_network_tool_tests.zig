@@ -17,6 +17,7 @@ const Patience = @import("../harness/patience.zig").Patience;
 const agent_api = @import("../agent/api.zig");
 const codex = @import("../agent/codex.zig");
 const gemini = @import("../agent/gemini.zig");
+const antigravity = @import("../agent/antigravity.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -317,7 +318,13 @@ test "agent_net_prompt: allow_game_network always asks — the CLI's prompt mark
         seen = true;
     }
     try expect(seen);
-    for ([_][]const []const u8{ &agent_api.default_allowed_tools, &codex.default_allowed_tools, &gemini.default_allowed_tools }) |allowed| {
+    for (std.enums.values(agent_api.Provider)) |provider| {
+        const allowed: []const []const u8 = switch (provider) {
+            .claude => &agent_api.default_allowed_tools,
+            .codex => &codex.default_allowed_tools,
+            .gemini => &gemini.default_allowed_tools,
+            .antigravity => &antigravity.default_allowed_tools,
+        };
         for (allowed) |name| try expect(std.mem.indexOf(u8, name, "allow_game_network") == null);
     }
 }

@@ -30,8 +30,8 @@ pub fn write(writer: *Writer) Writer.Error!void {
         \\chat (`/help trailer`): the answer says where to click, what it needs, and whether your
         \\computer has it. In a terminal it is `zigame features trailer`.
         \\
-        \\Asking is how most of it is done, and that needs a coding agent: Claude Code or Codex on your
-        \\own account, or Gemini CLI with a paid API key. On a Mac, read Ctrl as Cmd.
+        \\Asking is how most of it is done, and that needs a coding agent: Claude Code, Codex or
+        \\Antigravity CLI on your own account, or Gemini CLI with a paid API key. On a Mac, read Ctrl as Cmd.
         \\
         \\
     );

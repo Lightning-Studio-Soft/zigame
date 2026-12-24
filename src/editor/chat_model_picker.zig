@@ -7,7 +7,8 @@
 //! way out while it is on; and "Plan first", where the CLI has a plan step.
 //!
 //! What it lists is what the CLI itself says it offers (`agent.models`):
-//! Claude Code's `initialize` answer, Codex's catalog, Gemini's session. A
+//! Claude Code's `initialize` answer, Codex's catalog, Gemini's and
+//! Antigravity's session. A
 //! pick goes through the one op every door shares (`set_agent_model`), and
 //! the session restarts the CLI on its own conversation once it is idle
 //! (`AgentSession.followChoice`). A provider is switched as the old buttons
@@ -44,7 +45,7 @@ pub const tag = "agent-picker";
 /// rail's CLIs in `agent_api.offered_providers` order, the list's rows in the
 /// order `rows` returns them, "Show more", the efforts ("Default" first), the
 /// permission modes and the search field.
-pub const provider_tags = [_][]const u8{ "agent-picker.provider.0", "agent-picker.provider.1", "agent-picker.provider.2" };
+pub const provider_tags = ds.chat.agentPickerProviderTags[0..agent_api.offered_providers.len].*;
 pub const model_tags = [_][]const u8{ "agent-picker.model.0", "agent-picker.model.1", "agent-picker.model.2", "agent-picker.model.3", "agent-picker.model.4", "agent-picker.model.5" };
 pub const more_tag = "agent-picker.more";
 pub const effort_tags = [_][]const u8{ "agent-picker.effort.0", "agent-picker.effort.1", "agent-picker.effort.2", "agent-picker.effort.3", "agent-picker.effort.4", "agent-picker.effort.5" };
@@ -227,9 +228,10 @@ pub fn drawAgentPicker(self: *ChatPane) void {
             version)
     else
         source;
-    var notice_buffer: [320]u8 = undefined;
+    var notice_buffer: [400]u8 = undefined;
+    const other = discover.otherProgramText(found, &.{});
     const notice: []const u8 = if (found.executable == null)
-        std.fmt.bufPrint(&notice_buffer, "Not installed. {s} Install it with: {s}", .{ chat_setup.accountSentence(shown), discover.installHint(shown) }) catch discover.installHint(shown)
+        std.fmt.bufPrint(&notice_buffer, "Not installed. {s}{s}{s} Install it with: {s}", .{ other, if (other.len > 0) " " else "", chat_setup.accountSentence(shown), discover.installHint(shown) }) catch discover.installHint(shown)
     else if (!active)
         "Pick it to switch: the chat goes on with it from the next turn."
     else if (shown == .codex and list.source != .live)
@@ -405,5 +407,6 @@ fn providerIcon(provider: agent_api.Provider) ds.Source {
         .claude => ds.Source.namedIcon("claude", ds.icons.sparkles),
         .codex => ds.Source.namedIcon("codex", ds.icons.terminal),
         .gemini => ds.Source.namedIcon("gemini", ds.icons.star),
+        .antigravity => ds.Source.namedIcon("antigravity", ds.icons.orbit),
     };
 }

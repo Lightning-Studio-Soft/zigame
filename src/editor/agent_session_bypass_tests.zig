@@ -1,7 +1,7 @@
 //! **Always denied and skipping every permission prompt, at the session**
 //! (docs/PRIVACY.md → "What you always allow"): with the switch on in a
 //! trusted project the approve bridge answers a shell command and a file
-//! write with no card, for Claude Code and Codex alike; a tool the person
+//! write with no card, whichever CLI asks; a tool the person
 //! always denies is refused without a card, in that mode and outside it, and
 //! the agent is told why; an Explain turn stays read-only; a project.json key
 //! and an untrusted project turn nothing on; what the person allows for every
@@ -73,7 +73,10 @@ const Fixture = struct {
 
     /// A session nothing is ever spawned for: the bridge works without it.
     fn session(self: *Fixture, provider: api.Provider) !*AgentSession {
-        return self.sessionOver(&self.project, provider, "C:/fake/zigame-bypass-test.exe", .{});
+        const live = try self.sessionOver(&self.project, provider, "C:/fake/zigame-bypass-test.exe", .{});
+        // Google's host takes a question only from a CLI that runs.
+        if (provider == .antigravity) live.host.antigravity.refusing = false;
+        return live;
     }
 
     fn bypass(self: *Fixture, on: bool) !void {
@@ -227,8 +230,9 @@ fn withoutQuotes(text: []const u8) ![]u8 {
     return out;
 }
 
-test "D49: bypass on in a trusted project: a shell command and a file write are answered with no card — Claude Code and Codex" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+test "D49: bypass on in a trusted project: a shell command and a file write are answered with no card, whichever CLI asks" {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         try fixture.bypass(true);
@@ -255,7 +259,8 @@ test "D49: bypass on in a trusted project: a shell command and a file write are 
 }
 
 test "D49: a tool the person always denies is refused with no card and the reason, in bypass and outside it" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         try fixture.deny("Bash", .project);

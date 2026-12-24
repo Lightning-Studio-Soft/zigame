@@ -73,7 +73,7 @@ const blender_jobs_card_mod = @import("blender_jobs_card.zig");
 const TurnEnd = @import("chat_turn_end.zig").TurnEnd;
 const settings_mod = @import("settings.zig");
 /// What every adapter calls a turn the person stopped (`stream.interrupted_text`,
-/// and the same word in the Codex and Gemini adapters).
+/// and the same word in the other adapters).
 const interrupted_text = @import("../agent/stream.zig").interrupted_text;
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const transcript_window = @import("transcript_window.zig");
@@ -1900,7 +1900,7 @@ pub fn stringField(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 /// The engine's own tools lose their prefix; another server's keep the server
 /// in the name; built-ins are unchanged. `prefix` is the live provider's
 /// (`api.Capabilities.tool_name_prefix`): `mcp__zigame__spawn` → `spawn` under
-/// Claude Code, `zigame__spawn` → `spawn` under Codex and Gemini.
+/// Claude Code and Antigravity, `zigame__spawn` → `spawn` under Codex and Gemini.
 pub fn displayToolName(prefix: []const u8, raw: []const u8) []const u8 {
     if (prefix.len > 0 and std.mem.startsWith(u8, raw, prefix)) return raw[prefix.len..];
     if (std.mem.startsWith(u8, raw, "mcp__")) {
@@ -2005,6 +2005,7 @@ test {
     _ = @import("chat_model_picker_tests.zig");
     _ = @import("chat_composer_tests.zig");
     _ = @import("agent_parity_tests.zig");
+    _ = @import("antigravity_chat_tests.zig");
     // Always allow on the card, kept by the engine across a restart.
     _ = @import("permissions_card_tests.zig");
     // An approval shows everything it approves.

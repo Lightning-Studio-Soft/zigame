@@ -316,6 +316,7 @@ pub const capabilities: api.Capabilities = .{
     // leave one, so there is no plan the editor could put in front of the
     // person. "Plan first" is not offered.
     .plan_turns = false,
+    .starts_own_turns = false,
 };
 
 pub const Options = struct {

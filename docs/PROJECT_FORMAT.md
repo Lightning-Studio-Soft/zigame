@@ -717,8 +717,8 @@ scripts, commands and agents that say it go on working, and zigame writes the ne
 - **A permission rule** in `.claude/settings.json` that names a tool is rewritten too, since a rule
   is matched against today's names and an old one would allow or refuse nothing. In
   `.claude/settings.local.json` it is listed and stays: no checkpoint has that file, so Undo could
-  not bring it back. A tool in `.codex/` or `.gemini/` is listed too, and yours to change. So is a
-  command in a shell script or a workflow, which still works.
+  not bring it back. A tool in `.codex/`, `.gemini/` or `.agents/` is listed too, and yours to change.
+  So is a command in a shell script or a workflow, which still works.
 - **A package's files** are its author's and are never rewritten; they go on working.
 
 A file that says both names means the new one, and of two old names of one thing the newer counts. Only

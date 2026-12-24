@@ -54,7 +54,13 @@ fn structInits(ctx: cli.Context, path: []const u8) ![]Init {
             // built at compile time is still a tool's row (round fixes11: a
             // `/` row naming such a tool crashed `cap`).
             if (std.mem.eql(u8, key, "description") and tree.nodeTag(field) != .string_literal) {
-                item.description = try joinedString(ctx.arena, &tree, field) orelse computed_description;
+                item.description = try joinedString(ctx.arena, &tree, field, null) orelse computed_description;
+                any = true;
+                continue;
+            }
+            // So is a usage line that names a list by its constant.
+            if (std.mem.eql(u8, key, "syntax") and tree.nodeTag(field) == .array_cat) {
+                item.syntax = try joinedString(ctx.arena, &tree, field, "…");
                 any = true;
                 continue;
             }
@@ -90,9 +96,9 @@ const computed_description = "(a description built at compile time)";
 const no_row_note = "a door names this tool, but no row in " ++ tools_prefix ++ "*.zig does: skipped";
 
 /// The text of string literals joined with `++` (`"a " ++ "b"`) or of a
-/// `\\` literal, as written (escapes kept, like a plain literal's); null for
-/// anything else.
-fn joinedString(arena: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !?[]const u8 {
+/// `\\` literal, as written (escapes kept, like a plain literal's). For
+/// anything else `unread` stands there, or the whole is null without one.
+fn joinedString(arena: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index, unread: ?[]const u8) !?[]const u8 {
     switch (tree.nodeTag(node)) {
         .string_literal => {
             const literal = tree.tokenSlice(tree.nodeMainToken(node));
@@ -111,11 +117,11 @@ fn joinedString(arena: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index
         },
         .array_cat => {
             const left, const right = tree.nodeData(node).node_and_node;
-            const head = try joinedString(arena, tree, left) orelse return null;
-            const tail = try joinedString(arena, tree, right) orelse return null;
+            const head = try joinedString(arena, tree, left, unread) orelse return null;
+            const tail = try joinedString(arena, tree, right, unread) orelse return null;
             return try std.mem.concat(arena, u8, &.{ head, tail });
         },
-        else => return null,
+        else => return unread,
     }
 }
 

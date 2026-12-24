@@ -109,7 +109,8 @@ pub const Need = enum {
     pub fn says(self: Need) []const u8 {
         return switch (self) {
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
-            .agent => "an agent of your own: Claude Code or Codex (a free ChatGPT account will do), or Gemini CLI with a paid API key; its maker sets the price",
+            // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
+            .agent => "an agent of your own: Claude Code, Codex (a free ChatGPT account will do) or Antigravity CLI (a free Google account will do), or Gemini CLI with a paid API key; its maker sets the price",
             .claude_code => "Claude Code as the agent",
             .git => "Git, a free program (git-scm.com)",
             .blender => "Blender, a free program",
@@ -1144,7 +1145,7 @@ fn rows(comptime keys: Keys) []const Feature {
             .key = "agent",
             .name = "Change the agent, the model and how much it thinks",
             .area = .agent,
-            .what = "Claude Code or Codex on your own account, or Gemini CLI with a paid API key. Change the agent, the model or its reasoning at any time: the conversation goes on.",
+            .what = "Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a paid API key. Change the agent, the model or its reasoning at any time: the conversation goes on.",
             .how = "The button under the message box names the model: click it, or press " ++ mod ++ "+Shift+M. /login signs you in again. The Stop button in the message box, or Esc there, ends a turn. Rules for every turn go into the project's AGENTS.md and .claude/CLAUDE.md, below zigame's part.",
             .needs = &.{.agent},
             .opens = .{ .settings = .{ .page = "agent" } },

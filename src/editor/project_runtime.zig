@@ -83,7 +83,8 @@ pub const Options = struct {
     /// `--turbo <policy>`: Turbo mode from the start (`editor/chat_turbo.zig`);
     /// a policy that does not load leaves it off and sends no `say`.
     turbo: ?[]const u8 = null,
-    /// Which agent CLI hosts the chat ("claude", "codex", "gemini"); null = the
+    /// Which agent CLI hosts the chat ("claude", "codex", "gemini",
+    /// "antigravity"); null = the
     /// session's own order (project setting, last used, whichever is installed).
     agent: ?[]const u8 = null,
     /// **The editor's driver** (`--driver FILE`): an absolute path

@@ -192,8 +192,8 @@ fn basicSteps(comptime mod: []const u8) [6]Step {
         .{
             .feature = "agent",
             .title = "Your agent and its model",
-            .text = "Claude Code or Codex, on your own account. Click here to change the model or how hard it thinks.",
-            .no_agent = "Claude Code or Codex, on your own account. Install one on the card in the chat, then choose its model here.",
+            .text = "Claude Code, Codex or Antigravity CLI, on your own account. Click here to change the model or how hard it thinks.",
+            .no_agent = "Claude Code, Codex or Antigravity CLI, on your own account. Install one on the card in the chat, then choose its model here.",
             .door = .none,
             .at = .{ .control = &.{ chat_model_picker.caption_tag, chat_pane.model_pill_tag } },
         },

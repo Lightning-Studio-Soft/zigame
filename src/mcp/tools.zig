@@ -911,7 +911,7 @@ fn callCounted(
 
 /// **What the person changed since the agent's last call**, as one more text
 /// block on this answer. Every
-/// CLI reads a tool's answer, so this reaches Claude Code and Codex alike, in
+/// CLI reads a tool's answer, so this reaches them all alike, in
 /// the step right after the edit. `edit_trail` itself answers the whole trail,
 /// so it carries no note and counts as told.
 fn withTrailNote(arena: std.mem.Allocator, trail: *EditTrail, tool_name: []const u8, answer: []const u8) error{OutOfMemory}![]const u8 {

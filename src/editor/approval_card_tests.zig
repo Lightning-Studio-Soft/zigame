@@ -133,8 +133,9 @@ fn longCommand() [400]u8 {
     return command;
 }
 
-test "an approval card shows the whole of a 400-character command, for Claude Code and Codex" {
-    for ([_]agent_mod.Provider{ .claude, .codex }) |provider| {
+test "an approval card shows the whole of a 400-character command, whichever CLI asks" {
+    for (agent_mod.api.offered_providers) |provider| {
+        if (!agent_mod.capabilitiesOf(provider).exact_calls) continue;
         var harness = try harness_mod.openShared(allocator, 560, 900);
         defer harness.deinit();
         const fixture = try Fixture.create(provider);

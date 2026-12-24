@@ -98,6 +98,7 @@ fn binaryName(provider: api.Provider) []const u8 {
         .claude => if (is_windows) "claude.exe" else "claude",
         .codex => if (is_windows) "codex.exe" else "codex",
         .gemini => if (is_windows) "gemini.cmd" else "gemini",
+        .antigravity => if (is_windows) "agy.exe" else "agy",
     };
 }
 
@@ -362,6 +363,82 @@ test "gemini is found in the npm global directory" {
     try expect(std.mem.indexOf(u8, executable, "npm") != null);
 }
 
+test "antigravity is found where its installers put it, which PATH may not list" {
+    // Outside: https://antigravity.google/docs/getting-started.md, checked 2026-12-23
+    for ([_]struct { folder: []const u8, windows: bool }{
+        .{ .folder = ".local/bin", .windows = false },
+        .{ .folder = "agy/bin", .windows = true },
+    }) |place| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        try sandbox.writeNamed(place.folder, binaryName(.antigravity));
+        const env: discover.Env = if (place.windows) .{ .local_app_data = sandbox.path } else .{ .home = sandbox.path };
+        var discovery = try discover.discoverWith(testing.allocator, .{ .io = testing.io, .env = env, .run_version = false }, .antigravity);
+        defer discover.deinitDiscovery(testing.allocator, &discovery);
+        const expected = try sandbox.join(place.folder);
+        defer testing.allocator.free(expected);
+        const folder = std.fs.path.dirname(discovery.executable orelse return error.TestExpectedExecutable).?;
+        const found = try std.fs.path.resolve(testing.allocator, &.{folder});
+        defer testing.allocator.free(found);
+        const wanted = try std.fs.path.resolve(testing.allocator, &.{expected});
+        defer testing.allocator.free(wanted);
+        try expectEqualStrings(wanted, found);
+    }
+    // One on PATH comes first.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    try sandbox.writeNamed("bin", binaryName(.antigravity));
+    try sandbox.writeNamed("home/.local/bin", binaryName(.antigravity));
+    const bin = try sandbox.join("bin");
+    defer testing.allocator.free(bin);
+    const home = try sandbox.join("home");
+    defer testing.allocator.free(home);
+    var discovery = try discover.discoverWith(testing.allocator, .{ .io = testing.io, .env = .{ .path = bin, .home = home }, .run_version = false }, .antigravity);
+    defer discover.deinitDiscovery(testing.allocator, &discovery);
+    try expect(std.mem.startsWith(u8, discovery.executable orelse return error.TestExpectedExecutable, bin));
+}
+
+test "another program called agy is passed over, and named when Antigravity CLI is not there" {
+    const line_end = if (is_windows) "\r\necho " else "\n";
+    const name = if (is_windows) "agy.cmd" else "agy";
+    // An IDE's launcher; programs of other people's; one that says nothing.
+    for ([_][]const u8{ "1.104.0" ++ line_end ++ "0123456789abcdef" ++ line_end ++ "x64", "something else 2.0.1", "usage: agy FILE", "2.1", if (is_windows) "." else "" }) |other| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        const theirs = try sandbox.writeOutputScript("bin", name, other);
+        defer testing.allocator.free(theirs);
+        const bin = try sandbox.join("bin");
+        defer testing.allocator.free(bin);
+        const home = try sandbox.join("home");
+        defer testing.allocator.free(home);
+        const options: discover.Options = .{ .io = testing.io, .env = .{ .path = bin, .home = home } };
+        {
+            var discovery = try discover.discoverWith(testing.allocator, options, .antigravity);
+            defer discover.deinitDiscovery(testing.allocator, &discovery);
+            errdefer std.debug.print("taken for the CLI: {s}\n", .{other});
+            try expect(discovery.executable == null);
+            try expectEqualStrings(theirs, discovery.other_program orelse return error.TestExpectedOther);
+            var buffer: [2048]u8 = undefined;
+            try expect(std.mem.endsWith(u8, discover.otherProgramText(discovery, &buffer), theirs));
+            try expect(discover.otherProgramText(discovery, &.{}).len > 0);
+        }
+        // The CLI itself behind it is found, and nothing else is said.
+        for ([_][]const u8{ "1.6.3", "1.7.0-beta.1", "antigravity 1.7.0" }) |version| {
+            const ours = try sandbox.writeOutputScript("home/.local/bin", name, version);
+            defer testing.allocator.free(ours);
+            var discovery = try discover.discoverWith(testing.allocator, options, .antigravity);
+            defer discover.deinitDiscovery(testing.allocator, &discovery);
+            const found = try std.fs.path.resolve(testing.allocator, &.{discovery.executable orelse return error.TestExpectedExecutable});
+            defer testing.allocator.free(found);
+            const wanted = try std.fs.path.resolve(testing.allocator, &.{ours});
+            defer testing.allocator.free(wanted);
+            try expectEqualStrings(wanted, found);
+            try expectEqualStrings(version, discovery.version orelse return error.TestExpectedVersion);
+            try expect(discovery.other_program == null);
+        }
+    }
+}
+
 test "discoverAll returns one entry per provider, in declaration order" {
     var discoveries = try discover.discoverAll(testing.allocator);
     defer for (&discoveries) |*discovery| discover.deinitDiscovery(testing.allocator, discovery);
@@ -407,11 +484,15 @@ test "pickInstalled honours the request, falls back to Claude, then to anything 
 }
 
 test "an untested CLI is never picked ahead of a tested one" {
-    // Gemini is offered, untested: with no
-    // choice made it is the pick only where nothing else is installed.
-    try expect(discover.pickInstalled(&fakeSet(&.{ .gemini, .codex }), null).? == .codex);
-    try expect(discover.pickInstalled(&fakeSet(&.{ .gemini, .codex }), .claude).? == .codex);
-    try expect(discover.pickInstalled(&fakeSet(&.{.gemini}), null).? == .gemini);
+    // Google's two are offered, untested: with no
+    // choice made one is the pick only where nothing else is installed.
+    for ([_]api.Provider{ .gemini, .antigravity }) |untested| {
+        try expect(discover.pickInstalled(&fakeSet(&.{ untested, .codex }), null).? == .codex);
+        try expect(discover.pickInstalled(&fakeSet(&.{ untested, .codex }), .claude).? == .codex);
+        try expect(discover.pickInstalled(&fakeSet(&.{ untested, .claude }), null).? == .claude);
+        try expect(discover.pickInstalled(&fakeSet(&.{untested}), null).? == untested);
+        try expect(discover.pickInstalled(&fakeSet(&.{ .claude, .codex, untested }), untested).? == untested);
+    }
 }
 
 // ─── Install / sign-in commands ───────────────
@@ -436,6 +517,19 @@ test "installCommand spawns the shell for Claude and npm directly for Codex/Gemi
 
     const gemini = discover.installCommand(.gemini, false, &buffer);
     try expect(std.mem.indexOf(u8, gemini.display, "@google/gemini-cli") != null);
+
+    // Antigravity CLI brings an installer of its own, as Claude Code does.
+    const antigravity = discover.installCommand(.antigravity, false, &buffer);
+    try expectEqualStrings(discover.installHint(.antigravity), antigravity.display);
+    try expect(std.mem.indexOf(u8, antigravity.display, "https://antigravity.google/cli/install.") != null);
+    try expectEqualStrings(if (is_windows) "powershell.exe" else "bash", antigravity.argv[0]);
+    try expect(std.mem.indexOf(u8, antigravity.argv[antigravity.argv.len - 1], "https://antigravity.google/cli/install.") != null);
+}
+
+test "installsWithNpm says of each CLI whether its command starts with npm" {
+    inline for (comptime std.enums.values(api.Provider)) |provider| {
+        try expectEqual(std.mem.startsWith(u8, discover.installHint(provider), "npm "), discover.installsWithNpm(provider));
+    }
 }
 
 test "installCommand(fake=true) is the same harmless echo for every provider" {
@@ -447,7 +541,7 @@ test "installCommand(fake=true) is the same harmless echo for every provider" {
     }
 }
 
-test "signInCommand: Claude and Codex run headlessly, Gemini has no verified command" {
+test "signInCommand: every CLI but Gemini's signs in headlessly" {
     const claude = discover.signInCommand(.claude);
     try expect(claude.args != null);
     try expectEqualStrings("auth", claude.args.?[0]);
@@ -461,6 +555,11 @@ test "signInCommand: Claude and Codex run headlessly, Gemini has no verified com
     const gemini = discover.signInCommand(.gemini);
     try expect(gemini.args == null);
     try expect(gemini.explanation.len > 0);
+
+    const antigravity = discover.signInCommand(.antigravity);
+    try expectEqual(@as(usize, 1), antigravity.args.?.len);
+    try expectEqualStrings("login", antigravity.args.?[0]);
+    try expectEqualStrings("agy login", antigravity.display);
 }
 
 test "hasNpm finds npm.cmd/npm on PATH and is false in an empty environment" {
@@ -540,4 +639,28 @@ test "checkSignedIn hears a signed-out CLI as the real ones say it: Claude exits
     const codex_in = try sandbox.writeAnswerScript(if (is_windows) "codex_err_in.cmd" else "codex_err_in", "Logged in using ChatGPT", 0, true);
     defer testing.allocator.free(codex_in);
     try expectEqual(discover.SignInStatus.signed_in, discover.checkSignedIn(testing.allocator, testing.io, codex_in, .codex));
+}
+
+test "checkSignedIn hears what Antigravity CLI's own status command says" {
+    // `agy login --status` of 1.6.3, recorded on 2026-12-23: everything on stderr.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    for ([_]struct { said: []const u8, exit_code: u8, status: discover.SignInStatus }{
+        .{ .said = "Error: not signed in; run antigravity login to sign in", .exit_code = 1, .status = .signed_out },
+        .{ .said = "Signed in via Gemini API key.", .exit_code = 0, .status = .signed_in },
+        // A person who told it to use a key, with none in the environment.
+        .{ .said = "Error: modelProvider is set to gemini in settings.json, but the GEMINI_API_KEY environment variable is not set.", .exit_code = 1, .status = .signed_out },
+        // A version that does not know the question cannot say.
+        .{ .said = "Error: unknown flag: --status", .exit_code = 1, .status = .unknown },
+    }, 0..) |case, index| {
+        var name: [32]u8 = undefined;
+        const script = try std.fmt.bufPrint(&name, "agy_{d}{s}", .{ index, if (is_windows) ".cmd" else "" });
+        const executable = try sandbox.writeAnswerScript(script, case.said, case.exit_code, true);
+        defer testing.allocator.free(executable);
+        expectEqual(case.status, discover.checkSignedIn(testing.allocator, testing.io, executable, .antigravity)) catch |err| {
+            std.debug.print("\"{s}\" with exit {d}\n", .{ case.said, case.exit_code });
+            return err;
+        };
+    }
+    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .antigravity));
 }

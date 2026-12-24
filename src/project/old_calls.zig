@@ -1,7 +1,7 @@
 //! **Old names in what calls zigame** (docs/PROJECT_FORMAT.md -> "When a name
 //! changes"): a workflow or a shell script that runs a command by a name an
-//! older zigame gave it, and the settings of Claude Code, Codex and Gemini CLI,
-//! whose rules name tools.
+//! older zigame gave it, and the settings of the agent CLIs, whose rules name
+//! tools.
 //!
 //! - A command says its new name itself when it runs, so `zigame check` only
 //!   points at the line: a script is its author's to change.
@@ -9,7 +9,7 @@
 //!   and an old one is not offered: a rule that refused a tool would refuse
 //!   nothing after an upgrade. So the upgrade writes today's name into it: in
 //!   Claude Code's settings, where a tool is a whole word after `mcp__zigame__`.
-//!   Codex and Gemini CLI name one in many places and ways, so there it is listed.
+//!   The others name one in many places and ways, so there it is listed.
 //!
 //! A line is heard by the command line's own parser (`cli/args.zig`), which is
 //! no search either.
@@ -33,7 +33,7 @@ pub const left_command = "The old name still works, and `zigame upgrade` leaves 
 /// Why a rule in the settings that are in no checkpoint does.
 pub const left_rule = "The rule does nothing under the old name, and `zigame upgrade` leaves this file, which is in no checkpoint: change it by hand";
 
-/// Why one in Codex's or Gemini CLI's settings does.
+/// Why one in the settings of the other agent CLIs does.
 pub const left_others_rule = "A rule or a list that has the old name does nothing, and `zigame upgrade` leaves this file: change it by hand";
 
 /// The file a person's own rules are in, which a project does not share.
@@ -45,9 +45,13 @@ pub fn isRules(path: []const u8) bool {
     return false;
 }
 
-/// Whether the file at `path` is one of the settings of Codex or Gemini CLI.
+/// Whether the file at `path` is one of the settings of Codex, Gemini CLI or
+/// Antigravity CLI.
 pub fn isOthersRules(path: []const u8) bool {
-    return std.mem.startsWith(u8, path, ".codex/") or std.mem.startsWith(u8, path, ".gemini/");
+    for ([_][]const u8{ ".codex", ".gemini" } ++ trust.antigravity_folders) |folder| {
+        if (std.mem.startsWith(u8, path, folder) and path.len > folder.len and path[folder.len] == '/') return true;
+    }
+    return false;
 }
 
 /// Whether the file at `path` is one that runs commands.
@@ -83,9 +87,9 @@ pub fn inRules(arena: Allocator, path: []const u8, bytes: []const u8) error{OutO
     return found.items;
 }
 
-/// Every tool that `bytes`, one of the settings of Codex or Gemini CLI, name by
-/// an old name: after one of the prefixes the two give a server's tools, or as a
-/// whole string or a part of a table's name in a file that names zigame.
+/// Every tool that `bytes`, one of the settings `isOthersRules` knows, name by
+/// an old name: after one of the prefixes the CLIs give a server's tools, or as
+/// a whole string or a part of a table's name in a file that names zigame.
 pub fn inOthersRules(arena: Allocator, bytes: []const u8) error{OutOfMemory}![]const Found {
     const names_zigame = std.mem.indexOf(u8, bytes, "zigame") != null;
     var found: std.ArrayList(Found) = .empty;

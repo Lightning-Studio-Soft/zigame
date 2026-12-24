@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5e551011-0000-4000-8000-000000000001","update":{"sessionUpdate":"session_info_update","title":"Hello from the stand-in after 0 answers"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5e551011-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "},"messageId":"step-1"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5e551011-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from the stand-in after 0 answers."},"messageId":"step-1"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5e551011-0000-4000-8000-000000000001","update":{"sessionUpdate":"usage_update","used":1235,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":1000,"outputTokens":35,"cachedReadTokens":200,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1235}}}}}}
+{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":1000,"outputTokens":35,"cachedReadTokens":200,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1235}},"id":4}
+{"jsonrpc":"2.0","error":{"code":-32602,"message":"Invalid prompt: prompt[1]: image: invalid image/png payload: invalid or corrupt image/png: missing image/png header"},"id":5}

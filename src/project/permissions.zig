@@ -300,6 +300,15 @@ pub fn samePath(left: []const u8, right: []const u8) bool {
     return true;
 }
 
+/// What `path` says behind `folder` ("" for the folder itself); null for a
+/// path that is not in it.
+pub fn below(folder: []const u8, path: []const u8) ?[]const u8 {
+    const bare = std.mem.trimEnd(u8, folder, "/\\");
+    if (path.len < bare.len or !samePath(path[0..bare.len], bare)) return null;
+    const rest = path[bare.len..];
+    return if (rest.len == 0 or std.fs.path.isSep(rest[0])) rest else null;
+}
+
 fn normalizeByte(byte: u8) u8 {
     if (!is_windows) return byte;
     if (byte == '/') return '\\';

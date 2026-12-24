@@ -58,7 +58,10 @@ src/
 │                       publish, packages), re-exported; api/tool_table.zig defines `tools`, joining the nine api/tools_*.zig row runs in order
 │                       (tool_table_tests.zig holds the order)
 ├── agent/              the coding-agent CLIs: api.zig (`AgentHost`, `api.Capabilities`), claude.zig, codex.zig, gemini.zig
-│                       (adapters; Gemini's parts are gemini_acp.zig, gemini_policy.zig and gemini_bridge.zig), stream.zig, discover.zig, models.zig, turn_usage.zig, codex_hook.zig + codex_trust.zig,
+│                       (adapters; Gemini's parts are gemini_acp.zig, gemini_policy.zig and gemini_bridge.zig; antigravity.zig and
+│                       antigravity_acp.zig fill acp_cli.zig's table of what Google's two do their own way on that one host;
+│                       project_file.zig tells both whether a file is the game's own),
+│                       stream.zig, discover.zig, models.zig, turn_usage.zig, codex_hook.zig + codex_trust.zig,
 │                       probe_main.zig (`zig build agent-probe`), fixtures/ (captured real turns)
 ├── history/            the history beyond undo (docs/HISTORY.md): history.zig, git.zig, change_summary.zig (core, pure), scene_diff.zig, slug.zig
 ├── cli/                args.zig (pure parser, help from `api.tools`), commands.zig (`run`/`execute`: dispatch), `<area>_commands.zig`
@@ -193,7 +196,8 @@ tools/                  zig + zig.cmd (run the pinned compiler), zig_bump.sh, ve
                         test, test:all; --core for fmt, web-check, test), devmode.sh (pinned URLs <-> sibling checkouts), agent_probe.sh (the REAL
                         Claude CLI through the agent host, costs money); perf_check/ (`zig build perf-check`: the engine's perf gate over tests/perf/*.json,
                         docs/TESTING.md); agent/codex_fake_model.mjs (the REAL Codex CLI through whole turns against a scripted
-                        Responses-API model and a stand-in MCP server, scratch CODEX_HOME: no login, no paid turn);
+                        Responses-API model and a stand-in MCP server, scratch CODEX_HOME: no login, no paid turn),
+                        gemini_fake_model.mjs and antigravity_fake_model.mjs the same for Google's two;
                         web/ (Node: gen-wgpu.mjs regenerates the wasm32 wgpu module + layout table, check.mjs is the WebGPU bridge's check;
                         digest_check.mjs + play_check.mjs are the web game's checks, audio_check.mjs its sound in Chrome, gate.mjs the browser gate over the PACKAGED folder
                         (firefox_check.mjs runs it in Firefox through bidi.mjs, the WebDriver BiDi client; safari_check.mjs in Safari through webdriver.mjs, the classic
@@ -292,7 +296,7 @@ zigame                       one executable: `zigame <cmd>` CLI, `zigame editor`
 ├─ src/mcp/       MCP server (Streamable HTTP on 127.0.0.1) — tools/resources generated
 │                 from api.zig; `zig build mcp-stub` for interop tests               exists
 ├─ src/image/     PNG and JPEG codecs (textures, screenshots), Radiance HDR           exists
-├─ src/agent/     api.zig (the contract) + adapters: claude first, codex, gemini
+├─ src/agent/     api.zig (the contract) + adapters: claude first, codex, gemini, antigravity
 ├─ src/editor/    the shell: chat pane, preview pane, inspect drawer, first run     exists
 ├─ src/scripting/ Lua 5.4 runtime (one sandboxed state per World) + bindings generated
 │                 from the Component Registry; part of the core module, driven by
@@ -456,7 +460,7 @@ talk to the same MCP server and the same files.
 ### Agent host
 
 The chat pane hosts a coding agent CLI as a child process — the user's own, not one we
-ship. Claude Code first, then the Codex and Gemini CLIs. The Claude facts below were
+ship. Claude Code first, then the Codex, Gemini and Antigravity CLIs. The Claude facts below were
 verified against the Claude Code docs on 2026-09-02; the flagged items were the risks and
 are settled at the end of this section. 
 
@@ -524,26 +528,38 @@ claude -p \
 **Three adapters:** `claude.ClaudeHost`, `codex.CodexHost` and
 `gemini.GeminiHost`, chosen by `agent.Host` (a tagged union — the MCP `approve` bridge needs
 the concrete type). They do not have the same shape, and that is the point of having more
-than one:
+than one. Google's two CLIs speak one protocol (ACP), so `GeminiHost` runs both, and a table says
+what each does its own way (`acp_cli.Cli`):
 
-| | Claude Code | Codex CLI | Gemini CLI |
-| --- | --- | --- | --- |
-| Process model | **one per session**, turns on stdin | **one per turn**: `codex app-server` (JSON-RPC on stdin and stdout), or `codex exec` in a project not trusted | one per session (`gemini --acp`, JSON-RPC on stdin and stdout) |
-| Resume | `--resume <uuid>` | `thread/resume <thread-id>` (`exec resume <thread-id>` through exec); a thread becomes the session's once Codex takes a turn in it | `session/load`, else a fresh session that says so |
-| Interrupt | in-band `control_request` | kill the turn's whole process tree, never waiting on the frame | in-band `session/cancel` |
-| Approvals | `--permission-prompt-tool` → our MCP `approve` | PermissionRequest `mcp_tool` hook → our MCP `approve`, under `--approve-for-me`, trusted via `codex app-server hooks/list`; the allowlist is the server's `default_tools_approval_mode = "approve"` with the tools that still ask named as `auto`, so the command line does not grow with the tools it approves | `session/request_permission` to the host, which calls our MCP `approve` itself; what asks is the editor's own policy file |
-| MCP config | `--mcp-config` JSON on the argv | `-c mcp_servers.zigame.url=…` per invocation | in `session/new` |
-| Tool prefix | `mcp__zigame__` | `zigame__` | `zigame__` |
-| Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only: `thread/tokenUsage/updated`, its `last` counted once per new `total` (`turn.completed.usage` through exec) | tokens only |
-| Read-only turn (Explain) | `set_permission_mode` → `plan`, back after the `result` | that turn in `--sandbox read-only` | `session/set_mode` → `plan`, back before the next turn |
-| Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card; a CLI started with every prompt skipped does not ask the bridge, so the `PreToolUse` hook refuses its own file and shell tools (`Hooks.turn_gate`) | not offered (`plan_turns = false`) | not offered |
-| Models (the picker) | family aliases → `--model` | `debug models --bundled` catalog → `-m` | the CLI's default only |
+| | Claude Code | Codex CLI | Gemini CLI | Antigravity CLI |
+| --- | --- | --- | --- | --- |
+| Process model | **one per session**, turns on stdin | **one per turn**: `codex app-server` (JSON-RPC on stdin and stdout), or `codex exec` in a project not trusted | one per session (`gemini --acp`, JSON-RPC on stdin and stdout) | one per session (`agy acp`, the same) |
+| Resume | `--resume <uuid>` | `thread/resume <thread-id>` (`exec resume <thread-id>` through exec); a thread becomes the session's once Codex takes a turn in it | `session/load`, else a fresh session that says so | `session/resume`, else the same |
+| Interrupt | in-band `control_request` | kill the turn's whole process tree, never waiting on the frame | in-band `session/cancel` | in-band `session/cancel` |
+| Approvals | `--permission-prompt-tool` → our MCP `approve` | PermissionRequest `mcp_tool` hook → our MCP `approve`, under `--approve-for-me`, trusted via `codex app-server hooks/list`; the allowlist is the server's `default_tools_approval_mode = "approve"` with the tools that still ask named as `auto`, so the command line does not grow with the tools it approves | `session/request_permission` to the host, which calls our MCP `approve` itself; what asks is the editor's own policy file | the same request, with the call's exact arguments; what asks is the CLI's mode `default`, set before the first message and again whenever the CLI leaves it |
+| MCP config | `--mcp-config` JSON on the argv | `-c mcp_servers.zigame.url=…` per invocation | in `session/new` | in `session/new`, under a name of the project's own: a server the person called `zigame` would answer instead |
+| Tool prefix | `mcp__zigame__` | `zigame__` | `zigame__` | `mcp__zigame__` |
+| Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only: `thread/tokenUsage/updated`, its `last` counted once per new `total` (`turn.completed.usage` through exec) | tokens only | tokens only |
+| Read-only turn (Explain) | `set_permission_mode` → `plan`, back after the `result` | that turn in `--sandbox read-only` | `session/set_mode` → `plan`, back before the next turn | the host refuses all but reads (the CLI's own `plan` writes files) |
+| Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card; a CLI started with every prompt skipped does not ask the bridge, so the `PreToolUse` hook refuses its own file and shell tools (`Hooks.turn_gate`) | not offered (`plan_turns = false`) | not offered | not offered |
+| Models (the picker) | family aliases → `--model` | `debug models --bundled` catalog → `-m` | the CLI's default only | the session's list, each with its levels → `session/set_config_option` |
+
+Antigravity CLI goes on without being asked when a command it left running ends. The host shows that
+as a turn of its own, which ends by silence, since the CLI marks no end (`quiet_after_words_ms`).
+A refused call, though, ends its whole turn, and its model hears no reason: the host sends the same
+turn on with the reason (`GeminiHost.sendOn`), five times in a row at most while nothing else runs.
+It asks about a command, but not about what it types into one that is running (`manage_task`), a web
+search or a note in its own folder. The chat shows them all. What the person always denies ends the
+turn, as typing does in a read-only one (`ranUnasked`); a note changes nothing of theirs and ends none.
 
 Every host writes its child's stdin through `agent/stdin_writer.zig`: a thread per child writes in
 order, and the frame only queues (a pipe holds 4 KiB on Windows). Every host runs its child in a
 process group (POSIX) or a job object (Windows) of its own and kills it whole, never waiting on the
 frame (`agent/process_tree.zig`). On Windows the job also ends the tree if the editor ends, even by a
-crash; a child that ends by itself leaves what it started running, as on POSIX.
+crash; a child that ends by itself leaves what it started running, as on POSIX. There an agent CLI's
+commands lead groups of their own, which a kill does not reach. So one of Google's that stays when its
+input closes gets a SIGTERM first, on which it ends them, and Antigravity CLI's command sandboxes, which
+it can leave behind on Linux, are ended before its input closes (`Cli.endHelpers`).
 
 Every one of those differences is declared in **`api.Capabilities`** (on the vtable, with
 Claude-shaped defaults) and read from the host. Nothing in `src/editor/` tests
@@ -556,7 +572,7 @@ interrupt and no approval hook each broke an assumption the editor had been maki
 `.zigame/agent.json`'s `provider` → `project.json`'s `agent.provider` (read as raw JSON;
 `project.Manifest` does not model the key) → Claude if installed → whichever CLI is. The
 recorded `provider` is what stops a resume crossing providers. The first-run card lists all
-three with their install commands, Claude first.
+four with their install commands, Claude first.
 
 **Implemented:** `src/agent/` (the trait as `api.AgentHost`, the three adapters, the Claude
 stream parser, discovery) and `src/editor/agent_session.zig` (the editor's session:
@@ -566,7 +582,8 @@ settled: the prompt tool's fields are `tool_name` / `input` /
 `tool_use_id` (snake_case) and the interrupt is the in-band `control_request`; the
 `PreToolUse` hook fallback was not needed. Codex's protocol is verified there too. **Gemini's
 was read from the published 0.73.0 package and checked with it offline**, against a scripted
-model: no turn has run with a real key or licence.
+model: no turn has run with a real key or licence. Antigravity's was recorded from the published
+1.6.3 the same way; what a signed-in account may say differently is `antigravity_acp.guesses`.
 
 ### MCP server
 

@@ -15,8 +15,8 @@
 //!
 //! The rules that matter, each covered by a test:
 //!   * a project that fails `zigame check` is not packaged (`Report` says why);
-//!   * `.zigame/`, `.git/`, `dist/`, `.claude/`, `AGENTS.md` and `.mcp.json`
-//!     stay behind — the bundle carries the game, not the workshop;
+//!   * `.zigame/`, `.git/`, `dist/`, the agent CLIs' folders, `AGENTS.md` and
+//!     `.mcp.json` stay behind — the bundle carries the game, not the workshop;
 //!   * so does `tests/saves/`, which holds players' saved games;
 //!   * a rebuild replaces the folder's contents, so stale files disappear, and
 //!     nothing outside the bundle folder is ever deleted;
