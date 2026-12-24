@@ -236,7 +236,9 @@ const prelude =
     \\      elapsed = time_api.elapsed, tick = time_api.tick, scale = time_api.scale,
     \\    }, "time")
     \\    env.nav = readonly({
-    \\      find_path = nav_api.find_path,
+    \\      find_path = nav_api.find_path, state = nav_api.state, nearest = nav_api.nearest,
+    \\      route = nav_api.route, distance = nav_api.distance, can_reach = nav_api.can_reach,
+    \\      best_spot = nav_api.best_spot,
     \\    }, "nav")
     \\    env.planet = readonly({
     \\      density = planet_api.density, ground = planet_api.ground, up = planet_api.up,

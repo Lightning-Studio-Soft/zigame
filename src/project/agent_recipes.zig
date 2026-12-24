@@ -787,6 +787,42 @@ pub const all = [_]Recipe{
         },
     },
     .{
+        .key = "navigation",
+        .title = "Characters that find their own way",
+        .when = "before a guard, enemy, pet, crowd or anybody who walks somewhere",
+        .intro =
+        \\A `NavAgent` walks its entity to a place, to somebody or from point to point: round walls, up stairs,
+        \\through doors, round the other agents. With a `CharacterBody` it moves that body; without one it moves
+        \\the `Transform`, which costs less. Nothing is baked: the ground is what is solid (`Collider` with a
+        \\static `RigidBody`, `Terrain`, dug ground, a `Tilemap`), and a door, a crate or a new tunnel is taken
+        \\in by itself. `points` is a patrol, `target` an entity to follow; `stop_distance` is the room it keeps.
+        \\To leave the ground it needs the number for it: `jump_far`, `jump_up`, `drop` (metres; 0 is never).
+        \\`NavArea` prices ground (mud, road, `blocked`), `NavLink` places a ladder, a lift or a jump.
+        ,
+        .tools = &.{ "nav_report", "nav_route" },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"position\":[0,-0.5,0],\"scale\":[24,1,14]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Collider\":{\"scaled\":true},\"RigidBody\":{\"motion\":\"static\"}}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Wall\",\"components\":{\"Transform\":{\"position\":[0,1.5,-2],\"scale\":[0.3,3,10]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Collider\":{\"scaled\":true},\"RigidBody\":{\"motion\":\"static\"}}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Guard\",\"components\":{\"Transform\":{\"position\":[-8,0.95,-4]},\"CharacterBody\":{},\"NavAgent\":{\"points\":[{\"position\":[8,0,-4]},{\"position\":[-8,0,-4]}],\"wait\":1,\"reactions\":[{\"on\":\"custom\",\"event\":\"stuck\",\"do\":\"emit_event\",\"target\":\"guard_lost\"}]}}}", .note = "id 4" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Dog\",\"components\":{\"Transform\":{\"position\":[-9,0.3,0],\"scale\":[0.4,0.6,0.4]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"NavAgent\":{\"target\":4,\"stop_distance\":2,\"speed\":4,\"radius\":0.3,\"height\":0.6}}}" },
+            .{ .tool = "nav_report", .note = "before Play: `2 agent(s): 2 ready`, or who is `cut off` and what would help (`a jump_far of 2.5`)" },
+        },
+        .verify = &.{
+            .{ .tool = "step", .args = "{\"frames\":900}" },
+            .{ .tool = "nav_report", .note = "while it plays: who is stuck, where and why" },
+            .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "`arrived` with the number of the point" },
+            .{ .tool = "stop" },
+        },
+        .outro =
+        \\From Lua: `zigame.nav.go_to(guard, player)`, `.stop`, `.state`, `.can_reach`, `.distance`, `.random`,
+        \\`.best_spot` (cover from somebody, sight of somebody, at a range). `arrived`, `stuck` and `link` are events
+        \\for `zigame.on` and for `reactions`, where `stuck` and `link` are the `event` of a `custom` row; play the
+        \\jump on `link`. Send nobody to stand right before a door: there the others wait for their turn. To see the
+        \\ground and the ways: `set_debug_draw` `{"show":["nav_mesh"]}`.
+        \\`zigame.nav.find_path` is the small flat grid a script describes itself, not this.
+        ,
+    },
+    .{
         // D30: a hot loop leaves Lua for Zig (round fixes10, the brief: "when the
         // perf monitor or overlay names a script over budget that moves many
         // entities, move that system to Zig").

@@ -143,10 +143,13 @@ const fighting = @import("../fighting/fighting.zig");
 const crowd_mod = @import("../crowd/crowd.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
+const navmesh_mod = @import("../nav/navmesh.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const animation_states_ops = @import("animation_states_ops.zig");
 const animation_graph_ops = @import("animation_graph_ops.zig");
 const limb_ik_ops = @import("limb_ik_ops.zig");
+const nav_ops = @import("nav_ops.zig");
+const nav_report_ops = @import("nav_report_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -660,6 +663,12 @@ pub const Session = struct {
     /// and constraints in a side table keyed by entity, reset with physics and
     /// folded into `stateDigest` when any cloth exists.
     cloths: cloth_mod.Cloths,
+    /// The walkable ground of the level and the agents on it
+    /// (docs/NAVIGATION.md), reset with physics; empty until a scene has a
+    /// `NavAgent` or something asks about the ground.
+    nav: navmesh_mod.system.Navigation,
+    /// The same ground for whoever only asks about it (`nav_ops.ask`).
+    nav_asking: nav_ops.Asking = .{},
     /// Bumped by every `play_from_here` that played, whichever door called
     /// it: the editor's preview follows it to the game's camera
     /// (`PreviewPane.followPlayFromHere`), so the agent's call shows what
@@ -1168,6 +1177,7 @@ pub const Session = struct {
             .bus = undefined,
             .mailbox = undefined,
             .crowds = undefined,
+            .nav = undefined,
             .cloths = undefined,
             .event_log = event_log,
             .seed = project.manifest().seed orelse default_seed,
@@ -1234,6 +1244,8 @@ pub const Session = struct {
         self.crowds = crowd_mod.Crowds.init(self.allocator, io);
         // Real-time XPBD cloth garments side table.
         self.cloths = cloth_mod.Cloths.init(self.allocator, io);
+        // The pool's threads make tiles and ways in memory of their own.
+        self.nav = .init(self.allocator, self.host_allocator);
         // Audio is optional the same way. A device only when the host is one
         // a person listens to (`audioModeFor`), and a device that will not
         // open leaves the session silent rather than without a mixer.
@@ -1301,6 +1313,8 @@ pub const Session = struct {
             // …and `zigame.terrain.*` the height map a terrain stands on.
             scripts.height_map_hook = .{ .ctx = self, .map = height_terrain_ops.scriptMap, .ground = procgen_ops.scriptWindowGround };
             scripts.break_now_hook = .{ .ctx = self, .call = script_ops.scriptBreakNow };
+            // …and `zigame.nav.*` the level's walkable ground.
+            scripts.nav_hook = .{ .ctx = self, .ask = nav_ops.scriptAsk, .eyes = nav_ops.scriptEyes, .walker = nav_ops.scriptWalker, .sent = nav_ops.scriptSent, .lay = nav_ops.scriptLay };
             scripts.fight_library = &self.fight_library;
             scripts.animation_library = &self.animation_library;
             scripts.viewport_hook = .{
@@ -1458,6 +1472,8 @@ pub const Session = struct {
         self.procgen.deinit();
         if (self.kit) |*kit| kit.deinit();
         if (self.physics) |simulation| simulation.destroy();
+        self.nav.deinit();
+        self.nav_asking.deinit(self.allocator);
         self.crowds.deinit();
         self.cloths.deinit();
         if (self.audio) |sound| sound.destroy();
@@ -1559,6 +1575,7 @@ pub const Session = struct {
         procgen_ops.update(self);
         // A picture for a checkpoint made above, or one another process made.
         checkpoint_pictures.step(self);
+        nav_ops.keepShown(self);
         return ran;
     }
 
@@ -1577,6 +1594,7 @@ pub const Session = struct {
         edit_trail_ops.saveIfDue(self);
         procgen_ops.update(self);
         checkpoint_pictures.step(self);
+        nav_ops.keepShown(self);
         return ran;
     }
 
@@ -2079,6 +2097,8 @@ pub const Session = struct {
         .animationStates = animation_states_ops.opAnimationStates,
         .animationGraph = animation_graph_ops.opAnimationGraph,
         .limbStats = limb_ik_ops.opLimbStats,
+        .navReport = nav_report_ops.opNavReport,
+        .navRoute = nav_report_ops.opNavRoute,
         .getProgress = gameflow_ops.opGetProgress,
         .resetProgress = gameflow_ops.opResetProgress,
         .startLevel = gameflow_ops.opStartLevel,
@@ -2760,6 +2780,12 @@ test {
     _ = @import("time_controls_ops_tests.zig");
     // The crowds (Phase 25, docs/SCALE.md): the ops, the Lua table and Stop.
     _ = @import("crowd_ops_tests.zig");
+    // Navigation (docs/NAVIGATION.md): agents on physics bodies.
+    _ = @import("nav_ops_tests.zig");
+    _ = @import("nav_limits_ops_tests.zig");
+    _ = @import("nav_report_ops_tests.zig");
+    _ = @import("nav_physics_tests.zig");
+    _ = @import("nav_wood_tests.zig");
     // `run_tests` gives back the world it found (it is on the agent's allowlist).
     _ = @import("run_tests_world_tests.zig");
     _ = @import("gameflow_ops.zig");

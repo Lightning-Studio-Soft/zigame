@@ -39,6 +39,7 @@ const api_packages = @import("api/packages.zig");
 const api_asset_render = @import("api/asset_render.zig");
 const api_frame_report = @import("api/frame_report.zig");
 const api_memory_report = @import("api/memory_report.zig");
+const api_nav = @import("api/nav.zig");
 const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
@@ -351,6 +352,21 @@ pub const AnimationGraphRequest = api_systems.AnimationGraphRequest;
 pub const AnimationGraphResult = api_systems.AnimationGraphResult;
 pub const LimbStat = api_systems.LimbStat;
 pub const LimbStats = api_systems.LimbStats;
+// Navigation (docs/NAVIGATION.md → "Seeing it"): api/nav.zig
+pub const NavReportRequest = api_nav.NavReportRequest;
+pub const NavMapRequest = api_nav.NavMapRequest;
+pub const NavMap = api_nav.NavMap;
+pub const NavReport = api_nav.NavReport;
+pub const nav_states = api_nav.nav_states;
+pub const nav_link_kinds = api_nav.nav_link_kinds;
+pub const NavMeshRow = api_nav.NavMeshRow;
+pub const max_nav_islands = api_nav.max_nav_islands;
+pub const NavIslandRow = api_nav.NavIslandRow;
+pub const NavAgentRow = api_nav.NavAgentRow;
+pub const NavPlaceRow = api_nav.NavPlaceRow;
+pub const NavRouteRequest = api_nav.NavRouteRequest;
+pub const NavRoute = api_nav.NavRoute;
+pub const NavCorner = api_nav.NavCorner;
 pub const CrowdSpawnRequest = api_systems.CrowdSpawnRequest;
 pub const CrowdSpawnResult = api_systems.CrowdSpawnResult;
 pub const CrowdDamageRequest = api_systems.CrowdDamageRequest;
@@ -1203,6 +1219,9 @@ pub const Ops = struct {
         animationGraph: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult,
         /// Every `LimbIk` limb and what the last tick measured (caller frees).
         limbStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!LimbStats,
+        /// The walkable ground and how its agents do; the way between two places (each `deinit`s).
+        navReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavReportRequest) Error!NavReport = api_nav.navReportUnsupported,
+        navRoute: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute = api_nav.navRouteUnsupported,
         /// Units into a crowd; live state, never a checkpoint.
         crowdSpawn: *const fn (ctx: *anyopaque, request: CrowdSpawnRequest) Error!CrowdSpawnResult,
         /// Hurt or kill the units in a radius; the deaths are trace rows.
@@ -2130,6 +2149,18 @@ pub const Ops = struct {
     pub fn limbStats(self: Ops, allocator: std.mem.Allocator) Error!LimbStats {
         return self.vtable.limbStats(self.ctx, allocator);
     }
+
+    /// What of the level can be walked on, and how its agents do
+    /// (docs/NAVIGATION.md → "Seeing it"). `deinit` the answer.
+    pub fn navReport(self: Ops, allocator: std.mem.Allocator, request: NavReportRequest) Error!NavReport {
+        return self.vtable.navReport(self.ctx, allocator, request);
+    }
+
+    /// The way from one place to another, or why there is none. `deinit` the answer.
+    pub fn navRoute(self: Ops, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute {
+        return self.vtable.navRoute(self.ctx, allocator, request);
+    }
+
     /// Units into a crowd, in a disc on the ground.
     pub fn crowdSpawn(self: Ops, request: CrowdSpawnRequest) Error!CrowdSpawnResult {
         return self.vtable.crowdSpawn(self.ctx, request);

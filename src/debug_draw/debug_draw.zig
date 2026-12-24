@@ -33,5 +33,6 @@ test {
     _ = @import("views.zig");
     _ = @import("flow_field_draw_tests.zig");
     _ = @import("net_layers.zig");
+    _ = @import("nav_draw_tests.zig");
     _ = @import("../gpu/overlay_batch.zig");
 }

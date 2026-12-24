@@ -798,6 +798,46 @@ test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every
     try expectEqual(@as(i64, 80), integer(feet, "matched"));
 }
 
+test "nav_report answers 120 agents who are cut off as a page and a count, and one of them in full" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    _ = try ops.spawn(.{ .name = "Floor", .components_json = "{\"Transform\":{\"position\":[0,-0.5,0]},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"size\":[20,0.5,20]}}" });
+    var last: u64 = 0;
+    for (0..120) |index| {
+        // Eight sizes: every one walks on a mesh of its own.
+        const json = try std.fmt.allocPrint(fixture.arena(), "{{\"Transform\":{{\"position\":[{d},0,{d}]}},\"NavAgent\":{{\"radius\":{d:.2},\"height\":1.8,\"points\":[{{\"position\":[0,0,60]}}]}}}}", .{
+            @as(f32, @floatFromInt(index % 12)) * 3 - 16, @as(f32, @floatFromInt(index / 12)) * 3 - 14, 0.3 + @as(f32, @floatFromInt(index % 8)) * 0.05,
+        });
+        const name = try std.fmt.allocPrint(fixture.arena(), "Lost soul {d}", .{index + 1});
+        last = try ops.spawn(.{ .name = name, .components_json = json });
+    }
+    const lean = try fixture.call("nav_report", "{}");
+    try holdsBudget("nav_report", lean.text, answer_budget.ceiling);
+    const page = try fixture.json(lean.text);
+    const agents = page.get("agents").?.object;
+    try expectEqual(@as(i64, 120), integer(agents, "total"));
+    try expectEqual(@as(i64, 120), integer(agents, "cut off"));
+    try expectEqual(@as(usize, 8), rows(page, "ground").len);
+    try expect(contains(lean.text, "\"more\"") and contains(lean.text, "\"next\""));
+    // A reason takes long: the first are told theirs, and the others are counted.
+    const unexplained = integer(page, "unexplained");
+    try expect(unexplained > 0 and unexplained < 120);
+    try expect(contains(rows(page, "rows")[0].object.get("why").?.string, "no walkable ground near where it is to go"));
+
+    const one = try fixture.json((try fixture.call("nav_report", try std.fmt.allocPrint(fixture.arena(), "{{\"entity\":{d}}}", .{last}))).text);
+    try expect(one.get("unexplained") == null and one.get("next") == null);
+    const row = rows(one, "rows")[0].object;
+    try std.testing.expectEqualStrings("Lost soul 120", row.get("name").?.string);
+    try std.testing.expectEqualStrings("cut off", row.get("state").?.string);
+    try expect(contains(row.get("why").?.string, "no walkable ground near where it is to go"));
+    // Somebody without the component is told what is missing: in the op's own
+    // words, which a test build prints and does not keep.
+    @import("../ops/log_buffer.zig").push(.err, "nav_report: the entity has no NavAgent");
+    const refused = try fixture.call("nav_report", "{\"entity\":1}");
+    try expect(refused.failed and contains(refused.text, "the entity has no NavAgent"));
+}
+
 test "who_is_told and judged_shots answer a match of sixteen within the ceiling, and a longer list on request" {
     var fixture = try Fixture.init("empty");
     defer fixture.deinit();

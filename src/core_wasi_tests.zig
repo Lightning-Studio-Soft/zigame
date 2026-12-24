@@ -42,6 +42,9 @@ test {
     // steering, the waves, the attacks — pinned to one number natively and
     // held to it here.
     _ = @import("crowd/golden_tests.zig");
+    // Navigation: the ground of a level, agents about their business on it and
+    // the answers about it, pinned to one number natively and held to it here.
+    _ = @import("nav/golden_tests.zig");
     // Sounds and music made for the game: every preset and a track of every
     // mood pinned to one number natively and held to it here, so a recipe
     // makes the same file on every machine and in the browser.

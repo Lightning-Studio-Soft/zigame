@@ -249,6 +249,8 @@ pub const Mailbox = struct {
         animation_states: struct { allocator: Allocator, request: api.AnimationStatesRequest, result: api.Error!api.AnimationStatesReport = undefined },
         animation_graph: struct { allocator: Allocator, request: api.AnimationGraphRequest, result: api.Error!api.AnimationGraphResult = undefined },
         limb_stats: struct { allocator: Allocator, result: api.Error!api.LimbStats = undefined },
+        nav_report: struct { allocator: Allocator, request: api.NavReportRequest, result: api.Error!api.NavReport = undefined },
+        nav_route: struct { allocator: Allocator, request: api.NavRouteRequest, result: api.Error!api.NavRoute = undefined },
         crowd_spawn: struct { request: api.CrowdSpawnRequest, result: api.Error!api.CrowdSpawnResult = undefined },
         crowd_damage: struct { request: api.CrowdDamageRequest, result: api.Error!api.CrowdDamageResult = undefined },
         crowd_query: struct { allocator: Allocator, request: api.CrowdQueryRequest, result: api.Error!api.CrowdQueryResult = undefined },
@@ -664,6 +666,8 @@ pub const Mailbox = struct {
             .animation_states => |*call| call.result = self.direct.animationStates(call.allocator, call.request),
             .animation_graph => |*call| call.result = self.direct.animationGraph(call.allocator, call.request),
             .limb_stats => |*call| call.result = self.direct.limbStats(call.allocator),
+            .nav_report => |*call| call.result = self.direct.navReport(call.allocator, call.request),
+            .nav_route => |*call| call.result = self.direct.navRoute(call.allocator, call.request),
             .crowd_spawn => |*call| call.result = self.direct.crowdSpawn(call.request),
             .crowd_damage => |*call| call.result = self.direct.crowdDamage(call.request),
             .crowd_query => |*call| call.result = self.direct.crowdQuery(call.allocator, call.request),
@@ -892,6 +896,8 @@ pub const Mailbox = struct {
         .animationStates = proxyAnimationStates,
         .animationGraph = proxyAnimationGraph,
         .limbStats = proxyLimbStats,
+        .navReport = proxyNavReport,
+        .navRoute = proxyNavRoute,
         .crowdSpawn = proxyCrowdSpawn,
         .crowdDamage = proxyCrowdDamage,
         .crowdQuery = proxyCrowdQuery,
@@ -2019,6 +2025,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .limb_stats = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.limb_stats.result;
+    }
+
+    fn proxyNavReport(ctx: *anyopaque, allocator: Allocator, asked: api.NavReportRequest) api.Error!api.NavReport {
+        var request = Request{ .call = .{ .nav_report = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.nav_report.result;
+    }
+
+    fn proxyNavRoute(ctx: *anyopaque, allocator: Allocator, asked: api.NavRouteRequest) api.Error!api.NavRoute {
+        var request = Request{ .call = .{ .nav_route = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.nav_route.result;
     }
 
     fn proxyCrowdSpawn(ctx: *anyopaque, spawn: api.CrowdSpawnRequest) api.Error!api.CrowdSpawnResult {

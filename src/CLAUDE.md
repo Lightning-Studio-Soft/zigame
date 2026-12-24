@@ -153,6 +153,7 @@ Each one cost a bug; the doc in brackets has the story and the detail.
 | The fighting kit | docs/FIGHTING.md | `src/fighting/` |
 | Networking: lockstep, rollback, state sync, the wire, `net_simulate` | docs/NETWORKING.md | `src/net/` |
 | Crowds, scale, the job system | docs/SCALE.md | `src/crowd/`, `src/util/jobs.zig` |
+| Navigation: agents, the ground they walk on, links, ways, questions about them | docs/NAVIGATION.md | `src/nav/`, `src/ops/nav_ops.zig`, `src/ops/nav_report_ops.zig` |
 | Procedural worlds: planets, edits, WFC, the floating origin | docs/PROCGEN.md | `src/procgen/` |
 | Templates and example games | docs/TEMPLATES.md | `src/templates/` |
 | Packaging, publishing, signing, the updater | docs/PACKAGING.md | `src/package/` |

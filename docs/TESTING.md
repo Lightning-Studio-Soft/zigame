@@ -1792,7 +1792,7 @@ window's over-budget frames; the Session asks the world who is behind it
 | --- | --- |
 | `scripts` | the entity whose script cost the most, summed over those frames, with the script's path — every Lua call (`on_update`, a timer, a listener, a coroutine) is timed per instance (`ScriptRuntime.slowest`) |
 | `particles` | the emitter with the most live particles |
-| `physics` | how many rigid bodies (no one body is "the slow one" in a broad phase) |
+| `physics` | how many rigid bodies (no one body is "the slow one" in a broad phase), and how much of the time went to navigation, which walks in the same lap |
 | `render` | the entity whose meshes had the most triangles in the last render (`WorldRenderer.frameStats`), with the frame's triangles and draw calls |
 | `animation` | how many animators |
 | `ui` | the screen in front |
@@ -3109,6 +3109,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `ui_font` | `ui/font_metrics.zig` — a project's font, as the widths a screen is laid out by | every word has a finite width and every line a height |
 | `ui_screen` | a whole screen (`ui/*.json`): `ui/layout.zig`, `ui/kept.zig`, `ui/interact.zig`, `ui/names.zig` — shown in a window of some shape, with tables and a game behind it, and worked by a pointer, keys, a pad and typing | every box is one a painter can draw and every line is text, also while it moves; a layout from nothing is the one that was kept |
 | `ui_text` | `ui/edit.zig`, `ui/field_shape.zig` and `ui/text_rules.zig` — a text field: the `allow` and `pattern` of a screen's file, then a text that is typed with walks, clicks, erasing, undo and an input method between (docs/UI.md → "Typing") | the text is text and what the field allows; the caret stands between two letters and has a place in the field; every step back leads to an empty field, and every step on leads here again |
+| `nav_level` | `nav/system.zig` `Navigation.tick` and `nav/questions.zig` — the bodies, agents, areas, links and doors a scene can hold, with any number in any field (docs/NAVIGATION.md) | every agent that stood somewhere still does; a way has a length; the level goes the same way on one thread and on three |
 
 The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzzed here;
 `node tools/web/page-tests.mjs` covers it.
@@ -3154,7 +3155,7 @@ fuzz: scene: asked for 12884902016 more bytes holding 57742 (past the budget)
 
 | variable | what it does |
 | --- | --- |
-| `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200); also lengthens the property tests (a fifth as many cases) |
+| `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200; `nav_level`, which plays a level with each, takes one in eight: `Target.share`); also lengthens the property tests (a fifth as many cases) |
 | `ZIGAME_FUZZ_SEED` | where the variants (and the property tests) start; decimal or `0x…` |
 | `ZIGAME_FUZZ_ONLY` | run only these targets (names separated by spaces or commas), corpus and coverage-guided alike |
 | `ZIGAME_FUZZ_INPUT` | run this one file through the target `ZIGAME_FUZZ_ONLY` names, and nothing else: how a coverage-guided finding runs again |

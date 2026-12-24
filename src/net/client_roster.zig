@@ -485,7 +485,12 @@ pub const ClientRoster = struct {
         self.allocator.free(bytes);
         remote.spawned_as = null;
         if (owned) return client.own(host_id);
-        for (here[0 .. count + 1], 0..) |entity, index| client.actions.strip(session, entity, index == 0);
+        for (here[0 .. count + 1], 0..) |entity, index| {
+            // A door is no wall to the own player's agent, also without its `Door`.
+            const remembered = session.nav.placing.rememberOne(world, entity);
+            client.actions.strip(session, entity, index == 0);
+            try remembered;
+        }
     }
 
     /// Keep how the host's was when it was told of, for one that is here

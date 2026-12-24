@@ -37,6 +37,8 @@ pub fn resetPhysics(self: *Session) void {
     if (self.kit) |*kit| kit.reset();
     self.crowds.reset();
     self.cloths.reset();
+    self.nav.reset();
+    self.nav_asking.reset();
 }
 
 /// The `getPhysicsSettings` op: `Session.ops()` calls it through the vtable.

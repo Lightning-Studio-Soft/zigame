@@ -364,6 +364,8 @@ pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *sa
     if (environment_mod.owner(&self.world)) |sky| self.world.getComponentMut(sky, environment_mod.Environment).?.sun_was = .unknown;
     // Reset physics so stale body positions/velocities from before load never persist.
     if (self.physics) |sim| sim.reset();
+    // The agents set out again from where the save has them.
+    self.nav.reset();
     self.procgen.bodies_stale = true;
 
     // Restore procgen edit logs if saved.

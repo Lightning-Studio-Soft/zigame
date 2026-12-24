@@ -1558,6 +1558,24 @@ test "animation states parses the project, the entity, --frames and --json" {
     try expectError(error.TooManyArguments, parse(&.{ "animation", "demo", "states", "3", "4" }));
 }
 
+test "nav parses report and route, and only metres that make sense" {
+    const report = try parse(&.{ "nav", "demo", "report", "--at", "1,0,-2", "--radius", "12", "--floor", "-3", "--out", "map.png", "--entity", "7" });
+    try expectEqual(args.Command.nav, report.command);
+    try expectEqual(args.NavAction.report, report.nav_action.?);
+    try expectEqualStrings("demo", report.dir.?);
+    try expectEqual([3]f32{ 1, 0, -2 }, report.at_position.?);
+    try expectEqual(@as(f32, -3), report.nav.floor.?);
+    const route = try parse(&.{ "nav", "demo", "route", "3", "-6,0,2", "--jump-far", "2.5", "--jump-up", "0", "--drop", "4", "--height", "1.2" });
+    try expectEqual(args.NavAction.route, route.nav_action.?);
+    try expectEqualStrings("-6,0,2", route.rest()[1]);
+    try std.testing.expectEqualDeep(args.NavOptions{ .height = 1.2, .jump_far = 2.5, .jump_up = 0, .drop = 4 }, route.nav);
+    try expectError(error.UnknownNavAction, parse(&.{ "nav", "demo", "walk" }));
+    try expectError(error.MissingArgument, parse(&.{ "nav", "demo", "route", "3" }));
+    try expectError(error.TooManyArguments, parse(&.{ "nav", "demo", "report", "3" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "nav", "demo", "route", "3", "4", "--drop", "-1" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "nav", "demo", "route", "3", "4", "--jump-far", "nan" }));
+}
+
 test "limbs parses the project dir, --seconds and --json, and nothing more" {
     const plain = try parse(&.{ "limbs", "demo" });
     try expectEqual(args.Command.limbs, plain.command);

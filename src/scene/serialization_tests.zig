@@ -747,6 +747,43 @@ fn populate(world: *World) !void {
     var settings = components.SettingsPage{ .player = 2, .rows = 6, .row_height = 48, .gap = 4, .back_button = false };
     writeFixed(&settings.pages, &settings.pages_len, "keyboard,looking");
     try world.setComponent(game, components.SettingsPage, settings);
+    const patrol = try world.createNamedEntity("Patrol");
+    var agent = components.NavAgent{
+        .enabled = false,
+        .target = fox,
+        .speed = 2.5,
+        .acceleration = 9,
+        .turn_speed = 0,
+        .facing = .target,
+        .stop_distance = 1.5,
+        .loop = .ping_pong,
+        .wait = 0.5,
+        .next_point = 1,
+        .radius = 0.35,
+        .height = 1.7,
+        .over_ground = 0.85,
+        .jump_far = 2.5,
+        .jump_up = 1.2,
+        .drop = 4,
+        .ladders = false,
+        .doors = false,
+        .avoid = false,
+        .priority = -2,
+    };
+    agent.setCosts("mud=5, water=0");
+    agent.points[0] = .{ .position = math.vec3(-3, 0, 2) };
+    agent.points[1] = .{ .position = math.vec3(3, 0.5, 2) };
+    agent.point_count = 2;
+    agent.reactions[0] = reactionRow(.custom, .play_sound, "assets/steps.wav", "");
+    agent.reaction_count = 1;
+    try world.setComponent(patrol, components.NavAgent, agent);
+    var area = components.NavArea{ .covers = .own_ground, .size = math.vec3(1, 2, 3), .cost = 0.5, .blocked = true, .enabled = false };
+    area.setName("road");
+    try world.setComponent(patrol, components.NavArea, area);
+    try world.setComponent(patrol, components.NavLink, .{ .kind = .door, .start = math.vec3(0, 0, -1), .end = math.vec3(0, 1, 2), .both_ways = false, .cost = 3, .door = fox, .enabled = false });
+    var rules = components.NavMesh{ .radius = 0.5, .height = 2, .step_height = 0.4, .max_slope_deg = 50, .cell = 0.1, .ahead = 30, .links = false };
+    rules.setIgnoreLayers("debris, water");
+    try world.setComponent(patrol, components.NavMesh, rules);
 
     // An unnamed entity with no components, and a gap in the ids.
     const gap = try world.createEntity();

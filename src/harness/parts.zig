@@ -27,6 +27,9 @@ pub const Kind = enum {
     ground,
     /// The `Mover`s, which go before physics.
     movers,
+    /// The `NavAgent`s, with the ground that is built for them to walk on
+    /// (docs/NAVIGATION.md).
+    navigation,
     /// What the labels and the screens show, filled in.
     texts,
     /// A saved game being written.
@@ -63,7 +66,7 @@ pub const Kind = enum {
     pub fn system(self: Kind) bench.System {
         return switch (self) {
             .native, .fights => .behaviours,
-            .ground, .movers => .physics,
+            .ground, .movers, .navigation => .physics,
             .texts, .saving => .animation,
             .cloth => .particles,
             .spinners => .audio,

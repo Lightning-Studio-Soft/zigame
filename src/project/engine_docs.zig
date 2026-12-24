@@ -53,6 +53,7 @@ pub const shipped = [_][]const u8{
     "NETWORKING.md",
     "PROCGEN.md",
     "SCALE.md", // crowds, jobs
+    "NAVIGATION.md", // agents that find their own way
     "TEMPLATES.md", // the templates and example games a project starts from
     "PACKAGING.md", // publishing the game
     "WEB.md", // the game's browser build

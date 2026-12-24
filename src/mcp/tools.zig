@@ -23,6 +23,7 @@ const player_tools = @import("player_tools.zig");
 const subtitle_tools = @import("subtitle_tools.zig");
 const color_tools = @import("color_tools.zig");
 const system_tools = @import("system_tools.zig");
+const nav_tools = @import("nav_tools.zig");
 const settings_tools = @import("settings_tools.zig");
 const asset_tools = @import("asset_tools.zig");
 const asset_render_tools = @import("asset_render_tools.zig");
@@ -654,6 +655,8 @@ const ToolName = enum {
     animation_states,
     animation_graph,
     limb_stats,
+    nav_report,
+    nav_route,
     instantiate,
     apply_prefab,
     revert_overrides,
@@ -1173,6 +1176,8 @@ fn callTool(
         .animation_states => try system_tools.animationStates(ctx, args, out),
         .animation_graph => try system_tools.animationGraph(ctx, args, out),
         .limb_stats => try system_tools.limbStats(ctx, args, out),
+        .nav_report => try nav_tools.navReport(ctx, args, out),
+        .nav_route => try nav_tools.navRoute(ctx, args, out),
         .apply_prefab => try scene_tools.applyPrefab(ctx, args, out),
         .revert_overrides => try scene_tools.revertOverrides(ctx, args, out),
         .transform => try scene_tools.transform(ctx, args, out),
@@ -1393,6 +1398,8 @@ pub const writeAnimationStates = system_tools.writeAnimationStates;
 pub const writeAnimationGraph = system_tools.writeAnimationGraph;
 pub const writeLimbStats = system_tools.writeLimbStats;
 pub const LimbStatsView = system_tools.LimbStatsView;
+pub const writeNavReport = nav_tools.writeNavReport;
+pub const writeNavRoute = nav_tools.writeNavRoute;
 pub const describePackageError = package_tools.describePackageError;
 pub const writePackageListJson = package_tools.writePackageListJson;
 pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;

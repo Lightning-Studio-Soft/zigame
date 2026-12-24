@@ -786,7 +786,7 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .cloth => .cloth,
             .texts => .ui,
             .saving => .saving,
-            .movers, .spinners => .behaviours,
+            .movers, .navigation, .spinners => .behaviours,
             .drawn_particles => .particles,
             .waves => .water,
             .drawn_ground => .ground,

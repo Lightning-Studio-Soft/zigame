@@ -15,6 +15,7 @@ const std = @import("std");
 const debug_draw = @import("../debug_draw/debug_draw.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const ops_mod = @import("../ops/ops.zig");
+const nav_ops = @import("../ops/nav_ops.zig");
 const world_renderer = @import("world_renderer.zig");
 const log = @import("../util/log.zig").scoped(.debug_draw);
 
@@ -50,6 +51,10 @@ pub const DebugOverlay = struct {
     ) ?*const Batch {
         self.batch.reset();
         if (!toggles.any() or width == 0 or height == 0) return null;
+        const eye = camera.position();
+        // A picture shows all of the ground round it, whatever a frame shows.
+        if (toggles.nav_mesh) nav_ops.show(session, .{ eye[0], eye[1], eye[2] }, std.math.maxInt(usize));
+        defer nav_ops.hide(session);
         const aspect = @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(height));
         const view = debug_draw.View.init(camera.viewMatrix(), camera.projectionMatrix(aspect), @floatFromInt(width), @floatFromInt(height)).withStroke(stroke_px);
         _ = self.builder.build(&self.batch, .{

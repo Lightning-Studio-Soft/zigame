@@ -76,7 +76,7 @@ const next_level =
     \\  { "id": 0, "name": "Elsewhere", "parent": null, "components": { "Transform": {}, "TerrainVolume": { "size": [8, 8, 8], "resolution": 8, "detail": 0, "max_height": 1 } } } ] }
 ;
 
-const Land = enum {
+pub const Land = enum {
     /// Its finest chunks are a metre wide.
     hills,
     /// Ten metres up, level, and overgrown; what is dug is a piece set into it.
@@ -107,17 +107,17 @@ fn placeOf(index: usize) [2]f32 {
 }
 
 /// How high the ground is there, as the world was made.
-fn heightOf(session: *Session, land: Land, x: f32, z: f32) f32 {
+pub fn heightOf(session: *Session, land: Land, x: f32, z: f32) f32 {
     if (land == .wood) return 10;
     return session.procgen.registry.get(session.findEntityByName("Ground").?).?.world.surfacePoint(.{ x, 0, z })[1];
 }
 
-const Playground = struct {
+pub const Playground = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     land: Land,
 
-    fn init(land: Land) !Playground {
+    pub fn init(land: Land) !Playground {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -171,13 +171,13 @@ const Playground = struct {
         return .{ .tmp = tmp, .root = root, .land = land };
     }
 
-    fn deinit(self: *Playground) void {
+    pub fn deinit(self: *Playground) void {
         allocator.free(self.root);
         self.tmp.cleanup();
     }
 
     /// The game, about to run its first tick.
-    fn play(self: *Playground) !*Session {
+    pub fn play(self: *Playground) !*Session {
         const session = try Session.open(allocator, std.testing.io, self.root);
         errdefer session.deinit();
         try session.loadDefaultScene();
@@ -187,7 +187,7 @@ const Playground = struct {
     }
 };
 
-fn buttonsOf(session: *Session, seed: u64, slot: u8, tick: u64) InputFrame {
+pub fn buttonsOf(session: *Session, seed: u64, slot: u8, tick: u64) InputFrame {
     var frame: InputFrame = .{};
     for ([_][]const u8{ "left", "right", "jump", "fire" }, [_]u64{ 23, 17, 31, 19 }, 0..) |name, lasts, index| {
         var generator = std.Random.DefaultPrng.init(seed ^ (@as(u64, slot) << 32) ^ (index << 40) ^ (tick / lasts));
@@ -346,7 +346,7 @@ test "a rollback match in which both dig ends, on a bad wire, where one that nev
 }
 
 /// One tick of the game with these buttons down, and the same between them for both.
-fn turn(session: *Session, seed: u64, tick: u64) !void {
+pub fn turn(session: *Session, seed: u64, tick: u64) !void {
     session.setNetworkInputs(&.{ buttonsOf(session, seed, 1, tick), buttonsOf(session, seed, 2, tick) });
     try session.ops().step(1);
 }
@@ -399,13 +399,13 @@ test "a guess that dug, filled and struck things down is as if it never was, tic
 
 /// Two machines with one game, saved in every tick as in a match. What a wrong guess does
 /// is done on the first of them alone.
-const Two = struct {
+pub const Two = struct {
     playground: Playground,
     machines: [2]*Session,
     ground: Entity,
     tick: usize = 0,
 
-    fn init(land: Land) !Two {
+    pub fn init(land: Land) !Two {
         var playground = try Playground.init(land);
         errdefer playground.deinit();
         const one = try playground.play();
@@ -414,13 +414,13 @@ const Two = struct {
         return .{ .playground = playground, .machines = .{ one, other }, .ground = one.findEntityByName("Ground").? };
     }
 
-    fn deinit(self: *Two) void {
+    pub fn deinit(self: *Two) void {
         for (self.machines) |session| session.deinit();
         self.playground.deinit();
     }
 
     /// Both play on, and stay together.
-    fn play(self: *Two, ticks: usize) !void {
+    pub fn play(self: *Two, ticks: usize) !void {
         for (0..ticks) |_| {
             for (self.machines) |session| {
                 const save = try StateSnapshot.capture(allocator, session);
@@ -434,7 +434,7 @@ const Two = struct {
         }
     }
 
-    fn dig(self: *Two, places: []const usize) !void {
+    pub fn dig(self: *Two, places: []const usize) !void {
         for (self.machines) |session| for (places) |index| {
             const x, const z = placeOf(index);
             _ = try procgen_ops.edit(session, .{ .entity = self.ground, .op = .dig, .space = .world, .center = .{ x + 0.3, heightOf(session, self.playground.land, x, z), z }, .radius = 1.6 });

@@ -771,6 +771,13 @@ test "fuzz: shader, coverage-guided" {
 
 // generated-targets-end
 
+test "fuzz: nav_level, corpus mode" {
+    try corpusMode("nav_level");
+}
+test "fuzz: nav_level, coverage-guided" {
+    try coverageGuided("nav_level");
+}
+
 test "fuzz: height_map, corpus mode" {
     try corpusMode("height_map");
 }

@@ -455,9 +455,12 @@ scene in which no body has stood yet copies nothing. Every template and example 
 match as it is: a simulated minute each at 60 ms ± 20 with 5 % loss, about 340 rollbacks and 1,370
 ticks run again a peer, in sync.
 
-One thing cannot be put back: a simulation larger than 64 MB. It is refused with a sentence, in
-`net_simulate`'s answer or as an error in the log and in `net_status`'s `note` when a live match
-comes to it. State sync runs it.
+**So do agents**: where each `NavAgent` is on its way, whose turn it is at a door or a ladder, and the
+ground they walk on (docs/NAVIGATION.md → "Over a network"). A scene without one copies nothing.
+
+Two things cannot be put back: a simulation larger than 64 MB, and agents and ground that change
+more than 64 MB. Each is refused with a sentence, in `net_simulate`'s answer or as an error in the
+log and in `net_status`'s `note` when a live match comes to it. State sync runs both.
 
 **A `Cloth` stays where its machine has it**: it is for the eye. No save has it, no digest counts
 it, and a tick that is run again does not move it. So a rule may push a garment about, and a rule
@@ -582,7 +585,8 @@ snapshot only when it read all of it), or the layout's default record for a firs
 - **The authority rule** (`state_sync.stripForClient`). On a client, everything that is not
   its own player keeps only what draws it and what it collides with, in every scene ("The next
   level" below says what a game from 1.0.0 does): scripts are switched
-  off, the behaviour components and the physics drivers (`ActiveRagdoll`, `Grab`, `Vehicle`,
+  off, the behaviour components (a `NavAgent` too: the host walks it) and the physics drivers
+  (`ActiveRagdoll`, `Grab`, `Vehicle`,
   `Buoyancy`, `CharacterBody`) removed, a replicated dynamic body becomes a **kinematic
   trigger** (`state_sync.proxyBody`; `predictedBody` turns it back) — moved where the snapshots say and pushing nothing, because being shoved by where
   a crate WAS half a second ago is a worse error than the host's shove arriving as a

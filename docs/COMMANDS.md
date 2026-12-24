@@ -575,7 +575,7 @@ zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor
                                                # --view draws what the picture costs in its place, and says what that shows
                                                # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
-                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
+                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots, nav_mesh —):
                                                # how you SEE a collider that is missing, thin, grey (no
                                                # body), on the wrong layer or beside its mesh. The live layers have no CLI
                                                # door; the editor's bug chip and the MCP `set_debug_draw` / `get_debug_draw`
@@ -604,6 +604,18 @@ zig-out/bin/zigame limbs <dir> [--seconds N] [--json]  # every LimbIk limb in th
                                                # sole angle to the surface and the contact's distance from it — the limb_stats op /
                                                # `/limb_stats` (docs/RENDERING.md → "Limb IK"). --seconds N plays that long headless
                                                # first; without it the limbs are listed as the scene has them, nothing measured
+zig-out/bin/zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]
+                                               # the ground agents can walk on: for each size of NavAgent its square metres, in how many
+                                               # pieces it is, the jumps, drops, ladders and doors between them, and every agent that can't
+                                               # get where it is sent, with the reason and what would make a way. The scene opens stopped,
+                                               # so every way of every agent is tried; --frames N plays it first and tells how they do.
+                                               # --at and --radius name a part of a big level, --out draws the ground from above, --floor
+                                               # one storey of it. Where many can't get there the first are told why, and --entity asks
+                                               # about one of the others — the nav_report op / `/nav_report` (docs/NAVIGATION.md → "Seeing it")
+zig-out/bin/zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]
+                                               # the way from one place or entity to another, corner by corner with how each is reached,
+                                               # or why there is none: for the entity it begins at; from a place for --entity, or for a
+                                               # body of the size and the jumps named — the nav_route op / `/nav_route`
 zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync

@@ -810,6 +810,10 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
             const mover = world.getComponent(entity, components.Mover) orelse continue;
             if (mover.enabled) try tally.add(entity, world.getName(entity) orelse "things without a name", 1);
         },
+        .navigation => for (world.entitiesWith(components.NavAgent)) |entity| {
+            const agent = world.getComponent(entity, components.NavAgent) orelse continue;
+            if (agent.enabled) try tally.add(entity, world.getName(entity) orelse "agents without a name", 1);
+        },
         .spinners => for (world.entitiesWith(components.Spinner)) |entity| {
             const spinner = world.getComponent(entity, components.Spinner) orelse continue;
             if (spinner.enabled) try tally.add(entity, world.getName(entity) orelse "things without a name", 1);
