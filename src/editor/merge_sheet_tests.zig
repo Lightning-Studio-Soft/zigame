@@ -263,6 +263,67 @@ test "merge sheet: the tool bar's Merge chip opens it on the copy Play's list pi
     try expectEqual(@as(usize, 2), demo.merge_count);
 }
 
+/// The height the widget tagged `name` asked for, in logical pixels.
+fn askedBy(fixture: *Fixture, name: []const u8) ?f32 {
+    const window = fixture.harness.window();
+    const found = window.tags.get(name) orelse return null;
+    const size = window.min_sizes.get(found.id) orelse return null;
+    return size.h;
+}
+
+/// What the sheet needs to show all of its page, in logical pixels.
+fn neededBySheet(fixture: *Fixture) !f32 {
+    const list = askedBy(fixture, merge_sheet.list_tag) orelse 0;
+    return (askedBy(fixture, merge_sheet.sheet_tag) orelse return error.NoSheet) + @max(0, list - layout.list_viewport);
+}
+
+/// The sheet is as tall as its page; answers where it is.
+fn fittedSheet(fixture: *Fixture, scale: f32, page: []const u8) !dvui.Rect.Physical {
+    const panel = tagged(fixture, merge_sheet.sheet_tag) orelse return error.NoSheet;
+    const needed = try neededBySheet(fixture);
+    if (@abs(panel.h / scale - needed) <= 1) return panel;
+    std.debug.print("{s} at {d}: the sheet is {d:.0} px tall for {d:.0} px of page\n", .{ page, scale, panel.h / scale, needed });
+    return error.NotAsTallAsItsPage;
+}
+
+test "merge sheet: it is as tall as each of its pages and grows under its title; in a low window the list scrolls and the buttons stay" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var harness = try openAt(scale);
+        defer harness.deinit();
+        var fixture = try Fixture.init(&harness);
+        defer fixture.deinit();
+        var recorder: Recorder = .{};
+        const demo = try withLanes(&fixture, &recorder);
+        try fixture.settle(8);
+
+        demo.merge_hold = true;
+        demo.merge_conflicts = 2;
+        fixture.preview.openMergeSheet("fox-flee");
+        try fixture.settle(24);
+        try expectEqual(merge_sheet.Page.planning, sheetOf(&fixture).page);
+        const reading = try fittedSheet(&fixture, scale, "reading");
+        demo.merge_hold = false;
+        try fixture.settle(4);
+        try expectEqual(merge_sheet.Page.parts, sheetOf(&fixture).page);
+        const parts = try fittedSheet(&fixture, scale, "parts");
+        try expect(parts.h > reading.h and parts.y == reading.y);
+        try clickTag(&fixture, merge_sheet.next_tag);
+        try fixture.settle(4);
+        try expectEqual(merge_sheet.Page.conflicts, sheetOf(&fixture).page);
+        _ = try fittedSheet(&fixture, scale, "conflicts");
+
+        // The window shrinks under it: its list has less room than it asks for.
+        harness.height = @intFromFloat(400 * scale);
+        try fixture.settle(4);
+        const low = tagged(&fixture, merge_sheet.sheet_tag) orelse return error.NoSheet;
+        const button = tagged(&fixture, merge_sheet.go_tag) orelse return error.NoButton;
+        try expect(low.h / scale < try neededBySheet(&fixture));
+        try expect(button.h + 1 >= layout.control_height * scale);
+        try expect(button.y + button.h <= low.y + low.h);
+        try expect(low.y + low.h <= @as(f32, @floatFromInt(harness.height)));
+    }
+}
+
 /// The status strip's `logs` toggle: there, whole, and inside the window.
 fn expectStripWhole(fixture: *Fixture, scale: f32) !void {
     const logs = tagged(fixture, preview_pane.logs_toggle_tag) orelse return error.StripGone;

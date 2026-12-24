@@ -12,7 +12,6 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 const layout = @import("layout.zig");
 const graph_layout = @import("state_graph_layout.zig");
 const live_mod = @import("state_graph_live.zig");
@@ -94,7 +93,7 @@ const Body = struct {
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) },
             });
             defer row.deinit();
-            view.drawTitle(self.picture);
+            view.drawTitle(self.picture, dvui.max_float_safe);
         }
         const machine = self.picture.machine orelse return;
         if (self.graph == null and !self.failed) {
@@ -139,6 +138,7 @@ pub fn draw(allocator: Allocator, picture: *const Picture, scale: f32) !graph_op
         defer harness.deinit();
         harness.scale = scale;
         harness.fixed_clock = true;
+        harness.drawn = true;
         // No fade: the picture is what a settled sheet shows.
         ds.motion.setReduced(true);
         var body: Body = .{ .allocator = allocator, .picture = picture };
@@ -155,7 +155,7 @@ pub fn draw(allocator: Allocator, picture: *const Picture, scale: f32) !graph_op
             height = bottom / scale + 64;
             continue;
         }
-        const full = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const full = try harness.readback(allocator);
         defer allocator.free(full);
         const left: u32 = @intFromFloat(@max(0, @floor(found.rect.x)));
         const top: u32 = @intFromFloat(@max(0, @floor(found.rect.y)));

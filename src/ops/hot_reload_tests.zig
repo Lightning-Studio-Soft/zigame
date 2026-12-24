@@ -388,6 +388,21 @@ test "scene guard: set_string never writes over a strings.json that does not loa
     try fixture.ops().setString(.{ .key = "back", .value = "Back" });
 }
 
+test "scene guard: set_string never writes over a strings.json a newer zigame wrote" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const newer = "{\"zigame_strings\":99,\"play\":\"Play\"}";
+    try fixture.write("strings.json", newer);
+    try std.testing.expectError(error.NewerFile, fixture.ops().setString(.{ .key = "back", .value = "Back" }));
+    const held = try fixture.session.project.readFile(allocator, "strings.json", 1 << 16);
+    defer allocator.free(held);
+    try expectEqualStrings(newer, held);
+    // The running game keeps the lines it has, and says why.
+    fixture.sync();
+    try expectEqual(@as(u32, 1), fixture.session.hot_reload.strings_failures);
+    try expect(std.mem.indexOf(u8, fixture.session.hot_reload.lastProblem(), "a newer zigame wrote this strings file (its zigame_strings is 99, and this one reads up to 1)") != null);
+}
+
 test "the session's own settings writes are not read back as hand edits" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

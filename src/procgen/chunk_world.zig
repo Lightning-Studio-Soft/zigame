@@ -6,14 +6,14 @@
 //! **The octree.** A cube of `rootHalf` around the entity is split `detail`
 //! times; level 0 is the finest. Each `update(camera)` walks it from the root:
 //! a node the field says cannot hold a surface is dropped; a node the camera
-//! is within `lod_distance` chunk sizes of splits; the rest are the leaves
-//! this frame WANTS. Leaves not yet built are queued nearest first and built
-//! within `frame_budget_ms` (at least one a frame), so a walk from orbit to
-//! the ground never stalls a frame on a whole shell of chunks. While a wanted
-//! leaf is not built, the nearest built ancestor or the built descendants it
-//! replaces stand in for it, so a split or a merge never opens a hole. A
-//! `seamless` world draws one whole cover instead, its chunks joined where they
-//! meet (`chunk_join.zig`).
+//! is within `lod_distance` chunk sizes of splits (set into a height map from
+//! farther off too, `splitReach`); the rest are the leaves this frame WANTS.
+//! Leaves not yet built are queued nearest first and built within
+//! `frame_budget_ms` (at least one a frame), so a walk from orbit to the ground
+//! never stalls a frame on a whole shell of chunks. While a wanted leaf is not
+//! built, the nearest built ancestor or the built descendants it replaces stand
+//! in for it, so a split or a merge never opens a hole. A `seamless` world draws
+//! one whole cover instead, its chunks joined where they meet (`chunk_join.zig`).
 //!
 //! **Determinism.** A chunk's mesh is a pure function of (spec, graph,
 //! chunk key, the edits that touch it). The scheduler only decides WHEN a
@@ -37,6 +37,7 @@ const scatter_mod = @import("scatter.zig");
 const chunk_join = @import("chunk_join.zig");
 const wfc = @import("wfc.zig");
 const structures_mod = @import("structures.zig");
+const height_tiles = @import("../terrain/height_tiles.zig");
 const jobs = @import("../util/jobs.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
@@ -138,13 +139,11 @@ pub const Chunk = struct {
     /// The graph's scatter rules' instances on this chunk (owned; empty
     /// when none grows at its level).
     scatter: []ScatterInstance = &.{},
-    /// Bumped by every build, so a renderer or a physics world knows when
-    /// to replace what it uploaded.
+    /// Bumped by every build, so a renderer knows when to replace what it
+    /// uploaded.
     version: u32,
     /// Set by `finishUpdate`: wanted this frame, or standing in for one.
     visible: bool = false,
-    /// Kept whatever the camera wants (`hold`).
-    held: bool = false,
     /// In a seamless world (`chunk_join.zig`): what the mesh joins its
     /// neighbours with, the mesh joined to those drawn now, what it was joined
     /// to (0 for none), and the number that changes with it.
@@ -218,11 +217,9 @@ pub const Stats = struct {
 
 /// What an `edit` did.
 pub const EditResult = struct {
-    /// Chunks rebuilt.
+    /// Chunks rebuilt: how many are built, and of which level, is up to the clock and the
+    /// camera, so no game reads it.
     chunks: u32,
-    /// The leaves the camera wants that it reaches, built yet or not: the
-    /// number a game may read, since how many are built is the clock's.
-    reached: u32,
     ns: u64,
 };
 
@@ -296,8 +293,6 @@ pub const ChunkWorld = struct {
     /// `wanted` and `pending` are what `camera` and `fine` ask for, so a camera
     /// that stands still walks no octree.
     settled: bool = false,
-    /// A chunk came since `visible` was settled (`ensure`).
-    restand: bool = false,
     /// Bumped whenever a chunk is built or dropped.
     revision: u64 = 0,
     changes: Changes = .{},
@@ -322,6 +317,9 @@ pub const ChunkWorld = struct {
     root_size: f32,
     next_version: u32 = 1,
     totals: Stats = .{},
+    /// How often the log was replaced whole (`resetEdits`): what another machine was told
+    /// of it before that is no longer so (`edit_sync.zig`).
+    log_resets: u32 = 0,
     /// The ruins placed by rule (`placeStructures`), and the tile set they
     /// came from (borrowed: whoever owns it keeps it alive).
     structures: ?Structures = null,
@@ -371,6 +369,16 @@ pub const ChunkWorld = struct {
 
     pub fn currentSpec(self: *const ChunkWorld) Spec {
         return self.field.spec;
+    }
+
+    /// Draw the levels as one surface, or each chunk with its apron, from the next
+    /// `update` on: the chunks are built again for it. The land, what was dug in it and
+    /// the ground a body stands on are what they were. A world set into a height map is
+    /// one surface always.
+    pub fn setSeamless(self: *ChunkWorld, seamless: bool) void {
+        if (self.field.spec.window != null or self.field.spec.seamless == seamless) return;
+        self.field.spec.seamless = seamless;
+        self.dropAll();
     }
 
     // ─── Geometry ──────────────────────────────────────────────────────
@@ -430,7 +438,7 @@ pub const ChunkWorld = struct {
         self.totals.builds_this_update = 0;
         const chosen = try self.choose(camera);
         if (self.field.spec.seamless) return self.updateSeamless();
-        if (!chosen and !self.restand and self.pending.items.len == 0) return;
+        if (!chosen and self.pending.items.len == 0) return;
         try self.buildWithinBudget(self.now() + self.budget());
         try self.finishUpdate();
     }
@@ -467,68 +475,20 @@ pub const ChunkWorld = struct {
     }
 
     /// Choose this frame's leaves around `camera` and build now exactly the
-    /// pending ones within `radius` of it — what a body may stand on this
-    /// frame — leaving the rest to the budget of the next `update`.
+    /// pending ones within `radius` of it, whatever the budget says; the rest
+    /// is left to that of the next `update`.
     pub fn updateNear(self: *ChunkWorld, camera: [3]f32, radius: f32) error{OutOfMemory}!void {
         const chosen = try self.choose(camera);
         // Nearest first, so the near ones are the head of the queue.
         const pending = self.pending.items;
         var near: usize = 0;
         while (near < pending.len and distanceToBox(camera, self.chunkBox(pending[near])) <= radius) near += 1;
-        if (!chosen and !self.restand and near == 0) return;
+        if (!chosen and near == 0) return;
         try self.build(pending[0..near], null);
         self.dequeueBuilt(near);
         // What a seamless world draws is up to the next `update`.
         if (!self.field.spec.seamless) return self.finishUpdate();
-        self.restand = false;
         try self.evict();
-    }
-
-    /// Have the chunks at `keys` built when this answers, whatever the budget
-    /// said, for `chunkAt` to read. One the camera does not want is dropped by
-    /// the next `update`.
-    pub fn ensure(self: *ChunkWorld, keys: []const ChunkKey) error{OutOfMemory}!void {
-        var missing: std.ArrayList(ChunkKey) = .empty;
-        defer missing.deinit(self.allocator);
-        for (keys) |key| {
-            if (!self.chunks.contains(key.pack())) try missing.append(self.allocator, key);
-        }
-        if (missing.items.len == 0) return;
-        try self.build(missing.items, null);
-        self.dequeueBuilt(self.pending.items.len);
-        self.restand = true;
-    }
-
-    /// `ensure`, and in a seamless world the coarser chunks that those at `keys`
-    /// are joined to among the wanted leaves, for `chunk_join.join` to read.
-    pub fn ensureJoined(self: *ChunkWorld, keys: []const ChunkKey) error{OutOfMemory}!void {
-        try self.ensure(keys);
-        if (!self.field.spec.seamless) return;
-        const wanted_cover = try self.seams.wanted(self);
-        var unbuilt: std.ArrayList(ChunkKey) = .empty;
-        defer unbuilt.deinit(self.allocator);
-        // Which ones are around them shows once they are built, then which are
-        // around those: a level or more up each time.
-        while (true) {
-            unbuilt.clearRetainingCapacity();
-            for (keys) |key| if (self.chunkAt(key)) |chunk| try wanted_cover.unbuilt(self.allocator, chunk, &unbuilt);
-            if (unbuilt.items.len == 0) return;
-            std.mem.sort(ChunkKey, unbuilt.items, {}, ChunkKey.lessThan);
-            var kept: usize = 1;
-            for (unbuilt.items[1..]) |key| {
-                if (key.eql(unbuilt.items[kept - 1])) continue;
-                unbuilt.items[kept] = key;
-                kept += 1;
-            }
-            try self.ensure(unbuilt.items[0..kept]);
-        }
-    }
-
-    /// Keep the chunk at `key` in the cache though no camera wants it, or let
-    /// it go again: what stands in the physics world is dug with the rest.
-    pub fn hold(self: *ChunkWorld, key: ChunkKey, on: bool) void {
-        const chunk = self.chunks.getPtr(key.pack()) orelse return;
-        chunk.held = on;
     }
 
     /// From now on the ground in `boxes` (local space) is the finest there is,
@@ -602,16 +562,20 @@ pub const ChunkWorld = struct {
     /// to: by a cell on every side, and wherever an edit reaches.
     fn mayHoldSurface(self: *const ChunkWorld, key: ChunkKey, box: Box) bool {
         if (!self.field.spec.seamless) return self.field.boxMayHaveSurface(box.min, box.max);
+        if (self.field.spec.window) |window| if (window.outside(key)) return false;
         const around = grownBy(box, self.cellSize(key.level));
-        if (self.field.spec.window) |window| {
-            if (window.outside(key)) return false;
-            const ground = window.rangeOf(key);
-            if (around.max[1] >= ground.low - self.graph.caveDepth() and around.min[1] <= ground.high) return true;
-        } else if (self.field.boxMayHaveSurface(around.min, around.max)) return true;
+        if (self.landMayCross(key, around)) return true;
         for (self.edits.slice()) |logged| {
             if (logged.bounds(0).intersects(around)) return true;
         }
         return false;
+    }
+
+    /// Whether the ground nobody has changed may be `around` the chunk at `key`.
+    pub fn landMayCross(self: *const ChunkWorld, key: ChunkKey, around: Box) bool {
+        const window = self.field.spec.window orelse return self.field.boxMayHaveSurface(around.min, around.max);
+        const ground = window.rangeOf(key);
+        return around.max[1] >= ground.low - self.graph.caveDepth() and around.min[1] <= ground.high;
     }
 
     /// Whether the last update wanted the leaf at `key`.
@@ -621,6 +585,19 @@ pub const ChunkWorld = struct {
                 return std.math.order(number, item.pack());
             }
         }.order) != null;
+    }
+
+    /// How near the camera has to be for a chunk `size` wide with cells of `cell` to
+    /// split, metres.
+    ///
+    /// Set into a height map, one whose cells are wider than a sample splits as far out as
+    /// the map around it is drawn in narrower quads than those (`terrain/height_tiles.zig`):
+    /// where the map keeps the edge of a cliff, the volume in the middle of it does.
+    pub fn splitReach(self: *const ChunkWorld, size: f32, cell: f32) f32 {
+        const own = self.field.spec.lod_distance * size;
+        const window = self.field.spec.window orelse return own;
+        // Quads half as wide go on for `reach_quads` of their own.
+        return if (cell > window.step * 1.001) @max(own, height_tiles.reach_quads * 0.5 * cell) else own;
     }
 
     /// The leaves of the node at `key`. `fine` is every place kept fine in its
@@ -637,9 +614,12 @@ pub const ChunkWorld = struct {
         }
         // One that is wider than its window is no chunk.
         const wide = if (self.field.spec.window) |window| key.level > window.across else false;
+        // What is fine for the map's sake has half the room, or a square as wide as a
+        // landscape would leave none for the ground right before the camera.
+        const chosen = self.wanted.items.len;
+        const reach = if (chosen < self.options.max_chunks / 2) self.splitReach(size, self.cellSize(key.level)) else self.field.spec.lod_distance * size;
         const split = key.level > 0 and (wide or
-            (self.wanted.items.len < self.options.max_chunks and
-                (count > 0 or distanceToBox(self.camera, box) < self.field.spec.lod_distance * size)));
+            (chosen < self.options.max_chunks and (count > 0 or distanceToBox(self.camera, box) < reach)));
         if (split) {
             for (0..8) |index| try self.select(key.child(@intCast(index)), fine[0..count]);
         } else {
@@ -814,9 +794,50 @@ pub const ChunkWorld = struct {
         };
     }
 
+    /// A finest chunk's surface, and what it is joined to those beside it with.
+    pub const Ground = struct {
+        mesh: ChunkMesh,
+        rim: mesher.Rim,
+
+        pub fn deinit(self: *Ground) void {
+            self.mesh.deinit();
+            self.rim.deinit();
+        }
+    };
+
+    /// The surface of the finest chunk at `key` as a body stands on it, null where there
+    /// is none (`chunk_join.solidOf`). What two of them share is one line in a world that
+    /// is not `seamless` too: they read the density as its chunks do. From the density
+    /// and the edits alone, whatever is built or drawn; on any thread while nobody
+    /// changes the world. The caller's.
+    pub fn groundOf(self: *const ChunkWorld, key: ChunkKey) error{OutOfMemory}!?Ground {
+        std.debug.assert(key.level == 0);
+        if (self.field.spec.window) |window| if (window.outside(key)) return null;
+        const allocator = self.chunkAllocator();
+        var touching = try self.editsTouching(key);
+        defer touching.deinit(allocator);
+        const cell = self.cellSize(0);
+        if (touching.items.len == 0 and !self.landMayCross(key, grownBy(self.chunkBox(key), cell))) return null;
+        const resolution: i32 = @intCast(self.field.spec.resolution);
+        const lattice = [3]i32{ @as(i32, key.x) * resolution, @as(i32, key.y) * resolution, @as(i32, key.z) * resolution };
+        const reading = self.sharedReading(0, touching.items);
+        var grid = try mesher.sampleGridAs(allocator, &self.field, touching.items, reading, self.latticeBase(), lattice, cell, self.field.spec.resolution);
+        defer grid.deinit();
+        var rim: mesher.Rim = undefined;
+        const mesh = try mesher.extractWith(allocator, &grid, &self.field, .{ .edits = touching.items, .reading = reading }, &rim) orelse return null;
+        return .{ .mesh = mesh, .rim = rim };
+    }
+
+    /// How many finest chunks there are along each side of the land.
+    pub fn finestAlong(self: *const ChunkWorld) [3]u32 {
+        const along = @as(u32, 1) << @intCast(self.field.spec.detail);
+        const window = self.field.spec.window orelse return @splat(along);
+        return .{ window.columns(0), along, window.columns(0) };
+    }
+
     /// How far outside its shape an edit can change a surface cell of a
     /// level: a cell's diagonal and a smooth's step, generously.
-    fn editReach(self: *const ChunkWorld, level: u8) f32 {
+    pub fn editReach(self: *const ChunkWorld, level: u8) f32 {
         return 3 * self.cellSize(level);
     }
 
@@ -838,9 +859,13 @@ pub const ChunkWorld = struct {
     /// level asks, and has one density for all that are as fine: a smooth reads
     /// its neighbours a finest cell away, and what it averages is never a bound.
     pub fn readingFor(self: *const ChunkWorld, level: u8, touching: []const Edit) field_mod.Reading {
+        if (!self.field.spec.seamless) return .of(self.cellSize(level));
+        return self.sharedReading(level, touching);
+    }
+
+    fn sharedReading(self: *const ChunkWorld, level: u8, touching: []const Edit) field_mod.Reading {
         const cell = self.cellSize(level);
         var reading = field_mod.Reading.of(cell);
-        if (!self.field.spec.seamless) return reading;
         reading.step = self.cellSize(0);
         reading.limit = 2 * cell;
         for (touching) |logged| {
@@ -886,12 +911,11 @@ pub const ChunkWorld = struct {
 
     fn store(self: *ChunkWorld, key: ChunkKey, built: Built) error{OutOfMemory}!void {
         const slot = try self.chunks.getOrPut(self.allocator, key.pack());
-        const held = slot.found_existing and slot.value_ptr.held;
         if (slot.found_existing) {
             self.freeChunk(slot.value_ptr);
             self.seams.giveUp();
         }
-        slot.value_ptr.* = .{ .key = key, .mesh = built.mesh, .rim = built.rim, .scatter = built.scatter, .version = self.next_version, .held = held };
+        slot.value_ptr.* = .{ .key = key, .mesh = built.mesh, .rim = built.rim, .scatter = built.scatter, .version = self.next_version };
         self.next_version +%= 1;
         self.revision += 1;
         self.totals.chunk_builds +|= 1;
@@ -904,7 +928,6 @@ pub const ChunkWorld = struct {
     /// that is not, the nearest built ancestor or the built descendants;
     /// then drop what is neither wanted nor standing in.
     fn finishUpdate(self: *ChunkWorld) error{OutOfMemory}!void {
-        self.restand = false;
         if (self.field.spec.seamless) {
             if (self.seams.isBehind(self)) try self.seams.begin(self);
             if (!self.seams.coming) return;
@@ -969,7 +992,7 @@ pub const ChunkWorld = struct {
         var all = self.chunks.iterator();
         while (all.next()) |entry| {
             const chunk = entry.value_ptr;
-            if (chunk.visible or chunk.next.visible or chunk.held or wanted_set.contains(entry.key_ptr.*)) continue;
+            if (chunk.visible or chunk.next.visible or wanted_set.contains(entry.key_ptr.*)) continue;
             try doomed.append(self.allocator, entry.key_ptr.*);
         }
         std.mem.sort(u64, doomed.items, {}, std.sort.asc(u64));
@@ -1007,22 +1030,24 @@ pub const ChunkWorld = struct {
         std.mem.sort(ChunkKey, touched.items, {}, ChunkKey.lessThan);
         try self.build(touched.items, null);
         self.dequeueBuilt(self.pending.items.len);
-        var reached: u32 = 0;
-        for (self.wanted.items) |key| {
-            if (self.editTouches(change, key)) reached += 1;
-        }
         // Pending chunks are built with the log as it now is.
         const ns: u64 = @intCast(@max(self.now() - started, 0));
         self.totals.edits = @intCast(self.edits.count());
         self.totals.last_edit_chunks = @intCast(touched.items.len);
         self.totals.last_edit_ns = ns;
         try self.finishUpdate();
-        return .{ .chunks = @intCast(touched.items.len), .reached = reached, .ns = ns };
+        return .{ .chunks = @intCast(touched.items.len), .ns = ns };
     }
 
     /// The log has more at its end than the squares know.
     fn listEdits(self: *ChunkWorld) void {
         if (self.field.spec.window != null) self.edit_squares.follow(self.allocator, self.edits.slice());
+    }
+
+    /// Whether the chunks of `other` are where these are, and as fine.
+    pub fn sharesLattice(self: *const ChunkWorld, other: *const ChunkWorld) bool {
+        return std.meta.eql(self.root_min, other.root_min) and std.meta.eql(self.finestAlong(), other.finestAlong()) and
+            self.chunkSize(0) == other.chunkSize(0) and self.cellSize(0) == other.cellSize(0);
     }
 
     /// Whether `change` can alter chunk `key`'s mesh: its reach meets the
@@ -1070,11 +1095,58 @@ pub const ChunkWorld = struct {
         return @intCast(touched.items.len);
     }
 
+    /// **A world as it was**, for whoever may have to take back what comes
+    /// next (`ops/lua_take_back.zig`): how long its edit log was, and which
+    /// build of each chunk stood.
+    pub const Mark = struct {
+        edits: usize,
+        builds: []const Build,
+        next_version: u32,
+
+        const Build = struct { chunk: u64, version: u32 };
+
+        pub fn deinit(self: *Mark, allocator: std.mem.Allocator) void {
+            allocator.free(self.builds);
+        }
+    };
+
+    /// Remember this world as it is. Free it with `Mark.deinit`.
+    pub fn mark(self: *const ChunkWorld, allocator: std.mem.Allocator) error{OutOfMemory}!Mark {
+        const builds = try allocator.alloc(Mark.Build, self.chunks.count());
+        var chunks = self.chunks.iterator();
+        for (builds) |*made| {
+            const entry = chunks.next().?;
+            made.* = .{ .chunk = entry.key_ptr.*, .version = entry.value_ptr.version };
+        }
+        return .{ .edits = self.edits.count(), .builds = builds, .next_version = self.next_version };
+    }
+
+    /// Back to `marked`: the edits made since are forgotten. A chunk that is
+    /// again what it was has the version it had, so neither the renderer nor
+    /// the physics world takes it for a new one.
+    pub fn putBack(self: *ChunkWorld, marked: *const Mark) void {
+        _ = self.truncateEdits(marked.edits) catch {
+            // Without the memory to build them again now, the next update does.
+            const left = @min(marked.edits, self.edits.count());
+            self.edit_squares.cut(self.edits.slice(), left);
+            self.edits.items.shrinkRetainingCapacity(left);
+            self.changes.note(Changes.everywhere);
+            self.totals.edits = @intCast(self.edits.count());
+            self.dropAll();
+        };
+        for (marked.builds) |made| {
+            const chunk = self.chunks.getPtr(made.chunk) orelse continue;
+            chunk.version = made.version;
+        }
+        self.next_version = @max(self.next_version, marked.next_version);
+    }
+
     /// Replace the log (a file read on open) and forget every built chunk,
     /// so the next update builds with it.
     pub fn resetEdits(self: *ChunkWorld, json: ?[]const u8) (edits_mod.ParseError)!void {
         self.edit_squares.clear();
         if (json) |text| try self.edits.loadJson(text) else self.edits.clear();
+        self.log_resets +%= 1;
         self.listEdits();
         self.changes.note(Changes.everywhere);
         self.totals.edits = @intCast(self.edits.count());

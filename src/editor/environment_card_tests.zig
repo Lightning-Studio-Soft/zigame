@@ -10,6 +10,8 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const harness_mod = @import("pane_test_harness.zig");
+const ui_dump = @import("ui_dump.zig");
+const ui_lint = @import("ui_lint.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const environment_card = @import("environment_card.zig");
 const preview_pane = @import("preview_pane.zig");
@@ -213,6 +215,59 @@ test "at 175 %, Night lands, and the row passes the layout lint" {
     // Linted (no finding in the drawer's own files) and compared with the
     // fixture a look change is reviewed against.
     try fixtures.blessTagged(&harness, &body, "drawer_environment@1.75", inspect_drawer.glass_tag, 0, &(inspect_drawer.source_files ++ [_][]const u8{"environment_card.zig"}), 0);
+}
+
+/// Where the first visible widget whose text starts with `text` is, or null.
+fn findText(harness: *harness_mod.Harness, body: *Body, text: []const u8) !?ui_lint.Rect {
+    var dump = try ui_dump.captureUi(allocator, harness, body, .{ .pane = .drawer, .scale = harness.scale });
+    defer dump.deinit();
+    for (dump.frame.widgets) |widget| {
+        if (widget.visible and std.mem.startsWith(u8, widget.text, text)) return widget.physical;
+    }
+    return null;
+}
+
+/// The card's shadow fields that came after 1.0.0, in the card's order.
+const shadow_rows = [_][]const u8{ "shadow_memory", "shadow_lights", "contact_shadows" };
+
+test "the Environment card has a row for each shadow setting, and its help on the name" {
+    var harness = try harness_mod.openShared(allocator, 420, 900);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var fixture = try Fixture.init(false);
+    defer fixture.deinit();
+    var body = Body{ .fixture = &fixture };
+    fixture.select(environmentEntity(&fixture));
+    try harness.settle(&body, 6);
+
+    for (shadow_rows) |name| {
+        const row = components.environment_mod.meta.field(name).?;
+        // Down the card until the whole name shows, the wheel left of the fields:
+        // a text field would take it.
+        const label = for (0..60) |_| {
+            const panel = fixture.drawer.panelMeasure().viewport;
+            if (try findText(&harness, &body, row.display_name)) |rect| if (rect.y >= panel.y and rect.y + rect.h < panel.y + panel.h) break rect;
+            try harness.open();
+            try harness.moveTo(panel.x + panel.w * 0.15, panel.y + panel.h * 0.5);
+            try harness.wheel(-60);
+            body.draw();
+            try harness.close();
+            try harness.settle(&body, 6);
+        } else {
+            std.debug.print("no row says \"{s}\"\n", .{row.display_name});
+            return error.NoSuchRow;
+        };
+        try harness.open();
+        try harness.moveTo(label.x + label.w / 2, label.y + label.h / 2);
+        body.draw();
+        try harness.close();
+        try harness.settle(&body, 60);
+        if (try findText(&harness, &body, row.tooltip) == null) {
+            std.debug.print("resting on \"{s}\" shows no help\n", .{row.display_name});
+            return error.NoHelp;
+        }
+        try expectEqual(@as(usize, 0), try ownFindings(&harness, &body, "1.00"));
+    }
 }
 
 /// Layout-lint findings in the drawer's own files (the card and the grid).

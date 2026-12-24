@@ -57,21 +57,35 @@ pub fn height(look: Look, item: *const Item) f32 {
     const rows: f32 = if (stacked(look.width)) 2 * one + gap else one;
     var buffer: [240]u8 = undefined;
     const beside = look.width - layout.snap(look.still_width) - layout.snap(theme.space_md);
-    const words = one + layout.snap(theme.space_2xs) + wordsHeight(statusText(&buffer, item), beside);
+    const between = layout.snap(theme.space_2xs);
+    var words = one + between + wordsHeight(statusText(&buffer, item), beside);
+    const recorder = recorderText(&buffer, item);
+    if (recorder.len > 0) words += between + wordsHeight(recorder, beside);
+    if (hasBar(item)) words += between + barHeight();
     return @max(stillHeight(look.still_width), words) + gap + rows;
 }
 
-/// How tall `words` wrapped to `width` come out, in the size a status is set in.
+/// How tall `words` wrapped to `width` come out, in the size a status is set in:
+/// broken where the text widget breaks them, at the last space of what fits.
 pub fn wordsHeight(words: []const u8, width: f32) f32 {
     const font = ds.font(ds.tokens.current.font_size_md);
-    // The pitch of its lines, not the height of a letter: a line short, a panel
-    // cut the tails off the last one.
-    const line = font.lineHeight();
-    // A word is moved whole to the next line, so a line holds a little less.
-    const room = @max(line, width - 4 * line);
-    const whole = font.textSize(words).w;
-    if (whole <= width) return line;
-    return line * @ceil(whole / room);
+    // The column's edges are on whole pixels, so it may be a hair narrower.
+    const room = width - 0.5;
+    var lines: f32 = 1;
+    var rest = words;
+    while (true) : (lines += 1) {
+        var end: usize = rest.len;
+        _ = font.textSizeEx(rest, .{ .max_width = room, .end_idx = &end });
+        if (end >= rest.len) break;
+        // The letter after what fits may be the space.
+        const space = std.mem.lastIndexOfScalar(u8, rest[0 .. end + 1], ' ');
+        end = if (space) |at| at + 1 else @max(end, std.unicode.utf8ByteSequenceLength(rest[0]) catch 1);
+        if (end >= rest.len) break;
+        rest = rest[end..];
+    }
+    // From one line to the next is their pitch, more than the letters are tall:
+    // counted by the letters alone, a panel cut the tails off the last line.
+    return (lines - 1) * font.lineHeight() + font.textHeight();
 }
 
 fn stillHeight(width: f32) f32 {
@@ -88,7 +102,14 @@ pub fn draw(src: std.builtin.SourceLocation, item: *const Item, look: Look, id_e
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_md) }, .{ .expand = .horizontal });
         defer head.deinit();
-        drawStill(item, look.still_width);
+        {
+            // A box as tall as the row, the picture at its top: it belongs
+            // beside the title, not on the centre line of words that take more
+            // lines than it is tall.
+            var lead = dvui.box(@src(), .{}, .{ .expand = .vertical });
+            defer lead.deinit();
+            drawStill(item, look.still_width);
+        }
         // As tall as the picture, its words from the top.
         var side = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .expand = .both });
         defer side.deinit();
@@ -111,13 +132,20 @@ pub fn draw(src: std.builtin.SourceLocation, item: *const Item, look: Look, id_e
             wrap.deinit();
             ds.tooltip(@src(), wrap_rect).text(look.corner.tip).draw();
         }
+        var recorder_buffer: [120]u8 = undefined;
+        const recorder = recorderText(&recorder_buffer, item);
+        if (recorder.len > 0) theme_dvui.words(@src(), recorder, .{
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = theme.text_secondary },
+            .padding = .{},
+        });
         var status_buffer: [240]u8 = undefined;
         theme_dvui.words(@src(), statusText(&status_buffer, item), .{
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = if (item.state == .failed) theme.warning else theme.text_secondary },
             .padding = .{},
         });
-        if (item.state == .waiting or item.state == .making) drawBar(item.progress(), look.tags.progress);
+        if (hasBar(item)) drawBar(item.progress(), look.tags.progress);
     }
     const two_rows = stacked(look.width);
     // One group: its buttons are not columns under the picture and the words.
@@ -175,7 +203,19 @@ fn drawStill(item: *const Item, width: f32) void {
     }
 }
 
-/// How much is made, as wide as the column it is in.
+/// Whether a bar under the words says how much of the video is made.
+fn hasBar(item: *const Item) bool {
+    return item.state == .waiting or item.state == .making;
+}
+
+/// What `drawBar` takes: the room over it, and itself.
+fn barHeight() f32 {
+    return 2 * layout.snap(ds.tokens.current.space_2xs);
+}
+
+/// How much is made, as wide as the column it is in. The part that is made is
+/// painted, not a box of its own: a filled box's lone child is expected in its
+/// middle (`ui_lint.centred`), and this one starts at its left.
 fn drawBar(fraction: f32, tag: ?[]const u8) void {
     const theme = ds.tokens.current;
     const thick = layout.snap(theme.space_2xs);
@@ -183,30 +223,31 @@ fn drawBar(fraction: f32, tag: ?[]const u8) void {
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = thick },
         .max_size_content = .height(thick),
-        .margin = .{ .y = layout.snap(theme.space_xs) },
+        .margin = .{ .y = layout.snap(theme.space_2xs) },
         .background = true,
         .color_fill = .{ .color = theme.surface_3 },
         .corners = dvui.CornerRect.round(thick / 2),
         .tag = tag,
     });
     defer bar.deinit();
-    const room = bar.data().contentRect().w;
-    const filled = if (fraction <= 0) 0 else layout.snap(@min(room, @max(thick, room * fraction)));
-    if (filled <= 0) return;
-    var made = dvui.box(@src(), .{}, .{
-        .min_size_content = .{ .w = filled, .h = thick },
-        .max_size_content = .{ .w = filled, .h = thick },
-        .background = true,
-        .color_fill = .{ .color = theme.accent },
-        .corners = dvui.CornerRect.round(thick / 2),
-    });
-    made.deinit();
+    if (!(fraction > 0)) return;
+    const area = bar.data().contentRectScale().r;
+    const made: dvui.Rect.Physical = .{ .x = area.x, .y = area.y, .w = @floor(@min(area.w, @max(area.h, area.w * fraction))), .h = area.h };
+    made.fill(dvui.CornerRect.Physical.round(area.h / 2), .{ .color = .{ .color = theme.accent } });
 }
 
 /// "Recorded 0:12".
 pub fn titleText(buffer: []u8, item: *const Item) []const u8 {
     var clock_buffer: [24]u8 = undefined;
     return std.fmt.bufPrint(buffer, "Recorded {s}", .{clock(&clock_buffer, item.frames)}) catch "Recorded";
+}
+
+/// Which zigame recorded it, when that is another one, and what that means for
+/// Watch and the video: "" for one of this zigame's own.
+pub fn recorderText(buffer: []u8, item: *const Item) []const u8 {
+    const version = item.recorder();
+    if (version.len == 0) return "";
+    return std.fmt.bufPrint(buffer, "Recorded on zigame {s}, so it may play out differently here", .{version}) catch "";
 }
 
 /// How far the video is, in a sentence of its own.

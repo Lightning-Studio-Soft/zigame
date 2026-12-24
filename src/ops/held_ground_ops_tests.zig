@@ -21,7 +21,7 @@ const expectEqual = std.testing.expectEqual;
 
 /// Rock of 25 cm cells near the camera and of 8 m ones at the far end.
 const land_json =
-    \\{"Transform":{"position":[5,-3,2],"rotation":[0,0.3826834,0,0.9238795]},"TerrainVolume":{"size":[256,64,256],"seed":5,"max_height":20,"resolution":16,"detail":6,"graph":"assets/rocks.gen.json"}}
+    \\{"Transform":{"position":[5,-3,2],"rotation":[0,0.3826834,0,0.9238795]},"TerrainVolume":{"size":[256,64,256],"seed":5,"max_height":20,"resolution":16,"detail":6,"seamless":false,"graph":"assets/rocks.gen.json"}}
 ;
 const rocks_graph =
     \\{"surface": "rocks", "nodes": [{"name": "rocks", "kind": "ridged", "frequency": 0.03, "octaves": 5}]}

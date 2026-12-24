@@ -100,6 +100,25 @@ test "a KTX2 texture cut short is refused" {
     }
 }
 
+test "a KTX2 texture whose pixels are not those of the size it says is refused, or is of that size" {
+    inline for (fixtures) |fixture| {
+        const bytes = try testing.allocator.dupe(u8, bytesOf(fixture.name));
+        defer testing.allocator.free(bytes);
+        errdefer std.debug.print("in {s}\n", .{fixture.name});
+        // Four rows more than there are blocks for, and four fewer.
+        std.mem.writeInt(u32, bytes[24..28], fixture.height + 4, .little);
+        try testing.expect(if (outcome(bytes)) |_| false else |_| true);
+        std.mem.writeInt(u32, bytes[24..28], fixture.height - 4, .little);
+        var budget = Budget.init(testing.allocator);
+        var arena = std.heap.ArenaAllocator.init(budget.allocator());
+        defer arena.deinit();
+        if (ktx2.decode(arena.allocator(), &budget, bytes)) |picture| {
+            try testing.expectEqual(fixture.height - 4, picture.height);
+            try testing.expectEqual(@as(usize, fixture.width) * (fixture.height - 4), picture.pixels.len);
+        } else |_| {}
+    }
+}
+
 test "a KTX2 texture with any one byte changed ends in pixels or an error" {
     inline for (.{ "uastc-zstd", "etc1s-data", "etc1s-larger-1" }) |name| {
         const bytes = try testing.allocator.dupe(u8, bytesOf(name));

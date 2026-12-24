@@ -7,6 +7,37 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
+const Question = @import("ground_question.zig").Question;
+const Transform = @import("../math/transform.zig").Transform;
+const log = @import("../util/log.zig").scoped(.physics);
+
+/// The farthest out a body is put, in metres on each axis. Jolt takes no box past 1e15 m
+/// (`cLargeFloat`: an assert, gone from a release, where its sums overflow instead). Out there a
+/// body meets nothing either way.
+pub const farthest: f32 = 1.0e14;
+
+/// `position`, no farther out than `farthest`.
+pub fn withinReach(position: math.Vec) math.Vec {
+    const edge: math.Vec = @splat(farthest);
+    return @max(@min(position, edge), -edge);
+}
+
+/// Where an engine may put the body of an entity that stands at `transform`. Null while a lane of
+/// its place or its rotation is no number (a NaN, an infinity), which both engines call a mistake.
+/// Such a rotation shows in the scale: `hierarchy.decompose` turns it upright and leaves the scale none.
+pub fn bodyPlace(transform: Transform) ?Transform {
+    inline for (0..3) |axis| if (!std.math.isFinite(transform.position[axis])) return null;
+    inline for (0..3) |axis| if (!std.math.isFinite(transform.scale[axis])) return null;
+    inline for (0..4) |lane| if (!std.math.isFinite(transform.rotation[lane])) return null;
+    var place = transform;
+    place.position = withinReach(transform.position);
+    return place;
+}
+
+/// What an engine says, once a play, of a `Transform` that is no place (`bodyPlace`).
+pub fn warnNoPlace(entity: Entity) void {
+    log.warn("entity {d}: its Transform holds a NaN or an infinity, which is no place: a body it has stays where it is, and a new one waits (docs/PHYSICS.md -> \"Hostile numbers\")", .{entity});
+}
 
 /// Which simulation a project runs (`"physics"` in `project.json`).
 pub const Engine = enum {
@@ -75,6 +106,42 @@ pub const GroundInfo = struct {
     velocity: math.Vec = math.vec3_zero,
 };
 
+/// **How a body or a character moves at one moment**, as its engine keeps it
+/// (`PhysicsWorld.motionOf`, `putMotion`): only good for the same one, right
+/// after.
+pub const Motion = struct {
+    position: math.Vec,
+    rotation: math.Quat,
+    velocity: math.Vec,
+    spin: math.Vec,
+    /// A character's: what the game asked of its next step.
+    desired: math.Vec = math.vec3_zero,
+    pending_vertical: ?f32 = null,
+    /// A character's: the motion of what it stands on.
+    frame: math.Vec = math.vec3_zero,
+};
+
+/// **A push for the next step**: what `applyForce`, `applyForceAtPoint` and
+/// `applyTorque` give a body, in newtons and newton-metres.
+pub const Push = struct {
+    entity: Entity,
+    how: union(enum) {
+        force: math.Vec,
+        /// It takes hold at a point of the world, so it turns the body too.
+        force_at: struct { force: math.Vec, point: math.Vec },
+        torque: math.Vec,
+    },
+
+    /// What of it moves the body along.
+    pub fn along(self: *const Push) math.Vec {
+        return switch (self.how) {
+            .force => |force| force,
+            .force_at => |at| at.force,
+            .torque => math.vec3_zero,
+        };
+    }
+};
+
 /// **What wall a character is pressing against** (for wall-slides, wall-jumps
 /// and climbing). `entity` is `null_entity` when not touching a steep wall;
 /// `normal` points out of the wall toward the character.
@@ -98,6 +165,9 @@ pub const QueryFilter = struct {
     include_triggers: bool = false,
     /// Whether `CharacterBody` capsules may be hit. True by default.
     include_characters: bool = true,
+    /// Only what no force moves: static bodies and the ones the game moves
+    /// itself (a wall, a shut door), never a dynamic body or a character.
+    walls_only: bool = false,
 };
 
 /// **What `PhysicsWorld.castStatic` may stop at** (docs/PHYSICS.md →
@@ -144,7 +214,13 @@ pub const Sweep = struct {
     /// Whether it meets the box from `min` to `max`. A question that is not
     /// finite meets nothing, as in the engines.
     pub fn meets(self: Sweep, min: [3]f32, max: [3]f32) bool {
-        if (!std.math.isFinite(self.grow)) return false;
+        return self.enters(min, max) != null;
+    }
+
+    /// The share of its way at which it comes to the box from `min` to `max`, 0 when it
+    /// starts there; null when it never does.
+    pub fn enters(self: Sweep, min: [3]f32, max: [3]f32) ?f32 {
+        if (!std.math.isFinite(self.grow)) return null;
         var enter: f32 = 0;
         var leave: f32 = 1;
         for (0..3) |axis| {
@@ -152,28 +228,65 @@ pub const Sweep = struct {
             const high = max[axis] + self.grow;
             const from = self.from[axis];
             const along = self.along[axis];
-            if (!std.math.isFinite(from) or !std.math.isFinite(along)) return false;
+            if (!std.math.isFinite(from) or !std.math.isFinite(along)) return null;
             if (along == 0) {
-                if (from < low or from > high) return false;
+                if (from < low or from > high) return null;
                 continue;
             }
             const first = (low - from) / along;
             const second = (high - from) / along;
             enter = @max(enter, @min(first, second));
             leave = @min(leave, @max(first, second));
-            if (enter > leave) return false;
+            if (enter > leave) return null;
         }
-        return true;
+        return enter;
     }
 };
 
-/// **Ground that stands up when it is asked for** (docs/PHYSICS.md → "Streamed
-/// terrain chunks"): its owner is told where a query is about to look, and that
-/// a step is about to move things, before either happens.
+/// **Ground that stands only under what moves** (docs/PHYSICS.md → "Streamed terrain
+/// chunks"): its owner has it stand there before a step, and shows a query the ground
+/// on its way whether it stands or not.
 pub const GroundHook = struct {
     ctx: *anyopaque,
-    reach: *const fn (ctx: *anyopaque, sweep: Sweep) void,
-    beforeStep: *const fn (ctx: *anyopaque, dt: f32) void,
+    /// Show `question` what it may meet, the nearest first. The world stays as it is:
+    /// a question may come from inside a step.
+    ask: *const fn (ctx: *anyopaque, question: *Question) void,
+    /// Have the ground stand under whatever moves in the next `dt` seconds.
+    beforeStep: *const fn (ctx: *anyopaque, dt: f32) Held,
+};
+
+/// One thing that is awake and moves, before a step.
+pub const Mover = extern struct {
+    /// Where it is until the step is over, at the speed it has. A character's is all it may
+    /// touch; a body may be pushed out of its own.
+    box: Box,
+    /// The number of its body, or the entity of a character.
+    who: u32,
+    character: bool = false,
+    /// There is no ground for it yet: it stays as it is through the step.
+    held: bool = false,
+    /// It goes where it is told to, through any ground, and pushes what it meets. Nothing
+    /// holds it.
+    driven: bool = false,
+    /// A body that would sleep if what it touches let it.
+    rests: bool = false,
+    /// How far a body goes in the step, or what it is tied to if that goes further, metres.
+    /// A character's box has its own in it.
+    way: f32 = 0,
+    /// Where the middle of a body is before the step, or that of the ball a character stands on.
+    middle: [3]f32 = @splat(0),
+    /// What a body is like before the step, for one that has to be so again after it: its
+    /// place, how it is turned, its speed and its spin.
+    kept: [13]f32 = @splat(0),
+};
+
+/// What a step leaves as it is, for want of the ground under it.
+pub const Held = struct {
+    /// Nothing moves at all: there was no memory to say what may.
+    everything: bool = false,
+    /// All that moves, with what is `held` of it marked. What is not does not go through the
+    /// ground (`JoltWorld.keepOut`). The hook's until the next step.
+    movers: []Mover = &.{},
 };
 
 /// What a ray hit: the entity, the world-space point, the surface normal and how
@@ -184,6 +297,35 @@ pub const RaycastHit = struct {
     normal: math.Vec,
     distance: f32,
 };
+
+/// The box around a body as it is now, in the world.
+pub const BodyBox = struct { min: [3]f32, max: [3]f32 };
+
+/// **Keep the lowest entities** (docs/PHYSICS.md → "Queries"): add `entity`
+/// to the `count` already kept in `out` unless it is there; once `out` is full
+/// it takes the place of the highest one kept when it is lower. A full answer
+/// is then the lowest entities that overlap, whatever order the engine found
+/// them in. `out` is not empty.
+pub fn keepLowest(out: []Entity, count: usize, entity: Entity) usize {
+    var highest: usize = 0;
+    for (out[0..count], 0..) |kept, index| {
+        if (kept == entity) return count;
+        if (kept > out[highest]) highest = index;
+    }
+    if (count < out.len) {
+        out[count] = entity;
+        return count + 1;
+    }
+    if (entity < out[highest]) out[highest] = entity;
+    return count;
+}
+
+/// Closest first, the lower entity first at the same distance: the order a
+/// `raycastAll` answer is in, and which hits it keeps when there are more.
+pub fn closerHit(_: void, lhs: RaycastHit, rhs: RaycastHit) bool {
+    if (lhs.distance != rhs.distance) return lhs.distance < rhs.distance;
+    return lhs.entity < rhs.entity;
+}
 
 /// The set of entity pairs currently touching, so `overlaps(a, b)` is a lookup
 /// rather than a shape query. Both engines fill it from their own begin/end

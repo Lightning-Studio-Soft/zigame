@@ -12,6 +12,7 @@
 //! | `simulation.zig` | one crowd: `Region`, `Settings`, the four-phase `tick`, digest, serialize/restore |
 //! | `queries.zig` | units in a sphere, cone, box or along a ray; damage, kill |
 //! | `system.zig` | the Session's side table over the World: the `Crowd` component's instances, obstacles from colliders and terrain, targets by tag, the hidden `Handle` the renderer and the debug draw read |
+//! | `trial.zig` | every crowd as it was before a chunk of the agent's Lua, which may fail |
 //! | `gate25a_tests.zig` | the Phase 25 part 1 gate |
 //! | `gate25c_tests.zig` | the Phase 25 gate: two lockstep peers playing Swarmfall at 150 ms / 5 % loss |
 const std = @import("std");

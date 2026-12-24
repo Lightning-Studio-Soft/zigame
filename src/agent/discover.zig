@@ -51,6 +51,17 @@ pub fn installHint(provider: api.Provider) []const u8 {
         .claude => if (is_windows) "irm https://claude.ai/install.ps1 | iex" else "curl -fsSL https://claude.ai/install.sh | bash",
         .codex => "npm install -g @openai/codex",
         .gemini => "npm install -g @google/gemini-cli",
+        // Outside: https://antigravity.google/docs/getting-started.md, checked 2026-12-23
+        .antigravity => if (is_windows) "irm https://antigravity.google/cli/install.ps1 | iex" else "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    };
+}
+
+/// Whether `provider` installs with npm, which has to be there first
+/// (`hasNpm`). The others bring their own installer.
+pub fn installsWithNpm(provider: api.Provider) bool {
+    return switch (provider) {
+        .claude, .antigravity => false,
+        .codex, .gemini => true,
     };
 }
 
@@ -58,10 +69,10 @@ pub fn installHint(provider: api.Provider) []const u8 {
 //
 // `installCommand`/`signInCommand` return an argv the console card
 // (`editor/console_card.zig`) can spawn directly — no shell string parsing on
-// our side. Claude's official installer is a shell pipeline (`installHint`),
-// so it runs through the platform shell; Codex and Gemini install with `npm`,
-// spawned directly (through `cmd.exe /c` on Windows, since a `.cmd` shim is
-// not a PE image `CreateProcess` can launch on its own).
+// our side. Claude's and Antigravity's official installers are shell pipelines
+// (`installHint`), so they run through the platform shell; Codex and Gemini
+// install with `npm`, spawned directly (through `cmd.exe /c` on Windows, since
+// a `.cmd` shim is not a PE image `CreateProcess` can launch on its own).
 //
 // Sign-in verified live 2026-09-03 against the real CLIs on this machine:
 // `claude auth login` (from `claude auth --help`)
@@ -78,6 +89,10 @@ pub fn installHint(provider: api.Provider) []const u8 {
 // bare `gemini` in a terminal asks how to
 // sign in, so `signInCommand` returns `args = null` for it and the first-run
 // card says how in words instead of spawning anything.
+// `agy login` (1.6.3, started 2026-12-23 where no browser can open) prints the
+// address and waits for "Paste the authorization code (or full callback URL)
+// and press Enter:", which the card's code field answers; the way through a
+// browser was not run. `agy login --status` was, signed out and with a key.
 
 /// One command the console card can run: `argv` to spawn, `display` as the
 /// same command on one line (the card's header, "Copy command", and what a
@@ -104,17 +119,17 @@ pub fn fakeInstallRequested(allocator: Allocator) bool {
 pub const max_install_argv = 5;
 
 /// `installHint`, split into an argv the console card can spawn, written into
-/// `buffer`. `buffer` must outlive the returned `Command.argv` (Claude's argv
-/// embeds a runtime string — `installHint`'s result — which cannot live in a
-/// `&.{...}` literal past this call: only the branches whose argv is entirely
-/// comptime-known literals, Codex's and Gemini's, could return `&.{...}`
-/// directly; `buffer` keeps the API the same shape for every branch). With
-/// `fake` every provider returns the same harmless `echo` instead.
+/// `buffer`. `buffer` must outlive the returned `Command.argv` (a shell
+/// installer's argv embeds a runtime string — `installHint`'s result — which
+/// cannot live in a `&.{...}` literal past this call: only the branches whose
+/// argv is entirely comptime-known literals, Codex's and Gemini's, could
+/// return `&.{...}` directly; `buffer` keeps the API the same shape for every
+/// branch). With `fake` every provider returns the same harmless `echo` instead.
 pub fn installCommand(provider: api.Provider, fake: bool, buffer: *[max_install_argv][]const u8) Command {
     if (fake) return fakeCommand(buffer);
     const hint = installHint(provider);
     return switch (provider) {
-        .claude => if (is_windows) blk: {
+        .claude, .antigravity => if (is_windows) blk: {
             buffer[0] = "powershell.exe";
             buffer[1] = "-NoProfile";
             buffer[2] = "-NonInteractive";
@@ -182,7 +197,13 @@ pub fn signInCommand(provider: api.Provider) SignIn {
         .gemini => .{
             .args = null,
             .display = "gemini",
-            .explanation = "Gemini CLI signs in from a terminal: run `gemini` there once, choose how to sign in and finish, then click Check again here.",
+            // Outside: https://geminicli.com/docs/get-started/authentication, checked 2026-12-22
+            .explanation = "Gemini CLI signs in outside the editor: run `gemini` once in a terminal, or put GEMINI_API_KEY=<your key> in the file .gemini/.env in your home folder. Then click Check again here.",
+        },
+        .antigravity => .{
+            .args = &.{"login"},
+            .display = "agy login",
+            .explanation = "Opens a browser to sign in with your Google account. This card updates once it's done.",
         },
     };
 }
@@ -193,15 +214,16 @@ pub fn signInCommand(provider: api.Provider) SignIn {
 /// through `agent_session.isAuthError`), so this is a hint, not a gate.
 pub const SignInStatus = enum { signed_in, signed_out, unknown };
 
-/// Runs `executable`'s cheap whoami/status command (verified for Claude and
-/// Codex; Gemini has none) and interprets the answer. Best-effort: any
-/// failure (the process does not run, times out, or answers something this
+/// Runs `executable`'s cheap whoami/status command (verified for Claude, Codex
+/// and Antigravity; Gemini has none) and interprets the answer. Best-effort:
+/// any failure (the process does not run, times out, or answers something this
 /// does not understand) is `.unknown`, never an error — this is a UI hint.
 pub fn checkSignedIn(allocator: Allocator, io: std.Io, executable: []const u8, provider: api.Provider) SignInStatus {
     return switch (provider) {
         .claude => checkClaudeSignedIn(allocator, io, executable),
         .codex => checkCodexSignedIn(allocator, io, executable),
         .gemini => .unknown,
+        .antigravity => checkAntigravitySignedIn(allocator, io, executable),
     };
 }
 
@@ -289,6 +311,32 @@ fn codexStatus(text: []const u8, exited_ok: bool) SignInStatus {
     return .unknown;
 }
 
+/// `agy login --status` (1.6.3, asked on 2026-12-23 signed out and with a key;
+/// the exit codes are the documented ones): exit 0 is signed in, whichever way.
+/// Exit 1 is also an argument it does not know, so signed out needs its words.
+/// Outside: https://antigravity.google/docs/install.md, checked 2026-12-23
+fn checkAntigravitySignedIn(allocator: Allocator, io: std.Io, executable: []const u8) SignInStatus {
+    var child_environ = program_path.childEnviron(allocator) catch null;
+    defer if (child_environ) |*map| map.deinit();
+    const result = child_run.run(allocator, io, .{
+        .argv = &.{ executable, "login", "--status" },
+        .cwd = statusCwd(executable),
+        .environ_map = if (child_environ) |*map| map else null,
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(4096),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } },
+    }) catch return .unknown;
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    if (result.term.success()) return .signed_in;
+    for ([_][]const u8{ result.stderr, result.stdout }) |said| {
+        if (std.mem.indexOf(u8, said, "not signed in") != null) return .signed_out;
+        // Its settings ask for a key that is not there.
+        if (std.mem.indexOf(u8, said, "GEMINI_API_KEY") != null) return .signed_out;
+    }
+    return .unknown;
+}
+
 /// Where to get Node.js (and npm) when a provider needs it and it is missing.
 pub const node_download_url = "https://nodejs.org/";
 
@@ -352,6 +400,11 @@ pub fn discoverWith(allocator: Allocator, options: Options, provider: api.Provid
         .version = null,
         .install_hint = installHint(provider),
     };
+    if (provider == .antigravity and options.run_version) {
+        errdefer deinitDiscovery(allocator, &discovery);
+        try discoverAntigravity(allocator, options, &discovery);
+        return discovery;
+    }
     const executable = (try findExecutable(allocator, options, provider)) orelse return discovery;
     discovery.executable = executable;
     if (options.run_version) {
@@ -400,7 +453,7 @@ pub fn pickInstalled(discoveries: []const api.Discovery, preferred: ?api.Provide
             if (discovery.provider == wanted and discovery.executable != null and api.isOffered(wanted)) return wanted;
         }
     }
-    // Claude first, and Gemini last (`api.offered_providers`).
+    // Claude first, and Google's two last (`api.offered_providers`).
     for (api.offered_providers) |offered| {
         for (discoveries) |discovery| {
             if (discovery.provider == offered and discovery.executable != null) return offered;
@@ -413,8 +466,19 @@ pub fn pickInstalled(discoveries: []const api.Discovery, preferred: ?api.Provide
 pub fn deinitDiscovery(allocator: Allocator, discovery: *api.Discovery) void {
     if (discovery.executable) |executable| allocator.free(executable);
     if (discovery.version) |version| allocator.free(version);
+    if (discovery.other_program) |other| allocator.free(other);
     discovery.executable = null;
     discovery.version = null;
+    discovery.other_program = null;
+}
+
+/// What a person reads when a program called `agy` was found that is not
+/// Antigravity CLI; "" when there is none. Without its path when `buffer` is
+/// too small for that.
+pub fn otherProgramText(discovery: api.Discovery, buffer: []u8) []const u8 {
+    const other = discovery.other_program orelse return "";
+    return std.fmt.bufPrint(buffer, "Another program is called agy here, and the editor leaves it alone: {s}", .{other}) catch
+        "The agy on this computer is another program, and the editor leaves it alone.";
 }
 
 /// The names a provider's launcher can have, in preference order.
@@ -423,6 +487,7 @@ fn candidateNames(provider: api.Provider) []const []const u8 {
         .claude => if (is_windows) &.{ "claude.exe", "claude.cmd", "claude.bat", "claude" } else &.{"claude"},
         .codex => if (is_windows) &.{ "codex.exe", "codex.cmd", "codex" } else &.{"codex"},
         .gemini => if (is_windows) &.{ "gemini.exe", "gemini.cmd", "gemini" } else &.{"gemini"},
+        .antigravity => if (is_windows) &.{ "agy.exe", "agy.cmd", "agy" } else &.{"agy"},
     };
 }
 
@@ -440,8 +505,12 @@ fn findExecutable(allocator: Allocator, options: Options, provider: api.Provider
             if (try firstExisting(allocator, options.io, entry, names)) |hit| return hit;
         }
     }
-    if (provider == .codex) return findCodex(allocator, options);
-    if (provider == .gemini) return findNpmGlobal(allocator, options, candidateNames(provider));
+    switch (provider) {
+        .claude => {},
+        .codex => return findCodex(allocator, options),
+        .gemini => return findNpmGlobal(allocator, options, names),
+        .antigravity => return findAntigravity(allocator, options),
+    }
 
     // 2. ~/.local/bin/claude
     if (options.env.home) |home| {
@@ -511,6 +580,23 @@ fn findCodex(allocator: Allocator, options: Options) Error!?[]u8 {
         if (try newestInSubdirectory(allocator, options.io, bin, null, names)) |hit| return hit;
     }
     return findNpmGlobal(allocator, options, names);
+}
+
+/// Antigravity CLI outside PATH, where its installers put it:
+/// `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows, `~/.local/bin/agy` elsewhere.
+fn findAntigravity(allocator: Allocator, options: Options) Error!?[]u8 {
+    const names = candidateNames(.antigravity);
+    if (options.env.local_app_data) |local_app_data| {
+        const dir = try std.fs.path.join(allocator, &.{ local_app_data, "agy", "bin" });
+        defer allocator.free(dir);
+        if (try firstExisting(allocator, options.io, dir, names)) |hit| return hit;
+    }
+    if (options.env.home) |home| {
+        const dir = try std.fs.path.join(allocator, &.{ home, ".local", "bin" });
+        defer allocator.free(dir);
+        if (try firstExisting(allocator, options.io, dir, names)) |hit| return hit;
+    }
+    return null;
 }
 
 /// `~/.local/bin/<name>` then the npm global directory.
@@ -641,8 +727,64 @@ fn versionLess(lhs: [3]u32, rhs: [3]u32) bool {
     return false;
 }
 
+/// **Takes only a program that answers like Antigravity CLI.** An IDE's
+/// launcher may be called `agy` too, and would open a window for each message.
+/// Every one on `PATH` is asked, then the one where its installers put it; when
+/// none is the CLI, the first is named (`Discovery.other_program`).
+fn discoverAntigravity(allocator: Allocator, options: Options, discovery: *api.Discovery) Error!void {
+    var candidates: std.ArrayList([]u8) = .empty;
+    defer candidates.deinit(allocator);
+    defer for (candidates.items) |candidate| allocator.free(candidate);
+    if (options.env.path) |path_list| {
+        var entries = std.mem.splitScalar(u8, path_list, if (is_windows) ';' else ':');
+        while (entries.next()) |raw_entry| {
+            const entry = std.mem.trim(u8, raw_entry, " \t\"");
+            if (entry.len == 0 or !std.fs.path.isAbsolute(entry)) continue; // as in `findExecutable`
+            try candidates.ensureUnusedCapacity(allocator, 1);
+            if (try firstExisting(allocator, options.io, entry, candidateNames(.antigravity))) |hit| candidates.appendAssumeCapacity(hit);
+        }
+    }
+    try candidates.ensureUnusedCapacity(allocator, 1);
+    if (try findAntigravity(allocator, options)) |hit| candidates.appendAssumeCapacity(hit);
+
+    for (candidates.items, 0..) |candidate, index| {
+        const asked = for (candidates.items[0..index]) |earlier| {
+            if (std.mem.eql(u8, earlier, candidate)) break true;
+        } else false;
+        if (asked) continue;
+        if (try readAnswer(allocator, options.io, candidate)) |answer| {
+            if (isAntigravityVersion(answer)) {
+                discovery.version = answer;
+                discovery.executable = try allocator.dupe(u8, candidate);
+                return;
+            }
+            allocator.free(answer);
+        }
+        log.info("{s} does not answer like Antigravity CLI", .{candidate});
+    }
+    if (candidates.items.len > 0) discovery.other_program = try allocator.dupe(u8, candidates.items[0]);
+}
+
+/// Whether `--version` was answered as Antigravity CLI does: one line, the
+/// number alone (1.6.3) or beside its name. An IDE's launcher says its commit
+/// and its processor below the number.
+fn isAntigravityVersion(answer: []const u8) bool {
+    if (std.mem.findScalar(u8, answer, '\n') != null) return false;
+    if (std.ascii.findIgnoreCase(answer, "antigravity") != null) return true;
+    const end = std.mem.findAny(u8, answer, " -+") orelse answer.len;
+    return std.mem.countScalar(u8, answer[0..end], '.') == 2 and parseVersion(answer[0..end]) != null;
+}
+
 /// The first line of `<executable> --version`, or `null` when it did not run.
 fn readVersion(allocator: Allocator, io: std.Io, executable: []const u8) Error!?[]u8 {
+    const answer = try readAnswer(allocator, io, executable) orelse return null;
+    defer allocator.free(answer);
+    return try allocator.dupe(u8, std.mem.trimEnd(u8, std.mem.sliceTo(answer, '\n'), " \t\r"));
+}
+
+/// All that `<executable> --version` prints, trimmed, or `null` when it did not
+/// run or says nothing.
+fn readAnswer(allocator: Allocator, io: std.Io, executable: []const u8) Error!?[]u8 {
     // A cmd.exe shim (npm's `claude.cmd`, `codex.cmd`) finds its bare `node` in the
     // working directory first unless told not to (util/program_path.zig).
     var child_environ = program_path.childEnviron(allocator) catch null;
@@ -663,10 +805,9 @@ fn readVersion(allocator: Allocator, io: std.Io, executable: []const u8) Error!?
     defer allocator.free(result.stdout);
     defer allocator.free(result.stderr);
     if (!result.term.success()) return null;
-    var lines = std.mem.splitScalar(u8, result.stdout, '\n');
-    const first = std.mem.trim(u8, lines.next() orelse "", " \t\r");
-    if (first.len == 0) return null;
-    return try allocator.dupe(u8, first);
+    const answer = std.mem.trim(u8, result.stdout, " \t\r\n");
+    if (answer.len == 0) return null;
+    return try allocator.dupe(u8, answer);
 }
 
 /// The process environment as library code can reach it: the PEB on Windows,

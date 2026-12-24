@@ -15,6 +15,13 @@ struct SceneUniforms {
     cluster_y: u32,
     cluster_z: u32,
     orthographic: u32, // 1 = the camera's depth is even, not a perspective's
+    // How many levels sharper a texture is read (docs/RENDERING.md -> "Render
+    // scale"): 0, or less when the scene is drawn smaller than it is shown.
+    mip_bias: f32,
+    // The same for a read with gradients of its own, which it multiplies: 1, or less.
+    gradient_scale: f32,
+    pad0: f32,
+    pad1: f32,
 };
 
 struct GpuLight {
@@ -68,6 +75,9 @@ struct ShadowData {
     cascade_view_proj: array<mat4x4<f32>, 4>,
     // .x texel_world, .y depth_range, .z window_world (the map's side in metres).
     cascade_params: array<vec4<f32>, 4>,
+    // .xy where in its layer a cascade's first corner is, as a part of the layer: a kept map
+    // goes round at its edges (docs/RENDERING.md -> "Kept shadow maps").
+    cascade_offsets: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
@@ -78,10 +88,103 @@ struct ShadowData {
 @group(0) @binding(5) var sun_shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var point_shadow_maps: texture_depth_cube_array;
 @group(0) @binding(7) var shadow_sampler: sampler_comparison;
+// The same, going round at the edges: the sun's map.
+@group(0) @binding(15) var shadow_wrap_sampler: sampler_comparison;
+
+// Where the maps of up to 64 lamps and spots lie in `spot_shadow_maps`, when a
+// scene asks for more than eight of each (docs/RENDERING.md -> "More lights with
+// shadows"). Mirrors `GpuAtlas` in gpu/shadow_atlas.zig byte for byte.
+struct ShadowAtlasLight {
+    // A spot's own.
+    view_proj: mat4x4<f32>,
+    // Near, far, the tangent of half its angle, its radius.
+    lens: vec4<f32>,
+    // xyz=where it was when its maps were drawn, w=how far from the maps before to those of now
+    position_blend: vec4<f32>,
+    // A map a face, one for a spot: x and y in cells of 64 texels, page, side.
+    // x=towards +, y=towards - of the X, the Y or the Z axis; z, w=those before.
+    maps: array<vec4<u32>, 3>,
+};
+struct ShadowAtlas {
+    head: vec4<u32>,  // x=1 when there is one
+    // By a light's number its entry and one, a byte each.
+    owners: array<vec4<u32>, 64>,
+    lights: array<ShadowAtlasLight, 64>,
+};
+@group(0) @binding(16) var<uniform> shadow_atlas: ShadowAtlas;
+
+/// The atlas's entry for a light, or -1 when it has none.
+fn shadow_atlas_entry(light_idx: u32) -> i32 {
+    if (shadow_atlas.head.x == 0u || light_idx >= 1024u) {
+        return -1;
+    }
+    let four = shadow_atlas.owners[light_idx >> 4u][(light_idx >> 2u) & 3u];
+    return i32((four >> ((light_idx & 3u) * 8u)) & 255u) - 1;
+}
+
+/// Where a point is in one of a light's maps.
+struct ShadowAtlasAt {
+    uv: vec2<f32>,  // in the map, 0 to 1
+    // Along the map's own axis, in metres; 0 where the map says nothing.
+    distance: f32,
+    page: i32,
+    // The map's corner and its side, as parts of the page.
+    place: vec3<f32>,
+};
+
+/// Where `position` is in the maps of `entry`, those of now or those before. A
+/// lamp's face is looked up as a spot of 90 degrees. What is put off keeps the
+/// place its maps were drawn from.
+///
+/// The face and the way across it are chosen, not branched to, and no lane is
+/// picked by a running number: Direct3D 12's FXC takes long over either
+/// (docs/RENDERING.md -> "What a lit pixel costs").
+fn shadow_atlas_at(entry: i32, latest: bool, spot: bool, position: vec3<f32>) -> ShadowAtlasAt {
+    let lens = shadow_atlas.lights[entry].lens;
+    var across: vec2<f32>;
+    var distance: f32;
+    var axis = 0u;
+    var behind = false;
+    if (spot) {
+        let clip = shadow_atlas.lights[entry].view_proj * vec4<f32>(position, 1.0);
+        across = vec2<f32>(clip.x, -clip.y);
+        distance = clip.w;
+    } else {
+        // The cube face it goes through.
+        let to = position - shadow_atlas.lights[entry].position_blend.xyz;
+        let size = abs(to);
+        let by_x = size.x >= size.y && size.x >= size.z;
+        let by_y = !by_x && size.y >= size.z;
+        let along = select(select(to.z, to.y, by_y), to.x, by_x);
+        let turn = select(-1.0, 1.0, along > 0.0);
+        across = select(select(vec2<f32>(to.x * turn, -to.y), vec2<f32>(to.x, to.z * turn), by_y), vec2<f32>(-to.z * turn, -to.y), by_x);
+        distance = abs(along);
+        axis = select(select(2u, 1u, by_y), 0u, by_x);
+        behind = along <= 0.0;
+    }
+    let row = shadow_atlas.lights[entry].maps[axis];
+    let pair = select(row.zw, row.xy, latest);
+    let packed = select(pair.x, pair.y, behind);
+    var at: ShadowAtlasAt;
+    at.uv = across / max(distance, lens.x) * 0.5 + 0.5;
+    at.page = i32((packed >> 16u) & 255u);
+    at.place = vec3<f32>(vec3<u32>(packed, packed >> 8u, packed >> 24u) & vec3<u32>(255u)) * 64.0 / f32(textureDimensions(spot_shadow_maps).x);
+    let inside = (packed >> 24u) != 0u && distance > lens.x && distance < lens.y && all(abs(at.uv - 0.5) <= vec2<f32>(0.5));
+    at.distance = select(0.0, distance, inside);
+    return at;
+}
+
+/// One hardware-filtered comparison in the map at `place`; past its edge the
+/// edge goes on, or a neighbour's shadow would come in.
+fn shadow_atlas_tap(at: vec2<f32>, place: vec3<f32>, page: i32, compare_depth: f32) -> f32 {
+    let half_texel = 0.5 / (place.z * f32(textureDimensions(spot_shadow_maps).x));
+    let inside = clamp(at, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel));
+    return textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, place.xy + inside * place.z, page, compare_depth);
+}
 
 // The scene's Environment (docs/RENDERING.md → "Environment"): the sky, the
 // light it throws and the fog. Mirrors `environment/uniforms.zig`'s
-// `EnvUniforms` byte for byte (400 bytes). ALL ZERO means the scene has no
+// `EnvUniforms` byte for byte (768 bytes). ALL ZERO means the scene has no
 // Environment, and every shader keeps the path it had before one existed.
 struct EnvUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -98,7 +201,9 @@ struct EnvUniforms {
     fog_color: vec4<f32>,
     // .x start, .y end, .z density, .w height falloff.
     fog_params: vec4<f32>,
-    // .x the fog's reference height.
+    // .x the fog's reference height, .y the share of the full sky's haze that a
+    // closed layer of clouds leaves without light, .z the weather's haze between
+    // the ground and the sky straight up, .w `clouds_under`'s.
     fog_params2: vec4<f32>,
     // Irradiance / pi as nine SH coefficients, x sky_intensity.
     sh: array<vec4<f32>, 9>,
@@ -112,12 +217,70 @@ struct EnvUniforms {
     atmosphere_scatter: vec4<f32>,
     // .xyz the unit vector toward the sun.
     sun: vec4<f32>,
+    // The air (environment/air.zig's `Lookup`): .x 1 = there is air, .y the
+    // grid's reach, .z its slices, .w the atlas's columns.
+    air_grid: vec4<f32>,
+    // .xy a slice's size in the atlas, in texels.
+    air_tile: vec4<f32>,
+    // .xyz the camera's forward axis, .w the anisotropy.
+    air_forward: vec4<f32>,
+    // .x density, .y height, .z falloff, .w how far a ray to the sky goes.
+    air_medium: vec4<f32>,
+    // .rgb the ambient light the air shows past the grid.
+    air_ambient: vec4<f32>,
+    // .xyz toward the sun; .rgb its light in the air.
+    air_sun: vec4<f32>,
+    air_sun_color: vec4<f32>,
+    // The full sky (environment/sky_model.zig's `Lookup`): .x 1 = on, .y its
+    // first row in the atlas, .z how far its haze reaches, .w how strong it is.
+    sky_model: vec4<f32>,
+    // .rgb ozone's absorption, .w the height it is thickest at.
+    sky_ozone: vec4<f32>,
+    // .xyz toward the moon, .w its light.
+    sky_moon: vec4<f32>,
+    // .x half the discs' width, .y the stars', .z the moon's face's brightness,
+    // .w how much brighter the sun is made once it has set.
+    sky_disc: vec4<f32>,
+    // .xy cos/sin of the stars' turn, .zw of their axis's lean.
+    sky_stars: vec4<f32>,
+    // The clouds (environment/clouds.zig's `Lookup`): .x how high the pattern
+    // has to be for one to stand there, .y their kind, .z how dark their shadow
+    // is, .w how much a metre of one takes away; 0 = there are none.
+    clouds_cover: vec4<f32>,
+    // .x bottom and .y top over the ground, .z the high thin ones, .w detail.
+    clouds_layer: vec4<f32>,
+    // .xy how far the pattern has moved, .z its seed, .w metres of the scene
+    // that one of the pattern's stands for.
+    clouds_moved: vec4<f32>,
+    // .xyz the planet's centre, .w its radius; 0 = flat ground, .y high.
+    clouds_planet: vec4<f32>,
+    // What the weather leaves on every surface (docs/RENDERING.md -> "Wet and
+    // snowed-on ground"): .x how wet, .y how much of the ground snow hides, .z
+    // how much rain draws rings, .w their clock in seconds. All 0 is no weather.
+    wet_state: vec4<f32>,
+    // The map from above: metres along its u, its v and over its middle, each
+    // `dot(axis.xyz, point) + axis.w`.
+    wet_map_u: vec4<f32>,
+    wet_map_v: vec4<f32>,
+    wet_map_up: vec4<f32>,
+    // .x metres along a side, .y how high over its middle it begins, .z how
+    // many metres down it sees, .w texels along a side (0: no map).
+    wet_map: vec4<f32>,
+    // Lightning (docs/RENDERING.md -> "Lightning"): .xyz where in the clouds,
+    // .w how much light it sends; 0 = the sky is dark.
+    lightning: vec4<f32>,
+    // A closed sky from below: .rgb the clouds' own light, .w how much of the
+    // sky it takes the place of; 0 = nothing. `fog_params2.w` is how much
+    // brighter it is straight up.
+    clouds_under: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;
 // The prefiltered sky, equirectangular, roughness 0..1 across its mips.
 @group(0) @binding(9) var env_specular: texture_2d<f32>;
-// An HDRI sky as the background shows it (1x1 black for an analytic sky).
+// An HDRI sky as the background shows it (1x1 black for an analytic sky) - or,
+// while there is air, its atlas (`air_at`): only the sky ever shows the HDRI,
+// and then a pass of its own does (`sky_air.wgsl`).
 @group(0) @binding(10) var env_background: texture_2d<f32>;
 // The split sum's scale/bias table, u = N.V, v = roughness.
 @group(0) @binding(11) var env_brdf_lut: texture_2d<f32>;
@@ -150,7 +313,7 @@ struct StyleParams {
 };
 @group(0) @binding(14) var<storage, read> styles: array<StyleParams>;
 
-// The instance's `flags.x` packs two things (gpu/occluder_fade.zig's
+// The instance's `flags.x` packs these (gpu/occluder_fade.zig's
 // `packFlag`): bit 0 whether it receives shadows, bits 1-8 the share of its
 // pixels the occluder fade removes (docs/RENDERING.md -> "Fading what is in
 // the way"), and bit 13 that they are the OTHER pixels of the screen door: a
@@ -178,10 +341,13 @@ fn texel_normal(texel: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(normal.xy, sqrt(max(1.0 - dot(normal.xy, normal.xy), 0.0)));
 }
 
-// The material maps the second UV layout lays out (`UV1_*` in pbr.wgsl).
+// The material maps the second UV layout lays out (`UV1_*` in pbr.wgsl), and
+// from bit 4 on how much of the weather the material turns away, in 127ths
+// (`env_weather_share`): bits 9-12 and 14-20 of the lane. 0 for a material
+// with neither, as it always was.
 fn flags_second_uv(packed: f32) -> f32 {
     let bits = u32(max(packed, 0.0) + 0.5);
-    return f32((bits >> 9u) & 15u);
+    return f32(((bits >> 9u) & 15u) | (((bits >> 14u) & 127u) << 4u));
 }
 
 // The screen door the occluder fade draws through: a 4x4 ordered (Bayer)

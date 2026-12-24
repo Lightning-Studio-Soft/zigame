@@ -75,7 +75,7 @@ test "writeJob lays the job folder down with the runner, the library, the script
     const script = try Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ job_dir, "script.py" }), arena, .limited(1 << 16));
     try expectEqualStrings("zigame.result(1)", script);
 
-    const argv = try bridge.backgroundArgv(arena, "C:/blender/blender.exe", job, job_dir);
+    const argv = try bridge.backgroundArgv(arena, "C:/blender/blender.exe", job, job_dir, .{});
     const joined = try std.mem.join(arena, " ", argv);
     try expectContains(joined, "C:/blender/blender.exe --background ");
     try expectContains(joined, blend);
@@ -90,9 +90,17 @@ test "writeJob lays the job folder down with the runner, the library, the script
     var fresh = job;
     fresh.file_exists = false;
     fresh.views = "front,side";
-    const fresh_argv = try std.mem.join(arena, " ", try bridge.backgroundArgv(arena, "blender", fresh, job_dir));
+    const fresh_argv = try std.mem.join(arena, " ", try bridge.backgroundArgv(arena, "blender", fresh, job_dir, .{}));
     try expectContains(fresh_argv, "--background --factory-startup --disable-autoexec");
     try expectContains(fresh_argv, "--views front,side");
+
+    // With a folder for its compiled scripts, Blender's Python is told to read
+    // its environment; without one it never does.
+    try expect(std.mem.indexOf(u8, fresh_argv, "--python-use-system-env") == null);
+    const cached_argv = try std.mem.join(arena, " ", try bridge.backgroundArgv(arena, "blender", fresh, job_dir, .{ .python_cache = "/cache" }));
+    try expectContains(cached_argv, "--background --python-use-system-env --factory-startup --disable-autoexec");
+    // Only a job that wants the model too carries its order.
+    try expect(if (Dir.cwd().access(io, try std.fs.path.join(arena, &.{ job_dir, "twin.json" }), .{})) |_| false else |_| true);
     bridge.removeJob(io, job_dir);
     try expect(if (Dir.cwd().access(io, job_dir, .{})) |_| false else |_| true);
 }
@@ -113,18 +121,129 @@ test "runBackground against the fake Blender: the result between the markers, th
         .project_root = sandbox.root,
     };
     const job_dir = try bridge.writeJob(arena, io, job);
-    const outcome = try bridge.runBackground(arena, io, fake, job, job_dir);
+    const outcome = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
     try expect(outcome.ok());
     try expectEqual(@as(i32, 0), outcome.exit_code);
     try expectEqual(api.BlenderMode.background, outcome.mode);
     try expectContains(outcome.result_json.?, "1.8");
 
     try fixture.makeFail(allocator, sandbox.bin);
-    const failed = try bridge.runBackground(arena, io, fake, job, job_dir);
+    const failed = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
     try expect(!failed.ok());
     try expectEqual(@as(i32, 1), failed.exit_code);
     try expectContains(failed.stderr, "fake blender failed");
     try expect(failed.result_json == null);
+}
+
+test "a Blender that did not come to an end of its own says so: killed, its time up, too much printed; an exit code is an end of its own" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const fake = try fixture.writeFakeBlender(allocator, sandbox.bin, .{});
+    defer allocator.free(fake);
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var job: bridge.Job = .{ .kind = "run", .script = "zigame.result(1)", .project_root = sandbox.root };
+    const job_dir = try bridge.writeJob(arena, io, job);
+    // Printed at every start on a machine without sound: no reason for anything.
+    const sound = "[ALSOFT] (EE) Failed to connect PipeWire event context (errno: 112)\n";
+
+    if (builtin.os.tag != .windows) {
+        try fixture.killWith(allocator, sandbox.bin, sound);
+        const killed = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
+        try fixture.clearFail(allocator, sandbox.bin);
+        try expect(!killed.ok());
+        try expectEqual(@as(i32, -1), killed.exit_code);
+        try expectContains(killed.ended, "Blender was killed before it was done");
+        try expectContains(killed.stderr, "ALSOFT");
+        // Started by a shell script, whose exit code is all that tells of it.
+        try fixture.makeFailCode(allocator, sandbox.bin, 128 + 9, sound);
+        const wrapped = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
+        try expectEqualStrings(killed.ended, wrapped.ended);
+    }
+    try fixture.makeFailCode(allocator, sandbox.bin, 5, sound);
+    const left = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
+    try expectEqual(@as(i32, 5), left.exit_code);
+    try expectEqualStrings("", left.ended);
+
+    const much = try arena.alloc(u8, bridge.max_output_bytes + 4096);
+    @memset(much, 'x');
+    try fixture.makeFailWith(allocator, sandbox.bin, much);
+    const loud = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
+    try expectContains(loud.ended, "printed more than 4 MB");
+    try fixture.clearFail(allocator, sandbox.bin);
+
+    // Never let go: only its limit ends it.
+    try fixture.hold(allocator, sandbox.bin);
+    defer fixture.release(allocator, sandbox.bin) catch {};
+    job.budget_ms = 200;
+    const late = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
+    try expect(!late.ok());
+    try expectContains(late.ended, "still at work after 0.2 seconds");
+}
+
+test "a job's twin: the .glb is moved to where the project reads it, and what kept it from being made is said" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const fake = try fixture.writeFakeBlender(allocator, sandbox.bin, .{});
+    defer allocator.free(fake);
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const to = try std.fs.path.join(arena, &.{ sandbox.root, "assets", "models", "hero.glb" });
+    const job: bridge.Job = .{
+        .kind = "run",
+        .script = "zigame.result(1)",
+        .params_json = "{}",
+        .file = try std.fs.path.join(arena, &.{ sandbox.root, "art", "hero.blend" }),
+        .file_exists = false,
+        .save = true,
+        .twin = .{ .to = to, .object = "Hero" },
+        .project_root = sandbox.root,
+    };
+    const job_dir = try bridge.writeJob(arena, io, job);
+    const order = try Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ job_dir, "twin.json" }), arena, .limited(4096));
+    try expectEqualStrings("{\"object\":\"Hero\"}", order);
+    const outcome = try bridge.runBackground(arena, io, fake, job, job_dir, .{});
+    try expect(outcome.ok());
+    try expectEqualStrings("", outcome.twin_problem);
+    try expectEqual((try Dir.cwd().statFile(io, to, .{})).size, outcome.twin.?.bytes);
+    // It was moved, not copied: the job's folder has no second one.
+    try expect(if (Dir.cwd().access(io, try std.fs.path.join(arena, &.{ job_dir, "twin.glb" }), .{})) |_| false else |_| true);
+
+    // The runner wrote the file but could not export it: the job is done all
+    // the same, the model that was there stays, and its words come along.
+    const before = try Dir.cwd().readFileAlloc(io, to, arena, .limited(1 << 24));
+    Dir.cwd().deleteFile(io, try std.fs.path.join(arena, &.{ sandbox.bin, fixture.twin_from_file })) catch {};
+    const failing_dir = try bridge.writeJob(arena, io, job);
+    try Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ failing_dir, "twin-problem.txt" }), .data = "KeyError: no mesh named Hero" });
+    const failed = try bridge.runBackground(arena, io, fake, job, failing_dir, .{});
+    try expect(failed.ok());
+    try expect(failed.twin == null);
+    try expectEqualStrings("KeyError: no mesh named Hero", failed.twin_problem);
+    try expectEqualStrings(before, try Dir.cwd().readFileAlloc(io, to, arena, .limited(1 << 24)));
+}
+
+test "a headless run's Python keeps its compiled scripts where it is told, and reads nothing else of ours" {
+    // The stand-in is a shell script that says what it was given.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try Dir.cwd().createDirPath(io, sandbox.bin);
+    const says = try std.fs.path.join(arena, &.{ sandbox.bin, "blender" });
+    try Dir.cwd().writeFile(io, .{ .sub_path = says, .data =
+        \\#!/bin/sh
+        \\echo "cache=$PYTHONPYCACHEPREFIX user=$PYTHONNOUSERSITE path=$PYTHONPATH home=$PYTHONHOME"
+        \\
+    , .flags = .{ .permissions = .executable_file } });
+    const job: bridge.Job = .{ .kind = "run", .script = "", .params_json = "{}", .file = null, .project_root = sandbox.root };
+    const job_dir = try bridge.writeJob(arena, io, job);
+    const cache = try std.fs.path.join(arena, &.{ sandbox.root, "python cache" });
+    const with = try bridge.runBackground(arena, io, says, job, job_dir, .{ .python_cache = cache });
+    try expectEqualStrings(try std.fmt.allocPrint(arena, "cache={s} user=1 path= home=\n", .{cache}), with.stdout);
 }
 
 test "the session file: where it lives per platform, what it holds, and what is refused" {
@@ -160,6 +279,11 @@ const FakeAddon = struct {
     requests: std.ArrayList([]u8) = .empty,
     mutex: std.Io.Mutex = .init,
     stop: std.atomic.Value(bool) = .init(false),
+    run: std.atomic.Value(Run) = .init(.answered),
+
+    /// What becomes of a `run`: its answer, none because Blender was closed
+    /// meanwhile, or none for as long as the test goes on.
+    const Run = enum(u8) { answered, closed, never_done };
 
     fn init(token: []const u8) !*FakeAddon {
         const self = try allocator.create(FakeAddon);
@@ -193,7 +317,11 @@ const FakeAddon = struct {
             } else if (std.mem.indexOf(u8, line, "\"op\": \"ping\"") != null) {
                 writer.interface.writeAll("{\"ok\": true, \"blender\": \"5.2.2\", \"file\": \"\"}\n") catch {};
             } else if (std.mem.indexOf(u8, line, "\"op\": \"run\"") != null) {
-                writer.interface.writeAll("{\"ok\": true, \"result\": {\"ran\": true, \"kind\": \"window\"}}\n") catch {};
+                switch (self.run.load(.acquire)) {
+                    .answered => writer.interface.writeAll("{\"ok\": true, \"result\": {\"ran\": true, \"kind\": \"window\"}}\n") catch {},
+                    .closed => continue,
+                    .never_done => while (!self.stop.load(.acquire)) std.Io.sleep(server_io, .fromMilliseconds(5), .awake) catch {},
+                }
             } else {
                 writer.interface.writeAll("{\"ok\": false, \"error\": \"unknown op\"}\n") catch {};
             }
@@ -252,6 +380,19 @@ test "the socket client pings the connected window, runs a job in it, and a wron
     try expectContains(last, "\"job\": ");
     try expectContains(last, "\"save\": \"1\"");
     try expectContains(last, "\"kind\": \"run\"");
+
+    // Closed while it worked, or at it for longer than a job may take: said to
+    // be that, and never "could not be started".
+    addon.run.store(.closed, .release);
+    const gone = (try bridge.runWindow(arena, io, session_file, job, job_dir)) orelse return error.NotConnected;
+    try expect(!gone.ok());
+    try expectContains(gone.ended, "went away before it was done");
+    addon.run.store(.never_done, .release);
+    var short = job;
+    short.budget_ms = 200;
+    const late = (try bridge.runWindow(arena, io, session_file, short, job_dir)) orelse return error.NotConnected;
+    try expect(!late.ok());
+    try expectContains(late.ended, "still at work after 0.2 seconds");
 
     // No session file, or a port nobody answers: not connected (null).
     try expect((try bridge.runWindow(arena, io, try std.fs.path.join(arena, &.{ sandbox.root, "none.json" }), job, job_dir)) == null);

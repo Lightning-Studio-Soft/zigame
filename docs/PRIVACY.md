@@ -25,6 +25,9 @@ checked again after a change.
   empties both.
 - **No uploads.** Crash reports are written to a folder on this computer and stay there
   ("Crash reports" below).
+- **What is read aloud stays on the machine.** A player who has a game's menus read aloud hears the
+  system's own speech (docs/CONTROLS.md → "Read aloud"). In a browser only a voice that works on this
+  machine is used (`readAloud` in `web/zigame.js`): some list others beside it that speak through a server.
 - **The game runtime has no network code.** `src/runtime/` and `src/web/` open nothing; the Lua
   sandbox has no `os`, `io` or `package` library (`scripting/bindings.zig`), so a script cannot
   either, except a match's socket through `zigame.net.host` / `join` in that same case.
@@ -65,9 +68,9 @@ Every row is started by a person's action, or by a setting a person wrote.
 
 | What | Started by | Talks to |
 | --- | --- | --- |
-| **Your agent CLI** (Claude Code; Codex; Gemini) | Opening a project in the editor starts the Claude Code you installed — once the project's trust card is answered ("Trusting a project" below); Gemini CLI starts then too, and Codex runs once per message you send (`agent/claude.zig`, `codex.zig`, `gemini.zig`) | That vendor, under **its** privacy terms and settings. zigame hosts the CLI; it adds no telemetry of its own to it and holds no keys. A CLI may send its vendor usage statistics by its own settings; Gemini CLI does unless `privacy.usageStatisticsEnabled` is `false` in your `~/.gemini/settings.json`. |
-| Codex's list of models | The agent picker, once you have sent Codex a message in this editor run: zigame then runs `codex debug models` once (`agent/models.zig`) | OpenAI, by Codex, for the models your account has. Before that, or when it fails, the picker lists the models bundled with your Codex (`codex debug models --bundled`), which reaches nothing. Claude Code's and Gemini CLI's lists come from the session they already started |
-| Installing or signing in to a CLI | The first-run card's **Install** / **Sign in**, which you confirm (`agent/discover.zig`) | claude.ai, the npm registry, the vendor's login page |
+| **Your agent CLI** (Claude Code; Codex; Gemini CLI; Antigravity CLI) | Opening a project in the editor starts the Claude Code you installed — once the project's trust card is answered ("Trusting a project" below); Gemini CLI and Antigravity CLI start then too, and Codex runs once per message you send (`agent/claude.zig`, `codex.zig`, `gemini.zig`, `antigravity.zig`) | That vendor, under **its** privacy terms and settings. zigame hosts the CLI; it adds no telemetry of its own to it and holds no keys. When the agent asks zigame about a feature (`how_to`), the answer says what this computer has of what the feature needs: git, Blender and its version, ffmpeg, an itch.io login, and that a Tripo key is set or for which systems a certificate is, never the key or the certificate. A CLI may send its vendor usage statistics by its own settings; Gemini CLI does unless `privacy.usageStatisticsEnabled` is `false` in your `~/.gemini/settings.json`. **Antigravity CLI on a personal Google account**: Google keeps what you and the agent write, its employees and contractors may read it, and it improves Google's products with it. Turn off **Enable Telemetry** in the CLI (`agy`, then `/config`), and it is used to run the service and keep it safe, no more ([its terms](https://antigravity.google/terms), checked 2026-12-23). That CLI also searches the web without asking: it has no question for it, so zigame can't raise a card |
+| Codex's list of models | The agent picker, once you have sent Codex a message in this editor run: zigame then runs `codex debug models` once (`agent/models.zig`) | OpenAI, by Codex, for the models your account has. Before that, or when it fails, the picker lists the models bundled with your Codex (`codex debug models --bundled`), which reaches nothing. The other CLIs' lists come from the session they already started |
+| Installing or signing in to a CLI | The first-run card's **Install** / **Sign in**, which you confirm (`agent/discover.zig`) | claude.ai, antigravity.google, the npm registry, the vendor's login page |
 | **Publishing** | `/publish`, `zigame publish`, or the agent's `publish` tool (which Claude Code asks you to approve) | Nothing by itself. `--upload` / **Upload** runs your `butler` to itch.io — the person's action only, never an MCP tool (`api.forbidden_tool_names`) |
 | Code signing | A build, only when you set up `signing.json` on this machine | Your signing tool's timestamp server (`signtool /tr`, `codesign --timestamp`); `notarytool` uploads the app to Apple when you configured a notary profile |
 | Another platform's runtime | `zigame build --target …`, `zigame runtimes fetch`, a publish for another platform | The engine's pinned GitHub release (none is pinned today, so this fetches nothing yet) |
@@ -78,11 +81,11 @@ Every row is started by a person's action, or by a setting a person wrote.
 | **Tripo** (docs/ASSETS.md → "Tripo") | Nothing by default: no key, no call. You link your own account in Settings → Art tools or with `zigame tripo key set` (the key stays in `tripo.json` beside `signing.json`, never in a project or a tool). Then the paid step, `tripo_generate`, runs only on your yes — the agent's approval card, which shows what is sent and what it is expected to cost (`requires_user_interaction`), or typing `yes` at `zigame tripo <dir> generate`. `tripo_poll` and `tripo_download` follow a job you started; `tripo_check`, `tripo_clean` (Blender on this machine), `tripo_import` and `tripo_jobs` touch no network | `openapi.tripo3d.ai`, with your key as the bearer: the pictures you named (or the views cut from your sheet), the preset's options, then one look at the task per poll. The model and its picture come from the addresses Tripo answers, over https, with no key. Before a job is created, one look at the account's balance (`GET /v3/account/balance`), recorded in `job.json`. Nothing else is sent; each job's record is `art/tripo/<job>/job.json` (`ops/tripo_ops.zig`) |
 | **The editor's version check** (docs/EDITOR.md → "A newer zigame") | Off until you say yes. The first launch asks once, in the chat ("Check for new versions of zigame?"); a question closed or ignored counts as no and is never asked again. **Check once a day**, or the switch in Settings → Updates, turns the daily check on: then once a day, at most once per editor start, off the UI thread. **Check for updates** beside it, and `zigame update check`, ask once, now, whatever the switch. The agent's `check_engine_update` asks only when you turned the daily check on and a day has passed; it never turns it on (`package/engine_release.zig`, `editor/update_notice.zig`) | `github.com` (and the download host its redirect names): one GET of the latest release's `runtimes.json` (`<repository>/releases/latest/download/runtimes.json`), or on the pre-release channel (**Offer betas and release candidates**, `zigame update channel pre-release`, off by default) the fixed `channel-pre` release's copy of the newest release's (`<repository>/releases/download/channel-pre/runtimes.json`) (`user-agent: zigame-version-check/1`), at most 16 KiB read, through `update.HttpFetcher`; nothing else is sent. Only a plain version (`1.0.1`, `1.1.0-rc.1`) and a release page under zigame's own repository are believed. What it read is kept in your `editor.json` (`update_check`), never in a project. The check itself installs nothing: a newer version shows a line in the chat with **Update and restart** and **Download** (the release page, in your browser) |
 | **zigame updating itself** (docs/PACKAGING.md → "zigame updates itself") | Nothing by default. **Update and restart** (the chat's line, Settings → Updates), **Go back**, `zigame update apply` and `zigame update rollback` are your clicks and commands; the agent's `apply_engine_update` and `rollback_engine_update` ask you on the approval card every time (`requires_user_interaction`; the card offers no Always allow, and skipping every prompt skips neither). **Install updates automatically**, off until you turn it on and only with the daily check on, downloads a newer version the daily check found, in the background (`package/update_engine.zig`, `editor/update_notice.zig`) | `github.com` (and the download host its redirect names), through `update.HttpFetcher` (`user-agent: zigame-update/1`): one GET of the latest release's `zigame-update.json` (on the pre-release channel, `channel-pre`'s copy of the newest release's, signed with the same key and believed by the same rules), then, when its signature matches the key built into zigame, one GET of the one download it lists for this kind of install, checked against the listed size and SHA-256. Nothing else is sent. Go back downloads nothing. A package manager's copy, a build from source and a folder you cannot write never download |
-| **Another version of zigame** (docs/PACKAGING.md → "Engines kept side by side") | Nothing by default. `zigame engine fetch <version>`, `zigame engine ls --refresh` and **Get zigame <version>** on the editor's card (docs/EDITOR.md → "A project on an older zigame") are yours; the agent's `fetch_engine` asks you on the approval card every time (no Always allow, and skipping every prompt does not skip it). Opening a project, listing versions and checking a kept one ask nobody (`package/engine_store.zig`) | `github.com` (and the download host its redirect names), through `update.HttpFetcher` (`user-agent: zigame-engine/1`): one GET of the version's program from its release, checked against the size and SHA-256 zigame carries or the signed list names; one GET of the newest release's `zigame-engines.json` for `--refresh`, and before a version this zigame does not know. Nothing else is sent: no project, no id |
-| The first screen's **Documentation** (docs/EDITOR.md → "The first screen") | Only a click on it: the first screen reaches nothing by itself | Your browser, which opens the docs page for your version; zigame sends nothing |
+| **Another version of zigame** (docs/PACKAGING.md → "Engines kept side by side") | Nothing by default. `zigame engine fetch <version>`, `zigame engine ls --refresh` and **Get zigame <version>** on the editor's card (docs/EDITOR.md → "A project on an older zigame") are yours; the agent's `fetch_engine` asks you on the approval card every time (no Always allow, and skipping every prompt does not skip it). Opening a project, listing versions and checking a kept one ask nobody (`package/engine_store.zig`) | `github.com` (and the download host its redirect names), through `update.HttpFetcher` (`user-agent: zigame-engine/1`): one GET of the version's program from its release, checked against the size and SHA-256 zigame carries or the signed list names; for a version this zigame does not know, first one GET of `zigame-engines.json`, the signed list of releases, from the newest release and, when that one has no good list, one from the fixed `channel-pre` release (`--refresh` asks both). Nothing else is sent: no project, no id |
+| **Documentation** on the first screen, and **Documentation** and **Report a problem** in the help button's menu (docs/EDITOR.md → "What zigame can do") | Only a click on it | Your browser, which opens the docs page for your version, or GitHub's page for a new issue; zigame sends nothing |
 | **A packaged game's update check** | Only a game whose author built it with an update URL (`zigame build --update`, `publish.update_url`) checks that URL at start, over https | The game author's own server. No URL, no network, ever (`package/update.zig`) |
 | The browser build's page | Loading the page | Only its own files (`zigame.wasm`, `game.tar`, fonts), relative to the page; saves stay in `localStorage` (`web/zigame.js`) |
-| **A multiplayer match** | `zigame net host` (binds a UDP port on this machine, and with `--ws-port N` a TCP port for WebSocket joiners, on every address), `zigame serve` (a dedicated server: the same, on the `--bind` address) or `zigame net join <host:port \| ws://host:port>` — the person's commands; no MCP tool hosts or joins on its own (docs/NETWORKING.md). A game's own `host_game` / `join_game` row or `zigame.net.host` / `join` does the same in a person's own play of a trusted project — the editor's preview, `zigame run`'s or `zigame net`'s window, a packaged game. **In a run the agent started** (its `play` or `step`: the editor's preview, `zigame mcp`) the game's request opens nothing and **waits for your yes**: the agent passes it to `allow_game_network`, which asks you — the editor's approval card ("Allow the game to join 127.0.0.1:4242?"), or your CLI's own permission prompt in a terminal — and opens exactly that request, once (Always allow on the card remembers it for this project). Never in an untrusted project, a replay, `net_simulate`, a play test or another headless session, which are never asked about (`Session.agent_run`, `net_ops.gameNetwork`) | UDP datagrams (or WebSocket messages) to the peer the person named, or to the peers that joined the port they opened — input frames, state digests, pings — and to nobody else. `net_simulate`, the agent's tool, opens no socket: its peers are sessions in this process on a simulated wire. A web page opened with `?join=ws://host:port` connects to that address and nowhere else. No lobby, relay or matchmaking service exists yet (when it does, a project turns it on) |
+| **A multiplayer match** | `zigame net host` (binds a UDP port on this machine, and with `--ws-port N` a TCP port for WebSocket joiners, on every address), `zigame serve` (a dedicated server: the same, on the `--bind` address) or `zigame net join <host:port \| ws://host:port>` — the person's commands; no MCP tool hosts or joins on its own (docs/NETWORKING.md). A game's own `host_game` / `join_game` row or `zigame.net.host` / `join` does the same in a person's own play of a trusted project — the editor's preview, `zigame run`'s or `zigame net`'s window, a packaged game. **In a run the agent started** (its `play` or `step`: the editor's preview, `zigame mcp`) the game's request opens nothing and **waits for your yes**: the agent passes it to `allow_game_network`, which asks you — the editor's approval card ("Allow the game to join 127.0.0.1:4242?"), or your CLI's own permission prompt in a terminal — and opens exactly that request, once (Always allow on the card remembers it for this project). Never in an untrusted project, a replay, `net_simulate`, a play test or another headless session, which are never asked about (`Session.agent_run`, `net_ops.gameNetwork`) | UDP datagrams (or WebSocket messages) to the peer the person named, or to the peers that joined the port they opened — input frames, state digests, pings, and what each copy says of itself when they meet (the game's name and version, and the version of zigame it runs on) — and to nobody else. `net_simulate`, the agent's tool, opens no socket: its peers are sessions in this process on a simulated wire. A web page opened with `?join=ws://host:port` connects to that address and nowhere else. No lobby, relay or matchmaking service exists yet (when it does, a project turns it on) |
 
 Git is local: the engine commits, reverts, tags and branches, and never pushes, fetches or
 clones (`util/git_process.zig`). The `git` it runs is the one on your `PATH`, by absolute
@@ -104,8 +107,11 @@ agent CLI starts (`editor/trust_card.zig`). It says in words
 what the project could run, read from its files and never run (`project/trust.zig`):
 
 - `.claude/` settings — hooks, `env`, credential and status-line helpers, plugins, pre-approved
-  tool rules — and its commands, subagents and skills; every file under `.codex/` and
-  `.gemini/`;
+  tool rules — and its commands, subagents and skills; every file under `.codex/`,
+  `.gemini/` and `.agents/`, and what a link in them leads to;
+- for Antigravity CLI, which looks further, the same under `.agent/`, `_agents/` and `_agent/`, in
+  each folder above the project up to the root of its repository (of the whole tree, where a `.repo`
+  lies above it), and in the folder that `.gemini/config.json` at that root gives each person;
 - `.mcp.json` servers other than zigame's own;
 - native code: `src/`, compiled and run inside the editor outside the Lua sandbox, and
   any prebuilt library in `.native/`;
@@ -122,6 +128,7 @@ asks again), and until you trust it:
 | Claude Code | started with `--setting-sources user`: your own settings, none of the project's (no hooks, `env`, rules or `.mcp.json` approvals); `--strict-mcp-config` is always on, so only zigame's server connects |
 | Codex | every turn with `--ignore-user-config --ignore-rules`: no `.codex/` project layer, no execpolicy rules (Codex also keeps project config off in a folder it was never told to trust) |
 | Gemini CLI | not started: it has no way to leave the folder's `.gemini/` settings out, and the chat says so |
+| Antigravity CLI | not started: hosted by another program it runs the folder's hooks and servers as soon as a session opens, without a question, and has no way to leave them out; the chat says so |
 | Native code | never built, never loaded — nor a prebuilt `.native/` library; `build_native` answers that the project is not trusted (`ops/trust_ops.zig`); `zigame build` (a desktop bundle or `--web`) and every `/publish` target refuse a project with `src/root.zig` in a sentence, before anything is compiled (`bundle.NativeCode`; the CLI asks first, as any command does); `net_simulate` threads `Session.trusted` and keeps native code off in scratch sessions |
 | Project tools | not listed and not callable on any door; `tools/*.lua` is not even read |
 | Multiplayer | the game's `host_game` / `join_game` rows and `zigame.net.host` / `join` are refused with a line in the log, and in the agent's run nobody is asked (`net_ops.gameNetwork`); the person's own `zigame net host` / `join` still work |
@@ -181,7 +188,7 @@ another version of zigame, and the update channel (`apply_engine_update`, `rollb
 `set_update_channel`, `fetch_engine`:
 `permissions.asked_every_time`). **It is
 remembered by the engine, on this computer, per project** — never inside the
-project, so a cloned project cannot arrive with anything pre-approved, and never in either CLI's
+project, so a cloned project cannot arrive with anything pre-approved, and never in a CLI's
 own settings: `permissions.json` beside the trusted list (`%APPDATA%\zigame\permissions.json`,
 else `$XDG_CONFIG_HOME/zigame/` or `~/.config/zigame/`; `project/permissions.zig`).
 
@@ -212,6 +219,13 @@ engine decides it from the arguments the call will run with, not from what the a
 card as before. It allows that one call and remembers nothing, so the merge itself still asks; a
 tool you always deny stays refused, and so does anything in a read-only turn.
 
+**Antigravity CLI doesn't ask about what it types into a command that is running**, so your yes to
+one that takes commands (`bash`, `python -i`) is a yes to those too. The chat shows each line as a
+command. **Nor does it ask about what your own rules in its settings let through** (`permissions.allow`
+in `~/.gemini/antigravity-cli/settings.json`): what you always deny in zigame, and a change in a
+read-only turn, then only stop the turn once the call has run. Nor about files it writes in its
+temporary folder.
+
 A missing or unreadable file allows nothing (every tool asks), with one line in the log. A machine
 that names no config folder keeps an Always allow for the session only. Rules the editor wrote into a
 project's `.claude/settings.local.json` before 2026-09-27 are not touched: Claude Code still
@@ -237,7 +251,8 @@ are yours and stay on this computer, never in a project:
 - **Policies**, `turbo/<name>.json` beside `permissions.json` (`%APPDATA%\zigame\turbo\`, else
   `$XDG_CONFIG_HOME/zigame/turbo/` or `~/.config/zigame/turbo/`): what a run may do without asking,
   which projects it covers, and its time, money, token and turn limits. You write them; `safe` is
-  built in. A file with anything wrong in it is not read, and Turbo mode stays off.
+  built in: what runs without a card anyway, `run_lua`, and `remove_file` (a file nothing uses,
+  which Undo brings back). A file with anything wrong in it is not read, and Turbo mode stays off.
 - **Run logs**, one `<run-id>.jsonl` per run in the per-user state folder
   (`%LOCALAPPDATA%\zigame\turbo\`, else `$XDG_STATE_HOME/zigame/turbo/` or
   `~/.local/state/zigame/turbo/`): the policy and project, then one line per answer the policy
@@ -247,8 +262,9 @@ are yours and stay on this computer, never in a project:
 
 Nothing in either leaves the computer. A run never reads Always allow or the skip switch; what you
 always deny still wins. Whatever a policy says, a run never publishes, signs, pays for generation,
-writes your permission, trust or Turbo files, answers a trust card or reaches the network from the
-game beyond this computer. No agent tool can turn Turbo mode on, read a policy or read a log.
+writes your permission, trust or Turbo files or what an agent CLI starts by itself, answers a trust
+card or reaches the network from the game beyond this computer. No agent tool can turn Turbo mode on,
+read a policy or read a log.
 
 ## Crash reports — opt-in, local, nothing from the project
 
@@ -304,6 +320,19 @@ which a launch from the file manager does not have. Code built without frame poi
 callers; the report then lists the calls of zigame's own still on the stack, and says some of them
 had returned. Packaged games and every other `zigame` command never write a report — only the
 editor turns the switch on.
+
+## What a recording holds
+
+A `.replay` holds what was pressed, frame by frame. The `.replay.perf.json` beside it (docs/TESTING.md →
+"The last ten minutes") holds what those frames took, how long other programs had the processor in
+them (never which programs), the names of the scripts, levels and assets behind the slow ones, and the
+machine: the operating system, the processor, the graphics card and its driver. Both are plain files in
+the project's folder. Nothing sends them: they go where you send them.
+
+The second is about your computer and not about the game, so it stays on it. A packaged game never carries
+it, and no checkpoint takes it, so a project you push does not have it. A new project's `.gitignore` says so; in
+a project made before that, zigame tells the project's own repository (`.git/info/exclude`) and leaves your
+`.gitignore` as it is.
 
 ## Checking this after a change
 

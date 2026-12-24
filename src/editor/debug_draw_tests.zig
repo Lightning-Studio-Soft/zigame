@@ -121,7 +121,7 @@ test "the bug chip opens the debug-draw menu, a row switches its layer, Esc clos
         try expect(project.session.debug_draw.eql(.{ .colliders = true, .contacts = true }));
 
         // The menu's layout at this scale: no finding anywhere in the pane.
-        var lint = try run.harness.lintUi(&run.scene, allocator);
+        var lint = try run.harness.lintUi(run.scene, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         for (lint.findings.items) |finding| {
@@ -131,7 +131,7 @@ test "the bug chip opens the debug-draw menu, a row switches its layer, Esc clos
         // The menu as pixels, recorded with `ZIGAME_UI_FIXTURES=write`.
         if (scale == 1.75) {
             try run.settle(ui_dump.Run.settle_frames);
-            try @import("input_sheet_tests.zig").blessTagged(&run.harness, &run.scene, "debug_menu@1.75", debug_menu.menu_tag, 8, &.{ "debug_menu.zig", "preview_pane.zig" }, 0);
+            try @import("input_sheet_tests.zig").blessTagged(&run.harness, run.scene, "debug_menu@1.75", debug_menu.menu_tag, 8, &.{ "debug_menu.zig", "preview_pane.zig" }, 0);
         }
         // …and it clears the drawer-free area it hangs in (inside the picture).
         const menu = try taggedRect(&run.harness, debug_menu.menu_tag);

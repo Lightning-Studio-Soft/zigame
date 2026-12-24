@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const child_run = @import("child_run.zig");
+const stand_in_testing = @import("stand_in_testing.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
@@ -15,9 +16,11 @@ const is_windows = builtin.os.tag == .windows;
 const StandIn = struct {
     tmp: testing.TmpDir,
     path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
-    path_len: usize = 0,
+    argv: [1][]const u8 = undefined,
     cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
     cwd_len: usize = 0,
+    /// Who may end it from another thread.
+    handle: ?*child_run.Handle = null,
 
     fn write(self: *StandIn) !void {
         const name = if (is_windows) "waits.cmd" else "waits";
@@ -28,7 +31,7 @@ const StandIn = struct {
             try self.tmp.dir.writeFile(io, .{ .sub_path = name, .data = "#!/bin/sh\n(echo > started; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\nwait\n" });
             try self.tmp.dir.setFilePermissions(io, name, @fromBackingInt(@intCast(0o755)), .{});
         }
-        self.path_len = try self.tmp.dir.realPathFile(io, name, &self.path_buffer);
+        self.argv = .{self.path_buffer[0..try self.tmp.dir.realPathFile(io, name, &self.path_buffer)]};
         self.cwd_len = try self.tmp.dir.realPath(io, &self.cwd_buffer);
     }
 
@@ -38,20 +41,22 @@ const StandIn = struct {
     }
 
     fn run(self: *StandIn) std.process.RunError!std.process.RunResult {
-        return child_run.run(std.heap.page_allocator, io, .{
-            .argv = &.{self.path_buffer[0..self.path_len]},
-            .cwd = .{ .path = self.cwd_buffer[0..self.cwd_len] },
-        });
+        return child_run.runHeld(std.heap.page_allocator, io, self.options(), self.handle);
+    }
+
+    fn options(self: *StandIn) std.process.RunOptions {
+        return .{ .argv = &self.argv, .cwd = .{ .path = self.cwd_buffer[0..self.cwd_len] } };
     }
 };
 
 const Running = struct {
     stand_in: *StandIn,
+    unheld: bool = false,
     term: ?std.process.Child.Term = null,
     failure: ?anyerror = null,
 
     fn main(self: *Running) void {
-        const result = self.stand_in.run() catch |err| {
+        const result = (if (self.unheld) child_run.runUnheld(std.heap.page_allocator, io, self.stand_in.options()) else self.stand_in.run()) catch |err| {
             self.failure = err;
             return;
         };
@@ -87,6 +92,212 @@ test "closing the editor ends a program it asked something, with what that progr
     try std.Io.sleep(io, .fromMilliseconds(300), .awake);
     try expect(!stand_in.has("survived"));
     try testing.expectError(error.Canceled, stand_in.run());
+}
+
+test "whoever asked for a program ends it by its handle, with what it started and no other; ended first, it never starts" {
+    var stand_in: StandIn = .{ .tmp = testing.tmpDir(.{}) };
+    defer stand_in.tmp.cleanup();
+    try stand_in.write();
+    var beside: StandIn = .{ .tmp = testing.tmpDir(.{}) };
+    defer beside.tmp.cleanup();
+    try beside.write();
+    // Outside the editor, whose closing ends every child: the handle is enough.
+    child_run.reset();
+    var handles: [2]child_run.Handle = @splat(.{});
+    stand_in.handle = &handles[0];
+    beside.handle = &handles[1];
+
+    var running: [2]Running = .{ .{ .stand_in = &stand_in }, .{ .stand_in = &beside } };
+    var threads: [2]std.Thread = undefined;
+    for (&running, &threads) |*one, *thread| thread.* = try std.Thread.spawn(.{}, Running.main, .{one});
+    var patience: Patience = .start(io, "both programs to start");
+    while (!stand_in.has("started") or !beside.has("started")) {
+        _ = patience.due();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    handles[0].end();
+    // Neither ends by itself: a run its handle did not reach hangs here.
+    threads[0].join();
+    try expect(running[0].failure == null);
+    try expect(running[0].term.? != .exited or running[0].term.?.exited != 0);
+    // Let go, what it started would write `survived`: it is gone too.
+    try stand_in.tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+    // The one beside it goes on to its own end.
+    try beside.tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+    threads[1].join();
+    try expect(running[1].term.?.success());
+    try expect(beside.has("survived"));
+    try std.Io.sleep(io, .fromMilliseconds(300), .awake);
+    try expect(!stand_in.has("survived"));
+
+    try stand_in.tmp.dir.deleteFile(io, "started");
+    try testing.expectError(error.Canceled, stand_in.run());
+    try expect(!stand_in.has("started"));
+}
+
+test "a program's time is up however often it says something, and nobody waits for it past that" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Something to say, oftener than its limit, for ten seconds.
+    const name = if (is_windows) "talks.cmd" else "talks";
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = if (is_windows)
+        "@for /l %%i in (1,1,10) do @(echo still at it & ping -n 2 127.0.0.1 >nul)\r\n"
+    else
+        "#!/bin/sh\nn=0; while [ $n -lt 100 ]; do echo still at it; sleep 0.1; n=$((n + 1)); done\n" });
+    if (!is_windows) try tmp.dir.setFilePermissions(io, name, @fromBackingInt(@intCast(0o755)), .{});
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const program = path_buffer[0..try tmp.dir.realPathFile(io, name, &path_buffer)];
+    child_run.reset();
+    const limit_ms: u32 = if (is_windows) 2500 else 500;
+    try testing.expectError(error.Timeout, child_run.run(testing.allocator, io, .{
+        .argv = &.{program},
+        .timeout = .{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } },
+    }));
+}
+
+/// One program, run on a thread of its own from the moment `begin` says.
+const Racer = struct {
+    path: []const u8,
+    begin: *std.atomic.Value(bool),
+    finished: std.atomic.Value(bool) = .init(false),
+    failure: ?anyerror = null,
+
+    fn main(self: *Racer) void {
+        while (!self.begin.load(.acquire)) std.atomic.spinLoopHint();
+        if (child_run.run(std.heap.page_allocator, io, .{ .argv = &.{self.path} })) |result| {
+            std.heap.page_allocator.free(result.stdout);
+            std.heap.page_allocator.free(result.stderr);
+        } else |err| self.failure = err;
+        self.finished.store(true, .release);
+    }
+};
+
+test "a program's end is seen while another, started at the same moment, still runs" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const names: [2][]const u8 = if (is_windows) .{ "quick.cmd", "slow.cmd" } else .{ "quick", "slow" };
+    const programs: [2][]const u8 = if (is_windows) .{
+        "@echo done\r\n",
+        "@echo off\r\n:wait\r\nif exist \"%~dp0go\" exit /b 0\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+    } else .{
+        "#!/bin/sh\necho done\n",
+        "#!/bin/sh\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\n",
+    };
+    var buffers: [2][std.Io.Dir.max_path_bytes]u8 = undefined;
+    var paths: [2][]const u8 = undefined;
+    for (names, programs, &buffers, &paths) |name, program, *buffer, *path| {
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = program });
+        if (!is_windows) try tmp.dir.setFilePermissions(io, name, @fromBackingInt(@intCast(0o755)), .{});
+        path.* = buffer[0..try tmp.dir.realPathFile(io, name, buffer)];
+    }
+    child_run.open();
+    defer child_run.reset();
+    // On Windows each round failed, before there was one start at a time.
+    for (0..3) |_| {
+        tmp.dir.deleteFile(io, "go") catch {};
+        var begin: std.atomic.Value(bool) = .init(false);
+        var quick: Racer = .{ .path = paths[0], .begin = &begin };
+        var slow: Racer = .{ .path = paths[1], .begin = &begin };
+        const first = try std.Thread.spawn(.{}, Racer.main, .{&quick});
+        const second = try std.Thread.spawn(.{}, Racer.main, .{&slow});
+        begin.store(true, .release);
+        // Far longer than a busy machine needs for it.
+        const began = std.Io.Timestamp.now(io, .awake);
+        while (!quick.finished.load(.acquire) and began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds() < 20) {
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        const seen = quick.finished.load(.acquire);
+        // Let go only now: a quick one still open was waiting for this one.
+        try tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+        first.join();
+        second.join();
+        try expect(quick.failure == null and slow.failure == null);
+        try expect(seen);
+    }
+}
+
+/// Whether the line `code` starts a program past `child_run`.
+fn startsByItself(code: []const u8) bool {
+    if (std.mem.startsWith(u8, std.mem.trimStart(u8, code, " \t"), "//")) return false;
+    return std.mem.indexOf(u8, code, "std.process.spawn(") != null or std.mem.indexOf(u8, code, "std.process.run(") != null;
+}
+
+test "every program zigame starts is started here, one at a time" {
+    try expect(startsByItself("    var child = try std.process.spawn(io, options);"));
+    try expect(startsByItself("const said = std.process.run(gpa, io, options) catch return;"));
+    try expect(!startsByItself("    // `std.process.run(gpa, io, options)`, but one at a time"));
+    try expect(!startsByItself("    var child = try child_run.start(io, options);"));
+    // A test binary runs at the build root.
+    var dir = try std.Io.Dir.cwd().openDir(io, "src", .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(testing.allocator);
+    defer walker.deinit();
+    var scanned: usize = 0;
+    var offenders: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        if (std.mem.endsWith(u8, entry.basename, "_tests.zig") or std.mem.eql(u8, entry.basename, "child_run.zig")) continue;
+        const source = try entry.dir.readFileAlloc(io, entry.basename, testing.allocator, .limited(4 * 1024 * 1024));
+        defer testing.allocator.free(source);
+        scanned += 1;
+        var lines = std.mem.splitScalar(u8, source, '\n');
+        var number: usize = 0;
+        while (lines.next()) |line| {
+            number += 1;
+            if (!startsByItself(line)) continue;
+            offenders += 1;
+            std.debug.print("src/{s}:{d}: a program is started past util/child_run.zig (start, run, runUnheld)\n", .{ entry.path, number });
+        }
+    }
+    // A green run that read nothing is not a green run.
+    try expect(scanned > 100);
+    try testing.expectEqual(@as(usize, 0), offenders);
+}
+
+test "a program that says nothing more is ended when its time is up, and nobody waits for it any longer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const program = try stand_in_testing.path(arena_state.allocator(), io);
+    defer child_run.reset();
+    const Way = enum { in_the_editor, waited_for_by_the_editor, outside_it };
+    for (std.enums.values(Way)) |way| {
+        if (way == .outside_it) child_run.reset() else child_run.open();
+        // It says one word and holds its output for 20 s.
+        const options: std.process.RunOptions = .{
+            .argv = &.{ program, "hold" },
+            .timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } },
+        };
+        const began = std.Io.Timestamp.now(io, .awake);
+        const answer = if (way == .waited_for_by_the_editor) child_run.runUnheld(testing.allocator, io, options) else child_run.run(testing.allocator, io, options);
+        try testing.expectError(error.Timeout, answer);
+        const took_s = began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds();
+        errdefer std.debug.print("{t}: ended after {d} s\n", .{ way, took_s });
+        try expect(took_s < 15);
+    }
+}
+
+test "a program the closing editor waits for is neither held nor ended by it" {
+    var stand_in: StandIn = .{ .tmp = testing.tmpDir(.{}) };
+    defer stand_in.tmp.cleanup();
+    try stand_in.write();
+    child_run.open();
+    defer child_run.reset();
+
+    var running: Running = .{ .stand_in = &stand_in, .unheld = true };
+    const thread = try std.Thread.spawn(.{}, Running.main, .{&running});
+    var patience: Patience = .start(io, "the program to start");
+    while (!stand_in.has("started")) {
+        _ = patience.due();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    const held = child_run.count();
+    child_run.endAll();
+    try stand_in.tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+    thread.join();
+    try testing.expectEqual(@as(usize, 0), held);
+    try expect(running.failure == null);
+    try expect(running.term.?.success());
+    try expect(stand_in.has("survived"));
 }
 
 test "outside the editor a program is run as the standard library runs it" {

@@ -26,7 +26,7 @@ scrap_polygons = int(params.get("scrap_polygons", 5))
 reading = str(params.get("polygons", "auto"))
 weld_distance = float(params.get("weld_distance", 0.00001))
 if reading not in ("auto", "faces", "fans"):
-    raise ValueError("polygons is auto, faces or fans, not %r" % reading)
+    raise lib.Refused("polygons is auto, faces or fans, not %r" % reading)
 
 
 def fan_polygons(faces):

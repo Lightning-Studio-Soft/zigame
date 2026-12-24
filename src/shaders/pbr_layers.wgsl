@@ -62,13 +62,13 @@ fn code_uv(in: VertexOut, code: u32) -> vec2<f32> {
 
 /// Map `code` of the numbers, white without one. In uniform control flow.
 fn number_map(in: VertexOut, code: u32) -> vec4<f32> {
-    let texel = textureSample(layer_numbers, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u));
+    let texel = textureSampleBias(layer_numbers, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u), scene.mip_bias);
     return select(vec4<f32>(1.0), texel, code != 0u);
 }
 
 /// Map `code` of the colours, white without one. In uniform control flow.
 fn color_map(in: VertexOut, code: u32) -> vec3<f32> {
-    let texel = textureSample(layer_colors, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u));
+    let texel = textureSampleBias(layer_colors, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u), scene.mip_bias);
     return select(vec3<f32>(1.0), texel.rgb, code != 0u);
 }
 
@@ -285,21 +285,37 @@ fn shade_layers(in: VertexOut) -> Shaded {
     // From here as `shade_maps`.
     let geometric_normal = normalize(in.world_normal);
     let view_dir = normalize(scene.camera_pos - in.world_position);
-    let albedo = in.material.xyz * maps.base.rgb;
+    var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
-    if (LIT_HOLES && in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
-    if (LIT_HOLES && faded_out(in.fade, in.clip_position.xy)) {
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
+    // ONE `discard`, as there: with two in a row an Apple GPU wrote the pixels
+    // it was to throw away, black and with their depth.
+    if (LIT_HOLES && (cut_out || faded_out(in.fade, in.clip_position.xy))) {
         discard;
     }
     let emissive = in.emissive.xyz * maps.emissive;
     let fog = fog_factor(in.world_position);
-    let metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
-    let roughness = max(in.pbr.y * maps.surface.g, 0.04);
-    let ao = maps.occlusion;
+    var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+    var roughness = max(in.pbr.y * maps.surface.g, 0.04);
+    var ao = maps.occlusion;
     let receives_shadows = in.receive_shadows > 0.5;
-    let normal = mapped_normal(in, geometric_normal, maps);
+    var normal = mapped_normal(in, geometric_normal, maps);
+    if (LIT_WEATHER) {
+        let out = env_weathered(in.world_position, geometric_normal, env_weather_share(in.pbr.w), Weathered(albedo, metallic, roughness, ao, normal, 0.0, 0.0));
+        albedo = out.albedo;
+        metallic = out.metallic;
+        roughness = out.roughness;
+        ao = out.occlusion;
+        normal = out.normal;
+        // Snow hides the layers with the rest.
+        let bare = 1.0 - out.snow;
+        coat_weight = coat_weight * bare;
+        sheen_color = sheen_color * bare;
+        transmission = transmission * bare;
+        stretch = stretch * bare;
+        film = film * bare;
+        through = through * bare;
+    }
     let n_dot_v = max(dot(normal, view_dir), 0.001);
 
     var f0 = mix(specular_f0, albedo, metallic);
@@ -483,7 +499,7 @@ fn fs_layers(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(pow(saturate(aces_filmic(color)), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(pow(saturate(aces_filmic(air_over(color, in.world_position))), vec3<f32>(1.0 / 2.2)), shaded.alpha);
 }
 
 @fragment
@@ -493,8 +509,9 @@ fn fs_layers_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_layers(surf);
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

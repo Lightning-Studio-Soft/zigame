@@ -1,0 +1,14 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Burst",
+      "parent": null,
+      "components": {
+        "Transform": {},
+        "Light": { "kind": "point", "color": [1, 0.7, 0.3], "intensity": 3, "range": 4, "cast_shadows": false }
+      }
+    }
+  ]
+}

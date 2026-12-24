@@ -20,6 +20,10 @@ pub const max_look_moments: usize = 24;
 /// The most pictures one call renders.
 pub const max_look_pictures: usize = 16;
 
+/// The most memory the pictures of one sheet take: they wait for it uncompressed.
+/// Sixteen of 3840 x 2160 fit.
+pub const max_look_sheet_bytes: u64 = 512 << 20;
+
 /// How long a moment with `until` and no `frames` waits: ten seconds of game time.
 pub const default_until_frames: u32 = 600;
 
@@ -160,7 +164,7 @@ pub fn parseInput(text: []const u8) ?api.InjectInputRequest {
     if (std.mem.indexOfScalar(u8, rest, ':')) |colon| {
         if (std.meta.stringToEnum(api.InputKind, rest[0..colon])) |kind| {
             switch (kind) {
-                .mouse_move, .gamepad_axis => return null,
+                .mouse_move, .gamepad_axis, .action_axis => return null,
                 else => {},
             }
             request.kind = kind;

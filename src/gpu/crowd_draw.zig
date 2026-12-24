@@ -42,7 +42,8 @@ const constants = @import("constants.zig");
 const submit = @import("submit.zig");
 const compute = @import("compute.zig");
 const culling = @import("culling.zig");
-const hiz_mod = @import("crowd_draw_hiz.zig");
+const crowd_motion = @import("crowd_motion.zig");
+const depth_pyramid = @import("depth_pyramid.zig");
 const units_mod = @import("../crowd/units.zig");
 const simulation_mod = @import("../crowd/simulation.zig");
 const footprint_mod = @import("../crowd/footprint.zig");
@@ -174,7 +175,7 @@ pub const max_drawn_lod: u32 = 1_860_000;
 
 /// Invocations per cull workgroup, and workgroups per dispatch row.
 const cull_group_size: u32 = 256;
-const cull_groups_x: u32 = 4096;
+pub const cull_groups_x: u32 = 4096;
 /// Impostor atlas: cells around the unit, cells from the side to above, and
 /// texels per cell side.
 pub const atlas_yaw_cells: u32 = 8;
@@ -401,6 +402,9 @@ pub const Look = struct {
     wide: f32,
     tall: f32,
     followers: u32 = 0,
+    /// Which crowd it is (`crowd.Instance.serial`): the units of another one that comes
+    /// on the same entity have the same ids.
+    crowd: u64 = 0,
     /// A closed mesh (every primitive but `plane`): its shadow pass culls
     /// back faces, half the triangles for the same map.
     closed: bool = true,
@@ -539,6 +543,12 @@ const State = struct {
     considered: u32 = 0,
     /// Prepared this frame and not culled yet (`CrowdDraw.dispatch`).
     pending: bool = false,
+    /// Where its units stood on the last frame of either line of frames
+    /// (`crowd_motion.CrowdMotion.line`), kept on frames that draw motion
+    /// vectors.
+    motion: [2]?crowd_motion.Places = @splat(null),
+    /// Whose places they are (`Look.crowd`).
+    crowd: u64 = 0,
     atlas: ?Atlas = null,
     seen: u64 = 0,
 
@@ -549,8 +559,15 @@ const State = struct {
         }
     }
 
+    /// Let go of where the units stood on `line`'s last frame.
+    fn dropPlaces(self: *State, line: u1) void {
+        if (self.motion[line]) |*places| places.release();
+        self.motion[line] = null;
+    }
+
     fn release(self: *State, device: wgpu.WGPUDevice) void {
         self.releaseGroups();
+        for (0..self.motion.len) |line| self.dropPlaces(@intCast(line));
         wgpu.wgpuBindGroupRelease(self.cull_group);
         wgpu.wgpuBufferRelease(self.rows);
         wgpu.wgpuBufferRelease(self.placed);
@@ -608,10 +625,10 @@ pub const CrowdDraw = struct {
     cull_layout: ?wgpu.WGPUBindGroupLayout = null,
     cull_pipeline: ?wgpu.WGPUComputePipeline = null,
     render_layout: ?wgpu.WGPUBindGroupLayout = null,
-    /// `[hdr][toon][holes]`: a crowd's own material says whether its pixels
+    /// `[weather][hdr][toon][holes]`: a crowd's own material says whether its pixels
     /// need toon shading and an alpha test (`forward_pipeline.LitVariant`),
     /// so a plain PBR crowd compiles only the cheapest set.
-    main: [2][2][2]MainPipelines = @splat(@splat(@splat(.{}))),
+    main: [3][2][2][2]MainPipelines = @splat(@splat(@splat(@splat(.{})))),
     /// Depth-only: a closed primitive's back faces culled (its light-facing
     /// side is the whole shadow), an open one's (a `plane`) kept, and a
     /// vertex-animated model's kept (a stranger's mesh need not be closed).
@@ -646,13 +663,11 @@ pub const CrowdDraw = struct {
     warned_followers: bool = false,
     /// One line, once: a model look leaves a base-colour texture out.
     warned_textured: bool = false,
-    /// The occluders' pyramid every crowd's cull pass tests against.
-    hiz: hiz_mod.HiZ,
     /// The lowest ground each crowd's units can stand on (`groundFloor`).
     ground_floors: std.AutoHashMapUnmanaged(Entity, GroundFloor) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) CrowdDraw {
-        return .{ .allocator = allocator, .device = device, .queue = queue, .hiz = hiz_mod.HiZ.init(device, queue) };
+        return .{ .allocator = allocator, .device = device, .queue = queue };
     }
 
     pub fn deinit(self: *CrowdDraw) void {
@@ -662,11 +677,10 @@ pub const CrowdDraw = struct {
             self.allocator.destroy(state.*);
         }
         self.states.deinit(self.allocator);
-        self.hiz.deinit();
         self.ground_floors.deinit(self.allocator);
         for (self.vats.items) |entry| entry.release(self.allocator);
         self.vats.deinit(self.allocator);
-        for (&self.main) |*shadings| for (shadings) |*sets| for (sets) |*set| {
+        for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*set| {
             inline for (.{ &set.mesh, &set.vat, &set.vat_lod, &set.impostor }) |slot| {
                 if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
             }
@@ -680,6 +694,12 @@ pub const CrowdDraw = struct {
         if (self.dummy_vat) |buffer| wgpu.wgpuBufferRelease(buffer);
         if (self.dummy_atlas) |*atlas| atlas.release();
         if (self.sampler) |sampler| wgpu.wgpuSamplerRelease(sampler);
+    }
+
+    /// Let go of where every crowd stood on `line`'s frames (`State.motion`).
+    pub fn dropPlaces(self: *CrowdDraw, line: u1) void {
+        var states = self.states.valueIterator();
+        while (states.next()) |state| state.*.dropPlaces(line);
     }
 
     /// Start a frame: every readback that landed since the last one becomes
@@ -967,6 +987,8 @@ pub const CrowdDraw = struct {
         }
         const state = try self.stateFor(entity, units.capacity, units.capacity * (followers + 1), sections);
         state.seen = self.frame;
+        if (state.crowd != look_now.crowd) for (0..state.motion.len) |line| state.dropPlaces(@intCast(line));
+        state.crowd = look_now.crowd;
 
         // 1. The rows, one copy per field, and the alive bytes.
         const stride_bytes: u64 = @as(u64, state.capacity) * 4;
@@ -1008,7 +1030,7 @@ pub const CrowdDraw = struct {
 
         // 4. The draws.
         const mesh = if (look_now.vat) |vat| vat.mesh else look_now.mesh;
-        const main_set = &self.main[@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
+        const main_set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
         state.mesh_draw = .{
             .main = if (hdr) .{ null, if (look_now.vat != null) main_set.vat else main_set.mesh } else .{ if (look_now.vat != null) main_set.vat else main_set.mesh, null },
             .main_group = state.render_groups[section_mesh],
@@ -1016,6 +1038,9 @@ pub const CrowdDraw = struct {
             .main_offset = section_mesh * args_words * 4,
             .indexed = true,
             .shadow = if (look_now.vat) |vat| (if (vat.closed) self.shadow_vat_closed else self.shadow_vat) else if (look_now.closed) self.shadow else self.shadow_open,
+            .stage = if (look_now.vat != null) .vat else .mesh,
+            .has_further = look_now.lod != null or cards,
+            .shadow_copies = state.counts.shadow,
         };
         for (0..forward.indirect_shadow_lists) |list| {
             const section: u32 = @intCast(section_cascade + list);
@@ -1046,6 +1071,9 @@ pub const CrowdDraw = struct {
                 .main_offset = section_lod * args_words * 4,
                 .indexed = true,
                 .shadow = if (lod.closed) self.shadow_vat_lod_closed else self.shadow_vat_lod,
+                .stage = .vat_lod,
+                .has_further = cards,
+                .shadow_copies = state.counts.lod_shadow,
             };
             for (0..forward.indirect_shadow_lists) |list| {
                 const section: u32 = @intCast(section_lod_cascade + list);
@@ -1076,6 +1104,8 @@ pub const CrowdDraw = struct {
                 .main_offset = section_impostor * args_words * 4,
                 .indexed = false,
                 .shadow = self.shadow_card,
+                .stage = .card,
+                .shadow_copies = state.counts.card_shadow,
             };
             // The same quad into every sun cascade and every point/spot map.
             for (0..forward.indirect_shadow_lists) |list| {
@@ -1100,23 +1130,26 @@ pub const CrowdDraw = struct {
         return prepared;
     }
 
-    /// **Every crowd prepared this frame, culled** — one encoder, one
-    /// submit, before any pass draws a crowd. With `occlusion` the
-    /// occluders' depth and pyramid are recorded first and every cull pass
-    /// tests the camera's instances against it (docs/SCALE.md → "Occlusion");
-    /// null culls by the frustums alone. The counts are copied back a frame
-    /// late (never on the browser build).
-    pub fn dispatch(self: *CrowdDraw, occlusion: ?hiz_mod.Input) void {
-        var any = false;
+    /// Whether a crowd was prepared this frame and waits for `dispatch`.
+    pub fn waiting(self: *const CrowdDraw) bool {
         var states = self.states.valueIterator();
-        while (states.next()) |state| any = any or state.*.pending;
-        if (!any) return;
+        while (states.next()) |state| if (state.*.pending) return true;
+        return false;
+    }
+
+    /// **Every crowd prepared this frame, culled** — one encoder, one
+    /// submit, before any pass draws a crowd. Every cull pass tests the
+    /// camera's instances against `occluders`, this frame's pyramid
+    /// (`DepthPyramid.record`; docs/SCALE.md → "Occlusion"), or culls by the
+    /// frustums alone with `DepthPyramid.noneGroup`. The counts are copied
+    /// back a frame late (never on the browser build).
+    pub fn dispatch(self: *CrowdDraw, occluders: wgpu.WGPUBindGroup) void {
+        if (!self.waiting()) return;
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("crowd_cull") });
-        const occluders = if (occlusion) |input| self.hiz.record(encoder, input) else self.hiz.noneGroup();
         const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("crowd_cull"), .timestampWrites = null });
         wgpu.wgpuComputePassEncoderSetPipeline(pass, self.cull_pipeline.?);
         wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, occluders, 0, null);
-        states = self.states.valueIterator();
+        var states = self.states.valueIterator();
         while (states.next()) |entry| {
             const state = entry.*;
             if (!state.pending) continue;
@@ -1177,7 +1210,7 @@ pub const CrowdDraw = struct {
         errdefer _ = self.states.remove(entity);
         const state = try self.allocator.create(State);
         errdefer self.allocator.destroy(state);
-        const rows_bytes: u64 = @as(u64, capacity) * 4 * (row_state_field) + std.mem.alignForward(u64, capacity, 4);
+        const rows_bytes = rowsBytes(capacity);
         const lists_bytes: u64 = @as(u64, list_stride) * 4 * sections;
         const placed_bytes = placedBytes(instances);
         state.* = .{
@@ -1423,8 +1456,10 @@ pub const CrowdDraw = struct {
         if (self.cull_pipeline == null) {
             const module = createShaderModule(self.device, "crowd_cull", cull_source);
             defer pipeline_share.releaseShaderModule(module);
-            // Group 1: the occluders' pyramid (`crowd_draw_hiz.zig`).
-            const layouts = [_]wgpu.WGPUBindGroupLayout{ self.cull_layout.?, self.hiz.cullLayout() };
+            // Group 1: the occluders' pyramid (`depth_pyramid.zig`).
+            const occluders = depth_pyramid.testLayoutOf(self.device);
+            defer pipeline_share.releaseBindGroupLayout(occluders);
+            const layouts = [_]wgpu.WGPUBindGroupLayout{ self.cull_layout.?, occluders };
             const layout = pipeline_share.pipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
             defer pipeline_share.releasePipelineLayout(layout);
             self.cull_pipeline = pipeline_share.computePipeline(self.device, &.{
@@ -1440,7 +1475,7 @@ pub const CrowdDraw = struct {
     /// shadow one, each built the first frame it is needed — every main one
     /// is a full compile of `pbr.wgsl`.
     fn ensurePipelines(self: *CrowdDraw, pipeline: *const forward.ForwardPipeline, hdr: bool, toon: bool, holes: bool, vat: bool, lod: bool, impostors: bool, card_shadows: bool) void {
-        const set = &self.main[@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
+        const set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
         const needs_main = (if (vat) set.vat == null else set.mesh == null) or (lod and set.vat_lod == null) or (impostors and set.impostor == null);
         if (needs_main) {
             const module = createShaderModule(self.device, "crowd_main", main_source);
@@ -1448,7 +1483,7 @@ pub const CrowdDraw = struct {
             const format = if (hdr) pipeline.hdr_format else pipeline.surface_format;
             const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, self.render_layout.? };
             const fragment = if (hdr) "fs_main_hdr" else "fs_main";
-            const lit = forward.litConstants(toon, holes);
+            const lit = forward.litConstants(toon, holes) ++ forward.weatherConstants(pipeline.weathered, false);
             if (!vat and set.mesh == null) set.mesh = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd", fragment, &.{format}, true, .back);
             if (vat and set.vat == null) set.vat = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd_vat", fragment, &.{format}, true, .back);
             if (lod and set.vat_lod == null) set.vat_lod = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd_vat_lod", fragment, &.{format}, true, .back);
@@ -1480,12 +1515,12 @@ pub const CrowdDraw = struct {
 
 const common_source = @embedFile("../shaders/crowd_common.wgsl");
 const placed_source = @embedFile("../shaders/crowd_placed.wgsl");
-const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++ @embedFile("../shaders/crowd_occlusion.wgsl") ++ @embedFile("../shaders/crowd_cull.wgsl");
+const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++ depth_pyramid.hidden_source ++ @embedFile("../shaders/crowd_cull.wgsl");
 const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_shadow.wgsl");
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
 /// The crowd's main stages spliced into the forward pipeline's module, as a
-/// custom material is (`forward_pipeline.custom_prefix`).
-const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
+/// custom material is (`custom_module.zig`).
+pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
     common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 
 /// The atlas: normals in RGB, coverage in alpha (and the look's albedo +
@@ -1588,7 +1623,7 @@ pub fn paramsFor(look: Look, cull: *const Cull, rows: u32, followers: u32, capac
     params.albedo = .{ material.albedo[0], material.albedo[1], material.albedo[2], material.alpha };
     params.pbr = .{ material.metallic, material.roughness, material.occlusion, 1 };
     params.emissive = .{ material.emissive[0], material.emissive[1], material.emissive[2], material.normal_scale };
-    params.flags = .{ if (material.unlit) 1 else 0, material.alpha_cutoff, @floatFromInt(material.style), 0 };
+    params.flags = .{ if (material.unlit) 1 else 0, material.alpha_cutoff, @floatFromInt(material.style), @floatFromInt(@as(u32, material.turned_away) << 4) };
     params.atlas = .{ @floatFromInt(atlas_yaw_cells), @floatFromInt(atlas_pitch_cells), body, centre[1] };
     // About the card's centre, which stands on the feet: a model whose box is
     // off its origin sideways widens it by the offset.
@@ -1671,8 +1706,13 @@ pub fn leaderPhaseOffset(id: u32, seed: u32) f32 {
     return unitFloat(crowdHash(id ^ leader_phase_salt ^ seed));
 }
 
+/// Bytes of a crowd's rows: a word a field, then the alive bytes.
+pub fn rowsBytes(capacity: u32) u64 {
+    return @as(u64, capacity) * 4 * row_state_field + std.mem.alignForward(u64, capacity, 4);
+}
+
 /// Bytes of the placed records for `instances` (two vec4 each).
-fn placedBytes(instances: u32) u64 {
+pub fn placedBytes(instances: u32) u64 {
     return @as(u64, @max(instances, 1)) * 32;
 }
 
@@ -1736,11 +1776,13 @@ fn createAtlasTexture(device: wgpu.WGPUDevice, name: []const u8, width: u32, hei
     });
 }
 
-fn bufferEntry(binding: u32, buffer: wgpu.WGPUBuffer, offset: u64, size: u64) wgpu.WGPUBindGroupEntry {
+/// A buffer in a bind group.
+pub fn bufferEntry(binding: u32, buffer: wgpu.WGPUBuffer, offset: u64, size: u64) wgpu.WGPUBindGroupEntry {
     return .{ .nextInChain = null, .binding = binding, .buffer = buffer, .offset = offset, .size = size, .sampler = null, .textureView = null };
 }
 
-fn bufferLayout(binding: u32, visibility: u64, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
+/// A buffer in a bind group's layout.
+pub fn bufferLayout(binding: u32, visibility: u64, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
     var entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
     entry.binding = binding;
     entry.visibility = visibility;
@@ -1748,7 +1790,8 @@ fn bufferLayout(binding: u32, visibility: u64, kind: wgpu.WGPUBufferBindingType)
     return entry;
 }
 
-fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const u8) wgpu.WGPUShaderModule {
+/// A WGSL module, shared by its source (`pipeline_share.zig`).
+pub fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const u8) wgpu.WGPUShaderModule {
     var wgsl = wgpu.WGPUShaderSourceWGSL{
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),
@@ -1862,6 +1905,4 @@ fn createLitPipeline(
 
 test {
     _ = @import("crowd_draw_tests.zig");
-    // The occluders' pyramid (docs/SCALE.md -> "Occlusion").
-    _ = @import("crowd_draw_hiz.zig");
 }

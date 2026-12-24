@@ -55,25 +55,29 @@ const Surface = struct {
         errdefer self.deinit();
         for (world.visibleChunks()) |key| {
             const mesh = world.chunkAt(key).?.drawn() orelse continue;
-            for (0..mesh.indices.len / 3) |triangle| {
-                var ids: [3]u32 = undefined;
-                for (&ids, mesh.indices[triangle * 3 ..][0..3]) |*id, index| {
-                    const slot = try self.vertices.getOrPut(allocator, cornerOf(mesh.vertices[index]));
-                    if (!slot.found_existing) slot.value_ptr.* = @intCast(self.vertices.count());
-                    id.* = slot.value_ptr.*;
-                }
-                self.triangles += 1;
-                for (0..3) |corner| {
-                    const a = ids[corner];
-                    const b = ids[(corner + 1) % 3];
-                    if (a == b) continue;
-                    const slot = try self.edges.getOrPut(allocator, .{ @min(a, b), @max(a, b) });
-                    if (!slot.found_existing) slot.value_ptr.* = 0;
-                    slot.value_ptr.* += 1;
-                }
-            }
+            try self.add(mesh, mesh.indices);
         }
         return self;
+    }
+
+    fn add(self: *Surface, mesh: *const chunk_world.ChunkMesh, indices: []const u32) !void {
+        for (0..indices.len / 3) |triangle| {
+            var ids: [3]u32 = undefined;
+            for (&ids, indices[triangle * 3 ..][0..3]) |*id, index| {
+                const slot = try self.vertices.getOrPut(allocator, cornerOf(mesh.vertices[index]));
+                if (!slot.found_existing) slot.value_ptr.* = @intCast(self.vertices.count());
+                id.* = slot.value_ptr.*;
+            }
+            self.triangles += 1;
+            for (0..3) |corner| {
+                const a = ids[corner];
+                const b = ids[(corner + 1) % 3];
+                if (a == b) continue;
+                const slot = try self.edges.getOrPut(allocator, .{ @min(a, b), @max(a, b) });
+                if (!slot.found_existing) slot.value_ptr.* = 0;
+                slot.value_ptr.* += 1;
+            }
+        }
     }
 
     /// Edges with nothing on their other side.
@@ -133,6 +137,58 @@ test "chunk_join: several levels of a volume and of a planet are one surface, ea
             defer surface.deinit();
             try expect(surface.open() > 100);
         }
+    }
+}
+
+test "chunk_join: what a body stands on is the finest ground, one surface all over a land, whatever is drawn" {
+    var graph = try graph_mod.Graph.parse(allocator, hills);
+    defer graph.deinit();
+    const small_volume = Spec{ .kind = .volume, .size = .{ 70, 60, 70 }, .seed = 11, .max_height = 12, .resolution = 8, .detail = 3 };
+    const small_planet = Spec{ .kind = .planet, .radius = 22, .seed = 3, .max_height = 5, .resolution = 8, .detail = 3 };
+    for ([_]Spec{ small_volume, small_planet }) |spec| {
+        var digests: [2]u64 = undefined;
+        for ([_]bool{ false, true }, &digests) |seamless, *digest| {
+            var chosen = spec;
+            chosen.seamless = seamless;
+            // All of it drawn as fine as there is, when it is one surface.
+            chosen.lod_distance = if (seamless) 8 else 1;
+            var world = try ChunkWorld.init(allocator, &graph, chosen, .{});
+            defer world.deinit();
+            // Across borders between chunks.
+            const top = world.surfacePoint(.{ 0.1, 1, 0.1 });
+            _ = try world.edit(.{ .op = .dig, .center = top, .radius = 5 });
+            _ = try world.edit(.{ .op = .fill, .center = .{ top[0] + 8, top[1], top[2] }, .radius = 3 });
+            try world.update(.{ 0, 60, 0 });
+            try world.flush();
+            var ground = Surface{};
+            defer ground.deinit();
+            var hasher: std.hash.Wyhash = .init(0);
+            var drawn: usize = 0;
+            var chunks: usize = 0;
+            const along = world.finestAlong();
+            for (0..along[0]) |x| for (0..along[1]) |y| for (0..along[2]) |z| {
+                const key = chunk_world.ChunkKey{ .level = 0, .x = @intCast(x), .y = @intCast(y), .z = @intCast(z) };
+                var mesh = try chunk_join.solidOf(&world, key) orelse {
+                    if (seamless) if (world.chunkAt(key)) |chunk| try expect(chunk.drawn() == null);
+                    continue;
+                };
+                defer mesh.deinit();
+                chunks += 1;
+                try ground.add(&mesh, mesh.solid());
+                hasher.update(std.mem.asBytes(&mesh.digest()));
+                const chunk = world.chunkAt(key) orelse continue;
+                if (!seamless or !chunk.visible) continue;
+                drawn += 1;
+                try expectEqual(mesh.digest(), digestOf(chunk.drawn()));
+            };
+            errdefer std.debug.print("{s}, seamless {}: {d} chunks, {d} of them drawn, {d} triangles, {d} open edges\n", .{ @tagName(spec.kind), seamless, chunks, drawn, ground.triangles, ground.open() });
+            try expect(chunks > 60 and ground.triangles > 4000);
+            try expectEqual(@as(usize, 0), ground.open());
+            if (seamless) try expectEqual(chunks, drawn);
+            digest.* = hasher.final();
+        }
+        // Drawn in one way or the other, it is the same ground.
+        try expectEqual(digests[0], digests[1]);
     }
 }
 

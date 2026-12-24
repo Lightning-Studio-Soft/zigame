@@ -50,6 +50,7 @@ body:
         - Claude Code
         - Codex
         - Gemini CLI
+        - Antigravity CLI
   - type: textarea
     id: evidence
     attributes:

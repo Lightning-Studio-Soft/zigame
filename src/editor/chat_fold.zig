@@ -34,6 +34,7 @@ const Event = agent_api.Event;
 const Stringify = std.json.Stringify;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
+const tip_line = @import("tip_line.zig");
 const chat_documents = @import("chat_documents.zig");
 const chat_pictures = @import("chat_pictures.zig");
 const chat_subagents = @import("chat_subagents.zig");
@@ -52,11 +53,12 @@ const clipBytes = chat_pane.clipBytes;
 /// The chat's line when a saved conversation could not be gone on with.
 const resumed_fresh_note = "the saved session could not be resumed; started a fresh one";
 
-/// **A turn Claude Code starts itself** (a subagent in the background ended):
-/// the person sent nothing, so its first words or call are what says that a
-/// turn runs: Stop instead of Send, no suggestions, no restart under it.
+/// **A turn the CLI starts itself** (a subagent or a command it left running
+/// ended, `Capabilities.starts_own_turns`): the person sent nothing, so its
+/// first words or call are what says that a turn runs: Stop instead of Send,
+/// no suggestions, no restart under it.
 fn noteOwnTurn(self: *ChatPane, agent: *AgentSession, event: Event) void {
-    if (self.busy or agent.provider != .claude) return;
+    if (self.busy or !agent.capabilities().starts_own_turns) return;
     switch (event) {
         .text_delta, .tool_use => {},
         .assistant_text => |text| if (text.len == 0) return,
@@ -81,8 +83,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.mcp_connected = info.mcp_connected;
             if (!self.announced) {
                 self.announced = true;
-                // A provider that does not report MCP health (Codex, Gemini)
-                // must not be shown as if it had confirmed the connection.
+                // A provider that does not report MCP health (Codex, Google's
+                // two) must not be shown as if it had confirmed the connection.
                 const caps = agent.capabilities();
                 const mcp: []const u8 = if (!caps.reports_mcp_status)
                     "configured"
@@ -139,6 +141,7 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             const tool = self.convo.toolById(result.tool_use_id) orelse return;
             tool.status = if (result.is_error) .failed else .ok;
             self.turn_facts.noteToolResult(tool.name, result.content, result.is_error, log_buffer.errorCount());
+            tip_line.noteTool(self, tool.name, result.content, result.is_error);
             // A Blender tool refused for want of Blender: the person's
             // card comes up, since only they can set it up.
             if (result.is_error and blender_card_mod.mentionsMissingBlender(result.content) and !self.blender_card.open) self.openBlenderCard();
@@ -242,10 +245,12 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             if (cost) |value| self.session_cost_usd += value;
             if (tokens) |value| self.session_tokens +|= value;
             var caption_buffer: [96]u8 = undefined;
+            const duration_ms = if (result.duration_ms > 0) result.duration_ms else self.measuredTurnMs();
+            tip_line.noteEnd(self, duration_ms);
             const caption = turn_summary.caption(&caption_buffer, .{
                 .cost_usd = cost,
                 .reports_cost = caps.reports_cost,
-                .duration_ms = if (result.duration_ms > 0) result.duration_ms else self.measuredTurnMs(),
+                .duration_ms = duration_ms,
                 .tools = self.turn_facts.tools,
                 .tokens = tokens,
             });
@@ -275,6 +280,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             try self.closeStream();
             // A turn the fresh session was sent again is still running.
             const resent = agent.resume_fallback and agent.resent_turns;
+            // Nobody is left to use what Blender makes for it.
+            if (!resent) _ = self.session.blender_jobs.stop(self.session);
             self.busy = self.busy and resent;
             self.plan_turn = self.plan_turn and resent;
             self.announced = false;
@@ -812,9 +819,9 @@ pub fn toolWindowKey(tool_use_id: []const u8) u64 {
 }
 
 /// The CLI's own tools that write only the one file their input names:
-/// Claude Code's, and Gemini's `write_file` and `replace` under the names
-/// its adapter gives them. Codex's `apply_patch` is not one: its start can
-/// name fewer files than it writes.
+/// Claude Code's, and those of Gemini and Antigravity under the names their
+/// adapters give them. Codex's `apply_patch` is not one: its start can name
+/// fewer files than it writes.
 const one_file_writers = [_][]const u8{ "Write", "Edit", "MultiEdit", "NotebookEdit" };
 
 /// **The edit trail's window for one of the CLI's tool calls** (docs/HISTORY.md

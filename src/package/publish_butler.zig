@@ -53,6 +53,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const butler_install = @import("butler_install.zig");
+const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
@@ -372,7 +373,7 @@ pub const Running = struct {
         // directory for what it runs (`util/program_path.zig`).
         var environ = try program_path.childEnviron(allocator);
         defer if (environ) |*map| map.deinit();
-        var child = std.process.spawn(self.io, .{
+        var child = child_run.start(self.io, .{
             .argv = argv,
             .environ_map = if (environ) |*map| map else null,
             .stdin = .ignore,

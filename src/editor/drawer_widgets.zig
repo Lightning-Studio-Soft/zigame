@@ -566,6 +566,10 @@ pub const FieldOpts = struct {
     /// on focus and clip on the way. `numberField` fills this in; a field with
     /// a unit would put the unit in it too.
     min_text: []const u8 = "",
+    /// **Take what the row has left, however long the text or the hint is**: the
+    /// field asks for `field_min_width` alone, so a button after it keeps its
+    /// place (the console's line and its Watch).
+    gives_way: bool = false,
     /// **Re-spell this number to fit the box, instead of growing the box.**
     ///
     /// The other half of the same ruling, for the one control that CANNOT
@@ -727,6 +731,9 @@ pub fn textFieldEx(
         options.expand = .none;
         options.min_size_content = .{ .w = snapped, .h = content_h };
         options.max_size_content = .{ .w = snapped, .h = content_h };
+    } else if (opts.gives_way) {
+        options.min_size_content = .{ .w = field_min_width, .h = content_h };
+        options.max_size_content = .{ .w = field_min_width, .h = content_h };
     } else {
         options.min_size_content = .{ .w = @max(field_min_width, text_floor), .h = content_h };
         options.max_size_content = .{ .w = dvui.max_float_safe, .h = content_h };

@@ -99,6 +99,7 @@
           "resolution": 12,
           "detail": 6,
           "lod_distance": 1.5,
+          "seamless": true,
           "material": "ground",
           "cast_shadows": true,
           "receive_shadows": true,
@@ -252,13 +253,18 @@
           ]
         },
         "Screens": {
-          "pause_screen": "",
+          "pause_screen": "pause",
           "pause_action": "pause",
           "screens": [
             {
               "name": "hud",
               "path": "ui/hud.json",
               "show_on_start": true
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
             }
           ]
         }

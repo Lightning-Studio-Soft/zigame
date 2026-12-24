@@ -44,6 +44,8 @@ pub const TargetKind = enum {
     /// `next`, `current`, or empty to continue (docs/PROJECT_FORMAT.md ->
     /// "Levels and progression").
     level,
+    /// A context of the input map (`input.contexts` in `project.json`).
+    context,
 };
 
 /// What `target` is for this action.
@@ -62,14 +64,18 @@ pub fn targetKind(action: Action) TargetKind {
         .enable, .disable => .component,
         .save_game, .load_game => .slot,
         .show_screen, .hide_screen, .toggle_screen, .quit_game => .screen,
-        .rumble, .complete_level, .leave_level, .leave_game => .none,
+        .rumble, .pad_light, .complete_level, .leave_level, .leave_game => .none,
         .start_level => .level,
         .host_game, .join_game => .event_name,
+        .enter_context, .leave_context => .context,
+        // A name of the project's own, typed like an event's.
+        .cue => .event_name,
     };
 }
 
 /// The label the target row shows, in the words of the action above it.
 pub fn targetLabel(action: Action) []const u8 {
+    if (action == .cue) return "Cue";
     return switch (targetKind(action)) {
         .entity => "Entity",
         .variable => "Variable",
@@ -80,6 +86,7 @@ pub fn targetLabel(action: Action) []const u8 {
         .screen => "Screen",
         .event_name => "Event",
         .level => "Level",
+        .context => "Context",
         .none => "Target",
     };
 }
@@ -101,9 +108,13 @@ pub fn valueKind(action: Action) ValueKind {
         .start_level, .complete_level, .leave_level, .leave_game => .none,
         .add_to_variable, .play_sound, .emit_event => .number,
         // `low, high, seconds` is up to three numbers, so it is typed as text.
-        .set_variable, .set_field, .show_text, .rumble, .host_game, .join_game => .text,
+        .set_variable, .set_field, .show_text, .rumble, .pad_light, .host_game, .join_game => .text,
+        // The player, 1 when empty.
+        .enter_context, .leave_context => .number,
         // The mode: empty or replace, additive, unload, swap.
         .load_scene => .text,
+        // Whom it is about: empty (this entity) or other.
+        .cue => .text,
     };
 }
 
@@ -115,7 +126,10 @@ pub fn valueLabel(action: Action) []const u8 {
         .emit_event => "Number",
         .show_text => "Text",
         .rumble => "Strength",
+        .pad_light => "Colour",
         .load_scene => "Mode",
+        .enter_context, .leave_context => "Player",
+        .cue => "About",
         else => "Value",
     };
 }
@@ -125,6 +139,9 @@ pub fn valueLabel(action: Action) []const u8 {
 pub fn valuePlaceholder(action: Action) []const u8 {
     return switch (action) {
         .load_scene => "replace (or additive, unload, swap)",
+        .pad_light => "#ff3300, 0.3 (empty: its own)",
+        .enter_context, .leave_context => "(whose event it is)",
+        .cue => "this entity (or other)",
         else => "",
     };
 }
@@ -154,12 +171,16 @@ pub fn actionLabel(action: Action) []const u8 {
         .toggle_screen => "toggle screen",
         .quit_game => "quit game",
         .rumble => "rumble",
+        .pad_light => "light the controller",
         .start_level => "start level",
         .complete_level => "complete level",
         .leave_level => "leave level",
         .host_game => "host game",
         .join_game => "join game",
         .leave_game => "leave game",
+        .enter_context => "enter context",
+        .leave_context => "leave context",
+        .cue => "play cue",
     };
 }
 
@@ -204,8 +225,9 @@ pub fn targetPlaceholder(action: Action) []const u8 {
         .screen => "pause",
         .event_name => "gate:reached",
         .level => "next",
+        .context => "driving",
         // `rumble` shakes player 1's pad; the level actions act on the level
         // being played.
-        .none => if (action == .rumble) "(player 1)" else "(this level)",
+        .none => if (action == .rumble or action == .pad_light) "(player 1)" else "(this level)",
     };
 }

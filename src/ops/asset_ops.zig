@@ -42,8 +42,10 @@ const components = @import("../components/mod.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const art_style_ops = @import("art_style_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
+const scene_file_ops = @import("scene_file_ops.zig");
 const gltf = @import("../assets/gltf.zig");
 const import_settings = @import("../assets/import_settings.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
 const asset_usage = @import("../assets/usage.zig");
 const asset_path_mod = @import("../assets/asset_path.zig");
 const material_file_mod = @import("../assets/material_file.zig");
@@ -768,6 +770,7 @@ pub fn opImportAsset(ctx: *anyopaque, allocator: Allocator, request: api.ImportA
     while (left_out.next()) |line| try appendWarning(allocator, &warnings, "{s}", .{line});
     if (kind == .texture) {
         if (import_mod.turnNote(bytes)) |note| try appendWarning(allocator, &warnings, "{s}", .{note});
+        if (mip_chain.TooBig.of(inspected.width, inspected.height)) |big| try appendWarning(allocator, &warnings, "{f}", .{big});
     }
     if (kind == .texture and !placement.deduplicated) {
         var image = picture.decode(self.allocator, bytes) catch null;
@@ -1160,9 +1163,6 @@ pub fn freeImportResult(allocator: Allocator, result: api.ImportResult) void {
 /// The `listAssets` op: `Session.ops()` calls it through the vtable.
 pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.AssetSummary {
     const self = from(ctx);
-    var index = try asset_usage.ReferenceIndex.build(self.allocator, &self.project);
-    defer index.deinit();
-
     var names: std.ArrayList([]u8) = .empty;
     defer {
         for (names.items) |name| self.allocator.free(name);
@@ -1170,6 +1170,12 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
     }
     try asset_usage.listFiles(self.allocator, &self.project, asset_path_mod.assets_dir, "", &names);
     std.mem.sort([]u8, names.items, {}, lessThanPath);
+    var scanned: std.heap.ArenaAllocator = .init(self.allocator);
+    defer scanned.deinit();
+    // Nothing brings back what is deleted by this list, so what a scene's
+    // file says counts beside the scene as it is open.
+    const open = try scene_file_ops.openScenes(self, scanned.allocator(), true);
+    const uses = try asset_usage.usesOf(scanned.allocator(), &self.project, open, names.items);
     // Where each came from (`credits.json`); a broken one credits nothing
     // here and is `check`'s to report.
     var credit_diag = credits_mod.Diag{};
@@ -1184,7 +1190,7 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
         for (list.items) |summary| freeAssetSummary(allocator, summary);
         list.deinit(allocator);
     }
-    for (names.items) |name| {
+    for (names.items, uses) |name, *use| {
         // A sidecar is reported as a property of its asset, never as one
         // (the import settings, and a made file's recipe).
         if (import_settings.isSidecar(name) or sound_recipe.isRecipe(name)) continue;
@@ -1197,6 +1203,8 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
         errdefer allocator.free(source);
         const owned = try allocator.dupe(u8, name);
         errdefer allocator.free(owned);
+        const used_in = if (use.times == 0) "" else try std.fmt.allocPrint(allocator, "{f}", .{use.place});
+        errdefer allocator.free(used_in);
         const sidecar = import_settings.sidecarPath(self.allocator, name) catch null;
         defer if (sidecar) |path| self.allocator.free(path);
         try list.append(allocator, .{
@@ -1213,7 +1221,9 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
             else
                 .other,
             .bytes = fileSize(self, name),
-            .used_by = index.get(name),
+            .used_by = use.times,
+            .may_be_used = use.mayBe(),
+            .used_in = used_in,
             .has_settings = if (sidecar) |path| self.project.exists(path) else false,
             .made = hasRecipe(self, name),
         });
@@ -1251,6 +1261,7 @@ fn freeAssetSummary(allocator: Allocator, summary: api.AssetSummary) void {
     allocator.free(summary.license);
     allocator.free(summary.author);
     allocator.free(summary.source);
+    allocator.free(summary.used_in);
 }
 
 /// The `removeAsset` op: `Session.ops()` calls it through the vtable.
@@ -1263,11 +1274,12 @@ pub fn opRemoveAsset(ctx: *anyopaque, request: api.RemoveAssetRequest) api.Error
     if (!self.project.exists(canonical)) return opsFail("asset rm: no such asset", canonical, error.NotFound);
 
     if (!request.force) {
-        var index = try asset_usage.ReferenceIndex.build(self.allocator, &self.project);
-        defer index.deinit();
-        const users = index.get(canonical);
-        if (users > 0) {
-            ops_log.err("asset rm: {s} is used by {d} file(s); pass --force to delete it anyway", .{ canonical, users });
+        var scanned: std.heap.ArenaAllocator = .init(self.allocator);
+        defer scanned.deinit();
+        const open = try scene_file_ops.openScenes(self, scanned.allocator(), true);
+        const use = (try asset_usage.usesOf(scanned.allocator(), &self.project, open, &.{canonical}))[0];
+        if (use.times > 0) {
+            ops_log.err("asset rm: {s} {s}; pass --force to delete it anyway", .{ canonical, try use.says(scanned.allocator()) });
             return error.InvalidField;
         }
     }
@@ -1293,17 +1305,27 @@ pub fn opRemoveAsset(ctx: *anyopaque, request: api.RemoveAssetRequest) api.Error
         } else |_| {}
     }
     if (self.renderer) |live| live.invalidateAsset(canonical);
-    // The file's own credit goes with it (a folder's stays for the rest).
-    var credit_diag = credits_mod.Diag{};
-    if (credits_mod.read(self.allocator, &self.project, &credit_diag)) |read_credits| {
-        var credits = read_credits;
+    if (creditsWithout(self, canonical)) |without| {
+        var credits = without;
         defer credits.deinit();
-        if (credits.remove(canonical)) credits_mod.write(self.allocator, &self.project, &credits) catch {};
-    } else |_| {}
+        credits_mod.write(self.allocator, &self.project, &credits) catch {};
+    }
     ops_log.info("deleted {s}", .{canonical});
+}
+
+/// The project's credits without the file `path`'s own (a folder's stays for the
+/// rest of it), to write once it is gone; null when it has none. The caller
+/// `deinit`s them.
+pub fn creditsWithout(self: *Session, path: []const u8) ?credits_mod.Credits {
+    var diag = credits_mod.Diag{};
+    var credits = credits_mod.read(self.allocator, &self.project, &diag) catch return null;
+    if (credits.remove(path)) return credits;
+    credits.deinit();
+    return null;
 }
 
 test {
     _ = @import("asset_kit_ops_tests.zig");
+    _ = @import("file_use_doors_tests.zig");
     _ = @import("packed_import_tests.zig");
 }

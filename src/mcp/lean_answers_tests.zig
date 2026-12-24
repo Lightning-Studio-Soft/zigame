@@ -18,6 +18,9 @@ const ops_mod = @import("../ops/ops.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const art_styles = @import("../project/art_styles.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const frame_report_fixture = @import("../ops/frame_report_fixture.zig");
+const perf_mod = @import("../harness/perf.zig");
+const lag_comp = @import("../net/lag_comp.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -32,10 +35,10 @@ test {
 
 /// One component's schema, asked for by name, may pass the ceiling: it is
 /// the component's whole contract, the agent asks for it once to set its
-/// fields, and the largest of the built-ins (`Material`, 49 fields in ~10.1k
+/// fields, and the largest of the built-ins (`Material`, 59 fields in ~12.1k
 /// characters minified with its derived titles dropped) is bounded by the
 /// registry, not by what a game holds. Everything else stays under 4,000.
-const schema_ceiling: usize = 10_500;
+const schema_ceiling: usize = 12_500;
 
 const Reply = struct {
     text: []const u8,
@@ -80,29 +83,32 @@ const Fixture = struct {
         return std.fs.path.join(self.arena(), &.{ parent, name });
     }
 
-    /// The tool as the agent calls it: through the mailbox's ops.
     fn call(self: *Fixture, tool: []const u8, arguments_json: []const u8) !Reply {
-        const scratch = self.arena();
-        const arguments = try std.json.parseFromSliceLeaky(std.json.Value, scratch, arguments_json, .{});
-        var document: std.Io.Writer.Allocating = .init(scratch);
-        var out: std.json.Stringify = .{ .writer = &document.writer };
-        var problem: []const u8 = "";
-        const ctx: tools.Context = .{ .arena = scratch, .io = std.testing.io, .ops = self.session.agentOps(), .project_dir = self.root };
-        tools.call(ctx, tool, arguments.object, &out, &problem) catch |err| {
-            std.debug.print("{s} {s}: {s} ({s})\n", .{ tool, arguments_json, @errorName(err), problem });
-            return err;
-        };
-        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, document.written(), .{});
-        const content = parsed.object.get("content").?.array.items;
-        // A failed chunk's words come first; the answer is the last block.
-        const text = content[content.len - 1].object.get("text").?.string;
-        return .{ .text = text, .failed = parsed.object.get("isError") != null };
+        return callOn(self.session, self.root, self.arena(), tool, arguments_json);
     }
 
     fn json(self: *Fixture, text: []const u8) !std.json.ObjectMap {
         return (try std.json.parseFromSliceLeaky(std.json.Value, self.arena(), text, .{})).object;
     }
 };
+
+/// The tool as the agent calls it: through the mailbox's ops.
+fn callOn(session: *ops_mod.Session, root: []const u8, scratch: std.mem.Allocator, tool: []const u8, arguments_json: []const u8) !Reply {
+    const arguments = try std.json.parseFromSliceLeaky(std.json.Value, scratch, arguments_json, .{});
+    var document: std.Io.Writer.Allocating = .init(scratch);
+    var out: std.json.Stringify = .{ .writer = &document.writer };
+    var problem: []const u8 = "";
+    const ctx: tools.Context = .{ .arena = scratch, .io = std.testing.io, .ops = session.agentOps(), .project_dir = root };
+    tools.call(ctx, tool, arguments.object, &out, &problem) catch |err| {
+        std.debug.print("{s} {s}: {s} ({s})\n", .{ tool, arguments_json, @errorName(err), problem });
+        return err;
+    };
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, document.written(), .{});
+    const content = parsed.object.get("content").?.array.items;
+    // A failed chunk's words come first; the answer is the last block.
+    const text = content[content.len - 1].object.get("text").?.string;
+    return .{ .text = text, .failed = parsed.object.get("isError") != null };
+}
 
 /// The default answer is under `ceiling` characters (what the model reads).
 fn holdsBudget(tool: []const u8, text: []const u8, ceiling: usize) !void {
@@ -424,7 +430,7 @@ test "get_schema answers eight components within the ceiling, each field with it
     const material = try fixture.call("get_schema", "{\"component\":\"Material\"}");
     try holdsBudget("get_schema Material", material.text, answer_budget.ceiling);
     const spelled = try fixture.call("get_schema", "{\"component\":\"Material\",\"detail\":true}");
-    try holdsBudget("get_schema Material, detail", spelled.text, 8_500);
+    try holdsBudget("get_schema Material, detail", spelled.text, 9_500);
     std.debug.print("\nMaterial: {d} characters, {d} in full\n", .{ material.text.len, spelled.text.len });
     for ([_][]const u8{ "\n roughness ", "\n occlusion_texture ", "\n clearcoat ", "\n transmission ", "\n iridescence_thickness " }) |field| try expect(contains(material.text, field));
 
@@ -698,8 +704,10 @@ test "upgrade_report answers the worst differences of a long report within the c
             try changed.append(scratch, .{ .path = scene, .how = .modified });
         }
         const steps = [_]upgrade.Step{.{ .from = "1.0.0", .to = "1.2.0", .changed = changed.items }};
+        // And ten changes the project was kept from, each a long sentence twice.
+        const kept: [10]upgrade.Kept = @splat(.{ .name = "slow_doors", .title = "A door opens slowly, and says so before it does", .since = "1.1.0", .now = said.items, .before = said.items });
         const state: upgrade_ops.State = .{ .project = fixture.root, .from = "1.0.0", .to = "1.2.0", .steps = &steps };
-        const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items };
+        const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items, .kept = &kept };
         for ([_]struct { []const u8, []const u8 }{
             .{ upgrade_ops.state_file, try std.json.Stringify.valueAlloc(scratch, state, .{}) },
             .{ upgrade_ops.report_file, try std.json.Stringify.valueAlloc(scratch, report, .{}) },
@@ -716,12 +724,45 @@ test "upgrade_report answers the worst differences of a long report within the c
         // The worst comes first, and the answer says how to read the rest.
         try expect(contains(lean.text, "\"name\": \"jumps\""));
         try expect(contains(lean.text, "detail: true"));
+        try expectEqual(3, rows(answer.get("report").?.object, "kept").len);
 
         const whole = try fixture.json((try fixture.call("upgrade_report", "{\"detail\":true}")).text);
         const all = whole.get("report").?.object;
         try expectEqual(81, rows(all, "differences").len);
         try expectEqual(80, rows(all, "fixed").len);
+        try expectEqual(10, rows(all, "kept").len);
     }
+}
+
+test "check_saves answers what 30 samples lost within the ceiling, the ones that do not load whole first, and all of it on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const scratch = fixture.arena();
+    // A save of a game that is gone but for its name: 40 entities, each with a
+    // component of its own that this one has not, and a scene it has not.
+    var entities: std.ArrayList(u8) = .empty;
+    for (0..40) |index| try entities.appendSlice(scratch, try std.fmt.allocPrint(scratch, "{s}{{ \"id\": {d}, \"key\": \"\", \"name\": \"Somebody the player met {d}\", \"parent\": null, \"components\": {{ \"Weather{d}\": {{}}, \"Persist\": {{ \"key\": \"\", \"active\": true }} }} }}", .{ if (index == 0) "" else ", ", index + 1, index, index }));
+    const whole = "{ \"zigame_save\": 1, \"scene\": \"\", \"variables\": null, \"entities\": [] }";
+    const lossy = try std.fmt.allocPrint(scratch, "{{ \"zigame_save\": 1, \"scene\": \"scenes/gone.json\", \"variables\": null, \"entities\": [{s}] }}", .{entities.items});
+    const folder = try std.fs.path.join(scratch, &.{ fixture.root, "tests", "saves" });
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, folder);
+    for (0..30) |index| {
+        const path = try std.fs.path.join(scratch, &.{ folder, try std.fmt.allocPrint(scratch, "v{d:0>2}.json", .{index}) });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = if (index % 6 == 5) lossy else whole });
+    }
+
+    const lean = try fixture.call("check_saves", "{}");
+    try holdsBudget("check_saves", lean.text, answer_budget.ceiling);
+    const answer = try fixture.json(lean.text);
+    try expectEqual(5, integer(answer, "not_whole"));
+    try expect(contains(rows(answer, "samples")[0].object.get("file").?.string, "v05"));
+    try expect(contains(lean.text, "`detail` true"));
+
+    const all = try fixture.json((try fixture.call("check_saves", "{\"detail\":true}")).text);
+    try expectEqual(30, rows(all, "samples").len);
+    try expectEqual(41, rows(rows(all, "samples")[5].object, "lost").len);
+    const one = try fixture.json((try fixture.call("check_saves", "{\"name\":\"v05\",\"detail\":true}")).text);
+    try expectEqual(1, rows(one, "samples").len);
 }
 
 test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every row through a filter or detail" {
@@ -755,4 +796,340 @@ test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every
     try expectEqual(@as(i64, 4), integer(one, "matched"));
     const feet = try fixture.json((try fixture.call("limb_stats", "{\"filter\":\"foot\"}")).text);
     try expectEqual(@as(i64, 80), integer(feet, "matched"));
+}
+
+test "who_is_told and judged_shots answer a match of sixteen within the ceiling, and a longer list on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    try fixture.session.project.setManifestKey(allocator, "net", "{\"relevance\":30,\"fair_hits\":true}");
+    const ops = fixture.session.ops();
+    for (0..16) |index| {
+        const arena = fixture.arena();
+        _ = try ops.spawn(.{
+            .name = try std.fmt.allocPrint(arena, "Player number {d}", .{index + 1}),
+            .components_json = try std.fmt.allocPrint(arena, "{{\"Transform\":{{\"position\":[{d},0,0]}},\"PlayerSlot\":{{\"slot\":{d}}},\"Replicated\":{{}}}}", .{ index * 12, index + 1 }),
+        });
+    }
+    for (0..60) |index| {
+        const arena = fixture.arena();
+        _ = try ops.spawn(.{
+            .name = try std.fmt.allocPrint(arena, "Treasure chest {d}", .{index + 1}),
+            .components_json = try std.fmt.allocPrint(arena, "{{\"Transform\":{{\"position\":[{d},0,3]}},\"Replicated\":{{\"audience\":\"{s}\"}}}}", .{ index * 3, if (index % 2 == 0) "everyone" else "owner" }),
+        });
+    }
+    const lean = try fixture.call("who_is_told", "{}");
+    try expect(!lean.failed);
+    try holdsBudget("who_is_told", lean.text, answer_budget.ceiling);
+    try expect(contains(lean.text, "player 16, Player number 16: told of "));
+    try expect(contains(lean.text, " more are kept from someone"));
+    const everything = try fixture.call("who_is_told", "{\"max\":500}");
+    try expect(everything.text.len > answer_budget.ceiling);
+    try expect(contains(everything.text, "Treasure chest 60 ("));
+    try expect(!contains(everything.text, " more are kept from someone"));
+
+    const shots = &fixture.session.actions.shots;
+    const target = fixture.session.findEntityByName("Player number 9").?;
+    const seen = lag_comp.Pose{ .entity = target, .slot = 9, .centre = .{ -1234.5, 10.25, 987.5 }, .rotation = .{ 0, 0, 0, 1 }, .shape = .{ .sphere = 0.5 }, .trigger = false };
+    var stood = seen;
+    stood.centre[0] = -1230.5;
+    for (0..32) |index| shots.note(.{
+        .tick = 100_000 + index * 40,
+        .slot = 16,
+        .kind = .projectile,
+        .verdict = .looked_back,
+        .target = target,
+        .birth = fixture.session.world.entity_table.birth(target),
+        .lag = 140,
+        .from = .{ -1234.5, 10.25, 987.5 },
+        .to = .{ -1234.5, 10.25, 987.5 },
+        .then = seen,
+        .now = stood,
+    });
+    const blows = try fixture.call("judged_shots", "{}");
+    try expect(!blows.failed);
+    try holdsBudget("judged_shots", blows.text, answer_budget.ceiling);
+    try expect(contains(blows.text, "Player number 9"));
+    try expect((try fixture.call("judged_shots", "{\"max\":32}")).text.len > blows.text.len);
+}
+
+/// Six slow scripts on forty entities, four lamps with shadows, twenty crates
+/// and a dear texture: more to say than any answer has room for.
+fn buildSlowGame(fixture: *frame_report_fixture.Fixture, scratch: std.mem.Allocator) !void {
+    for (0..6) |index| {
+        const path = try std.fmt.allocPrint(scratch, "scripts/enemies/behaviour_of_the_guard_{d}.lua", .{index});
+        const source = try std.fmt.allocPrint(scratch, "function on_update(self, dt)\n  local total = 0\n  for step = 1, {d} do total = total + step end\nend\n", .{20_000 + 5000 * index});
+        try fixture.write(path, source);
+        for (0..7) |copy| {
+            const name = try std.fmt.allocPrint(scratch, "Guard of the northern gate {d}", .{index * 7 + copy});
+            _ = try fixture.spawn(name, try std.fmt.allocPrint(scratch, "{{\"Transform\":{{}},\"Script\":{{\"path\":\"{s}\"}}}}", .{path}));
+        }
+    }
+    for (0..4) |index| {
+        const name = try std.fmt.allocPrint(scratch, "Street lamp by the harbour {d}", .{index});
+        _ = try fixture.spawn(name, "{\"Transform\":{},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}");
+    }
+    for (0..20) |index| {
+        const name = try std.fmt.allocPrint(scratch, "Crate in the warehouse {d}", .{index});
+        _ = try fixture.spawn(name, "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}");
+    }
+    _ = try fixture.spawn("Floor of the warehouse", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/textures/floor_boards.png\"}}");
+    try fixture.save();
+}
+
+test "get_debug_draw and set_debug_draw answer every layer and every view there is within the ceiling" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    for ([_][2][]const u8{ .{ "get_debug_draw", "{}" }, .{ "set_debug_draw", "{\"only\":[\"all\"],\"view\":\"overdraw\"}" } }) |asked| {
+        const lean = try fixture.call(asked[0], asked[1]);
+        try holdsBudget(asked[0], lean.text, answer_budget.ceiling);
+        const answer = try fixture.json(lean.text);
+        try expectEqual(@import("../debug_draw/toggles.zig").layer_count, rows(answer, "layers").len);
+        try expectEqual(@import("../debug_draw/views.zig").View.all.len, rows(answer, "views").len);
+    }
+}
+
+test "get_perf tells a game that stutters so, with the frames it stopped at, and opens one of them" {
+    var fixture = try frame_report_fixture.Fixture.init();
+    defer fixture.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const scratch = arena_state.allocator();
+    // Slow in every fortieth frame, and in no other.
+    try fixture.write("scripts/enemies/behaviour_of_the_guard.lua",
+        \\local frame = 0
+        \\function on_update(self, dt)
+        \\  frame = frame + 1
+        \\  if frame % 40 ~= 0 then return end
+        \\  local total = 0
+        \\  for step = 1, 200000 + frame do total = total + step end
+        \\end
+        \\
+    );
+    _ = try fixture.spawn("Guard of the northern gate", "{\"Transform\":{},\"Script\":{\"path\":\"scripts/enemies/behaviour_of_the_guard.lua\"}}");
+    const session = fixture.session;
+    try session.ops().setPerfSettings("{\"budget_ms\":5}");
+    try session.keepFrames();
+    fixture.card.session = session;
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(400);
+
+    const lean = try callOn(session, fixture.root, scratch, "get_perf", "{}");
+    errdefer std.debug.print("\nget_perf answered {d} characters:\n{s}\n", .{ lean.text.len, lean.text });
+    try holdsBudget("get_perf", lean.text, answer_budget.ceiling);
+    const answer = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, lean.text, .{})).object;
+    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "It stutters: 10 times in the last "));
+    try expect(std.mem.startsWith(u8, answer.get("next").?.string, "Spread what scripts/enemies/behaviour_of_the_guard.lua did in that frame"));
+    try expect(!answer.get("over_budget").?.bool);
+    const hitches = answer.get("hitches").?.object;
+    try expectEqual(10, integer(hitches, "count"));
+    // The last was the longest by a hair, and five are enough to open one.
+    try expectEqual(5, rows(hitches, "worst_frames").len);
+    const whole = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try callOn(session, fixture.root, scratch, "get_perf", "{\"detail\":true}")).text, .{})).object;
+    try expectEqual(10, rows(whole.get("hitches").?.object, "worst").len);
+
+    const one = try callOn(session, fixture.root, scratch, "get_perf", "{\"frame\":79}");
+    try holdsBudget("get_perf", one.text, answer_budget.ceiling);
+    const opened = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, one.text, .{})).object;
+    try expect(std.mem.startsWith(u8, opened.get("why").?.string, "Frame 79, "));
+    try expect(std.mem.indexOf(u8, opened.get("why").?.string, "scripts/enemies/behaviour_of_the_guard.lua on Guard of the northern gate took ") != null);
+    try expectEqual(1, rows(opened.get("tables").?.object, "cpu").len);
+    try expect(!opened.contains("playing"));
+    // One that is not kept is refused with what is. A test build prints an op's
+    // error line and does not keep it, so the line that a real build keeps is
+    // put there from the same words.
+    const line = try std.fmt.allocPrint(scratch, @import("../ops/frame_history_ops.zig").not_kept, .{ 4000, 400 });
+    try expect(line.len <= log_buffer.max_line_len);
+    log_buffer.push(.err, line);
+    const gone = try callOn(session, fixture.root, scratch, "get_perf", "{\"frame\":4000}");
+    try expect(gone.failed);
+    try expect(contains(gone.text, "frame 4000 is not kept"));
+    try expect(contains(gone.text, "in a run"));
+}
+
+test "get_perf stays inside its budget with every warning a long play leaves and with many passes: the rest are a count" {
+    var fixture = try frame_report_fixture.Fixture.init();
+    defer fixture.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const scratch = arena_state.allocator();
+    try buildSlowGame(&fixture, scratch);
+    const session = fixture.session;
+    fixture.card.session = session;
+    fixture.card.small_passes = 20;
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(120);
+    session.perf.warning_count = 0;
+    for (0..perf_mod.max_warnings) |index| {
+        var warning: perf_mod.Warning = .{ .verdict = .{
+            .system = .render,
+            .over = 60,
+            .window = 60,
+            .frame_ms = 21.0 + 1.0 / 3.0,
+            .system_ms = 20.0 + 1.0 / 7.0,
+            .budget_ms = 16.6,
+            .frame = 1000 * (index + 1),
+        } };
+        warning.setName("The watchtower of the northern gate");
+        warning.setDetail("assets/models/buildings/northern_gate/watchtower.glb");
+        _ = session.perf.record(warning);
+    }
+
+    const lean = try callOn(session, fixture.root, scratch, "get_perf", "{}");
+    errdefer std.debug.print("\nget_perf answered {d} characters:\n{s}\n", .{ lean.text.len, lean.text });
+    try holdsBudget("get_perf", lean.text, answer_budget.ceiling);
+    const answer = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, lean.text, .{})).object;
+    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "Too slow: a frame takes "));
+    const told = rows(answer, "warnings");
+    try expect(told.len > 0);
+    try expectEqual(perf_mod.max_warnings, told.len + @as(usize, @intCast(integer(answer, "older_warnings"))));
+    try expectEqual(@as(i64, 1000 * perf_mod.max_warnings), integer(told[told.len - 1].object, "frame"));
+    // A pass of next to nothing gives way before a finding does.
+    try expectEqual(3, rows(answer, "findings").len);
+    const passes = rows(answer.get("gpu").?.object, "passes");
+    try expect(passes.len >= 3);
+    for ([_][]const u8{ "point_shadow", "main", "sun_shadow" }, passes[0..3]) |name, *pass| {
+        try std.testing.expectEqualStrings(name, pass.object.get("name").?.string);
+    }
+    try expectEqual(23, passes.len + @as(usize, @intCast(integer(answer, "cheaper_passes"))));
+    // No number has more than four digits behind the point.
+    var digits: usize = 0;
+    for (lean.text, 0..) |byte, index| {
+        digits = if (!std.ascii.isDigit(byte)) @intFromBool(byte == '.' and index > 0 and std.ascii.isDigit(lean.text[index - 1])) else if (digits > 0) digits + 1 else 0;
+        try expect(digits <= 5);
+    }
+
+    const whole = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try callOn(session, fixture.root, scratch, "get_perf", "{\"detail\":true}")).text, .{})).object;
+    try expectEqual(perf_mod.max_warnings, rows(whole, "warnings").len);
+    try expect(!whole.contains("older_warnings"));
+    try expectEqual(23, rows(whole.get("gpu").?.object, "passes").len);
+    try expect(!whole.contains("cheaper_passes"));
+}
+
+test "get_perf says why it is slow and what to do before any number, inside the budget, with every field it had" {
+    var fixture = try frame_report_fixture.Fixture.init();
+    defer fixture.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const scratch = arena_state.allocator();
+    try buildSlowGame(&fixture, scratch);
+    fixture.card.session = fixture.session;
+    try fixture.session.ops().setPlayState(.playing);
+    try fixture.session.ops().step(120);
+
+    const lean = try callOn(fixture.session, fixture.root, scratch, "get_perf", "{}");
+    errdefer std.debug.print("\nget_perf answered {d} characters:\n{s}\n", .{ lean.text.len, lean.text });
+    try expect(!lean.failed);
+    try holdsBudget("get_perf", lean.text, answer_budget.ceiling);
+    const answer = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, lean.text, .{})).object;
+    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "Too slow: a frame takes "));
+    try expect(answer.get("next").?.string.len > 20);
+    try std.testing.expectEqualStrings("why", answer.keys()[0]);
+    try std.testing.expectEqualStrings("next", answer.keys()[1]);
+    try expectEqual(3, rows(answer, "findings").len);
+    // What it answered before there was a report.
+    for ([_][]const u8{
+        "budget_ms",             "playing",  "frames",              "ms_per_frame",              "worst_frame_ms",    "last_frame_ms",    "window_frames",
+        "over_budget_frames",    "entities", "draw_calls",          "triangles",                 "crowd_meshes",      "crowd_lod_meshes", "crowd_cards",
+        "crowd_culled",          "gpu",      "crowd_occluded",      "memory_bytes",              "peak_memory_bytes", "memory",           "systems",
+        "allocations_per_frame", "warnings", "memory_budget_bytes", "memory_over_budget_frames",
+    }) |field| {
+        if (answer.contains(field)) continue;
+        std.debug.print("\nget_perf no longer answers \"{s}\"\n", .{field});
+        return error.FieldGone;
+    }
+    try expect(!answer.contains("tables"));
+    const whole = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try callOn(fixture.session, fixture.root, scratch, "get_perf", "{\"detail\":true}")).text, .{})).object;
+    try expect(rows(whole, "findings").len > 3);
+    try expect(rows(whole.get("tables").?.object, "cpu").len > 0);
+    try fixture.session.ops().setPlayState(.stopped);
+
+    // A run of it: the report alone, and as short.
+    defer fixture.card.leave();
+    const run = try callOn(fixture.session, fixture.root, scratch, "get_perf", "{\"frames\":70,\"width\":640,\"height\":360}");
+    try expect(!run.failed);
+    try holdsBudget("get_perf", run.text, answer_budget.ceiling);
+    const ran = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, run.text, .{})).object;
+    try expectEqual(70, integer(ran, "run_frames"));
+    try expectEqual(6, rows(ran, "findings").len);
+    try expect(!ran.contains("playing"));
+    const refused = try callOn(fixture.session, fixture.root, scratch, "get_perf", "{\"replay\":\"replays/none.replay\"}");
+    try expect(refused.failed);
+}
+
+/// Nine scripts that each keep what they make, twenty-four pictures and
+/// things of forty names: more to say than any answer has room for.
+fn buildFullGame(fixture: *frame_report_fixture.Fixture, scratch: std.mem.Allocator) !void {
+    for (0..9) |index| {
+        const path = try std.fmt.allocPrint(scratch, "scripts/enemies/behaviour_of_the_guard_{d}.lua", .{index});
+        const source = try std.fmt.allocPrint(scratch,
+            \\function on_update(self, dt)
+            \\  self.everything_it_has_seen = self.everything_it_has_seen or {{}}
+            \\  for step = 1, {d} do self.everything_it_has_seen[#self.everything_it_has_seen + 1] = {{ x = step, y = step }} end
+            \\end
+            \\
+        , .{80 + index});
+        try fixture.write(path, source);
+        const name = try std.fmt.allocPrint(scratch, "Guard of the northern gate {d}", .{index});
+        _ = try fixture.spawn(name, try std.fmt.allocPrint(scratch, "{{\"Transform\":{{}},\"Script\":{{\"path\":\"{s}\"}}}}", .{path}));
+    }
+    for (0..24) |index| {
+        const name = try std.fmt.allocPrint(scratch, "Floor of the warehouse {d}", .{index});
+        const picture = try std.fmt.allocPrint(scratch, "assets/textures/warehouse/floor_boards_of_the_hall_{d}.png", .{index});
+        _ = try fixture.spawn(name, try std.fmt.allocPrint(scratch, "{{\"Transform\":{{}},\"MeshRenderer\":{{\"mesh\":\"plane\",\"material\":\"white\"}},\"Material\":{{\"base_color_texture\":\"{s}\"}}}}", .{picture}));
+    }
+    for (0..40) |index| {
+        const name = try std.fmt.allocPrint(scratch, "{c}{c} crate in the warehouse", .{ 'A' + @as(u8, @intCast(index / 8)), 'a' + @as(u8, @intCast(index % 8)) });
+        _ = try fixture.spawn(name, "{\"Transform\":{}}");
+    }
+    try fixture.save();
+}
+
+test "get_perf with memory says what holds it and what to do before any number, inside the budget, and all of it on request" {
+    var fixture = try frame_report_fixture.Fixture.init();
+    defer fixture.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const scratch = arena_state.allocator();
+    try buildFullGame(&fixture, scratch);
+    fixture.card.session = fixture.session;
+    const session = fixture.session;
+    try session.ops().setPlayState(.playing);
+    var lean: Reply = undefined;
+    // What goes on growing takes three looks to tell.
+    for (0..3) |_| {
+        try session.ops().step(60);
+        fixture.card.spent_ns += 10 * std.time.ns_per_s;
+        lean = try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true}");
+    }
+    errdefer std.debug.print("\nget_perf answered {d} characters:\n{s}\n", .{ lean.text.len, lean.text });
+    try expect(!lean.failed);
+    try holdsBudget("get_perf", lean.text, answer_budget.ceiling);
+    const answer = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, lean.text, .{})).object;
+    try std.testing.expectEqualStrings("why", answer.keys()[0]);
+    try std.testing.expectEqualStrings("next", answer.keys()[1]);
+    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "It grew the whole time, by "));
+    try expect(contains(answer.get("why").?.string, "The script scripts/enemies/behaviour_of_the_guard_8.lua on Guard of the northern gate 8 keeps "));
+    try expect(std.mem.startsWith(u8, answer.get("next").?.string, "If `self.everything_it_has_seen` should have stopped growing by now, take out of it what is not needed any more, in scripts/enemies/behaviour_of_the_guard_8.lua."));
+    try expect(answer.get("grew_at_every_look").?.bool and !answer.get("over_budget").?.bool);
+    try expect(rows(answer, "kinds").len > 3);
+    const told: i64 = @intCast(rows(answer, "files").len);
+    try expectEqual(9 + 24, told + integer(answer, "more_files"));
+
+    const whole = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"detail\":true}")).text, .{})).object;
+    try expectEqual(9 + 24, rows(whole, "files").len);
+    try expect(!whole.contains("more_files"));
+    const fresh = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"from_here\":true}")).text, .{})).object;
+    try expect(!fresh.contains("compared_over_seconds") and !fresh.contains("grew"));
+    try session.ops().setPlayState(.stopped);
+
+    // A run of it is as short.
+    defer fixture.card.leave();
+    const run = try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"frames\":300,\"width\":640,\"height\":360}");
+    try expect(!run.failed);
+    try holdsBudget("get_perf", run.text, answer_budget.ceiling);
+    try expect(contains(run.text, "\"grew_at_every_look\":true"));
+    try expect((try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"replay\":\"replays/none.replay\"}")).failed);
+    log_buffer.push(.err, "perf: at most 36000 frames");
+    const long = try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"frames\":40000}");
+    try expect(long.failed and contains(long.text, "at most 36000 frames"));
 }

@@ -6,15 +6,25 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const reactions_mod = @import("../components/reactions.zig");
+const variables_mod = @import("../components/variables.zig");
+const environment_mod = @import("../components/environment.zig");
 const save_mod = @import("../save/save.zig");
+const sample = @import("../save/sample.zig");
 const save_paths = @import("../save/paths.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
+const behaviour = @import("../project/behaviour.zig");
 const manifest_engine_version = @import("../project/manifest.zig").engine_version;
 const project_mod = @import("../project/project.zig");
+const newer_file = @import("../project/newer_file.zig");
+const files_mod = @import("../project/upgrade_files.zig");
+const scratch_dir = @import("../util/scratch_dir.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
 pub const max_slot_len = save_mod.max_slot_len;
+/// What a `scratchFolder` is called before its time.
+const scratch_kind = "saves";
 
 const Session = ops_mod.Session;
 
@@ -41,8 +51,9 @@ pub fn scriptSaveWrite(ctx: *anyopaque, slot: []const u8) bool {
 
 /// `zigame.save` reading a slot: defers until end-of-script-phase when called
 /// from inside a running Lua callback (so a load never tears down the world
-/// while scripts are iterating), or runs immediately otherwise. False when the
-/// slot name is invalid or the file does not exist.
+/// while scripts are iterating) and to the end of an agent's chunk (so one that
+/// fails has loaded nothing, `run_lua_ops.run`), or runs immediately otherwise.
+/// False when the slot name is invalid or the file does not exist.
 pub fn scriptSaveRead(ctx: *anyopaque, slot: []const u8) bool {
     const self = from(ctx);
     const path = savePath(self, self.allocator, slot) catch return false;
@@ -50,7 +61,7 @@ pub fn scriptSaveRead(ctx: *anyopaque, slot: []const u8) bool {
     const file = std.Io.Dir.cwd().openFile(self.io, path, .{}) catch return false;
     file.close(self.io);
     if (self.scripts) |scripts| {
-        if (scripts.current != null) {
+        if (scripts.current != null or scripts.writing_calls != null) {
             const len = @min(slot.len, save_mod.max_slot_len);
             @memcpy(self.pending_save_load[0..len], slot[0..len]);
             self.pending_save_load[len] = 0;
@@ -111,6 +122,7 @@ pub fn scriptSaveSlotAt(ctx: *anyopaque, index: usize, buffer: []u8) []const u8 
 /// the write door (`Project.resolveForWrite`), and a linked `saves/` is
 /// refused for reading and listing too.
 pub fn saveRoot(self: *Session, allocator: Allocator) api.Error![]u8 {
+    if (self.save_folder) |elsewhere| return allocator.dupe(u8, elsewhere);
     if (self.project.side_files) {
         return self.project.resolveForWrite(allocator, save_mod.dir_name) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -119,6 +131,36 @@ pub fn saveRoot(self: *Session, allocator: Allocator) api.Error![]u8 {
     }
     return save_paths.saveDir(allocator, self.project.manifest().name) orelse
         fail("save", "this machine names no home directory to save into", error.NotSupported);
+}
+
+/// **A folder for what a game saves while it is played for a test** (a replay,
+/// a check of the sample saves), for `Session.save_folder` of the session that
+/// plays it: under the project's `.zigame/`, and not made yet. The caller
+/// deletes it, and this one those of programs that were stopped before.
+pub fn scratchFolder(self: *Session, arena: Allocator) error{ OutOfMemory, PathEscapesProject }![]const u8 {
+    scratch_dir.clearLeft(self.io, try self.project.resolveForWrite(arena, ".zigame"), scratch_kind);
+    return self.project.resolveForWrite(arena, try std.fmt.allocPrint(arena, ".zigame/{s}", .{try scratch_dir.newName(arena, self.io, scratch_kind)}));
+}
+
+/// `scratchFolder` with the project's saved games in it, so the game finds what
+/// it would have found. Null when it cannot be made (`saves/` or `.zigame` is a
+/// link, the disk is full): the game is played all the same, and saves where it
+/// always does.
+pub fn scratchCopy(self: *Session, arena: Allocator) error{OutOfMemory}!?[]const u8 {
+    return copySaves(self, arena) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        log.warn("save: the project's saved games could not be copied ({s}), so what the game saves now goes to them", .{@errorName(err)});
+        return null;
+    };
+}
+
+fn copySaves(self: *Session, arena: Allocator) ![]const u8 {
+    const folder = try scratchFolder(self, arena);
+    const saves = try self.project.resolveForWrite(arena, save_mod.dir_name);
+    std.Io.Dir.cwd().access(self.io, saves, .{}) catch return folder;
+    errdefer files_mod.removeTree(self.io, folder);
+    try files_mod.copyTree(arena, self.io, saves, folder);
+    return folder;
 }
 
 /// `<save root>/<file_name>` (a slot's file or the progress file), refused
@@ -152,7 +194,26 @@ pub fn opSaveGame(ctx: *anyopaque, request: api.SaveGameRequest) api.Error!void 
     const self = from(ctx);
     const path = try savePath(self, self.allocator, request.slot);
     defer self.allocator.free(path);
+    if (newer_file.leaves(self.allocator, self.io, "save", .save, path, request.slot)) {
+        if (self.scripts) |scripts| scripts.state_refusal = .newer_save;
+        return error.NewerFile;
+    }
+    const text = try saveText(self);
+    defer self.allocator.free(text);
 
+    const cwd = std.Io.Dir.cwd();
+    if (std.fs.path.dirname(path)) |dir| {
+        cwd.createDirPath(self.io, dir) catch |err| return fail("save: create directory", @errorName(err), error.IoFailed);
+    }
+    cwd.writeFile(self.io, .{ .sub_path = path, .data = text }) catch |err|
+        return fail("save: write", @errorName(err), error.IoFailed);
+    self.saves_revision +%= 1;
+    self.event_log.recordFmt(.checkpoint, null, "", "{{\"save\":{f}}}", .{std.json.fmt(request.slot, .{})});
+    log.info("saved: {s} ({d} bytes)", .{ request.slot, text.len });
+}
+
+/// The game as it is now, as the text of a save. The session's allocator's.
+pub fn saveText(self: *Session) api.Error![]u8 {
     const script_states: ?[]u8 = if (self.scripts) |scripts|
         (scripts.exportPersistStatesJson(self.allocator) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -202,27 +263,17 @@ pub fn opSaveGame(ctx: *anyopaque, request: api.SaveGameRequest) api.Error!void 
         }
     }
 
-    const text = save_mod.writeWith(self.allocator, &self.world, &self.registry, .{
+    return save_mod.writeWith(self.allocator, &self.world, &self.registry, .{
         .engine = manifest_engine_version,
         .project = self.project.manifest().name,
+        .version = self.project.manifest().version orelse "",
         .scene = self.scene_path orelse "",
         .playtime = self.elapsed,
     }, .{
         .script_states_json = script_states,
         .procgen = procgen_list.items,
         .crowds_b64 = crowds_b64,
-    }) catch return error.OutOfMemory;
-    defer self.allocator.free(text);
-
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(path)) |dir| {
-        cwd.createDirPath(self.io, dir) catch |err| return fail("save: create directory", @errorName(err), error.IoFailed);
-    }
-    cwd.writeFile(self.io, .{ .sub_path = path, .data = text }) catch |err|
-        return fail("save: write", @errorName(err), error.IoFailed);
-    self.saves_revision +%= 1;
-    self.event_log.recordFmt(.checkpoint, null, "", "{{\"save\":{f}}}", .{std.json.fmt(request.slot, .{})});
-    log.info("saved: {s} ({d} bytes)", .{ request.slot, text.len });
+    });
 }
 
 /// `load_game`: put the saved state back onto the live world, switching scenes
@@ -239,8 +290,24 @@ pub fn opLoadGame(ctx: *anyopaque, slot: []const u8) api.Error!void {
     };
     defer self.allocator.free(text);
 
-    // If the save belongs to a different scene, switch to it first while
-    // preserving playing state.
+    try openSceneOf(self, text);
+    var restored = save_mod.RestoredExtras{ .allocator = self.allocator };
+    defer restored.deinit();
+    const applied = try putBack(self, slot, text, &restored, null);
+    try tellScripts(self, text, &restored);
+
+    self.event_log.recordFmt(.checkpoint, null, "", "{{\"load\":{f}}}", .{std.json.fmt(slot, .{})});
+    log.info("loaded: {s} ({d} entities restored, {d} created, {d} removed)", .{
+        slot,
+        applied.restored,
+        applied.created,
+        applied.removed,
+    });
+}
+
+/// **The first of a load's three steps**: if the save belongs to another
+/// scene, open that one, playing on if the game was.
+pub fn openSceneOf(self: *Session, text: []const u8) api.Error!void {
     const was_playing = self.play_state == .playing;
     if (save_mod.summarize(self.allocator, text)) |summary| {
         defer save_mod.freeSummary(self.allocator, summary);
@@ -256,27 +323,58 @@ pub fn opLoadGame(ctx: *anyopaque, slot: []const u8) api.Error!void {
             } else |_| {}
         }
     } else |_| {}
+}
 
-    var restored = save_mod.RestoredExtras{ .allocator = self.allocator };
-    defer restored.deinit();
-    const applied = save_mod.readWith(self.allocator, &self.world, &self.registry, text, &restored) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.UnsupportedVersion => return fail("load: written by a newer engine", slot, error.InvalidJson),
-        else => return fail("load: not a save this engine reads", slot, error.InvalidJson),
+/// Count the running world from where the save's positions are counted from (docs/PROCGEN.md ->
+/// "The floating origin"). A stopped one keeps the numbers its scenes' files have.
+fn moveToSavedOrigin(self: *Session, text: []const u8) void {
+    if (self.play_state == .stopped or floating_origin.placeOf(&self.world) == null) return;
+    const summary = save_mod.summarize(self.allocator, text) catch return;
+    defer save_mod.freeSummary(self.allocator, summary);
+    if (summary.origin) |place| procgen_ops.moveOriginTo(self, place);
+}
+
+/// **The second**: the saved state onto the live world, physics, the ground's
+/// edits, the crowds and every script's `self.state`. `slot` is what the log
+/// calls the save. What is left out is also told to `lost`.
+pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *save_mod.RestoredExtras, lost: ?*sample.Losses) api.Error!save_mod.Applied {
+    const way = behaviour.of(self.project.manifest());
+    const before = floating_origin.placeOf(&self.world);
+    if (way.saves_follow_origin) moveToSavedOrigin(self, text);
+    const applied = save_mod.readBy(self.allocator, &self.world, &self.registry, text, .{
+        .strict_keys = way.strict_save_keys,
+        .keep_new_variables = way.keep_new_variables,
+        .start = if (self.start_variables) |*start| &start.table else null,
+        .extras = restored,
+        .lost = lost,
+    }) catch |err| {
+        // A save that is refused leaves the world where it was.
+        if (before) |place| procgen_ops.moveOriginTo(self, place);
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnsupportedVersion => return newer_file.refused(self.allocator, "load", .save, slot, text),
+            else => return fail("load: not a save this engine reads", slot, error.InvalidJson),
+        }
     };
+    // The load may have made the entity the variables are on anew.
+    if (self.start_variables) |*start| start.owner = variables_mod.owner(&self.world) orelse start.owner;
     self.elapsed = @floatCast(applied.playtime);
+    // Nobody lived the hours between the two: they are no dawn and no dusk.
+    if (environment_mod.owner(&self.world)) |sky| self.world.getComponentMut(sky, environment_mod.Environment).?.sun_was = .unknown;
     // Reset physics so stale body positions/velocities from before load never persist.
     if (self.physics) |sim| sim.reset();
     self.procgen.bodies_stale = true;
 
     // Restore procgen edit logs if saved.
     if (restored.procgen.len > 0) {
+        for (restored.procgen) |entry| self.procgen.registry.leaveToHolders(restored.resolve(entry.entity));
         procgen_ops.sync(self);
         for (restored.procgen) |entry| {
             const live_ent = restored.resolve(entry.entity);
             if (self.procgen.registry.get(live_ent)) |inst| {
                 inst.world.resetEdits(entry.edits_json) catch |err| {
                     log.warn("load: procgen edits for entity {d} not restored ({s})", .{ live_ent, @errorName(err) });
+                    if (lost) |losses| try losses.tell(entry.entity, self.world.getName(live_ent), sample.ground_edits, @errorName(err));
                     continue;
                 };
                 inst.edits_dirty = true;
@@ -292,8 +390,9 @@ pub fn opLoadGame(ctx: *anyopaque, slot: []const u8) api.Error!void {
                 if (std.base64.standard.Decoder.decode(raw, encoded)) |_| {
                     self.crowds.sync(&self.world) catch {};
                     // By the ids the load gave the crowds, not the saved ones.
-                    self.crowds.restoreMapped(raw, &restored) catch |err| {
+                    self.crowds.restoreMapped(raw, restored) catch |err| {
                         log.warn("load: crowds not restored ({s})", .{@errorName(err)});
+                        if (lost) |losses| try losses.tellAll(sample.the_crowds, @errorName(err));
                     };
                 } else |_| {}
             } else |_| {}
@@ -304,26 +403,36 @@ pub fn opLoadGame(ctx: *anyopaque, slot: []const u8) api.Error!void {
     if (restored.script_states_json) |ss_json| {
         if (self.scripts) |scripts| {
             if (self.play_state == .playing) scripts.startPending();
-            // Only the ids the load moved, once each (the first mapping, as
-            // `resolve` answers): the importer walks this list per state.
-            var moved: std.ArrayList(save_mod.EntityMapping) = .empty;
-            defer moved.deinit(self.allocator);
-            var by_saved = restored.by_saved.iterator();
-            while (by_saved.next()) |entry| {
-                if (entry.key_ptr.* == entry.value_ptr.*) continue;
-                moved.append(self.allocator, .{ .saved = entry.key_ptr.*, .live = entry.value_ptr.* }) catch return error.OutOfMemory;
-            }
-            scripts.importPersistStatesJson(self.allocator, ss_json, moved.items);
+            const moved = try movedIds(self.allocator, restored);
+            defer self.allocator.free(moved);
+            scripts.importPersistStatesJson(self.allocator, ss_json, moved);
         }
     }
+    return applied;
+}
 
-    self.event_log.recordFmt(.checkpoint, null, "", "{{\"load\":{f}}}", .{std.json.fmt(slot, .{})});
-    log.info("loaded: {s} ({d} entities restored, {d} created, {d} removed)", .{
-        slot,
-        applied.restored,
-        applied.created,
-        applied.removed,
-    });
+/// **The third**: every script that asked with `zigame.save.on_load` hears
+/// what the save said. Nothing for a game that is not playing: it has no
+/// scripts yet.
+pub fn tellScripts(self: *Session, text: []const u8, restored: *const save_mod.RestoredExtras) api.Error!void {
+    const scripts = self.scripts orelse return;
+    if (self.play_state == .stopped) return;
+    const moved = try movedIds(self.allocator, restored);
+    defer self.allocator.free(moved);
+    scripts.saveLoaded(text, moved);
+}
+
+/// Only the ids a load moved, once each (the first mapping, as `resolve`
+/// answers): the importer walks this list per state. Caller frees.
+fn movedIds(allocator: Allocator, restored: *const save_mod.RestoredExtras) error{OutOfMemory}![]save_mod.EntityMapping {
+    var moved: std.ArrayList(save_mod.EntityMapping) = .empty;
+    errdefer moved.deinit(allocator);
+    var by_saved = restored.by_saved.iterator();
+    while (by_saved.next()) |entry| {
+        if (entry.key_ptr.* == entry.value_ptr.*) continue;
+        try moved.append(allocator, .{ .saved = entry.key_ptr.*, .live = entry.value_ptr.* });
+    }
+    return moved.toOwnedSlice(allocator);
 }
 
 /// `list_saves`: what the title screen's slot picker shows, **newest
@@ -384,13 +493,14 @@ pub fn opListSaves(ctx: *anyopaque, allocator: Allocator) api.Error![]api.SaveSu
             if (save_mod.summarize(allocator, text)) |header| {
                 defer allocator.free(header.engine);
                 defer allocator.free(header.project);
+                defer allocator.free(header.game_version);
                 summary.scene = header.scene;
                 summary.playtime = header.playtime;
                 summary.entities = header.entities;
                 summary.variables = header.variables;
             } else |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                summary.reason = try allocator.dupe(u8, @errorName(err));
+                summary.reason = try newer_file.reason(allocator, .save, text, @errorName(err));
             }
         } else |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -451,4 +561,8 @@ pub fn performRequestedSave(self: *Session, request: reactions_mod.SaveRequest) 
             log.warn("reaction: cannot save \"{s}\" ({s})", .{ request.slot, @errorName(err) });
         };
     }
+}
+
+test {
+    _ = @import("save_on_load_tests.zig");
 }

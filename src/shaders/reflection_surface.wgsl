@@ -39,31 +39,41 @@ fn reflection_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
 }
 
 /// `shade`'s first half again — the same discards, the same normal, the same
-/// roughness — and of its light only the reflection. `share` is how much of
-/// the surface's colour reaches the picture (a translucent one's alpha).
+/// roughness — and of its light only the reflection.
 fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let geometric_normal = normalize(in.world_normal);
-    let view_dir = normalize(scene.camera_pos - in.world_position);
     let maps = read_maps(in);
-    let albedo = in.material.xyz * maps.base.rgb;
+    var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
-    if (in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
-    if (faded_out(in.fade, in.clip_position.xy)) {
+    // ONE `discard`, as `shade_maps` has it.
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
+    if (cut_out || faded_out(in.fade, in.clip_position.xy)) {
         discard;
     }
 
-    let metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
-    let roughness = max(in.pbr.y * maps.surface.g, 0.04);
-    let normal = mapped_normal(in, geometric_normal, maps);
+    var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+    var roughness = max(in.pbr.y * maps.surface.g, 0.04);
+    var occlusion = maps.occlusion;
+    var normal = mapped_normal(in, geometric_normal, maps);
+    if (LIT_WEATHER) {
+        let out = env_weathered(in.world_position, geometric_normal, env_weather_share(in.pbr.w), Weathered(albedo, metallic, roughness, occlusion, normal, 0.0, 0.0));
+        albedo = out.albedo;
+        metallic = out.metallic;
+        roughness = out.roughness;
+        occlusion = out.occlusion;
+        normal = out.normal;
+    }
+    return reflection_of(in, albedo, select(1.0, saturate(alpha), translucent), metallic, roughness, normal, occlusion);
+}
+
+/// The reflection on a surface that is so at this pixel. `opacity` is how much
+/// of its colour reaches the picture: a translucent one's alpha.
+fn reflection_of(in: VertexOut, albedo: vec3<f32>, opacity: f32, metallic: f32, roughness: f32, normal: vec3<f32>, occlusion: f32) -> ReflectionSurface {
+    let view_dir = normalize(scene.camera_pos - in.world_position);
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
-    var share = maps.occlusion * (1.0 - fog_factor(in.world_position));
-    if (translucent) {
-        share = share * saturate(alpha);
-    }
+    let share = occlusion * (1.0 - fog_factor(in.world_position)) * air_through(in.world_position) * opacity;
 
     var weight: vec3<f32>;
     var replaced: vec3<f32>;

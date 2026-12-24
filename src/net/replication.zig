@@ -117,6 +117,14 @@ pub const Layout = struct {
         allocator.free(self.slots);
         self.* = undefined;
     }
+
+    /// Whether it sends anything of component `meta`, if only that it is there.
+    pub fn sends(self: *const Layout, meta: *const ComponentMeta) bool {
+        for (self.slots) |slot| {
+            if (slot.source != .velocity and slot.meta.type_id == meta.type_id) return true;
+        }
+        return false;
+    }
 };
 
 /// Why a `Replicated.fields` list does not describe anything.
@@ -174,12 +182,12 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
         };
         if (dot) |at| {
             const field_name = item[at + 1 ..];
-            if (meta.field(field_name) == null) {
+            const descriptor = meta.field(field_name) orelse {
                 if (problem) |out| out.* = item;
                 return error.UnknownField;
-            }
+            };
             if (entry.count == entry.names.len) return error.TooManySlots;
-            entry.names[entry.count] = field_name;
+            entry.names[entry.count] = descriptor.name;
             entry.count += 1;
         } else entry.all = true;
     }
@@ -460,7 +468,11 @@ fn readSlot(allocator: Allocator, slot: Slot, bytes: [*]const u8, value: *u64, t
     switch (slot.codec) {
         .boolean => value.* = @intFromBool(field_access.readBool(bytes, descriptor)),
         .integer => value.* = @bitCast(field_access.readInt(bytes, descriptor)),
-        .bounded => value.* = quantize.toBounded(field_access.readFloat(bytes, descriptor), descriptor.min, descriptor.max, slot.bits),
+        .bounded => {
+            var number = field_access.readFloat(bytes, descriptor);
+            if (!(number >= descriptor.min and number <= descriptor.max)) number = keptClock(slot, bytes) orelse number;
+            value.* = quantize.toBounded(number, descriptor.min, descriptor.max, slot.bits);
+        },
         .float32 => {
             const number: f32 = if (descriptor.field_type == .vec4) field_access.readLanes(bytes, descriptor)[slot.lane] else @floatCast(field_access.readFloat(bytes, descriptor));
             value.* = @as(u32, @bitCast(number));
@@ -606,6 +618,16 @@ pub const ApplyOptions = struct {
     /// Skip `Transform` slots (used when applying host-authoritative non-position
     /// state such as Health, Variables, or Animator onto a client-predicted owned entity).
     skip_transform: bool = false,
+    /// Leave alone the components it answers true for.
+    skip: ?*const fn (meta: *const ComponentMeta) bool = null,
+    /// What a component the record brings begins as; without one, or when it
+    /// answers null, its defaults.
+    start: ?Start = null,
+
+    pub const Start = struct {
+        ctx: *anyopaque,
+        call: *const fn (ctx: *anyopaque, entity: Entity, meta: *const ComponentMeta) ?[]const u8,
+    };
 };
 
 /// A slot's value as a float (a blendable codec's), for interpolation.
@@ -642,6 +664,85 @@ pub fn positionOf(layout: *const Layout, record: *const Record) ?[3]f32 {
     return out;
 }
 
+/// Where a record has its entity, in its parent's space: null for what the
+/// layout does not send.
+pub const Place = struct {
+    position: ?[3]f32 = null,
+    rotation: ?[4]f32 = null,
+};
+
+/// **Where `record` has its entity**, blended as `options` say.
+pub fn placeOf(layout: *const Layout, record: *const Record, options: ApplyOptions) Place {
+    var place = Place{ .position = positionOf(layout, record) };
+    if (options.toward) |toward| {
+        if (place.position) |*position| {
+            const other = positionOf(layout, toward).?;
+            for (position, other) |*lane, value| lane.* += (value - lane.*) * options.blend;
+        }
+    }
+    const slot = layout.rotation orelse return place;
+    place.rotation = quantize.unpackQuaternion(@truncate(record.values[slot]));
+    if (options.toward) |toward| place.rotation = nlerp(place.rotation.?, quantize.unpackQuaternion(@truncate(toward.values[slot])), options.blend);
+    return place;
+}
+
+/// **What `record` says of component `meta`**, written into `bytes`, a whole
+/// component: the fields the layout sends, exactly as they were sent.
+pub fn writeComponent(layout: *const Layout, meta: *const ComponentMeta, bytes: [*]u8, record: *const Record, map: EntityMap) void {
+    var text_index: usize = 0;
+    for (layout.slots, 0..) |slot, index| {
+        defer if (slot.codec == .text) {
+            text_index += 1;
+        };
+        if (slot.meta.type_id != meta.type_id) continue;
+        switch (slot.source) {
+            .row_count => field_access.setRowCount(bytes, slot.rows.?, @intCast(@min(record.values[index], slot.rows.?.capacity))),
+            .field, .row_field => {
+                const target = if (slot.source == .row_field) field_access.rowPtrMut(bytes, slot.rows.?, slot.row) else bytes;
+                const number: ?f64 = if (slot.codec.blends() and slot.codec != .quaternion) slotFloat(slot, record.values[index]) else null;
+                writeSlot(slot, target, record, index, text_index, number, .{ .map = map }) catch {};
+            },
+            .presence, .velocity => {},
+        }
+    }
+}
+
+/// **Component `meta` of `entity` as a client told of it now has it**: a copy
+/// in which what is sent of it is rounded as on the wire. Null when nothing of
+/// it is sent; the caller frees it.
+pub fn asSent(allocator: Allocator, registry: *const ComponentRegistry, world: *const World, entity: Entity, meta: *const ComponentMeta) BuildError!?[]align(16) u8 {
+    const replicated = world.getComponent(entity, Replicated) orelse return null;
+    const bytes = componentBytes(world, entity, meta) orelse return null;
+    var layout = try buildLayout(allocator, registry, replicated, null);
+    defer layout.deinit(allocator);
+    if (!layout.sends(meta)) return null;
+    var record = try capture(allocator, &layout, world, entity, null, .{});
+    defer record.deinit(allocator);
+    const copy = try allocator.alignedAlloc(u8, .@"16", meta.size);
+    @memcpy(copy, bytes[0..meta.size]);
+    writeComponent(&layout, meta, copy.ptr, &record, .{});
+    return copy;
+}
+
+/// Copy the fields of component `meta` the layout sends from one whole
+/// component to another.
+pub fn copySent(layout: *const Layout, meta: *const ComponentMeta, from: [*]const u8, to: [*]u8) void {
+    for (layout.slots) |slot| {
+        if (slot.meta.type_id != meta.type_id) continue;
+        switch (slot.source) {
+            .row_count => field_access.setRowCount(to, slot.rows.?, field_access.rowCount(from, slot.rows.?)),
+            .field, .row_field => {
+                const descriptor = slot.descriptor.?;
+                const source = if (slot.source == .row_field) field_access.rowPtr(from, slot.rows.?, slot.row) else from;
+                const target = if (slot.source == .row_field) field_access.rowPtrMut(to, slot.rows.?, slot.row) else to;
+                @memcpy(target[descriptor.offset..][0..descriptor.size], source[descriptor.offset..][0..descriptor.size]);
+                if (descriptor.len_offset) |len_offset| target[len_offset] = source[len_offset];
+            },
+            .presence, .velocity => {},
+        }
+    }
+}
+
 /// **Put a record into `world`** on `entity` (this world's): each component
 /// named added or removed as the record says, each field written — blended
 /// toward `options.toward` where the codec blends, carried forward at the
@@ -654,6 +755,9 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
         defer if (slot.codec == .text) {
             text_index += 1;
         };
+        if (options.skip) |leave| {
+            if (leave(slot.meta)) continue;
+        }
         if (slot.source == .presence) {
             present = record.values[index] != 0;
             if (options.skip_transform and std.mem.eql(u8, slot.meta.name, "Transform")) continue;
@@ -662,6 +766,14 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                 continue;
             }
             if (present) {
+                if (options.start) |start| {
+                    if (!world.hasComponentByMeta(entity, slot.meta)) {
+                        if (start.call(start.ctx, entity, slot.meta)) |bytes| world.setComponentByMeta(entity, slot.meta, bytes) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => {},
+                        };
+                    }
+                }
                 _ = world.ensureComponentByMeta(entity, slot.meta) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => {},
@@ -691,8 +803,8 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                         if (is_variables) {
                             // Game counters/scores step discreetly instead of displaying 2.3333.
                             if (options.blend >= 0.5) number = other;
-                        } else if (is_anim_time and other < number) {
-                            // Animation loop wrap: never interpolate time backwards across the seam.
+                        } else if (is_anim_time and other != number and (other < number) != runsBackwards(slot, bytes)) {
+                            // It started again, or its clock did (`keptClock`): never drawn between the two.
                             if (options.blend >= 0.5) number = other;
                         } else {
                             number += (other - number) * options.blend;
@@ -711,8 +823,8 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
 }
 
 /// An `Animator`'s or an `AnimationLayers` row's clock, or one of an
-/// `AnimationStates` row's: it only goes back when the clip (or the state)
-/// starts again, and is never drawn half way between.
+/// `AnimationStates` row's: it only goes against the way it runs when the clip
+/// (or the state) starts again, and is never drawn half way between.
 fn isAnimationTime(slot: Slot) bool {
     const name = (slot.descriptor orelse return false).name;
     if (std.mem.eql(u8, slot.meta.name, "Animator")) return std.mem.eql(u8, name, "time");
@@ -721,6 +833,26 @@ fn isAnimationTime(slot: Slot) bool {
     }
     if (!std.mem.eql(u8, slot.meta.name, "AnimationLayers")) return false;
     return std.mem.eql(u8, name, "time") or std.mem.eql(u8, name, "from_time");
+}
+
+/// **An `Animator`'s clock once it has left what its slot holds**: the same
+/// moment of the clip inside it (`Animator.keptTime`), since a looping clip's
+/// clock runs on for ever, and below 0 when it plays backwards. Held to the
+/// range, as every other field is, the clip would stand still on the client.
+fn keptClock(slot: Slot, bytes: [*]const u8) ?f64 {
+    if (slot.source != .field or !std.mem.eql(u8, slot.meta.name, "Animator") or !isAnimationTime(slot)) return null;
+    const animator = @as(*align(1) const components.Animator, @ptrCast(bytes)).*;
+    return animator.keptTime();
+}
+
+/// Whether the clip of an animation clock plays backwards: the `speed` beside
+/// it is below 0 (`bytes` is the component, or the row).
+fn runsBackwards(slot: Slot, bytes: [*]const u8) bool {
+    const fields = if (slot.source == .row_field) slot.rows.?.fields else slot.meta.fields;
+    for (fields) |*descriptor| {
+        if (std.mem.eql(u8, descriptor.name, "speed")) return field_access.readFloat(bytes, descriptor) < 0;
+    }
+    return false;
 }
 
 /// An animation state machine's parameter: a bool or a trigger is 0 or 1

@@ -36,6 +36,8 @@ pub const empty_tag = "state-graph.empty";
 /// of states and their pills.
 pub const wanted_width: f32 = 1040;
 pub const wanted_height: f32 = 760;
+/// Its width while it has no graph to show, only a sentence.
+pub const note_width: f32 = 480;
 
 pub const Outcome = enum { none, close };
 
@@ -125,6 +127,14 @@ pub const StateGraphSheet = struct {
         return .none;
     }
 
+    /// Whether there is a graph to show, and not only a sentence.
+    pub fn hasPicture(self: *const StateGraphSheet, session: *Session) bool {
+        if (self.fixed != null) return true;
+        const entity = self.subjectOf(session) orelse return false;
+        const states = session.world.getComponent(entity, components.AnimationStates) orelse return false;
+        return session.animation_library.machine(states.getMachine()) != null;
+    }
+
     /// What to draw: the fixed picture, else the subject's machine and its
     /// live half.
     fn pictureOf(self: *StateGraphSheet, session: ?*Session, name_buffer: []u8) ?Picture {
@@ -148,8 +158,12 @@ pub const StateGraphSheet = struct {
             .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) },
         });
         defer row.deinit();
-        view.drawTitle(if (picture) |*found| found else null);
-        return ds.iconButton(@src(), "close_state_graph", ds.icons.x).variant(.ghost).draw();
+        // The cross first, from the right: no name or path is so long that it takes its room.
+        var corner = dvui.box(@src(), .{}, .{ .gravity_x = 1 });
+        const closed = ds.iconButton(@src(), "close_state_graph", ds.icons.x).variant(.ghost).draw();
+        corner.deinit();
+        view.drawTitle(if (picture) |*found| found else null, layout.snap(layout.name_least));
+        return closed;
     }
 
     /// The graph for `machine` in this frame's fonts and scale, laid out again

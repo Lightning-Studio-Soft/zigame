@@ -23,6 +23,8 @@ const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
+const asset_cache = @import("../assets/cache.zig");
+const texture_need = @import("../assets/texture_need.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const ibl = @import("../environment/ibl.zig");
 
@@ -198,7 +200,20 @@ pub const Capture = struct {
     brdf_view: wgpu.WGPUTextureView = null,
     /// What the capture shows (the probe's world matrix and resolution, bit
     /// for bit); a change recaptures.
-    captured_key: ?[17]u32 = null,
+    captured_key: ?[18]u32 = null,
+    /// What was still on its way when it was taken: it is taken again once that
+    /// is there.
+    without: asset_cache.Coming = .nothing,
+    /// How its pictures were last taken, for one that takes them every frame:
+    /// which levels of their textures they need (`world_textures.askRow`).
+    sees: ?texture_need.View = null,
+    /// The capture on its way, one face a frame: the next face to draw, what
+    /// it will show, how much had been missing from a picture
+    /// (`Builder.lacked`) when it began, and what was on its way then.
+    next_face: usize = 0,
+    coming_key: [18]u32 = @splat(0),
+    coming_lacked: u64 = 0,
+    coming_without: asset_cache.Coming = .nothing,
     /// Captures taken, ever — what a test reads.
     captures: u32 = 0,
     /// The box a draw must stand in: its inverse (world → box, a unit cube
@@ -323,6 +338,8 @@ pub fn probeUniforms(scene: ?*const env_uniforms.EnvUniforms, intensity: f32, ma
     if (scene) |uniforms| {
         var out = uniforms.*;
         out.rotation[2] = intensity;
+        // Its picture has the clouds already.
+        out.clouds_under = @splat(0);
         return out;
     }
     var out = env_uniforms.disabled;

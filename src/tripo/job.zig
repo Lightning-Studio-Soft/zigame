@@ -14,6 +14,7 @@
 const std = @import("std");
 const presets = @import("presets.zig");
 const client = @import("client.zig");
+const formats = @import("../project/formats.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -23,8 +24,8 @@ pub const root_dir = "art/tripo";
 pub const budget_path = "art/tripo/budget.json";
 /// The record in each job's folder.
 pub const file_name = "job.json";
-/// Value of `zigame_tripo_job`.
-pub const format_version: u32 = 1;
+/// Value of `zigame_tripo_job` (`project/formats.zig`).
+pub const format_version: u32 = formats.released(.tripo_job);
 /// More than any job file this writes.
 pub const max_file_bytes: usize = 64 * 1024;
 
@@ -134,15 +135,16 @@ pub fn cleanName(buffer: []u8, wanted: []const u8) ?[]const u8 {
 }
 
 pub fn parse(arena: Allocator, text: []const u8) !Job {
-    const job = try std.json.parseFromSliceLeaky(Job, arena, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
-    if (job.zigame_tripo_job != format_version) return error.NotAJobFile;
+    const today = formats.text(arena, .tripo_job, text) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.NotAJobFile;
+    const job = try std.json.parseFromSliceLeaky(Job, arena, today, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    if (job.zigame_tripo_job != formats.number(.tripo_job)) return error.NotAJobFile;
     if (job.task_id.len > 0 and !client.validId(job.task_id)) return error.NotAJobFile;
     return job;
 }
 
 pub fn render(allocator: Allocator, job: Job) error{OutOfMemory}![]u8 {
     var versioned = job;
-    versioned.zigame_tripo_job = format_version;
+    versioned.zigame_tripo_job = formats.number(.tripo_job);
     return std.json.Stringify.valueAlloc(allocator, versioned, .{ .whitespace = .indent_2 });
 }
 
@@ -150,16 +152,23 @@ const BudgetFile = struct {
     credits: u32 = default_budget_credits,
 };
 
-/// The budget a `budget.json` names; the default when there is none or it
-/// cannot be read.
-pub fn parseBudget(arena: Allocator, text: ?[]const u8) u32 {
-    const body = text orelse return default_budget_credits;
-    const parsed = std.json.parseFromSliceLeaky(BudgetFile, arena, body, .{ .ignore_unknown_fields = true }) catch return default_budget_credits;
-    return parsed.credits;
+/// What a project's `budget.json` says, or why it cannot be read, in words.
+pub const Budget = union(enum) { credits: u32, unread: []const u8 };
+
+/// The budget `text` names; the default when it names none, and when there is
+/// no file (null).
+pub fn readBudget(arena: Allocator, text: ?[]const u8) error{OutOfMemory}!Budget {
+    const body = text orelse return .{ .credits = default_budget_credits };
+    if (try formats.whyNot(arena, .tripo_budget, body)) |why| return .{ .unread = why };
+    const parsed = parsed: {
+        const today = formats.text(arena, .tripo_budget, body) catch |err| break :parsed err;
+        break :parsed std.json.parseFromSliceLeaky(BudgetFile, arena, today, .{ .ignore_unknown_fields = true });
+    } catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else .{ .unread = "it says no whole number of credits" };
+    return .{ .credits = parsed.credits };
 }
 
 pub fn renderBudget(allocator: Allocator, credits: u32) error{OutOfMemory}![]u8 {
-    return std.json.Stringify.valueAlloc(allocator, BudgetFile{ .credits = credits }, .{ .whitespace = .indent_2 });
+    return formats.stamp(allocator, .tripo_budget, try std.json.Stringify.valueAlloc(allocator, BudgetFile{ .credits = credits }, .{ .whitespace = .indent_2 }));
 }
 
 /// What a set of jobs has spent and holds against the budget.

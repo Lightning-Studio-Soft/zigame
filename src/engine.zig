@@ -156,6 +156,8 @@ pub const ops = struct {
     pub const session = @import("ops/ops.zig");
     pub const log_buffer = @import("ops/log_buffer.zig");
     pub const mailbox = @import("ops/mailbox.zig");
+    /// Levels, progress and the player's options, which a host follows.
+    pub const gameflow = @import("ops/gameflow_ops.zig");
     pub const Session = session.Session;
     pub const Renderer = session.Renderer;
     pub const Mailbox = mailbox.Mailbox;
@@ -376,6 +378,13 @@ test {
     // `zigame upgrade` opens a Session, so its tests ride here, not on the
     // parser's core-tier block (which must not reach `commands.zig`).
     _ = @import("cli/upgrade_commands.zig");
+    // The commands of the input map, a player's own settings and the words of
+    // sounds, for the same reason.
+    _ = @import("cli/input_commands.zig");
+    _ = @import("cli/player_commands.zig");
+    _ = @import("cli/subtitle_commands.zig");
+    _ = @import("cli/color_commands.zig");
+    _ = @import("platform/system_voice.zig");
     // `refAllDecls` references a module's decls but does not pull in its `test`
     // blocks; the HUD's tests need naming here to run.
     _ = @import("gpu/hud.zig");
@@ -405,6 +414,8 @@ test {
     _ = @import("assets/texture.zig");
     _ = @import("cli/command_session.zig");
     _ = @import("cli/commands.zig");
+    _ = @import("cli/launched_game.zig");
+    _ = @import("cli/update_commands.zig");
     _ = @import("editor/asset_drop.zig");
     _ = @import("editor/assets_sheet.zig");
     _ = @import("editor/asset_thumbs.zig");
@@ -416,6 +427,7 @@ test {
     _ = @import("editor/console_card.zig");
     _ = @import("editor/drawer_states.zig");
     _ = @import("editor/environment_card.zig");
+    _ = @import("editor/feature_doors_tests.zig");
     _ = @import("editor/gizmo.zig");
     _ = @import("editor/history_cards.zig");
     _ = @import("editor/history_thumbs.zig");
@@ -438,15 +450,33 @@ test {
     _ = @import("editor/turn_summary.zig");
     _ = @import("editor/update_notice.zig");
     _ = @import("editor/upgrade_card.zig");
+    _ = @import("gpu/color_pass.zig");
     _ = @import("gpu/environment_maps.zig");
+    _ = @import("gpu/flat_render_tests.zig");
+    _ = @import("gpu/frame_past.zig");
+    _ = @import("gpu/frame_rate.zig");
+    _ = @import("gpu/layer_change.zig");
+    _ = @import("gpu/older_look_render_tests.zig");
+    _ = @import("gpu/moved_panes.zig");
     _ = @import("gpu/overlay_surface.zig");
     _ = @import("gpu/particle_pipeline.zig");
     _ = @import("gpu/passes.zig");
     _ = @import("gpu/post_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
+    _ = @import("gpu/shadow_atlas.zig");
+    _ = @import("gpu/shadow_contact.zig");
+    _ = @import("gpu/shadow_cull.zig");
+    _ = @import("gpu/small_particles.zig");
+    _ = @import("gpu/sprite_motion.zig");
     _ = @import("gpu/sprite_pipeline.zig");
+    _ = @import("gpu/temporal_upscaler.zig");
+    _ = @import("gpu/temporal_upscaler_tests.zig");
+    _ = @import("gpu/velocity_pass.zig");
+    _ = @import("gpu/world_camera.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
+    _ = @import("gpu/world_lightning.zig");
+    _ = @import("gpu/world_motion.zig");
     _ = @import("lanes/person_door.zig");
     _ = @import("lanes/workers.zig");
     _ = @import("platform/gamepad.zig");
@@ -464,6 +494,7 @@ test {
     // executable and this tier, never the core tier.
     _ = @import("assets/fbx.zig");
     _ = @import("ops/model_import_tests.zig");
+    _ = @import("ops/tripo_fbx_tests.zig");
     // Two lanes with real worker processes: it starts the zigame
     // executable this build makes, which only this tier builds.
     _ = @import("lanes/workers_e2e_tests.zig");
@@ -480,6 +511,13 @@ test {
     // The design system's faces a web build ships (`main.zig` hands them to package/web.zig):
     // dvui_ds is this tier's.
     _ = @import("web/faces.zig");
+    // What a picture was made of, for the frame report. Named so a filter finds it.
+    _ = @import("gpu/frame_costs.zig");
+    _ = @import("gpu/held_memory.zig");
+    _ = @import("gpu/measured_frame.zig");
+    _ = @import("gpu/frame_view_reading.zig");
+    _ = @import("gpu/frame_report_scene_tests.zig");
+    _ = @import("gpu/frame_report_template_tests.zig");
     // No Entypo pictogram in what a game ships (THIRD_PARTY_NOTICES.md -> "Lucide icons"):
     // it scans this binary for dvui's Entypo data, so it needs dvui, this tier's.
     _ = @import("package/notices_icons_tests.zig");

@@ -14,6 +14,7 @@ const scatter = @import("../terrain/scatter.zig");
 const physics = @import("../physics/physics.zig");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -123,6 +124,24 @@ const Fixture = struct {
     fn ball(self: *Fixture, place: [3]f32, radius: f32) !api.Entity {
         var text: [320]u8 = undefined;
         return self.session.ops().spawn(.{ .name = "Ball", .components_json = try std.fmt.bufPrint(&text, "{{\"Transform\":{{\"position\":[{d},{d},{d}]}},\"RigidBody\":{{\"motion\":\"dynamic\"}},\"Collider\":{{\"shape\":\"sphere\",\"radius\":{d}}}}}", .{ place[0], place[1], place[2], radius }) });
+    }
+
+    /// Have a ball be somewhere else, as wide as `radius`, in a physics world that has
+    /// nothing in it yet.
+    fn comeTo(self: *Fixture, body: api.Entity, place: [3]f32, radius: f32) !void {
+        const session = self.session;
+        session.world.getComponentMut(body, Transform).?.position = math.vec3(place[0], place[1], place[2]);
+        session.world.getComponentMut(body, components.Collider).?.radius = radius;
+        session.physics.?.reset();
+        solid_growth_ops.fell(session);
+        try expect(solid_growth_ops.tick(session));
+        session.physics.?.sync(&session.world);
+    }
+
+    /// And what grows near it stand.
+    fn standNear(self: *Fixture, body: api.Entity, place: [3]f32, radius: f32) !void {
+        try self.comeTo(body, place, radius);
+        solid_growth_ops.beforeStep(self.session, physics.fixed_dt);
     }
 
     fn standing(self: *Fixture) u32 {
@@ -235,12 +254,40 @@ test "solid_growth: a ray meets every shape where it is drawn, on land that is t
         }
         errdefer std.debug.print("{s}: {d} rays met something\n", .{ mesh, asked });
         try expect(asked > 20);
-        // The game begins with a physics world that never saw any of it.
-        try expect(fixture.standing() > 0);
+        // No question makes a body: the game begins with a physics world that has none.
+        try expect(session.procgen.growth.made > 0);
+        try expectEqual(@as(u32, 0), fixture.standing());
         try session.ops().setPlayState(.playing);
         try session.ops().step(1);
         try expectEqual(@as(u32, 0), fixture.standing());
     };
+}
+
+test "solid_growth: an agent's Lua finds a tree between two ticks, far from all that moves, and none stands for it" {
+    var buffer: [256]u8 = undefined;
+    var fixture = try Fixture.init(try level(), straight, try ruleText(&buffer, "cylinder", "\"scale\":[1,5,1],\"solid\":\"trunk\",\"trunk_width\":0.8"));
+    defer fixture.deinit();
+    const session = fixture.session;
+    const placed = try fixture.places(0);
+    defer allocator.free(placed);
+    const tree = fixture.inWorld(nearestMiddle(placed).position);
+    try session.ops().setPlayState(.playing);
+    for (0..4) |tick| {
+        if (tick == 2) try session.ops().setPlayState(.paused);
+        try session.ops().step(1);
+        var source: [320]u8 = undefined;
+        var result = try session.agentOps().runLua(allocator, .{ .source = try std.fmt.bufPrint(&source,
+            \\local hit = zigame.physics.raycast({{x = {d}, y = {d}, z = {d}}}, {{x = 1, y = 0, z = 0}}, 20)
+            \\return hit and hit.distance or -1
+        , .{ tree[0] - 4, tree[1] + 1, tree[2] }) });
+        defer result.deinit();
+        errdefer std.debug.print("after tick {d} the ray answered {s} {s}\n", .{ tick, result.value_json, result.err });
+        // Four tenths of a metre before the middle or a little more or less: the
+        // tree has a size of its own.
+        const distance = try std.fmt.parseFloat(f32, result.value_json);
+        try expect(distance > 4 - 0.4 * 1.35 and distance < 4 - 0.4 * 0.65);
+        try expectEqual(@as(u32, 0), fixture.standing());
+    }
 }
 
 test "solid_growth: a rule that grows a few on the whole land has every one of them solid" {
@@ -259,6 +306,33 @@ test "solid_growth: a rule that grows a few on the whole land has every one of t
             try std.testing.expectApproxEqAbs(foot[1] + thing.axis_y[1], hit.point[1], 0.01);
         }
     }
+}
+
+test "solid_growth: what nobody asks for any more is let go, though no step is taken" {
+    var buffer: [256]u8 = undefined;
+    var fixture = try Fixture.init(try hills(), straight, try ruleText(&buffer, "cube", "\"scale\":[1,2,1],\"solid\":\"whole\""));
+    defer fixture.deinit();
+    const session = fixture.session;
+    session.flushProcgen(null);
+    const state = &session.procgen.growth;
+    state.most_kept = 40;
+    const placed = try fixture.places(0);
+    defer allocator.free(placed);
+    try expect(placed.len > 100);
+    // All over the land, and all over it again.
+    for (0..2) |_| for (placed, 0..) |thing, index| {
+        const foot = fixture.inWorld(thing.position);
+        const hit = session.physics.?.raycast(math.vec3(foot[0], 80, foot[2]), math.vec3(0, -1, 0), 200) orelse return error.TestUnexpectedResult;
+        const kept = state.groves.getPtr(fixture.land).?.blocks.count();
+        errdefer std.debug.print("thing {d}: {d} squares kept, its foot at {d} and met at {d}\n", .{ index, kept, foot[1], hit.point[1] });
+        // Whatever was let go, a ray meets the thing and not the ground under it.
+        try expect(hit.point[1] > foot[1] + 0.8);
+        try expect(kept <= state.most_kept);
+    };
+    // More squares than the land has: what was let go is made again when it is asked for.
+    const across = scatter.cellsAcross(scale);
+    errdefer std.debug.print("{d} squares made on a land of {d}\n", .{ state.made, across * across });
+    try expect(state.made > across * across);
 }
 
 test "solid_growth: what stands is what something moving may touch, and nothing where nothing moves" {
@@ -317,7 +391,7 @@ test "solid_growth: the same game whatever its host draws, and on one thread, th
                 const from = fixture.inWorld(.{ @as(f32, @floatFromInt(index)) * 5 - 100, 60, 20 });
                 _ = session.physics.?.raycast(math.vec3(from[0], from[1], from[2]), math.vec3(0.3, -1, 0.2), 200);
             }
-            try expect(fixture.standing() > 0);
+            try expect(session.procgen.growth.made > 0);
         }
         var balls: [60]api.Entity = undefined;
         for (&balls, 0..) |*ball, index| {
@@ -550,46 +624,49 @@ test "solid_growth: other physics settings, another engine and back, and a loade
     try std.testing.expectApproxEqAbs(rest, fixture.at(back)[1], 0.02);
 }
 
-test "solid_growth: what memory ran out for stands once it is asked for again" {
+test "solid_growth: what memory ran out for stands before the next step" {
     var buffer: [256]u8 = undefined;
     var fixture = try Fixture.init(try level(), straight, try ruleText(&buffer, "cube", "\"scale\":[1,2,1],\"solid\":\"whole\""));
     defer fixture.deinit();
     const session = fixture.session;
+    session.procgen.threads = 1;
     const middle = fixture.inWorld(.{ 0, 10, 0 });
-    const everywhere = physics.Sweep.around(math.vec3(middle[0], middle[1], middle[2]), 400);
-    const beside = physics.Sweep.around(math.vec3(middle[0] - 128, middle[1], middle[2]), 100);
+    // As big as the land, for all of it to be near something. No step moves it.
+    const giant = try fixture.ball(middle, 400);
     session.flushProcgen(null);
-    try expect(solid_growth_ops.look(session));
-    solid_growth_ops.reach(session, everywhere);
+    try fixture.standNear(giant, middle, 400);
     const whole = fixture.standing();
     try expect(whole > 32);
-    var failures: usize = 0;
-    while (true) : (failures += 1) {
-        // Another land, some of it made and nothing of it standing.
-        session.world.getComponentMut(fixture.land, components.TerrainScatter).?.rules[0].scale_jitter += 0.001;
-        try expect(solid_growth_ops.look(session));
-        solid_growth_ops.reach(session, beside);
-        const known = fixture.standing();
-        try expect(known > 8 and known < whole);
-        session.physics.?.reset();
-        solid_growth_ops.fell(session);
-        // The memory runs out one allocation later each time.
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = failures, .resize_fail_index = 0 });
-        session.allocator = failing.allocator();
-        solid_growth_ops.reach(session, everywhere);
-        session.allocator = allocator;
-        solid_growth_ops.reach(session, everywhere);
-        errdefer std.debug.print("allocation {d} failed: {d} of {d} squares stand, {d} were known\n", .{ failures, fixture.standing(), whole, known });
-        try expectEqual(whole, fixture.standing());
-        if (!failing.has_induced_failure) break;
+    // That of the Session, and that of the workers who make the squares.
+    for ([_]*std.mem.Allocator{ &session.allocator, &session.host_allocator }, [_][]const u8{ "the Session's", "a worker's" }) |memory, whose| {
+        var failures: usize = 0;
+        while (true) : (failures += 1 + failures / 16) {
+            // Another land, some of it made and nothing of it standing.
+            session.world.getComponentMut(fixture.land, components.TerrainScatter).?.rules[0].scale_jitter += 0.001;
+            try fixture.standNear(giant, .{ middle[0] - 128, middle[1], middle[2] }, 100);
+            const known = fixture.standing();
+            try expect(known > 8 and known < whole);
+            // The memory runs out later each time.
+            var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = failures });
+            try fixture.comeTo(giant, middle, 400);
+            memory.* = failing.allocator();
+            solid_growth_ops.beforeStep(session, physics.fixed_dt);
+            memory.* = allocator;
+            solid_growth_ops.beforeStep(session, physics.fixed_dt);
+            errdefer std.debug.print("{s} allocation {d} failed: {d} of {d} squares stand, {d} were known\n", .{ whose, failures, fixture.standing(), whole, known });
+            try expectEqual(whole, fixture.standing());
+            if (!failing.has_induced_failure) break;
+        }
+        try expect(failures > 3);
     }
-    try expect(failures > 3);
 }
 
 test "solid_growth: a rock goes with its ground though memory ran out just then" {
     var fixture = try Fixture.init(try level(), straight, "{\"mesh\":\"cube\",\"density\":0.004,\"spacing\":14,\"scale\":[2.4,2,2.4],\"scale_jitter\":0,\"solid\":\"whole\"}");
     defer fixture.deinit();
     const session = fixture.session;
+    // The memory that fails is for one thread.
+    session.procgen.threads = 1;
     const placed = try fixture.places(0);
     defer allocator.free(placed);
     const foot = fixture.inWorld(nearestMiddle(placed).position);
@@ -599,22 +676,35 @@ test "solid_growth: a rock goes with its ground though memory ran out just then"
     const world = &(session.procgen.registry.get(cave) orelse return error.TestUnexpectedResult).world;
     const from = math.vec3(foot[0] - 5, foot[1] + 1.5, foot[2]);
     const across = math.vec3(1, 0, 0);
+    // Beside it and beside the ray, for the rock to stand.
+    const beside = [3]f32{ foot[0], foot[1] + 1.5, foot[2] - 2 };
+    const ball = try fixture.ball(beside, 0.4);
     var failures: usize = 0;
     while (true) : (failures += 1) {
         errdefer std.debug.print("allocation {d} failed\n", .{failures});
-        try expect(solid_growth_ops.look(session));
+        try fixture.standNear(ball, beside, 0.4);
+        try expect(fixture.standing() > 0);
         try expect(session.physics.?.raycast(from, across, 8) != null);
         _ = try world.edit(.{ .op = .dig, .center = .{ 0.5, 0, 0 }, .radius = 1.2 });
-        // The memory runs out one allocation later each time.
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = failures, .resize_fail_index = 0 });
-        session.allocator = failing.allocator();
-        _ = solid_growth_ops.look(session);
-        session.allocator = allocator;
-        _ = solid_growth_ops.look(session);
+        // The memory runs out one allocation later each time: once for what asks, and
+        // once for what stands.
+        var ran_out = false;
+        for (0..2) |turn| {
+            var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = failures });
+            session.allocator = failing.allocator();
+            if (turn == 0) _ = session.physics.?.raycast(from, across, 8) else solid_growth_ops.beforeStep(session, physics.fixed_dt);
+            session.allocator = allocator;
+            ran_out = ran_out or failing.has_induced_failure;
+        }
         try expect(session.physics.?.raycast(from, across, 8) == null);
+        solid_growth_ops.beforeStep(session, physics.fixed_dt);
+        for (session.procgen.growth.groves.values()) |*grove| {
+            var blocks = grove.blocks.valueIterator();
+            while (blocks.next()) |block| try expect(!block.stands or (!block.stale and block.stood == block.digest));
+        }
         // Back with the ground.
         _ = try world.truncateEdits(0);
-        if (!failing.has_induced_failure) break;
+        if (!ran_out) break;
     }
     try expect(failures > 1);
 }

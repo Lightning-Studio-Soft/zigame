@@ -9,6 +9,7 @@
 const std = @import("std");
 const zm = @import("zmath");
 const headless = @import("headless.zig");
+const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const png = @import("../image/png.zig");
@@ -168,7 +169,7 @@ test "height_ground: grass on the flat, rock on the slope, snow on the plateau a
     try stepWorld(&empty_world, &map, &mask, .empty);
     const empty = try render(device, &empty_world, stepCamera(), null, null, "ground-empty.png");
     defer allocator.free(empty);
-    try std.testing.expectEqual(@as(usize, 0), support.differingBytes(bare, empty));
+    try reference_picture.expectExact(device.repeats, bare, empty);
 
     var dressed_world = World.init(allocator);
     defer dressed_world.deinit();

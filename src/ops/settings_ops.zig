@@ -10,6 +10,7 @@ const hot_reload_ops = @import("hot_reload_ops.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
 const editor_settings = @import("../project/editor_settings.zig");
 const tag_colors = @import("../project/tag_colors.zig");
+const newer_file = @import("../project/newer_file.zig");
 const entity_filter = @import("../scene/entity_filter.zig");
 const signing = @import("../package/signing.zig");
 const ui = @import("../ui/mod.zig");
@@ -74,7 +75,7 @@ pub fn opGetRenderingSettings(ctx: *anyopaque, allocator: Allocator) api.Error![
     };
     defer parsed.deinit();
     const value: @import("../project/rendering_settings.zig").Settings = parsed.value.rendering orelse .{};
-    return value.json(allocator);
+    return value.resolved().json(allocator);
 }
 
 /// The `getMetadataSettings` op: `Session.ops()` calls it through the vtable.
@@ -131,7 +132,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     const self = from(ctx);
     const patch = @import("../project/rendering_settings.zig").manifestPatch(self.allocator, json) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "expected known rendering fields", error.InvalidField),
+        else => fail("set_rendering_settings", "expected parts of the rendering settings with known fields: post_process, resolution, textures, air_quality, cloud_quality, weather_quality", error.InvalidField),
     };
     defer self.allocator.free(patch);
     const candidate = self.project.manifestWithPatch(self.allocator, patch) catch |err| return switch (err) {
@@ -142,7 +143,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     defer self.allocator.free(candidate);
     const parsed = @import("../project/manifest.zig").parse(self.allocator, candidate) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "invalid post-processing values", error.InvalidField),
+        else => fail("set_rendering_settings", "a value is out of range or not of its type (resolution.scale is 0.33 to 2)", error.InvalidField),
     };
     defer parsed.deinit();
     self.project.replaceManifest(candidate) catch |err| return switch (err) {
@@ -166,7 +167,14 @@ pub fn opGetEnvironment(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
 /// `set_component`, a scene edit: the caller saves or checkpoints it.
 pub fn opSetEnvironment(ctx: *anyopaque, json: []const u8) api.Error!void {
     const self = from(ctx);
+    const weather_mod = @import("../components/weather.zig");
+    const had_weather = weather_mod.owner(&self.world) != null;
+    const clouds_way = @import("../environment/clouds.zig").ownWay(&self.world, self.elapsed) orelse .{ 0, 0 };
     _ = try @import("environment_ops.zig").apply(self.allocator, &self.world, &self.registry, json);
+    // A game that plays sees it come, over `blend_seconds`.
+    if (had_weather or self.play_state == .stopped) return;
+    const made = weather_mod.owner(&self.world) orelse return;
+    @import("../environment/weather.zig").beginClear(self.world.getComponentMut(made, weather_mod.Weather).?, clouds_way);
 }
 
 /// `get_snap_settings`: the steps the gizmo snaps to, as the FILE says —
@@ -471,7 +479,8 @@ fn checkStringsReadable(self: *Session) api.Error!void {
     if (std.mem.trim(u8, bytes, " \t\r\n").len == 0) return;
     var held = ui.strings.fromJson(self.allocator, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("set_string: not written: the file does not load, and writing it would lose its other lines. Fix it first", ui.strings.file_name, error.InvalidJson),
+        error.NewerFile => return newer_file.refused(self.allocator, "set_string", .strings, ui.strings.file_name, bytes),
+        error.NotJson => return fail("set_string: not written: the file does not load, and writing it would lose its other lines. Fix it first", ui.strings.file_name, error.InvalidJson),
     };
     held.deinit();
 }

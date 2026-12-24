@@ -33,6 +33,7 @@ const builtin = @import("builtin");
 const ops_api = @import("../ops/api.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
 const permissions = @import("../project/permissions.zig");
+const trust = @import("../project/trust.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -60,11 +61,12 @@ pub const max_turns_allowed: u32 = 200;
 pub const max_cost_allowed: f64 = 1000;
 
 /// The built-in policy, as a file would say it. Nothing beyond what runs
-/// without a card today, plus the sandboxed Lua console: no network, no code
-/// as the person, no money past $5, an hour at most.
+/// without a card today, plus the sandboxed Lua console and the removal of a
+/// file nothing uses, which Undo brings back: no network, no code as the
+/// person, no money past $5, an hour at most.
 pub const safe_json =
     \\{ "version": 1, "projects": ["*"],
-    \\  "allow": ["run_lua"], "code_as_you": [],
+    \\  "allow": ["run_lua", "remove_file"], "code_as_you": [],
     \\  "questions": "decide",
     \\  "max_minutes": 60, "max_cost_usd": 5, "max_tokens": 20000000, "max_turns": 20 }
 ;
@@ -74,8 +76,8 @@ pub const safe_json =
 /// **The tools that run code as the person**, outside any sandbox: they go
 /// under `code_as_you`, never `allow`, so the choice is visible to whoever
 /// reads the file. A project tool (`project_<name>`) counts as
-/// `call_project_tool`.
-pub const code_as_you_tools = [_][]const u8{ "Bash", "blender_run", "build_native", "call_project_tool" };
+/// `call_project_tool`; `run_workflow` is Antigravity CLI's, for a Python program.
+pub const code_as_you_tools = [_][]const u8{ "Bash", "run_workflow", "blender_run", "build_native", "call_project_tool" };
 
 /// The names a policy can never grant beyond `ops_api.forbidden_tool_names`,
 /// each with the reason the agent and `zigame turbo check` read.
@@ -377,7 +379,7 @@ pub const safe_file =
     \\{
     \\  "version": 1,
     \\  "projects": ["*"],
-    \\  "allow": ["run_lua"],
+    \\  "allow": ["run_lua", "remove_file"],
     \\  "code_as_you": [],
     \\  "questions": "decide",
     \\  "max_minutes": 60,
@@ -553,7 +555,8 @@ pub fn decide(policy: *const Policy, tool_name: []const u8, input_json: []const 
 /// **A call that is never allowed because of what it asks for**: the game's
 /// network beyond this machine (hosting binds every interface; only joining
 /// loopback can be granted), and a write that names one of the person's own
-/// permission stores. Best effort for a shell command: it is read as text.
+/// permission stores or what an agent CLI starts by itself. Best effort for a
+/// shell command: it is read as text.
 pub fn inputNever(tool: []const u8, input_json: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, tool, "allow_game_network")) {
         const request = jsonString(input_json, "request") orelse return "the game's network request could not be read";
@@ -562,13 +565,14 @@ pub fn inputNever(tool: []const u8, input_json: []const u8) ?[]const u8 {
         if (!isLoopback(std.mem.trim(u8, trimmed["join ".len..], " "))) return "the game's network beyond this machine: a Turbo run may only join a match on this machine (127.0.0.1)";
         return null;
     }
-    const writes_files = for ([_][]const u8{ "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash" }) |name| {
+    const writes_files = for ([_][]const u8{ "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "run_workflow" }) |name| {
         if (std.mem.eql(u8, name, tool)) break true;
     } else false;
     if (!writes_files) return null;
     for (protected_paths) |fragment| {
         if (containsPath(input_json, fragment)) return "it would write the person's own permission or trust records, which only they change";
     }
+    if (namesStarter(input_json)) return "an agent CLI starts hooks, servers and plugins from .agents/ by itself: a Turbo run writes only skills/ and rules/ there";
     return null;
 }
 
@@ -583,7 +587,59 @@ const protected_paths = [_][]const u8{
     ".codex/config.toml",
     ".gemini/settings.json",
     ".gemini/policies/",
+    // Antigravity CLI's: its rules and trusted folders, the hooks, servers and
+    // plugins it starts by itself, and what a repository sets its environment
+    // with. A project's own hooks and servers: `namesStarter`.
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/config/",
+    ".gemini/config.json",
 };
+
+/// What is only words for the model in Antigravity CLI's folders: it loads
+/// them from a folder it does not trust, too.
+/// Outside: https://antigravity.google/docs/customization-discovery.md, checked 2026-12-23
+const words_only = [_][]const u8{ "skills", "rules", "AGENTS.md", "GEMINI.md" };
+
+/// Whether `text` names anything but `words_only` in a folder that Antigravity
+/// CLI starts hooks, servers and plugins from. The folder's name has to be
+/// whole: `scripts/enemy_agents/` is a game's own.
+fn namesStarter(text: []const u8) bool {
+    for (trust.antigravity_folders) |folder| {
+        var next: usize = 0;
+        while (std.ascii.findIgnoreCasePos(text, next, folder)) |at| {
+            next = at + folder.len;
+            // ⚠ The `n` of a `\n` in the JSON is no letter of a name.
+            if (at > 0 and isNameByte(text[at - 1]) and !(at > 1 and text[at - 2] == '\\')) continue;
+            const behind = pastName(text[next..]);
+            const inside = std.mem.trimStart(u8, behind, "/\\");
+            if (inside.len == behind.len) continue;
+            if (!isWordsOnly(inside)) return true;
+        }
+    }
+    return false;
+}
+
+/// `text` behind a folder's name, without what Windows and a Mac read as a
+/// part of that name (`project_file.isNamed`), as in `.agents.`.
+fn pastName(text: []const u8) []const u8 {
+    var at: usize = 0;
+    while (at < text.len and (text[at] == '.' or text[at] == ' ' or text[at] >= 0x80)) at += 1;
+    if (at < text.len and text[at] == ':') at = std.mem.indexOfAnyPos(u8, text, at, "/\\\"") orelse text.len;
+    return text[at..];
+}
+
+fn isWordsOnly(inside: []const u8) bool {
+    const path = inside[0 .. std.mem.indexOfScalar(u8, inside, '"') orelse inside.len];
+    if (std.mem.indexOf(u8, path, "../") != null or std.mem.indexOf(u8, path, "..\\") != null) return false;
+    for (words_only) |name| {
+        if (std.ascii.startsWithIgnoreCase(path, name) and (path.len == name.len or !isNameByte(path[name.len]))) return true;
+    }
+    return false;
+}
+
+fn isNameByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '-' or byte == '.';
+}
 
 fn containsPath(haystack: []const u8, fragment: []const u8) bool {
     if (std.mem.indexOf(u8, haystack, fragment) != null) return true;

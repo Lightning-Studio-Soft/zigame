@@ -13,6 +13,10 @@ pub const Forms = struct {
     shapes: [growth.form_count]*zphy.Shape,
 
     pub fn init(allocator: std.mem.Allocator) error{ OutOfMemory, GrowthFailed }!Forms {
+        // They outlive whatever the world at work on this thread goes back to.
+        const block = zphy.memory_block;
+        zphy.memory_block = null;
+        defer zphy.memory_block = block;
         var self: Forms = undefined;
         var made: usize = 0;
         errdefer for (self.shapes[0..made]) |shape| shape.release();
@@ -30,6 +34,9 @@ pub const Forms = struct {
 
     /// `things` as one shape, in the space of the body it will be. On any thread.
     pub fn build(self: *const Forms, things: []const growth.Thing) error{GrowthFailed}!GroundMesh {
+        const block = zphy.memory_block;
+        zphy.memory_block = null;
+        defer zphy.memory_block = block;
         const shape = jolt_glue.JPC_ZG_Growth_Create(@ptrCast(&self.shapes), self.shapes.len, things.ptr, @intCast(things.len));
         return .{ .shape = @ptrCast(shape orelse return error.GrowthFailed), .grown = true };
     }

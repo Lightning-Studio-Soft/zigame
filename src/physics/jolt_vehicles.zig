@@ -158,6 +158,17 @@ pub fn describe(car: Vehicle, plan: *const vehicle_mod.Plan, collider_offset: ma
     return desc;
 }
 
+/// How far from the middle of the chassis one of its wheels may feel for the ground,
+/// metres.
+pub fn reachOf(desc: *const glue.VehicleDesc) f32 {
+    var most: f32 = 0;
+    for (desc.wheels[0..@min(desc.wheel_count, desc.wheels.len)]) |*wheel| {
+        const at = wheel.position;
+        most = @max(most, @sqrt(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]) + wheel.suspension_max + wheel.radius);
+    }
+    return most;
+}
+
 /// Hand the driver's numbers over, braking first when asked to reverse while
 /// still rolling the other way.
 fn drive(owner: *JoltWorld, record: *Record, car: Vehicle, body: *zphy.Body) void {

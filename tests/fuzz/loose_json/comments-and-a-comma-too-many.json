@@ -1,0 +1,5 @@
+// who works here
+{
+  /* a "name" for each */ "personal_customization_dir" /* one */ : // two
+    "people/{user}",
+}

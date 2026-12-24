@@ -95,11 +95,11 @@ pub fn getEnvironment(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
-/// The tool's arguments ARE the request (`preset`, `environment`), handed to
+/// The tool's arguments ARE the request (`preset`, `environment`, `weather`), handed to
 /// the op as one object; the op refuses an empty one.
 pub fn setEnvironment(ctx: Context, args: Args, out: *Stringify) CallError!void {
-    if (args.get("preset") == null and args.get("environment") == null) {
-        return args.fail("set_environment needs a preset (noon, sunset, night) and/or an environment object", .{});
+    if (args.get("preset") == null and args.get("environment") == null and args.get("weather") == null) {
+        return args.fail("set_environment needs a preset (noon, sunset, night), an environment object and/or a weather object", .{});
     }
     var writer: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &writer.writer };
@@ -112,8 +112,19 @@ pub fn setEnvironment(ctx: Context, args: Args, out: *Stringify) CallError!void 
         json.objectField("environment") catch return error.OutOfMemory;
         json.write(fields) catch return error.OutOfMemory;
     }
+    if (args.get("weather")) |weather| {
+        json.objectField("weather") catch return error.OutOfMemory;
+        json.write(weather) catch return error.OutOfMemory;
+    }
     json.endObject() catch return error.OutOfMemory;
     ctx.ops.setEnvironment(writer.written()) catch |err| return writeOpsError(out, err);
+    if (args.get("weather") != null) {
+        const told = ctx.ops.getEnvironment(ctx.arena) catch |err| return writeOpsError(out, err);
+        const scene = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, told, .{}) catch return error.OutOfMemory;
+        if (scene.object.get("environment").? == .null) {
+            return writeSentence(ctx, out, "The weather is set, but the scene has no Environment, and nothing of it is drawn without one: set_environment with a preset (noon) gives the scene a sky.", .{});
+        }
+    }
     try writeSentence(ctx, out, "Environment updated; take a screenshot to see it, and checkpoint to keep it.", .{});
 }
 
@@ -349,7 +360,7 @@ pub fn setPerfSettings(ctx: Context, args: Args, out: *Stringify) CallError!void
     var json: Stringify = .{ .writer = &writer.writer };
     json.write(value) catch return error.OutOfMemory;
     ctx.ops.setPerfSettings(writer.written()) catch |err| return writeOpsError(out, err);
-    try writeSentence(ctx, out, "Frame budget saved to project.json; the perf overlay uses it at once.", .{});
+    try writeSentence(ctx, out, "Budgets saved to project.json; the performance panel uses them at once.", .{});
 }
 
 /// `get_signing`: whether signing is set up on this machine (read-only;
@@ -478,16 +489,34 @@ pub fn upgradeReport(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
-/// `{"on":["colliders"],"layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …]}`
-pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
-    const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);
-    try writeDebugDraw(ctx, out, current);
+/// `get_behaviour`: where zigame does something else than an older one did, and
+/// which way the project has it (read-only).
+pub fn getBehaviour(ctx: Context, out: *Stringify) CallError!void {
+    const json = ctx.ops.behaviour(ctx.arena, .{}) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
 }
 
-fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw) CallError!void {
+/// `set_behaviour`: one of them, or all, turned on or off for the project.
+pub fn setBehaviour(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const name = try args.requiredString("name");
+    const on = try args.optionalBool("on") orelse true;
+    const json = ctx.ops.behaviour(ctx.arena, .{ .turn = name, .on = on }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
+/// `{"on":["colliders"],"view":"none","layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …],"views":["overdraw", …]}`
+pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
+    const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);
+    const view = ctx.ops.debugView(null) catch |err| return writeOpsError(out, err);
+    try writeDebugDraw(ctx, out, current, view);
+}
+
+/// All on one line: every layer says what it draws, and with a line for each
+/// key the answer passes what a lean one may take (`answer_budget.ceiling`).
+fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw, view: api.DebugView) CallError!void {
     const toggles = @import("../debug_draw/toggles.zig");
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
-    var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
+    var json: Stringify = .{ .writer = &text.writer };
     try json.beginObject();
     try json.objectField("on");
     try json.beginArray();
@@ -495,6 +524,8 @@ fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw) CallErr
         if (current.get(layer)) try json.write(@tagName(layer));
     }
     try json.endArray();
+    try json.objectField("view");
+    try json.write(@tagName(view));
     try json.objectField("layers");
     try json.beginArray();
     for (std.meta.tags(toggles.Layer)) |layer| {
@@ -510,18 +541,32 @@ fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw) CallErr
         try json.endObject();
     }
     try json.endArray();
+    try json.objectField("views");
+    try json.beginArray();
+    // Their names alone: the tools' own words say what each shows.
+    for (api.DebugView.all) |each| try json.write(@tagName(each));
+    try json.endArray();
     try json.endObject();
     try writeTextResult(out, text.written());
 }
 
-/// `show`, `hide` and `only` are lists of layer names (`all` is every one).
+/// The `view` argument: a view's name, or null when there is none.
+pub fn viewNamed(args: Args) CallError!?api.DebugView {
+    const name = try args.optionalString("view") orelse return null;
+    return api.DebugView.parse(name) orelse args.fail("unknown view \"{s}\": use " ++ @import("../debug_draw/views.zig").names, .{name});
+}
+
+/// `show`, `hide` and `only` are lists of layer names (`all` is every one);
+/// `view` is one view's name, or `none`.
 pub fn setDebugDraw(ctx: Context, args: Args, out: *Stringify) CallError!void {
     var request: api.DebugDrawRequest = .{};
     if (try args.optionalStringArray("only")) |names| request.only = try layerList(args, "only", names);
     if (try args.optionalStringArray("show")) |names| request.show = try layerList(args, "show", names);
     if (try args.optionalStringArray("hide")) |names| request.hide = try layerList(args, "hide", names);
+    const change = try viewNamed(args);
     const now = ctx.ops.setDebugDraw(request) catch |err| return writeOpsError(out, err);
-    try writeDebugDraw(ctx, out, now);
+    const view = ctx.ops.debugView(change) catch |err| return writeOpsError(out, err);
+    try writeDebugDraw(ctx, out, now, view);
 }
 
 fn layerList(args: Args, key: []const u8, names: []const []const u8) CallError!api.DebugDraw {

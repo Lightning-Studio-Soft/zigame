@@ -190,8 +190,8 @@ test "the join screen's Start and leave are actions a game rebinds: the new keys
     try fixture.tapKey("Space");
     try expectEqualStrings("Keyboard", fixture.holderName(1));
     // The screen says the game's keys, not the defaults.
-    try expectEqualStrings("Y or P: play", screenText(&fixture, "join", "Hint"));
-    try expectEqualStrings("X or L: give your seat back", screenText(&fixture, "join", "Leave"));
+    try expectEqualStrings("[Y] or [P]: play", screenText(&fixture, "join", "Hint"));
+    try expectEqualStrings("[X] or [L]: give your seat back", screenText(&fixture, "join", "Leave"));
     try fixture.tapKey("Return");
     try fixture.tapKey("Escape");
     try expect(session.controllers.joining);
@@ -434,9 +434,17 @@ fn screenText(fixture: *Fixture, screen: []const u8, name: []const u8) []const u
         const found = instance.world.getName(entity) orelse continue;
         if (!std.mem.eql(u8, found, name)) continue;
         const text = instance.world.getComponent(entity, components.Text) orelse return "";
-        return text.getText();
+        return inWords(text.getText());
     }
     return "";
+}
+
+/// A line with the buttons drawn in it by their names. Good until the next one.
+fn inWords(line: []const u8) []const u8 {
+    const Last = struct {
+        var buffer: [512]u8 = undefined;
+    };
+    return @import("../ui/button_run.zig").plain(line, .{}, &Last.buffer);
 }
 
 test "the join screen shows each seat's holder by the device's name, and a game's own screen called join is shown instead and filled the same" {
@@ -445,13 +453,13 @@ test "the join screen shows each seat's holder by the device's name, and a game'
     const session = fixture.session;
     try fixture.ops().setPlayState(.playing);
     try fixture.frame();
-    try expectEqualStrings("Press A or Enter", screenText(&fixture, "join", "Seat1Name"));
+    try expectEqualStrings("Press [A] or [Enter]", screenText(&fixture, "join", "Seat1Name"));
     try expectEqualStrings("Waiting for 1 more to join", screenText(&fixture, "join", "Hint"));
     try fixture.tap(1, "south");
     try expectEqualStrings("Test Pad B", screenText(&fixture, "join", "Seat1Name"));
-    try expectEqualStrings("Start or Enter: play", screenText(&fixture, "join", "Hint"));
-    try expectEqualStrings("B or Esc: give your seat back", screenText(&fixture, "join", "Leave"));
-    try expectEqualStrings("Press A or Enter", screenText(&fixture, "join", "Seat2Name"));
+    try expectEqualStrings("[Menu] or [Enter]: play", screenText(&fixture, "join", "Hint"));
+    try expectEqualStrings("[B] or [Esc]: give your seat back", screenText(&fixture, "join", "Leave"));
+    try expectEqualStrings("Press [A] or [Enter]", screenText(&fixture, "join", "Seat2Name"));
     try fixture.ops().setPlayState(.stopped);
 
     // Its own: the engine's file with another heading, listed as `join`.
@@ -541,13 +549,13 @@ test "a game's own join screen can be pictures and buttons: cards of any kind sh
     try expectEqual(@as(?bool, true), widgetShown(&fixture, "join", "Seat1"));
     try expectEqual(@as(?bool, true), widgetShown(&fixture, "join", "Seat2"));
     try expectEqual(@as(?bool, false), widgetShown(&fixture, "join", "Seat3"));
-    try expectEqualStrings("Press A or Enter", buttonOn(&fixture, "join", "Seat1Name").?.getLabel());
-    try expectEqualStrings("Waiting for 1 more to join", buttonOn(&fixture, "join", "Hint").?.getLabel());
+    try expectEqualStrings("Press [A] or [Enter]", inWords(buttonOn(&fixture, "join", "Seat1Name").?.getLabel()));
+    try expectEqualStrings("Waiting for 1 more to join", inWords(buttonOn(&fixture, "join", "Hint").?.getLabel()));
     try expectEqual(@as(?bool, false), widgetShown(&fixture, "join", "Seat1Taken"));
     try expectEqual(@as(?bool, true), widgetShown(&fixture, "join", "Seat1Empty"));
 
     try fixture.tapKey("Space");
-    try expectEqualStrings("Keyboard", buttonOn(&fixture, "join", "Seat1Name").?.getLabel());
+    try expectEqualStrings("Keyboard", inWords(buttonOn(&fixture, "join", "Seat1Name").?.getLabel()));
     try expectEqual(@as(?bool, true), widgetShown(&fixture, "join", "Seat1Taken"));
     try expectEqual(@as(?bool, false), widgetShown(&fixture, "join", "Seat1Empty"));
     // The game's own colour for the name stays: the engine recolours only
@@ -618,8 +626,8 @@ test "one keyboard, two people: the right hand's J and the left hand's F take se
     defer session.recorder = null;
     try fixture.frame();
     try expect(fixture.joinShown());
-    try expectEqualStrings("Press A, F or J", screenText(&fixture, "join", "Seat1Name"));
-    try expectEqualStrings("B or Esc: back", screenText(&fixture, "join", "Leave"));
+    try expectEqualStrings("Press [A], [F] or [J]", screenText(&fixture, "join", "Seat1Name"));
+    try expectEqualStrings("[B] or [Esc]: back", screenText(&fixture, "join", "Leave"));
     try recording.addDigest(session.frame, session.stateDigest());
     // A hand's other keys and the keyboard's common ones take no seat.
     try fixture.tapKey("K");
@@ -629,8 +637,8 @@ test "one keyboard, two people: the right hand's J and the left hand's F take se
     try expectEqualStrings("Right hand", fixture.holderName(1));
     try expectEqualStrings("Right hand", screenText(&fixture, "join", "Seat1Name"));
     // A seated hand's key takes no second seat, so an empty one no longer offers it.
-    try expectEqualStrings("Press A or F", screenText(&fixture, "join", "Seat2Name"));
-    try expectEqualStrings("B or Esc: give your seat back", screenText(&fixture, "join", "Leave"));
+    try expectEqualStrings("Press [A] or [F]", screenText(&fixture, "join", "Seat2Name"));
+    try expectEqualStrings("[B] or [Esc]: give your seat back", screenText(&fixture, "join", "Leave"));
     try fixture.tapKey("F");
     try expectEqualStrings("Left hand", fixture.holderName(2));
     try expect(!fixture.joinShown());
@@ -757,8 +765,8 @@ test "Back with nobody seated leaves the join screen: the game hears join_cancel
     try fixture.frames(3);
     try expect(fixture.joinShown());
     // B (or Esc) takes no seat.
-    try expectEqualStrings("Press A or Enter", screenText(&fixture, "join", "Seat1Name"));
-    try expectEqualStrings("B or Esc: back", screenText(&fixture, "join", "Leave"));
+    try expectEqualStrings("Press [A] or [Enter]", screenText(&fixture, "join", "Seat1Name"));
+    try expectEqualStrings("[B] or [Esc]: back", screenText(&fixture, "join", "Leave"));
     try fixture.tap(0, "east");
     try fixture.frames(2);
     try expectEqual(@as(f64, 1), variable(&fixture, "again"));

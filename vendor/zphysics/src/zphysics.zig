@@ -1278,6 +1278,24 @@ pub fn memAllocator() ?std.mem.Allocator {
     return if (state) |global| global.mem_allocator else null;
 }
 
+/// PORT (additive): **one block of memory for a stretch of Jolt's work.** While
+/// `memory_block` is set, everything Jolt allocates on this thread stands in
+/// it, and what stands in it is given back to it; anything else is allocated and freed as
+/// before. Copying the block and putting the copy back has a physics system
+/// exactly as it was (`src/util/state_block.zig`, `PORTING.md`).
+pub const MemoryBlock = struct {
+    context: *anyopaque,
+    /// `size` bytes on `alignment`, or null when the block is full: the piece
+    /// then comes from `init`'s allocator.
+    take: *const fn (context: *anyopaque, size: usize, alignment: usize) ?[*]u8,
+    give: *const fn (context: *anyopaque, piece: [*]u8) void,
+    owns: *const fn (context: *anyopaque, piece: [*]const u8) bool,
+    /// The bytes a piece can hold where it stands.
+    roomOf: *const fn (context: *anyopaque, piece: [*]const u8) usize,
+};
+
+pub threadlocal var memory_block: ?*const MemoryBlock = null;
+
 pub fn registerTrace(trace: ?TraceFunc) void {
     c.JPC_RegisterTrace(trace);
 }
@@ -3758,11 +3776,25 @@ fn allocBlock(size: usize, alignment: usize, return_address: usize) *anyopaque {
 }
 
 fn zphysicsAlloc(size: usize) callconv(.c) ?*anyopaque {
+    if (memory_block) |block| {
+        if (block.take(block.context, size, mem_alignment)) |piece| return piece;
+    }
     return allocBlock(size, mem_alignment, @returnAddress());
 }
 
 fn zphysicsRealloc(maybe_ptr: ?*anyopaque, reported_old_size: usize, new_size: usize) callconv(.c) ?*anyopaque {
-    const ptr = maybe_ptr orelse return allocBlock(new_size, mem_alignment, @returnAddress());
+    const ptr = maybe_ptr orelse return zphysicsAlloc(new_size);
+    if (memory_block) |block| {
+        const old: [*]u8 = @ptrCast(ptr);
+        if (block.owns(block.context, old)) {
+            if (new_size <= block.roomOf(block.context, old)) return ptr;
+            const moved: [*]u8 = @ptrCast(zphysicsAlloc(new_size) orelse return null);
+            const kept = @min(reported_old_size, new_size);
+            @memcpy(moved[0..kept], old[0..kept]);
+            block.give(block.context, old);
+            return moved;
+        }
+    }
     const header = BlockHeader.of(ptr);
     assert(header.size == reported_old_size and header.alignment == mem_alignment);
     const offset = comptime BlockHeader.offset(mem_alignment);
@@ -3775,11 +3807,18 @@ fn zphysicsRealloc(maybe_ptr: ?*anyopaque, reported_old_size: usize, new_size: u
 }
 
 fn zphysicsAlignedAlloc(size: usize, alignment: usize) callconv(.c) ?*anyopaque {
+    if (memory_block) |block| {
+        if (block.take(block.context, size, alignment)) |piece| return piece;
+    }
     return allocBlock(size, alignment, @returnAddress());
 }
 
 fn zphysicsFree(maybe_ptr: ?*anyopaque) callconv(.c) void {
     const ptr = maybe_ptr orelse return;
+    if (memory_block) |block| {
+        const piece: [*]u8 = @ptrCast(ptr);
+        if (block.owns(block.context, piece)) return block.give(block.context, piece);
+    }
     const header = BlockHeader.of(ptr).*;
     const offset = BlockHeader.offset(@intCast(header.alignment));
     const base = @as([*]u8, @ptrCast(ptr)) - offset;

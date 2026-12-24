@@ -15,6 +15,7 @@ const texture_cook = @import("../assets/texture_cook.zig");
 const texture_mod = @import("../assets/texture.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const material_tests = @import("gltf_material_render_tests.zig");
+const Entity = @import("../ecs/world.zig").Entity;
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
@@ -75,7 +76,7 @@ const across = 64;
 
 /// `blocks` of 4x4 as a chain of one level, `across` of them in a row.
 fn chainOf(slot: *[1]mip_chain.Level, bytes: []u8, coding: mip_chain.Coding) mip_chain.Chain {
-    const rows: u32 = @intCast(bytes.len / block_encode.block_bytes / across);
+    const rows: u32 = @intCast(bytes.len / coding.blockBytes() / across);
     slot[0] = .{ .width = across * 4, .height = rows * 4, .rgba = bytes };
     return .{ .wanted = 1, .slots = slot, .built = 1, .coding = coding };
 }
@@ -86,7 +87,7 @@ fn texelOf(texels: []const [4]f32, block: usize, pixel: usize) [4]f32 {
     return texels[y * across * 4 + x];
 }
 
-test "block textures: the adapter shows every BC7 and BC5 block as the encoder said it would" {
+test "block textures: the adapter shows every BC7, BC5 and BC4 block as the encoder said it would" {
     const kinds = std.enums.values(block_samples.Sample.Kind);
     const count = across * kinds.len * 2;
     var sample = block_samples.Sample{};
@@ -145,6 +146,14 @@ test "block textures: the adapter shows every BC7 and BC5 block as the encoder s
             try std.testing.expectEqual(@as(f32, 0), texel[2]);
         }
     }
+
+    // One number is the first of the two, in a texture of half the bytes.
+    var halves: [values.len * 8]u8 = undefined;
+    for (0..values.len) |index| halves[index * 8 ..][0..8].* = lines[index * block_encode.block_bytes ..][0..8].*;
+    chain = chainOf(&slot, &halves, .bc4);
+    const singles = try shown(&chain);
+    defer allocator.free(singles);
+    for (normals, singles) |two, one| try std.testing.expectEqual([4]f32{ two[0], 0, 0, 255 }, one);
 }
 
 // ─── A wall ────────────────────────────────────────────────────────────────
@@ -157,6 +166,7 @@ const Wall = struct {
     root: [:0]u8,
     renderer: world_renderer.WorldRenderer,
     world: World,
+    entity: Entity,
 
     fn init(sidecar: ?[]const u8) !Wall {
         var tmp = std.testing.tmpDir(.{});
@@ -206,7 +216,7 @@ const Wall = struct {
         const sun = try world.createNamedEntity("Sun");
         try world.setComponent(sun, Transform, .{ .rotation = .{ -0.3, 0.3, 0.1, 0.9 } });
         try world.setComponent(sun, components.LightComponent, .{ .kind = .directional });
-        return .{ .tmp = tmp, .root = root, .renderer = renderer, .world = world };
+        return .{ .tmp = tmp, .root = root, .renderer = renderer, .world = world, .entity = wall };
     }
 
     fn deinit(self: *Wall) void {
@@ -214,6 +224,13 @@ const Wall = struct {
         self.renderer.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();
+    }
+
+    fn wear(self: *Wall, occlusion: []const u8, roughness: []const u8) !void {
+        var material = self.world.getComponent(self.entity, components.MaterialComponent).?.*;
+        material.setOcclusionTexture(occlusion);
+        material.setMetallicRoughnessTexture(roughness);
+        try self.world.setComponent(self.entity, components.MaterialComponent, material);
     }
 
     /// The picture with the textures loaded as `mode` has them.
@@ -256,6 +273,33 @@ test "block textures: a lit, bumpy wall is the same wall for a quarter of the me
     try reference_picture.expectSame(blocks, kept);
 }
 
+test "block textures: an occlusion of its own takes half of what a colour does; packed with the roughness it is that picture" {
+    var wall = try Wall.init(null);
+    defer wall.deinit();
+    const bytes = try wall.tmp.dir.readFileAlloc(io, "assets/color.png", allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    try wall.tmp.dir.writeFile(io, .{ .sub_path = "assets/occlusion.png", .data = bytes });
+    try wall.wear("assets/occlusion.png", "");
+    const exact = try wall.draw(.exact);
+    defer allocator.free(exact);
+    const blocks = try wall.draw(.cook);
+    defer allocator.free(blocks);
+    const off = rms(exact, blocks);
+    try std.testing.expect(off > 0 and off < 1);
+    const assets = &wall.renderer.assets;
+    const occlusion = assets.materialTexture("assets/occlusion.png", .single).?;
+    const color = assets.materialTexture("assets/color.png", .color).?;
+    try std.testing.expectEqual(mip_chain.Coding.bc4, occlusion.coding);
+    try std.testing.expectEqual(color.byteCount(), occlusion.byteCount() * 2);
+    try std.testing.expectEqual(@as(usize, 0), assets.number_maps.count());
+
+    try wall.wear("assets/occlusion.png", "assets/occlusion.png");
+    const packed_in = try wall.draw(.cook);
+    defer allocator.free(packed_in);
+    try std.testing.expectEqual(@as(usize, 0), assets.single_maps.count());
+    try std.testing.expectEqual(@as(usize, 1), assets.number_maps.count());
+}
+
 /// Both halves lean 45 degrees, the left one to the right and the right one
 /// up, with a ripple over them.
 fn leaning(rgba: []u8) void {
@@ -271,6 +315,8 @@ test "block textures: a bump leans the same way in blocks, lit from either side,
     var stage: material_tests.Stage = undefined;
     try stage.init();
     defer stage.deinit();
+    // Every level of both, whatever the picture shows: the memory is compared.
+    stage.settings.textures = .{ .streaming = false };
     const bumps = try allocator.alloc(u8, side * side * 4);
     defer allocator.free(bumps);
     leaning(bumps);

@@ -35,6 +35,7 @@ const version_mod = @import("../version.zig");
 const Allocator = std.mem.Allocator;
 const Install = engine.Install;
 const log = @import("../util/log.zig").scoped(.update);
+const child_run = @import("../util/child_run.zig");
 
 /// Set by the editor's **Update and restart** (and Go back): `end` acts on it.
 pub const restart = struct {
@@ -631,7 +632,7 @@ fn spawnDetached(start: Start) bool {
             }
         }
     }
-    _ = std.process.spawn(start.io, .{
+    _ = child_run.start(start.io, .{
         .argv = start.argv,
         .environ_map = if (environ) |*map| map else null,
         .create_no_window = builtin.os.tag == .windows,

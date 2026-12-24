@@ -175,6 +175,31 @@ test "find: a machine-wide install is looked for under the system root only, so 
     try expect(try discover.find(allocator, io, .{ .path = sandbox.empty }) == null);
 }
 
+test "seriesOf: the version is read off the folder of scripts, and nothing is started" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    for ([_][3][]const u8{
+        .{ "unpacked", "unpacked", "4.5" },
+        .{ "Blender.app/Contents/MacOS", "Blender.app/Contents/Resources", "5.2" },
+        .{ "usr/bin", "usr/share/blender", "4.2" }, // a package of a Linux system
+    }) |row| {
+        const executable = try std.fs.path.join(allocator, &.{ sandbox.root, row[0], discover.candidate_names[0] });
+        defer allocator.free(executable);
+        try Dir.cwd().createDirPath(io, std.fs.path.dirname(executable).?);
+        // An empty file: whoever started it would learn nothing.
+        try Dir.cwd().writeFile(io, .{ .sub_path = executable, .data = "" });
+        try expect(try discover.seriesOf(allocator, io, executable) == null);
+        // Of two the newer one runs.
+        for ([_][]const u8{ row[2], "3.6" }) |series| {
+            const scripts = try std.fs.path.join(allocator, &.{ sandbox.root, row[1], series, "scripts" });
+            defer allocator.free(scripts);
+            try Dir.cwd().createDirPath(io, scripts);
+        }
+        var buffer: [32]u8 = undefined;
+        try expectEqualStrings(row[2], (try discover.seriesOf(allocator, io, executable)).?.series(&buffer));
+    }
+}
+
 test "readVersion answers null for a program that prints no version" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

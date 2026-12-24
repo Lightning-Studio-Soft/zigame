@@ -6,6 +6,7 @@
 //! words the page shows (docs/EDITOR.md → "Settings").
 const std = @import("std");
 const ds = @import("dvui_ds");
+const behaviour = @import("../project/behaviour.zig");
 
 /// Whose settings a page holds: the two groups of the side list.
 pub const Group = enum {
@@ -78,7 +79,7 @@ pub const Page = enum {
             .signing => "This computer's certificates, for every project. No password is ever stored.",
             .window => "The game's window. Applies on the next run.",
             .metadata => "What the game's launch and its package say about it.",
-            .rendering => "The effects a camera starts from. A camera's own effects win.",
+            .rendering => "Effects for cameras without their own, and memory for textures.",
             .physics => "Gravity and what collides with what. Apply while stopped.",
             .audio => "The mix you hear now, and the volumes the game starts with.",
             .input => "What each action answers to. A change counts at once.",
@@ -144,6 +145,7 @@ pub const Setting = enum {
     high_contrast,
     reduced_transparency,
     reduced_motion,
+    tips,
 
     compact_at,
     sign_in_again,
@@ -179,6 +181,7 @@ pub const Setting = enum {
     version,
     author,
     icon,
+    kept_behaviour,
 
     effects,
     tone_mapping,
@@ -193,6 +196,8 @@ pub const Setting = enum {
     film_grain,
     grain_seed,
     fxaa,
+    texture_budget,
+    texture_streaming,
 
     physics_mode,
     gravity,
@@ -225,11 +230,19 @@ pub const Info = struct {
 
 const update_words = @import("update_notice.zig");
 
+/// Every change a game may keep the old way of, by both its names.
+const kept_words = blk: {
+    var words: []const u8 = "behaviour behavior compatibility upgrade version before";
+    for (behaviour.table) |change| words = words ++ " " ++ change.name ++ " " ++ change.title;
+    break :blk words;
+};
+
 const table: std.EnumArray(Setting, Info) = .init(.{
     .interface_size = .{ .page = .appearance, .name = "Interface size", .help = "Type and controls together, from 80 to 200\u{a0}%.", .also = "scale zoom dpi font text bigger smaller" },
     .high_contrast = .{ .page = .appearance, .name = "High contrast", .help = "Every label and focus ring at WCAG AA.", .also = "theme accessibility colors colours" },
     .reduced_transparency = .{ .page = .appearance, .name = "Reduced transparency", .help = "Turns the frosted blur off. Same tint, same hairline.", .also = "glass opaque accessibility" },
     .reduced_motion = .{ .page = .appearance, .name = "Reduced motion", .help = "Sheets, menus and pages appear at once, without easing in or out.", .also = "animation accessibility" },
+    .tips = .{ .page = .appearance, .name = "Tips", .help = "Now and then, a line about something zigame can do. Each comes once.", .also = "offers hints suggestions" },
 
     .compact_at = .{ .page = .agent, .name = "Compact the conversation at", .help = "Tokens. Earlier keeps each turn smaller and cheaper; Auto leaves it to the CLI.", .also = "context window cost claude codex" },
     .sign_in_again = .{ .page = .agent, .name = "Sign in again", .help = "For when you are signed out, or on another account.", .also = "account login log in claude codex" },
@@ -265,6 +278,7 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .version = .{ .page = .metadata, .name = "Version", .also = "release number" },
     .author = .{ .page = .metadata, .name = "Author", .also = "studio company publisher" },
     .icon = .{ .page = .metadata, .name = "Icon", .help = "A square PNG in the project.", .also = "picture image" },
+    .kept_behaviour = .{ .page = .metadata, .name = "Kept from an older zigame", .help = "What stays as it was before the game was upgraded, until you turn it on.", .also = kept_words },
 
     .effects = .{ .page = .rendering, .name = "Enable effects", .also = "post processing" },
     .tone_mapping = .{ .page = .rendering, .name = "Tone mapping", .also = "aces reinhard hdr" },
@@ -279,6 +293,8 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .film_grain = .{ .page = .rendering, .name = "Film grain", .also = "noise" },
     .grain_seed = .{ .page = .rendering, .name = "Grain seed", .also = "noise" },
     .fxaa = .{ .page = .rendering, .name = "Anti-aliasing", .also = "fxaa jagged edges smoothing" },
+    .texture_budget = .{ .page = .rendering, .name = "Texture memory (MB)", .help = "Past it, a texture keeps only the detail the screen shows.", .also = "budget vram video graphics gpu megabytes" },
+    .texture_streaming = .{ .page = .rendering, .name = "Stream textures", .help = "Off, every texture is whole, whatever that takes.", .also = "streaming mip levels mipmaps vram graphics memory" },
 
     .physics_mode = .{ .page = .physics, .name = "Mode", .also = "2d 3d jolt box2d" },
     .gravity = .{ .page = .physics, .name = "Gravity (m/s²)", .also = "fall weight" },
@@ -308,21 +324,36 @@ pub const Found = struct {
     }
 };
 
+/// What is open: it decides which settings there are.
+pub const Open = enum {
+    nothing,
+    project,
+    /// A project that keeps something of an older zigame's
+    /// (`kept_settings_group.zig`).
+    older_project,
+
+    fn has(self: Open, setting: Setting) bool {
+        return switch (self) {
+            .nothing => !setting.info().page.needsProject(),
+            .project => setting != .kept_behaviour,
+            .older_project => true,
+        };
+    }
+};
+
 /// **The settings `text` finds**: every word of it is somewhere in the
 /// setting's name, help, page or other words, whatever the case. A name that
 /// starts with the text comes first, then a name that holds it, then the rest,
-/// each in the table's order. `has_project` false leaves out the pages a
-/// project has to be open for.
-pub fn find(text: []const u8, has_project: bool) Found {
+/// each in the table's order. One that is not there with what is `open` is
+/// left out.
+pub fn find(text: []const u8, open: Open) Found {
     var found: Found = .{};
     const wanted = std.mem.trim(u8, text, " \t");
     if (wanted.len == 0) return found;
     for ([_]Rank{ .name_starts, .name_holds, .elsewhere }) |rank| {
         for (std.enums.values(Setting)) |setting| {
             if (found.count == max_found) return found;
-            const info = setting.info();
-            if (!has_project and info.page.needsProject()) continue;
-            if (rankOf(info, wanted) != rank) continue;
+            if (!open.has(setting) or rankOf(setting.info(), wanted) != rank) continue;
             found.settings[found.count] = setting;
             found.count += 1;
         }
@@ -370,8 +401,11 @@ test "a search finds a setting by its name, its help and the words people use fo
         .{ .text = " grid ", .first = .snap_grid },
         // Words of two different places: the page's name and the setting's.
         .{ .text = "rendering bloom", .first = .bloom },
+        .{ .text = "vram", .first = .texture_budget },
+        .{ .text = "graphics memory", .first = .texture_budget },
+        .{ .text = "stream", .first = .texture_streaming },
     }) |case| {
-        const found = find(case.text, true);
+        const found = find(case.text, .project);
         errdefer std.debug.print("\"{s}\" found {d} settings\n", .{ case.text, found.count });
         try std.testing.expect(found.count > 0);
         try std.testing.expectEqual(case.first, found.settings[0]);
@@ -379,10 +413,21 @@ test "a search finds a setting by its name, its help and the words people use fo
 }
 
 test "a search finds nothing for no words and for words no setting has, and before a project only the person's own settings" {
-    try std.testing.expectEqual(@as(usize, 0), find("", true).count);
-    try std.testing.expectEqual(@as(usize, 0), find("   ", true).count);
-    try std.testing.expectEqual(@as(usize, 0), find("quaternion soup", true).count);
-    try std.testing.expect(find("gravity", true).count > 0);
-    try std.testing.expectEqual(@as(usize, 0), find("gravity", false).count);
-    try std.testing.expect(find("contrast", false).count > 0);
+    try std.testing.expectEqual(@as(usize, 0), find("", .project).count);
+    try std.testing.expectEqual(@as(usize, 0), find("   ", .project).count);
+    try std.testing.expectEqual(@as(usize, 0), find("quaternion soup", .project).count);
+    try std.testing.expect(find("gravity", .project).count > 0);
+    try std.testing.expectEqual(@as(usize, 0), find("gravity", .nothing).count);
+    try std.testing.expect(find("contrast", .nothing).count > 0);
+}
+
+test "a search finds what a game keeps from an older zigame, by each change's name, in a project that has it" {
+    for (behaviour.table) |change| {
+        for ([_][]const u8{ change.name, change.title }) |text| {
+            errdefer std.debug.print("\"{s}\" is not found\n", .{text});
+            try std.testing.expectEqual(Setting.kept_behaviour, find(text, .older_project).settings[0]);
+            for (find(text, .project).slice()) |setting| try std.testing.expect(setting != .kept_behaviour);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), find("behaviour", .nothing).count);
 }

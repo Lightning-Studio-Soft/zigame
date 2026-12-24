@@ -701,8 +701,9 @@ fn treeExists(io: std.Io, path: []const u8) bool {
     return true;
 }
 
-/// How long one runtime download may take (milliseconds): tens of MB on a slow
-/// line, but never a build that hangs forever on a stalled connection.
+/// How long one request may take (milliseconds): never a build that hangs
+/// forever on a stalled connection. The tens of MB of a runtime have as long as
+/// they keep coming (`update.download_stall_ms`).
 pub const download_budget_ms: u32 = 10 * 60 * 1000;
 
 /// `ensure` with this engine's pinned manifest, the per-user cache and the

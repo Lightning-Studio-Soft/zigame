@@ -372,8 +372,12 @@ pub const Field = struct {
             }
             wgpu.wgpuComputePassEncoderEnd(pass);
             wgpu.wgpuComputePassEncoderRelease(pass);
-            submit.submitEncoder(queue, encoder, "height_terrain");
-            self.stats.written += self.writes.items.len;
+            if (submit.submitEncoderChecked(queue, encoder, "height_terrain")) {
+                self.stats.written += self.writes.items.len;
+            } else for (self.writes.items) |write| {
+                // A GPU error dropped the pass: who draws one next has it written.
+                self.tiles.items[write.tile].written = null;
+            }
             self.writes.clearRetainingCapacity();
         }
         self.trim();

@@ -38,6 +38,9 @@ code.
 | `visible` | bool | `true` | off hides it and costs nothing to draw |
 | `world` | bool | `false` | draw it over the entity in the WORLD instead of pinning it to the screen (below) |
 | `world_offset` | vec3, metres | `(0, 1, 0)` | where a world label sits relative to the entity |
+| `max_distance` | float, metres | `0` | hide a world label farther from the camera than this; 0 is never |
+| `hide_offscreen` | bool | `false` | hide a world label whose point is outside the picture |
+| `keep_inside` | bool | `false` | keep the whole line inside the picture (below) |
 | `font` | a name | `sans` (empty) | `sans` or `mono` (the design system's two faces), or a **project font** from `project.json` `fonts` — docs/ASSETS.md |
 | `weight` | `regular` / `bold` | `regular` | the face's weight (below) |
 | `outline` | float, px at 1080p, 0…16 | `0` | outline thickness; 0 is none |
@@ -58,12 +61,17 @@ With `world` on, the label is projected from the entity's own position (plus
 what it names. `anchor` is then ignored — the tag sits centred **above** the point — and
 `offset` still nudges it in screen pixels.
 
-- **Clamped, not clipped**: a tag whose entity has walked off the side is pulled back to
-  the edge of the frame rather than drawn where nobody can see it.
+- **Held at the edge**: when its entity has walked off the side, the point the tag sits on
+  is pulled back to the edge of the picture. The line is centred on that point, so the
+  picture still cuts half of it. `keep_inside` moves the whole line in, with its outline and
+  its shadow, on every side; it works on a label pinned to the screen too. With
+  `hide_offscreen` the tag goes away once its entity is out of the picture.
 - **Behind the camera is nothing at all**, not "far to the left": a point behind the eye
   projects to a mirrored position, which is the classic tag-on-the-wrong-side bug.
 
-The maths is `src/ui/world_label.zig` (pure, no device); `gpu/hud.zig` calls it.
+The maths is `src/ui/world_label.zig` (pure, no device); `gpu/hud.zig` calls it, and its
+`corner` keeps a line inside. Only a `Label` sits over a thing in the world: a screen's
+widgets are placed in the window ([UI.md](UI.md)).
 
 ### Weight, outline and shadow
 
@@ -97,7 +105,7 @@ shadow is what fixes it, and neither needs a background panel:
   at most 128), and it is grown on a later frame.
 - **Pixels at 1080p, scaled like `size`** — and never rounded away: a stroke that is on is
   at least one pixel in a 640×360 preview (`ui/layout.strokePixels`, the rule `Text`
-  follows too).
+  follows too), and an outline of one pixel goes all the way round, corners included.
 - **A world-space name tag gets the same style** (below): it is the same item, placed over
   its entity.
 - **Bold** asks the font's family for its bold face: the design system's sans has one
@@ -117,6 +125,10 @@ what the hosts draw, so nothing in the HUD path knows the difference.
 `@key` works here too: a line that starts with `@` is looked up in the project's
 `strings.json`, and the line it finds may itself hold `{name}` bindings (docs/UI.md → "The
 strings table").
+
+`{action:jump}` is the button a player presses for that action, drawn in the line as it is on the
+device in their hands: `"{action:jump} jumps"` (docs/CONTROLS.md → "Button prompts"). The outline, the
+shadow and the colour of the text go round it as round a letter.
 
 - `{{` is a literal `{`, and an unclosed `{` is left alone.
 - A number prints without a decimal point when it is whole (`10`, not `10.0`), a
@@ -142,6 +154,11 @@ below 6 px is skipped rather than drawn as noise.
 
 Widths are **not** scaled — a label is laid out at its measured width in the target's
 pixels, so text never stretches.
+
+**A player's own `text.size`** (docs/CONTROLS.md → "Larger words, less shaking, more time") makes
+labels larger, up to 2 times, each as far as it stays in the picture. `offset` grows with the
+letters, so lines pinned to one anchor keep their distance. A label does not look at what is
+pinned to another anchor: leave a long line in the middle room for twice its size.
 
 ## Anchors
 
@@ -222,7 +239,8 @@ Deliberate, and the price of that route:
 - **one line per label** — no wrapping, no `\n`. Several lines are several entities; a
   paragraph is a screen's `Text` (docs/UI.md).
 - **two weights** — regular and bold. No italic.
-- **255 bytes** of UTF-8 per label.
+- **255 bytes** of UTF-8 per label. A translation or a script's line that is longer ends with the last
+  whole letter there is room for.
 - **no background or border** behind the text; an outline or a shadow is what makes it
   read over a bright scene, and a panel behind it is a screen (docs/UI.md).
 - **one label per entity** — several tags over one thing are several entities.

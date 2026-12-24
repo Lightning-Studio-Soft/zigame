@@ -224,7 +224,7 @@ test "review_net_n3_inbox_cap: a joined peer's flood of custom and edit messages
     for (0..100) |_| {
         for (0..30) |_| {
             try pair.client.send(1, .custom, &.{ 0, 0, 0 }, false);
-            try pair.client.send(1, .edit_request, &edit_body, false);
+            try pair.client.send(1, .edit_world, &edit_body, false);
         }
         try pair.pump();
     }
@@ -259,7 +259,7 @@ test "review_net_n3_live_drain: a match with no Planet drops a peer's edits inst
     try expect(client.isJoined());
     const edit_body: [30]u8 = @splat(0);
     for (0..20) |_| {
-        for (0..30) |_| try client.send(1, .edit_request, &edit_body, false);
+        for (0..30) |_| try client.send(1, .edit_world, &edit_body, false);
         try client.update(now_ms);
         network.advanceMicros(1000);
         _ = host_session.advance(1.0 / 60.0);
@@ -370,7 +370,40 @@ test "review_net_n5_lockstep_dig: a dig in a lockstep match is made once on ever
     // Each side's script dug once, on the same tick: one edit each.
     try expectEqual(@as(usize, 1), editCount(host_session));
     try expectEqual(@as(usize, 1), editCount(client_session));
-    try expect(host_session.net_live.?.edit_sync == null);
+    try expectEqual(@as(usize, 0), host_session.net_live.?.edits.items.len);
+}
+
+test "a dig a script asks for in the frame the other player was heard in throws nobody out of the match" {
+    var project = try test_project.create();
+    defer project.deinit();
+    try writeTestFile(project.root, "scripts/dig_once.lua", "-- Here the test digs.");
+    const network = try sim_network.SimNetwork.create(allocator, 2, .{ .latency_ms = 20 }, 5);
+    defer network.destroy();
+    const options = live_mod.Options{ .model = .state_sync, .expected_players = 2 };
+    const host_session = try openDigger(project.root);
+    defer host_session.deinit();
+    const client_session = try openDigger(project.root);
+    defer client_session.deinit();
+    host_session.net_live = try Live.host(allocator, std.testing.io, host_session, network.transport(0), null, options);
+    client_session.net_live = try Live.join(allocator, std.testing.io, client_session, network.transport(1), null, .{ .hub = 0 }, options);
+    const sessions = [_]*Session{ host_session, client_session };
+    for (0..120) |_| {
+        for (sessions) |session| _ = session.advance(1.0 / 60.0);
+        network.advanceMicros(16_667);
+    }
+    for (sessions, 1..) |digger, digs| {
+        try expect(digger.net_live.?.isRunning());
+        const x: f32 = if (digger == host_session) -6 else 6;
+        try expect(procgen_ops.scriptEdit(digger, .dig, .{ x, 0, 0 }, 3) != null);
+        for (0..60) |_| {
+            for (sessions) |session| _ = session.advance(1.0 / 60.0);
+            network.advanceMicros(16_667);
+        }
+        for (sessions) |session| {
+            try expect(session.net_live.?.isRunning());
+            try expectEqual(digs, editCount(session));
+        }
+    }
 }
 
 // ─── N7, N9a: the edits follow the world that is there now ─────────────────
@@ -388,16 +421,16 @@ test "review_net_n7_rebuilt_world: a world rebuilt mid-match gets its edits, not
     session.net_live = try Live.host(allocator, std.testing.io, session, network.transport(0), null, .{ .model = .state_sync, .expected_players = 1 });
     for (0..5) |_| _ = session.advance(1.0 / 60.0);
     const live = session.net_live.?;
-    try expect(live.edit_sync != null);
+    try expect(live.editsOf(volume) != null);
     // A new spec: the registry makes a new instance and frees the old one.
     try session.ops().setComponent(.{ .entity = volume, .component = "TerrainVolume", .fields_json = "{\"max_height\":6}" });
     for (0..5) |_| _ = session.advance(1.0 / 60.0);
     const instance = session.procgen.registry.get(volume) orelse return error.TestUnexpectedResult;
-    const es = live.edit_sync orelse return error.TestUnexpectedResult;
-    try expect(es.sink.ctx == @as(*anyopaque, @ptrCast(&instance.world)));
+    const edits = live.editsOf(volume) orelse return error.TestUnexpectedResult;
+    try expect(edits.sink.ctx == @as(*anyopaque, @ptrCast(&instance.world)));
 }
 
-test "review_net_n9_primary_world: with several worlds the edits go to the lowest entity id on every side" {
+test "review_net_n9_primary_world: of several worlds the lowest entity id is the first on every side" {
     var project = try test_project.create();
     defer project.deinit();
     const network = try sim_network.SimNetwork.create(allocator, 1, .{}, 14);
@@ -424,7 +457,93 @@ test "review_net_n9_primary_world: with several worlds the edits go to the lowes
     for (0..3) |_| _ = session.advance(1.0 / 60.0);
     try expectEqual(spawned, session.procgen.registry.count());
     try expect(spawned < 40);
-    try expectEqual(lowest, session.net_live.?.edit_entity);
+    const worlds = session.net_live.?.edits.items;
+    try expectEqual(spawned, worlds.len);
+    try expectEqual(lowest, worlds[0].entity);
+    for (worlds[0 .. worlds.len - 1], worlds[1..]) |world, next| try expect(world.entity < next.entity);
+}
+
+// ─── Every world of a scene ────────────────────────────────────────────────
+
+/// A side of a match whose scene holds two terrain volumes, a hundred metres apart.
+const TwoWorlds = struct {
+    session: *Session,
+    volumes: [2]api_mod.Entity,
+
+    const places = [2]f32{ 0, 100 };
+
+    fn open(root: []const u8) !TwoWorlds {
+        const session = try Session.open(allocator, std.testing.io, root);
+        errdefer session.deinit();
+        try session.loadDefaultScene();
+        var volumes: [2]api_mod.Entity = undefined;
+        for (&volumes, places) |*volume, x| {
+            var json: [256]u8 = undefined;
+            volume.* = try session.ops().spawn(.{ .name = "Vol", .components_json = try std.fmt.bufPrint(&json, "{{\"Transform\":{{\"position\":[{d},0,0]}},\"TerrainVolume\":{{\"size\":[32,16,32],\"resolution\":8,\"max_height\":4}}}}", .{x}) });
+        }
+        try session.ops().setPlayState(.playing);
+        return .{ .session = session, .volumes = volumes };
+    }
+
+    /// What a script's `zigame.planet.dig` in world `index` does.
+    fn dig(self: TwoWorlds, index: usize, beside: f32) !void {
+        _ = procgen_ops.scriptEdit(self.session, .dig, .{ places[index] + beside, 0, 0 }, 2) orelse return error.NoSuchWorld;
+    }
+
+    fn log(self: TwoWorlds, index: usize) ![]const edits_mod.Edit {
+        const instance = self.session.procgen.registry.get(self.volumes[index]) orelse return error.NoSuchWorld;
+        return instance.world.edits.slice();
+    }
+
+    fn expectLogs(self: TwoWorlds, like: TwoWorlds, lengths: [2]usize) !void {
+        for (lengths, 0..) |length, index| {
+            try expectEqual(length, (try self.log(index)).len);
+            try std.testing.expectEqualSlices(edits_mod.Edit, try like.log(index), try self.log(index));
+        }
+    }
+
+    fn run(network: *sim_network.SimNetwork, sides: []const TwoWorlds, frames: usize) void {
+        for (0..frames) |_| {
+            for (sides) |side| _ = side.session.advance(1.0 / 60.0);
+            network.advanceMicros(16_667);
+        }
+    }
+};
+
+test "review_net_every_world: a dig in any world of a scene reaches every side of a match, and whoever joins later" {
+    var project = try test_project.create();
+    defer project.deinit();
+    const network = try sim_network.SimNetwork.create(allocator, 3, .{ .latency_ms = 20 }, 17);
+    defer network.destroy();
+    const options = live_mod.Options{ .model = .state_sync, .expected_players = 2, .max_players = 3 };
+    const host = try TwoWorlds.open(project.root);
+    defer host.session.deinit();
+    const client = try TwoWorlds.open(project.root);
+    defer client.session.deinit();
+    host.session.net_live = try Live.host(allocator, std.testing.io, host.session, network.transport(0), null, options);
+    client.session.net_live = try Live.join(allocator, std.testing.io, client.session, network.transport(1), null, .{ .hub = 0 }, options);
+    TwoWorlds.run(network, &.{ host, client }, 120);
+    try expect(host.session.net_live.?.isRunning() and client.session.net_live.?.isRunning());
+
+    // Each digs in both. A client's hole is there once the host has ordered it.
+    try host.dig(0, 1);
+    try host.dig(1, 2);
+    try client.dig(0, 3);
+    try client.dig(1, 4);
+    try client.dig(1, 5);
+    try expectEqual(@as(usize, 0), (try client.log(1)).len);
+    TwoWorlds.run(network, &.{ host, client }, 60);
+    try host.expectLogs(host, .{ 2, 3 });
+    try client.expectLogs(host, .{ 2, 3 });
+
+    const late = try TwoWorlds.open(project.root);
+    defer late.session.deinit();
+    late.session.net_live = try Live.join(allocator, std.testing.io, late.session, network.transport(2), null, .{ .hub = 0 }, options);
+    TwoWorlds.run(network, &.{ host, client, late }, 120);
+    try late.expectLogs(host, .{ 2, 3 });
+    try late.dig(1, 6);
+    TwoWorlds.run(network, &.{ host, client, late }, 60);
+    for ([_]TwoWorlds{ host, client, late }) |side| try side.expectLogs(host, .{ 2, 4 });
 }
 
 // ─── N6: one peer's full window costs no one else an edit or a message ─────
@@ -437,7 +556,11 @@ const LogSink = struct {
     log: std.ArrayList(edits_mod.Edit) = .empty,
 
     fn sink(self: *LogSink) edit_sync.Sink {
-        return .{ .ctx = self, .apply = apply, .count = count, .at = at };
+        return .{ .ctx = self, .apply = apply, .count = count, .at = at, .cut = cut };
+    }
+    fn cut(ctx: *anyopaque, left: usize) void {
+        const self: *LogSink = @ptrCast(@alignCast(ctx));
+        self.log.shrinkRetainingCapacity(left);
     }
     fn apply(ctx: *anyopaque, edit: edits_mod.Edit) void {
         const self: *LogSink = @ptrCast(@alignCast(ctx));

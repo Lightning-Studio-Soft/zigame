@@ -15,12 +15,19 @@
 //! points INTO this store's own `dense_data` — copying a component from one
 //! entity to another is exactly that — and survive the reallocation the insert
 //! may cause. See `insertBytes`.
+//!
+//! **When each row was last written** is kept beside its slot
+//! (`sparse_index.zig`), noted by the World's own calls: the store does not know
+//! the world's revision, so writing to one directly notes nothing. A reader asks
+//! `changesSince` (`World.changesSince`).
 const std = @import("std");
 const sparse_set = @import("sparse_set.zig");
-const SparseIndex = @import("sparse_index.zig").SparseIndex;
+const change_stamps = @import("change_stamps.zig");
+const StampedIndex = @import("sparse_index.zig").StampedIndex;
 const component_meta = @import("component_meta.zig");
 
 pub const Entity = sparse_set.Entity;
+pub const Changes = change_stamps.Changes;
 
 const data_alignment: std.mem.Alignment = .fromByteUnits(component_meta.max_component_alignment);
 
@@ -32,8 +39,13 @@ pub const ErasedStore = struct {
     elem_size: usize,
     /// The component's alignment (≤ 16).
     alignment: usize,
-    /// Entity → index into the dense arrays.
-    sparse: SparseIndex = .{},
+    /// Entity → index into the dense arrays, and when its row was last written.
+    sparse: StampedIndex = .{},
+    /// The latest stamp of all.
+    newest: u64 = 0,
+    /// The last write that may have reached every row: the world cleared or
+    /// restored, or this store handed out whole (`noteAll`).
+    all_noted: u64 = 0,
     dense_entities: std.ArrayList(Entity) = .empty,
     dense_data: std.ArrayListAligned(u8, data_alignment) = .empty,
 
@@ -100,6 +112,35 @@ pub const ErasedStore = struct {
     pub fn getPtrMut(self: *ErasedStore, entity: Entity) ?[*]u8 {
         const index = self.sparse.get(entity) orelse return null;
         return self.dataAtMut(index);
+    }
+
+    /// `getPtrMut`, noting the row as written at `revision` (the one the call
+    /// moves the world to).
+    pub inline fn getPtrNoting(self: *ErasedStore, entity: Entity, revision: u64) ?[*]u8 {
+        const index = self.sparse.getNoting(entity, revision) orelse return null;
+        self.newest = revision;
+        return self.dataAtMut(index);
+    }
+
+    /// Note `entity`'s row, which is here or was just removed, as written at
+    /// `revision`.
+    pub fn note(self: *ErasedStore, entity: Entity, revision: u64) void {
+        self.sparse.note(entity, revision);
+        self.newest = revision;
+    }
+
+    /// Note every row there is, was or will be at `revision`.
+    pub fn noteAll(self: *ErasedStore, revision: u64) void {
+        self.all_noted = revision;
+        self.newest = revision;
+    }
+
+    /// The entities whose row was added, handed out for writing or removed
+    /// after the world stood at `revision`.
+    pub fn changesSince(self: *const ErasedStore, revision: u64) Changes {
+        if (self.newest <= revision) return .none;
+        if (self.all_noted > revision) return .all;
+        return .{ .some = .{ .pages = self.sparse.stampPages(), .since = revision } };
     }
 
     /// Insert or overwrite the component for `entity` with `bytes` (`elem_size` long).
@@ -189,13 +230,21 @@ pub const ErasedStore = struct {
     /// (`entities.len * elem_size` bytes, in the same order) — what a state
     /// snapshot puts back (`ecs/world_snapshot.zig`). On failure the store is
     /// left empty rather than half-filled.
-    pub fn setAll(self: *ErasedStore, members: []const Entity, data: []const u8) std.mem.Allocator.Error!void {
+    pub fn setAll(self: *ErasedStore, members: []align(1) const Entity, data: []const u8) std.mem.Allocator.Error!void {
         std.debug.assert(data.len == members.len * self.elem_size);
         self.clear();
         errdefer self.clear();
-        try self.dense_entities.appendSlice(self.allocator, members);
+        try self.dense_entities.appendUnalignedSlice(self.allocator, members);
         try self.dense_data.appendSlice(self.allocator, data);
         for (members, 0..) |entity, index| try self.sparse.put(self.allocator, entity, index);
+    }
+
+    /// Room for `members`, so that `setAll` of them cannot fail. What the store
+    /// holds stays.
+    pub fn makeRoom(self: *ErasedStore, members: []align(1) const Entity) std.mem.Allocator.Error!void {
+        try self.dense_entities.ensureTotalCapacity(self.allocator, members.len);
+        try self.dense_data.ensureTotalCapacity(self.allocator, members.len * self.elem_size);
+        for (members) |entity| try self.sparse.reserve(self.allocator, entity);
     }
 };
 

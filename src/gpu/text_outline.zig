@@ -171,6 +171,12 @@ pub fn plan(radius: u32) Plan {
     // letter, so no later ring can leave every other pixel empty.
     var first: Pass = .{};
     for ([_]Offset{ .{ .x = 0, .y = 0 }, .{ .x = 1, .y = 0 }, .{ .x = -1, .y = 0 }, .{ .x = 0, .y = 1 }, .{ .x = 0, .y = -1 } }) |offset| first.add(offset);
+    // One pixel thick, it is all of the outline, and then the corners are in it
+    // too: a round outline covers 78 % of each, and small letters lose half of
+    // their outline without them. A thicker one's next ring reaches them.
+    if (thickness == 1) {
+        for ([_]Offset{ .{ .x = 1, .y = 1 }, .{ .x = -1, .y = 1 }, .{ .x = 1, .y = -1 }, .{ .x = -1, .y = -1 } }) |corner| first.add(corner);
+    }
     result.passes[0] = first;
     result.len = 1;
     if (thickness == 1) return result;

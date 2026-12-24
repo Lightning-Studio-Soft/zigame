@@ -6,8 +6,10 @@
 //! - the agent's `blender_run` of a stage, with the fake Blender held: the
 //!   card names the step, the time, the `.blend` and that it runs headless;
 //!   once Blender is done the card goes and the agent has its answer;
-//! - the chat pane steps the jobs once a frame (the session hands Blender
-//!   calls over from its first frame) and draws the card.
+//! - eight stages at once: one card, a row for each, the ones that wait said
+//!   so, a path too long for the row cut and its time whole; what the person
+//!   saves is not on it;
+//! - the chat pane draws the card.
 //!
 //! The fake Blender (`ops/gate23/fixture.zig`) runs from a scratch folder.
 const std = @import("std");
@@ -22,7 +24,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
-const headless = @import("../gpu/headless.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops.Session;
@@ -80,6 +81,37 @@ fn expectCard(harness: *Harness, body: *Body, wanted: []const []const u8, drawn:
     try expectEqual(drawn, tagged(lint.dump.frame, blender_jobs_card.card_tag) != null);
 }
 
+/// No time is cut in the very frame it grows in: from the narrowest digits to
+/// each of the wider ones.
+fn expectTimesWhole(harness: *Harness, body: *Body) !void {
+    for ([_]i64{ 2250, 3350, 4450, 5550, 6650, 7750, 8850, 9950, 88_500, 888_500 }) |grown| {
+        startedAgo(body.session, 1150);
+        try harness.settle(body, 3);
+        startedAgo(body.session, grown);
+        var lint = try harness.lintUi(body, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        var times: usize = 0;
+        for (lint.dump.frame.widgets) |*widget| {
+            if (!std.mem.endsWith(u8, widget.text, " s")) continue;
+            times += 1;
+            const cut = ui_lint.labelCut(widget);
+            if (cut < 0.01) continue;
+            std.debug.print("blender card @{d}: \"{s}\" is cut by {d:.2} pixels in the frame it grew in\n", .{ harness.scale, widget.text, cut });
+            return error.TimeCut;
+        }
+        try expectEqual(@as(usize, 5), times);
+    }
+}
+
+/// Every job that works began `milliseconds` ago.
+fn startedAgo(session: *Session, milliseconds: i64) void {
+    const began = std.Io.Clock.awake.now(io).subDuration(.fromMilliseconds(milliseconds));
+    for (session.blender_jobs.list.items) |job| {
+        if (job.started != null) job.started = began;
+    }
+}
+
 fn shows(frame: ui_lint.Frame, text: []const u8) bool {
     for (frame.widgets) |widget| {
         if (std.mem.indexOf(u8, widget.text, text) != null) return true;
@@ -96,33 +128,31 @@ fn tagged(frame: ui_lint.Frame, tag: []const u8) ?ui_lint.Widget {
 
 fn writeReview(harness: *Harness, body: *Body, name: []const u8) !void {
     try harness.settle(body, 2);
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     const scale_name: []const u8 = if (harness.scale == 1) "100" else "175";
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/blender-card-{s}-{s}.png", .{ name, scale_name }));
 }
 
-/// The editor's frames (the mailbox, then the card) until a job is under
-/// way, however late the agent's thread hands its call over; or until the
-/// agent has an answer without one (the caller's expect says so).
-fn untilRunning(session: *Session, card: *blender_jobs_card.BlenderJobsCard, agent: *Agent) void {
+/// The editor's frames until a job is under way, however late the agent's
+/// thread hands its call over; or until the agent has an answer without one
+/// (the caller's expect says so).
+fn untilRunning(session: *Session, agent: *Agent) void {
     var patience: Patience = .start(io, "the Blender job to start");
     while (session.blender_jobs.list.items.len == 0 and !agent.finished.load(.acquire)) {
         _ = patience.due();
         _ = session.pump();
-        card.pump(session);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
 }
 
 /// The editor's frames until the agent has its answer.
-fn untilAnswered(session: *Session, card: *blender_jobs_card.BlenderJobsCard, agent: *Agent) void {
+fn untilAnswered(session: *Session, agent: *Agent) void {
     var patience: Patience = .start(io, "the agent's Blender answer");
     while (!agent.finished.load(.acquire)) {
         _ = patience.due();
         _ = session.pump();
-        card.pump(session);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
 }
@@ -131,13 +161,14 @@ test "blender_jobs card: names the step, its time, the .blend and where it runs 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var machine = try Machine.init("card");
         defer machine.deinit();
         const session = machine.session;
         var card: blender_jobs_card.BlenderJobsCard = .{};
         var body: Body = .{ .card = &card, .session = session };
-        // The chat pane's pump makes the session a host that steps the jobs.
-        card.pump(session);
+        // The editor's frame makes the session a host that steps the jobs.
+        _ = session.pump();
         try expect(session.blender_jobs.background());
 
         try fixture.hold(allocator, machine.bin);
@@ -151,13 +182,13 @@ test "blender_jobs card: names the step, its time, the .blend and where it runs 
             thread.join();
         };
 
-        untilRunning(session, &card, &agent);
+        untilRunning(session, &agent);
         try expect(session.blender_jobs.list.items.len > 0);
         try expectCard(&harness, &body, &.{ "Blender · rock", "Running for", "art/hero.blend", "Headless, with autoexec off" }, true);
         try writeReview(&harness, &body, "running");
 
         try fixture.release(allocator, machine.bin);
-        untilAnswered(session, &card, &agent);
+        untilAnswered(session, &agent);
         thread.join();
         joined = true;
         var answered = try agent.run;
@@ -174,7 +205,51 @@ test "blender_jobs card: the step line counts tenths under ten seconds and whole
     try std.testing.expectEqualStrings("Running for 12 s", blender_jobs_card.stepLine(&buffer, 12.7));
 }
 
-test "blender_jobs card: the chat pane steps the Blender jobs once a frame and draws their card" {
+test "blender_jobs card: eight stages at once are one card with a row each, and the person's own save is not on it" {
+    for (scales) |scale| {
+        var harness = try openHarness(scale);
+        defer harness.deinit();
+        harness.drawn = true;
+        var machine = try Machine.init("cards");
+        defer machine.deinit();
+        const session = machine.session;
+        session.blender_host.synchronous_exports = false;
+        session.blender_host.at_once = 6;
+        _ = session.pump();
+        try fixture.hold(allocator, machine.bin);
+        session.blender_jobs.artChanged(session, "art/hero.blend");
+        const files = [_][]const u8{ "art/rock.blend", "art/pine.blend", "art/bush.blend", "art/lantern.blend", "art/mushroom.blend", "art/crystal.blend", "art/an/uncommonly/deep/folder/for/the/oldest/oak/of/the/northern/forest.blend", "art/fox.blend" };
+        const stages = [_][]const u8{ "rock", "tree", "bush", "lantern", "rock", "crystal", "tree", "creature" };
+        for (files, stages) |name, stage| {
+            var agent: Agent = .{ .ops = session.threadSafeOps(), .call = .{ .run = .{ .stage = stage, .params_json = "{}", .file = name, .background = true, .wait = false } } };
+            const thread = try machines.startAgent(&agent);
+            untilAnswered(session, &agent);
+            thread.join();
+            var answered = try agent.run;
+            defer answered.deinit();
+            try expect(answered.started);
+        }
+        var card: blender_jobs_card.BlenderJobsCard = .{};
+        var body: Body = .{ .card = &card, .session = session };
+        // Six at once, the export among them.
+        try expectCard(&harness, &body, &.{ "5 at work, 3 waiting for their turn", "art/rock.blend", "creature", "waiting", "Headless, with autoexec off" }, true);
+        try writeReview(&harness, &body, "eight");
+        var lint = try harness.lintUi(&body, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        try expect(!shows(lint.dump.frame, "art/hero.blend"));
+        // One card, shorter than two of a single job's.
+        try expect(tagged(lint.dump.frame, blender_jobs_card.card_tag).?.border.h < 300);
+        try expectTimesWhole(&harness, &body);
+
+        _ = session.blender_jobs.stop(session);
+        try expectCard(&harness, &body, &.{}, false);
+        try fixture.release(allocator, machine.bin);
+        session.blender_jobs.finishAll(session);
+    }
+}
+
+test "blender_jobs card: the chat pane draws the card of what Blender does" {
     var harness = try openHarness(1);
     defer harness.deinit();
     var machine = try Machine.init("pane");
@@ -191,6 +266,7 @@ test "blender_jobs card: the chat pane steps the Blender jobs once a frame and d
         }
     };
     var drawn: Pane = .{ .pane = &pane };
+    _ = session.pump();
     try harness.settle(&drawn, 2);
     try expect(session.blender_jobs.background());
 

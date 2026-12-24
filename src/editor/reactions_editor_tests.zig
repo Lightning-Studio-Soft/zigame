@@ -48,11 +48,11 @@ test "every action says what its target is and whether it carries a value" {
         // picker for; everything else is typed.
         switch (kind) {
             .entity, .variable, .component_field, .component => {},
-            .sound, .scene, .slot, .event_name, .screen, .level => {},
-            // `rumble` shakes player 1's pad, the level actions act on the
-            // level being played, and `leave_game` leaves the live net match:
-            // the drawer draws no field for them.
-            .none => try expect(action == .rumble or action == .complete_level or action == .leave_level or action == .leave_game),
+            .sound, .scene, .slot, .event_name, .screen, .level, .context => {},
+            // `rumble` shakes player 1's pad and `pad_light` lights it, the
+            // level actions act on the level being played, and `leave_game`
+            // leaves the live net match: the drawer draws no field for them.
+            .none => try expect(action == .rumble or action == .pad_light or action == .complete_level or action == .leave_level or action == .leave_game),
         }
     }
     // One that carries nothing at all, so no Value row is drawn under it.

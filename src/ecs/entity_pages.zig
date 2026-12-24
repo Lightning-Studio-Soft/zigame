@@ -63,6 +63,12 @@ pub const EntityPages = struct {
         return page.births[entity & (page_len - 1)];
     }
 
+    /// `entity`, whose page exists, counts as born at revision `born` from here
+    /// on; who is alive stays.
+    pub fn setBirth(self: *EntityPages, entity: Entity, born: u64) void {
+        self.pages.items[entity >> page_bits].?.births[entity & (page_len - 1)] = born;
+    }
+
     /// Make `entity`'s page, so `markAlive` on it cannot fail.
     pub fn reserve(self: *EntityPages, allocator: std.mem.Allocator, entity: Entity) std.mem.Allocator.Error!void {
         const page_index: usize = entity >> page_bits;
@@ -165,6 +171,14 @@ pub const EntityPages = struct {
             page.alive_count += 1;
             self.count += 1;
             self.limit = index + 1;
+        }
+    }
+
+    /// Make the pages `restoreAliveBytes` needs for the same `bytes`, so that
+    /// it cannot fail. Who is alive stays.
+    pub fn makeRoom(self: *EntityPages, allocator: std.mem.Allocator, bytes: []const u8, first: usize) std.mem.Allocator.Error!void {
+        for (bytes, first..) |byte, index| {
+            if (byte != 0) try self.reserve(allocator, @intCast(index));
         }
     }
 

@@ -4,7 +4,8 @@
 //!
 //! - **As it is drawn.** A cube, a cone, a cylinder, a torus and a sheet are the
 //!   renderer's to the millimetre. So is a sphere more than `boulder_from` in
-//!   radius; a smaller one is within a hundredth of its radius, and cheaper.
+//!   radius; a smaller one is within a hundredth of its radius, and cheaper. On a
+//!   terrain stretched unevenly, nearly: a form cannot be sheared.
 //! - **The same on every machine.** Sums, products and square roots alone, in the
 //!   order written: a library's own sine is not the same everywhere, and a body
 //!   that rolls against one of these would tell.

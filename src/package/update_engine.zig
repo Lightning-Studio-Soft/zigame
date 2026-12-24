@@ -46,6 +46,7 @@ const engine_release = @import("engine_release.zig");
 const release_key = @import("update_release_key.zig");
 const sign = @import("manifest_sign.zig");
 const archive = @import("archive.zig");
+const child_run = @import("../util/child_run.zig");
 const copy_file = @import("../util/copy_file.zig");
 const version_mod = @import("../version.zig");
 
@@ -80,7 +81,8 @@ pub const install_marker_name = "zigame-install.json";
 pub const licence_names = [_][]const u8{ "LICENSE", "THIRD_PARTY_NOTICES.md" };
 /// The requests' only `user-agent`: no version, no id.
 pub const user_agent = "zigame-update/1";
-/// How long one download may take: the largest is about 220 MB.
+/// How long a list may take. A version, 220 MB at most, has as long as its
+/// bytes keep coming (`update.download_stall_ms`).
 pub const budget_ms: u32 = 30 * 60 * 1000;
 /// Markers in the work folder.
 pub const pending_name = "pending.json";
@@ -658,7 +660,7 @@ pub fn teamIdentifier(output: []const u8) []const u8 {
 const Ran = struct { ok: bool, output: []const u8 };
 
 fn runTool(arena: Allocator, io: std.Io, argv: []const []const u8) !Ran {
-    const result = try std.process.run(arena, io, .{
+    const result = try child_run.runUnheld(arena, io, .{
         .argv = argv,
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),

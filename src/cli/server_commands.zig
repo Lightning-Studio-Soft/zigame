@@ -21,6 +21,7 @@ const command_session = @import("command_session.zig");
 const game_commands = @import("game_commands.zig");
 const test_commands = @import("test_commands.zig");
 const engine_version = @import("../version.zig");
+const old_name = @import("../ecs/old_name.zig");
 
 const Invocation = args_mod.Invocation;
 const Writer = std.Io.Writer;
@@ -38,6 +39,10 @@ pub fn run(init: std.process.Init) u8 {
         return commands.exit_usage;
     };
     const argv: []const []const u8 = if (raw.len > 0) raw[1..] else &.{};
+    // The old names it says, told once each (`commands.run` does the same).
+    var heard: old_name.Heard = .{};
+    _ = old_name.listen(&heard);
+    defer _ = old_name.listen(null);
     const invocation = args_mod.parse(argv) catch |err| {
         out.print("zigame-server: {s}\n\n", .{args_mod.describeError(err)}) catch {};
         usage(out) catch {};
@@ -45,6 +50,10 @@ pub fn run(init: std.process.Init) u8 {
     };
     // The person's answer to the trust question, given ahead, as `zigame` reads it.
     command_session.trust_flag = invocation.trust or if (init.environ_map.get("ZIGAME_TRUST")) |value| std.mem.eql(u8, value, "1") else false;
+    var stderr_buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &stderr_buffer);
+    var said = args_mod.old_commands.say(&stderr.interface, "zigame-server", &heard, 0);
+    defer said = args_mod.old_commands.say(&stderr.interface, "zigame-server", &heard, said);
     return execute(init, invocation, argv, out) catch |err| {
         out.flush() catch {};
         std.debug.print("zigame-server: {s}\n", .{@errorName(err)});
@@ -89,7 +98,7 @@ pub fn decide(invocation: Invocation) Decision {
         .editor => if (invocation.implicit and invocation.dir == null) .usage else .refused,
         .check => .check,
         .net => switch (invocation.net_action.?) {
-            .serve, .simulate => .net,
+            .serve, .simulate, .told => .net,
             .host, .join => if (invocation.headless) .net else .needs_window,
         },
         else => .refused,

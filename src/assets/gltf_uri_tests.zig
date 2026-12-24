@@ -9,6 +9,7 @@
 const std = @import("std");
 const gltf = @import("gltf.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -305,7 +306,7 @@ test "externalPath: the rule itself, one line per case" {
 }
 
 test "externalPath reports running out of memory, never a wrong answer" {
-    try std.testing.checkAllAllocationFailures(allocator, struct {
+    try std.testing.checkAllAllocationFailures(steady_memory.allocator, struct {
         fn run(failing: std.mem.Allocator) !void {
             switch (try gltf.externalPath(failing, "a/./b/../c%20d.bin")) {
                 .path => |path| {

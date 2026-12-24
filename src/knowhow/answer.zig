@@ -6,8 +6,12 @@ const answer_budget = @import("../mcp/answer_budget.zig");
 const schema = @import("../schema/schema.zig");
 const schema_summary = @import("../schema/schema_summary.zig");
 const recipes = @import("../project/agent_recipes.zig");
+const features_page = @import("../project/features_page.zig");
 const entry_mod = @import("entry.zig");
 const search = @import("search.zig");
+const about_mod = @import("about.zig");
+const spelling = @import("spelling.zig");
+const words_mod = @import("words.zig");
 const games = @import("games.zig");
 const knowhow = @import("knowhow.zig");
 
@@ -42,26 +46,121 @@ const example_hits = 3;
 
 /// Answer `request` from the engine's entries and the project's own.
 pub fn write(arena: Allocator, engine: *const knowhow.Engine, project: []const Entry, request: Request) error{OutOfMemory}![]const u8 {
+    return writeHere(arena, engine, project, .{}, request);
+}
+
+/// `write`, saying beside what a feature needs whether `here` has it.
+pub fn writeHere(arena: Allocator, engine: *const knowhow.Engine, project: []const Entry, here: about_mod.Here, request: Request) error{OutOfMemory}![]const u8 {
     var answer: Answer = .{
         .arena = arena,
         .engine = engine,
         .project = try search.Index.build(arena, project),
+        .here = here,
         .detail = request.detail,
         .limit = if (request.detail) detail_ceiling else answer_budget.ceiling,
     };
     const about = std.mem.trim(u8, request.about, " \t\r\n?.!`\"'");
-    const indexes = [_]*const search.Index{ &engine.index, &answer.project };
-    answer.question = try search.ask(arena, &indexes, about);
-    if (try answer.byName(about)) return answer.out.items;
-
-    const ranked = try search.rank(arena, &indexes, &answer.question);
-    var hits = try pick(arena, ranked, if (request.detail) detail_hits else default_hits);
+    const found = try find(arena, engine, &answer.project, about, request.detail);
+    if (!found.by_name and try answer.byParts(about)) return answer.out.items;
+    if (found.everything) {
+        try about_mod.writeOverview(arena, &answer.out, .{ .whole = features_page.shipped_path });
+        return answer.out.items;
+    }
+    answer.question = found.question;
+    try answer.out.appendSlice(arena, found.read_as);
+    var hits = found.hits;
+    // A row that has most of the question answers it: what it lacks ("for my
+    // sister") is a detail.
+    const answered = found.by_name or (hits.len != 0 and isRow(hits[0].entry) and hits[0].covered >= 0.5);
     // What is only near the question is not worth as many lines.
-    if (try answer.preamble(hits) and !request.detail) hits = hits[0..@min(hits.len, nearest_hits)];
+    if (!answered and try answer.preamble(hits) and !request.detail) hits = hits[0..@min(hits.len, nearest_hits)];
     for (hits, 1..) |hit, number| {
+        answer.aside = hit.aside;
         if (!try answer.add(hit.entry, number)) break;
     }
     return answer.out.items;
+}
+
+/// What a question gets, before it is written.
+pub const Found = struct {
+    /// The question as the API's list was asked.
+    question: search.Question = .{ .words = &.{} },
+    /// Best first: rows about zigame and hits of the API.
+    hits: []const Hit = &.{},
+    /// It asks for everything zigame can do, so for no hit.
+    everything: bool = false,
+    /// The question is the whole name of a thing, and the hits begin with it.
+    by_name: bool = false,
+    /// How its misspelt words were read, as a line of the answer; or empty.
+    read_as: []const u8 = "",
+};
+
+/// The answers to `about`, but for names put together (`Trigger.size Mover`),
+/// which `Answer.byParts` reads.
+pub fn find(arena: Allocator, engine: *const knowhow.Engine, project: *const search.Index, about: []const u8, detail: bool) error{OutOfMemory}!Found {
+    var found: Found = .{};
+    var called: std.ArrayList(Hit) = .empty;
+    // Everything called that (the component Checkpoint, the tool checkpoint), as
+    // it is written first.
+    for ([_]bool{ true, false }) |exact| for ([_]*const search.Index{ project, &engine.index, &engine.about.index }) |index| {
+        for (index.entries) |*entry| {
+            if (!isCalled(entry, about, exact) or (!exact and isCalled(entry, about, true))) continue;
+            try called.append(arena, .{ .entry = entry, .score = 1, .covered = 1 });
+        }
+    };
+    if (called.items.len != 0) {
+        found.by_name = true;
+        // An ordinary word that is a name too ("ragdoll", "undo"): what a person
+        // does about it, in a line.
+        if (std.mem.indexOfAny(u8, about, "._:ABCDEFGHIJKLMNOPQRSTUVWXYZ") == null) {
+            const rows = try about_mod.rank(arena, &engine.about.index, about);
+            if (rows.len != 0 and rows[0].covered == 1) {
+                try called.insert(arena, @min(called.items.len, 2), rows[0]);
+                called.items[@min(called.items.len - 1, 2)].aside = true;
+            }
+        }
+        found.hits = called.items;
+        return found;
+    }
+    if (about_mod.isOverview(about)) return .{ .everything = true };
+    const indexes = [_]*const search.Index{ &engine.index, project };
+    const text = try spelling.correct(arena, &engine.about.vocabulary, about, Known{ .engine = engine, .project = project }, &found.read_as);
+    if (try about_mod.troubleRows(arena, &engine.about.index, text)) |rows| {
+        found.hits = rows;
+        return found;
+    }
+    found.question = try search.ask(arena, &indexes, text);
+    const most: usize = if (detail) detail_hits else default_hits;
+    const hits = try pick(arena, try search.rank(arena, &indexes, &found.question), most);
+    const rows = try about_mod.rank(arena, &engine.about.index, text);
+    const all = try about_mod.merge(arena, text, &found.question, rows, hits, most);
+    found.hits = all[0..@min(all.len, most)];
+    return found;
+}
+
+/// What a word of a question is known by: the engine, the rows about zigame, the
+/// project's own files.
+const Known = struct {
+    engine: *const knowhow.Engine,
+    project: *const search.Index,
+
+    pub fn hasTerm(self: Known, term: words_mod.Term) bool {
+        return self.engine.index.known(term) + self.engine.about.index.known(term) + self.project.known(term) != 0;
+    }
+
+    pub fn says(self: Known, word: []const u8) bool {
+        return self.engine.says(word);
+    }
+};
+
+fn isCalled(entry: *const Entry, name: []const u8, exact: bool) bool {
+    return for (entry.names) |own| {
+        if (if (exact) std.mem.eql(u8, own, name) else std.ascii.eqlIgnoreCase(own, name)) break true;
+    } else false;
+}
+
+fn isRow(entry: *const Entry) bool {
+    return entry.kind == .feature or entry.kind == .fact;
 }
 
 /// The hits an answer shows of `ranked`: the best, a section of a doc once, a
@@ -95,25 +194,18 @@ const Answer = struct {
     detail: bool,
     limit: usize,
     out: std.ArrayList(u8) = .empty,
+    /// What this computer has of what a feature needs.
+    here: about_mod.Here = .{},
+    /// Whether the row being written stands beside hits of another kind.
+    aside: bool = false,
     /// Whether the hit being written shows a real use.
     shows_example: bool = true,
 
     // ─── Names ──────────────────────────────────────────────────────────────
 
-    /// `about` as names: `Trigger`, `Trigger.size Mover`, `zigame.ui`. False
+    /// `about` as names put together: `Trigger.size Mover`, `zigame.ui`. False
     /// when any part of it is not one, so the words are searched.
-    fn byName(self: *Answer, about: []const u8) error{OutOfMemory}!bool {
-        // A whole question that is a name: everything called that (the
-        // component Checkpoint, the tool checkpoint), as it is written first.
-        var same: usize = 0;
-        for ([_]bool{ true, false }) |exact| for ([_]*const search.Index{ &self.project, &self.engine.index }) |index| {
-            for (index.entries) |*entry| {
-                if (!isCalled(entry, about, exact) or (!exact and isCalled(entry, about, true))) continue;
-                if (!try self.add(entry, same + 1)) return true;
-                same += 1;
-            }
-        };
-        if (same != 0) return true;
+    fn byParts(self: *Answer, about: []const u8) error{OutOfMemory}!bool {
         const Named = struct { entry: ?*const Entry = null, field: []const u8 = "", family: []const u8 = "" };
         var found: std.ArrayList(Named) = .empty;
         var parts = std.mem.tokenizeAny(u8, about, " ,`");
@@ -155,12 +247,6 @@ const Answer = struct {
             } else try self.addFamily(named.family);
         }
         return true;
-    }
-
-    fn isCalled(entry: *const Entry, name: []const u8, exact: bool) bool {
-        return for (entry.names) |own| {
-            if (if (exact) std.mem.eql(u8, own, name) else std.ascii.eqlIgnoreCase(own, name)) break true;
-        } else false;
     }
 
     fn lookUp(self: *const Answer, name: []const u8) ?*const Entry {
@@ -247,14 +333,17 @@ const Answer = struct {
             // the question answers it, whatever the sword is.
             // The rest is at least half of its words: a Rope answers "rope
             // bridge", a Light has one of "ray traced global illumination".
-            const nearly = hits.len != 0 and hits[0].covered >= answered_share and self.wordsIn(hits[0]) * 2 >= self.question.words.len;
+            // And the question names it: a volume slider that only speaks of
+            // voices and players is no "voice chat between players".
+            const nearly = hits.len != 0 and hits[0].covered >= answered_share and self.wordsIn(hits[0]) * 2 >= self.question.words.len and
+                search.nameCover(hits[0].entry, &self.question) > 0;
             if (asked.known and (asked.weight < rare_weight or nearly)) continue;
             try missing.print(self.arena, "{s}\"{s}\"", .{ if (missing.items.len == 0) "" else ", ", asked.word });
         }
         if (hits.len == 0) {
             try self.out.appendSlice(self.arena, "The engine has no such feature");
             if (missing.items.len != 0) try self.out.print(self.arena, ": nothing it has is about {s}", .{missing.items});
-            try self.out.appendSlice(self.arena, ". Ask in other words, or build it in a script (ask \"script\").\n");
+            try self.out.appendSlice(self.arena, ". Ask in other words (in English), build it in a script (ask \"script\"), or see what there is (ask \"what can it do\").\n");
             return true;
         }
         if (missing.items.len != 0) try self.out.print(self.arena, "The engine has no feature for {s}. Nearest:\n", .{missing.items});
@@ -272,6 +361,16 @@ const Answer = struct {
             .tool => |row| try self.tool(entry, row, first),
             .recipe => |recipe| try self.out.print(self.arena, "recipe \"{s}\" ({s}): {s}\n", .{ recipe.title, entry.path, try self.short(recipe.when, 200) }),
             .game => |template| try self.out.print(self.arena, "template {s}: {s} Start one: zigame new <dir> --template {s}\n", .{ template.name, try self.short(entry.text, 240), template.name }),
+            .feature => |feature| if (self.aside) {
+                try about_mod.writeAside(self.arena, &self.out, feature);
+            } else {
+                try about_mod.writeFeature(self.arena, &self.out, feature, self.here, .agent, first);
+                try self.moreOf(entry, feature.recipes);
+            },
+            .fact => |fact| {
+                try about_mod.writeFact(self.arena, &self.out, fact);
+                try self.moreOf(entry, &.{});
+            },
             .none => switch (entry.kind) {
                 .lua, .event, .play_test => try self.function(entry, first),
                 .command => try self.out.print(self.arena, "command {s}: {s}\n", .{ entry.signature, try self.short(entry.text, 220) }),
@@ -286,6 +385,17 @@ const Answer = struct {
         // One hit past the limit on its own is cut there.
         if (self.out.items.len > self.limit) self.out.shrinkRetainingCapacity(answer_budget.cut(self.out.items, self.limit).len);
         return true;
+    }
+
+    /// `   more: .zigame/docs/ASSETS.md "Kits"; do it: .zigame/recipes/kits.md`,
+    /// for a row that has a doc and recipes.
+    fn moreOf(self: *Answer, entry: *const Entry, keys: []const []const u8) error{OutOfMemory}!void {
+        if (entry.path.len == 0) return;
+        try self.out.print(self.arena, "   more: {s} \"{s}\"", .{ entry.path, entry.section });
+        for (keys, 0..) |key, index| for (&recipes.all, recipes.paths) |*recipe, path| {
+            if (std.mem.eql(u8, recipe.key, key)) try self.out.print(self.arena, "{s}{s}", .{ if (index == 0) "; to do it: " else ", ", path });
+        };
+        try self.out.append(self.arena, '\n');
     }
 
     fn component(self: *Answer, entry: *const Entry, first: bool) error{OutOfMemory}!void {

@@ -613,6 +613,17 @@ test "an Explain turn does not run when the CLI will not go read-only" {
     try expect(std.mem.indexOf(u8, session.wire.written(), "session/prompt") == null);
 }
 
+test "signed out, the words say what Google still takes and where the key goes" {
+    // Since June 2026 a personal Google account signs nobody in: to be told to
+    // "choose how to sign in" sent people into a wall.
+    for ([_][]const u8{ "paid Gemini API key", "Gemini Code Assist licence", "closed it to personal accounts", "GEMINI_API_KEY=", ".gemini/.env", "Check again" }) |words| {
+        if (std.mem.indexOf(u8, gemini.sign_in_text, words) == null) {
+            std.debug.print("\nsigned out, Gemini CLI does not say \"{s}\"\n", .{words});
+            return error.SignInNotSaid;
+        }
+    }
+}
+
 test "a plan turn is refused: the CLI's plan step has no card" {
     var session: Session = undefined;
     try session.start(plain, .{});

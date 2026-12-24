@@ -110,6 +110,41 @@ test "a file that is not a replay is refused, and so is a newer version" {
     try std.testing.expectError(error.Malformed, replay.parse(std.testing.allocator, "{\"zigame_replay\":1}\n{\"frame\":1,\"kind\":\"telepathy\"}\n"));
 }
 
+test "a header or a row that nests without end is refused, listed and played alike" {
+    // What the header says of the players is written out again, and writing
+    // walks down every level (`util/json_depth.zig`): a crash in a file
+    // somebody was sent, already when it was only listed.
+    const allocator = std.testing.allocator;
+    for ([_]usize{ 70, 300, 100_000 }) |levels| {
+        for ([_][2][]const u8{
+            .{ "{\"zigame_replay\":1,\"scene\":\"scenes/main.json\",\"player_settings\":", "}\n" },
+            .{ "{\"zigame_replay\":1,\"scene\":\"scenes/main.json\",\"player_settings\":{\"players\":[{\"options\":", "}]}}\n" },
+            .{ "{\"zigame_replay\":1,\"something\":", "}\n" },
+        }) |around| {
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(allocator);
+            try text.appendSlice(allocator, around[0]);
+            try text.appendNTimes(allocator, '[', levels);
+            try text.appendNTimes(allocator, ']', levels);
+            try text.appendSlice(allocator, around[1]);
+            try std.testing.expectError(error.Malformed, replay.parseHeader(allocator, text.items));
+            try std.testing.expectError(error.Malformed, replay.parse(allocator, text.items));
+        }
+        // A row of one: it is no row, and nothing walks it.
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        try text.appendSlice(allocator, "{\"zigame_replay\":1}\n{\"frame\":1,\"kind\":");
+        try text.appendNTimes(allocator, '[', levels);
+        try text.appendNTimes(allocator, ']', levels);
+        try text.appendSlice(allocator, "}\n");
+        try std.testing.expectError(error.Malformed, replay.parse(allocator, text.items));
+    }
+    // What the engine writes there nests four deep.
+    var recording = try replay.parse(allocator, "{\"zigame_replay\":1,\"player_settings\":{\"zigame_player_settings\":1,\"players\":[{\"controls\":{\"jump\":{\"keyboard\":[\"K\"]}}}]}}\n");
+    defer recording.deinit();
+    try std.testing.expect(recording.header.player_settings.len != 0);
+}
+
 test "an over-long name is cut to what a row can hold" {
     var recording = try replay.Replay.init(std.testing.allocator, .{});
     defer recording.deinit();

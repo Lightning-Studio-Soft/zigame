@@ -14,6 +14,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
+const chat_history_actions = @import("chat_history_actions.zig");
 const chat_pane = @import("chat_pane.zig");
 const context_mod = @import("context.zig");
 const harness_mod = @import("pane_test_harness.zig");
@@ -429,6 +430,16 @@ test "the strip's re-list is ONE ops call; the sheet's three are the sheet's" {
     try expectEqual(@as(usize, 1), fixture.pane.versions.len);
 }
 
+test "a history that cannot be read names git on a computer without it, and the state it is in on any other" {
+    const refusals = [_]anyerror{ error.NotARepository, error.GitFailed };
+    for (refusals) |refusal| {
+        try expectEqualStrings(chat_history_actions.no_git, chat_history_actions.whyNoHistory(refusal, false));
+        for ([_]?bool{ true, null }) |has_git| {
+            try expectEqualStrings(chat_history_actions.historyProblemText(refusal), chat_history_actions.whyNoHistory(refusal, has_git));
+        }
+    }
+}
+
 test "a strip re-list after an undo is one git process" {
     // The ~0.7 s the strip still lagged an undo by:
     // `ops.history` re-opened the repository and re-checked its health on
@@ -750,7 +761,9 @@ test "on a fork, the Forks tab offers the main line back through the confirmatio
 fn sheetCycle(fixture: *Fixture) !void {
     var harness = try harness_mod.openShared(allocator, 520, 700);
     defer harness.deinit();
+    harness.drawn = true;
     try harness.settle(fixture, 3);
+    try expect(harness.picture == .whole);
 }
 
 test "the sheet's frames give the shared device back" {

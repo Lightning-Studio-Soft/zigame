@@ -5,6 +5,9 @@
 //! Part of the ops contract, split out of `api.zig`, which re-exports every public name here:
 //! callers say `api.<Name>`.
 
+const std = @import("std");
+const builtin = @import("builtin");
+const old_name = @import("../../ecs/old_name.zig");
 const tools_scene = @import("tools_scene.zig");
 const tools_game = @import("tools_game.zig");
 const tools_tripo = @import("tools_tripo.zig");
@@ -31,7 +34,17 @@ pub const Tool = struct {
     /// Never auto-approvable: destructive or needs a human (MCP
     /// `_meta["anthropic/requiresUserInteraction"]`).
     requires_user_interaction: bool = false,
+    /// Names the tool had before: a call by one is a call of this one
+    /// (docs/PROJECT_FORMAT.md -> "When a name changes").
+    was: []const old_name.OldName = &.{},
+    /// Names its arguments had before, each with the argument it is now.
+    old_arguments: []const old_name.OldWord = &.{},
+    /// Words an argument took before, each with the word that means it now.
+    old_words: []const OldArgumentWord = &.{},
 };
+
+/// `mode: "fast"` is `mode: "quick"` since some release.
+pub const OldArgumentWord = struct { argument: []const u8, word: []const u8, now: []const u8, since: []const u8 };
 
 /// Every built-in MCP tool, in the order `tools/list`, the CLI help and the
 /// chat's `/` commands show them: the row files below, joined in this order
@@ -49,6 +62,96 @@ pub const tools = tools_scene.rows ++
     tools_authoring.rows ++
     tools_lanes.rows ++
     tools_lanes.session_rows;
+
+/// **The tool called `name`**, or the one that was called that: then whoever
+/// listens on this thread is told (`old_name.zig`). Null for no tool of ours.
+pub fn find(name: []const u8) ?*const Tool {
+    if (builtin.is_test) for (pretended) |*tool| if (std.mem.eql(u8, tool.name, name)) return tool;
+    for (&tools) |*tool| if (std.mem.eql(u8, tool.name, name)) return tool;
+    for (renamedTools()) |list| for (list) |*tool| {
+        const old = old_name.find(tool.was, name) orelse continue;
+        old_name.tell(.{ .kind = .tool, .was = old.name, .now = tool.name, .since = old.since });
+        return tool;
+    };
+    return null;
+}
+
+/// Whether any tool had another name.
+pub fn anyRenamed() bool {
+    for (renamedTools()) |list| for (list) |tool| if (tool.was.len != 0) return true;
+    return false;
+}
+
+/// What the tool called `name` is called today: `name` itself for one that kept
+/// its name and for no tool of ours. Tells nobody.
+pub fn nameToday(name: []const u8) []const u8 {
+    const before = old_name.listen(null);
+    defer _ = old_name.listen(before);
+    return if (find(name)) |tool| tool.name else name;
+}
+
+/// The tools an old name is looked for in: the table's, and a test's.
+fn renamedTools() [2][]const Tool {
+    const ours = comptime ours: {
+        var list: []const Tool = &.{};
+        for (tools) |tool| {
+            if (tool.was.len != 0) list = list ++ &[_]Tool{tool};
+        }
+        break :ours list;
+    };
+    return .{ ours, if (builtin.is_test) pretended else &.{} };
+}
+
+/// `given`, a call's arguments, in the names and words `tool` has for them now:
+/// itself when it says no old one. Of an argument said by both its names the
+/// new one is read. Whoever listens on this thread is told.
+pub fn argumentsToday(arena: std.mem.Allocator, tool: *const Tool, given: ?std.json.ObjectMap) error{OutOfMemory}!?std.json.ObjectMap {
+    var now = given orelse return null;
+    var ours = false;
+    for (tool.old_arguments) |old| {
+        const value = now.get(old.word) orelse continue;
+        old_name.tell(.{ .kind = .argument, .owner = tool.name, .was = old.word, .now = old.now, .since = old.since });
+        if (!ours) now = try now.clone(arena);
+        ours = true;
+        _ = now.orderedRemove(old.word);
+        if (!now.contains(old.now)) try now.put(arena, old.now, value);
+    }
+    for (tool.old_words) |old| {
+        const value = now.get(old.argument) orelse continue;
+        if (value != .string or !std.mem.eql(u8, value.string, old.word)) continue;
+        old_name.tell(.{ .kind = .word, .owner = old.argument, .was = old.word, .now = old.now, .since = old.since });
+        if (!ours) now = try now.clone(arena);
+        ours = true;
+        try now.put(arena, old.argument, .{ .string = old.now });
+    }
+    return now;
+}
+
+/// The tools a test puts in the table, one of a tool's name in its place.
+var pretended: []const Tool = &.{};
+
+/// Pretend `list`, until the answer is handed to `pretend` again. Only a test
+/// build looks at it.
+pub fn pretend(list: []const Tool) []const Tool {
+    defer pretended = list;
+    return pretended;
+}
+
+comptime {
+    @setEvalBranchQuota(100_000);
+    for (tools) |tool| {
+        old_name.checkList("tool " ++ tool.name, tool.was);
+        for (tool.was) |old| {
+            for (tools) |other| if (std.mem.eql(u8, other.name, old.name)) @compileError("tool " ++ tool.name ++ ": " ++ old.name ++ " is still a tool, so it is no old name");
+        }
+        for (tool.old_arguments, 0..) |old, index| {
+            old_name.checkSince("tool " ++ tool.name ++ "." ++ old.word, old.since);
+            // Of two old names of one argument the first here is read.
+            for (tool.old_arguments[0..index]) |before| if (std.mem.eql(u8, before.now, old.now)) old_name.checkNewestFirst("tool " ++ tool.name, before.since, old.since);
+        }
+        for (tool.old_words) |old| old_name.checkSince("tool " ++ tool.name ++ "." ++ old.argument, old.since);
+    }
+}
 
 /// Checkpoint-history capabilities that must **never** become MCP tools
 /// (docs/HISTORY.md → "Which capabilities may be agent tools"). Like Undo, they

@@ -3,7 +3,7 @@
 //! file is missing, is not a graph (an unknown node, a cycle, a parameter out
 //! of range — each with the node's name), whose edit log is not one, whose
 //! relief is as tall as the planet, or which is to be set into a landscape and
-//! can't be.
+//! can't be, or not all of it.
 //!
 //! Called from `validate.zig`'s scene pass with its collector, so every
 //! finding is an ordinary `path: severity: message` diagnostic. A graph
@@ -13,11 +13,14 @@ const std = @import("std");
 const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const project_mod = @import("project.zig");
+const newer_file = @import("newer_file.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const planet = @import("../procgen/planet.zig");
 const wfc = @import("../procgen/wfc.zig");
 const window_place = @import("../procgen/window_place.zig");
+const height_files = @import("../terrain/height_files.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
+const blocking_io = @import("../util/blocking_io.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -56,27 +59,101 @@ pub fn check(
         if (!component.cuts_terrain and component.max_height * 2 >= component.size[1]) {
             try collector.add(.warn, rel, null, "{s}: TerrainVolume.max_height ({d}) is half its height ({d}) or more; the hills leave the box", .{ label, component.max_height, component.size[1] });
         }
-        if (component.cuts_terrain) try checkCut(collector, world, rel, label, entity);
         try checkGraph(allocator, collector, project, rel, label, component.getGraph());
         try checkEdits(allocator, collector, project, rel, label, component.getEdits());
         try checkStructures(allocator, collector, project, rel, label, component.getStructures());
     }
+    try checkCuts(allocator, collector, project, world, rel);
 }
 
-/// A volume with `cuts_terrain` is set into the terrain under its middle, the
-/// lowest entity of those with a height map, when the two transforms allow it.
-fn checkCut(collector: anytype, world: *const World, rel: []const u8, label: []const u8, entity: Entity) error{OutOfMemory}!void {
-    const volume = hierarchy.worldTransform(world, entity);
-    var under: ?Entity = null;
-    for (world.entitiesWith(components.Terrain)) |candidate| {
-        if (under) |before| if (before < candidate) continue;
-        const terrain = world.getComponent(candidate, components.Terrain) orelse continue;
-        if (terrain.getHeightmap().len == 0) continue;
-        if (window_place.over(volume, hierarchy.worldTransform(world, candidate), terrain) != null) under = candidate;
+/// Set every volume with `cuts_terrain` into its landscape as the Session does
+/// (`ops/terrain_window_ops.zig`), the lowest entity first, and say which stay
+/// out of it and why.
+fn checkCuts(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, world: *const World, rel: []const u8) error{OutOfMemory}!void {
+    var asking: std.ArrayList(Entity) = .empty;
+    defer asking.deinit(allocator);
+    for (world.entitiesWith(components.TerrainVolume)) |entity| {
+        const component = world.getComponent(entity, components.TerrainVolume) orelse continue;
+        if (component.cuts_terrain and !world.hasComponent(entity, components.Planet)) try asking.append(allocator, entity);
     }
-    const why = if (under) |terrain| window_place.refusal(volume, hierarchy.worldTransform(world, terrain)) orelse return else window_place.Why.nothing_under;
-    try collector.add(.warn, rel, null, "{s}: TerrainVolume.cuts_terrain, but {s}; it stands as a volume of its own", .{ label, why.text() });
+    std.mem.sort(Entity, asking.items, {}, std.sort.asc(Entity));
+    var cuts = Cuts{ .allocator = allocator, .project = project };
+    defer cuts.deinit();
+    for (asking.items) |entity| try cuts.setIn(collector, world, rel, entity);
 }
+
+/// The squares given away so far, and the size of each map somebody asked for.
+const Cuts = struct {
+    allocator: std.mem.Allocator,
+    project: *const project_mod.Project,
+    squares: window_place.Squares = .{},
+    maps: std.AutoHashMapUnmanaged(Entity, ?u32) = .empty,
+
+    fn deinit(self: *Cuts) void {
+        self.squares.deinit(self.allocator);
+        self.maps.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    fn setIn(self: *Cuts, collector: anytype, world: *const World, rel: []const u8, entity: Entity) error{OutOfMemory}!void {
+        const component = world.getComponent(entity, components.TerrainVolume) orelse return;
+        const size = [3]f32{ component.size[0], component.size[1], component.size[2] };
+        const volume = hierarchy.worldTransform(world, entity);
+        var label_buffer: [96]u8 = undefined;
+        const label = labelOf(world, entity, &label_buffer);
+        // The lowest entity of the terrains with a height map its middle is over.
+        var under: ?Entity = null;
+        var offset: [3]f32 = undefined;
+        for (world.entitiesWith(components.Terrain)) |candidate| {
+            if (under) |before| if (before < candidate) continue;
+            const terrain = world.getComponent(candidate, components.Terrain) orelse continue;
+            if (terrain.getHeightmap().len == 0) continue;
+            offset = window_place.over(volume, hierarchy.worldTransform(world, candidate), terrain) orelse continue;
+            under = candidate;
+        }
+        const land = under orelse return refuse(collector, rel, label, .nothing_under);
+        const terrain = world.getComponent(land, components.Terrain) orelse return;
+        const ground = hierarchy.worldTransform(world, land);
+        if (window_place.refusal(volume, ground)) |why| return refuse(collector, rel, label, why);
+        // A map that can't be read is said of its terrain (`render_check.zig`).
+        if (try self.quadsOf(land, terrain)) |quads| {
+            const lie = window_place.Lie.of(offset, ground, terrain, quads, size) orelse return refuse(collector, rel, label, .small_map);
+            if (self.squares.holder(land, lie.opening)) |holder| {
+                var holder_buffer: [96]u8 = undefined;
+                const wide = @as(f32, @floatFromInt(lie.opening.quads)) * lie.step;
+                return collector.add(.warn, rel, null, "{s}: TerrainVolume.cuts_terrain, but {s} has a part of its square of the terrain, {d} m a side: move them apart, or make them one; it stands as a volume of its own", .{ label, labelOf(world, holder, &holder_buffer), wide });
+            }
+            if (try self.squares.take(self.allocator, land, lie.opening, entity)) |why| return refuse(collector, rel, label, why);
+        }
+        for (world.entitiesWith(components.Terrain)) |other| {
+            if (other == land) continue;
+            const beside = world.getComponent(other, components.Terrain) orelse continue;
+            if (!window_place.reachesOver(volume, size, ground, terrain, hierarchy.worldTransform(world, other), beside)) continue;
+            var land_buffer: [96]u8 = undefined;
+            var other_buffer: [96]u8 = undefined;
+            return collector.add(.warn, rel, null, "{s}: TerrainVolume reaches over the edge of {s} onto {s}; only the terrain under its middle is left open for it, so it ends in a wall at that edge: keep it on one", .{ label, labelOf(world, land, &land_buffer), labelOf(world, other, &other_buffer) });
+        }
+    }
+
+    fn refuse(collector: anytype, rel: []const u8, label: []const u8, why: window_place.Why) error{OutOfMemory}!void {
+        try collector.add(.warn, rel, null, "{s}: TerrainVolume.cuts_terrain, but {s}; it stands as a volume of its own", .{ label, why.text() });
+    }
+
+    /// Quads along the map of `terrain`, by its files' headers, or null for one
+    /// that can't be used.
+    fn quadsOf(self: *Cuts, entity: Entity, terrain: *const components.Terrain) error{OutOfMemory}!?u32 {
+        const slot = try self.maps.getOrPut(self.allocator, entity);
+        if (slot.found_existing) return slot.value_ptr.*;
+        slot.value_ptr.* = null;
+        var report: height_files.Report = .{};
+        const plan = height_files.inspect(self.allocator, .{ .io = blocking_io.io(), .root = self.project.root }, terrain.getHeightmap(), &report) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Refused => return null,
+        };
+        slot.value_ptr.* = plan.side() - 1;
+        return slot.value_ptr.*;
+    }
+};
 
 /// A named tile set must be inside the project, readable, a tile set, and
 /// able to fill its grid: a set that contradicts on every attempt is an
@@ -175,7 +252,11 @@ fn checkEdits(allocator: std.mem.Allocator, collector: anytype, project: *const 
     defer log.deinit();
     log.loadJson(text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidEditLog => try collector.add(.err, path, null, "not a valid edit log (the edits of {s}): {{\"version\": 1, \"edits\": [{{\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [x, y, z], \"radius\": r}}]}}", .{label}),
+        error.InvalidEditLog => {
+            var words: [newer_file.max_words]u8 = undefined;
+            if (newer_file.inText(allocator, .edits, text, &words)) |why| return collector.add(.err, path, null, "{s} (the edits of {s})", .{ why, label });
+            try collector.add(.err, path, null, "not a valid edit log (the edits of {s}): {{\"version\": 1, \"edits\": [{{\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [x, y, z], \"radius\": r}}]}}", .{label});
+        },
     };
 }
 

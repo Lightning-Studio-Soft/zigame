@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const log = @import("../util/log.zig").scoped(.bench);
 const frame_spans = @import("frame_spans.zig");
 const trace = @import("../util/trace.zig");
+const formats = @import("../project/formats.zig");
 /// Which machine a baseline was recorded on (docs/TESTING.md).
 pub const machine = @import("machine.zig");
 
@@ -229,6 +230,17 @@ pub const SystemTimings = struct {
         if (frame_nanoseconds > self.worst_frame_ns) self.worst_frame_ns = frame_nanoseconds;
     }
 
+    /// Close a frame that is no measure of the game: it is in a timeline
+    /// where one is kept, and in nothing that is added up.
+    pub fn leaveOut(self: *SystemTimings, frame_nanoseconds: u64) void {
+        const before = self.*;
+        self.endFrame(frame_nanoseconds);
+        inline for (.{
+            "totals",      "frames",                  "frame_total_ns", "worst_frame_ns", "worst_simulation_ns",
+            "allocations", "worst_frame_allocations", "script_blocks",
+        }) |field| @field(self, field) = @field(before, field);
+    }
+
     /// Forget every measurement. An attached timeline stays attached.
     pub fn reset(self: *SystemTimings) void {
         // Between frames (never inside one), so no Tracy zone is open here.
@@ -293,6 +305,9 @@ pub const Clock = union(enum) {
     pub const Virtual = struct {
         ctx: *anyopaque,
         read: *const fn (ctx: *anyopaque) i96,
+        /// How much of that other programs had the processor for, so far
+        /// (`work_clock.zig`). Null: nobody counts it.
+        waited: ?*const fn (ctx: *anyopaque) u64 = null,
     };
 
     /// Nanoseconds on this clock.
@@ -559,7 +574,7 @@ pub const Header = struct {
 
 /// The format version a baseline header is written with; a newer one is
 /// refused rather than half-read.
-pub const baseline_format: u32 = 1;
+pub const baseline_format: u32 = formats.released(.baseline);
 
 /// Where a project keeps its baseline.
 pub const baseline_path = "bench/baseline.json";
@@ -651,8 +666,7 @@ fn writeBaseline(json: *std.json.Stringify, baseline: Baseline) !void {
 /// The header first, so a person opening the file reads where the numbers
 /// came from before the numbers.
 fn writeHeader(json: *std.json.Stringify, header: *const Header) !void {
-    try json.objectField("zigame_bench_baseline");
-    try json.write(baseline_format);
+    try formats.write(json, .baseline);
     try json.objectField("recorded");
     try json.write(header.recorded.slice());
     try json.objectField("reason");
@@ -692,7 +706,13 @@ pub fn parseBaseline(allocator: std.mem.Allocator, text: []const u8) !Baseline {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.Malformed;
-    const object = parsed.value.object;
+    const document = formats.today(parsed.arena.allocator(), .baseline, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.Malformed,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    if (document != .object) return error.Malformed;
+    const object = document.object;
     var baseline = Baseline{};
     if (object.get("ms_per_frame")) |value| baseline.ms_per_frame = asFloat(value);
     if (object.get("entities")) |value| baseline.entities = asCount(value);
@@ -708,10 +728,8 @@ pub fn parseBaseline(allocator: std.mem.Allocator, text: []const u8) !Baseline {
             baseline.systems[@backingInt(system)] = asFloat(entry.value_ptr.*);
         }
     }
-    if (object.get("zigame_bench_baseline")) |format| {
-        if (asCount(format) > baseline_format) return error.UnsupportedVersion;
-        baseline.header = try parseHeader(object);
-    }
+    // The first ones had no header, and no number to say so.
+    if (parsed.value.object.contains(formats.formatOf(.baseline).member)) baseline.header = try parseHeader(object);
     return baseline;
 }
 

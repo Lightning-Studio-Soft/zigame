@@ -87,7 +87,7 @@ fn crowd_vertex_out(world_pos: vec4<f32>, world_normal: vec3<f32>, uv: vec2<f32>
     out.world_normal = world_normal;
     out.uv = vec4<f32>(uv, 0.0, 0.0);
     out.material = crowd.albedo;
-    out.pbr = vec4<f32>(crowd.pbr.xyz, 0.0);
+    out.pbr = vec4<f32>(crowd.pbr.xyz, crowd.flags.w);
     out.receive_shadows = crowd.pbr.w;
     out.emissive = crowd.emissive;
     out.unlit = crowd.flags.x;
@@ -128,7 +128,7 @@ fn crowd_vat_vertex(in: CrowdVertexIn, vertices: u32, looks: u32) -> VertexOut {
         let surface = vat_frames[at];
         let glow = vat_frames[at + 1u];
         out.material = vec4<f32>(surface.rgb, crowd.albedo.w);
-        out.pbr = vec4<f32>(surface.w, glow.w, crowd.pbr.z, 0.0);
+        out.pbr = vec4<f32>(surface.w, glow.w, crowd.pbr.z, crowd.flags.w);
         out.emissive = vec4<f32>(glow.rgb, crowd.emissive.w);
     }
     return out;
@@ -302,7 +302,7 @@ fn impostor_surface(in: ImpostorOut, texel: vec4<f32>, look: array<vec4<f32>, 2>
     surface.clip_position = in.clip_position;
     if (crowd.look.x == 1u) {
         surface.material = vec4<f32>(look[0].rgb, crowd.albedo.w);
-        surface.pbr = vec4<f32>(look[0].a, look[1].a, crowd.pbr.z, 0.0);
+        surface.pbr = vec4<f32>(look[0].a, look[1].a, crowd.pbr.z, crowd.flags.w);
         // The glow was baked compressed (g / (1 + g)): expanded after the
         // blend.
         let compressed = min(look[1].rgb, vec3<f32>(0.999));
@@ -331,9 +331,12 @@ fn fs_impostor(in: ImpostorOut) -> @location(0) vec4<f32> {
         if (shaded.fog > 0.0) {
             color = mix(color, env.fog_color.rgb, shaded.fog);
         }
-        color = aces_filmic(color);
-    } else if (shaded.fog > 0.0) {
-        color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        color = aces_filmic(air_over(color, in.world_position));
+    } else {
+        if (shaded.fog > 0.0) {
+            color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        }
+        color = air_over_shown(color, in.world_position);
     }
     color = pow(saturate(color), vec3<f32>(1.0 / 2.2));
     return vec4<f32>(color, shaded.alpha);
@@ -351,8 +354,9 @@ fn fs_impostor_hdr(in: ImpostorOut) -> @location(0) vec4<f32> {
         look = impostor_look(in, cells);
     }
     let shaded = shade(impostor_surface(in, texel, look));
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

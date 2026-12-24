@@ -40,6 +40,9 @@ const Rig = struct {
             break;
         }
         if (sidecar) |text| try tmp.dir.writeFile(io, .{ .sub_path = "assets/statue.glb.import.json", .data = text });
+        try tmp.dir.createDirPath(io, "assets/shaders");
+        try tmp.dir.writeFile(io, .{ .sub_path = "assets/shaders/lit.wgsl", .data = lit_wgsl });
+        try tmp.dir.writeFile(io, .{ .sub_path = "assets/shaders/own_holes.wgsl", .data = own_holes_wgsl });
         const root = try tmp.dir.realPathFileAlloc(io, ".", allocator);
         defer allocator.free(root);
 
@@ -174,6 +177,26 @@ test "detail: the levels of a varnished model share the pixels too" {
     try expectSharedPixels(.{ .clearcoat = 1, .clearcoat_roughness = 0.2 });
 }
 
+/// The engine's light, which throws pixels away itself, after the fade has.
+const lit_wgsl = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n";
+
+/// A surface with holes of its own, none of them on the statue.
+const own_holes_wgsl =
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    if (in.world_position.y < -100.0) { discard; }
+    \\    return vec4<f32>(pbr_lighting(in), in.alpha);
+    \\}
+    \\
+;
+
+test "detail: the levels of a model with a shader of its own share the pixels too" {
+    for ([_][]const u8{ "assets/shaders/lit.wgsl", "assets/shaders/own_holes.wgsl" }) |shader| {
+        var worn: components.MaterialComponent = .{};
+        worn.setShader(shader);
+        try expectSharedPixels(worn);
+    }
+}
+
 /// The statue halfway from one level to the next, in a renderer warmed up as a
 /// game's is: there a mesh that is not fading is drawn without a `discard`
 /// (`LitVariant.holes`), and one that is must not be.
@@ -226,6 +249,8 @@ fn expectSharedPixels(material: ?components.MaterialComponent) !void {
         // One triangle of it: an index buffer cannot be bound empty.
         other.* = 3;
         defer other.* = held;
+        // Changed in the cache behind its back, so nothing else would tell.
+        rig.renderer.forgetKept();
         const pixels = try rig.live(distance);
         defer allocator.free(pixels);
         try shares.append(allocator, covered(pixels) / whole);

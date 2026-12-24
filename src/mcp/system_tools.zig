@@ -14,6 +14,7 @@ const CallError = tools.CallError;
 const Args = tool_args.Args;
 const writeTextResult = tool_args.writeTextResult;
 const writeOpsError = tool_args.writeOpsError;
+const writeRefusal = tool_args.writeRefusal;
 const writeSentence = tool_args.writeSentence;
 
 // ─── Procedural worlds (docs/PROCGEN.md) ─────────────────────────────────────
@@ -121,6 +122,10 @@ pub fn editPlanet(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(result.saved);
     try json.objectField("edits_path");
     try json.write(result.getEditsPath());
+    if (result.getProblem().len > 0) {
+        try json.objectField("problem");
+        try json.write(result.getProblem());
+    }
     try json.endObject();
     try writeTextResult(out, document.written());
 }
@@ -593,6 +598,7 @@ pub fn netSimulate(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .seed = seed,
         .players = @intCast(players),
         .host_idle = (try args.optionalBool("host_idle")) orelse false,
+        .shots = try args.optionalU32("shots", defaults.shots),
     };
     const result = ctx.ops.netSimulate(ctx.arena, request) catch |err| return writeOpsError(out, err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
@@ -627,6 +633,12 @@ pub fn netSimulate(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.write(result.stream_mismatches);
         try json.objectField("replay_mismatch_tick");
         try json.write(result.replay_mismatch_tick);
+        try json.objectField("actions");
+        try json.write(result.actions);
+        try json.objectField("cues");
+        try json.write(result.cues);
+        try json.objectField("hits");
+        try json.write(result.hits);
     }
     try json.objectField("summary");
     try json.write(std.mem.trimEnd(u8, result.report_text, "\n"));
@@ -677,6 +689,31 @@ pub fn netStatus(ctx: Context, out: *Stringify) CallError!void {
     try json.endArray();
     try json.endObject();
     try writeTextResult(out, document.written());
+}
+
+/// `judged_shots`: how the players' last blows came out on this host, in words.
+pub fn judgedShots(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const defaults: api.JudgedShotsRequest = .{};
+    const player = try args.optionalU32("player", defaults.player);
+    if (player > 16) return args.fail("argument \"player\" is 1 to 16", .{});
+    const text = ctx.ops.judgedShots(ctx.arena, .{
+        .player = @intCast(player),
+        .max = try args.optionalU32("max", defaults.max),
+    }) catch |err| return writeRefusal(ctx, out, "judged_shots", err);
+    try writeTextResult(out, text);
+}
+
+/// `who_is_told`: the host's rules over the world as it is now, in words.
+pub fn whoIsTold(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const defaults: api.WhoIsToldRequest = .{};
+    const player = try args.optionalU32("player", defaults.player);
+    if (player > 16) return args.fail("argument \"player\" is 1 to 16", .{});
+    const text = ctx.ops.whoIsTold(ctx.arena, .{
+        .player = @intCast(player),
+        .entity = try args.optionalEntity("entity"),
+        .max = try args.optionalU32("max", defaults.max),
+    }) catch |err| return writeRefusal(ctx, out, "who_is_told", err);
+    try writeTextResult(out, text);
 }
 
 /// The `fighter_frames` tool.

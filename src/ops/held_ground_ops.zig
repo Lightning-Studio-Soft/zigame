@@ -1,8 +1,9 @@
 //! **Fine ground under hands and feet** (docs/PROCGEN.md → "Streaming"). A
 //! `Planet` or a `TerrainVolume` is meshed coarser the further the camera is,
-//! and the coarser rock is centimetres away from the one a hand took hold of.
-//! So where a limb of a `LimbIk` holds on, or is going, the ground is the finest
-//! there is, however far the camera is.
+//! and the coarser rock is centimetres away from the one a hand took hold of,
+//! which is the finest there is (`voxel_ground_ops.zig`). So where a limb of a
+//! `LimbIk` holds on, or is going, that is what is drawn, however far the
+//! camera is.
 //!
 //! The holds are read off the components, so they are the same after a loaded
 //! save and on every peer, and twice a tick: with the rest of the ground, before
@@ -11,7 +12,6 @@
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
-const voxel_ground_ops = @import("voxel_ground_ops.zig");
 const components = @import("../components/mod.zig");
 const chunk_world = @import("../procgen/chunk_world.zig");
 const edits_mod = @import("../procgen/edits.zig");
@@ -127,15 +127,12 @@ pub fn tellAgain(session: *Session) void {
     var instances = session.procgen.registry.iterator();
     if (session.procgen.registry.count() == 0) return;
     const holds = Holds.of(session);
-    var other = false;
     while (instances.next()) |entry| {
         const instance = entry.*;
         if (!tellOne(session, instance, &holds)) continue;
-        const reach = voxel_ground_ops.reach_chunks * instance.world.chunkSize(0);
+        const reach = procgen_ops.near_chunks * instance.world.chunkSize(0);
         instance.world.updateNear(instance.world.camera, reach) catch |err| log.warn("entity {d}: build failed ({s})", .{ instance.entity, @errorName(err) });
-        other = true;
     }
-    if (other) voxel_ground_ops.wantedAgain(session);
 }
 
 /// Answers whether that is other ground than before.

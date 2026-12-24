@@ -157,7 +157,7 @@ const Editor = struct {
         switch (self.agent.host) {
             .claude => |host| host.pending.cancelAll(),
             .codex => |host| host.pending.cancelAll(),
-            .gemini => {},
+            .gemini, .antigravity => {},
         }
         self.server.stop();
         self.pane.deinit();
@@ -353,7 +353,7 @@ const AgentCall = struct {
             switch (editor.agent.host) {
                 .claude => |host| host.pending.cancelAll(),
                 .codex => |host| host.pending.cancelAll(),
-                .gemini => {},
+                .gemini, .antigravity => {},
             }
             thread.join();
         }
@@ -793,7 +793,7 @@ test "editor_status names the first-run tour over the chat, and editor_dismiss c
     defer status.deinit();
     try status.start();
     const before = try status.finish(editor);
-    try expect(contains(before.text, "tour: the first-run tour is open over the window (step 1 of 5); editor_dismiss closes it"));
+    try expect(contains(before.text, "tour: the first-run tour is open over the window (step 1 of 6); editor_dismiss closes it"));
 
     var dismiss: DriveCall = .{ .file = sandbox.driver_file, .tool = "editor_dismiss", .arguments = "{}" };
     defer dismiss.deinit();

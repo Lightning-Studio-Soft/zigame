@@ -9,6 +9,7 @@
 //!   script.py       what runs: the caller's Python, or a shipped script
 //!   params.json     `zigame.params`
 //!   pipeline/*.py   every shipped stage, for `zigame.stage(name)`
+//!   twin.json       the file's `.glb` is wanted too (`Job.twin`)
 //! ```
 //!
 //! **Headless** (`runBackground`): `blender --background [file]
@@ -17,6 +18,15 @@
 //! [--views a,b]`. `--disable-autoexec` is the rule that no code IN the `.blend`
 //! runs — only the engine's script, or the one the person approved. The result
 //! is the JSON between the markers on stdout (`report.zig`).
+//!
+//! **The twin** (`Job.twin`): a job that saves a `.blend` whose `.glb` the
+//! project keeps makes that too, in the same Blender: it reads the file it just
+//! saved back and exports it into the job's folder, and the engine moves it into
+//! place whole. A second Blender for the export would cost its start again.
+//!
+//! **Its end**: `run`'s `handle` ends it from another thread. When the program
+//! that started it is gone, by a crash too, the runner ends itself
+//! (`lib.end_with_parent`; on Windows its job object does).
 //!
 //! **A window** (`runWindow`): when a Blender the add-on is enabled in is
 //! open, it listens on 127.0.0.1 at a port the OS picked and wrote, with a
@@ -33,6 +43,7 @@ const report = @import("report.zig");
 const discover = @import("discover.zig");
 const program_path = @import("../util/program_path.zig");
 const child_run = @import("../util/child_run.zig");
+const copy_file = @import("../util/copy_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -54,7 +65,8 @@ pub const ping_budget_ms: u32 = 2000;
 
 /// One job, as the caller describes it.
 pub const Job = struct {
-    /// `run`, `render`, `export`, `check_mesh`, `check_rig`, `check_animation`.
+    /// `run` (the caller's own script), `stage`, `render`, `export`,
+    /// `check_mesh`, `check_rig`, `check_animation`.
     kind: []const u8,
     /// The Python that runs.
     script: []const u8,
@@ -69,15 +81,41 @@ pub const Job = struct {
     save: bool = false,
     /// Where the job writes (absolute; "" when it writes nothing).
     out: []const u8 = "",
+    /// `out` is one file the project reads: Blender writes it into the job's
+    /// folder, and it is moved to `out` once it is whole.
+    lands_whole: bool = false,
     /// `--views a,b` for the render job ("" otherwise).
     views: []const u8 = "",
     /// The project root, absolute (`zigame.project`).
     project_root: []const u8,
     budget_ms: u32 = default_budget_ms,
-    /// Closing the editor waits for this run, which writes what the project
-    /// needs, instead of ending it (`util/child_run.zig`).
-    waited_on_close: bool = false,
+    /// The saved file's `.glb` as well, by the same Blender. Headless only: the
+    /// connected window shows the person's file, which is not opened again.
+    twin: ?Twin = null,
 };
+
+/// The `.glb` a `.blend` is exported to when it is saved (`art.mappingFor`).
+pub const Twin = struct {
+    /// Where it goes, absolute.
+    to: []const u8,
+    /// The one object it holds, with what it needs; "" for everything visible.
+    object: []const u8 = "",
+};
+
+/// Which state of a file something was made from.
+pub const Stamp = struct {
+    size: u64,
+    mtime_ns: i96,
+
+    /// The file as it is on disk now; null when it is not there.
+    pub fn of(io: std.Io, path: []const u8) ?Stamp {
+        const stat = Dir.cwd().statFile(io, path, .{}) catch return null;
+        return .{ .size = stat.size, .mtime_ns = stat.mtime.nanoseconds };
+    }
+};
+
+/// A twin in place: its size, and the `.blend` it was made from.
+pub const MadeTwin = struct { bytes: u64, from: Stamp };
 
 /// What a job did. Strings are the arena's.
 pub const Outcome = struct {
@@ -88,6 +126,24 @@ pub const Outcome = struct {
     result_json: ?[]const u8 = null,
     milliseconds: u64 = 0,
     mode: api.BlenderMode = .background,
+    /// The twin `Job.twin` asked for, once it is in place.
+    twin: ?MadeTwin = null,
+    /// Why there is none ("" when there is one, or none was asked for).
+    twin_problem: []const u8 = "",
+    /// Why one of the engine's own scripts made nothing, in its words
+    /// (`lib.Refused`: an object the file does not have); "" when it did, or
+    /// failed some other way.
+    refused: []const u8 = "",
+    /// Why Blender did not come to an end of its own: it was killed, it crashed,
+    /// its time was up. What it printed last has nothing to do with that. ""
+    /// when it ended by itself, however that went.
+    ended: []const u8 = "",
+
+    /// Why there is no answer, where more is known of that than how Blender
+    /// ended and what it printed; "" otherwise.
+    pub fn why(self: Outcome) []const u8 {
+        return if (self.ended.len > 0) self.ended else self.refused;
+    }
 
     /// Exit 0 and an answer.
     pub fn ok(self: Outcome) bool {
@@ -109,6 +165,10 @@ pub fn writeJob(arena: Allocator, io: std.Io, job: Job) ![]const u8 {
     try dir.writeFile(io, .{ .sub_path = "lib.py", .data = scripts.lib });
     try dir.writeFile(io, .{ .sub_path = "script.py", .data = job.script });
     try dir.writeFile(io, .{ .sub_path = "params.json", .data = job.params_json });
+    if (job.twin) |twin| {
+        const wanted = try std.json.Stringify.valueAlloc(arena, .{ .object = twin.object }, .{});
+        try dir.writeFile(io, .{ .sub_path = "twin.json", .data = wanted });
+    }
     try dir.createDirPath(io, "pipeline");
     for (scripts.stages) |stage| {
         const name = try std.fmt.allocPrint(arena, "pipeline/{s}.py", .{stage.name});
@@ -131,10 +191,37 @@ pub fn jobArgs(arena: Allocator, job: Job, job_dir: []const u8) ![]const []const
     return list.toOwnedSlice(arena);
 }
 
+/// How a headless run is started, beyond the job.
+pub const Start = struct {
+    /// Where Blender's own Python keeps its compiled scripts between runs,
+    /// absolute ("" leaves it to Blender). An install nobody may write into
+    /// compiles them at every start otherwise, which is half of the start.
+    python_cache: []const u8 = "",
+    /// Ends the run from another thread.
+    handle: ?*child_run.Handle = null,
+};
+
+/// The variables that would lead Blender's Python elsewhere once it reads its
+/// environment (`--python-use-system-env`, for the cache alone).
+const python_variables = [_][]const u8{ "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONOPTIMIZE", "PYTHONDONTWRITEBYTECODE", "PYTHONWARNINGS", "PYTHONUSERBASE" };
+
+/// The child's environment: with `python_cache`, this process's with the
+/// cache's folder in it and nothing else that would lead Python elsewhere;
+/// without, what the system needs (`program_path.childEnviron`), or null.
+fn childEnviron(arena: Allocator, start: Start) !?std.process.Environ.Map {
+    if (start.python_cache.len == 0) return program_path.childEnviron(arena);
+    var environ = (try program_path.childEnviron(arena)) orelse try program_path.readEnviron(arena);
+    for (python_variables) |name| _ = environ.swapRemove(name);
+    try environ.put("PYTHONPYCACHEPREFIX", start.python_cache);
+    try environ.put("PYTHONNOUSERSITE", "1");
+    return environ;
+}
+
 /// Blender's whole argv for a headless run. The arena's.
-pub fn backgroundArgv(arena: Allocator, executable: []const u8, job: Job, job_dir: []const u8) ![]const []const u8 {
+pub fn backgroundArgv(arena: Allocator, executable: []const u8, job: Job, job_dir: []const u8, start: Start) ![]const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
     try list.appendSlice(arena, &.{ executable, "--background" });
+    if (start.python_cache.len > 0) try list.append(arena, "--python-use-system-env");
     if (job.file) |file| {
         if (job.file_exists) {
             try list.append(arena, file);
@@ -153,12 +240,12 @@ pub fn backgroundArgv(arena: Allocator, executable: []const u8, job: Job, job_di
 /// **Run the job headless** with the Blender at `executable`, the job already
 /// written to `job_dir`. Never fails for what Blender did (that is the
 /// outcome); only for what could not be started or read.
-pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: Job, job_dir: []const u8) !Outcome {
-    const argv = try backgroundArgv(arena, executable, job, job_dir);
+pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: Job, job_dir: []const u8, start: Start) !Outcome {
+    const argv = try backgroundArgv(arena, executable, job, job_dir, start);
     const started = std.Io.Clock.awake.now(io);
     // A `.cmd` stand-in on Windows goes through cmd.exe, whose own search
     // must skip the working directory (`program_path.childEnviron`).
-    var environ = try program_path.childEnviron(arena);
+    var environ = try childEnviron(arena, start);
     defer if (environ) |*map| map.deinit();
     const options: std.process.RunOptions = .{
         .argv = argv,
@@ -169,25 +256,129 @@ pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: 
         .stderr_limit = .limited(max_output_bytes),
         .timeout = .{ .duration = .{ .raw = .fromMilliseconds(job.budget_ms), .clock = .awake } },
     };
-    const result = (if (job.waited_on_close) std.process.run(arena, io, options) else child_run.run(arena, io, options)) catch |err| {
-        log.err("blender did not run ({s}): {s}", .{ @errorName(err), executable });
-        return err;
+    const result = child_run.runHeld(arena, io, options, start.handle) catch |err| switch (err) {
+        // Ended before it began: the editor closes, or someone stopped it.
+        error.Canceled => return .{ .exit_code = -1, .stderr = "stopped before it started" },
+        // It ran, and was ended here.
+        error.Timeout => return .{
+            .exit_code = -1,
+            .milliseconds = millisecondsSince(io, started),
+            .ended = try std.fmt.allocPrint(arena, "Blender was still at work after {f}, as long as one job may take, and was ended: give it less to do at once", .{Limit{ .ms = job.budget_ms }}),
+        },
+        error.StreamTooLong => return .{
+            .exit_code = -1,
+            .milliseconds = millisecondsSince(io, started),
+            .ended = std.fmt.comptimePrint("Blender printed more than {d} MB and was ended: print less", .{max_output_bytes >> 20}),
+        },
+        else => |other| {
+            log.err("blender did not run ({s}): {s}", .{ @errorName(other), executable });
+            return other;
+        },
     };
-    const elapsed = started.durationTo(std.Io.Clock.awake.now(io));
-    // A signal or a stop is "not a clean exit": -1 (the signal's number is an
-    // enum on some platforms and nobody reads it here).
-    const exit_code: i32 = switch (result.term) {
-        .exited => |code| @intCast(code),
-        else => -1,
-    };
-    return .{
-        .exit_code = exit_code,
+    var outcome: Outcome = .{
+        .exit_code = switch (result.term) {
+            .exited => |code| @intCast(code),
+            else => -1,
+        },
         .stdout = result.stdout,
         .stderr = result.stderr,
         .result_json = report.find(result.stdout),
-        .milliseconds = @intCast(@max(elapsed.toMilliseconds(), 0)),
+        .milliseconds = millisecondsSince(io, started),
         .mode = .background,
+        .ended = try endedBy(arena, result.term),
     };
+    try takeRefusal(arena, &outcome);
+    if (job.twin) |twin| if (outcome.ok()) try placeTwin(arena, io, job_dir, twin, &outcome);
+    return outcome;
+}
+
+fn millisecondsSince(io: std.Io, started: std.Io.Timestamp) u64 {
+    return @intCast(@max(started.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds(), 0));
+}
+
+/// A limit in words: "20 minutes", "1.5 seconds".
+const Limit = struct {
+    ms: u32,
+
+    pub fn format(self: Limit, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const minutes = self.ms / std.time.ms_per_min;
+        if (minutes > 0 and self.ms % std.time.ms_per_min == 0) return writer.print("{d} minute{s}", .{ minutes, if (minutes == 1) "" else "s" });
+        try writer.print("{d} seconds", .{@as(f64, @floatFromInt(self.ms)) / std.time.ms_per_s});
+    }
+};
+
+/// Which signal ended Blender, in words (`Outcome.ended`); "" when none did.
+/// Windows has none: there a killed program just ends with a number.
+fn endedBy(arena: Allocator, term: std.process.Child.Term) error{OutOfMemory}![]const u8 {
+    const signal: u32 = switch (term) {
+        // How a shell script round Blender passes on the signal that ended it.
+        .exited => |code| if (builtin.os.tag != .windows and code > 128 and code <= 128 + 31) code - 128 else return "",
+        // No number on a system without processes (the browser build).
+        .signal => |name| if (@typeInfo(@TypeOf(name)) == .@"enum") @backingInt(name) else 0,
+        .stopped, .unknown => 0,
+    };
+    return switch (signal) {
+        0 => "Blender did not end by itself",
+        9 => "Blender was killed before it was done. A computer does that when its memory runs out: send it again, with fewer jobs at the same time",
+        // HUP, INT, TERM.
+        1, 2, 15 => try std.fmt.allocPrint(arena, "something other than zigame told Blender to end before it was done (signal {d})", .{signal}),
+        else => try std.fmt.allocPrint(arena, "Blender crashed (signal {d})", .{signal}),
+    };
+}
+
+/// An answer that is a script's words of refusal is no answer: they become
+/// `outcome.refused`.
+fn takeRefusal(arena: Allocator, outcome: *Outcome) error{OutOfMemory}!void {
+    const json = outcome.result_json orelse return;
+    // The key is `REFUSED` in `scripts/lib.py`.
+    if (std.mem.indexOf(u8, json, "\"zigame_refused\"") == null) return;
+    const Words = struct { zigame_refused: []const u8 = "" };
+    const answer = std.json.parseFromSliceLeaky(Words, arena, json, .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
+    if (answer.zigame_refused.len == 0) return;
+    outcome.refused = answer.zigame_refused;
+    outcome.result_json = null;
+}
+
+/// The twin the runner wrote into `job_dir`, moved to where it goes: a reader
+/// sees the model before or the one after, never half of one. What kept it from
+/// being made is `outcome.twin_problem`; the job itself stays done.
+fn placeTwin(arena: Allocator, io: std.Io, job_dir: []const u8, twin: Twin, outcome: *Outcome) !void {
+    const made = try std.fs.path.join(arena, &.{ job_dir, "twin.glb" });
+    const from_path = try std.fs.path.join(arena, &.{ job_dir, "twin-from.json" });
+    const from_text = Dir.cwd().readFileAlloc(io, from_path, arena, .limited(4096)) catch {
+        const said = Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ job_dir, "twin-problem.txt" }), arena, .limited(4096)) catch "Blender wrote no .glb and did not say why";
+        outcome.twin_problem = said;
+        return;
+    };
+    const From = struct { size: u64, mtime_ns: i64 };
+    const from = std.json.parseFromSliceLeaky(From, arena, from_text, .{ .ignore_unknown_fields = true }) catch {
+        outcome.twin_problem = "Blender did not say which file its .glb was made from";
+        return;
+    };
+    const stat = Dir.cwd().statFile(io, made, .{}) catch {
+        outcome.twin_problem = "Blender said it wrote the .glb, but it is not there";
+        return;
+    };
+    if (try moveInto(arena, io, made, twin.to)) |problem| {
+        outcome.twin_problem = problem;
+        return;
+    }
+    outcome.twin = .{ .bytes = stat.size, .from = .{ .size = from.size, .mtime_ns = from.mtime_ns } };
+}
+
+/// Put the file `made` where the project reads it, whole: whoever opens `to`
+/// sees the old one or the new one. Answers why not, or null.
+pub fn moveInto(arena: Allocator, io: std.Io, made: []const u8, to: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (std.fs.path.dirname(to)) |parent| Dir.cwd().createDirPath(io, parent) catch {};
+    Dir.cwd().rename(made, Dir.cwd(), to, io) catch |err| {
+        if (err == error.FileNotFound) return "the exporter wrote no file";
+        // Another file system (a linked assets folder): copied, not moved.
+        log.debug("{s} is copied, not moved ({s})", .{ to, @errorName(err) });
+        copy_file.copyFile(Dir.cwd(), made, Dir.cwd(), to, io, .{}) catch |copy_err| {
+            return try std.fmt.allocPrint(arena, "{s} could not be written ({s})", .{ to, @errorName(copy_err) });
+        };
+    };
+    return null;
 }
 
 // ─── The connected window ────────────────────────────────────────────────────
@@ -376,11 +567,17 @@ pub fn ping(arena: Allocator, io: std.Io, session: *const Session) bool {
     return std.mem.indexOf(u8, answer, "\"ok\": true") != null or std.mem.indexOf(u8, answer, "\"ok\":true") != null;
 }
 
+/// A job of this program is in the connected window, which does one at a time
+/// and answers no ping meanwhile.
+var window_taken: std.atomic.Value(bool) = .init(false);
+
 /// **Run the job in the connected window.** Null when no Blender is listening
-/// (no session file, or its port does not answer); the caller then runs
-/// headless. `session_file` is `sessionFilePath`'s.
+/// (no session file, or its port does not answer) or another job of ours is in
+/// it; the caller then runs headless. `session_file` is `sessionFilePath`'s.
 pub fn runWindow(arena: Allocator, io: std.Io, session_file: []const u8, job: Job, job_dir: []const u8) !?Outcome {
     const session = readSession(arena, io, session_file) orelse return null;
+    if (window_taken.swap(true, .acq_rel)) return null;
+    defer window_taken.store(false, .release);
     if (!ping(arena, io, &session)) return null;
     const started = std.Io.Clock.awake.now(io);
     // The same arguments the headless runner gets, as a JSON object (each
@@ -393,9 +590,27 @@ pub fn runWindow(arena: Allocator, io: std.Io, session_file: []const u8, job: Jo
         try extra.writer.print("{s}{s}: {s}", .{ if (index > 0) ", " else "", try quoted(arena, args[index][2..]), try quoted(arena, args[index + 1]) });
     }
     try extra.writer.writeAll("}");
-    const answer = try request(arena, io, &session, "run", extra.written(), job.budget_ms);
-    const elapsed = started.durationTo(std.Io.Clock.awake.now(io));
-    var outcome = Outcome{ .mode = .window, .milliseconds = @intCast(@max(elapsed.toMilliseconds(), 0)), .stdout = answer };
+    var outcome: Outcome = .{ .mode = .window, .exit_code = -1 };
+    // The window is the person's: it is left to its work, or it is gone.
+    const answer: []const u8 = request(arena, io, &session, "run", extra.written(), job.budget_ms) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.Timeout => {
+            outcome.milliseconds = millisecondsSince(io, started);
+            outcome.ended = try std.fmt.allocPrint(arena, "the open Blender window was still at work after {f}, as long as one job may take, and zigame waits no longer", .{Limit{ .ms = job.budget_ms }});
+            return outcome;
+        },
+        else => blk: {
+            log.warn("the open Blender window gave no answer ({s})", .{@errorName(err)});
+            break :blk "";
+        },
+    };
+    outcome.milliseconds = millisecondsSince(io, started);
+    if (answer.len == 0) {
+        outcome.ended = "the open Blender window went away before it was done";
+        return outcome;
+    }
+    outcome.exit_code = 0;
+    outcome.stdout = answer;
     var parsed = std.json.parseFromSlice(std.json.Value, arena, std.mem.trim(u8, answer, " \r\n"), .{}) catch {
         outcome.exit_code = 1;
         outcome.stderr = "the connected Blender did not answer JSON";
@@ -428,6 +643,7 @@ pub fn runWindow(arena: Allocator, io: std.Io, session_file: []const u8, job: Jo
     } else {
         outcome.result_json = "{}";
     }
+    try takeRefusal(arena, &outcome);
     return outcome;
 }
 

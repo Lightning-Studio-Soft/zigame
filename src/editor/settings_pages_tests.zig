@@ -7,9 +7,13 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const settings_sheet = @import("settings_sheet.zig");
 const settings_nav = @import("settings_nav.zig");
+const settings_catalog = @import("settings_catalog.zig");
+const settings_rows = @import("settings_rows.zig");
 const input_sheet = @import("input_sheet.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
+const behaviour = @import("../project/behaviour.zig");
+const while_playing = @import("kept_settings_group.zig").while_playing;
 const blur = @import("sheet_blur_tests.zig");
 
 const allocator = std.testing.allocator;
@@ -71,7 +75,7 @@ fn sweep(size: Size) !void {
         preview.openSettings();
         for (std.enums.values(Page)) |page| {
             preview.settings_sheet.go(page, editor.session, allocator);
-            try editor.frames(20);
+            try editor.framesToPicture(20);
             try editor.save("settings/{s}{s}@{d}.png", .{ size.name, @tagName(page), scale });
             wrong += try findings(editor, @tagName(page), scale);
         }
@@ -80,10 +84,27 @@ fn sweep(size: Size) !void {
         for ([_][]const u8{ "volume", "zzz" }) |typed| {
             @memset(&nav.query, 0);
             @memcpy(nav.query[0..typed.len], typed);
-            try editor.frames(20);
+            try editor.framesToPicture(20);
             try editor.save("settings/{s}search-{s}@{d}.png", .{ size.name, typed, scale });
             wrong += try findings(editor, typed, scale);
         }
+        // Project details of a game that was upgraded: a switch for all it
+        // keeps, which is more than the page shows at once.
+        try editor.session.project.setManifestKey(allocator, behaviour.key, "{\"as\":\"1.0.0\",\"strict_save_keys\":true}");
+        preview.settings_sheet.go(.metadata, editor.session, allocator);
+        const scroll = &preview.settings_sheet.metadata_page.scroll;
+        for ([_][]const u8{ "upgraded", "upgraded-end" }) |what| {
+            try editor.framesToPicture(20);
+            try editor.save("settings/{s}metadata-{s}@{d}.png", .{ size.name, what, scale });
+            wrong += try findings(editor, what, scale);
+            scroll.viewport.y = scroll.scrollMax(.vertical);
+        }
+        // A press on one while the game plays: the longest words of a footer.
+        try editor.session.ops().setPlayState(.playing);
+        preview.settings_sheet.kept.problem = while_playing;
+        try editor.framesToPicture(20);
+        try editor.save("settings/{s}metadata-upgraded-playing@{d}.png", .{ size.name, scale });
+        wrong += try findings(editor, "upgraded-playing", scale);
     }
     try expectEqual(@as(usize, 0), wrong);
 }
@@ -94,6 +115,103 @@ test "settings_pages: every page is whole and on its pixels in a usual window, a
 
 test "settings_pages: every page is whole and on its pixels in a small window, at 1.0 and 1.75" {
     try sweep(small);
+}
+
+/// Whether a row's words are broken inside: their column is too narrow for a
+/// word of a dozen letters, or their lines were not made between words.
+fn wordsSquashed(widget: *const ui_lint.Widget) bool {
+    if (!std.mem.eql(u8, widget.name, "TextLayout") or widget.text.len == 0 or !widget.visible) return false;
+    if (!settings_sheet.isOwnSource(widget.src_file)) return false;
+    return widget.content.w < 80 or ui_lint.wordsBroken(widget);
+}
+
+/// How much of the page's scrolled part is on the sheet, logical pixels: what
+/// its name, the words about it and its footer leave.
+fn pageRoom(widgets: []const ui_lint.Widget) !f32 {
+    const content = for (widgets) |*widget| {
+        if (std.mem.eql(u8, widget.tag, settings_sheet.content_tag)) break widget.content;
+    } else return error.NoPage;
+    for (widgets) |*widget| {
+        if (!std.mem.endsWith(u8, widget.tag, ".viewport")) continue;
+        return @min(widget.content.y + widget.content.h, content.y + content.h) - widget.content.y;
+    }
+    return error.NothingScrolls;
+}
+
+test "settings_pages: a page keeps room for a setting and no word is broken inside, in the smallest window at 1.0 and 1.75" {
+    var wrong: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try blur.Editor.create("platformer_game", 642, 360, scale);
+        defer editor.destroy();
+        editor.harness.drawn = false;
+        const preview = &editor.scene.preview;
+        try editor.frames(8);
+        preview.openSettings();
+        for (std.enums.values(Page)) |page| {
+            preview.settings_sheet.go(page, editor.session, allocator);
+            try editor.frames(12);
+            editor.scene.pass = .only;
+            var lint = try editor.harness.lintUi(&editor.scene, allocator);
+            defer lint.dump.deinit();
+            defer lint.findings.deinit();
+            for (lint.dump.frame.widgets) |*widget| {
+                if (!wordsSquashed(widget)) continue;
+                std.debug.print("settings {s} @{d}: \"{s}\" has a column {d:.0} px wide\n", .{ @tagName(page), scale, widget.text[0..@min(widget.text.len, 60)], widget.content.w });
+                wrong += 1;
+            }
+            // Room for a setting's name and a line of its help. The bindings are
+            // `/input`'s own list.
+            if (page == .input) continue;
+            const room = try pageRoom(lint.dump.frame.widgets);
+            if (room >= 48) continue;
+            std.debug.print("settings {s} @{d}: its settings have {d:.0} px\n", .{ @tagName(page), scale, room });
+            wrong += 1;
+        }
+    }
+    try expectEqual(@as(usize, 0), wrong);
+}
+
+/// Open `page` at `setting`, or at its first with null, as the tour does, and
+/// say when it shows less of it than it could. True when that setting is there:
+/// some come with a controller, or once something was allowed.
+fn opensAt(editor: *blur.Editor, page: Page, setting: ?settings_catalog.Setting, wrong: *usize) !bool {
+    editor.scene.preview.settings_sheet.go(page, editor.session, allocator);
+    settings_rows.point(setting);
+    try editor.frames(8);
+    const found = settings_rows.pointed() orelse return false;
+    if (found.above > 1 or found.rect.h + 1 < @min(found.tall, found.room)) {
+        std.debug.print("settings {s}, {s}: {d:.0} of {d:.0} px show, {d:.0} scrolled past, with room for {d:.0}\n", .{ @tagName(page), if (setting) |named| @tagName(named) else "its first", found.rect.h, found.tall, found.above, found.room });
+        wrong.* += 1;
+    }
+    return true;
+}
+
+test "settings_pages: a page opened at a setting shows it from its first line, as much of it as there is room for, in two small windows" {
+    const sizes = [_][3]f32{ .{ 1280.0 / 1.75, 720.0 / 1.75, 1.75 }, .{ 642, 360, 1 } };
+    var wrong: usize = 0;
+    for (sizes) |size| {
+        const editor = try blur.Editor.create("platformer_game", size[0], size[1], size[2]);
+        defer editor.destroy();
+        editor.harness.drawn = false;
+        try editor.frames(8);
+        editor.scene.preview.openSettings();
+        // The last of a page first: the page has not been drawn yet then, and
+        // knows neither its own height nor the setting's.
+        const all = std.enums.values(settings_catalog.Setting);
+        var measured: usize = 0;
+        for (0..all.len) |index| {
+            const setting = all[all.len - 1 - index];
+            if (try opensAt(editor, setting.info().page, setting, &wrong)) measured += 1;
+        }
+        try std.testing.expect(measured > 40);
+        for (std.enums.values(Page)) |page| {
+            // The bindings and the controllers are rows of `/input`'s own.
+            if (page == .input or try opensAt(editor, page, null, &wrong)) continue;
+            std.debug.print("settings {s}: its first setting is not on screen\n", .{@tagName(page)});
+            wrong += 1;
+        }
+    }
+    try expectEqual(@as(usize, 0), wrong);
 }
 
 /// The one visible widget `file` drew whose words end in `words`, or whose tag

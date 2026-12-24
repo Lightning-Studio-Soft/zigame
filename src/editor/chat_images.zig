@@ -9,6 +9,7 @@
 //! cost a few hundred kilobytes each and a 2:1 draw samples whole texels.
 const std = @import("std");
 const picture_codec = @import("../image/picture.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
 
 /// Longest side of a transcript thumbnail, in pixels.
 pub const max_thumbnail_side: u32 = 640;
@@ -29,7 +30,8 @@ pub const Picture = struct {
 };
 
 /// Decode a PNG's or a JPEG's bytes. Fails on anything else, and on a picture
-/// the decoder refuses (an interlaced PNG, a CMYK JPEG, too large).
+/// the decoder refuses (an interlaced PNG, a CMYK JPEG, too large). One longer
+/// on a side than a texture may be comes back halved until it fits.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Picture {
     if (bytes.len > max_png_bytes) return error.TooLarge;
     const image = try picture_codec.decode(allocator, bytes);
@@ -37,7 +39,10 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) !Picture {
         allocator.free(image.rgba);
         return error.Empty;
     }
-    return .{ .width = image.width, .height = image.height, .rgba = image.rgba };
+    const chain = try mip_chain.build(allocator, image.rgba, image.width, image.height, .srgb, false);
+    defer allocator.free(chain.slots);
+    const drawn = chain.slots[0];
+    return .{ .width = drawn.width, .height = drawn.height, .rgba = drawn.rgba };
 }
 
 /// The size `width` × `height` shrinks to with its longer side at most

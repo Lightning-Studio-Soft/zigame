@@ -133,7 +133,7 @@ pub fn build(b: *std.Build) void {
         .zlua = zlua.module("zlua"),
         .zphysics = zphysics.module("root"),
         .joltc = zphysics.artifact("joltc"),
-        .box2d = box2d.module("box2d"),
+        .box2d = box2dModule(b, box2d),
         .miniaudio = audio.translated,
         .miniaudio_lib = audio.library,
         .scripting_reference = b.path("docs/SCRIPTING.md"),
@@ -342,6 +342,9 @@ pub fn build(b: *std.Build) void {
     //
     // ReleaseSmall on purpose: the comptime JSON code inlines ~11× in the other
     // release modes (D16 measured it), so Small is the only sane web mode.
+    //
+    // The web game below adds its own half: the whole of it, read for errors.
+    const web_check_step = b.step("web-check", "Compile the browser-clean core for wasm32-freestanding and assert it imports nothing (D16); compile the browser's game as far as the compiler's errors go");
     {
         const web_mod = b.createModule(.{
             .root_source_file = b.path("src/core_web.zig"),
@@ -387,8 +390,7 @@ pub fn build(b: *std.Build) void {
         run_check.has_side_effects = true;
         run_check.step.dependOn(&install_web.step);
 
-        const web_step = b.step("web-check", "Compile the browser-clean core for wasm32-freestanding and assert it imports nothing (D16)");
-        web_step.dependOn(&run_check.step);
+        web_check_step.dependOn(&run_check.step);
     }
 
     // ─── macOS compile check (Phase 15; docs/RENDERING.md -> "The surface, per platform")
@@ -410,7 +412,7 @@ pub fn build(b: *std.Build) void {
         mac_deps.zlua = mac_zlua.module("zlua");
         mac_deps.zphysics = mac_zphysics.module("root");
         mac_deps.joltc = mac_zphysics.artifact("joltc");
-        mac_deps.box2d = mac_box2d.module("box2d");
+        mac_deps.box2d = box2dModule(b, mac_box2d);
         mac_deps.miniaudio = mac_audio.translated;
         mac_deps.miniaudio_lib = mac_audio.library;
         const mac_mod = b.createModule(.{
@@ -420,6 +422,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         mac_deps.addTo(mac_mod);
+        mac_mod.addOptions("stand_in", standIn(b, mac_target, optimize, null));
         // With the runner `zig build test` uses on a Mac, so the check covers it too.
         const mac_tests = b.addTest(.{ .name = "core-aarch64-macos", .root_module = mac_mod, .test_runner = sharding.testRunner() });
         const mac_step = b.step("mac-check", "Compile and link the core tier's tests for aarch64-macos without running them (no Mac, no Apple SDK)");
@@ -437,10 +440,10 @@ pub fn build(b: *std.Build) void {
     // claim is the wasm build, so a native run of the same file proves
     // nothing. It needs `node` (22+) on PATH; nothing else in the build does.
     //
-    // `test:all` compiles the web game too (`web_game_compile`, below): a
-    // thread or a process spawn reachable from the Session is a compile error
-    // there, and `web-check` (the core tier alone) cannot see it — the
-    // connect_itch login broke `zig build web` unnoticed on 2026-09-27.
+    // `web-check` reads the web game for errors and makes no module, and
+    // `test:all` compiles it whole (`web_game_compile`, below): a thread or a
+    // process spawn reachable from the Session is a compile error there, and so
+    // is a 64-bit count where the browser's 32-bit `usize` is asked for.
     var web_game_compile: ?*std.Build.Step = null;
     {
         const web_target = webTarget(b);
@@ -455,7 +458,7 @@ pub fn build(b: *std.Build) void {
             web_deps.zlua = web_zlua;
             web_deps.zphysics = null;
             web_deps.joltc = null;
-            web_deps.box2d = web_box2d.module("box2d");
+            web_deps.box2d = box2dModule(b, web_box2d);
             web_deps.miniaudio = web_audio.translated;
             web_deps.miniaudio_lib = web_audio.library;
             // Jolt on the web (docs/WEB.md -> "Jolt on the web"): the vendored
@@ -512,6 +515,8 @@ pub fn build(b: *std.Build) void {
             // made of but libc, libc++ and compiler_rt, which the pinned Zig
             // supplies at the link.
             const web_engine_lib = b.addLibrary(.{ .name = "zigame-web-engine", .root_module = host_mod, .linkage = .static });
+            // Nothing asks this one for its library, so the compiler stops after its errors, as `check` does.
+            web_check_step.dependOn(&b.addLibrary(.{ .name = "zigame-web-engine", .root_module = host_mod, .linkage = .static }).step);
             const merge_archive = b.addSystemCommand(&.{ b.graph.zig_exe, "ar", "qcLs" });
             const web_archive = merge_archive.addOutputFileArg("libzigame-web.a");
             merge_archive.addArtifactArg(web_engine_lib);
@@ -582,6 +587,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     core_deps.addTo(test_mod);
+    const stand_in = standIn(b, target, optimize, use_llvm);
+    test_mod.addOptions("stand_in", stand_in);
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
         .filters = test_filters,
@@ -659,6 +666,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         core_deps.addTo(full_test_mod);
+        full_test_mod.addOptions("stand_in", stand_in);
         // engine.zig re-exports dvui + dvui_ds, so the full test build needs them.
         if (gpu) |g| g.addTo(full_test_mod);
         ufbxModules(b, target, optimize).addTo(full_test_mod);
@@ -704,6 +712,10 @@ pub fn build(b: *std.Build) void {
             .test_runner = sharding.testRunner(),
             .use_llvm = use_llvm,
         });
+        // Many of the editor's tests hand its panes on by value: half a megabyte, of which a
+        // Debug build keeps a copy for every way out of each function on the way. The usual
+        // 16 MB are too few for some (docs/TESTING.md → "The stack a call takes").
+        full_tests.stack_size = 32 * 1024 * 1024;
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
         const engine_step = b.step("test:engine", "Run the whole engine's test binary (src/engine.zig) alone: `test:all` without the browser game's compile, which CI's GPU jobs split with -Dtest-part (docs/TESTING.md -> \"CI\")");
         sharding.addRuns(full_tests, "all", &.{ full_test_step, engine_step });
@@ -714,6 +726,20 @@ pub fn build(b: *std.Build) void {
 
 /// What compiles a Debug build's Zig code for Windows (`-Dzig-backend`).
 const ZigBackend = enum { llvm, self };
+
+/// **The stand-in** (`tests/stand_in/main.zig`), as `stand_in.exe` to a test
+/// binary for the same target: the small program a test starts in the place of
+/// one that is not zigame's own (docs/TESTING.md -> "Two kinds of test").
+fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, use_llvm: ?bool) *std.Build.Step.Options {
+    const exe = b.addExecutable(.{
+        .name = "zigame-stand-in",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/stand_in/main.zig"), .target = target, .optimize = optimize }),
+        .use_llvm = use_llvm,
+    });
+    const place = b.addOptions();
+    place.addOptionPath("exe", exe.getEmittedBin());
+    return place;
+}
 
 /// **A test binary run as several processes at once** (docs/TESTING.md ->
 /// "Shards"). Zig's own runner runs a binary's tests one after another in one
@@ -1114,6 +1140,18 @@ fn luaPatched(b: *std.Build, zlua_dep: *std.Build.Dependency) ?std.Build.LazyPat
     return lua_patched_dir;
 }
 
+/// Box2D's bindings. A Debug build checks its C for undefined behaviour, but for
+/// one thing: putting a world back (docs/PHYSICS.md -> "Going back a few ticks")
+/// clears an empty list, zero bytes at a null pointer.
+fn box2dModule(b: *std.Build, box2d: *std.Build.Dependency) *std.Build.Module {
+    for (box2d.module("box2dc").link_objects.items) |object| {
+        if (object != .c_source_files) continue;
+        const sources = object.c_source_files;
+        sources.flags = std.mem.concat(b.allocator, []const u8, &.{ sources.flags, &.{"-fno-sanitize=nonnull-attribute"} }) catch @panic("OOM");
+    }
+    return box2d.module("box2d");
+}
+
 /// zlua's own Lua library for its target, patched. zlua adds that library
 /// only once the tarball is fetched.
 fn patchZlua(b: *std.Build, zlua_dep: *std.Build.Dependency) void {
@@ -1220,7 +1258,7 @@ fn webJolt(
 
 /// What `web-test` runs as wasm (`src/core_wasi_tests.zig`): each file's own
 /// tests, and none of the rest of the core suite they would pull in.
-const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests" };
+const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests", "util.state_block" };
 
 /// …and with Jolt in the web build, Jolt itself as wasm: bodies falling and
 /// colliding, and the character (whose settings struct is where wasm32's
@@ -1235,6 +1273,9 @@ const web_jolt_test_filters = [_][]const u8{
     // Joints, buoyancy and a vehicle in both engines, hashed and PINNED to the
     // native run's floats: native == browser, bit for bit (Phase 17).
     "physics.cross_platform_tests",
+    // Physics that goes back a few ticks, which a rollback match does every
+    // tick: one block of memory, its books and Jolt's pointers 32 bits wide.
+    "physics.rewind_tests",
 };
 
 /// Jolt 5.3.1's sources as vendor/zphysics/build.zig compiles them, minus

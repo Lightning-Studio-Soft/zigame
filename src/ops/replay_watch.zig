@@ -5,10 +5,13 @@
 //! game's window (`runtime/standalone.zig`), and both hand a frame its rows
 //! with `inject`.
 //!
-//! It is a play like another: Stop restores the scene. Two things differ while
-//! it runs. The player's progress is put aside, since a run that was already
-//! played earns nothing (as `replay` does), and the game may ask the network
-//! for nothing. The host keeps the person's keys out of it
+//! It is a play like another: Stop restores the scene. Three things differ
+//! while it runs. The player's progress is put aside, since a run that was
+//! already played earns nothing (as `replay` does); so are what the players
+//! here changed for themselves and the controllers plugged in here, for those
+//! of the recording (`player_ops.playAsRecorded`), all but what is only seen,
+//! heard and felt (`player_ops.onlooker`); and the game may ask the network for
+//! nothing. The host keeps the person's keys out of it
 //! (`preview_input.zig`). On the recording's last frame the world stands still
 //! (`Watch.over`) until the host stops it.
 const std = @import("std");
@@ -16,7 +19,10 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const replay_engine = @import("replay_engine.zig");
 const harness = @import("../harness/harness.zig");
+const local_players = @import("../runtime/local_players.zig");
+const player_ops = @import("player_ops.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
 const Session = ops_mod.Session;
@@ -29,9 +35,14 @@ pub const Watch = struct {
     /// The project is not as it was when this was recorded, so what happens
     /// may differ from what was played.
     project_changed: bool,
+    /// The zigame that recorded it, when that is another one than this, which
+    /// may differ too; else "". The words are `recording`'s.
+    recorded_on: []const u8,
     /// Every frame has been played.
     over: bool = false,
     progress: gameflow_ops.Kept,
+    /// The controllers plugged in here, and whose each was.
+    controllers: local_players.Controllers,
     interactive_play: bool,
     local_people: bool,
 };
@@ -65,13 +76,18 @@ pub fn start(self: *Session, path: []const u8) api.Error!void {
     var watch: Watch = .{
         .last_frame = recording.lastFrame(),
         .project_changed = recording.header.project_hash != 0 and recording.header.project_hash != hash,
+        .recorded_on = replay_engine.another(recording.header.engine, self.engine_versions_host.ours),
         .recording = recording,
         .progress = gameflow_ops.beginScratch(self),
+        .controllers = self.controllers,
         .interactive_play = self.interactive_play,
         .local_people = self.local_people,
     };
     self.interactive_play = false;
     self.local_people = false;
+    self.players.watched = true;
+    // The recording names its own, from its first frame.
+    self.controllers = .{ .bindings = watch.controllers.bindings, .players = self.input_map.local_players };
     ops.setPlayState(.playing) catch |err| {
         putBack(self, &watch);
         return err;
@@ -80,11 +96,11 @@ pub fn start(self: *Session, path: []const u8) api.Error!void {
     for (recording.header.screens) |name| if (name.len != 0) self.showScreenNamed(name, false) catch |err| {
         log.warn("watch: screen \"{s}\" is not in this project any more ({s})", .{ name, @errorName(err) });
     };
-    if (recording.header.local_players != 0) self.controllers.setPlayers(recording.header.local_players);
+    player_ops.playAsRecorded(self, &recording.header);
 }
 
-/// The play that showed a recording has stopped: the person's progress is
-/// theirs again. A no-op when none was.
+/// The play that showed a recording has stopped: the person's progress, their
+/// settings and their controllers are theirs again. A no-op when none was.
 pub fn end(self: *Session) void {
     if (self.watching) |*watch| {
         putBack(self, watch);
@@ -95,6 +111,9 @@ pub fn end(self: *Session) void {
 
 fn putBack(self: *Session, watch: *const Watch) void {
     gameflow_ops.endScratch(self, watch.progress);
+    self.controllers = watch.controllers;
+    self.players.watched = false;
+    self.replayed_actions = false;
     self.interactive_play = watch.interactive_play;
     self.local_people = watch.local_people;
 }

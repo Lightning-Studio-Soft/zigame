@@ -26,6 +26,7 @@ pub const project_json = @import("targets/project_json.zig");
 pub const import_sidecar = @import("targets/import_sidecar.zig");
 pub const material = @import("targets/material.zig");
 pub const strings = @import("targets/strings.zig");
+pub const loose_json = @import("targets/loose_json.zig");
 pub const save = @import("targets/save.zig");
 pub const tar = @import("targets/tar.zig");
 pub const pe_header = @import("targets/pe_header.zig");
@@ -38,6 +39,8 @@ pub const wfc = @import("targets/wfc.zig");
 pub const procgen_edits = @import("targets/procgen_edits.zig");
 pub const sound_recipe = @import("targets/sound_recipe.zig");
 pub const progress = @import("targets/progress.zig");
+pub const player_settings = @import("targets/player_settings.zig");
+pub const subtitles = @import("targets/subtitles.zig");
 pub const cube_lut = @import("targets/cube_lut.zig");
 pub const model_picture = @import("targets/model_picture.zig");
 pub const compressed = @import("targets/compressed.zig");
@@ -46,6 +49,15 @@ pub const engine_release = @import("targets/engine_release.zig");
 pub const engine_list = @import("targets/engine_list.zig");
 pub const height_map = @import("targets/height_map.zig");
 pub const animation_states = @import("targets/animation_states.zig");
+pub const old_names = @import("targets/old_names.zig");
+pub const old_script = @import("targets/old_script.zig");
+pub const old_script_play = @import("targets/old_script_play.zig");
+pub const old_calls = @import("targets/old_calls.zig");
+pub const format_steps = @import("targets/format_steps.zig");
+pub const json_rewrite = @import("targets/json_rewrite.zig");
+pub const cue = @import("targets/cue.zig");
+pub const script_words = @import("targets/script_words.zig");
+pub const shader = @import("targets/shader.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -63,6 +75,7 @@ pub const all = [_]*const fuzz.Target{
     &import_sidecar.target,
     &material.target,
     &strings.target,
+    &loose_json.target,
     &save.target,
     &tar.target,
     &pe_header.target,
@@ -75,6 +88,8 @@ pub const all = [_]*const fuzz.Target{
     &procgen_edits.target,
     &sound_recipe.target,
     &progress.target,
+    &player_settings.target,
+    &subtitles.target,
     &cube_lut.target,
     &model_picture.target,
     &compressed.draco,
@@ -88,6 +103,15 @@ pub const all = [_]*const fuzz.Target{
     &engine_list.target,
     &height_map.target,
     &animation_states.target,
+    &old_names.target,
+    &old_script.target,
+    &old_script_play.target,
+    &old_calls.target,
+    &format_steps.target,
+    &json_rewrite.target,
+    &cue.target,
+    &script_words.target,
+    &shader.target,
 };
 
 /// The target called `name`, or null.

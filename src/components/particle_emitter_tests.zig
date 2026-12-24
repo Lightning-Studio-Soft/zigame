@@ -34,5 +34,5 @@ test "ParticleEmitter set texture truncates at 127 bytes" {
 test "particle_emitter_meta describes every field" {
     try std.testing.expectEqualStrings("ParticleEmitter", components.particle_emitter_meta.name);
     try std.testing.expectEqualStrings("Effects", components.particle_emitter_meta.category);
-    try std.testing.expectEqual(@as(usize, 40), components.particle_emitter_meta.fields.len);
+    try std.testing.expectEqual(@as(usize, 41), components.particle_emitter_meta.fields.len);
 }

@@ -52,6 +52,19 @@ test "a transparent pixel does not darken its neighbour's colour" {
     try expect(thumb.rgba[3] >= 127 and thumb.rgba[3] <= 128);
 }
 
+test "a picture longer than a texture may be comes back halved until it is one" {
+    const rgba = try allocator.alloc(u8, 16_384 * 2 * 4);
+    defer allocator.free(rgba);
+    @memset(rgba, 200);
+    const file = try png.encodeRgba(allocator, 16_384, 2, rgba);
+    defer allocator.free(file);
+    var picture = try chat_images.decode(allocator, file);
+    defer picture.deinit(allocator);
+    try expectEqual([2]u32{ 8192, 1 }, [2]u32{ picture.width, picture.height });
+    try expectEqual(@as(usize, 8192 * 4), picture.rgba.len);
+    try std.testing.expectEqualSlices(u8, &.{ 200, 200, 200, 200 }, picture.rgba[0..4]);
+}
+
 test "a PNG decodes with the engine's decoder and anything else is refused" {
     var rgba: [3 * 2 * 4]u8 = @splat(200);
     const file = try png.encodeRgba(allocator, 3, 2, &rgba);

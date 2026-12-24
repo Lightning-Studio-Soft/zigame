@@ -110,6 +110,7 @@ pub const meta = component_meta.describeWithRows(SaveTrigger, .{
 pub fn tick(ctx: *reactions.Context, dt: f32) void {
     for (ctx.world.entitiesWith(SaveTrigger)) |entity| {
         const settings = (ctx.world.getComponent(entity, SaveTrigger) orelse continue).*;
+        if (ctx.showsOnly(entity, meta.name)) continue;
         var found: [max_inside]Entity = @splat(sparse_set.null_entity);
         var count: usize = 0;
         var fire = settings.now;

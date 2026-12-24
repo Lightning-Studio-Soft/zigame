@@ -1,6 +1,6 @@
 //! The editor's agent session:
-//! owns the provider's host (`agent.Host` — Claude
-//! Code, Codex or Gemini), the CLI discovery for the first-run sheet, the
+//! owns the provider's host (`agent.Host` — Claude Code,
+//! Codex, Gemini or Antigravity), the CLI discovery for the first-run sheet, the
 //! per-project state in `.zigame/agent.json` (session id, provider, model — the
 //! next open resumes the same conversation — plus the person's model pick and
 //! the conversation's running cost total, per provider in
@@ -13,14 +13,16 @@
 //!
 //! **Provider selection**, highest priority first, among the CLIs the editor
 //! offers (`api.offered_providers`):
-//! 1. `Options.provider` — the explicit `--agent claude|codex|gemini` choice.
+//! 1. `Options.provider` — the explicit `--agent claude|codex|gemini|antigravity`
+//!    choice.
 //! 2. `.zigame/agent.json`'s `provider`, so reopening a project resumes the same
 //!    conversation and a resume can never cross providers (a Codex thread id
 //!    means nothing to Claude Code).
 //! 3. `project.json`'s `agent.provider`, read as raw JSON: `project.Manifest`
 //!    does not model that key and this module must not make it.
-//! 4. Claude Code when installed, else Codex, else Gemini (never ahead of
-//!    the other two by itself, `api.offered_providers`).
+//! 4. Claude Code when installed, else Codex, else Google's Gemini and
+//!    Antigravity (never ahead of the other two by themselves,
+//!    `api.offered_providers`).
 //!
 //! Nothing here may test `provider == .claude`. What the providers do
 //! differently is declared in `api.Capabilities` and read from the host, which
@@ -76,8 +78,8 @@ pub const Options = struct {
     /// Dev runs: cap the agent's turns per user message. Claude Code only —
     /// neither other CLI has a turn cap, and the flag is silently not applied.
     max_turns: ?u32 = null,
-    /// The `--agent claude|codex|gemini` choice. `null` resolves it from the
-    /// project (see the file comment).
+    /// The `--agent claude|codex|gemini|antigravity` choice. `null` resolves it
+    /// from the project (see the file comment).
     provider: ?api.Provider = null,
     /// **`--dangerously-skip-permissions`**: every permission prompt of
     /// this editor run is skipped, as if the person had turned the switch on
@@ -888,8 +890,8 @@ pub const AgentSession = struct {
         return true;
     }
 
-    /// Take the models the CLI reported (Claude's `initialize`, Gemini's
-    /// session) or Codex's live catalog, once each arrives.
+    /// Take the models the CLI reported (Claude's `initialize`, Gemini's and
+    /// Antigravity's session) or Codex's live catalog, once each arrives.
     fn takeReportedModels(self: *AgentSession) void {
         if (self.host.takeReportedModels()) |reported| {
             self.models.deinit();
@@ -1190,7 +1192,7 @@ pub const AgentSession = struct {
                 host.options.lanes = try self.claudeLanes(mcp_url);
             },
             .codex => |host| host.options.auto_compact_tokens = self.auto_compact_tokens,
-            .gemini => {},
+            .gemini, .antigravity => {},
         }
         // A lane's Codex session runs as this one does (`codex_lanes.Base`).
         if (self.codex_lanes) |lanes| try lanes.setBase(if (self.provider == .codex) .{
@@ -1237,6 +1239,7 @@ pub const AgentSession = struct {
             .claude => &api.default_allowed_tools,
             .codex => &agent.codex.default_allowed_tools,
             .gemini => &agent.gemini.default_allowed_tools,
+            .antigravity => &agent.antigravity.default_allowed_tools,
         };
     }
 
@@ -1268,8 +1271,12 @@ pub const AgentSession = struct {
                 self.takeReportedModels();
             },
             .result => |*result| {
-                // The turn is over: nothing is read-only any more.
-                self.read_only_turn.store(false, .release);
+                // The turn is over: nothing is read-only any more. ⚠ But what
+                // Antigravity CLI goes on with by itself is held as its last
+                // turn was (`GeminiHost.hasTurn`), and its host leaves the
+                // engine's tools to this door: it stays shut until the next
+                // message.
+                if (self.provider != .antigravity) self.read_only_turn.store(false, .release);
                 self.plan_turn.store(false, .release);
                 self.noteConversation();
                 // What THIS turn cost, from the running total — only where
@@ -1317,7 +1324,7 @@ pub const AgentSession = struct {
 
     /// Queue a user turn. A read-only one is marked BEFORE it is sent, so the
     /// gate is closed by the time the CLI can call a tool; a send that fails
-    /// opens it again.
+    /// leaves it as it was.
     ///
     /// A plan turn is a read-only turn whose plan the person may approve: it is
     /// refused where the CLI has no plan step (`Capabilities.plan_turns`), and
@@ -1331,13 +1338,16 @@ pub const AgentSession = struct {
             if (!self.capabilities().plan_turns) return error.PlanUnsupported;
             effective.read_only = true;
         }
+        const was_read_only = self.read_only_turn.load(.acquire);
+        const was_plan = self.plan_turn.load(.acquire);
         if (effective.read_only) self.read_only_turn.store(true, .release);
         if (effective.plan) self.plan_turn.store(true, .release);
         self.agentHost().send(effective) catch |err| {
-            self.read_only_turn.store(false, .release);
-            self.plan_turn.store(false, .release);
+            self.read_only_turn.store(was_read_only, .release);
+            self.plan_turn.store(was_plan, .release);
             return err;
         };
+        if (!effective.read_only) self.read_only_turn.store(false, .release);
         self.noteConversation();
         self.checkpoint_reminder.reset();
         if (self.resumed and !self.init_seen and turn.attachments.len == 0) {
@@ -2122,14 +2132,12 @@ pub const AgentSession = struct {
         const text = try renderSystemPrompt(self.allocator, self.project.manifest().name);
         defer self.allocator.free(text);
         // Lanes: when and how to start them, under each CLI.
-        const lanes_text: []const u8 = if (self.provider == .claude and self.lane_hooks != null)
-            agent.claude.lane_guide
-        else if (self.provider == .codex and self.codex_lanes != null)
-            agent.codex.lane_guide
-        else if (self.provider == .gemini and self.codex_lanes != null)
-            agent.gemini.lane_guide
-        else
-            "";
+        const lanes_text: []const u8 = switch (self.provider) {
+            .claude => if (self.lane_hooks != null) agent.claude.lane_guide else "",
+            .codex => if (self.codex_lanes != null) agent.codex.lane_guide else "",
+            .gemini => if (self.codex_lanes != null) agent.gemini.lane_guide else "",
+            .antigravity => if (self.codex_lanes != null) agent.antigravity.lane_guide else "",
+        };
         // Turbo mode: no one is at the keyboard, and the agent is told so.
         const turbo_text: []u8 = if (self.turbo) |mode| try agent.turbo.instructions(self.allocator, &mode.policy, self.capabilities().reports_cost) else &.{};
         defer self.allocator.free(turbo_text);
@@ -2227,11 +2235,12 @@ pub fn renderSystemPrompt(allocator: Allocator, project_name: []const u8) Alloca
         \\live preview, and approves or denies what you ask. Rules for every turn:
         \\
         \\- Inspect and change the scene with the `zigame` MCP tools (`list_entities`, `spawn`, …);
-        \\  edit files only when no tool does the job, and not through the shell: a command may
-        \\  wait for the person's yes.
-        \\- How is something done? Ask `how_to` before opening a guide: a few lines and an example.
+        \\  edit files only when no tool does it, and not through the shell: a command may wait
+        \\  for their yes.
+        \\- How is something done, what can zigame do, where is it? Ask `how_to`, never from memory;
+        \\  answer a person in plain words, with where to click.
         \\- After a visual change, look before you describe it: a `screenshot`, or one `play_look`
-        \\  to press, play and picture many moments.
+        \\  for many moments.
         \\- Before saying you are done, call `check` and fix what it reports.
         \\- End real work with `checkpoint`: a one-line summary, your best screenshot as `picture`.
         \\  It saves and commits the scene (Undo reverts it); nothing is on disk before.
@@ -2327,7 +2336,7 @@ pub fn questionsArrayJson(allocator: Allocator, input_json: []const u8) Allocato
 /// What the setup card says under a CLI whose permission prompts reach the
 /// engine (`api.Capabilities.approvals_via_mcp`): the person approves it with
 /// the same card whichever CLI it is.
-pub const approvals_via_card_sentence = "Asks before anything outside its allowlist, on the same approval card.";
+pub const approvals_via_card_sentence = "Asks you in the chat before it does what you have not allowed.";
 /// ...and under one with no approval hook at all: it is said in words, not
 /// discovered by a refusal.
 pub const no_approval_hook_sentence = "Has no approval hook: it runs sandboxed to the project, and anything outside its allowlist is refused instead of asked about.";

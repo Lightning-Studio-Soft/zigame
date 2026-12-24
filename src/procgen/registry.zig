@@ -16,6 +16,7 @@ const wfc = @import("wfc.zig");
 
 const Graph = graph_mod.Graph;
 const ChunkWorld = chunk_world.ChunkWorld;
+const ChunkKey = chunk_world.ChunkKey;
 /// The ECS entity id: what the side table is keyed by.
 pub const Entity = @import("../ecs/sparse_set.zig").Entity;
 
@@ -25,6 +26,15 @@ pub const Instance = struct {
     /// Never the same twice in a registry: one made again for its entity is
     /// another.
     serial: u64,
+    /// The ground whose place it took while a game of 1.0.0 played, as long as some of that goes
+    /// on being seen and stood on (`goOnFrom`).
+    before: ?*Instance = null,
+    /// Those chunks, the finest there are, by the keys they have in both.
+    kept: []const ChunkKey = &.{},
+    /// The edits it had from its file.
+    came_with: usize = 0,
+    /// Who has it: the table, or what is set aside, and every ground it is `before`.
+    holders: u32 = 1,
     graph: Graph,
     world: ChunkWorld,
     /// The spec, the graph text and the edit file the instance was built
@@ -49,6 +59,8 @@ pub const Instance = struct {
     edits_path_len: u8 = 0,
     /// Edits made since the log was last written to its file.
     edits_dirty: bool = false,
+    /// It was here when a trial began (`Registry.beginTrial`).
+    before_trial: bool = false,
     /// The structures' tile set file (`assets/<name>.wfc.json`), when it
     /// names one, and the tile set read from it — the world's structures
     /// borrow it, so it lives here, as long as the instance.
@@ -103,6 +115,27 @@ pub const Instance = struct {
         if (self.tileset) |*kept| try self.world.placeStructures(kept);
     }
 
+    /// The ground that one sees and stands on in the chunk at `key`: its own, or the one
+    /// before it.
+    pub fn groundAt(self: *const Instance, key: ChunkKey) *const Instance {
+        const before = self.before orelse return self;
+        for (self.kept) |kept| if (kept.eql(key)) return if (self.isChangedIn(kept)) self else before;
+        return self;
+    }
+
+    /// Whether the camera still wants one of the chunks that are the ground before.
+    pub fn isInSight(self: *const Instance) bool {
+        for (self.kept) |key| if (self.world.wants(key)) return true;
+        return false;
+    }
+
+    /// Whether somebody dug or filled there, beyond what its file says.
+    fn isChangedIn(self: *const Instance, key: ChunkKey) bool {
+        const changes = self.world.edits.slice();
+        for (changes[@min(self.came_with, changes.len)..]) |change| if (self.world.editTouches(change, key)) return true;
+        return false;
+    }
+
     /// The material a biome id is drawn with: the graph's, else the fallback.
     pub fn materialFor(self: *const Instance, biome: u8) []const u8 {
         return self.graph.materialName(biome) orelse self.fallbackMaterial();
@@ -116,6 +149,9 @@ pub const Registry = struct {
     /// Bumped whenever an instance is made or dropped, so a reader knows to
     /// look again.
     revision: u32 = 0,
+    on_trial: bool = false,
+    /// What was replaced or dropped since `beginTrial`, and may come back.
+    aside: std.ArrayList(*Instance) = .empty,
     /// Instances made so far.
     made: u64 = 0,
 
@@ -124,8 +160,10 @@ pub const Registry = struct {
     }
 
     pub fn deinit(self: *Registry) void {
+        self.keepTrial();
+        self.aside.deinit(self.allocator);
         var instances = self.instances.valueIterator();
-        while (instances.next()) |instance| self.destroy(instance.*);
+        while (instances.next()) |instance| self.letGo(instance.*);
         self.instances.deinit(self.allocator);
         self.* = undefined;
     }
@@ -146,7 +184,7 @@ pub const Registry = struct {
         };
         instance.world = try ChunkWorld.init(self.allocator, &instance.graph, spec, options);
         errdefer instance.world.deinit();
-        if (self.instances.fetchRemove(entity)) |old| self.destroy(old.value);
+        if (self.instances.fetchRemove(entity)) |old| self.retire(old.value);
         try self.instances.put(self.allocator, entity, instance);
         self.revision +%= 1;
         self.made += 1;
@@ -161,7 +199,7 @@ pub const Registry = struct {
     /// Drop `entity`'s instance, if any.
     pub fn remove(self: *Registry, entity: Entity) void {
         if (self.instances.fetchRemove(entity)) |old| {
-            self.destroy(old.value);
+            self.retire(old.value);
             self.revision +%= 1;
         }
     }
@@ -169,9 +207,139 @@ pub const Registry = struct {
     /// Drop every instance.
     pub fn clear(self: *Registry) void {
         var instances = self.instances.valueIterator();
-        while (instances.next()) |instance| self.destroy(instance.*);
+        while (instances.next()) |instance| self.retire(instance.*);
         self.instances.clearRetainingCapacity();
         self.revision +%= 1;
+    }
+
+    /// **From now on what is replaced or dropped is set aside**, not destroyed,
+    /// until `undoTrial` or `keepTrial`: a chunk of the agent's Lua that fails
+    /// gets each world back with what it had built (`ops/lua_take_back.zig`).
+    pub fn beginTrial(self: *Registry) error{OutOfMemory}!void {
+        self.keepTrial();
+        try self.aside.ensureTotalCapacity(self.allocator, self.instances.count());
+        self.on_trial = true;
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| instance.*.before_trial = true;
+    }
+
+    /// What was set aside is gone for good.
+    pub fn keepTrial(self: *Registry) void {
+        for (self.aside.items) |instance| {
+            // Whoever else has it may put it back (`putBack`).
+            instance.before_trial = false;
+            self.letGo(instance);
+        }
+        self.endTrial();
+    }
+
+    /// The instances are the ones there were when the trial began.
+    pub fn undoTrial(self: *Registry) void {
+        if (!self.on_trial) return;
+        while (self.madeSince()) |entity| self.remove(entity);
+        // No more of them than there were, so there is room.
+        for (self.aside.items) |instance| self.instances.putAssumeCapacity(instance.entity, instance);
+        if (self.aside.items.len > 0) self.revision +%= 1;
+        self.endTrial();
+    }
+
+    fn endTrial(self: *Registry) void {
+        self.on_trial = false;
+        self.aside.clearRetainingCapacity();
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| instance.*.before_trial = false;
+    }
+
+    fn madeSince(self: *const Registry) ?Entity {
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| {
+            if (!instance.*.before_trial) return instance.*.entity;
+        }
+        return null;
+    }
+
+    /// **`instance` goes on from `before`**, which it took the place of while a game of 1.0.0
+    /// played: what stands right before the camera (within `reach` of `camera`, in its own space)
+    /// stays the ground it was, to see and to stand on, until the camera has left all of it
+    /// (`leaveBehind`). A chunk that either has nothing in is the new one's, and so is one that
+    /// somebody dug in. `before` is held (`hold`), and is the caller's no more.
+    pub fn goOnFrom(self: *Registry, instance: *Instance, before: *Instance, camera: [3]f32, reach: f32) error{OutOfMemory}!void {
+        errdefer self.letGo(before);
+        try instance.world.updateNear(camera, reach);
+        var kept: std.ArrayList(ChunkKey) = .empty;
+        defer kept.deinit(self.allocator);
+        // However often it changes in one place, it goes on from the first.
+        const first = before.before orelse before;
+        for (instance.world.wantedChunks()) |key| {
+            if (key.level > 0 or chunk_world.distanceToBox(camera, instance.world.chunkBox(key)) > reach) continue;
+            if (before.groundAt(key) != first or first.isChangedIn(key)) continue;
+            const old = first.world.chunkAt(key) orelse continue;
+            const new = instance.world.chunkAt(key) orelse continue;
+            if (old.drawn() != null and new.mesh != null) try kept.append(self.allocator, key);
+        }
+        instance.kept = try kept.toOwnedSlice(self.allocator);
+        first.holders += 1;
+        self.letGo(before);
+        instance.before = first;
+    }
+
+    /// `instance` is what its own numbers say, everywhere.
+    pub fn leaveBehind(self: *Registry, instance: *Instance) void {
+        const before = instance.before orelse return;
+        self.letGo(before);
+        self.allocator.free(instance.kept);
+        instance.before = null;
+        instance.kept = &.{};
+    }
+
+    /// Have `instance` stay when it leaves the table, until it is `letGo`.
+    pub fn hold(instance: *Instance) *Instance {
+        instance.holders += 1;
+        return instance;
+    }
+
+    /// `instance`, which somebody held (`hold`), is in the table again, in the place of what is
+    /// there for its entity now.
+    pub fn putBack(self: *Registry, instance: *Instance) error{OutOfMemory}!void {
+        const slot = try self.instances.getOrPut(self.allocator, instance.entity);
+        if (slot.found_existing) {
+            if (slot.value_ptr.* == instance) return;
+            self.retire(slot.value_ptr.*);
+        }
+        slot.value_ptr.* = hold(instance);
+        self.revision +%= 1;
+    }
+
+    /// **`entity`'s edit log is about to be another**: a world that somebody holds keeps its own
+    /// for them and leaves the table. Whoever looks at the components next makes one from its
+    /// files.
+    pub fn leaveToHolders(self: *Registry, entity: Entity) void {
+        const instance = self.get(entity) orelse return;
+        if (instance.holders > 1) self.remove(entity);
+    }
+
+    /// The same for every world that was dug.
+    pub fn leaveDug(self: *Registry) void {
+        while (self.dugAndHeld()) |entity| self.remove(entity);
+    }
+
+    fn dugAndHeld(self: *const Registry) ?Entity {
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| {
+            if (instance.*.edits_dirty and instance.*.holders > 1) return instance.*.entity;
+        }
+        return null;
+    }
+
+    /// One less has `instance`, and with the last one it goes.
+    pub fn letGo(self: *Registry, instance: *Instance) void {
+        instance.holders -= 1;
+        if (instance.holders == 0) self.destroy(instance);
+    }
+
+    /// `instance` has left the table.
+    fn retire(self: *Registry, instance: *Instance) void {
+        if (instance.before_trial) self.aside.appendAssumeCapacity(instance) else self.letGo(instance);
     }
 
     /// Which of the squares a terrain is left open in: those where something
@@ -209,6 +377,7 @@ pub const Registry = struct {
     }
 
     fn destroy(self: *Registry, instance: *Instance) void {
+        self.leaveBehind(instance);
         instance.world.deinit();
         if (instance.window) |window| window.destroy();
         instance.graph.deinit();

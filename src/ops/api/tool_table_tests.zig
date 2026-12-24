@@ -40,6 +40,16 @@ test "every tool has an object input schema and a name without spaces" {
     }
 }
 
+test "the environment tools name every field that makes shadows" {
+    for (tools) |tool| {
+        if (!std.mem.eql(u8, tool.name, "get_environment") and !std.mem.eql(u8, tool.name, "set_environment")) continue;
+        for ([_][]const u8{ "shadow_lights", "contact_shadows", "shadow_memory" }) |field| {
+            errdefer std.debug.print("{s} does not name {s}\n", .{ tool.name, field });
+            try std.testing.expect(std.mem.indexOf(u8, tool.description, field) != null);
+        }
+    }
+}
+
 test "set_debug_draw's schema offers every debug-draw layer" {
     // It was hand-written with the first eight, and the agent was never offered
     // the four layers four streams added after them (found by the characters

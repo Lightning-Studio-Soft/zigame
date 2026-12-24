@@ -13,6 +13,10 @@
 //! - **Same registry.** A native component is a `ComponentMeta` registered
 //!   after the built-ins, so the inspector, the scene file, `check`, the schema,
 //!   Lua, the digest and the MCP tools take it with no case of their own.
+//! - **The game was there first.** A component of the project keeps its name
+//!   when a later zigame has a built-in called the same: that built-in is out
+//!   of reach in this project (`shadowed`), and `diagnose` says so. The names
+//!   1.0.0 had are the engine's, as they were then.
 //! - **A broken `src/` costs nothing.** A failed build keeps the library that
 //!   is loaded — or loads the last good one — and answers `path:line: error:`
 //!   diagnostics.
@@ -23,11 +27,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("../ops/api.zig");
+const builtins = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
 const event_bus = @import("../components/event_bus.zig");
+const parts = @import("../harness/parts.zig");
 const log = @import("../util/log.zig").scoped(.native);
 
 pub const sdk = @import("sdk.zig");
@@ -81,6 +87,9 @@ pub const Native = struct {
     /// The registry's length before this module registered: natives come after
     /// every built-in, so dropping them is a truncation.
     registry_base: ?usize = null,
+    /// The built-ins whose names this project's own components have, out of the
+    /// registry for as long, in the order they were taken out.
+    shadowed: std.ArrayList(Shadowed) = .empty,
 
     /// What the last build (or load) said; owned. Errors mean it failed.
     build_diagnostics: []api.Diagnostic = &.{},
@@ -101,6 +110,9 @@ pub const Native = struct {
     /// The module linked into this binary (`linkedEntry`), which `start`
     /// installs in place of loading a library: the browser build.
     linked: ?Entry = null,
+
+    /// A built-in out of reach here, and the place it had in the registry.
+    pub const Shadowed = struct { place: usize, meta: ComponentMeta };
 
     /// A system that panicked or returned an error.
     pub const Fault = struct {
@@ -162,6 +174,7 @@ pub const Native = struct {
     pub fn destroy(self: *Native) void {
         const allocator = self.allocator;
         self.dropLoaded();
+        self.shadowed.deinit(allocator);
         diagnostics.free(allocator, self.build_diagnostics);
         if (self.compiler_path) |path| allocator.free(path);
         allocator.free(self.project_root);
@@ -172,20 +185,28 @@ pub const Native = struct {
     /// the same source), else load the packaged library. A failure is recorded
     /// in the diagnostics; the session opens either way.
     pub fn start(self: *Native, registry: *ComponentRegistry) void {
+        self.startIn(null, registry);
+    }
+
+    /// `start` for a session whose `world` may hold a scene already: a project
+    /// that is trusted only now.
+    pub fn startIn(self: *Native, world: ?*World, registry: *ComponentRegistry) void {
+        const one = [_]*World{world orelse undefined};
+        const worlds: []const *World = if (world != null) &one else &.{};
         if (self.linked) |entry| {
-            self.installLinked(null, registry, entry) catch |err| {
+            self.install(worlds, registry, entry, null, "(linked)", null) catch |err| {
                 self.setSingleDiagnostic("the native code linked into this build was refused ({s})", .{@errorName(err)});
             };
             return;
         }
         switch (self.mode) {
-            .build => _ = self.buildAndSwap(&.{}, registry, false) catch |err| {
+            .build => _ = self.buildAndSwap(worlds, registry, false) catch |err| {
                 self.setSingleDiagnostic("native build failed: {s}", .{@errorName(err)});
             },
             .prebuilt => {
                 const path = prebuiltPath(self.allocator, self.project_root) catch return;
                 defer self.allocator.free(path);
-                self.swap(null, registry, path, null) catch |err| {
+                self.swapCarrying(worlds, registry, path, null) catch |err| {
                     self.setSingleDiagnostic("{s}/{s}: not loaded ({s})", .{ prebuilt_dir, library.host_file_name, @errorName(err) });
                 };
             },
@@ -351,30 +372,34 @@ pub const Native = struct {
         var keep_declared = false;
         defer if (!keep_declared) next.deinit();
 
-        // A native component may not take a built-in's name: the registry
-        // keys names, and "Transform" meaning two things breaks every tool.
+        // No component of a project ever had one of the names 1.0.0 had: it
+        // refused them, and "Transform" meaning two things breaks every tool.
+        // A built-in that came later makes way (`shadow`).
         const base = self.registry_base orelse registry.count();
         for (next.metas) |*meta| {
-            if (registry.getMetaByName(meta.name)) |existing| {
-                const index = indexOf(registry, existing);
-                if (index < base) {
-                    self.setSingleDiagnostic("{s}: native component \"{s}\" has the name of a built-in component", .{ compiler.root_file, meta.name });
-                    return error.Refused;
-                }
-            }
+            const index = builtinNamed(registry, base, meta.name) orelse continue;
+            if (index >= builtins.first_release_count) continue;
+            self.setSingleDiagnostic("{s}: native component \"{s}\" has the name of a built-in component", .{ compiler.root_file, meta.name });
+            return error.Refused;
         }
 
         const owned_path = try allocator.dupe(u8, path);
         errdefer allocator.free(owned_path);
-        for (worlds) |carried| try self.carryWorld(carried, &next);
+        try self.shadowed.ensureTotalCapacity(allocator, next.metas.len);
+        for (worlds) |carried| {
+            try self.carryWorld(carried, &next);
+            try self.carryBuiltins(carried, registry.allMetas()[0..base], &next);
+        }
 
         // Registrations: drop the old natives, add the new ones.
         registry.truncate(base);
+        try self.unshadow(registry);
+        for (next.metas) |*meta| self.shadow(registry, meta.name);
+        self.registry_base = registry.count();
         for (next.metas, next.id_slots) |*meta, slot| {
             try registry.register(meta.*);
             slot.* = meta.type_id;
         }
-        self.registry_base = base;
 
         // Only now is the old library unused: its metas left the registry
         // above and nothing ticks it any more.
@@ -398,24 +423,72 @@ pub const Native = struct {
         for (current.metas) |*old| {
             const store = world.getStore(old.type_id) orelse continue;
             if (store.entities().len == 0) continue;
-            const entities = try allocator.dupe(world_mod.Entity, store.entities());
-            defer allocator.free(entities);
             const replacement = next.meta(old.name) orelse {
+                const entities = try allocator.dupe(world_mod.Entity, store.entities());
+                defer allocator.free(entities);
                 for (entities) |entity| world.removeComponentByMeta(entity, old);
                 log.warn("native component \"{s}\" is no longer declared: removed from {d} entities", .{ old.name, entities.len });
                 continue;
             };
             if (replacement.type_id == old.type_id) continue;
-            var skipped: usize = 0;
-            for (entities) |entity| {
-                const bytes = world.getComponentByMeta(entity, old) orelse continue;
-                const json = try serialization.componentToJson(allocator, old, bytes);
-                defer allocator.free(json);
-                const target = try world.ensureComponentByMeta(entity, replacement);
-                skipped += try applyByName(allocator, replacement, target, json);
-                world.removeComponentByMeta(entity, old);
+            const carried = try self.carry(world, old, replacement);
+            log.info("native component \"{s}\" changed shape: {d} entities carried across{s}", .{ old.name, carried.entities, carried.remark() });
+        }
+    }
+
+    /// Everything in `world` that has a built-in whose name is one of `next`'s
+    /// gets that one instead: a scene was read before the project's own code
+    /// was there.
+    fn carryBuiltins(self: *Native, world: *World, known: []const ComponentMeta, next: *const module.Declared) !void {
+        for (next.metas) |*own| {
+            for (known) |*built_in| {
+                if (!std.mem.eql(u8, built_in.name, own.name)) continue;
+                const carried = try self.carry(world, built_in, own);
+                if (carried.entities > 0) log.info("\"{s}\" is the project's own from now on: {d} entities carried across{s}", .{ own.name, carried.entities, carried.remark() });
             }
-            log.info("native component \"{s}\" changed shape: {d} entities carried across{s}", .{ old.name, entities.len, if (skipped > 0) " (some fields no longer fit and took their defaults)" else "" });
+        }
+    }
+
+    const Carried = struct {
+        entities: usize = 0,
+        skipped: usize = 0,
+
+        fn remark(self: Carried) []const u8 {
+            return if (self.skipped > 0) " (some fields no longer fit and took their defaults)" else "";
+        }
+    };
+
+    /// Every `old` in `world` becomes a `replacement`, field by field by name.
+    fn carry(self: *Native, world: *World, old: *const ComponentMeta, replacement: *const ComponentMeta) !Carried {
+        const allocator = self.allocator;
+        const store = world.getStore(old.type_id) orelse return .{};
+        if (store.entities().len == 0) return .{};
+        const entities = try allocator.dupe(world_mod.Entity, store.entities());
+        defer allocator.free(entities);
+        var carried = Carried{ .entities = entities.len };
+        for (entities) |entity| {
+            const bytes = world.getComponentByMeta(entity, old) orelse continue;
+            const json = try serialization.componentToJson(allocator, old, bytes);
+            defer allocator.free(json);
+            const target = try world.ensureComponentByMeta(entity, replacement);
+            carried.skipped += try applyByName(allocator, replacement, target, json);
+            world.removeComponentByMeta(entity, old);
+        }
+        return carried;
+    }
+
+    /// Take the built-in called `name`, if there is one, out of reach. (Room
+    /// for it was made before.)
+    fn shadow(self: *Native, registry: *ComponentRegistry, name: []const u8) void {
+        const place = builtinNamed(registry, registry.count(), name) orelse return;
+        self.shadowed.appendAssumeCapacity(.{ .place = place, .meta = registry.takeOut(place) });
+    }
+
+    /// Every built-in is in reach again, where it was.
+    fn unshadow(self: *Native, registry: *ComponentRegistry) !void {
+        while (self.shadowed.getLastOrNull()) |last| {
+            try registry.putBack(last.place, last.meta);
+            _ = self.shadowed.pop();
         }
     }
 
@@ -430,7 +503,10 @@ pub const Native = struct {
 
     /// Drop this module's registrations from `registry` (natives only).
     pub fn unregister(self: *Native, registry: *ComponentRegistry) void {
-        if (self.registry_base) |base| registry.truncate(base);
+        const base = self.registry_base orelse return;
+        registry.truncate(base);
+        self.unshadow(registry) catch |err| log.warn("a built-in component stays out of reach ({s})", .{@errorName(err)});
+        self.registry_base = registry.count();
     }
 
     /// `src/` changed on disk: the loaded build is stale until someone builds
@@ -475,9 +551,12 @@ pub const Native = struct {
         };
         for (declared.systems) |system| {
             self.pending = false;
+            const began = if (context.timing) |timing| timing.begin(true) else null;
             // A failure reported with no guard to jump back to (the browser
             // build has none) still faults the module: `pending` says so.
-            if (guard.call(system.run, &raw) and !self.pending) continue;
+            const done = guard.call(system.run, &raw) and !self.pending;
+            if (context.timing) |timing| timing.end(.native, system.name, began);
+            if (done) continue;
             var fault = if (self.pending) self.pending_fault else Fault{};
             if (!self.pending) {
                 const unexplained = "the system stopped without saying why";
@@ -518,6 +597,13 @@ pub const Native = struct {
             const path = try allocator.dupe(u8, compiler.root_file);
             errdefer allocator.free(path);
             try list.append(allocator, .{ .severity = .err, .message = message, .path = path });
+        }
+        for (self.shadowed.items) |*one| {
+            const message = try std.fmt.allocPrint(allocator, "this project's own component \"{s}\" has the name of a newer built-in one, which is out of reach here. It works as before; to use zigame's {s} too, rename yours in src/, the scenes, the prefabs and the scripts", .{ one.meta.name, one.meta.name });
+            errdefer allocator.free(message);
+            const path = try allocator.dupe(u8, compiler.root_file);
+            errdefer allocator.free(path);
+            try list.append(allocator, .{ .severity = .info, .message = message, .path = path });
         }
         if (self.stale) {
             const message = try allocator.dupe(u8, "src/ changed since the loaded native build; build_native (zigame native <dir>, /native) compiles and loads it");
@@ -566,6 +652,8 @@ pub const TickContext = struct {
     frame: u64,
     dt: f32,
     time: f64,
+    /// Where each system's time goes (docs/TESTING.md → "Why is it slow?").
+    timing: ?parts.Timing = null,
 };
 
 /// The world a system call reaches through `WorldApi` (`sdk.RawContext.world`).
@@ -696,9 +784,13 @@ fn applyByName(allocator: Allocator, meta: *const ComponentMeta, target: [*]u8, 
     return skipped;
 }
 
-fn indexOf(registry: *const ComponentRegistry, meta: *const ComponentMeta) usize {
-    const all = registry.allMetas();
-    return (@intFromPtr(meta) - @intFromPtr(all.ptr)) / @sizeOf(ComponentMeta);
+/// The place of the component called `name` among the first `count` of
+/// `registry`.
+fn builtinNamed(registry: *const ComponentRegistry, count: usize, name: []const u8) ?usize {
+    for (registry.allMetas()[0..count], 0..) |*meta, index| {
+        if (std.mem.eql(u8, meta.name, name)) return index;
+    }
+    return null;
 }
 
 /// **The project's module linked into this binary** (the browser, D30 (9)):

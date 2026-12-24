@@ -42,6 +42,7 @@ const lane_hooks_mod = @import("../lanes/hooks.zig");
 const codex_lanes_mod = @import("../lanes/codex_lanes.zig");
 const ops_mod = @import("../ops/ops.zig");
 const checkpoint_pictures = @import("../ops/checkpoint_pictures.zig");
+const blender_background = @import("../ops/blender_background.zig");
 const recent = @import("recent.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
@@ -82,7 +83,8 @@ pub const Options = struct {
     /// `--turbo <policy>`: Turbo mode from the start (`editor/chat_turbo.zig`);
     /// a policy that does not load leaves it off and sends no `say`.
     turbo: ?[]const u8 = null,
-    /// Which agent CLI hosts the chat ("claude", "codex", "gemini"); null = the
+    /// Which agent CLI hosts the chat ("claude", "codex", "gemini",
+    /// "antigravity"); null = the
     /// session's own order (project setting, last used, whichever is installed).
     agent: ?[]const u8 = null,
     /// **The editor's driver** (`--driver FILE`): an absolute path
@@ -146,6 +148,7 @@ pub const ProjectRuntime = struct {
 
         const session = try Session.openWith(allocator, options.io, options.project_dir, session_options);
         errdefer session.deinit();
+        session.links_open = true;
         // **The trust card** (`trust_card.zig`), before anything of the
         // project's own runs: a folder this person trusted, listing what it
         // listed then, is trusted now (its native code builds here, before
@@ -155,6 +158,7 @@ pub const ProjectRuntime = struct {
         var prompt_owned = true;
         errdefer if (prompt_owned) if (trust_prompt) |prompt| prompt.destroy();
         if (trust_prompt == null) session.trustProject();
+        try session.keepFrames();
         session.loadDefaultScene() catch |err| {
             log.err("default scene not loaded ({s}); starting with an empty world", .{@errorName(err)});
         };
@@ -235,6 +239,8 @@ pub const ProjectRuntime = struct {
             // What the person changes in this copy, told on the agent's next
             // answer (docs/HISTORY.md → "The edit trail").
             .edit_trail = &session.edit_trail,
+            // What Blender made meanwhile, the same (docs/ASSETS.md → "Side by side").
+            .job_note = .{ .ctx = &session.blender_jobs.news, .take = blender_background.takeNews },
         };
         const launched: ?project_port.Launched = project_port.launch(allocator, &session.project, server_options, session.threadSafeOps(), .editor) catch |err| blk: {
             log.err("MCP server not started: {s}", .{@errorName(err)});
@@ -274,20 +280,22 @@ pub const ProjectRuntime = struct {
             .lane_workers = lane_workers,
             .lane_hooks = lane_hooks,
             .codex_lanes = codex_lanes,
-            .shell = try Shell.init(allocator, options.device, options.queue, options.instance, options.renderer, session, mcp_port, agent),
+            .shell = undefined,
         };
+        try runtime.shell.init(allocator, options.device, options.queue, options.instance, options.renderer, session, mcp_port, agent);
         runtime.shell.preview.scene.renderer.setAssetLoading(preview_asset_loading);
         runtime.shell.preview.scene.renderer.setAssetUse(.live);
         // The pipelines built on first use, built now: Play never stalls on
         // a shader compile (`WorldRenderer.warmUp`).
-        runtime.shell.preview.scene.renderer.warmUp();
+        runtime.shell.preview.scene.renderer.warmUpFor(&session.world, session.project.manifest().rendering orelse .{});
+        runtime.shell.preview.scene.warm(true);
         // The chat owns the card from here (and frees it when answered).
         runtime.shell.chat.trust_prompt = trust_prompt;
         if (trust_prompt == null) runtime.shell.chat.restoreChat();
         if (waited.sentence()) |words| runtime.shell.chat.convo.appendSystem(words) catch |err| log.warn("the wait for another zigame was not said: {s}", .{@errorName(err)});
         prompt_owned = false;
         // Screenshots render with the preview's renderer on the live device;
-        // the pointer is into `runtime.shell`, so it is taken after the move.
+        // the pointer is into `runtime.shell`.
         session.setRenderer(runtime.shell.preview.scene.sessionRenderer());
         // `animation_graph` draws the state graph sheet's own picture.
         @import("state_graph_png.zig").install(session);

@@ -169,12 +169,10 @@ pub fn writeEnumIndex(ptr: [*]u8, descriptor: *const FieldDescriptor, index: usi
     }
 }
 
-/// Write an `.enum_field` by variant name (exact match).
+/// Write an `.enum_field` by variant name (exact match, or a word the variant
+/// had before: `FieldDescriptor.word`).
 pub fn writeEnumName(ptr: [*]u8, descriptor: *const FieldDescriptor, name: []const u8) Error!void {
-    for (descriptor.enum_names, 0..) |candidate, index| {
-        if (std.mem.eql(u8, candidate, name)) return writeEnumIndex(ptr, descriptor, index);
-    }
-    return error.UnknownVariant;
+    return writeEnumIndex(ptr, descriptor, descriptor.word(name) orelse return error.UnknownVariant);
 }
 
 // ─── Row tables (`RowsDescriptor`) ──────────────────────────────────────────

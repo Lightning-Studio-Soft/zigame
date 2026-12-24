@@ -82,6 +82,10 @@ pub const sprite_lighting_mod = @import("sprite_lighting.zig");
 pub const terrain_mod = @import("terrain.zig");
 pub const water_mod = @import("water.zig");
 pub const reflection_probe_mod = @import("reflection_probe.zig");
+pub const fog_volume_mod = @import("fog_volume.zig");
+pub const weather_mod = @import("weather.zig");
+pub const night_light_mod = @import("night_light.zig");
+pub const clouds_mod = @import("clouds.zig");
 pub const occluder_mod = @import("occluder.zig");
 pub const planet_mod = @import("planet.zig");
 pub const terrain_volume_mod = @import("terrain_volume.zig");
@@ -119,6 +123,11 @@ pub const animation_states_mod = @import("animation_states.zig");
 pub const terrain_materials_mod = @import("terrain_materials.zig");
 pub const terrain_scatter_mod = @import("terrain_scatter.zig");
 pub const limb_ik_mod = @import("limb_ik.zig");
+pub const input_context_mod = @import("input_context.zig");
+pub const settings_page_mod = @import("settings_page.zig");
+pub const team_mod = @import("team.zig");
+pub const room_mod = @import("room.zig");
+pub const surface_wear_mod = @import("surface_wear.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -252,6 +261,13 @@ pub const Terrain = terrain_mod.Terrain;
 pub const Water = water_mod.Water;
 /// A local reflection captured at the entity (docs/RENDERING.md -> "Reflection probes").
 pub const ReflectionProbe = reflection_probe_mod.ReflectionProbe;
+pub const FogVolume = fog_volume_mod.FogVolume;
+/// The scene's weather: game state the tick moves (docs/RENDERING.md -> "Weather").
+pub const Weather = weather_mod.Weather;
+/// A lamp that comes on at dusk (docs/RENDERING.md -> "Lamps at dusk").
+pub const NightLight = night_light_mod.NightLight;
+/// The clouds of the scene's sky (docs/RENDERING.md -> "Clouds").
+pub const Clouds = clouds_mod.Clouds;
 /// A wall or floor that hides what is behind it from the draw lists (docs/RENDERING.md -> "Occlusion culling").
 pub const Occluder = occluder_mod.Occluder;
 /// A round world from a seed, streamed in chunks (docs/PROCGEN.md).
@@ -262,6 +278,7 @@ pub const Outline = outline_mod.Outline;
 pub const FaceShading = face_shading_mod.FaceShading;
 pub const HitFlash = hit_flash_mod.HitFlash;
 pub const MaterialModel = material_mod.Model;
+pub const MaterialMapping = material_mod.Mapping;
 pub const ImpactStyle = post_process_mod.ImpactStyle;
 pub const PlayerSlot = player_slot_mod.PlayerSlot;
 pub const Fighter = fighter_mod.Fighter;
@@ -318,6 +335,16 @@ pub const ScatterRule = terrain_scatter_mod.ScatterRule;
 pub const LimbIk = limb_ik_mod.LimbIk;
 pub const LimbIkLimb = limb_ik_mod.Limb;
 pub const LimbIkMode = limb_ik_mod.LimbMode;
+/// What a player is doing, for the input map's contexts.
+pub const InputContext = input_context_mod.InputContext;
+pub const SettingsPage = settings_page_mod.SettingsPage;
+/// Whose side an entity and everything under it is on, by name.
+pub const Team = team_mod.Team;
+/// A box of the level whose replicated things are told only to who is in it.
+pub const Room = room_mod.Room;
+/// Whom a `Replicated` thing is for.
+pub const Audience = replicated_mod.Audience;
+pub const SurfaceWear = surface_wear_mod.SurfaceWear;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -400,6 +427,10 @@ pub const sprite_lighting_meta = sprite_lighting_mod.meta;
 pub const terrain_meta = terrain_mod.meta;
 pub const water_meta = water_mod.meta;
 pub const reflection_probe_meta = reflection_probe_mod.meta;
+pub const fog_volume_meta = fog_volume_mod.meta;
+pub const weather_meta = weather_mod.meta;
+pub const night_light_meta = night_light_mod.meta;
+pub const clouds_meta = clouds_mod.meta;
 pub const occluder_meta = occluder_mod.meta;
 pub const planet_meta = planet_mod.meta;
 pub const terrain_volume_meta = terrain_volume_mod.meta;
@@ -434,8 +465,19 @@ pub const animation_states_meta = animation_states_mod.meta;
 pub const terrain_materials_meta = terrain_materials_mod.meta;
 pub const terrain_scatter_meta = terrain_scatter_mod.meta;
 pub const limb_ik_meta = limb_ik_mod.meta;
+pub const input_context_meta = input_context_mod.meta;
+pub const settings_page_meta = settings_page_mod.meta;
+pub const team_meta = team_mod.meta;
+pub const room_meta = room_mod.meta;
+pub const surface_wear_meta = surface_wear_mod.meta;
 
-/// Every built-in meta, in registration (and scene file) order.
+/// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
+/// a component of its own by one of those names, and one may have any that came
+/// after, from before it came (`native.zig`, "The game was there first").
+pub const first_release_count: usize = 94;
+
+/// Every built-in meta, in registration (and scene file) order: a new one goes
+/// at the end.
 pub const builtin_metas = [_]ComponentMeta{
     transform_meta,
     mesh_renderer_meta,
@@ -536,6 +578,15 @@ pub const builtin_metas = [_]ComponentMeta{
     terrain_materials_meta,
     terrain_scatter_meta,
     limb_ik_meta,
+    input_context_meta,
+    settings_page_meta,
+    fog_volume_meta,
+    weather_meta,
+    night_light_meta,
+    clouds_meta,
+    team_meta,
+    room_meta,
+    surface_wear_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -626,6 +677,7 @@ test {
     _ = @import("crowd_waves.zig");
     _ = @import("replicated.zig");
     _ = @import("replicated_tests.zig");
+    _ = @import("fog_volume_tests.zig");
     _ = @import("levels.zig");
     _ = @import("level_select.zig");
     _ = @import("setting.zig");
@@ -636,4 +688,9 @@ test {
     _ = @import("animation_layers.zig");
     _ = @import("animation_states.zig");
     _ = @import("limb_ik.zig");
+    _ = @import("input_context.zig");
+    _ = @import("settings_page.zig");
+    _ = @import("team.zig");
+    _ = @import("room.zig");
+    _ = @import("surface_wear.zig");
 }

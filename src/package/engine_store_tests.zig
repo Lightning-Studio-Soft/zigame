@@ -2,6 +2,7 @@
 //! believed, what is fetched and when, and what a damaged file does. Every
 //! store is in a temp folder, every key and release is made up.
 const std = @import("std");
+const builtin = @import("builtin");
 const runtimes = @import("runtimes.zig");
 const store_mod = @import("engine_store.zig");
 const list_mod = @import("engine_store_list.zig");
@@ -46,8 +47,8 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     for (std.enums.values(runtimes.Target)) |target| {
         const store: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null, .target = target };
         const release = (try store.release(arena, "1.0.0")).?;
-        // As its own program everywhere but on Linux.
-        try expectEqualStrings(if (target == .linux_x86_64) "1.0.1" else "1.0.0", release.version);
+        // As its own program on Windows alone.
+        try expectEqualStrings(if (target == .windows_x86_64) "1.0.0" else "1.0.1", release.version);
         try expectEqual(store_mod.Release.From.pinned, release.from);
         try expect(release.entry.?.size > 1024 * 1024);
         try expect(try store.locate(arena, null, "1.0.0") == .missing);
@@ -56,7 +57,7 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     try expect(try nowhere.locate(arena, null, "1.0.0") == .no_build);
 }
 
-test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its projects, and nowhere else" {
+test "engine store: where 1.0.0 does not start on every computer, 1.0.1 runs its projects, and nowhere else" {
     var fixture: Fixture = undefined;
     try fixture.init();
     defer fixture.deinit();
@@ -84,6 +85,31 @@ test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its proje
     try expect(try store.release(arena, "1.0.2") == null);
     store.target = .windows_x86_64;
     try expectEqualStrings("1.0.0", (try store.release(arena, "1.0.0")).?.version);
+}
+
+test "engine store: 1.0.0's projects run on 1.0.1 on Linux and on a Mac, and on 1.0.0 itself on Windows" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    // The pins as they are released, and no folder of anybody's.
+    var store: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null };
+    for ([_]struct { on: runtimes.Target, runs: []const u8 }{
+        .{ .on = .linux_x86_64, .runs = "1.0.1" },
+        .{ .on = .macos_aarch64, .runs = "1.0.1" },
+        .{ .on = .windows_x86_64, .runs = "1.0.0" },
+    }) |case| {
+        store.target = case.on;
+        try expectEqualStrings(case.runs, (try store.release(arena_state.allocator(), "1.0.0")).?.version);
+    }
+}
+
+test "engine store: a Mac is asked for what its CPU has, a name at a time" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    // Every Apple chip a Mac was sold with has the first two, and none the last.
+    const has = try store_mod.cpuOf(arena_state.allocator(), io, &.{ "FEAT_LSE", "FEAT_FP16", "FEAT_NO_SUCH_THING" });
+    try expectEqualStrings("FEAT_LSE FEAT_FP16", has);
+    try expect(store_mod.hasAll(has, &.{"FEAT_FP16"}) and !store_mod.hasAll(has, &.{"FEAT_NO_SUCH_THING"}));
 }
 
 test "engine store: until the one that stands in is here, a copy of the project's own version opens it on a CPU it starts on" {
@@ -134,6 +160,19 @@ test "engine store: what a CPU has is read by whole words from Linux's own list"
     // Nothing to read, as on another system: nothing is said to start.
     try expectEqualStrings("", store_mod.cpuFlags("no such line"));
     try expect(!store_mod.hasAll("", &.{"fpu"}));
+}
+
+test "engine store: AVX-512 alone does not make a CPU one that 1.0.0's Linux program runs on" {
+    const avx512 = "avx2 avx512f avx512dq avx512ifma avx512cd avx512bw avx512vl avx512vbmi avx512_vbmi2 gfni " ++
+        "vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq";
+    for (pins_mod.stand_ins) |stand_in| {
+        if (stand_in.target != .linux_x86_64) continue;
+        // An Intel CPU, an AMD one before Zen 5, and one since.
+        try expect(!store_mod.hasAll(avx512, stand_in.needs));
+        try expect(!store_mod.hasAll(avx512 ++ " sse4a", stand_in.needs));
+        return expect(store_mod.hasAll(avx512 ++ " sse4a avx_vnni", stand_in.needs));
+    }
+    return error.NothingStandsInOnLinux;
 }
 
 test "engine store: a release that stands in for another is one this zigame carries" {
@@ -323,13 +362,181 @@ test "engine store: a list with a wrong signature, none, or one past its date is
     fixture.net.list = old;
     try expectEqual(store_mod.Outcome.list_expired, (try fixture.fetch("1.0.1")).outcome);
 
-    // Not one of them was kept or led to a program being asked for.
+    // Not one of them was kept or led to a program being asked for: only the
+    // places a list is looked for were asked, each in its turn.
     try expect(!testing.exists(fixture.dir));
-    for (fixture.net.asked.items) |url| try expectEqualStrings(list_mod.latest_url, url);
+    for (fixture.net.asked.items, 0..) |url, at_ask| try expectEqualStrings(list_mod.places[at_ask % list_mod.places.len], url);
     // A wrong list someone put in the store is not believed either.
     const kept_list = try std.fs.path.join(arena, &.{ fixture.dir, list_mod.file_name });
     try testing.writeFile(kept_list, changed);
     try expect(try store.locate(arena, null, "1.0.1") == .unknown);
+}
+
+test "engine store: the list is read from the next place when one is down, altered or out of date" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const good = try testing.listOf(arena, &.{ "1.0.0", "1.0.1" }, testing.key_seed, testing.now + 1000);
+    defer allocator.free(good);
+    const other_key = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed + 1, testing.now + 1000);
+    defer allocator.free(other_key);
+    const old = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed, testing.now - 1);
+    defer allocator.free(old);
+    // One that is good and does not name the release yet.
+    const without = try testing.listOf(arena, &.{"1.0.0"}, testing.key_seed, testing.now + 500);
+    defer allocator.free(without);
+    for ([_][]const u8{ "", other_key, old, "<html>down for maintenance</html>", without }) |first| {
+        var fixture: Fixture = undefined;
+        try fixture.init();
+        defer fixture.deinit();
+        fixture.net.list = first;
+        fixture.net.channel_list = good;
+        try expectEqual(store_mod.Outcome.fetched, (try fixture.fetch("1.0.1")).outcome);
+        try expectEqual(3, fixture.net.asked.items.len);
+        try expectEqualStrings(list_mod.latest_url, fixture.net.asked.items[0]);
+        try expectEqualStrings(list_mod.channel_url, fixture.net.asked.items[1]);
+        try expectEqualStrings("https://example.invalid/v1.0.1/zigame", fixture.net.asked.items[2]);
+    }
+}
+
+test "engine store: a place is given seconds for the list, the program its half hour, and a stop ends both" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const store = fixture.store();
+    const arena = fixture.arena.allocator();
+    const list = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed, testing.now + 1000);
+    defer allocator.free(list);
+    fixture.net.channel_list = list;
+
+    // Stopped before it began: no place is asked.
+    var watch: @import("update.zig").Watch = .{};
+    watch.cancel();
+    const stopped = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.1", .now_seconds = testing.now, .watch = &watch });
+    try expectEqual(store_mod.Outcome.cancelled, stopped.outcome);
+    try expectEqual(0, fixture.net.asked.items.len);
+
+    watch = .{};
+    const fetched = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.1", .now_seconds = testing.now, .watch = &watch });
+    try expectEqual(store_mod.Outcome.fetched, fetched.outcome);
+    // Both places of the list, then the program.
+    try expectEqual(3, fixture.net.limits.items.len);
+    for (fixture.net.limits.items, [_]?u32{ store_mod.list_budget_ms, store_mod.list_budget_ms, null }) |limits, budget| {
+        try expectEqual(budget, limits.budget_ms);
+        try expect(limits.watch == &watch);
+    }
+    try expect(store_mod.list_budget_ms <= 30 * 1000);
+}
+
+test "engine store: a kept list past its date fetches nothing, and what it brought stays" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const store = fixture.store();
+    const arena = fixture.arena.allocator();
+    const list = try testing.listOf(arena, &.{ "1.0.1", "1.0.2" }, testing.key_seed, testing.now + 1000);
+    defer allocator.free(list);
+    fixture.net.list = list;
+    try expectEqual(store_mod.Outcome.fetched, (try fixture.fetch("1.0.1")).outcome);
+    // It is kept, and names 1.0.2 as well. Nobody signed another since.
+    try expect(try store.locate(arena, null, "1.0.2") == .missing);
+    for ([_]bool{ false, true }, [_]store_mod.Outcome{ .list_expired, .list_unreachable }) |offline, outcome| {
+        fixture.net.offline = offline;
+        const late = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.2", .now_seconds = testing.now + 2000 });
+        try expectEqual(outcome, late.outcome);
+    }
+    for (fixture.net.asked.items) |url| try expect(std.mem.indexOf(u8, url, "/v1.0.2/") == null);
+    try expect(try store.locate(arena, null, "1.0.1") == .ready);
+}
+
+test "engine store: a release's file that was replaced is asked for again once the list says so" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const store = fixture.store();
+    const arena = fixture.arena.allocator();
+    const list = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed, testing.now + 1000);
+    defer allocator.free(list);
+    fixture.net.list = list;
+    const earlier = try fixture.fetch("1.0.1");
+    try expectEqual(store_mod.Outcome.fetched, earlier.outcome);
+
+    // Signed after that list was made, as the Mac files can be: other bytes, and a later list.
+    const again = "\x7fELF signed after the list was made";
+    var releases = [_]list_mod.Release{.{ .version = "1.0.1", .targets = .initFill(null) }};
+    releases[0].targets.set(testing.target, try testing.entryFor(arena, "1.0.1", again));
+    const later = try list_mod.render(allocator, &releases, testing.now + 2000, try update_testing.testKey(testing.key_seed));
+    defer allocator.free(later);
+    fixture.net.list = later;
+    fixture.net.instead = again;
+    try expectEqual(store_mod.Outcome.refreshed, try store.refreshList(arena, .{ .fetcher = fixture.net.fetcher(), .version = "", .now_seconds = testing.now }));
+    try expect(try store.locate(arena, null, "1.0.1") == .missing);
+    const fetched = try fixture.fetch("1.0.1");
+    try expectEqual(store_mod.Outcome.fetched, fetched.outcome);
+    try expect(!std.mem.eql(u8, earlier.path, fetched.path));
+    try expectEqualStrings(fetched.path, (try store.locate(arena, null, "1.0.1")).ready.path);
+    // Nothing in the store is ever deleted by zigame.
+    try expect(testing.exists(earlier.path));
+}
+
+test "engine store: a list longer than any that is published is not read to its end" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    const list = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed, testing.now + 1000);
+    defer allocator.free(list);
+    // Signed, and good at any length: blanks are no part of what was signed.
+    const long = try allocator.alloc(u8, list_mod.max_bytes + 1);
+    defer allocator.free(long);
+    @memset(long, ' ');
+    @memcpy(long[0..list.len], list);
+    fixture.net.list = long;
+    try expectEqual(store_mod.Outcome.list_refused, (try fixture.fetch("1.0.1")).outcome);
+    try expect(!testing.exists(fixture.dir));
+    fixture.net.list = long[0..list_mod.max_bytes];
+    try expectEqual(store_mod.Outcome.fetched, (try fixture.fetch("1.0.1")).outcome);
+}
+
+test "engine store: when no place has a good list, the answer is the worst that was found" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    const other_key = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed + 1, testing.now + 1000);
+    defer allocator.free(other_key);
+    const old = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed, testing.now - 1);
+    defer allocator.free(old);
+    const cases = [_]struct { []const u8, []const u8, store_mod.Outcome }{
+        .{ "", "", .list_unreachable },
+        .{ old, "", .list_expired },
+        .{ "", old, .list_expired },
+        .{ old, other_key, .list_refused },
+        .{ other_key, "", .list_refused },
+    };
+    for (cases) |case| {
+        fixture.net.list = case[0];
+        fixture.net.channel_list = case[1];
+        try expectEqual(case[2], (try fixture.fetch("1.0.1")).outcome);
+    }
+    try expect(!testing.exists(fixture.dir));
+}
+
+test "engine store: asked for the list alone, every place is read and the one made last is kept" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const store = fixture.store();
+    const arena = fixture.arena.allocator();
+    const newer = try testing.listOf(arena, &.{ "1.0.1", "1.0.2" }, testing.key_seed, testing.now + 2000);
+    defer allocator.free(newer);
+    const older = try testing.listOf(arena, &.{"1.0.1"}, testing.key_seed, testing.now + 1000);
+    defer allocator.free(older);
+    fixture.net.list = older;
+    fixture.net.channel_list = newer;
+    try expectEqual(store_mod.Outcome.refreshed, try store.refreshList(arena, .{ .fetcher = fixture.net.fetcher(), .version = "", .now_seconds = testing.now }));
+    try expectEqual(list_mod.places.len, fixture.net.asked.items.len);
+    try expectEqualStrings("1.0.2", (try store.patchFor(arena, "1.0.0")).?.version);
 }
 
 test "engine store: the editor's own update list and the list of releases are never taken for each other" {

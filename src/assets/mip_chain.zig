@@ -15,6 +15,12 @@
 //! texture it always made (the untouched levels stay zero, as before).
 const std = @import("std");
 const builtin = @import("builtin");
+const level_file = @import("level_file.zig");
+
+/// The longest side a texture has: what WebGPU gives every device, and no device
+/// is asked for more. One past it is no texture at all, and whatever wears it
+/// takes the frame down with it.
+pub const max_side: u32 = 8192;
 
 /// How a level's bytes are averaged: colour is decoded to linear light first,
 /// numbers are averaged exactly as stored. `assets/texture.zig`'s `ColorSpace`
@@ -40,13 +46,53 @@ pub fn halved(value: u32) u32 {
     return @max(value >> 1, 1);
 }
 
-/// What a chain's bytes are: four a pixel, or blocks of 4x4 pixels in 16
-/// (`assets/texture_cook.zig`).
-pub const Coding = enum {
-    rgba8,
-    bc7,
+/// **A picture longer on a side than a texture may be**, as a message says it:
+/// `{f}` reads after "x.png: ".
+pub const TooBig = struct {
+    width: u32,
+    height: u32,
+
+    /// Null for a picture that is a texture as it is.
+    pub fn of(width: u32, height: u32) ?TooBig {
+        return if (@max(width, height) > max_side) .{ .width = width, .height = height } else null;
+    }
+
+    /// The size it is drawn from: the first half of it that fits (`build`).
+    pub fn drawn(self: TooBig) [2]u32 {
+        var size = [2]u32{ self.width, self.height };
+        while (@max(size[0], size[1]) > max_side) size = .{ halved(size[0]), halved(size[1]) };
+        return size;
+    }
+
+    pub fn format(self: TooBig, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const size = self.drawn();
+        try writer.print("{d}x{d} pixels are more than a texture holds ({d} on a side), so it is drawn from a copy of {d}x{d}; save it smaller, or cut it in pieces", .{ self.width, self.height, max_side, size[0], size[1] });
+    }
+};
+
+/// What a chain's bytes are: four a pixel, or blocks of 4x4 pixels in 16 or 8
+/// (`assets/texture_cook.zig`). A kept file names it by its number
+/// (`assets/level_file.zig`): a new one goes at the end.
+pub const Coding = enum(u8) {
+    rgba8 = 0,
+    bc7 = 1,
     /// Two channels: a normal's x and y.
-    bc5,
+    bc5 = 2,
+    /// One channel, red.
+    bc4 = 3,
+
+    pub fn isBlocks(self: Coding) bool {
+        return self != .rgba8;
+    }
+
+    /// What one block takes.
+    pub fn blockBytes(self: Coding) usize {
+        return switch (self) {
+            .rgba8 => unreachable,
+            .bc7, .bc5 => 16,
+            .bc4 => 8,
+        };
+    }
 
     pub fn bytesFor(self: Coding, width: u32, height: u32) usize {
         return self.rowBytes(width) * self.rows(height);
@@ -54,11 +100,11 @@ pub const Coding = enum {
 
     /// One row of pixels, or of blocks.
     pub fn rowBytes(self: Coding, width: u32) usize {
-        return if (self == .rgba8) @as(usize, width) * 4 else (@as(usize, width) + 3) / 4 * 16;
+        return if (self.isBlocks()) (@as(usize, width) + 3) / 4 * self.blockBytes() else @as(usize, width) * 4;
     }
 
     pub fn rows(self: Coding, height: u32) usize {
-        return if (self == .rgba8) height else (@as(usize, height) + 3) / 4;
+        return if (self.isBlocks()) (@as(usize, height) + 3) / 4 else height;
     }
 };
 
@@ -71,7 +117,8 @@ pub const Level = struct {
 };
 
 /// A texture's pixels, ready to upload: level 0 and every level built below
-/// it. Owns every level's bytes, level 0 included.
+/// it, or, with some `skipped`, only the smaller ones. Owns every level's
+/// bytes, level 0 included.
 pub const Chain = struct {
     /// The levels the texture is created with — the full chain when mips were
     /// asked for (and the image is bigger than 1x1), else 1.
@@ -82,6 +129,15 @@ pub const Chain = struct {
     /// only when memory ran out part-way.
     built: u32,
     coding: Coding = .rgba8,
+    /// How many of the picture's largest levels are not here: the first slot
+    /// is this level of it. `picture` is then the size of its largest.
+    skipped: u8 = 0,
+    picture: level_file.Table.Size = .{ .width = 0, .height = 0 },
+    /// The file those can be fetched from, when they are in one.
+    rest: ?level_file.Rest = null,
+    /// The size of the picture itself, when it is longer on a side than a
+    /// texture may be (`max_side`) and level 0 is a half of it, or a half of that.
+    whole: ?[2]u32 = null,
 
     /// The levels that exist, level 0 first.
     pub fn levels(self: *const Chain) []const Level {
@@ -94,6 +150,24 @@ pub const Chain = struct {
 
     pub fn height(self: *const Chain) u32 {
         return self.slots[0].height;
+    }
+
+    /// The size of the picture's largest level, whether it is here or not.
+    pub fn largest(self: *const Chain) level_file.Table.Size {
+        return if (self.skipped > 0) self.picture else .{ .width = self.width(), .height = self.height() };
+    }
+
+    /// Let go of the `count` largest levels.
+    pub fn drop(self: *Chain, allocator: std.mem.Allocator, count: u8) void {
+        std.debug.assert(self.built == self.wanted and count < self.built);
+        if (count == 0) return;
+        self.picture = self.largest();
+        self.skipped += count;
+        for (self.slots[0..count]) |level| allocator.free(level.rgba);
+        // The slots are freed as they were made, all of them.
+        self.built -= count;
+        self.wanted -= count;
+        std.mem.copyForwards(Level, self.slots[0..self.built], self.slots[count..][0..self.built]);
     }
 
     /// Bytes held across every level.
@@ -112,7 +186,9 @@ pub const Chain = struct {
 
 /// Build the chain over `rgba` (`width * height * 4` bytes), **taking
 /// ownership of it** as level 0 — it is freed with the chain, or here on
-/// failure. `mips` false (or a 1x1 image) makes a one-level chain.
+/// failure. `mips` false (or a 1x1 image) makes a one-level chain. A picture
+/// longer than `max_side` is halved until it fits, with mips or without
+/// (`Chain.whole`).
 pub fn build(
     allocator: std.mem.Allocator,
     rgba: []u8,
@@ -122,24 +198,33 @@ pub fn build(
     mips: bool,
 ) error{OutOfMemory}!Chain {
     std.debug.assert(rgba.len == @as(usize, width) * height * 4);
-    const wanted: u32 = if (mips and (width > 1 or height > 1)) levelCount(width, height) else 1;
+    var top: Level = .{ .width = width, .height = height, .rgba = rgba };
+    while (@max(top.width, top.height) > max_side) {
+        errdefer allocator.free(top.rgba);
+        const next = try half(allocator, top, encoding);
+        allocator.free(top.rgba);
+        top = next;
+    }
+    const wanted: u32 = if (mips and (top.width > 1 or top.height > 1)) levelCount(top.width, top.height) else 1;
     const slots = allocator.alloc(Level, wanted) catch |err| {
-        allocator.free(rgba);
+        allocator.free(top.rgba);
         return err;
     };
-    slots[0] = .{ .width = width, .height = height, .rgba = rgba };
+    slots[0] = top;
     var built: u32 = 1;
     while (built < wanted) : (built += 1) {
-        const source = slots[built - 1];
-        const next_width = halved(source.width);
-        const next_height = halved(source.height);
         // Out of memory keeps every level above this one — the same answer
         // the GPU-side chain gave when it built levels one at a time.
-        const next = allocator.alloc(u8, @as(usize, next_width) * next_height * 4) catch break;
-        downsample(source.rgba, source.width, source.height, next, next_width, next_height, encoding);
-        slots[built] = .{ .width = next_width, .height = next_height, .rgba = next };
+        slots[built] = half(allocator, slots[built - 1], encoding) catch break;
     }
-    return .{ .wanted = wanted, .slots = slots, .built = built };
+    return .{ .wanted = wanted, .slots = slots, .built = built, .whole = if (top.width == width and top.height == height) null else .{ width, height } };
+}
+
+/// The level below `source`: half as wide and half as high, never below 1.
+fn half(allocator: std.mem.Allocator, source: Level, encoding: Encoding) error{OutOfMemory}!Level {
+    const next: Level = .{ .width = halved(source.width), .height = halved(source.height), .rgba = try allocator.alloc(u8, @as(usize, halved(source.width)) * halved(source.height) * 4) };
+    downsample(source.rgba, source.width, source.height, next.rgba, next.width, next.height, encoding);
+    return next;
 }
 
 /// A 2x2 box filter, **averaged in linear light** for an sRGB texture. Halving

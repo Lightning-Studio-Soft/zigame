@@ -27,7 +27,7 @@ pub const INITIAL_LIGHT_CAPACITY = constants.INITIAL_LIGHT_CAPACITY;
 ///   - normal_c2.w = occlusion strength (0 = no occlusion map)
 /// - material: vec4<f32> (16 bytes) — rgb albedo + alpha
 /// - flags: vec4<f32> (16 bytes) — .x = receive shadows (bit 0) + the occluder fade (bits 1–8 and 13,
-///   `occluder_fade.packFlag`) + the maps read by the second UV layout (bits 9–12), .y = unlit, .z = alpha cutoff, .w = style index (0 = PBR)
+///   `occluder_fade.packFlag`) + the maps read by the second UV layout (bits 9–12) + the weather turned away (bits 14–20), .y = unlit (bit 0) + whose it is, for the decals (`setReceiver`), .z = alpha cutoff, .w = style index (0 = PBR)
 /// - emissive: vec4<f32> (16 bytes) — rgb emitted radiance + normal-map scale
 /// - uv: vec4<f32> (16 bytes) — .xy = UV scale, .zw = UV offset
 pub const InstanceData = extern struct {
@@ -49,6 +49,9 @@ pub const InstanceData = extern struct {
     // UV transform applied to every material map — 16 bytes
     uv: [4]f32, // .xy = scale, .zw = offset
 
+    /// What one of `Flags.receiver` is worth in `flags.y`: over whether it is lit.
+    const receiver_lane = 2;
+
     /// Per-instance rendering switches that are not material properties.
     pub const Flags = struct {
         /// Whether the shadow maps darken this instance (`MeshRenderer.receive_shadows`).
@@ -60,6 +63,10 @@ pub const InstanceData = extern struct {
         /// byte for byte. Below 0 it is the other pixels of the screen door
         /// that go: a detail level coming in (docs/ASSETS.md → "Detail levels").
         fade: f32 = 0,
+        /// Whose it is, for a decal that lies on some meshes only
+        /// (`gpu/world_decals.zig`). Only the pass that asks for the decals
+        /// reads it: what the main pass draws goes without.
+        receiver: u10 = 0,
     };
 
     /// PBR material parameters. `components/material.zig` is the authored form;
@@ -78,6 +85,9 @@ pub const InstanceData = extern struct {
         occlusion: f32 = 0.0,
         /// The maps the second UV layout lays out, as `pbr.wgsl`'s `UV1_*`.
         second_uv: u4 = 0,
+        /// How much of the weather it turns away, in 127ths
+        /// (`environment/wet_ground.zig`'s `turnedAway` of `Material.weather`).
+        turned_away: u7 = 0,
         /// Radiance the surface emits on its own (linear RGB, already scaled by
         /// the authored strength). Black = no emission.
         emissive: math.Vec = math.vec4(0, 0, 0, 0),
@@ -122,6 +132,13 @@ pub const InstanceData = extern struct {
         return fromMatrixWithFlags(model, mat_params, .{});
     }
 
+    /// What `flags[0]` holds above `occluder_fade.packFlag`'s bits 0–8 and 13:
+    /// the maps the second UV layout lays out (9–12) and how much of the weather
+    /// is turned away (14–20). 0 for a material with neither.
+    pub fn packRest(second_uv: u4, turned_away: u7) f32 {
+        return @floatFromInt((@as(u32, second_uv) << 9) | (@as(u32, turned_away) << 14));
+    }
+
     /// `fromMatrix` plus the per-instance render flags.
     pub fn fromMatrixWithFlags(model: math.Mat, mat_params: Material, flags: Flags) InstanceData {
         const norm = zm.transpose(zm.inverse(model));
@@ -136,14 +153,24 @@ pub const InstanceData = extern struct {
             .normal_c2 = .{ norm[2][0], norm[2][1], norm[2][2], mat_params.occlusion },
             .material = .{ mat_params.albedo[0], mat_params.albedo[1], mat_params.albedo[2], mat_params.alpha },
             .flags = .{
-                occluder_fade.packFlag(flags.receive_shadows, flags.fade) + 512 * @as(f32, @floatFromInt(mat_params.second_uv)),
-                if (mat_params.unlit) 1.0 else 0.0,
+                occluder_fade.packFlag(flags.receive_shadows, flags.fade) + packRest(mat_params.second_uv, mat_params.turned_away),
+                @floatFromInt(@intFromBool(mat_params.unlit) + receiver_lane * @as(u32, flags.receiver)),
                 mat_params.alpha_cutoff,
                 @floatFromInt(mat_params.style),
             },
             .emissive = .{ mat_params.emissive[0], mat_params.emissive[1], mat_params.emissive[2], mat_params.normal_scale },
             .uv = .{ mat_params.uv_scale[0], mat_params.uv_scale[1], mat_params.uv_offset[0], mat_params.uv_offset[1] },
         };
+    }
+
+    /// What takes the mesh into the world, as it was given.
+    pub fn modelMatrix(self: *const InstanceData) math.Mat {
+        return .{ self.model_c0, self.model_c1, self.model_c2, self.model_c3 };
+    }
+
+    /// Say whose it is (`Flags.receiver`) of one made for `anyone`.
+    pub fn setReceiver(self: *InstanceData, receiver: u10) void {
+        self.flags[1] += receiver_lane * @as(f32, @floatFromInt(receiver));
     }
 
     /// Create instance data from a Transform and PBR material.
@@ -160,7 +187,7 @@ pub const InstanceData = extern struct {
 /// Scene-wide uniform data uploaded to GPU. Matches WGSL SceneUniforms struct.
 ///
 /// Contains camera matrices, timing, screen info, lighting metadata, and cluster params.
-/// 128 bytes total (mat4x4 + four 16-byte rows), matching `shaders/scene_uniforms.wgsl`.
+/// 144 bytes total (mat4x4 + five 16-byte rows), matching `shaders/scene_uniforms.wgsl`.
 pub const SceneUniforms = extern struct {
     // View-projection matrix (column-major) — 64 bytes
     vp_c0: [4]f32,
@@ -186,6 +213,15 @@ pub const SceneUniforms = extern struct {
     cluster_z: u32 = 24,
     /// 1 when the camera is orthographic: its depth is even, not a perspective's.
     orthographic: u32 = 0,
+    // How sharply textures are read — 16 bytes
+    /// Levels added to every texture read of a surface: 0, or less when the
+    /// scene is drawn smaller than it is shown (docs/RENDERING.md → "Render
+    /// scale").
+    mip_bias: f32 = 0,
+    /// What a read with gradients of its own multiplies them by: two to the
+    /// power of `mip_bias`.
+    gradient_scale: f32 = 1,
+    _pad: [2]f32 = .{ 0, 0 },
 };
 
 /// One particle billboard, per instance: world position, size, colour and an
@@ -336,7 +372,8 @@ pub const PostUniforms = extern struct {
     /// `.x` halftone grid pitch (pixels of this target), `.y` CRT scanlines,
     /// `.z` CRT curvature, `.w` speed lines.
     stylize1: [4]f32,
-    /// `.x` 1 during an impact frame, `.y` its style (0 invert, 1 posterize,
+    /// `.x` how much of an impact frame this is (0 none, 1 the whole of it),
+    /// `.y` its style (0 invert, 1 posterize,
     /// 2 both), `.z` LUT strength (0 = no LUT bound), `.w` the LUT's size.
     stylize2: [4]f32,
 };
@@ -344,7 +381,7 @@ pub const PostUniforms = extern struct {
 // Size assertions — must match WGSL
 comptime {
     std.debug.assert(@sizeOf(InstanceData) == 176);
-    std.debug.assert(@sizeOf(SceneUniforms) == 128);
+    std.debug.assert(@sizeOf(SceneUniforms) == 144);
     std.debug.assert(@sizeOf(ParticleInstance) == 48);
     std.debug.assert(@sizeOf(SpriteInstance) == 80);
     std.debug.assert(@sizeOf(BlurUniforms) == 16);

@@ -3,8 +3,9 @@
 //! talks to it over stdio. This file is the provider-agnostic vocabulary; each
 //! provider is an adapter implementing `AgentHost` and producing `Event`s the
 //! chat pane renders with `ds.chat.*`: `claude.ClaudeHost` (Claude Code),
-//! `codex.CodexHost` (OpenAI Codex CLI) and `gemini.GeminiHost` (Google Gemini
-//! CLI). Providers differ in ways the UI must not hard-code -- one keeps a
+//! `codex.CodexHost` (OpenAI Codex CLI) and `gemini.GeminiHost` (Google's
+//! Gemini CLI, and its Antigravity CLI with the table in `antigravity.zig`).
+//! Providers differ in ways the UI must not hard-code -- one keeps a
 //! process alive across turns, another runs one process per turn; one calls
 //! our MCP `approve` tool itself, another has its host call it -- so every such
 //! difference is declared in `Capabilities` and read from the host, never
@@ -18,16 +19,33 @@
 const std = @import("std");
 const ops_api = @import("../ops/api.zig");
 
-pub const Provider = enum { claude, codex, gemini };
+pub const Provider = enum { claude, codex, gemini, antigravity };
 
 /// **The CLIs the editor offers**, in the setup card's order (Claude Code
 /// first: the editor was built against it), which is also the order it picks
-/// from when nobody chose (`discover.pickInstalled`): Gemini CLI comes last,
-/// so it never starts ahead of Claude Code or Codex by
+/// from when nobody chose (`discover.pickInstalled`): Google's two come last,
+/// so neither starts ahead of Claude Code or Codex by
 /// itself. A provider that is not here keeps its adapter and its tests, and
 /// no door of the editor starts it: not the setup card, not the picker, not
 /// `--agent`, not a saved or project choice.
-pub const offered_providers = [_]Provider{ .claude, .codex, .gemini };
+pub const offered_providers = [_]Provider{ .claude, .codex, .gemini, .antigravity };
+
+/// The offered CLIs' names, each between two `quote`s, with `separator` between
+/// them: how the help, a refusal and a tool's schema say what `--agent` and
+/// `set_agent_model` take.
+pub fn offeredNames(comptime quote: []const u8, comptime separator: []const u8) []const u8 {
+    const holder = struct {
+        const names: []const u8 = build: {
+            var out: []const u8 = "";
+            for (offered_providers, 0..) |provider, index| {
+                if (index > 0) out = out ++ separator;
+                out = out ++ quote ++ @tagName(provider) ++ quote;
+            }
+            break :build out;
+        };
+    };
+    return holder.names;
+}
 
 /// Whether the editor offers `provider` (`offered_providers`).
 pub fn isOffered(provider: Provider) bool {
@@ -86,6 +104,13 @@ pub const Capabilities = struct {
     /// (`Turn.read_only`), which is what Explain needs. False: the chat does
     /// not offer Explain, and `send` refuses a read-only turn.
     read_only_turns: bool = true,
+    /// The CLI can begin a turn nobody sent, when something it left running
+    /// ends (`Event.result.background`): its first words or call are what says
+    /// that a turn runs.
+    starts_own_turns: bool = true,
+    /// It has no way to leave a project's own settings out, so it starts only
+    /// in a trusted one (`SpawnConfig.project_settings`).
+    needs_trust: bool = false,
 };
 
 /// How to start a session. `executable` is an absolute path found by `discover`.
@@ -111,8 +136,8 @@ pub const SpawnConfig = struct {
     model: ?[]const u8 = null,
     /// The reasoning effort the person chose (`models.isEffortSafe`), passed in
     /// the CLI's own setting: Claude Code `--effort <level>`, Codex `-c
-    /// model_reasoning_effort="<level>"`; Gemini takes none. Null leaves the
-    /// CLI on its own.
+    /// model_reasoning_effort="<level>"`, Antigravity `thought_level` in its
+    /// open session; Gemini takes none. Null leaves the CLI on its own.
     effort: ?[]const u8 = null,
     /// Route permission prompts to the engine's MCP `approve` tool so the chat can
     /// show an approval card (Claude: `--permission-prompt-tool mcp__zigame__approve`).
@@ -124,8 +149,9 @@ pub const SpawnConfig = struct {
     /// hooks, no `env`, no permission rules and no `.mcp.json` approvals
     /// (`--strict-mcp-config` is always passed) — and Codex
     /// `--ignore-user-config --ignore-rules`, because its project layer is
-    /// switched on by the trust table in the user's own config. Both measured
-    /// in
+    /// switched on by the trust table in the user's own config. Gemini and
+    /// Antigravity cannot be told to leave a project's files out: they do not
+    /// start at all.
     project_settings: bool = true,
 };
 
@@ -143,8 +169,9 @@ pub const Turn = struct {
     /// enforced by the turn's tool permissions, never by asking
     /// nicely. Claude Code switches the session to `plan` mode for the turn
     /// and back after its result; Codex runs the turn's process in the
-    /// `read-only` sandbox; a provider that cannot (`Capabilities.
-    /// read_only_turns` false) refuses the turn. The engine refuses every
+    /// `read-only` sandbox; Antigravity's host refuses everything but reads; a
+    /// provider that cannot (`Capabilities.read_only_turns` false) refuses the
+    /// turn. The engine refuses every
     /// mutating MCP tool while one runs as well (`AgentSession.toolGate`).
     read_only: bool = false,
     /// **A plan turn** ("Plan first"): it runs
@@ -279,8 +306,8 @@ pub const Event = union(enum) {
         budget_limit: bool = false,
         /// **A turn the CLI started on its own**: a background subagent finished
         /// and the main agent was told (Claude Code's `origin.kind:
-        /// "task-notification"`). No message of the
-        /// person's started it.
+        /// "task-notification"`), or a command did (Antigravity CLI). No
+        /// message of the person's started it.
         background: bool = false,
         /// Subagents still working when this turn ended (Claude Code's
         /// `subagent_stats`: spawned less completed and failed). Each one that
@@ -453,6 +480,8 @@ pub const Discovery = struct {
     version: ?[]const u8,
     /// The command the first-run sheet offers to run when not installed.
     install_hint: []const u8,
+    /// Not installed, but a program of its name is here: that one's path.
+    other_program: ?[]const u8 = null,
 };
 
 /// Mutating engine tools a project session may still call without asking. Every
@@ -616,7 +645,7 @@ pub const engine_tool_names = buildEngineToolNames();
 fn buildEngineToolNames() [engineToolCount()][]const u8 {
     const holder = struct {
         const list: [engineToolCount()][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [engineToolCount()][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -631,7 +660,7 @@ fn buildEngineToolNames() [engineToolCount()][]const u8 {
 }
 
 fn engineToolCount() usize {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(100_000);
     var count: usize = 0;
     for (ops_api.tools) |tool| {
         if (autoApproves(tool)) count += 1;
@@ -658,7 +687,7 @@ pub const every_engine_tool_name = buildEveryEngineToolName();
 fn buildEveryEngineToolName() [ops_api.tools.len - 1][]const u8 {
     const holder = struct {
         const list: [ops_api.tools.len - 1][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [ops_api.tools.len - 1][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -682,7 +711,7 @@ pub const every_asking_engine_tool_name = buildEveryAskingEngineToolName();
 fn buildEveryAskingEngineToolName() [askingEngineToolCount()][]const u8 {
     const holder = struct {
         const list: [askingEngineToolCount()][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [askingEngineToolCount()][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -697,7 +726,7 @@ fn buildEveryAskingEngineToolName() [askingEngineToolCount()][]const u8 {
 }
 
 fn askingEngineToolCount() usize {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(100_000);
     var count: usize = 0;
     for (ops_api.tools) |tool| {
         if (asksFirst(tool)) count += 1;
@@ -746,7 +775,7 @@ fn plainReadOnly(tool: ops_api.Tool) bool {
 fn namesWhere(comptime keep: fn (ops_api.Tool) bool) [countWhere(keep)][]const u8 {
     const holder = struct {
         const list: [countWhere(keep)][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [countWhere(keep)][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -761,7 +790,7 @@ fn namesWhere(comptime keep: fn (ops_api.Tool) bool) [countWhere(keep)][]const u
 }
 
 fn countWhere(comptime keep: fn (ops_api.Tool) bool) usize {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(100_000);
     var count: usize = 0;
     for (ops_api.tools) |tool| {
         if (keep(tool)) count += 1;
@@ -868,4 +897,5 @@ test "allowedToolsFor prefixes only the engine tools" {
 
 test {
     _ = @import("allowlist_tests.zig");
+    _ = @import("providers_tests.zig");
 }

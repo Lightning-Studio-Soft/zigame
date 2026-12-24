@@ -30,6 +30,7 @@
 //! the loser is canceled — the same mechanism `package/update.zig` measured
 //! reaching a blocked call.
 const std = @import("std");
+const builtin = @import("builtin");
 const api = @import("../ops/api.zig");
 const jsonrpc = @import("jsonrpc.zig");
 const tools = @import("tools.zig");
@@ -68,6 +69,8 @@ pub const default_write_timeout_ms: u32 = 30_000;
 /// `Options.max_connections` unless the host says otherwise. A hosted agent
 /// keeps one or two open; the rest is room for parallel tool calls and probes.
 pub const default_max_connections: u16 = 32;
+/// `Options.stop_patience_ms` unless the host says otherwise.
+pub const default_stop_patience_ms: u32 = 3_000;
 
 pub const Options = struct {
     host: []const u8 = "127.0.0.1",
@@ -107,6 +110,9 @@ pub const Options = struct {
     write_timeout_ms: u32 = default_write_timeout_ms,
     /// Connections served at once; one more is answered 503 (`refuse`).
     max_connections: u16 = default_max_connections,
+    /// How long `stop` waits for its connections before the log says what is
+    /// still open. Each is told to end first, so the usual wait is a moment.
+    stop_patience_ms: u32 = default_stop_patience_ms,
     /// **Another tool set on this transport** (the editor driver): when
     /// set, `tools/list` and `tools/call` are its, never the engine's, the
     /// resources are none, and `ops` is never called. Null serves the ops.
@@ -130,6 +136,9 @@ pub const Options = struct {
     /// request carries a lane (and `lane_agent` says only the editor starts
     /// sessions).
     lane_sessions: ?tools.lane_session_tools.LaneSessions = null,
+    /// **What Blender's jobs came to**, for the next answer
+    /// (`tools.Context.job_note`; `blender_background.takeNews`). Null tells nothing.
+    job_note: ?tools.AnswerNote = null,
 };
 
 /// Where Claude Code's lane hooks post: `/hooks/<event>` (`Options.hooks`).
@@ -234,11 +243,19 @@ pub const Server = struct {
     /// How many refusals are being answered right now, each on a task of its
     /// own (`refuse`).
     refusing: std.atomic.Value(u32) = .init(0),
+    /// The exchange of every connection being served, refusals too, so `stop`
+    /// can end each one (`endAll`); under `open_lock`.
+    open: std.DoublyLinkedList = .{},
+    open_lock: std.Io.Mutex = .init,
+    /// `stop` has said in the log what it still waits for (a test waits for it).
+    told_open: std.atomic.Value(bool) = .init(false),
     /// The project tools the person approved while this server has run:
     /// shared by the calls served side by side, so it locks.
     grants: tools.ProjectToolGrants = .{},
     /// The checkpoint reminder when the host passed none.
     own_reminder: tools.CheckpointReminder = .{},
+    /// The old names its answers have said already, each said once.
+    old_names: tools.old_name_note.Told = .{},
 
     /// Binds, spawns the listener thread and returns once the port is open.
     /// `ops` is called from the connections' tasks — pass a thread-safe
@@ -288,22 +305,97 @@ pub const Server = struct {
     /// from any thread but the listener's.
     ///
     /// A connection still reading a stalled client, or writing to one that
-    /// stopped reading, is canceled; a call waiting on the person's card is
-    /// canceled too (the bridge answers it with a deny); a call in the mailbox
+    /// stopped reading, is ended; a call waiting on the person's card is
+    /// canceled (the bridge answers it with a deny); a call in the mailbox
     /// finishes, or fails because its owner closed the mailbox first — the
     /// teardown order: stop the agent, close the mailbox,
     /// stop the server, free the agent. Nothing more is written to anyone.
     pub fn stop(self: *Server) void {
         self.stopping.store(true, .release);
+        self.endAll();
         if (self.thread) |thread| {
             self.wake();
             thread.join();
             self.thread = null;
         }
+        self.awaitConnections(self.options.stop_patience_ms);
         self.connections.cancel(self.io);
         self.listener.deinit(self.io);
         if (self.options.io == null) self.threaded.deinit();
         self.allocator.destroy(self);
+    }
+
+    /// **End every connection, without counting on a cancel to reach it.** The
+    /// group's cancel can pass a connection by: the pinned std marks the group
+    /// and then goes through the list of its threads, while a thread made for
+    /// a new task puts itself on that list and then looks at the mark. Nothing
+    /// orders the two, so on arm64 each can miss the other, and `stop` waited
+    /// for ever for a task nobody had told (an editor that never closed). So
+    /// each exchange is ended by its own phase, which its watchdog sleeps on:
+    /// the connection's race is decided, and that cancels a call that waits.
+    /// One not begun yet finds `stopping` set (`enter`).
+    fn endAll(self: *Server) void {
+        self.open_lock.lockUncancelable(self.io);
+        defer self.open_lock.unlock(self.io);
+        var at = self.open.first;
+        while (at) |node| : (at = node.next) {
+            const exchange: *Exchange = @fieldParentPtr("node", node);
+            exchange.end();
+        }
+    }
+
+    /// Wait until no connection is served any more, or `patience_ms` have
+    /// passed and the log says what is still open.
+    fn awaitConnections(self: *Server, patience_ms: u32) void {
+        const clock: std.Io.Clock = .awake;
+        const began = clock.now(self.io);
+        while (self.active.load(.acquire) + self.refusing.load(.acquire) > 0) {
+            if (began.durationTo(clock.now(self.io)).toMilliseconds() >= patience_ms) {
+                var buffer: [128]u8 = undefined;
+                log.warn("the MCP server is stopping; after {d} ms these connections are still open: {s}", .{ patience_ms, self.stillOpen(&buffer) });
+                self.told_open.store(true, .release);
+                return;
+            }
+            std.Io.sleep(self.io, .fromMilliseconds(1), clock) catch return;
+        }
+    }
+
+    /// The connections still served, counted by where they are: "1 reading,
+    /// 2 processing".
+    pub fn stillOpen(self: *Server, buffer: []u8) []const u8 {
+        var counts: std.EnumArray(Exchange.Phase, u32) = .initFill(0);
+        {
+            self.open_lock.lockUncancelable(self.io);
+            defer self.open_lock.unlock(self.io);
+            var at = self.open.first;
+            while (at) |node| : (at = node.next) {
+                const exchange: *Exchange = @fieldParentPtr("node", node);
+                if (exchange.phase.load(.acquire) == .stopped) counts.getPtr(exchange.ended_in.load(.acquire)).* += 1;
+            }
+        }
+        var writer: std.Io.Writer = .fixed(buffer);
+        for ([_]Exchange.Phase{ .reading, .processing, .writing }) |phase| {
+            if (counts.get(phase) == 0) continue;
+            writer.print("{s}{d} {s}", .{ if (writer.end > 0) ", " else "", counts.get(phase), @tagName(phase) }) catch break;
+        }
+        return if (writer.end > 0) writer.buffered() else "one that is closing";
+    }
+
+    /// Put a connection on the list `stop` goes through; false when the server
+    /// is stopping, and the connection is closed unread.
+    fn enter(self: *Server, exchange: *Exchange) bool {
+        self.open_lock.lockUncancelable(self.io);
+        defer self.open_lock.unlock(self.io);
+        if (self.stopping.load(.acquire)) return false;
+        self.open.append(&exchange.node);
+        return true;
+    }
+
+    /// Off the list again, before its socket is closed.
+    fn leave(self: *Server, exchange: *Exchange) void {
+        self.open_lock.lockUncancelable(self.io);
+        defer self.open_lock.unlock(self.io);
+        self.open.remove(&exchange.node);
     }
 
     /// Blocks the calling thread until the listener exits — for a main thread
@@ -347,8 +439,8 @@ pub const Server = struct {
     }
 
     /// Hand an accepted connection to a task of its own — or, past
-    /// `max_connections`, refuse it.
-    fn admit(self: *Server, stream: std.Io.net.Stream) void {
+    /// `max_connections`, refuse it. The listener's (and a test's).
+    pub fn admit(self: *Server, stream: std.Io.net.Stream) void {
         if (self.active.load(.acquire) >= self.options.max_connections) {
             log.warn("the MCP server is at its limit of {d} connections; one more was refused (503)", .{self.options.max_connections});
             self.refuse(stream);
@@ -396,6 +488,8 @@ pub const Server = struct {
         defer _ = count.fetchSub(1, .acq_rel);
         defer stream.close(self.io);
         var exchange: Exchange = .{ .server = self, .stream = stream, .refused = refused };
+        if (!self.enter(&exchange)) return;
+        defer self.leave(&exchange);
         exchange.arm();
         var results: [2]Race = undefined;
         var select: std.Io.Select(Race) = .init(self.io, &results);
@@ -414,7 +508,7 @@ pub const Server = struct {
         awaitFirst(&select);
         select.cancelDiscard();
         if (exchange.phase.load(.acquire) == .expired) {
-            const how = exchange.expired_in.load(.acquire);
+            const how = exchange.ended_in.load(.acquire);
             if (how == .writing) {
                 log.info("closed an MCP connection that did not take its response within {d} ms", .{self.options.write_timeout_ms});
             } else {
@@ -435,6 +529,8 @@ pub const Server = struct {
         defer _ = self.active.fetchSub(1, .acq_rel);
         defer stream.close(self.io);
         var exchange: Exchange = .{ .server = self, .stream = stream };
+        if (!self.enter(&exchange)) return;
+        defer self.leave(&exchange);
         exchange.arm();
         exchange.run();
     }
@@ -446,6 +542,8 @@ pub const Server = struct {
     /// decides which happened first — so a call never starts running after
     /// its connection was given up, and a running call is never cut off.
     const Exchange = struct {
+        /// In `Server.open`.
+        node: std.DoublyLinkedList.Node = .{},
         server: *Server,
         stream: std.Io.net.Stream,
         /// Past `max_connections`: the request is read and answered 503
@@ -455,10 +553,12 @@ pub const Server = struct {
         /// Awake-clock nanoseconds the current `reading` or `writing` phase
         /// must end by.
         deadline_ns: std.atomic.Value(i64) = .init(std.math.maxInt(i64)),
-        /// The phase the watchdog expired (for the log line).
-        expired_in: std.atomic.Value(Phase) = .init(.reading),
+        /// The phase the watchdog expired, or `stop` ended (for the log line).
+        ended_in: std.atomic.Value(Phase) = .init(.reading),
 
-        const Phase = enum(u32) { reading, processing, writing, done, expired };
+        /// `stopped`: the server stops, and nothing more is read, run or
+        /// written (`end`).
+        const Phase = enum(u32) { reading, processing, writing, done, expired, stopped };
 
         /// The reading deadline, from now (the connection was just accepted).
         fn arm(self: *Exchange) void {
@@ -494,13 +594,36 @@ pub const Server = struct {
 
         /// The exchange itself (one side of the race).
         fn run(self: *Exchange) void {
+            // `stop` may have come before this side had begun, and a cancel
+            // then can miss it too.
+            if (self.phase.load(.acquire) == .stopped) return;
             self.server.handleConnection(self);
+            _ = self.moveOn(.done);
+            self.server.io.futexWake(Phase, &self.phase.raw, 1);
+        }
+
+        /// From whatever phase it is in to `to`, a last one; the phase it was
+        /// in, or null when it had ended already.
+        fn moveOn(self: *Exchange, to: Phase) ?Phase {
             while (true) {
                 const current = self.phase.load(.acquire);
-                if (current == .expired) break;
-                if (self.phase.cmpxchgWeak(current, .done, .acq_rel, .acquire) == null) break;
+                switch (current) {
+                    .done, .expired, .stopped => return null,
+                    .reading, .processing, .writing => {},
+                }
+                if (self.phase.cmpxchgWeak(current, to, .acq_rel, .acquire) == null) return current;
             }
-            self.server.io.futexWake(Phase, &self.phase.raw, 1);
+        }
+
+        /// The server stops (`Server.endAll`): wake the watchdog, and end what
+        /// reads from the socket or writes to it.
+        fn end(self: *Exchange) void {
+            self.ended_in.store(self.moveOn(.stopped) orelse return, .release);
+            const io = self.server.io;
+            io.futexWake(Phase, &self.phase.raw, 1);
+            // On Windows only a cancel may end a read: the pinned std has no
+            // answer for the status a socket shut down under one gives.
+            if (builtin.os.tag != .windows) self.stream.shutdown(io, .both) catch {};
         }
 
         /// The watchdog (the other side): returns when the exchange is done,
@@ -510,7 +633,7 @@ pub const Server = struct {
             while (true) {
                 const phase = self.phase.load(.acquire);
                 switch (phase) {
-                    .done, .expired => return,
+                    .done, .expired, .stopped => return,
                     // A running call has no deadline; wait for it to move on.
                     .processing => io.futexWait(Phase, &self.phase.raw, .processing) catch return,
                     .reading, .writing => {
@@ -518,7 +641,7 @@ pub const Server = struct {
                         const now = std.Io.Clock.awake.now(io).nanoseconds;
                         if (now >= deadline) {
                             if (self.phase.cmpxchgStrong(phase, .expired, .acq_rel, .acquire) == null) {
-                                self.expired_in.store(phase, .release);
+                                self.ended_in.store(phase, .release);
                                 return;
                             }
                             continue;
@@ -845,6 +968,8 @@ pub const Server = struct {
             .lane_sessions = self.options.lane_sessions,
             .lane_session = caller.lane_session,
             .answer_note = if (self.options.hooks) |hooks| hooks.note else null,
+            .job_note = self.options.job_note,
+            .old_names = &self.old_names,
         };
         const set = self.options.tool_set;
         switch (method) {

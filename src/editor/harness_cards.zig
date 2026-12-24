@@ -389,6 +389,7 @@ pub fn writeReplayVerdict(writer: *std.Io.Writer, path: []const u8, result: api.
     } else {
         try writer.print("{s} diverged at frame {d} of {d}", .{ path, result.diverged_frame.?, result.frames });
     }
+    if (result.played_on.len > 0) try writer.print(" · recorded on zigame {s}, played on {s}", .{ result.recorded_on, result.played_on });
     if (result.project_changed) try writer.writeAll(" · recorded against different project bytes");
     if (result.skipped_inputs > 0) {
         try writer.print(" · {d} input row{s} this build no longer has", .{
@@ -407,6 +408,8 @@ pub fn writeReplayDetail(writer: *std.Io.Writer, path: []const u8, result: api.R
     try writer.print("frame {d}: this run computed {x:0>16}\n", .{ frame, result.diverged_digest orelse 0 });
     try writer.print("           the recording says {x:0>16}\n", .{result.expected_digest orelse 0});
     try writer.print("ran {d} frames; final digest {x:0>16}\n", .{ result.frames, result.final_digest });
+    // Another version may well come out differently: that is no bug here.
+    if (result.note.len > 0) try writer.print("note: {s}\n", .{result.note});
     if (result.project_changed) {
         try writer.writeAll("note: this replay was recorded against different project bytes; it may not reproduce\n");
     }

@@ -2,7 +2,9 @@
 //! crosses a two-kilometre `TerrainVolume` at 80 m/s, a frame being what a
 //! host does — `pump` (streaming within its budget) and one fixed tick — and
 //! two numbers say how the streaming keeps up: the worst frame, and how long
-//! the view takes to hold every chunk it wants.
+//! the view takes to hold every chunk it wants. In a release build it is flown
+//! twice: over levels drawn in bands, and over levels joined into one surface,
+//! which is about twice the work.
 //!
 //! Printed always; a clock decides nothing here but in a release build on a
 //! machine `bench.clockVerdict` trusts.
@@ -21,7 +23,7 @@ const expect = std.testing.expect;
 /// A landscape of hills, crags and caves from the default graph, its finest
 /// cells about a metre.
 const land_json =
-    \\{"Transform":{"position":[0,0,0]},"TerrainVolume":{"size":[2048,320,2048],"seed":7,"max_height":60,"resolution":16,"detail":7}}
+    \\{"Transform":{"position":[0,0,0]},"TerrainVolume":{"size":[2048,320,2048],"seed":7,"max_height":60,"resolution":16,"detail":7,"seamless":false}}
 ;
 
 const frame_count: usize = 600;
@@ -34,7 +36,7 @@ const Flight = struct {
     camera: Entity,
     land: Entity,
 
-    fn init() !Flight {
+    fn init(seamless: bool) !Flight {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -47,6 +49,7 @@ const Flight = struct {
         errdefer session.deinit();
         try session.loadDefaultScene();
         const land = try session.ops().spawn(.{ .name = "Land", .components_json = land_json });
+        session.world.getComponentMut(land, components.TerrainVolume).?.seamless = seamless;
         const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
         return .{ .tmp = tmp, .root = root, .session = session, .camera = camera, .land = land };
     }
@@ -79,7 +82,13 @@ fn msOf(ns: u64) f64 {
 }
 
 test "flight: a camera at 80 m/s over two kilometres of voxel ground" {
-    var flight = try Flight.init();
+    const lands: []const bool = if (builtin.mode == .debug) &.{false} else &.{ false, true };
+    for (lands) |seamless| try fly(seamless);
+}
+
+/// The flight, over a land drawn as one surface or in bands.
+fn fly(seamless: bool) !void {
+    var flight = try Flight.init(seamless);
     defer flight.deinit();
     const session = flight.session;
     const frames: usize = if (builtin.mode == .debug) 90 else frame_count;
@@ -125,13 +134,20 @@ test "flight: a camera at 80 m/s over two kilometres of voxel ground" {
     var total: u64 = 0;
     for (measured) |ns| total += ns;
     std.mem.sort(u64, measured, {}, std.sort.asc(u64));
-    std.debug.print("flight: {d} frames at {d} m/s: worst {d:.2} ms, 99th {d:.2} ms, median {d:.2} ms, mean {d:.2} ms; the view first full after {?d} frames ({d:.1} ms of work), then short of a chunk on {d} frames, {d:.1} chunks short on average; {d} chunks built, {d} visible\n", .{
-        frames,                     speed,
-        msOf(measured[frames - 1]), msOf(measured[frames * 99 / 100]),
-        msOf(measured[frames / 2]), msOf(total / frames),
-        filled_at,                  msOf(filled_ns),
-        short_frames,               @as(f64, @floatFromInt(backlog)) / @as(f64, @floatFromInt(frames)),
-        stats.chunk_builds,         stats.visible,
+    std.debug.print("flight: {s}, {d} frames at {d} m/s: worst {d:.2} ms, 99th {d:.2} ms, median {d:.2} ms, mean {d:.2} ms; the view first full after {?d} frames ({d:.1} ms of work), then short of a chunk on {d} frames, {d:.1} chunks short on average; {d} chunks built, {d} visible\n", .{
+        if (seamless) "one surface" else "in bands",
+        frames,
+        speed,
+        msOf(measured[frames - 1]),
+        msOf(measured[frames * 99 / 100]),
+        msOf(measured[frames / 2]),
+        msOf(total / frames),
+        filled_at,
+        msOf(filled_ns),
+        short_frames,
+        @as(f64, @floatFromInt(backlog)) / @as(f64, @floatFromInt(frames)),
+        stats.chunk_builds,
+        stats.visible,
     });
     try expect(stats.per_level[0] > 0);
     if (builtin.mode != .debug and bench.clockVerdict().trusted) try expect(measured[frames - 1] < 33 * std.time.ns_per_ms);

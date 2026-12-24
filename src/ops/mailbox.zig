@@ -10,6 +10,7 @@
 //! passed, so they survive the hop and belong to the caller as usual.
 const std = @import("std");
 const api = @import("api.zig");
+const old_name = @import("../ecs/old_name.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -58,6 +59,9 @@ pub const Mailbox = struct {
         call: Call,
         done: bool = false,
         next: ?*Request = null,
+        /// Who hears the caller's old names (`ecs/old_name.zig`): the call
+        /// runs on the owner thread, and the caller waits for it.
+        heard: ?*old_name.Heard = null,
     };
 
     /// The vtable methods as data, one variant per `api.Ops.VTable` entry.
@@ -83,6 +87,7 @@ pub const Mailbox = struct {
         screenshot: struct { request: api.ScreenshotRequest, result: api.Error!void = undefined },
         capture: struct { allocator: Allocator, request: api.CaptureRequest, result: api.Error!api.CaptureResult = undefined },
         play_sound: struct { request: api.PlaySoundRequest, result: api.Error!void = undefined },
+        play_cue: struct { allocator: Allocator, request: api.PlayCueRequest, result: api.Error![]u8 = undefined },
         set_variable: struct { request: api.SetVariableRequest, result: api.Error!void = undefined },
         get_variables: struct { allocator: Allocator, result: api.Error![]api.VariableValue = undefined },
         spawn_now: struct { entity: api.Entity, result: api.Error!api.Entity = undefined },
@@ -121,6 +126,7 @@ pub const Mailbox = struct {
         get_strings: struct { allocator: Allocator, result: api.Error![]api.StringEntry = undefined },
         set_string: struct { request: api.SetStringRequest, result: api.Error!void = undefined },
         get_input_map: struct { allocator: Allocator, result: api.Error![]api.InputAction = undefined },
+        get_input_contexts: struct { allocator: Allocator, result: api.Error![]api.InputContextInfo = undefined },
         set_input_map: struct { request: api.SetInputMapRequest, result: api.Error!void = undefined },
         save_game: struct { request: api.SaveGameRequest, result: api.Error!void = undefined },
         load_game: struct { slot: []const u8, result: api.Error!void = undefined },
@@ -132,6 +138,7 @@ pub const Mailbox = struct {
         import_asset: struct { allocator: Allocator, request: api.ImportAssetRequest, result: api.Error!api.ImportResult = undefined },
         list_assets: struct { allocator: Allocator, result: api.Error![]api.AssetSummary = undefined },
         remove_asset: struct { request: api.RemoveAssetRequest, result: api.Error!void = undefined },
+        remove_file: struct { allocator: Allocator, request: api.RemoveFileRequest, result: api.Error!api.RemovedFile = undefined },
         import_assets: struct { allocator: Allocator, request: api.ImportAssetsRequest, result: api.Error!api.ImportAssetsResult = undefined },
         fetch_asset: struct { allocator: Allocator, request: api.FetchAssetRequest, result: api.Error!api.ImportAssetsResult = undefined },
         credit_asset: struct { request: api.CreditAssetRequest, result: api.Error!void = undefined },
@@ -173,7 +180,7 @@ pub const Mailbox = struct {
         write_publish_workflow: struct { allocator: Allocator, request: api.PublishWorkflowRequest, result: api.Error!api.PublishWorkflowResult = undefined },
         write_agent_files: struct { result: api.Error!api.AgentFilesResult = undefined },
         build_native: struct { allocator: Allocator, request: api.NativeBuildRequest, result: api.Error!api.NativeBuildResult = undefined },
-        blender_status: struct { allocator: Allocator, result: api.Error!api.BlenderStatus = undefined },
+        blender_status: struct { allocator: Allocator, request: api.BlenderStatusRequest, result: api.Error!api.BlenderStatus = undefined },
         setup_blender: struct { allocator: Allocator, request: api.BlenderSetupRequest, result: api.Error!api.BlenderSetupResult = undefined },
         blender_run: struct { allocator: Allocator, request: api.BlenderRunRequest, result: api.Error!api.BlenderRunResult = undefined },
         blender_render: struct { allocator: Allocator, request: api.BlenderRenderRequest, result: api.Error!api.BlenderRenderResult = undefined },
@@ -185,6 +192,9 @@ pub const Mailbox = struct {
         inject_input: struct { request: api.InjectInputRequest, result: api.Error!void = undefined },
         rumble: struct { request: api.RumbleRequest, result: api.Error!api.RumbleResult = undefined },
         controllers: struct { allocator: Allocator, request: api.ControllersRequest, result: api.Error!api.ControllersResult = undefined },
+        player_settings: struct { allocator: Allocator, request: api.PlayerSettingsRequest, result: api.Error!api.PlayerSettings = undefined },
+        subtitles: struct { allocator: Allocator, request: api.SubtitlesRequest, result: api.Error!api.Subtitles = undefined },
+        check_colorblind: struct { allocator: Allocator, request: api.ColorblindRequest, result: api.Error!api.ColorblindReport = undefined },
         get_state: struct { allocator: Allocator, request: api.StateRequest, result: api.Error!api.StateResult = undefined },
         events: struct { allocator: Allocator, filter: api.EventFilter, result: api.Error![]api.EventRecord = undefined },
         probe_pixels: struct { request: api.ProbeRequest, result: api.Error!api.ProbeResult = undefined },
@@ -198,12 +208,16 @@ pub const Mailbox = struct {
         get_timings: struct { allocator: Allocator, result: api.Error!api.BenchResult = undefined },
         net_simulate: struct { allocator: Allocator, request: api.NetSimulateRequest, result: api.Error!api.NetSimulateResult = undefined },
         net_status: struct { allocator: Allocator, result: api.Error!api.NetStatus = undefined },
+        judged_shots: struct { allocator: Allocator, request: api.JudgedShotsRequest, result: api.Error![]u8 = undefined },
+        who_is_told: struct { allocator: Allocator, request: api.WhoIsToldRequest, result: api.Error![]u8 = undefined },
         allow_game_network: struct { allocator: Allocator, request: []const u8, result: api.Error!api.GameNetworkAnswer = undefined },
         set_agent_model: struct { allocator: Allocator, request: api.AgentModelRequest, result: api.Error!api.AgentModelChoice = undefined },
         fighter_frames: struct { allocator: Allocator, request: api.FighterFramesRequest, result: api.Error!api.FighterFramesResult = undefined },
         bake_vat: struct { allocator: Allocator, request: api.BakeVatRequest, result: api.Error!api.BakeVatResult = undefined },
         render_asset: struct { allocator: Allocator, request: api.RenderAssetRequest, result: api.Error!api.RenderAssetResult = undefined },
         get_perf: struct { allocator: Allocator, result: api.Error!api.PerfResult = undefined },
+        perf_report: struct { allocator: Allocator, request: api.PerfReportRequest, result: api.Error!api.PerfReport = undefined },
+        memory_report: struct { allocator: Allocator, request: api.MemoryReportRequest, result: api.Error!api.MemoryReport = undefined },
         get_perf_settings: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         set_perf_settings: struct { json: []const u8, result: api.Error!void = undefined },
         get_net_settings: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
@@ -219,6 +233,8 @@ pub const Mailbox = struct {
         fetch_engine: struct { allocator: Allocator, version: []const u8, result: api.Error![]u8 = undefined },
         keep_engine: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         upgrade_project: struct { allocator: Allocator, request: api.UpgradeRequest, result: api.Error![]u8 = undefined },
+        behaviour: struct { allocator: Allocator, request: api.BehaviourRequest, result: api.Error![]u8 = undefined },
+        sample_saves: struct { allocator: Allocator, request: api.SampleSavesRequest, result: api.Error![]u8 = undefined },
         reparent: struct { request: api.ReparentRequest, result: api.Error!void = undefined },
         duplicate: struct { allocator: Allocator, entities: []const api.Entity, result: api.Error![]api.Entity = undefined },
         list_prefabs: struct { allocator: Allocator, result: api.Error![]api.PrefabSummary = undefined },
@@ -242,6 +258,7 @@ pub const Mailbox = struct {
         get_selection: struct { allocator: Allocator, result: api.Error!api.SelectionResult = undefined },
         get_debug_draw: struct { result: api.Error!api.DebugDraw = undefined },
         set_debug_draw: struct { request: api.DebugDrawRequest, result: api.Error!api.DebugDraw = undefined },
+        debug_view: struct { change: ?api.DebugView, result: api.Error!api.DebugView = undefined },
         // Checkpoint history (docs/HISTORY.md). Each result owns an arena made
         // with the caller's allocator, so it survives the hop like every other.
         history: struct { allocator: Allocator, options: api.HistoryOptions, result: api.HistoryError!api.HistoryLog = undefined },
@@ -452,6 +469,7 @@ pub const Mailbox = struct {
         }
         request.done = false;
         request.next = null;
+        request.heard = old_name.listening();
         if (self.tail) |tail| tail.next = request else self.head = request;
         self.tail = request;
         self.pending += 1;
@@ -461,6 +479,8 @@ pub const Mailbox = struct {
     }
 
     fn execute(self: *Mailbox, request: *Request) void {
+        const before = old_name.listen(request.heard);
+        defer _ = old_name.listen(before);
         switch (request.call) {
             .list_entities => |*call| call.result = self.direct.listEntities(call.allocator),
             .get_entity => |*call| call.result = self.direct.getEntity(call.allocator, call.entity),
@@ -483,6 +503,7 @@ pub const Mailbox = struct {
             .screenshot => |*call| call.result = self.direct.screenshot(call.request),
             .capture => |*call| call.result = self.direct.capture(call.allocator, call.request),
             .play_sound => |*call| call.result = self.direct.playSound(call.request),
+            .play_cue => |*call| call.result = self.direct.playCue(call.allocator, call.request),
             .set_variable => |*call| call.result = self.direct.setVariable(call.request),
             .get_variables => |*call| call.result = self.direct.getVariables(call.allocator),
             .spawn_now => |*call| call.result = self.direct.spawnNow(call.entity),
@@ -521,6 +542,7 @@ pub const Mailbox = struct {
             .get_strings => |*call| call.result = self.direct.getStrings(call.allocator),
             .set_string => |*call| call.result = self.direct.setString(call.request),
             .get_input_map => |*call| call.result = self.direct.getInputMap(call.allocator),
+            .get_input_contexts => |*call| call.result = self.direct.getInputContexts(call.allocator),
             .set_input_map => |*call| call.result = self.direct.setInputMap(call.request),
             .save_game => |*call| call.result = self.direct.saveGame(call.request),
             .load_game => |*call| call.result = self.direct.loadGame(call.slot),
@@ -532,6 +554,7 @@ pub const Mailbox = struct {
             .import_asset => |*call| call.result = self.direct.importAsset(call.allocator, call.request),
             .list_assets => |*call| call.result = self.direct.listAssets(call.allocator),
             .remove_asset => |*call| call.result = self.direct.removeAsset(call.request),
+            .remove_file => |*call| call.result = self.direct.removeFile(call.allocator, call.request),
             .import_assets => |*call| call.result = self.direct.importAssets(call.allocator, call.request),
             .fetch_asset => |*call| call.result = self.direct.fetchAsset(call.allocator, call.request),
             .credit_asset => |*call| call.result = self.direct.creditAsset(call.request),
@@ -570,7 +593,7 @@ pub const Mailbox = struct {
             .write_publish_workflow => |*call| call.result = self.direct.writePublishWorkflow(call.allocator, call.request),
             .write_agent_files => |*call| call.result = self.direct.writeAgentFiles(),
             .build_native => |*call| call.result = self.direct.buildNative(call.allocator, call.request),
-            .blender_status => |*call| call.result = self.direct.blenderStatus(call.allocator),
+            .blender_status => |*call| call.result = self.direct.blenderStatusWith(call.allocator, call.request),
             .setup_blender => |*call| call.result = self.direct.setupBlender(call.allocator, call.request),
             .blender_run => |*call| call.result = self.direct.blenderRun(call.allocator, call.request),
             .blender_render => |*call| call.result = self.direct.blenderRender(call.allocator, call.request),
@@ -582,6 +605,9 @@ pub const Mailbox = struct {
             .inject_input => |*call| call.result = self.direct.injectInput(call.request),
             .rumble => |*call| call.result = self.direct.rumble(call.request),
             .controllers => |*call| call.result = self.direct.controllers(call.allocator, call.request),
+            .player_settings => |*call| call.result = self.direct.playerSettings(call.allocator, call.request),
+            .subtitles => |*call| call.result = self.direct.subtitles(call.allocator, call.request),
+            .check_colorblind => |*call| call.result = self.direct.checkColorblind(call.allocator, call.request),
             .get_state => |*call| call.result = self.direct.getState(call.allocator, call.request),
             .events => |*call| call.result = self.direct.events(call.allocator, call.filter),
             .probe_pixels => |*call| call.result = self.direct.probePixels(call.request),
@@ -595,12 +621,16 @@ pub const Mailbox = struct {
             .get_timings => |*call| call.result = self.direct.getTimings(call.allocator),
             .net_simulate => |*call| call.result = self.direct.netSimulate(call.allocator, call.request),
             .net_status => |*call| call.result = self.direct.netStatus(call.allocator),
+            .judged_shots => |*call| call.result = self.direct.judgedShots(call.allocator, call.request),
+            .who_is_told => |*call| call.result = self.direct.whoIsTold(call.allocator, call.request),
             .allow_game_network => |*call| call.result = self.direct.allowGameNetwork(call.allocator, call.request),
             .set_agent_model => |*call| call.result = self.direct.setAgentModel(call.allocator, call.request),
             .fighter_frames => |*call| call.result = self.direct.fighterFrames(call.allocator, call.request),
             .bake_vat => |*call| call.result = self.direct.bakeVat(call.allocator, call.request),
             .render_asset => |*call| call.result = self.direct.renderAsset(call.allocator, call.request),
             .get_perf => |*call| call.result = self.direct.getPerf(call.allocator),
+            .perf_report => |*call| call.result = self.direct.perfReport(call.allocator, call.request),
+            .memory_report => |*call| call.result = self.direct.memoryReport(call.allocator, call.request),
             .get_perf_settings => |*call| call.result = self.direct.getPerfSettings(call.allocator),
             .set_perf_settings => |*call| call.result = self.direct.setPerfSettings(call.json),
             .get_net_settings => |*call| call.result = self.direct.getNetSettings(call.allocator),
@@ -616,6 +646,8 @@ pub const Mailbox = struct {
             .fetch_engine => |*call| call.result = self.direct.fetchEngine(call.allocator, call.version),
             .keep_engine => |*call| call.result = self.direct.keepEngine(call.allocator),
             .upgrade_project => |*call| call.result = self.direct.upgradeProject(call.allocator, call.request),
+            .behaviour => |*call| call.result = self.direct.behaviour(call.allocator, call.request),
+            .sample_saves => |*call| call.result = self.direct.sampleSaves(call.allocator, call.request),
             .reparent => |*call| call.result = self.direct.reparent(call.request),
             .duplicate => |*call| call.result = self.direct.duplicate(call.allocator, call.entities),
             .list_prefabs => |*call| call.result = self.direct.listPrefabs(call.allocator),
@@ -639,6 +671,7 @@ pub const Mailbox = struct {
             .get_selection => |*call| call.result = self.direct.getSelection(call.allocator),
             .get_debug_draw => |*call| call.result = self.direct.getDebugDraw(),
             .set_debug_draw => |*call| call.result = self.direct.setDebugDraw(call.request),
+            .debug_view => |*call| call.result = self.direct.debugView(call.change),
             .history => |*call| call.result = self.direct.history(call.allocator, call.options),
             .plan_rollback => |*call| call.result = self.direct.planRollback(call.allocator, call.id),
             .rollback => |*call| call.result = self.direct.rollback(call.allocator, call.request),
@@ -695,6 +728,7 @@ pub const Mailbox = struct {
         .screenshot = proxyScreenshot,
         .capture = proxyCapture,
         .playSound = proxyPlaySound,
+        .playCue = proxyPlayCue,
         .setVariable = proxySetVariable,
         .getVariables = proxyGetVariables,
         .spawnNow = proxySpawnNow,
@@ -733,6 +767,7 @@ pub const Mailbox = struct {
         .getStrings = proxyGetStrings,
         .setString = proxySetString,
         .getInputMap = proxyGetInputMap,
+        .getInputContexts = proxyGetInputContexts,
         .setInputMap = proxySetInputMap,
         .saveGame = proxySaveGame,
         .loadGame = proxyLoadGame,
@@ -744,6 +779,7 @@ pub const Mailbox = struct {
         .importAsset = proxyImportAsset,
         .listAssets = proxyListAssets,
         .removeAsset = proxyRemoveAsset,
+        .removeFile = proxyRemoveFile,
         .importAssets = proxyImportAssets,
         .fetchAsset = proxyFetchAsset,
         .creditAsset = proxyCreditAsset,
@@ -795,6 +831,9 @@ pub const Mailbox = struct {
         .injectInput = proxyInjectInput,
         .rumble = proxyRumble,
         .controllers = proxyControllers,
+        .playerSettings = proxyPlayerSettings,
+        .subtitles = proxySubtitles,
+        .checkColorblind = proxyCheckColorblind,
         .getState = proxyGetState,
         .events = proxyEvents,
         .probePixels = proxyProbePixels,
@@ -808,12 +847,16 @@ pub const Mailbox = struct {
         .getTimings = proxyGetTimings,
         .netSimulate = proxyNetSimulate,
         .netStatus = proxyNetStatus,
+        .judgedShots = proxyJudgedShots,
+        .whoIsTold = proxyWhoIsTold,
         .allowGameNetwork = proxyAllowGameNetwork,
         .setAgentModel = proxySetAgentModel,
         .fighterFrames = proxyFighterFrames,
         .bakeVat = proxyBakeVat,
         .renderAsset = proxyRenderAsset,
         .getPerf = proxyGetPerf,
+        .perfReport = proxyPerfReport,
+        .memoryReport = proxyMemoryReport,
         .getPerfSettings = proxyGetPerfSettings,
         .setPerfSettings = proxySetPerfSettings,
         .getNetSettings = proxyGetNetSettings,
@@ -829,6 +872,8 @@ pub const Mailbox = struct {
         .fetchEngine = proxyFetchEngine,
         .keepEngine = proxyKeepEngine,
         .upgradeProject = proxyUpgradeProject,
+        .behaviour = proxyBehaviour,
+        .sampleSaves = proxySampleSaves,
         .reparent = proxyReparent,
         .duplicate = proxyDuplicate,
         .listPrefabs = proxyListPrefabs,
@@ -852,6 +897,7 @@ pub const Mailbox = struct {
         .getSelection = proxyGetSelection,
         .getDebugDraw = proxyGetDebugDraw,
         .setDebugDraw = proxySetDebugDraw,
+        .debugView = proxyDebugView,
         .history = proxyHistory,
         .planRollback = proxyPlanRollback,
         .rollback = proxyRollback,
@@ -1013,6 +1059,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .play_sound = .{ .request = play } } };
         from(ctx).submit(&request);
         return request.call.play_sound.result;
+    }
+
+    fn proxyPlayCue(ctx: *anyopaque, allocator: Allocator, play: api.PlayCueRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .play_cue = .{ .allocator = allocator, .request = play } } };
+        from(ctx).submit(&request);
+        return request.call.play_cue.result;
     }
 
     fn proxySetVariable(ctx: *anyopaque, write: api.SetVariableRequest) api.Error!void {
@@ -1237,6 +1289,12 @@ pub const Mailbox = struct {
         return request.call.get_input_map.result;
     }
 
+    fn proxyGetInputContexts(ctx: *anyopaque, allocator: Allocator) api.Error![]api.InputContextInfo {
+        var request = Request{ .call = .{ .get_input_contexts = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.get_input_contexts.result;
+    }
+
     fn proxySetInputMap(ctx: *anyopaque, bind: api.SetInputMapRequest) api.Error!void {
         var request = Request{ .call = .{ .set_input_map = .{ .request = bind } } };
         from(ctx).submit(&request);
@@ -1307,6 +1365,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .remove_asset = .{ .request = remove } } };
         from(ctx).submit(&request);
         return request.call.remove_asset.result;
+    }
+
+    fn proxyRemoveFile(ctx: *anyopaque, allocator: Allocator, remove: api.RemoveFileRequest) api.Error!api.RemovedFile {
+        var request = Request{ .call = .{ .remove_file = .{ .allocator = allocator, .request = remove } } };
+        from(ctx).submit(&request);
+        return request.call.remove_file.result;
     }
 
     fn proxyImportAssets(ctx: *anyopaque, allocator: Allocator, bring: api.ImportAssetsRequest) api.Error!api.ImportAssetsResult {
@@ -1525,8 +1589,8 @@ pub const Mailbox = struct {
         return message.call.build_native.result;
     }
 
-    fn proxyBlenderStatus(ctx: *anyopaque, allocator: Allocator) api.Error!api.BlenderStatus {
-        var message = Request{ .call = .{ .blender_status = .{ .allocator = allocator } } };
+    fn proxyBlenderStatus(ctx: *anyopaque, allocator: Allocator, request: api.BlenderStatusRequest) api.Error!api.BlenderStatus {
+        var message = Request{ .call = .{ .blender_status = .{ .allocator = allocator, .request = request } } };
         from(ctx).submit(&message);
         return message.call.blender_status.result;
     }
@@ -1609,6 +1673,24 @@ pub const Mailbox = struct {
         return request.call.controllers.result;
     }
 
+    fn proxyPlayerSettings(ctx: *anyopaque, allocator: Allocator, asked: api.PlayerSettingsRequest) api.Error!api.PlayerSettings {
+        var request = Request{ .call = .{ .player_settings = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.player_settings.result;
+    }
+
+    fn proxySubtitles(ctx: *anyopaque, allocator: Allocator, asked: api.SubtitlesRequest) api.Error!api.Subtitles {
+        var request = Request{ .call = .{ .subtitles = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.subtitles.result;
+    }
+
+    fn proxyCheckColorblind(ctx: *anyopaque, allocator: Allocator, asked: api.ColorblindRequest) api.Error!api.ColorblindReport {
+        var request = Request{ .call = .{ .check_colorblind = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.check_colorblind.result;
+    }
+
     fn proxyInjectInput(ctx: *anyopaque, inject: api.InjectInputRequest) api.Error!void {
         var request = Request{ .call = .{ .inject_input = .{ .request = inject } } };
         from(ctx).submit(&request);
@@ -1687,6 +1769,18 @@ pub const Mailbox = struct {
         return request.call.net_status.result;
     }
 
+    fn proxyJudgedShots(ctx: *anyopaque, allocator: Allocator, question: api.JudgedShotsRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .judged_shots = .{ .allocator = allocator, .request = question } } };
+        from(ctx).submit(&request);
+        return request.call.judged_shots.result;
+    }
+
+    fn proxyWhoIsTold(ctx: *anyopaque, allocator: Allocator, question: api.WhoIsToldRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .who_is_told = .{ .allocator = allocator, .request = question } } };
+        from(ctx).submit(&request);
+        return request.call.who_is_told.result;
+    }
+
     fn proxyAllowGameNetwork(ctx: *anyopaque, allocator: Allocator, request_text: []const u8) api.Error!api.GameNetworkAnswer {
         var request = Request{ .call = .{ .allow_game_network = .{ .allocator = allocator, .request = request_text } } };
         from(ctx).submit(&request);
@@ -1721,6 +1815,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .render_asset = .{ .allocator = allocator, .request = request_value } } };
         from(ctx).submit(&request);
         return request.call.render_asset.result;
+    }
+
+    fn proxyPerfReport(ctx: *anyopaque, allocator: Allocator, request_value: api.PerfReportRequest) api.Error!api.PerfReport {
+        var request = Request{ .call = .{ .perf_report = .{ .allocator = allocator, .request = request_value } } };
+        from(ctx).submit(&request);
+        return request.call.perf_report.result;
+    }
+
+    fn proxyMemoryReport(ctx: *anyopaque, allocator: Allocator, request_value: api.MemoryReportRequest) api.Error!api.MemoryReport {
+        var request = Request{ .call = .{ .memory_report = .{ .allocator = allocator, .request = request_value } } };
+        from(ctx).submit(&request);
+        return request.call.memory_report.result;
     }
 
     fn proxyGetPerf(ctx: *anyopaque, allocator: Allocator) api.Error!api.PerfResult {
@@ -1817,6 +1923,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .upgrade_project = .{ .allocator = allocator, .request = upgrade } } };
         from(ctx).submit(&request);
         return request.call.upgrade_project.result;
+    }
+
+    fn proxyBehaviour(ctx: *anyopaque, allocator: Allocator, asked: api.BehaviourRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .behaviour = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.behaviour.result;
+    }
+
+    fn proxySampleSaves(ctx: *anyopaque, allocator: Allocator, asked: api.SampleSavesRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .sample_saves = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.sample_saves.result;
     }
 
     fn proxyReparent(ctx: *anyopaque, move: api.ReparentRequest) api.Error!void {
@@ -1955,6 +2073,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .set_debug_draw = .{ .request = change } } };
         from(ctx).submit(&request);
         return request.call.set_debug_draw.result;
+    }
+
+    fn proxyDebugView(ctx: *anyopaque, change: ?api.DebugView) api.Error!api.DebugView {
+        var request = Request{ .call = .{ .debug_view = .{ .change = change } } };
+        from(ctx).submit(&request);
+        return request.call.debug_view.result;
     }
 
     // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────────

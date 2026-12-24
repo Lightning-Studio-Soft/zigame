@@ -24,8 +24,8 @@ const harness_mod = @import("pane_test_harness.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
-const headless = @import("../gpu/headless.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
+const Shell = @import("shell.zig").Shell;
 
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = session_mod.AgentSession;
@@ -43,6 +43,7 @@ const column_width: f32 = 560;
 const column_height: f32 = 640;
 
 const claude_index = @backingInt(agent_mod.Provider.claude);
+const antigravity_index = @backingInt(agent_mod.Provider.antigravity);
 
 /// A live chat pane over an `AgentSession` that found no CLI, whose
 /// rediscovery looks only in `bin` (empty until a test puts a stand-in there).
@@ -276,6 +277,69 @@ fn writeStandIn(fixture: *Fixture) !void {
     try bin.setFilePermissions(std.testing.io, "claude", @fromBackingInt(@intCast(0o755)), .{});
 }
 
+/// **A stand-in `agy`** in the scratch PATH, with the words of Antigravity CLI
+/// 1.6.3 where no browser can start: `login --status` and `login`, which waits
+/// for a code, both on stderr. Anything else idles on stdin.
+fn writeAntigravityStandIn(fixture: *Fixture) !void {
+    const marker = try std.fs.path.join(allocator, &.{ fixture.dir_path, "signed-in" });
+    defer allocator.free(marker);
+    var bin = try std.Io.Dir.cwd().openDir(std.testing.io, fixture.bin_path, .{});
+    defer bin.close(std.testing.io);
+    if (is_windows) {
+        const script = try std.fmt.allocPrint(allocator,
+            \\$marker = '{s}'
+            \\if ($args.Count -ge 1 -and $args[0] -eq 'login') {{
+            \\  if ($args.Count -ge 2 -and $args[1] -eq '--status') {{
+            \\    if (Test-Path $marker) {{ exit 0 }}
+            \\    [Console]::Error.WriteLine('Error: not signed in; run ''antigravity login'' to sign in'); exit 1
+            \\  }}
+            \\  [Console]::Error.WriteLine('Open this URL in a browser to sign in with Google:')
+            \\  [Console]::Error.WriteLine('')
+            \\  [Console]::Error.WriteLine('  {s}')
+            \\  [Console]::Error.WriteLine('')
+            \\  [Console]::Error.WriteLine('Paste the authorization code (or full callback URL) and press Enter:')
+            \\  [Console]::Error.Flush()
+            \\  $code = [Console]::In.ReadLine()
+            \\  if ($code -eq '{s}') {{ Set-Content -Path $marker -Value 'ok'; exit 0 }}
+            \\  [Console]::Error.WriteLine('Error: login cancelled: no authorization code was entered')
+            \\  exit 1
+            \\}}
+            \\if ($args.Count -ge 1 -and $args[0] -eq '--version') {{ [Console]::Out.WriteLine('1.6.3'); exit 0 }}
+            \\while ([Console]::In.ReadLine() -ne $null) {{ }}
+            \\
+        , .{ marker, stand_in_google_link, stand_in_code });
+        defer allocator.free(script);
+        try bin.writeFile(std.testing.io, .{ .sub_path = "agy.ps1", .data = script });
+        try bin.writeFile(std.testing.io, .{ .sub_path = "agy.cmd", .data = "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0agy.ps1\" %*\r\n" });
+        return;
+    }
+    const script = try std.fmt.allocPrint(allocator,
+        \\#!/bin/sh
+        \\marker='{s}'
+        \\if [ "$1" = login ]; then
+        \\  if [ "$2" = --status ]; then
+        \\    if [ -f "$marker" ]; then exit 0; fi
+        \\    echo "Error: not signed in; run 'antigravity login' to sign in" >&2
+        \\    exit 1
+        \\  fi
+        \\  printf 'Open this URL in a browser to sign in with Google:\n\n  %s\n\n' '{s}' >&2
+        \\  echo 'Paste the authorization code (or full callback URL) and press Enter:' >&2
+        \\  read code
+        \\  if [ "$code" = '{s}' ]; then echo ok > "$marker"; exit 0; fi
+        \\  echo 'Error: login cancelled: no authorization code was entered' >&2
+        \\  exit 1
+        \\fi
+        \\if [ "$1" = --version ]; then echo 1.6.3; exit 0; fi
+        \\while read l; do :; done
+        \\
+    , .{ marker, stand_in_google_link, stand_in_code });
+    defer allocator.free(script);
+    try bin.writeFile(std.testing.io, .{ .sub_path = "agy", .data = script });
+    try bin.setFilePermissions(std.testing.io, "agy", @fromBackingInt(@intCast(0o755)), .{});
+}
+
+const stand_in_google_link = "https://accounts.google.com/o/oauth2/auth?client_id=zigame-stand-in&response_type=code&scope=openid";
+
 fn openHarness(scale: f32) !Harness {
     var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(column_width * scale)), @intFromFloat(@round(column_height * scale)));
     harness.scale = scale;
@@ -299,7 +363,7 @@ fn tabIntoTranscript(fixture: *Fixture, harness: *Harness) !void {
 
 /// The pane as a PNG in `.zig-cache/ui-review/`, for a person to look at.
 fn writeReview(harness: *Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -330,6 +394,28 @@ fn expectLintClean(fixture: *Fixture, harness: *Harness, label: []const u8) !voi
 fn installFinished(fixture: *Fixture) bool {
     const card = fixture.console(.install) orelse return false;
     return card.handled_exit;
+}
+
+test "the setup card opens at its title, with Claude Code's Install in view" {
+    // A chat opens at its end, and so did this card, taller than the chat: in a
+    // window of 1280 x 720 its title and the first CLI's name were out of view.
+    for (scales) |scale| {
+        var harness = try openHarness(scale);
+        defer harness.deinit();
+        var fixture = try Fixture.create();
+        defer fixture.destroy();
+        try harness.settle(fixture, 12);
+        // The chat goes back to its end by itself when it is there: not here.
+        fixture.ctx.now += 5;
+        try harness.settle(fixture, 6);
+        const list = &fixture.pane.scroll_info;
+        try expect(list.virtual_size.h > list.viewport.h + 20);
+        if (fixture.pane.scroll.wrote != 0) {
+            std.debug.print("@{d}: the card opens {d:.0} px under its title\n", .{ scale, fixture.pane.scroll.wrote });
+            return error.TitleOutOfView;
+        }
+        try expect(try fixture.onScreen(&harness, chat_pane.setup_install_tags[claude_index]));
+    }
 }
 
 test "arming Install keeps a scrolled-up chat where it is: Confirm install stays on screen and a second click installs" {
@@ -405,6 +491,7 @@ test "after Install finds the CLI, the card stays with Sign in and Check again, 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         try harness.settle(fixture, 6);
@@ -488,6 +575,7 @@ test "a sign-in whose browser never opens: the whole link with Open and Copy lin
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         // Open link and Copy link reach this, never the desktop's browser or
@@ -566,6 +654,74 @@ test "a sign-in whose browser never opens: the whole link with Open and Copy lin
     }
 }
 
+fn googleLinkCaptured(fixture: *Fixture) bool {
+    const card = fixture.console(.sign_in) orelse return false;
+    if (card.process.snapshotStatus().status != .running) return true;
+    var buffer: [512]u8 = undefined;
+    return card.process.linkText(&buffer).len > 0;
+}
+
+test "Antigravity CLI is installed, signed in with the browser's code and started from the card alone" {
+    for (scales) |scale| {
+        var harness = try openHarness(scale);
+        defer harness.deinit();
+        harness.drawn = true;
+        var fixture = try Fixture.create();
+        defer fixture.destroy();
+        try fixture.agent.switchProvider(.antigravity);
+        var recorder: chat_pane.LinkRecorder = .{};
+        fixture.pane.link_recorder = &recorder;
+        try harness.settle(fixture, 6);
+        const install = chat_pane.setup_install_tags[antigravity_index];
+        const sign_in = chat_pane.setup_sign_in_tags[antigravity_index];
+        try fixture.scrollTo(&harness, install, 60);
+        try writeReview(&harness, if (scale == 1) "setup-antigravity-100.png" else "setup-antigravity-175.png");
+
+        // Its installer needs no npm: the second click runs it at once.
+        try writeAntigravityStandIn(fixture);
+        try fixture.clickTag(&harness, install);
+        try expectLintClean(fixture, &harness, "armed Antigravity install");
+        try fixture.clickTag(&harness, install);
+        try expect(noteWith(fixture, "looking for npm") == null);
+        try fixture.waitFor(&harness, "the fake install to exit", installFinished);
+        try fixture.waitFor(&harness, "the check after the install", probeIdle);
+        try harness.settle(fixture, 4);
+        try expect(noteWith(fixture, "Antigravity CLI installed.") != null);
+        try expectEqual(@as(?agent_mod.discover.SignInStatus, .signed_out), fixture.pane.sign_in_status[antigravity_index]);
+
+        try fixture.scrollTo(&harness, sign_in, 60);
+        try fixture.clickTag(&harness, sign_in);
+        try fixture.clickTag(&harness, sign_in);
+        const card = fixture.console(.sign_in) orelse return error.NoSignInCard;
+        try expect(std.mem.indexOf(u8, card.process.commandText(), "agy login") != null);
+        try fixture.waitFor(&harness, "the sign-in's link", googleLinkCaptured);
+        try harness.settle(fixture, 6);
+        try fixture.clickTag(&harness, chat_pane.console_open_link_tag);
+        try std.testing.expectEqualStrings(stand_in_google_link, recorder.opened());
+        try expectLintClean(fixture, &harness, "Antigravity's sign-in waiting for a code");
+
+        try fixture.clickTag(&harness, chat_pane.console_code_tag);
+        try harness.open();
+        try harness.typeText(stand_in_code);
+        fixture.draw();
+        try harness.close();
+        try harness.settle(fixture, 1);
+        try fixture.clickTag(&harness, chat_pane.console_send_tag);
+        try fixture.waitFor(&harness, "the sign-in to finish", signInExited);
+        try fixture.waitFor(&harness, "the status after the sign-in", probeIdle);
+        try harness.settle(fixture, 4);
+        try expectEqual(@as(?agent_mod.discover.SignInStatus, .signed_in), fixture.pane.sign_in_status[antigravity_index]);
+        try expect(noteWith(fixture, "Signed in. Click Check again.") != null);
+
+        try fixture.scrollTo(&harness, chat_pane.setup_check_again_tag, 60);
+        try fixture.clickTag(&harness, chat_pane.setup_check_again_tag);
+        try fixture.waitFor(&harness, "Check again's status check", probeIdle);
+        try harness.settle(fixture, 4);
+        try expect(!fixture.pane.setup_open);
+        try expect(fixture.agent.isRunning());
+    }
+}
+
 /// Pixels that differ between two readbacks OUTSIDE `keep` (physical), past a
 /// small tolerance per channel.
 fn differOutside(before: []const u8, after: []const u8, width: u32, keep: dvui.Rect.Physical) usize {
@@ -595,6 +751,7 @@ test "the keyboard's focus ring stays inside the list: a focused button scrolled
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         harness.fixed_clock = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
@@ -646,14 +803,14 @@ test "the keyboard's focus ring stays inside the list: a focused button scrolled
         list_rect = (dvui.tagGet(chat_pane.messages_tag) orelse return error.NoList).rect;
         fixture.draw();
         try harness.close();
-        const focused = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const focused = try harness.readback(allocator);
         defer allocator.free(focused);
         try harness.open();
         dvui.focusWidget(null, null, null);
         fixture.draw();
         try harness.close();
         try harness.settle(fixture, 3);
-        const unfocused = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const unfocused = try harness.readback(allocator);
         defer allocator.free(unfocused);
 
         const outside = differOutside(focused, unfocused, harness.width, list_rect);
@@ -679,25 +836,27 @@ fn showsText(fixture: *Fixture, harness: *Harness, needle: []const u8, whole: bo
     return false;
 }
 
-test "the setup card names each CLI as the header does, and says it needs an account and spends the person's plan or credits" {
+test "the setup card names each CLI as the header does, and says what account it needs and what the work spends" {
     // The first-hour walk (2026-12-05, F5): the rows read "claude" and
     // "codex" under a header whose pills say "Claude" and "Codex", and
     // nothing said a newcomer needs an account, or that the agent's work is
-    // paid from their plan or their API credits.
+    // paid from their plan or their API credits. Which account, as each maker
+    // has it: a free Claude account is not enough, a free ChatGPT one is, and
+    // Gemini CLI takes no personal Google account.
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
         var fixture = try Fixture.create();
         defer fixture.destroy();
         try harness.settle(fixture, 6);
-        for ([_][]const u8{ "Claude Code", "Codex" }) |name| {
+        for ([_][]const u8{ "Claude Code", "Codex", "Gemini CLI", "Antigravity CLI" }) |name| {
             if (!try showsText(fixture, &harness, name, true)) {
                 std.debug.print("@{d}: the card has no row named \"{s}\"\n", .{ scale, name });
                 return error.NameNotShown;
             }
         }
         for ([_][]const u8{ "claude", "codex" }) |name| try expect(!try showsText(fixture, &harness, name, true));
-        for ([_][]const u8{ "Needs a Claude account or an Anthropic API key", "Needs a ChatGPT account or an OpenAI API key", "your plan or API credits" }) |needle| {
+        for ([_][]const u8{ "Needs a paid Claude plan or an Anthropic API key", "Works with a ChatGPT account, a free one too", "your plan or API credits", "Needs a paid Gemini API key", "Google closed it to personal accounts", "Works with a personal Google account, a free one too" }) |needle| {
             if (!try showsText(fixture, &harness, needle, false)) {
                 std.debug.print("@{d}: the card does not say \"{s}\"\n", .{ scale, needle });
                 return error.AccountNotSaid;
@@ -705,6 +864,47 @@ test "the setup card names each CLI as the header does, and says it needs an acc
         }
         try expectLintClean(fixture, &harness, "names and accounts");
     }
+}
+
+test "the setup card says when the agy on this computer is another program" {
+    for (scales) |scale| {
+        var harness = try openHarness(scale);
+        defer harness.deinit();
+        var fixture = try Fixture.create();
+        defer fixture.destroy();
+        const found = &fixture.agent.discoveries[@backingInt(agent_mod.Provider.antigravity)];
+        const needle = "Another program is called agy here";
+        try harness.settle(fixture, 6);
+        try expect(!try showsText(fixture, &harness, needle, false));
+        found.other_program = try allocator.dupe(u8, "/opt/some-editor/bin/agy");
+        try harness.settle(fixture, 6);
+        try expect(try showsText(fixture, &harness, needle, false));
+        try expectLintClean(fixture, &harness, "another agy");
+    }
+}
+
+test "what each Install runs is said whole before the click that runs it" {
+    // The narrowest chat, too: the longest command is wider than that.
+    for (scales) |scale| for ([_]f32{ column_width, Shell.chat_min_width }) |width| {
+        // Tall enough to show every row at once.
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(1500 * scale)));
+        defer harness.deinit();
+        harness.scale = scale;
+        var fixture = try Fixture.create();
+        defer fixture.destroy();
+        // The real commands' words. ⚠ Armed by hand: with the fake install off
+        // a click on one of these buttons would run its installer.
+        fixture.pane.force_fake_install = false;
+        for (&fixture.pane.install_armed_until) |*until| until.* = fixture.ctx.now + chat_pane.confirm_window_seconds;
+        try harness.settle(fixture, 6);
+        for (agent_mod.api.offered_providers) |provider| {
+            var buffer: [192]u8 = undefined;
+            const line = try std.fmt.bufPrint(&buffer, "This runs `{s}` on your machine.", .{agent_mod.discover.installHint(provider)});
+            errdefer std.debug.print("{d} px @{d}: not on the card: {s}\n", .{ width, scale, line });
+            try expect(try showsText(fixture, &harness, line, true));
+        }
+        try expectLintClean(fixture, &harness, if (width == column_width) "every Install armed" else "every Install armed, narrow");
+    };
 }
 
 test "while a found CLI is not signed in, the strip under the chat leaves Sign in to the card, and the setup notes are not below the example chips" {

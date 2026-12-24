@@ -32,6 +32,7 @@
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
+const formats = @import("../project/formats.zig");
 const Nearest = @import("../util/nearest_name.zig").Nearest;
 
 const FieldDescriptor = component_meta.FieldDescriptor;
@@ -334,8 +335,14 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8, out: *Machine, diag
         diag.set("expected a JSON object with parameters, states, transitions and events", .{});
         return error.InvalidJson;
     }
+    const document = formats.today(parsed.arena.allocator(), .machine, parsed.value) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        var words: [256]u8 = undefined;
+        diag.set("{s}", .{formats.why(&words, .machine, parsed.value, err)});
+        return error.InvalidJson;
+    };
     out.* = .{};
-    serialization.applyComponentJsonDiag(&meta, @ptrCast(out), parsed.value, &diag.inner) catch |err| switch (err) {
+    serialization.applyComponentJsonDiag(&meta, @ptrCast(out), document, &diag.inner) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidField,
     };
@@ -344,7 +351,7 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8, out: *Machine, diag
 /// A machine as its file, every key in the description's order. Caller frees.
 pub fn encode(allocator: std.mem.Allocator, machine: *const Machine) error{OutOfMemory}![]u8 {
     var copy = machine.*;
-    return serialization.componentToJson(allocator, &meta, @ptrCast(&copy));
+    return formats.stamp(allocator, .machine, try serialization.componentToJson(allocator, &meta, @ptrCast(&copy)));
 }
 
 test {

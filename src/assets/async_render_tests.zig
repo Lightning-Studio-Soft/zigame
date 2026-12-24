@@ -38,6 +38,8 @@ const SlowDisk = struct {
     started: std.atomic.Value(u32) = .init(0),
     completed: std.atomic.Value(u32) = .init(0),
     delay_ms: u32 = 0,
+    /// What a read that was held still takes once the disk is open.
+    rest_ms: u32 = 0,
 
     /// Open from the start, every read `ms` long.
     fn slow(ms: u32) SlowDisk {
@@ -61,6 +63,7 @@ const SlowDisk = struct {
             _ = patience.due();
             std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         }
+        if (self.rest_ms > 0) std.Io.sleep(io, .fromMilliseconds(self.rest_ms), .awake) catch {};
         defer _ = self.completed.fetchAdd(1, .acq_rel);
         return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limit));
     }
@@ -279,6 +282,48 @@ test "a placeholder has the model's measured bounds when they are known, a unit 
     disk.open();
 }
 
+test "a model something is making draws a plain box of its size and is no missing file, then the model once it is there" {
+    const device = try headless.sharedDevice();
+    var project = try Project.init();
+    defer project.deinit();
+    var world = try sunWorld();
+    defer world.deinit();
+    _ = try addModel(&world, "assets/post.glb", "red");
+    // Both ways of loading: the editor's, and a picture's.
+    for ([_]bool{ true, false }) |in_background| {
+        project.tmp.dir.deleteFile(std.testing.io, "assets/post.glb") catch {};
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(project.root());
+        if (in_background) renderer.setAssetLoading(.background);
+        var target = try world_renderer.ColorTarget.create(device.device, size, size);
+        defer target.deinit();
+
+        // Nothing is on disk. (The suite fails on an error logged about it.)
+        renderer.expectAsset("assets/post.glb", .{ .min = .{ -0.15, -1, -0.15 }, .max = .{ 0.15, 1, 0.15 } });
+        const early = try frame(device, &renderer, &world, &target);
+        defer allocator.free(early);
+        try std.testing.expect(renderer.assets.isPending("assets/post.glb"));
+        const box = silhouetteOf(early);
+        try std.testing.expect(box.drawn > 0);
+        try std.testing.expect(isGrey(box.mean));
+        try std.testing.expect(box.height > box.width * 2);
+
+        // Made: the file is there and the renderer is told.
+        const cube = try fixtures.cubeGlb(allocator);
+        defer allocator.free(cube);
+        try project.write("assets/post.glb", cube);
+        renderer.invalidateAsset("assets/post.glb");
+        try renderer.render(&world, camera.camera(), &target, 0);
+        try renderUntilLoaded(&renderer, &world, &target);
+        const late = try frame(device, &renderer, &world, &target);
+        defer allocator.free(late);
+        const model = silhouetteOf(late);
+        try std.testing.expect(model.mean[0] > model.mean[1] + 40);
+        try std.testing.expect(model.height < model.width * 2);
+    }
+}
+
 test "no frame waits on a slow file: models, textures, a tile map and a material file all load behind the frames" {
     const device = try headless.sharedDevice();
     var project = try Project.init();
@@ -355,6 +400,111 @@ test "a readback on a background renderer resolves every asset first" {
     const expected = try synchronousPicture(device, project.root(), &world);
     defer allocator.free(expected);
     try reference_picture.expectSame(expected, shot);
+}
+
+/// A file that is new, edited or gone while a live preview draws what wears it.
+const Edit = struct {
+    file: []const u8,
+    mesh: []const u8 = "cube",
+    material: []const u8 = "",
+    /// What the preview had loaded of it, and what is in it now.
+    before: ?[]const u8,
+    now: ?[]const u8,
+
+    /// A screenshot taken while the file is still being read is the picture of a
+    /// renderer that loads it first. With `outlined`, a second mesh wears it that
+    /// is collected anew in every frame, where the first one's draw is kept.
+    fn expectInScreenshot(self: *const Edit, outlined: bool) !void {
+        const device = try headless.sharedDevice();
+        var project = try Project.init();
+        defer project.deinit();
+        var disk = SlowDisk{ .opened = .init(true), .rest_ms = 60 };
+        var world = try sunWorld();
+        defer world.deinit();
+        _ = try addModel(&world, self.mesh, self.material);
+        if (outlined) {
+            const beside = try addModel(&world, self.mesh, self.material);
+            try world.setComponent(beside, Transform, Transform.ident.translate(math.vec3(-1.2, 0, 0)));
+            try world.setComponent(beside, components.Outline, .{});
+        }
+
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        defer disk.open();
+        renderer.setAssetRoot(project.root());
+        renderer.assets.reader = disk.reader();
+        renderer.setAssetLoading(.background);
+        var target = try world_renderer.ColorTarget.create(device.device, size, size);
+        defer target.deinit();
+        if (self.before) |bytes| {
+            try project.write(self.file, bytes);
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try renderUntilLoaded(&renderer, &world, &target);
+        }
+        disk.opened.store(false, .release);
+        if (self.now) |bytes| try project.write(self.file, bytes) else if (self.before != null) try project.tmp.dir.deleteFile(std.testing.io, self.file);
+        renderer.invalidateAsset(self.file);
+        for (0..2) |_| try renderer.render(&world, camera.camera(), &target, 0);
+        try std.testing.expect(renderer.assets.isPending(self.file));
+
+        disk.open();
+        const shot = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), size, size, 0, null);
+        defer allocator.free(shot);
+        const expected = try synchronousPicture(device, project.root(), &world);
+        defer allocator.free(expected);
+        errdefer std.debug.print("\n[screenshot] {s}, outlined {}\n", .{ self.file, outlined });
+        try reference_picture.expectSame(expected, shot);
+        try std.testing.expectEqual(@as(usize, 0), renderer.assets.pendingCount());
+        // The next live frame goes on from there.
+        const after = try frame(device, &renderer, &world, &target);
+        defer allocator.free(after);
+        try reference_picture.expectSame(expected, after);
+    }
+};
+
+/// One colour, as a picture file.
+fn paint(arena: std.mem.Allocator, color: [4]u8) ![]const u8 {
+    return fixtures.checkerPng(arena, 2, 4, color, color);
+}
+
+test "a screenshot waits for a file that nothing asks for any more, for its draws are kept" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const white = try paint(arena.allocator(), .{ 255, 255, 255, 255 });
+    const blue = try paint(arena.allocator(), .{ 30, 60, 255, 255 });
+    const small = try fixtures.boxGlb(arena.allocator(), .{ 0.3, 0.3, 0.3 });
+    const large = try fixtures.boxGlb(arena.allocator(), .{ 1, 1, 1 });
+    for ([_]Edit{
+        .{ .file = "assets/new.png", .material = "assets/new.png", .before = null, .now = blue },
+        .{ .file = "assets/paint.png", .material = "assets/paint.png", .before = white, .now = blue },
+        .{ .file = "assets/materials/clay.json", .material = "assets/materials/clay.json", .before = "{\"base_color\": [1, 1, 1, 1]}", .now = "{\"base_color\": [1, 0, 0, 1]}" },
+        .{ .file = "assets/box.glb", .mesh = "assets/box.glb", .material = "red", .before = small, .now = large },
+    }) |edit| try edit.expectInScreenshot(false);
+}
+
+test "a file that lands in the middle of a screenshot is not taken from the draws that name it" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const small = try fixtures.boxGlb(arena.allocator(), .{ 0.3, 0.3, 0.3 });
+    const large = try fixtures.boxGlb(arena.allocator(), .{ 1, 1, 1 });
+    const white = try paint(arena.allocator(), .{ 255, 255, 255, 255 });
+    const blue = try paint(arena.allocator(), .{ 30, 60, 255, 255 });
+    for ([_]Edit{
+        .{ .file = "assets/box.glb", .mesh = "assets/box.glb", .material = "red", .before = small, .now = large },
+        .{ .file = "assets/paint.png", .material = "assets/paint.png", .before = white, .now = blue },
+    }) |edit| try edit.expectInScreenshot(true);
+}
+
+test "a file that is broken or gone holds no screenshot up, and is drawn as one that never was" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const box = try fixtures.boxGlb(arena.allocator(), .{ 1, 1, 1 });
+    const blue = try paint(arena.allocator(), .{ 30, 60, 255, 255 });
+    for ([_]?[]const u8{ "neither of them", null }) |now| for ([_]Edit{
+        .{ .file = "assets/box.glb", .mesh = "assets/box.glb", .material = "red", .before = box, .now = now },
+        .{ .file = "assets/paint.png", .material = "assets/paint.png", .before = blue, .now = now },
+        .{ .file = "assets/materials/clay.json", .material = "assets/materials/clay.json", .before = "{\"base_color\": [1, 0, 0, 1]}", .now = now },
+    }) |edit| try edit.expectInScreenshot(true);
 }
 
 test "a hot reload in the background keeps drawing the old picture until the new one lands" {

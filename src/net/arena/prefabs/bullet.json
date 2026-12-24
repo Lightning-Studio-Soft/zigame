@@ -1,0 +1,22 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Bullet",
+      "parent": null,
+      "components": {
+        "Transform": { "scale": [0.2, 0.2, 0.2] },
+        "MeshRenderer": { "mesh": "sphere", "material": "white" },
+        "Projectile": {
+          "speed": 20,
+          "lifetime": 0.9,
+          "damage": 25,
+          "radius": 0.25,
+          "reactions": [{ "on": "hit", "do": "cue", "target": "spark" }]
+        },
+        "Replicated": {}
+      }
+    }
+  ]
+}

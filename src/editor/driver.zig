@@ -282,8 +282,8 @@ pub const Driver = struct {
             .editor_status => {
                 try driver_chat.status(out, chat);
                 try out.print("frames: {d} drawn and {d} loop turns in the last second\n", .{ self.presented_per_second, self.frames_per_second });
-                if (self.tour) |tour| if (tour.isOpen()) {
-                    try out.print("tour: the first-run tour is open over the window (step {d} of {d}); editor_dismiss closes it, as Esc does\n", .{ tour.position(), tour_mod.Step.count });
+                if (self.tour) |tour| if (tour.isShown()) {
+                    try out.print("tour: the first-run tour is open over the window (step {d} of {d}); editor_dismiss closes it, as Esc does\n", .{ tour.position(), tour.count() });
                 };
                 return .done;
             },
@@ -299,7 +299,7 @@ pub const Driver = struct {
                 // The bubble's close button and Esc call this same function,
                 // and the shell remembers it as seen (`tour.remember`).
                 const tour = self.tour orelse return refuse(out, "nothing to close: this editor has no tour");
-                if (!tour.isOpen()) return refuse(out, "nothing to close: the tour is not open");
+                if (!tour.isShown()) return refuse(out, "nothing to close: the tour is not open");
                 tour.dismiss();
                 try out.writeAll("closed the first-run tour, as Esc does\n");
                 return .done;

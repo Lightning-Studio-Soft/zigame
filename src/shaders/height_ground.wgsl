@@ -267,15 +267,19 @@ fn shade_ground(in: VertexOut) -> Shaded {
     // Every derivative first, in uniform control flow: the reads below take
     // theirs from these.
     let place = (uv - vec2<f32>(0.5)) * size;
-    let duv_x = dpdx(uv);
-    let duv_y = dpdy(uv);
-    let d_x = duv_x * size;
-    let d_y = duv_y * size;
+    let duv_dx = dpdx(uv);
+    let duv_dy = dpdy(uv);
     var maps: Maps;
     maps.dp_dx = dpdx(in.world_position);
     maps.dp_dy = dpdy(in.world_position);
-    maps.duv_dx = d_x;
-    maps.duv_dy = d_y;
+    maps.duv_dx = duv_dx * size;
+    maps.duv_dy = duv_dy * size;
+    // What the textures are read with: as sharp as the screen, however large
+    // the scene is drawn.
+    let duv_x = duv_dx * scene.gradient_scale;
+    let duv_y = duv_dy * scene.gradient_scale;
+    let d_x = duv_x * size;
+    let d_y = duv_y * size;
 
     let slope = degrees(acos(clamp(facing, -1.0, 1.0)));
     let height = dot(ground.local_y, point);
@@ -368,11 +372,14 @@ fn fs_ground(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
         if (shaded.fog > 0.0) {
             color = mix(color, env.fog_color.rgb, shaded.fog);
         }
-        color = aces_filmic(color);
-    } else if (shaded.fog > 0.0) {
-        color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        color = aces_filmic(air_over(color, in.world_position));
+    } else {
+        if (shaded.fog > 0.0) {
+            color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        }
+        color = air_over_shown(color, in.world_position);
     }
-    return vec4<f32>(pow(saturate(color), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), shaded.alpha);
 }
 
 @fragment
@@ -382,8 +389,9 @@ fn fs_ground_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_ground(surf);
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

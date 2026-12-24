@@ -14,6 +14,7 @@ const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
+const letters = @import("../util/letters.zig");
 const variables = @import("variables.zig");
 const ui_common = @import("ui_common.zig");
 
@@ -99,9 +100,9 @@ pub const Label = struct {
     visible: bool = true,
     /// **A name tag, not a HUD line.** On, the label is placed over the
     /// entity's own position in the world instead of being pinned to a corner
-    /// of the screen: it follows what it names, is clamped to the frame rather
-    /// than drawn outside it, and is skipped when it is behind the camera
-    /// (`src/ui/world_label.zig`). `anchor` is then ignored and `offset` still
+    /// of the screen: it follows what it names, the point it sits on is held
+    /// to the frame (`keep_inside` holds the whole line), and it is skipped
+    /// when it is behind the camera (`src/ui/world_label.zig`). `anchor` is then ignored and `offset` still
     /// nudges it in pixels.
     world: bool = false,
     /// Where the tag sits relative to the entity, in metres: the default is a
@@ -111,6 +112,9 @@ pub const Label = struct {
     max_distance: f32 = 0,
     /// When true, a world label outside the viewport is hidden instead of clamped to the edge.
     hide_offscreen: bool = false,
+    /// On, the whole line stays inside the picture: near an edge it slides in,
+    /// with its outline and shadow, instead of being cut (`hud.corner`).
+    keep_inside: bool = false,
     /// `sans` (the default, and what an empty name means), `mono`, or the name
     /// of a project font from `project.json`'s `fonts` map. A name the project
     /// does not have falls back to the sans face and says so once.
@@ -137,14 +141,11 @@ pub const Label = struct {
     /// Runtime only: whether `display` holds a substituted line.
     resolved: bool = false,
 
-    /// Set the text (truncated at 255 bytes, NUL-terminated). A pending
-    /// substitution is dropped: the new text is the truth until the next tick
-    /// resolves it again.
+    /// Set the text (the whole letters of its first 255 bytes,
+    /// NUL-terminated). A pending substitution is dropped: the new text is the
+    /// truth until the next tick resolves it again.
     pub fn setText(self: *Label, text: []const u8) void {
-        const copy_len = @min(text.len, max_text_len);
-        @memcpy(self.text[0..copy_len], text[0..copy_len]);
-        self.text[copy_len] = 0;
-        self.text_len = @intCast(copy_len);
+        ui_common.setString(&self.text, &self.text_len, text);
         self.clearResolved();
     }
 
@@ -164,10 +165,7 @@ pub const Label = struct {
 
     /// Record the substituted line (`labels.resolve`).
     pub fn setResolved(self: *Label, text: []const u8) void {
-        const copy_len = @min(text.len, max_text_len);
-        @memcpy(self.display[0..copy_len], text[0..copy_len]);
-        self.display[copy_len] = 0;
-        self.display_len = @intCast(copy_len);
+        ui_common.setString(&self.display, &self.display_len, text);
         self.resolved = true;
     }
 
@@ -175,8 +173,7 @@ pub const Label = struct {
     /// shows exactly that substituted line.
     pub fn showsResolved(self: *const Label, text: []const u8) bool {
         if (!self.resolved) return false;
-        const kept = text[0..@min(text.len, max_text_len)];
-        return std.mem.eql(u8, self.display[0..self.display_len], kept);
+        return std.mem.eql(u8, self.display[0..self.display_len], letters.whole(text, max_text_len));
     }
 
     /// Forget it: `getText` answers the authored text again.
@@ -216,6 +213,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "world_offset", .display_name = "World offset", .field_type = .vec3, .speed = 0.1, .tooltip = "Where a world-space label sits relative to the entity, in metres." },
     .{ .name = "max_distance", .display_name = "Max distance", .field_type = .float, .min = 0, .max = 10000, .speed = 0.5, .tooltip = "Hide a world label beyond this distance in metres (0 = always shown)." },
     .{ .name = "hide_offscreen", .display_name = "Hide offscreen", .field_type = .bool, .tooltip = "Hide a world label when offscreen instead of clamping it to the screen edge." },
+    .{ .name = "keep_inside", .display_name = "Keep inside", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Keep the whole line inside the picture: near an edge the label slides in, its outline and shadow too, instead of being cut." },
     .{ .name = "font", .display_name = "Font", .field_type = .string, .len_field = "font_len", .tooltip = "sans (the UI face), mono (steady digits for counters and timers), or a project font's name from project.json." },
     .{ .name = "weight", .display_name = "Weight", .field_type = .enum_field, .tooltip = "regular or bold." },
     .{ .name = "outline", .display_name = "Outline", .field_type = .float, .min = 0, .max = 16, .speed = 0.25, .tooltip = "Outline thickness in pixels at 1080p: what makes text readable over a bright scene. 0 is none." },
@@ -235,6 +233,11 @@ pub const meta = component_meta.describe(Label, .{
 /// substituted into `display`, anything else drops its substitution. Cheap by
 /// construction — a label with no brace costs one scan of its bytes.
 pub fn resolveBindings(world: *World, table: ?Strings) void {
+    resolveWith(world, table, null);
+}
+
+/// `resolveBindings` with the buttons `{action:jump}` shows.
+pub fn resolveWith(world: *World, table: ?Strings, prompts: ?Prompts) void {
     for (world.entitiesWith(Label)) |entity| {
         const template = blk: {
             const label = world.getComponent(entity, Label) orelse continue;
@@ -266,9 +269,12 @@ pub fn resolveBindings(world: *World, table: ?Strings) void {
         }
         var buffer: [max_text_len + 1]u8 = undefined;
         var copy: [max_text_len + 1]u8 = undefined;
-        const length = @min(keyed.len, max_text_len);
-        @memcpy(copy[0..length], keyed[0..length]);
-        const shown = variables.resolve(world, copy[0..length], &buffer);
+        const kept = letters.whole(keyed, max_text_len);
+        @memcpy(copy[0..kept.len], kept);
+        // A button's picture first: what is left is the game's variables.
+        var pictured: [max_text_len + 1]u8 = undefined;
+        const line = if (prompts) |hook| variables.substitute(copy[0..kept.len], hook.ctx, hook.call, &pictured) else copy[0..kept.len];
+        const shown = variables.resolve(world, line, &buffer);
         const current = world.getComponent(entity, Label) orelse continue;
         if (current.showsResolved(shown)) continue;
         world.getComponentMut(entity, Label).?.setResolved(shown);
@@ -281,6 +287,14 @@ pub fn resolveBindings(world: *World, table: ?Strings) void {
 pub const Strings = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, key: []const u8) ?[]const u8,
+};
+
+/// What `{action:jump}` shows: the button a player presses for it
+/// (docs/CONTROLS.md → "Button prompts"), written into `buffer`; null for any
+/// other name. The session fills it in (`reactions.Context.prompts`).
+pub const Prompts = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8,
 };
 
 /// The key a line names (`@play` -> `play`), or null. Spelled here as well as

@@ -4,7 +4,7 @@
 //! synthetic mouse and keyboard. Every key file is in the test's sandbox
 //! (`Session.tripo_host.key_file`), never the person's own `tripo.json`:
 //!
-//! 1. Art tools says whether the account is linked; the page links it through
+//! 1. Art tools says whether the account is connected; the page connects it through
 //!    a field that draws a dot per character, refuses what is not one key in
 //!    `tripo.key.clean`'s words, forgets it, and wipes what was typed after a
 //!    save, a refusal, leaving the page and closing the sheet. The key is in
@@ -57,7 +57,7 @@ test "Settings > Art tools > Tripo links the person's key through a hidden field
         try fixture.settle(6);
 
         // The page: not set, kept in the sandbox's file, no field yet.
-        try expectEqualStrings("Not linked", page_mod.summary(fixture.page()));
+        try expectEqualStrings("Not connected", page_mod.summary(fixture.page()));
         try fixture.click(page_mod.open_tag);
         try fixture.expectCleanLint(scale);
         try expect(fixture.tagged(page_mod.status_tag) != null);
@@ -101,7 +101,7 @@ test "Settings > Art tools > Tripo links the person's key through a hidden field
         try expectEqual(@as(usize, 0), fixture.preview.direct_edits.count());
         try fixture.expectNoKeyInDump(false);
         try fixture.expectCleanLint(scale);
-        try expectEqualStrings("Linked on this computer", page_mod.summary(fixture.page()));
+        try expectEqualStrings("Connected on this computer", page_mod.summary(fixture.page()));
 
         // Typed, then the page left for another or the sheet closed by Esc:
         // what was typed goes at once, and nothing was saved.
@@ -130,7 +130,7 @@ test "Settings > Art tools > Tripo links the person's key through a hidden field
         try fixture.click(page_mod.forget_tag);
         try expect(!fixture.keyFileExists());
         try expectEqual(page_mod.State.not_set, fixture.page().state);
-        try expectEqualStrings("Not linked", page_mod.summary(fixture.page()));
+        try expectEqualStrings("Not connected", page_mod.summary(fixture.page()));
     }
 }
 

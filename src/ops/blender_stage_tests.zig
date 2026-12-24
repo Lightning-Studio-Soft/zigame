@@ -3,8 +3,10 @@
 //! render-only `.blend`"), with the stand-in Blender (`gate23/fixture.zig`):
 //!
 //! - `blender_stages` lists the stages and says one stage's parameters;
-//! - a stage given a key it does not take, or a `to` outside `assets/`, is
-//!   refused before Blender starts, naming what it takes;
+//! - a stage given a key it does not take, a value it cannot use, or a `to`
+//!   outside `assets/`, is refused before Blender starts, naming what it takes;
+//! - what only the file can say (a mesh nobody has) is refused by the stage's
+//!   script in words, and a stage never answers a Python traceback;
 //! - `blender_stage` runs the stage headless (no window, no script);
 //! - a `blender_run` script is kept as `art/scripts/<stem>-<n>.py`, once;
 //! - a `.blend` whose sidecar says `"export": false` exports nothing on
@@ -73,7 +75,7 @@ test "blender_stage: blender_stages lists every stage, and one stage's parameter
         try expect(param.about.len > 0);
         if (std.mem.eql(u8, param.name, "size")) {
             size_seen = true;
-            try expectEqualStrings("number[3]", param.kind);
+            try expectEqualStrings("number[3](>0)", param.kind);
             try expectEqualStrings("[1.2, 1.0, 0.8]", param.default);
         }
     }
@@ -88,6 +90,134 @@ test "blender_stage: blender_stages lists every stage, and one stage's parameter
     var nobody = try ops.blenderStages(allocator, .{ .stage = "rocks" });
     defer nobody.deinit();
     try expectContains(nobody.refused, "no pipeline stage is named rocks");
+}
+
+/// The answer of the tool, as the agent reads it.
+fn toolText(arena: std.mem.Allocator, machine: *const Machine, tool: []const u8, arguments: []const u8) ![]const u8 {
+    const ctx: mcp_tools.Context = .{ .arena = arena, .io = io, .ops = machine.session.ops(), .project_dir = machine.project };
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var json: std.json.Stringify = .{ .writer = &out.writer };
+    var problem: []const u8 = "";
+    try mcp_tools.call(ctx, tool, try argumentsOf(arena, arguments), &json, &problem);
+    const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, out.written(), .{});
+    const content = answer.object.get("content").?.array.items;
+    return content[content.len - 1].object.get("text").?.string;
+}
+
+test "blender_stage: blender_stages stage=creature names every key of shape and features, what each preset has there and what it does" {
+    var machine = try Machine.init("keys");
+    defer machine.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const creature = try toolText(arena, &machine, "blender_stages", "{\"stage\": \"creature\"}");
+    const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, creature, .{});
+    var keys: usize = 0;
+    for (answer.object.get("stages").?.array.items[0].object.get("params").?.array.items) |param| {
+        const listed = param.object.get("keys") orelse continue;
+        for (listed.object.keys(), listed.object.values()) |key, line| {
+            keys += 1;
+            try expect(key.len > 0 and line.string.len > 4);
+        }
+    }
+    // Every one of the 41 numbers of a body and the 8 of a face.
+    try expectEqual(@as(usize, 49), keys);
+    try expectContains(creature, "\"ear_length\":\"fox 0.19, cat 0.1, kit 0.2; the ears\"");
+    try expectContains(creature, "\"body_height\":\"");
+
+    // One stage is the whole of it, on request: still short enough to read.
+    const all = try machine.session.ops().blenderStages(allocator, .{});
+    defer @constCast(&all).deinit();
+    for (all.stages) |stage| {
+        const text = try toolText(arena, &machine, "blender_stages", try std.fmt.allocPrint(arena, "{{\"stage\": \"{s}\"}}", .{stage.name}));
+        const ceiling: usize = if (std.mem.eql(u8, stage.name, "creature")) 4500 else 4000;
+        if (text.len < ceiling) continue;
+        std.debug.print("blender_stages stage={s} answers {d} characters, over {d}\n", .{ stage.name, text.len, ceiling });
+        return error.OverBudget;
+    }
+}
+
+test "blender_stage: a value a stage cannot use, or a kind its preset has no numbers for, is refused before Blender starts, naming the keys" {
+    var machine = try Machine.init("values");
+    defer machine.deinit();
+    const ops = machine.session.ops();
+    const cases = [_][3][]const u8{
+        .{ "creature", "{\"preset\": \"kit\", \"kind\": \"quadruped\"}", "stage creature's preset \"kit\" is a biped and has no numbers for a quadruped" },
+        .{ "creature", "{\"preset\": \"fox\", \"shape\": {\"ear_lenght\": 0.3}}", "did you mean \"ear_length\"?" },
+        .{ "creature", "{\"clips\": [\"moonwalk\"]}", "moonwalk" },
+        .{ "rock", "{\"size\": [1, 2, -3]}", "stage rock's size[2] is -3: give a number above 0" },
+        .{ "rock", "{\"size\": \"big\"}", "stage rock's size" },
+        .{ "tree", "{\"height\": \"tall\"}", "stage tree's height" },
+    };
+    for (cases) |case| {
+        var refused = try ops.blenderRun(allocator, .{ .stage = case[0], .params_json = case[1], .file = "art/hero.blend", .background = true });
+        defer refused.deinit();
+        try expect(!refused.ok);
+        try expectContains(refused.refused, case[2]);
+    }
+    const calls = try fixture.blenderCalls(allocator, machine.bin);
+    defer allocator.free(calls);
+    try expectEqual(@as(usize, 0), std.mem.count(u8, calls, "--background"));
+
+    // A null is a key left out: the scripts never see one.
+    var nulls = try ops.blenderRun(allocator, .{ .stage = "rock", .params_json = "{\"seed\": 4, \"size\": null}", .file = "art/hero.blend", .background = true });
+    defer nulls.deinit();
+    try expect(nulls.ok);
+    try expect(std.mem.indexOf(u8, nulls.result_json, "size") == null);
+}
+
+/// The one job folder left in the project, or null.
+fn keptJob(machine: *const Machine) !?[]u8 {
+    const jobs = try std.fs.path.join(allocator, &.{ machine.project, ".zigame", "blender", "jobs" });
+    defer allocator.free(jobs);
+    var dir = Dir.cwd().openDir(io, jobs, .{ .iterate = true }) catch return null;
+    defer dir.close(io);
+    var it = dir.iterate();
+    const entry = (try it.next(io)) orelse return null;
+    return try std.fs.path.join(allocator, &.{ ".zigame", "blender", "jobs", entry.name });
+}
+
+test "blender_stage: what only the file can say is refused in the script's words, with no model made and no job folder left" {
+    var machine = try Machine.init("words");
+    defer machine.deinit();
+    try fixture.answerWith(allocator, machine.bin, "{\"zigame_refused\": \"the file has no mesh named Nobody: it has Cube\"}");
+    var refused = try machine.session.ops().blenderRun(allocator, .{ .stage = "uvs", .params_json = "{\"object\": \"Nobody\"}", .file = "art/hero.blend", .background = true });
+    defer refused.deinit();
+    try expect(!refused.ok);
+    try expectEqualStrings("stage uvs: the file has no mesh named Nobody: it has Cube", refused.refused);
+    try expectEqualStrings("", refused.result_json);
+    try expect(try keptJob(&machine) == null);
+}
+
+test "blender_stage: a stage that breaks answers the line under Python's traceback, and the whole stays with its job" {
+    var machine = try Machine.init("breaks");
+    defer machine.deinit();
+    const said =
+        \\Warning: a texture is missing
+        \\Traceback (most recent call last):
+        \\  File "/home/someone/script.py", line 12, in <module>
+        \\    height = shape["body_height"]
+        \\KeyError: 'body_height'
+        \\
+    ;
+    try fixture.makeFailWith(allocator, machine.bin, said);
+    var broken = try machine.session.ops().blenderRun(allocator, .{ .stage = "rock", .file = "art/hero.blend", .background = true });
+    defer broken.deinit();
+    try expect(!broken.ok);
+    try expectEqualStrings("Warning: a texture is missing\nKeyError: 'body_height'\n", broken.stderr);
+    const job = (try keptJob(&machine)).?;
+    defer allocator.free(job);
+    const path = try std.fs.path.join(allocator, &.{ job, "stderr.txt" });
+    defer allocator.free(path);
+    const whole = try readProject(&machine, path);
+    defer allocator.free(whole);
+    try expectEqualStrings(said, whole);
+
+    // The caller's own script keeps its traceback: the line is in it.
+    var script = try machine.session.ops().blenderRun(allocator, .{ .script = "zigame.result(1)\n", .file = "art/hero.blend", .background = true });
+    defer script.deinit();
+    try expectEqualStrings(said, script.stderr);
 }
 
 test "blender_stage: a key a stage does not take, or a to outside assets/, is refused before Blender starts" {

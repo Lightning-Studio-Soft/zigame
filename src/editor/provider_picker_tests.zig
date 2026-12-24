@@ -100,8 +100,15 @@ test "Codex can be selected in the agent picker at desktop and compact 175 perce
     }
 }
 
-test "Gemini can be selected at every scale, and nothing calls it untested" {
-    for ([_]f32{ 1, 1.25, 1.5, 1.75 }) |scale| {
+test "Gemini and Antigravity can be selected at every scale, and nothing calls them untested" {
+    const Case = struct { scale: f32, provider: agent_mod.Provider, name: []const u8 };
+    var cases: [8]Case = undefined;
+    for ([_]f32{ 1, 1.25, 1.5, 1.75 }, 0..) |scale, index| {
+        cases[index * 2] = .{ .scale = scale, .provider = .gemini, .name = "\"Gemini CLI\"" };
+        cases[index * 2 + 1] = .{ .scale = scale, .provider = .antigravity, .name = "\"Antigravity CLI\"" };
+    }
+    for (cases) |case| {
+        const scale = case.scale;
         var harness = try harness_mod.openShared(allocator, 1140, 800);
         defer harness.deinit();
         harness.scale = scale;
@@ -113,18 +120,19 @@ test "Gemini can be selected at every scale, and nothing calls it untested" {
         defer lint.findings.deinit();
         defer lint.dump.deinit();
         for (lint.findings.items) |finding| {
-            std.debug.print("three providers @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+            std.debug.print("every provider @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
         }
         try std.testing.expectEqual(@as(usize, 0), lint.findings.items.len);
         // The fixture's program does not exist, so the choice starts nothing.
-        try click(&harness, &fixture, picker.provider_tags[2]);
-        try std.testing.expectEqual(agent_mod.Provider.gemini, fixture.agent.provider);
-        // The picker now heads its list with Gemini CLI, and calls it nothing else.
+        const place = std.mem.indexOfScalar(agent_mod.Provider, &agent_mod.api.offered_providers, case.provider).?;
+        try click(&harness, &fixture, picker.provider_tags[place]);
+        try std.testing.expectEqual(case.provider, fixture.agent.provider);
+        // The picker now heads its list with its name, and calls it nothing else.
         try harness.settle(&fixture, 5);
         var tree: std.Io.Writer.Allocating = .init(allocator);
         defer tree.deinit();
         try harness.dumpUi(&fixture, &tree.writer, .tree);
-        try std.testing.expect(std.mem.indexOf(u8, tree.written(), "\"Gemini CLI\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, tree.written(), case.name) != null);
         try std.testing.expect(std.mem.indexOf(u8, tree.written(), "ntested") == null);
     }
 }

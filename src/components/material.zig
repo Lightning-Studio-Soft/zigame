@@ -67,6 +67,26 @@ pub const AlphaMode = enum(u8) {
     @"opaque" = 2,
 };
 
+/// How the maps cover a surface (docs/RENDERING.md → "Close and far").
+pub const Tiling = enum(u8) {
+    /// Side by side, as a tile is.
+    repeat = 0,
+    /// In patches, each shifted its own way: no tile shows. For stone, soil and
+    /// grass; bricks and planks do not meet across two patches.
+    scattered = 1,
+};
+
+/// What the maps are laid out on (docs/RENDERING.md → "Close and far").
+pub const Mapping = enum(u8) {
+    /// The mesh's own texture layout.
+    mesh = 0,
+    /// The world, in metres from three sides, so a mesh needs no layout and
+    /// neighbours match whatever they are scaled to.
+    world = 1,
+    /// The same, on the thing itself: it goes where the thing goes.
+    object = 2,
+};
+
 pub const Material = struct {
     /// Multiplies the colour `MeshRenderer.material` resolved to (preset, hex,
     /// texture or the glTF factor). Linear RGB; the alpha lane is ignored —
@@ -109,6 +129,10 @@ pub const Material = struct {
     /// Skip lighting entirely: the pixel is the base colour plus emission, with
     /// no shadows cast or received. For UI-ish props and flat-colour blockouts.
     unlit: bool = false,
+    /// How much of the scene's `Weather` this takes: rain wets it, snow lies on
+    /// it. 1 all of it, 0 none, as of what stands under glass. The weather
+    /// changes no unlit and no blended surface.
+    weather: f32 = 1.0,
     /// PNG under `assets/` multiplied into the base colour (sRGB). Empty = none.
     base_color_texture: [texture_path_capacity]u8 = @splat(0),
     base_color_texture_len: u8 = 0,
@@ -212,6 +236,56 @@ pub const Material = struct {
     /// Light that goes through and scatters: leaves, paper, a lampshade.
     diffuse_transmission: f32 = 0.0,
     diffuse_transmission_color: math.Vec = .{ 1, 1, 1, 1 },
+
+    // ── Depth (docs/RENDERING.md → "Depth in a surface") ──
+    // Drawn by `pbr`, on a surface with none of the layers above.
+
+    /// How many metres under the mesh the lowest points of the surface lie:
+    /// stones stand up and joints sink. 0 is flat.
+    depth: f32 = 0.0,
+    /// PNG or JPEG under `assets/`, read linearly: its red is how high each
+    /// point lies, white at the mesh. Empty: made from `normal_texture`.
+    height_texture: [texture_path_capacity]u8 = @splat(0),
+    height_texture_len: u8 = 0,
+    /// How dark the shadows are its heights throw on each other, 0 to 1.
+    depth_shadow: f32 = 1.0,
+    /// Draw nothing past the mesh's own texture layout, so the edge of a wall
+    /// is its stones' outline.
+    depth_cut: bool = false,
+
+    // ── Close and far (docs/RENDERING.md → "Close and far") ──
+    // Drawn by `pbr`, on a surface with none of the layers above.
+
+    /// PNG or JPEG under `assets/`, read linearly: a second normal map for the
+    /// grain a camera sees up close, `detail_scale` times in one repeat of the
+    /// others. Where it is too small to see it dulls the highlight instead.
+    detail_normal_texture: [texture_path_capacity]u8 = @splat(0),
+    detail_normal_texture_len: u8 = 0,
+    detail_scale: f32 = 8.0,
+    /// How hard the detail bends the light, 0 to 4.
+    detail_strength: f32 = 1.0,
+    /// The maps are laid this many times larger each time a repeat gets that
+    /// many times smaller in the picture, so no tile shows from afar. 0 never.
+    far_scale: f32 = 0.0,
+    tiling: Tiling = .repeat,
+    /// With `world` and `object`, `uv_scale` is how many repeats a metre holds.
+    mapping: Mapping = .mesh,
+
+    pub fn setDetailNormalTexture(self: *Material, path: []const u8) void {
+        setPath(&self.detail_normal_texture, &self.detail_normal_texture_len, path);
+    }
+
+    pub fn getDetailNormalTexture(self: *const Material) []const u8 {
+        return self.detail_normal_texture[0..self.detail_normal_texture_len];
+    }
+
+    pub fn setHeightTexture(self: *Material, path: []const u8) void {
+        setPath(&self.height_texture, &self.height_texture_len, path);
+    }
+
+    pub fn getHeightTexture(self: *const Material) []const u8 {
+        return self.height_texture[0..self.height_texture_len];
+    }
 
     /// Whether the toon model shades this surface (and no custom shader does).
     pub fn isToon(self: *const Material) bool {
@@ -336,6 +410,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "uv_offset", .display_name = "UV Offset", .field_type = .vec2, .min = -1000.0, .max = 1000.0, .speed = 0.01, .tooltip = "Added after UV Scale — slides the texture across the surface." },
     .{ .name = "double_sided", .display_name = "Double Sided", .field_type = .bool, .tooltip = "Draw back faces too (leaf cards, single-sided walls seen from behind)." },
     .{ .name = "unlit", .display_name = "Unlit", .field_type = .bool, .tooltip = "Skip lighting: the pixel is base colour + emission, no shadows cast or received." },
+    .{ .name = "weather", .display_name = "Weather", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .since = "1.1.0", .presentation = true, .omit_default = true, .tooltip = "How much of the scene's Weather this takes: 1 rain wets it and snow lies on it, 0 it stays dry and bare. Changes nothing without a Weather." },
     .{ .name = "base_color_texture", .display_name = "Base Color Texture", .field_type = .string, .len_field = "base_color_texture_len", .tooltip = "PNG or JPEG under assets/ multiplied into the base colour (sRGB). Empty = none." },
     .{ .name = "metallic_roughness_texture", .display_name = "Metallic Roughness Texture", .field_type = .string, .len_field = "metallic_roughness_texture_len", .tooltip = "PNG or JPEG under assets/, read linearly: green = roughness, blue = metallic, multiplied into the fields above. Empty = none." },
     .{ .name = "normal_texture", .display_name = "Normal Texture", .field_type = .string, .len_field = "normal_texture_len", .tooltip = "Tangent-space normal map (PNG or JPEG under assets/, read linearly). Empty = the model's own, if it has one." },
@@ -371,10 +446,20 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "attenuation_color", .display_name = "Attenuation Color", .field_type = .color, .presentation = true, .omit_default = true, .section = "Glass", .tooltip = "What white light has become after the Attenuation Distance inside (linear RGB)." },
     .{ .name = "diffuse_transmission", .display_name = "Diffuse Transmission", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .presentation = true, .omit_default = true, .section = "Thin leaves", .tooltip = "The share of the light that goes through and scatters: leaves, paper, a lampshade lit from behind. 0 = none." },
     .{ .name = "diffuse_transmission_color", .display_name = "Diffuse Transmission Color", .field_type = .color, .presentation = true, .omit_default = true, .section = "Thin leaves", .tooltip = "Tint of the light that came through (linear RGB)." },
+    .{ .name = "depth", .display_name = "Depth", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.001, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Depth", .tooltip = "Metres the lowest points lie under the mesh: stones stand up and joints sink, by the Height Texture. 0 = flat." },
+    .{ .name = "height_texture", .display_name = "Height Texture", .field_type = .string, .len_field = "height_texture_len", .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Depth", .tooltip = "PNG or JPEG under assets/: red is how high each point is, white at the mesh. Empty = made from the Normal Texture." },
+    .{ .name = "depth_shadow", .display_name = "Depth Shadow", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Depth", .tooltip = "How dark the shadows are the heights throw on each other." },
+    .{ .name = "depth_cut", .display_name = "Depth Cut", .field_type = .bool, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Depth", .tooltip = "Draw nothing past the mesh's own texture layout: the edge of a wall is its stones' outline." },
+    .{ .name = "detail_normal_texture", .display_name = "Detail Normal Texture", .field_type = .string, .len_field = "detail_normal_texture_len", .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Close and far", .tooltip = "Grain for up close: a second normal map (PNG or JPEG under assets/). Too small to see, it dulls the highlight." },
+    .{ .name = "detail_scale", .display_name = "Detail Scale", .field_type = .float, .min = 0.01, .max = 1000.0, .speed = 0.1, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Close and far", .tooltip = "How often the detail lies in one repeat of the other maps." },
+    .{ .name = "detail_strength", .display_name = "Detail Strength", .field_type = .float, .min = 0.0, .max = 4.0, .speed = 0.01, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Close and far", .tooltip = "How hard the detail bends the light." },
+    .{ .name = "far_scale", .display_name = "Far Scale", .field_type = .float, .min = 0.0, .max = 16.0, .speed = 0.1, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Close and far", .tooltip = "No tile shows from afar: the maps are laid this many times larger each time a repeat gets small in the picture. For rock, soil and grass (cobbles would grow). 4 is a good start, 0 = never." },
+    .{ .name = "tiling", .display_name = "Tiling", .field_type = .enum_field, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Close and far", .tooltip = "repeat, or scattered: patches each shifted their own way, so no tile shows. For stone, soil, grass and cobbles, not for bricks." },
+    .{ .name = "mapping", .display_name = "Mapping", .field_type = .enum_field, .presentation = true, .omit_default = true, .since = "1.1.0", .section = "Close and far", .tooltip = "mesh (its own UVs), or world and object: laid out from three sides, UV Scale repeats a metre. object goes with the thing." },
 };
 
 pub const meta = component_meta.describe(Material, .{
     .name = "Material",
     .category = "Rendering",
-    .description = "The surface material of the MeshRenderer beside it: base colour, metallic, roughness, emission, opacity and texture maps; layers for glass, water, car paint, velvet, brushed metal, soap film and leaves; model toon adds bands, a shadow tint, a rim and a stylized specular; shader names a custom WGSL material.",
+    .description = "Changes the material of the MeshRenderer beside it, the colour and surface of the player, a wall or any object: base colour, metallic, roughness, emission, opacity and texture maps; layers for glass, water, car paint, velvet, brushed metal, soap film and leaves; depth, close detail, hidden tiling; model toon adds bands, a shadow tint, a rim and a stylized specular; shader names a custom WGSL material.",
 }, &fields);

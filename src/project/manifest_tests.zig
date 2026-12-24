@@ -37,6 +37,18 @@ test "a value of the wrong kind names its line and quotes it" {
     try expectProblem(json, 4, "\"gravity\": \"down\"");
 }
 
+test "a project of a newer zigame names both numbers on its number's line, also with a key in it twice" {
+    const json =
+        \\{
+        \\  "//": "the game",
+        \\  "//": "and its window",
+        \\  "zigame_project": 99,
+        \\  "name": "chk"
+        \\}
+    ;
+    try expectProblem(json, 4, "its zigame_project is 99, and this one reads up to 1");
+}
+
 test "broken JSON names the line it breaks on" {
     const json =
         \\{

@@ -466,4 +466,6 @@ pub fn SaveRing(comptime Save: type) type {
 
 test {
     _ = @import("rollback_tests.zig");
+    _ = @import("rollback_sound_tests.zig");
+    _ = @import("rollback_physics_tests.zig");
 }

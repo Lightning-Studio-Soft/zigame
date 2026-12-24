@@ -211,8 +211,8 @@ pub fn appendTilemap(
         .transform = transform,
         .grid_width = grid.width,
         .grid_height = grid.height,
-        .tileset_width = tileset_texture.width,
-        .tileset_height = tileset_texture.height,
+        .tileset_width = tileset_texture.pictureSize()[0],
+        .tileset_height = tileset_texture.pictureSize()[1],
         .columns = columns,
         .tile_size = tile_map.tile_size,
         .cell_size = tile_map.cell_size,
@@ -331,9 +331,11 @@ pub fn buildTilemapEntries(self: *WorldRenderer, inputs: TilemapBuildInputs, ran
     const columns = inputs.columns;
     const bind_group = inputs.bind_group;
     const entity = inputs.entity;
+    // Tiles are counted in the picture's own pixels.
+    const sheet_width, const sheet_height = tileset_texture.pictureSize();
     const uv_scale = [2]f32{
-        tile_map.tile_size[0] / @as(f32, @floatFromInt(tileset_texture.width)),
-        tile_map.tile_size[1] / @as(f32, @floatFromInt(tileset_texture.height)),
+        tile_map.tile_size[0] / @as(f32, @floatFromInt(sheet_width)),
+        tile_map.tile_size[1] / @as(f32, @floatFromInt(sheet_height)),
     };
     const half_extent = [2]f32{ tile_map.cell_size[0] * 0.5, tile_map.cell_size[1] * 0.5 };
     // How many tiles the SHEET actually holds. `assets/tilemap.zig` caps
@@ -342,11 +344,11 @@ pub fn buildTilemapEntries(self: *WorldRenderer, inputs: TilemapBuildInputs, ran
     // cell is dropped (drawn as empty) rather than wrapped into whatever
     // tile the UV happens to land on.
     const sheet_rows: u32 = if (tile_map.tile_size[1] > 0)
-        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(tileset_texture.height)) / tile_map.tile_size[1])))
+        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(sheet_height)) / tile_map.tile_size[1])))
     else
         1;
     const sheet_columns: u32 = if (tile_map.tile_size[0] > 0)
-        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(tileset_texture.width)) / tile_map.tile_size[0])))
+        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(sheet_width)) / tile_map.tile_size[0])))
     else
         1;
     const sheet_tiles = @min(columns, sheet_columns) *| sheet_rows;
@@ -460,6 +462,17 @@ pub fn dropTilemapBuilds(self: *WorldRenderer) void {
     self.tilemap_builds.clearRetainingCapacity();
 }
 
+/// Whether a world is a flat game's: sprites and tile maps before a camera that draws
+/// nothing smaller for being far away, and nothing with a surface
+/// (docs/RENDERING.md → "Render scale" → "A flat game").
+pub fn isFlat(world: *const World, projection: math.Mat) bool {
+    if (projection[3][3] < 0.5) return false;
+    inline for (.{ components.MeshRenderer, components.Crowd, components.Terrain, components.Water, components.Planet }) |Solid| {
+        if (world.entitiesWith(Solid).len > 0) return false;
+    }
+    return world.entitiesWith(components.Sprite).len > 0 or world.entitiesWith(components.Tilemap).len > 0;
+}
+
 /// Every `Sprite` and every non-empty `Tilemap` cell becomes one
 /// `SpriteEntry`; the whole set is then sorted by `layer` then `y`
 /// (docs/RENDERING.md → "Sprites and tilemaps": "higher layer wins on
@@ -468,8 +481,14 @@ pub fn dropTilemapBuilds(self: *WorldRenderer) void {
 /// small key, gather once" shape `collectParticles` already uses for its
 /// own back-to-front sort.
 pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, frustum: tilemap_chunks.Frustum, eye: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.Sprite).len + world.entitiesWith(components.Tilemap).len != 0);
+    defer self.work.end(.sprites, began);
     self.sprite_instances.clearRetainingCapacity();
     self.sprite_draws.clearRetainingCapacity();
+    // Where each was on the last frame, on one that draws motion vectors.
+    // A reflection probe draws them before the frame does, and is no last frame.
+    const follows = self.velocity_frame and self.motion.keeps;
+    if (!self.capturing) self.sprite_motion.begin(self.motion.kept);
 
     var entries: std.ArrayList(SpriteEntry) = .empty;
     const sprite_entities = world.entitiesWith(components.Sprite);
@@ -508,6 +527,7 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
         const local_center = [2]f32{ (0.5 - sprite.pivot[0]) * sprite.size[0], (0.5 - sprite.pivot[1]) * sprite.size[1] };
         const half_extent = [2]f32{ sprite.size[0] * 0.5, sprite.size[1] * 0.5 };
         const basis = sprite_basis.fromMatrix(world_matrix, local_center, half_extent);
+        const world_before = if (follows) self.previousWorld(entity, world_matrix) else world_matrix;
         // Out of view (docs/RENDERING.md → "Culling"). A billboard turns
         // to the camera in the shader, so it is bounded by its diagonal.
         if (self.cull_view) |view| {
@@ -535,6 +555,7 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
             break :group group;
         };
 
+        if (follows) try self.sprite_motion.sprite(self.allocator, entity, entries.items.len, &world_matrix, &world_before, local_center, half_extent, .{ .uv_rect = uv_offset ++ uv_scale, .picture = bind_group });
         entries.appendAssumeCapacity(.{
             .instance = gpu_types.SpriteInstance.init(basis.center, basis.right, basis.up, sprite.billboard, uv_offset, uv_scale, sprite.color).withLighting(lighting.lit, lighting.strength),
             .layer = sprite.layer,
@@ -544,7 +565,12 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
     }
 
     for (world.entitiesWith(components.Tilemap)) |entity| {
+        const first = entries.items.len;
         try self.appendTilemap(arena, world, entity, frustum, eye, &entries);
+        if (!follows) continue;
+        const now = self.world_matrices.worldOf(entity);
+        const before = self.previousWorld(entity, now);
+        try self.sprite_motion.tiles(self.allocator, first, entries.items.len - first, &now, &before);
     }
     self.pruneTilemapBuilds();
     self.pruneTilemapStreams();
@@ -585,6 +611,7 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
         self.sprite_draws.items[self.sprite_draws.items.len - 1].instance_count += 1;
         self.sprite_instances.appendAssumeCapacity(entry.instance);
     }
+    if (!self.capturing) try self.sprite_motion.place(self.allocator, arena, self.sprite_instances.items, order);
 }
 
 /// Resolve `MeshRenderer.material`: empty → nothing (the mesh's own), a PNG

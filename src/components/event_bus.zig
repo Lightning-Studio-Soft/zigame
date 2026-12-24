@@ -19,12 +19,19 @@
 //! exactly the events the reactions saw.
 const std = @import("std");
 const sparse_set = @import("../ecs/sparse_set.zig");
+const letters = @import("../util/letters.zig");
 
 pub const Entity = sparse_set.Entity;
 pub const null_entity = sparse_set.null_entity;
 
-/// Longest custom event or variable name an event carries.
+/// Longest custom event or variable name an event carries, in bytes.
 pub const max_name_len: usize = 31;
+
+/// What an event keeps of `name`: a longer one ends with a whole letter. Who looks for an event
+/// by its name compares with this.
+pub fn kept(name: []const u8) []const u8 {
+    return letters.whole(name, max_name_len);
+}
 
 /// What happened. The names are the strings a `Reactions` row's `on` column
 /// holds, the strings `zigame.on` subscribes to, and the strings the trace
@@ -93,21 +100,29 @@ pub const Event = struct {
     /// True when a script emitted it (`zigame.emit`), so the forwarder does not
     /// hand it back to Lua a second time.
     from_script: bool = false,
+    /// What this machine's player did to something of the host's, shown before
+    /// the host has said anything (`ops/action_handlers.zig`), and what the
+    /// rows made of it. A script hears of it when it asked to:
+    /// `zigame.on(name, fn, { predicted = true })`.
+    predicted: bool = false,
     /// True of a `variable` event whose write came from outside the behaviours (a
     /// script's `zigame.vars`, the `set_variable` op): see `noteWritten`.
     written: bool = false,
+    /// Its rows ran already, in the action that said it (`reactions.answerSaid`):
+    /// this frame's drain only tells of it.
+    answered: bool = false,
 
     /// The custom event or variable name ("" when the kind carries none).
     pub fn name(self: *const Event) []const u8 {
         return self.name_buffer[0..self.name_len];
     }
 
-    /// Set the name, cut at `max_name_len` bytes.
+    /// Set the name, as much of it as an event keeps (`kept`).
     pub fn setName(self: *Event, text: []const u8) void {
-        const copy_len = @min(text.len, max_name_len);
-        @memcpy(self.name_buffer[0..copy_len], text[0..copy_len]);
-        @memset(self.name_buffer[copy_len..], 0);
-        self.name_len = @intCast(copy_len);
+        const whole = kept(text);
+        @memcpy(self.name_buffer[0..whole.len], whole);
+        @memset(self.name_buffer[whole.len..], 0);
+        self.name_len = @intCast(whole.len);
     }
 
     /// The name a listener matches on: the custom name when there is one, else
@@ -131,6 +146,18 @@ pub const Bus = struct {
     next: std.ArrayList(Event) = .empty,
     /// Events dropped because the frame's queue was full.
     dropped: u32 = 0,
+    /// Whether what is emitted now is `Event.predicted`.
+    predicting: bool = false,
+    /// While an action's handler runs, how long `next` was before it: what the
+    /// handler writes is no part of what was written before (`noteWritten`), so
+    /// that it can be taken back alone.
+    action_from: usize = 0,
+    /// Whether `noteWritten` is heard, and a script's `zigame.on("variable")`:
+    /// `hear_script_variables` in `project/behaviour.zig`, set as a run begins.
+    hears_written: bool = true,
+    /// Whether `dawn` and `dusk` are told (`environment/daylight.zig`):
+    /// `day_events` in `project/behaviour.zig`, set as a run begins.
+    tells_day: bool = true,
 
     pub fn init(allocator: std.mem.Allocator) Bus {
         return .{ .allocator = allocator };
@@ -147,9 +174,15 @@ pub const Bus = struct {
             self.dropped += 1;
             return;
         }
-        self.queue.append(self.allocator, event) catch {
+        self.queue.append(self.allocator, self.marked(event)) catch {
             self.dropped += 1;
         };
+    }
+
+    fn marked(self: *const Bus, event: Event) Event {
+        var out = event;
+        out.predicted = event.predicted or self.predicting;
+        return out;
     }
 
     /// Queue an event for the NEXT frame (what a reaction or a script emits).
@@ -158,7 +191,7 @@ pub const Bus = struct {
             self.dropped += 1;
             return;
         }
-        self.next.append(self.allocator, event) catch {
+        self.next.append(self.allocator, self.marked(event)) catch {
             self.dropped += 1;
         };
     }
@@ -169,10 +202,16 @@ pub const Bus = struct {
     /// instead. However often a frame writes it, it is one event with the last value, so
     /// a loop of writes leaves room for what else happened.
     pub fn noteWritten(self: *Bus, name: []const u8, source: Entity, number: f64) void {
-        var event = Event{ .kind = .variable, .source = source, .number = number, .written = true };
+        if (!self.hears_written) return;
+        var event = self.marked(.{ .kind = .variable, .source = source, .number = number, .written = true });
         event.setName(name);
-        for (self.next.items) |*queued| {
+        var index = self.next.items.len;
+        while (index > self.action_from) {
+            index -= 1;
+            const queued = &self.next.items[index];
             if (!queued.written or !std.mem.eql(u8, queued.name(), event.name())) continue;
+            // An action's was answered in it, and a guess is not the host's word.
+            if (queued.answered or queued.predicted != event.predicted) break;
             queued.* = event;
             return;
         }

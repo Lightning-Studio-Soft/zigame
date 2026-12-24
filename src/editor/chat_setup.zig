@@ -32,6 +32,7 @@ const console_code_tag = chat_pane.console_code_tag;
 const console_send_tag = chat_pane.console_send_tag;
 const LinkRecorder = chat_pane.LinkRecorder;
 const confirm_window_seconds = chat_pane.confirm_window_seconds;
+const unstick_grace_seconds = chat_pane.unstick_grace_seconds;
 const Followup = chat_pane.Followup;
 const ProbePurpose = chat_pane.ProbePurpose;
 const drawWrapped = chat_pane.drawWrapped;
@@ -43,14 +44,24 @@ const drawWrapped = chat_pane.drawWrapped;
 /// of them — each row's own state decides whether it offers Install or
 /// Sign in.
 pub fn drawFirstRun(self: *ChatPane, ctx: *Context) void {
-    if (!self.setupCardShown()) return;
+    if (!self.setupCardShown()) {
+        self.setup_drawn = false;
+        return;
+    }
+    // Read from its title, however tall it is: who has no agent sees nothing else.
+    // Under a talk it stays where the strip under the chat points at.
+    if (!self.setup_drawn and !self.hasUserMessage()) {
+        self.stick_to_bottom = false;
+        self.unstuck_until = ctx.now + unstick_grace_seconds;
+    }
+    self.setup_drawn = true;
     const agent = self.mode.live;
     const theme = ds.tokens.current;
 
     var card = ds.card(@src()).variant(.outlined).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
     defer card.deinit();
     ds.label(@src(), "Set up a coding agent").style(.title).draw();
-    theme_dvui.words(@src(), "The editor hosts a coding-agent CLI you install and sign in to yourself. Install one below, sign in, then Check again.", .{
+    theme_dvui.words(@src(), "An agent is the AI that builds what you ask for in the chat. It is another company's program: install one below, sign in to it, then Check again.", .{
         .color_text = .{ .color = theme.text_secondary },
         .font = ds.font(theme.font_size_md),
     });
@@ -69,7 +80,7 @@ pub fn drawFirstRun(self: *ChatPane, ctx: *Context) void {
         if (ds.button(@src(), "Copy command").size(.sm).tag(setup_copy_command_tag).draw()) self.queue(.copy_command);
         if (ds.button(@src(), "Check again").variant(.outlined).size(.sm).tag(setup_check_again_tag).draw()) self.queue(.check_again);
     }
-    theme_dvui.words(@src(), "Install, sign in, then Check again — your session starts once a CLI answers and is signed in.", .{
+    theme_dvui.words(@src(), "Install one, sign in, then Check again: the chat starts once an agent is here and signed in.", .{
         .color_text = .{ .color = theme.text_muted },
         .font = ds.font(theme.font_size_md),
     });
@@ -96,17 +107,23 @@ pub fn rowName(provider: agent_api.Provider) []const u8 {
         .claude => "Claude Code",
         .codex => "Codex",
         .gemini => "Gemini CLI",
+        .antigravity => "Antigravity CLI",
     };
 }
 
-/// What a newcomer needs before the CLI does anything, and what it costs:
-/// an account with that CLI's maker, and the agent's work spends their plan
-/// or API credits .
+/// What a newcomer needs before the CLI does anything, and what it costs: an
+/// account or a key with that CLI's maker, whose plan or credits the agent's work
+/// spends. The same in README.md, in docs/EDITOR.md and in `project/facts.zig`.
 pub fn accountSentence(provider: agent_api.Provider) []const u8 {
     return switch (provider) {
-        .claude => "Needs a Claude account or an Anthropic API key; the agent's work uses your plan or API credits.",
-        .codex => "Needs a ChatGPT account or an OpenAI API key; the agent's work uses your plan or API credits.",
-        .gemini => "Needs a Google account or a Gemini API key; the agent's work uses your plan or API credits.",
+        // Outside: https://code.claude.com/docs/en/setup, checked 2026-12-22
+        .claude => "Needs a paid Claude plan or an Anthropic API key; the agent's work uses your plan or API credits.",
+        // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
+        .codex => "Works with a ChatGPT account, a free one too, with small limits; or an OpenAI API key. The agent's work uses your plan or API credits.",
+        // Outside: https://developers.google.com/gemini-code-assist/resources/faqs, checked 2026-12-22
+        .gemini => "Needs a paid Gemini API key, or your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026.",
+        // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
+        .antigravity => "Works with a personal Google account, a free one too, with a quota refilled every week; a paid Google AI plan has more.",
     };
 }
 
@@ -172,7 +189,9 @@ pub fn drawProviderRow(self: *ChatPane, ctx: *Context, found: agent_api.Discover
     theme_dvui.words(@src(), line, commandStyle(theme));
     // What it needs and what it spends; how it asks for approval, in words —
     // including when it cannot; and how to sign in, where a button here cannot.
+    var other_buffer: [1024]u8 = undefined;
     const sentences = [_][]const u8{
+        discover.otherProgramText(found, &other_buffer),
         accountSentence(found.provider),
         agent_session.approvalsSentence(agent_mod.capabilitiesOf(found.provider)),
         if (found.executable != null and !signs_in_here) sign_in.explanation else "",
@@ -202,10 +221,10 @@ pub fn drawProviderRow(self: *ChatPane, ctx: *Context, found: agent_api.Discover
         else
             sign_in.display;
         const text = std.fmt.bufPrint(&confirm_buffer, "This runs `{s}` on your machine.", .{command}) catch "This runs a command on your machine.";
-        dvui.labelNoFmt(@src(), text, .{}, .{
+        // Whole, whatever the command's length: it is what the click is for.
+        theme_dvui.words(@src(), text, .{
             .color_text = .{ .color = theme.text_muted },
             .font = ds.font(theme.font_size_md),
-            .expand = .horizontal,
         });
     }
 }
@@ -236,12 +255,12 @@ pub fn drawSignInButton(self: *ChatPane, ctx: *Context, provider: agent_api.Prov
     }
 }
 
-/// "Install" confirmed. Codex and Gemini need `npm`, and looking for it is
-/// a PATH scan — off the frame, on a `console_card.Probe`; `pumpProbe`
-/// picks the answer up and either runs the install or shows the Node.js
-/// download link.
+/// "Install" confirmed. A CLI that npm installs (`discover.installsWithNpm`)
+/// needs `npm`, and looking for it is a PATH scan — off the frame, on a
+/// `console_card.Probe`; `pumpProbe` picks the answer up and either runs the
+/// install or shows the Node.js download link.
 pub fn startInstall(self: *ChatPane, provider: agent_api.Provider) void {
-    if (provider == .claude) {
+    if (!discover.installsWithNpm(provider)) {
         self.runInstallCommand(provider);
         return;
     }

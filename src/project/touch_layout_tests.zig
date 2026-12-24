@@ -66,6 +66,17 @@ test "a project with no web.touch gets the left stick and the game's own buttons
     try expectButton(top[0], "pause", "Pause", .button, "start");
 }
 
+test "a game that names its controls has a touch button for those alone, and pause" {
+    const layout = try layoutOf(
+        \\{"input": {"controls": ["Horizontal", "jump"]}}
+    );
+    try expectEqual(touch_layout.Stick.left, layout.stick);
+    try expectEqual(@as(usize, 1), layout.mainButtons().len);
+    try expectButton(layout.mainButtons()[0], "jump", "Jump", .button, "south");
+    try expectEqual(@as(usize, 1), layout.topButtons().len);
+    try expectEqualStrings("pause", layout.topButtons()[0].action.slice());
+}
+
 test "web.touch false turns the controls off, and true is the default layout" {
     const off = try layoutOf(
         \\{"name":"p","web":{"touch":false}}
@@ -207,4 +218,16 @@ test "web.touch that is not false, true or an object is said, and the default pl
     var broken = try Said.of("{not json");
     defer broken.deinit();
     try expectEqual(@as(usize, 0), broken.lines.items.len);
+}
+
+test "a touch button sends one input: a chord is left out for the action's plain button, and alone gives it none" {
+    const layout = try layoutOf(
+        \\{"name":"p","input":{
+        \\"Horizontal":{"kind":"axis","axes":["leftx"]},
+        \\"throw":{"buttons":["leftshoulder+west","north"]},
+        \\"taunt":{"buttons":["leftshoulder+south"],"keys":["Left Ctrl+T"]}}}
+    );
+    const buttons = layout.mainButtons();
+    try expectEqual(@as(usize, 1), buttons.len);
+    try expectButton(buttons[0], "throw", "Throw", .button, "north");
 }

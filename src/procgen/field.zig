@@ -83,7 +83,8 @@ pub const Spec = struct {
         return given.volumeHalf() * 2 / @as(f32, @floatFromInt(given.resolution << @intCast(given.detail)));
     }
 
-    /// Hash of the spec: with the graph's and the log's, a chunk's identity.
+    /// Hash of the spec: with the graph's and the log's, which land this is, on every
+    /// machine. How its levels meet is no part of it: that is how a machine draws it.
     pub fn digest(self: Spec) u64 {
         var hasher: std.hash.Wyhash = .init(0x5EED_0000_0000_5EED);
         hasher.update(&.{ @backingInt(self.kind), self.detail });
@@ -93,7 +94,6 @@ pub const Spec = struct {
         hasher.update(std.mem.asBytes(&self.max_height));
         hasher.update(std.mem.asBytes(&self.resolution));
         hasher.update(std.mem.asBytes(&self.lod_distance));
-        if (self.seamless) hasher.update("seamless");
         if (self.window) |window| hasher.update(std.mem.asBytes(&window.digest));
         return hasher.final();
     }

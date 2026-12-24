@@ -17,6 +17,7 @@ const components = @import("../components/mod.zig");
 const physics = @import("physics.zig");
 const jolt_glue = @import("jolt_glue.zig");
 const state_mod = @import("state.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -221,8 +222,9 @@ test "review_phys_p3: a NaN or infinite sphere radius never builds a Jolt sphere
     const origin = [3]f32{ 0, 0, 0 };
     const dir = [3]f32{ 1, 0, 0 };
     var hit = jolt_glue.QueryHit{};
-    const glue_cast_nan = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, nan, &dir, 5, null, null, &hit);
-    const glue_cast_inf = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, 0.5, &dir, inf, null, null, &hit);
+    var left: f32 = 0;
+    const glue_cast_nan = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, nan, &dir, 5, null, null, &hit, &left);
+    const glue_cast_inf = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, 0.5, &dir, inf, null, null, &hit, &left);
     var ids: [8]u32 = undefined;
     const glue_overlap_nan = jolt_glue.JPC_ZG_Query_OverlapSphere(system, &origin, nan, null, null, &ids, ids.len);
     const glue_overlap_inf = jolt_glue.JPC_ZG_Query_OverlapSphere(system, &origin, inf, null, null, &ids, ids.len);
@@ -541,8 +543,138 @@ test "review_phys_p9: a hot reload that cannot list what to drop forgets every b
         const settings = try zphy.BoxShapeSettings.create(.{ 1, 1, 1 });
         const key = try std.testing.allocator.dupe(u8, "m:assets/rock.glb");
         try jolt.built_shapes.entries.put(std.testing.allocator, key, settings.asShapeSettings());
-        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = case.fail_index });
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = case.fail_index });
         jolt.built_shapes.invalidate(failing.allocator(), case.path);
         try expectEqual(@as(u32, 0), jolt.built_shapes.entries.count());
     }
+}
+
+test "review_phys_p10: a speed or a spin past Jolt's limit fires no assert, and the next step holds it to the limit" {
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+    const sim = try PhysicsWorld.createWith(std.testing.allocator, .three_d);
+    defer sim.destroy();
+    const crate = try addBox(&world, "Crate", math.vec3(0, 0, 0), .dynamic, 0.5);
+    sim.sync(&world);
+
+    Asserts.begin();
+    defer Asserts.end();
+    for ([_]f32{ 501, 1.0e6, 1.0e9 }) |speed| {
+        try expect(sim.setVelocity(crate, math.vec3(speed, 0, 0)));
+        try expect(sim.setAngularVelocity(crate, math.vec3(0, speed, 0)));
+        // What was asked for until the step, as a release build always kept it.
+        try expectEqual(speed, sim.getVelocity(crate).?[0]);
+        try expectEqual(speed, sim.getAngularVelocity(crate).?[1]);
+        sim.step(physics.fixed_dt);
+        try std.testing.expectApproxEqAbs(@as(f32, 500), math.length3(sim.getVelocity(crate).?)[0], 0.1);
+        try std.testing.expectApproxEqAbs(@as(f32, 47.12), math.length3(sim.getAngularVelocity(crate).?)[0], 0.1);
+        // The limit itself is as it was: a push cannot go past it either.
+        try expect(sim.applyImpulse(crate, math.vec3(speed, 0, 0)));
+        try std.testing.expectApproxEqAbs(@as(f32, 500), math.length3(sim.getVelocity(crate).?)[0], 0.1);
+    }
+    try expectEqual(@as(u32, 0), Asserts.seen);
+}
+
+test "review_phys_p11: a Transform that is no place at all, or one out of all reach, never reaches an engine's assert" {
+    const Kind = enum { dynamic, kinematic, static, character };
+    const Case = struct { transform: Transform, a_place: bool = false };
+    const cases = [_]Case{
+        .{ .transform = .{ .position = math.vec3(nan, 0, 0) } },
+        .{ .transform = .{ .position = math.vec3(0, inf, 0) } },
+        .{ .transform = .{ .position = math.vec3(-1.0e30, 0, 1.0e30) }, .a_place = true },
+        .{ .transform = .{ .rotation = .{ 0, 0, 0, 0 } }, .a_place = true },
+        .{ .transform = .{ .rotation = .{ nan, 0, 0, 1 } } },
+        .{ .transform = .{ .rotation = .{ 0, 0, 0, 2 } }, .a_place = true },
+        .{ .transform = .{ .rotation = .{ 0, inf, 0, 1 } } },
+    };
+    var wrong: u32 = 0;
+    for (engines) |engine| for (std.enums.values(Kind)) |kind| for (cases, 0..) |case, index| for ([_]bool{ false, true }) |born_there| {
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const sim = try PhysicsWorld.createWith(std.testing.allocator, engine);
+        defer sim.destroy();
+        const thing = switch (kind) {
+            .character => try world.createNamedEntity("Hero"),
+            inline else => |motion| try addBox(&world, "Crate", math.vec3_zero, @field(components.MotionType, @tagName(motion)), 0.5),
+        };
+        try world.setComponent(thing, Transform, .{});
+        if (kind == .character) try world.setComponent(thing, CharacterBody, .{ .radius = 0.4, .height = 1.8 });
+        if (!born_there) {
+            sim.sync(&world);
+            sim.step(physics.fixed_dt);
+            sim.writeBack(&world);
+        }
+
+        Asserts.begin();
+        defer Asserts.end();
+        try world.setComponent(thing, Transform, case.transform);
+        for (0..3) |_| {
+            sim.sync(&world);
+            sim.step(physics.fixed_dt);
+            sim.writeBack(&world);
+        }
+        // What it had is still there, and what waited for a place comes now that there is one.
+        var back = true;
+        if (!case.a_place) {
+            try world.setComponent(thing, Transform, .{});
+            sim.sync(&world);
+            back = sim.raycast(math.vec3(-5, 0, 0), math.vec3(1, 0, 0), 10) != null;
+        }
+        if (Asserts.seen == 0 and back) continue;
+        std.debug.print("{s}, {s}, case {d}, born there {}: {d} assert(s), there {}\n", .{ @tagName(engine), @tagName(kind), index, born_there, Asserts.seen, back });
+        wrong += 1;
+    };
+    try expectEqual(@as(u32, 0), wrong);
+}
+
+test "review_phys_p12: a rotation that is no number leaves a body as it stands" {
+    for (engines) |engine| {
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const sim = try PhysicsWorld.createWith(std.testing.allocator, engine);
+        defer sim.destroy();
+        const crate = try addBox(&world, "Crate", math.vec3_zero, .static, 0.5);
+        const turned: Transform = .{ .rotation = math.quatFromAxisAngle(math.vec3(0, 0, 1), std.math.pi / 4.0) };
+        try world.setComponent(crate, Transform, turned);
+        sim.sync(&world);
+        sim.step(physics.fixed_dt);
+        const before = sim.raycast(math.vec3(-5, 0, 0), math.vec3(1, 0, 0), 10).?.distance;
+
+        try world.setComponent(crate, Transform, .{ .rotation = .{ nan, 0, 0, 1 } });
+        sim.sync(&world);
+        sim.step(physics.fixed_dt);
+        const after = sim.raycast(math.vec3(-5, 0, 0), math.vec3(1, 0, 0), 10).?.distance;
+        // Its corner points at the ray; upright it is a flat side, 0.2 m farther in.
+        try std.testing.expectApproxEqAbs(before, after, 0.01);
+    }
+}
+
+test "review_phys_p13: a speed past Jolt's limit that is put back, or that a correction adds to, fires no assert" {
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+    const sim = try PhysicsWorld.createWith(std.testing.allocator, .three_d);
+    defer sim.destroy();
+    const crate = try addBox(&world, "Crate", math.vec3(0, 0, 0), .dynamic, 0.5);
+    sim.sync(&world);
+
+    Asserts.begin();
+    defer Asserts.end();
+    // What a script asked for is there until the step, and an action that is
+    // refused before it puts that back.
+    try expect(sim.setVelocity(crate, math.vec3(800, 0, 0)));
+    try expect(sim.setAngularVelocity(crate, math.vec3(0, 90, 0)));
+    const before = sim.motionOf(crate).?;
+    try expect(sim.setVelocity(crate, math.vec3_zero));
+    try expect(sim.setAngularVelocity(crate, math.vec3_zero));
+    sim.putMotion(crate, before);
+    try expectEqual(@as(f32, 800), sim.getVelocity(crate).?[0]);
+    try expectEqual(@as(f32, 90), sim.getAngularVelocity(crate).?[1]);
+    sim.step(physics.fixed_dt);
+    try std.testing.expectApproxEqAbs(@as(f32, 500), math.length3(sim.getVelocity(crate).?)[0], 0.1);
+    // By how much a match's host has it faster than it is here.
+    try expect(sim.addVelocity(crate, math.vec3(300, 0, 0)));
+    try std.testing.expectApproxEqAbs(@as(f32, 800), sim.getVelocity(crate).?[0], 0.1);
+    sim.step(physics.fixed_dt);
+    try std.testing.expectApproxEqAbs(@as(f32, 500), math.length3(sim.getVelocity(crate).?)[0], 0.1);
+    try expectEqual(@as(u32, 0), Asserts.seen);
 }

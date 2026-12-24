@@ -28,6 +28,7 @@ const terrain_window_ops = @import("terrain_window_ops.zig");
 const loader_mod = @import("../assets/loader.zig");
 const physics = @import("../physics/physics.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const bench = @import("../harness/bench.zig");
 const log = @import("../util/log.zig").scoped(.terrain);
 
 const Session = ops_mod.Session;
@@ -46,11 +47,23 @@ pub const State = struct {
     loader_failed: bool = !loader_mod.available,
     maps: std.ArrayList(*Map) = .empty,
     /// What is in the physics world, by terrain: its shape and where it stands.
-    grounds: std.AutoHashMapUnmanaged(Entity, Ground) = .empty,
+    grounds: Grounds = .empty,
     last_id: u64 = 0,
     warned_2d: bool = false,
+    /// How long this game stood still, in milliseconds, the first time a volume set into
+    /// a map came, moved or went in it. The log said it then; nothing reads it.
+    stood_still_ms: ?f64 = null,
 
     const Ground = struct { shapes: *Shapes, position: [3]f32, rotation: [4]f32 };
+    pub const Grounds = std.AutoHashMapUnmanaged(Entity, Ground);
+
+    /// The grounds as they were; the physics world has gone back already.
+    pub fn rewind(self: *State, session: *Session, to: *const Grounds) error{OutOfMemory}!void {
+        self.grounds.clearRetainingCapacity();
+        try self.grounds.ensureUnusedCapacity(workAllocator(session), to.count());
+        var grounds = to.iterator();
+        while (grounds.next()) |entry| self.grounds.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+    }
 
     /// Before the physics world goes: the shapes are its own.
     pub fn deinit(self: *State, allocator: Allocator) void {
@@ -206,7 +219,10 @@ pub fn prepare(session: *Session) void {
     const state = stateOf(session);
     if (state.maps.items.len == 0) return;
     const simulation = session.physics orelse return;
-    if (simulation.heightFieldCount() == 0) state.grounds.clearRetainingCapacity();
+    if (simulation.heightFieldCount() == 0) {
+        state.grounds.clearRetainingCapacity();
+        state.stood_still_ms = null;
+    }
     for (state.maps.items) |map| for (map.shapes.items) |shapes| {
         if (!shapes.work.done) return;
         shapes.wanted = false;
@@ -215,6 +231,13 @@ pub fn prepare(session: *Session) void {
         shapes.wanted = true;
     };
     sweepShapes(state);
+}
+
+/// Whether a match is played that may go back a few ticks: nothing it could
+/// stand on again is freed until it is over.
+pub fn goesBack(session: *const Session) bool {
+    const simulation = session.physics orelse return false;
+    return session.play_state == .playing and simulation.canGoBack();
 }
 
 /// Every map a terrain names is loaded (or refused) when this answers: before
@@ -243,6 +266,7 @@ pub fn tick(session: *Session) void {
         shapes.wanted = false;
     };
     for (terrains) |entity| {
+        var clock = bench.Stopwatch.startOn(session.perfClock());
         const shapes = shapesOf(session, entity) orelse {
             drop(state, simulation, entity);
             continue;
@@ -260,16 +284,23 @@ pub fn tick(session: *Session) void {
             .position = .{ transform.position[0], transform.position[1], transform.position[2] },
             .rotation = .{ transform.rotation[0], transform.rotation[1], transform.rotation[2], transform.rotation[3] },
         };
-        if (state.grounds.get(entity)) |before| if (std.meta.eql(before, ground)) continue;
+        const before = state.grounds.get(entity);
+        if (before) |stands| if (std.meta.eql(stands, ground)) continue;
+        const reopened = if (before) |stands| opening_mod.digestOf(stands.shapes.openings) != opening_mod.digestOf(shapes.openings) else false;
         state.grounds.ensureUnusedCapacity(allocator, 1) catch return;
         simulation.setHeightField(entity, field, ground.position, ground.rotation) catch |err| {
             log.warn("entity {d}: the height map's ground was not built ({s})", .{ entity, @errorName(err) });
             continue;
         };
         state.grounds.putAssumeCapacity(entity, ground);
+        if (!reopened or state.stood_still_ms != null) continue;
+        const took = @as(f64, @floatFromInt(clock.lap())) / std.time.ns_per_ms;
+        state.stood_still_ms = took;
+        log.warn("entity {d}: a volume set into its height map came, moved or went while the game plays, and the game stood still for {d:.0} ms: the whole map's collision was made again. Put the volume in the scene and leave it there; digging in it costs no such wait", .{ entity, took });
     }
     // A terrain that went away takes its ground with it.
     while (gone(session, state)) |entity| drop(state, simulation, entity);
+    if (goesBack(session)) return;
     sweepShapes(state);
     // A map whose ground was still standing when `load` looked.
     sweepMaps(state);
@@ -435,7 +466,7 @@ fn match(session: *Session, wait: bool) void {
         world.setComponent(entity, Handle, wanted) catch return;
     }
     while (strayHandle(session, state)) |entity| world.removeComponent(entity, Handle);
-    sweepMaps(state);
+    if (!goesBack(session)) sweepMaps(state);
 }
 
 /// Free the maps no terrain names any more.

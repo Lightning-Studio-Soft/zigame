@@ -134,6 +134,44 @@ test "debug draw crosses MCP: get, show and hide over what is on, only, a refusa
     try namesEveryLayer((try (try harness.callTool("screenshot", wrong)).field(&.{ "error", "message" })).string);
 }
 
+test "a view of what a picture costs crosses MCP: read, shown, a name that is none, and a screenshot of one says what it shows" {
+    const views = @import("../debug_draw/views.zig");
+    var harness = try Harness.start();
+    defer harness.stop();
+    const start = try harness.resultTextJson(try harness.callTool("get_debug_draw", "{}"));
+    try std.testing.expectEqualStrings("none", start.object.get("view").?.string);
+    const listed = start.object.get("views").?.array.items;
+    try std.testing.expectEqual(views.View.all.len, listed.len);
+    for (views.View.all, listed) |view, name| try std.testing.expectEqualStrings(@tagName(view), name.string);
+
+    // With layers or alone: what is not named stays as it is.
+    const shown = try harness.resultTextJson(try harness.callTool("set_debug_draw", "{\"show\":[\"colliders\"],\"view\":\"overdraw\"}"));
+    try std.testing.expectEqualStrings("overdraw", shown.object.get("view").?.string);
+    const more = try harness.resultTextJson(try harness.callTool("set_debug_draw", "{\"show\":[\"contacts\"]}"));
+    try std.testing.expectEqualStrings("overdraw", more.object.get("view").?.string);
+    // A view there is not changes nothing, the layers of the same call neither.
+    const typo = try harness.callTool("set_debug_draw", "{\"only\":[],\"view\":\"overdrawn\"}");
+    try std.testing.expect(std.mem.find(u8, (try typo.field(&.{ "error", "message" })).string, views.names) != null);
+    const over = try harness.resultTextJson(try harness.callTool("set_debug_draw", "{\"view\":\"none\"}"));
+    try std.testing.expectEqualStrings("none", over.object.get("view").?.string);
+    try std.testing.expectEqual(@as(usize, 2), over.object.get("on").?.array.items.len);
+
+    // A screenshot is of the game unless it names one, whatever is shown.
+    _ = try harness.callTool("set_debug_draw", "{\"view\":\"lights\"}");
+    const path = try harness.tmpPath("view.png");
+    const plain = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\"}}", .{path});
+    const game = try harness.resultTextJson(try harness.callTool("screenshot", plain));
+    for ([_][]const u8{ "view", "says", "next", "colors" }) |field| try std.testing.expect(game.object.get(field) == null);
+    const asked = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\",\"view\":\"hidden\"}}", .{path});
+    const view = try harness.resultTextJson(try harness.callTool("screenshot", asked));
+    try std.testing.expectEqualStrings("hidden", view.object.get("view").?.string);
+    try std.testing.expectEqualStrings("Nothing hides another thing here: no Occluder is in view.", view.object.get("says").?.string);
+    try std.testing.expectEqualStrings(views.advice.hidden, view.object.get("next").?.string);
+    try std.testing.expectEqual(@as(usize, 1), view.object.get("colors").?.array.items.len);
+    const wrong = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\",\"view\":\"wireframe\"}}", .{path});
+    try std.testing.expect(std.mem.find(u8, (try (try harness.callTool("screenshot", wrong)).field(&.{ "error", "message" })).string, views.names) != null);
+}
+
 /// A refused layer name is answered with every name there is — the crowd's
 /// `flow_field` too, not the eight the message was first written with.
 fn namesEveryLayer(message: []const u8) !void {
@@ -191,9 +229,23 @@ test "the environment crosses MCP: a preset, fields, a refusal, and reading it b
     try std.testing.expect((try bad.field(&.{ "result", "isError" })).bool);
     const after = try harness.resultTextJson(try harness.callTool("get_environment", "{}"));
     try std.testing.expectEqualStrings("linear", after.object.get("environment").?.object.get("fog").?.string);
-    // Neither preset nor fields is a malformed call.
+    // The weather is the same tool's.
+    const rain = try harness.callTool("set_environment", "{\"weather\":{\"kind\":\"rain\"}}");
+    try std.testing.expect((try rain.field(&.{"result"})).object.get("isError") == null);
+    const wet = try harness.resultTextJson(try harness.callTool("get_environment", "{}"));
+    try std.testing.expectEqualStrings("rain", wet.object.get("weather").?.object.get("weather").?.object.get("kind").?.string);
+    // Nothing to set is a malformed call.
     const empty = try harness.callTool("set_environment", "{}");
     _ = try empty.field(&.{"error"});
+}
+
+test "a weather in a scene that has no sky to draw it is answered with what is missing" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    const rain = try harness.callTool("set_environment", "{\"weather\":{\"kind\":\"rain\"}}");
+    const said = (try rain.field(&.{ "result", "content", "0", "text" })).string;
+    errdefer std.debug.print("set_environment, weather alone and no Environment: {s}\n", .{said});
+    try std.testing.expect(std.mem.find(u8, said, "no Environment") != null);
 }
 
 /// A JSON number as f64, whichever spelling the writer chose (`45` parses as
@@ -221,6 +273,14 @@ test "project rendering settings cross MCP with validation reset and play suppor
     _ = try harness.callTool("set_rendering_settings", "{\"settings\":{\"post_process\":null}}");
     const reset = try harness.resultTextJson(try harness.callTool("get_rendering_settings", "{}"));
     try std.testing.expect(reset.object.get("post_process").? == .null);
+    // How much the textures may take: said before anybody set it, and set alone.
+    try std.testing.expectEqual(@as(i64, 2048), reset.object.get("textures").?.object.get("budget_mb").?.integer);
+    _ = try harness.callTool("set_rendering_settings", "{\"settings\":{\"textures\":{\"budget_mb\":1536}}}");
+    const smaller = try harness.resultTextJson(try harness.callTool("get_rendering_settings", "{}"));
+    try std.testing.expectEqual(@as(i64, 1536), smaller.object.get("textures").?.object.get("budget_mb").?.integer);
+    try std.testing.expect(smaller.object.get("textures").?.object.get("streaming").?.bool);
+    const none = try harness.callTool("set_rendering_settings", "{\"settings\":{\"textures\":{\"budget_mb\":0}}}");
+    try std.testing.expect((try none.field(&.{ "result", "isError" })).bool);
 }
 
 test "project audio settings cross MCP and refuse malformed gains and active play" {
@@ -680,6 +740,20 @@ test "tools/call play_sound reports what it started and refuses an unknown bus" 
     try std.testing.expectEqual(@as(i64, -32602), try no_clip.errorCode());
     const bad_position = try harness.callTool("play_sound", "{\"clip\":\"assets/coin.wav\",\"position\":[1,2]}");
     try std.testing.expectEqual(@as(i64, -32602), try bad_position.errorCode());
+}
+
+test "tools/call play_cue says what it started, and refuses what is not a place or a seed" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    const reply = try harness.callTool("play_cue", "{\"name\":\"hit\",\"at\":[1,2,3],\"normal\":[0,1,0],\"seed\":7,\"scale\":2}");
+    try std.testing.expect((try reply.field(&.{"result"})).object.get("isError") == null);
+    try std.testing.expect(std.mem.startsWith(u8, (try reply.field(&.{ "result", "content", "0", "text" })).string, "hit:"));
+    const nameless = try harness.callTool("play_cue", "{}");
+    try std.testing.expectEqual(@as(i64, -32602), try nameless.errorCode());
+    const flat = try harness.callTool("play_cue", "{\"name\":\"hit\",\"at\":[1,2]}");
+    try std.testing.expectEqual(@as(i64, -32602), try flat.errorCode());
+    const long_seed = try harness.callTool("play_cue", "{\"name\":\"hit\",\"seed\":5000000000}");
+    try std.testing.expectEqual(@as(i64, -32602), try long_seed.errorCode());
 }
 
 test "resources/list matches api.resources and resources/read serves each one" {

@@ -651,6 +651,48 @@ test "Doppler needs nothing to report a velocity: a moving Transform is one" {
     try std.testing.expect(engine.hasSound(siren));
 }
 
+test "the origin moves the ears and every sound at once: the mix does not hear it, before the next update either" {
+    const allocator = std.testing.allocator;
+    var fixture = try Fixture.init(allocator);
+    defer fixture.deinit(allocator);
+    const clip = try std.fs.path.join(allocator, &.{ fixture.root, "assets", "bell.wav" });
+    defer allocator.free(clip);
+    // Long, so that it hardly fades while it is measured.
+    try wav.writeBlip(allocator, clip, .{ .sample_rate = 48_000, .channels = 1 }, 5, 440);
+    const offset = math.vec3(-1024, 0, 0);
+    for ([_]bool{ false, true }) |of_an_entity| {
+        const engine = try audio.AudioEngine.create(allocator, .{ .project_dir = fixture.root });
+        defer engine.destroy();
+        var world = World.init(allocator);
+        defer world.deinit();
+        const ear = try world.createNamedEntity("Ear");
+        try world.setComponent(ear, Transform, .{ .position = math.vec3(1023, 0, 0) });
+        try world.setComponent(ear, AudioListener, .{});
+        const bell = try world.createNamedEntity("Bell");
+        try world.setComponent(bell, Transform, .{ .position = math.vec3(1025, 0, 0) });
+        var source: AudioSource = .{ .spatial = true };
+        source.setClip("assets/bell.wav");
+        if (of_an_entity) try world.setComponent(bell, AudioSource, source);
+        engine.update(&world, 1.0 / 60.0);
+        if (!of_an_entity) try std.testing.expect(engine.playOneShot("assets/bell.wav", .{ .position = math.vec3(1025, 0, 0) }) != 0);
+
+        var frames: [1600]f32 = undefined;
+        var heard: [3]f64 = undefined;
+        for (&heard, 0..) |*loud, when| {
+            if (when == 1) engine.shiftOrigin(offset);
+            if (when == 2) {
+                world.getComponentMut(ear, Transform).?.position += offset;
+                world.getComponentMut(bell, Transform).?.position += offset;
+                engine.update(&world, 1.0 / 60.0);
+            }
+            // The mixer fades a change in over the first of two.
+            for (0..2) |_| loud.* = rms(frames[0 .. engine.readFrames(&frames) * engine.channels()], 1, engine.channels());
+        }
+        try std.testing.expect(heard[0] > 0.05);
+        for (heard[1..]) |loud| try std.testing.expectApproxEqRel(heard[0], loud, 0.2);
+    }
+}
+
 // ─── Import settings: loop points and normalisation (docs/AUDIO.md) ────────
 
 /// Frames in the ramp clip: 0.1 s at 48 kHz.

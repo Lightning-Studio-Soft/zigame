@@ -179,15 +179,55 @@ test "height_scatter: the growth is drawn near the eye, thinned farther off and 
 }
 
 test "height_scatter: a cell nobody has looked at for a while is let go" {
+    var world = World.init(allocator);
+    defer world.deinit();
     var cache = height_scatter.Cache{};
     defer cache.deinit(allocator);
     const placed = try allocator.alloc(scatter.Placed, 10);
     @memset(placed, std.mem.zeroes(scatter.Placed));
-    try cache.cells.put(allocator, .{ .entity = 1, .rule = 0, .x = 0, .z = 0 }, .{ .placed = placed, .low = 0, .high = 0, .signature = 1, .seen = 0 });
-    cache.held = placed.len;
-    for (0..500) |_| cache.begin(allocator);
+    _ = try cache.hold(allocator, .{ .entity = 1, .rule = 0, .x = 0, .z = 0 }, .{ .placed = placed, .low = 0, .high = 0, .signature = 1, .seen = 0 });
+    for (0..500) |_| cache.begin(allocator, &world, 0);
     try std.testing.expectEqual(@as(usize, 1), cache.cells.count());
-    for (0..200) |_| cache.begin(allocator);
+    for (0..200) |_| cache.begin(allocator, &world, 0);
     try std.testing.expectEqual(@as(usize, 0), cache.cells.count());
     try std.testing.expectEqual(@as(usize, 0), cache.held);
+}
+
+test "height_scatter: the wind of the frame before is kept beside this frame's, but not over a jump in time" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var cache = height_scatter.Cache{};
+    defer cache.deinit(allocator);
+    cache.begin(allocator, &world, 0);
+    try std.testing.expectEqual(@as(u32, 0), cache.air[0].blows);
+    const sky = try world.createNamedEntity("Sky");
+    try world.setComponent(sky, components.Weather, .{ .kind = .clear, .begun = true, .now_wind = .{ 22, 6, 0, 0 } });
+    // The first windy frame has nothing before it.
+    cache.begin(allocator, &world, 0);
+    const first = cache.air[0];
+    try std.testing.expectEqual(@as(u32, 1), first.blows);
+    try std.testing.expectEqual(first, cache.air[1]);
+    world.getComponentMut(sky, components.Weather).?.age += 9;
+    cache.begin(allocator, &world, 0);
+    const second = cache.air[0];
+    try expect(second.round != first.round);
+    try std.testing.expectEqual(first, cache.air[1]);
+    // The other half of a split screen, drawn at the same moments: its own last
+    // frame was the first moment too, not the picture drawn right before it.
+    cache.begin(allocator, &world, 1);
+    world.getComponentMut(sky, components.Weather).?.age += 9;
+    cache.begin(allocator, &world, 0);
+    try std.testing.expectEqual(second, cache.air[1]);
+    const third = cache.air[0];
+    cache.begin(allocator, &world, 1);
+    try std.testing.expectEqual(third, cache.air[0]);
+    try std.testing.expectEqual(second, cache.air[1]);
+    // The same moment drawn again stands still.
+    cache.begin(allocator, &world, 0);
+    try std.testing.expectEqual(third, cache.air[0]);
+    try std.testing.expectEqual(third, cache.air[1]);
+    world.getComponentMut(sky, components.Weather).?.age += 100;
+    cache.begin(allocator, &world, 0);
+    try expect(cache.air[0].round != third.round);
+    try std.testing.expectEqual(cache.air[0], cache.air[1]);
 }

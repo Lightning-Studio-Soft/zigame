@@ -1,9 +1,9 @@
-//! **A Gemini permission request, asked at the engine's door.** Claude Code
-//! calls the engine's MCP `approve` tool itself and Codex through its hook;
-//! Gemini asks its host over stdio instead. So the host makes the same call
-//! the other two make — `tools/call approve` on the engine's own endpoint —
-//! and everything behind that door holds for a third CLI as it does for them:
-//! the person's lists, an Explain turn, a Turbo policy, the chat's card
+//! **A permission request of Gemini CLI or Antigravity CLI, asked at the
+//! engine's door.** Claude Code calls the engine's MCP `approve` tool itself
+//! and Codex through its hook; these two ask their host over stdio instead. So
+//! the host makes the same call — `tools/call approve` on the engine's own
+//! endpoint — and everything behind that door holds for them as it does for the
+//! others: the person's lists, an Explain turn, a Turbo policy, the chat's card
 //! (docs/PRIVACY.md).
 //!
 //! ⚠ **Only a reply that says "allow" allows.** An endpoint that is gone, an
@@ -16,6 +16,7 @@
 //! will not end, it lets go of the mailbox and the thread frees it.
 const std = @import("std");
 const blocking_io = @import("../util/blocking_io.zig");
+const http_fetch = @import("../util/http_fetch.zig");
 const acp = @import("gemini_acp.zig");
 
 const Allocator = std.mem.Allocator;
@@ -134,7 +135,7 @@ pub const Mailbox = struct {
         const self = job.mailbox;
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
         const reply = callApprove(arena_state.allocator(), self.io, job.mcp_url, job.tool_name, job.input_json, job.tool_use_id);
-        if (!reply.allowed) log.info("gemini: {s} refused ({s})", .{ job.tool_name, if (reply.message.len > 0) reply.message else "no reason" });
+        if (!reply.allowed) log.info("{s} refused ({s})", .{ job.tool_name, if (reply.message.len > 0) reply.message else "no reason" });
         self.leave(job.request_id, reply);
         arena_state.deinit();
         job.deinit(self.allocator);
@@ -193,7 +194,7 @@ pub fn callApprove(arena: Allocator, io: std.Io, mcp_url: []const u8, tool_name:
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
     var response: std.Io.Writer.Allocating = .init(arena);
-    const result = client.fetch(.{
+    const result = http_fetch.fetch(&client, .{
         .location = .{ .url = mcp_url },
         .method = .POST,
         .payload = body,

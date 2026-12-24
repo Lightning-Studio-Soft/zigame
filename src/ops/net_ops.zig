@@ -17,16 +17,22 @@ const scripting = @import("../scripting/scripting.zig");
 const sim_harness = @import("../net/sim_harness.zig");
 const sim_network = @import("../net/sim_network.zig");
 const live_mod = @import("../net/live.zig");
+const behaviour = @import("../project/behaviour.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const net_settings = @import("../project/net_settings.zig");
+const debug_draw = @import("../debug_draw/debug_draw.zig");
+const player_slot = @import("../components/player_slot.zig");
+const shot_log = @import("../net/shot_log.zig");
+const told_view = @import("../net/told_view.zig");
+const answer_budget = @import("../mcp/answer_budget.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
 const log = @import("../util/log.zig").scoped(.net);
 const net_live = @import("../net/live.zig");
 
-/// `get_net_settings`: project.json's `net` (the lockstep tick rate), the
-/// default filled in. Caller frees.
+/// `get_net_settings`: project.json's `net`, the defaults filled in. Caller
+/// frees.
 pub fn getSettings(session: *const Session, allocator: Allocator) api.Error![]u8 {
     const bytes = session.project.readFile(allocator, manifest_mod.file_name, manifest_mod.max_bytes) catch return error.IoFailed;
     defer allocator.free(bytes);
@@ -40,18 +46,18 @@ pub fn getSettings(session: *const Session, allocator: Allocator) api.Error![]u8
 
 /// `set_net_settings`: validate the patch against the whole manifest and
 /// write it atomically. Refused while a match is live: every peer started
-/// on the rate it read, and the game identity hashes the manifest, so a
-/// changed rate is another game from the next match on.
+/// on what it read, and the game identity hashes the manifest, so a changed
+/// setting is another game from the next match on.
 pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
     if (session.net_live != null) {
-        log.err("set_net_settings: a match is live; leave it first (every peer plays the rate it started with)", .{});
+        log.err("set_net_settings: a match is live; leave it first (every peer plays the settings it started with)", .{});
         return error.PlayInProgress;
     }
     const allocator = session.allocator;
     const patch = net_settings.manifestPatch(allocator, json) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.err("set_net_settings: expected {{\"tick_rate\": 60, 30, 20, 15 or null}}", .{});
+            log.err("set_net_settings: expected any of {{\"tick_rate\": 60, 30, 20 or 15, \"relevance\": metres, \"sight\": true or false, \"bytes_per_second\": a number, \"fair_hits\": true or false, \"cover_ms\": a number, \"rewind_max_ms\": a number}}, null for the default", .{});
             return error.InvalidField;
         },
     };
@@ -65,7 +71,9 @@ pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
     const parsed = manifest_mod.parse(allocator, candidate) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.err("set_net_settings: the tick rate must be the 60 Hz step divided by a whole number: 60, 30, 20 or 15", .{});
+            const problem = manifest_mod.diagnose(allocator, candidate) catch null;
+            defer if (problem) |found| allocator.free(found.message);
+            log.err("set_net_settings: {s}", .{if (problem) |found| found.message else "one of them is out of its range"});
             return error.InvalidField;
         },
     };
@@ -76,7 +84,7 @@ pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
         error.InvalidManifest => error.InvalidField,
         else => error.IoFailed,
     };
-    log.info("lockstep tick rate saved: {d} Hz", .{settings.tick_rate});
+    log.info("network settings saved: lockstep {d} Hz; state sync tells of a thing {d} m off at most (0: everywhere){s}, {d} bytes a second to a client", .{ settings.tick_rate, settings.relevance, if (settings.sight) " and only when it could be seen" else "", settings.bytes_per_second });
 }
 
 /// The most simulated seconds one `net_simulate` may ask for (an hour).
@@ -114,6 +122,7 @@ pub fn simulate(session: *Session, allocator: Allocator, request: api.NetSimulat
         .verify_replay = request.model == .state_sync,
         .conditions = conditions,
         .ticks = @max(ticks, 1),
+        .shots = @min(request.shots, most_shots),
         .seed = request.seed,
         .digest_interval = request.digest_interval,
         .session_options = .{
@@ -151,6 +160,9 @@ pub fn simulate(session: *Session, allocator: Allocator, request: api.NetSimulat
         .interpolation_ms = clients.interpolation_ms,
         .stream_mismatches = clients.mismatches,
         .replay_mismatch_tick = report.replay_first_mismatch,
+        .actions = clients.actions,
+        .cues = clients.cues,
+        .hits = if (report.peers.len > 0) hitsOf(report.peers[0].hits) else .{},
         .in_sync = report.in_sync,
         .ticks = report.ticks,
         .digests_compared = report.digests_compared,
@@ -170,7 +182,14 @@ const SyncNumbers = struct {
     bytes_per_second: f64 = 0,
     interpolation_ms: f64 = 0,
     mismatches: u64 = 0,
+    actions: api.NetActions = .{},
+    cues: api.NetCues = .{},
 };
+
+/// How the host's judge decided, as the doors tell it.
+fn hitsOf(tally: shot_log.Tally) api.NetHits {
+    return .{ .both = tally.both, .looked_back = tally.looked_back, .covered = tally.covered, .elsewhere = tally.elsewhere };
+}
 
 /// State sync's headline numbers over every client (the peers after the host).
 fn syncNumbers(report: sim_harness.Report) SyncNumbers {
@@ -184,7 +203,18 @@ fn syncNumbers(report: sim_harness.Report) SyncNumbers {
         out.bytes_per_second += client.bytes_received_per_second;
         out.interpolation_ms += client.interpolation_ms;
         out.mismatches += client.entries_mismatched;
+        out.actions.started += client.actions_started;
+        out.actions.turned_down += client.actions_turned_down;
+        out.actions.confirmed += client.actions_confirmed;
+        out.actions.refused += client.actions_refused;
+        out.cues.shown += client.cues_shown;
+        out.cues.matched += client.cues_matched;
+        out.cues.late += client.cues_late;
     }
+    out.cues.played = report.peers[0].cues_played;
+    out.cues.dropped = report.peers[0].cues_dropped;
+    out.actions.late = report.peers[0].actions_late;
+    out.actions.late_max = report.peers[0].actions_late_max;
     const count: f64 = @floatFromInt(report.peers.len - 1);
     out.bytes_per_second /= count;
     out.interpolation_ms /= count;
@@ -207,7 +237,25 @@ pub fn freeSimulateResult(allocator: Allocator, result: api.NetSimulateResult) v
 /// `net_status`: the live session's numbers, or `NotSupported` with none.
 pub fn status(session: *Session, allocator: Allocator) api.Error!api.NetStatus {
     const live = session.net_live orelse return fail("net_status", "no network session is live here (zigame net host or join starts one)", error.NotSupported);
-    return live.status(allocator);
+    var result = try live.status(allocator);
+    const stats = session.actions.stats;
+    result.actions = .{
+        .started = stats.started,
+        .turned_down = stats.turned_down,
+        .confirmed = stats.confirmed,
+        .refused = stats.refused,
+        .late = stats.late,
+        .late_max = stats.late_max,
+    };
+    result.cues = .{ .played = session.cues.played };
+    if (live.driver) |*driver| {
+        if (driver.syncClient()) |client| {
+            const cues = client.cues.stats;
+            result.cues = .{ .played = cues.own, .shown = cues.shown, .matched = cues.matched, .late = cues.late };
+        }
+        if (driver.syncHost()) |ours| result.cues.dropped = ours.cues.stats.dropped;
+    }
+    return result;
 }
 
 pub fn freeStatus(allocator: Allocator, result: api.NetStatus) void {
@@ -297,6 +345,76 @@ pub fn opNetStatus(ctx: *anyopaque, allocator: Allocator) api.Error!api.NetStatu
 /// Release a `net_simulate` answer.
 pub fn freeNetSimulateResult(allocator: Allocator, result: api.NetSimulateResult) void {
     freeSimulateResult(allocator, result);
+}
+
+/// What the debug draw's network layers need of this session beside its world.
+pub fn netView(session: *const Session) debug_draw.NetView {
+    return .{ .settings = session.project.manifest().netSettings(), .shots = &session.actions.shots, .stopped = session.play_state == .stopped };
+}
+
+/// The most blows one answer lists: all that are kept.
+const most_shots: u32 = shot_log.capacity;
+
+/// `judged_shots`: how the players' last blows came out on this host, each with
+/// where its player saw the target and where it stood (docs/NETWORKING.md →
+/// "Fair hits"). A client is refused: it judges nobody's.
+pub fn opJudgedShots(ctx: *anyopaque, allocator: Allocator, request: api.JudgedShotsRequest) api.Error![]u8 {
+    const session = from(ctx);
+    if (request.player > player_slot.max_players) return refuseShots("player is a slot, 1 to 16 (0: every player)", error.InvalidField);
+    if (request.max < 1 or request.max > most_shots) return refuseShots(std.fmt.comptimePrint("max is 1 to {d} blows", .{most_shots}), error.InvalidField);
+    if (!session.project.manifest().netSettings().fair_hits) return refuseShots("this project judges every blow where the host has the players: set net.fair_hits to true in project.json (docs/NETWORKING.md, Fair hits)", error.NotSupported);
+    if (session.net_live) |live| {
+        if (live.net.role == .client) return refuseShots("this is a client: the host judges, so ask there", error.NotSupported);
+    }
+    if (session.actions.shots.total == 0 and session.net_live == null) return refuseShots("nobody plays here: host a match, or give net_simulate a number of shots to list", error.NotSupported);
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    shot_log.write(&session.actions.shots, &session.world, .{ .slot = request.player, .limit = request.max }, &text.writer) catch return error.OutOfMemory;
+    return text.toOwnedSlice();
+}
+
+fn refuseShots(detail: []const u8, mapped: api.Error) api.Error {
+    log.err("judged_shots: {s}", .{detail});
+    return mapped;
+}
+
+/// The most things one `who_is_told` answer lists.
+const most_told: u32 = 500;
+
+/// `who_is_told`: which player is told of which `Replicated` thing by the host's
+/// rules over the world as it is now, and why not of the rest (docs/NETWORKING.md
+/// → "Who is told"). A client is refused: its world holds only what it was told.
+pub fn opWhoIsTold(ctx: *anyopaque, allocator: Allocator, request: api.WhoIsToldRequest) api.Error![]u8 {
+    const session = from(ctx);
+    if (request.player > player_slot.max_players) return refuseTold("player is a slot, 1 to 16 (0: every player)", error.InvalidField);
+    if (request.max < 1 or request.max > most_told) return refuseTold("max is 1 to 500 things", error.InvalidField);
+    if (session.net_live) |live| {
+        if (live.net.role == .client) return refuseTold("this is a client: it has only what the host told it, so ask on the host", error.NotSupported);
+    }
+    if (request.entity) |entity| {
+        if (!session.world.isAlive(entity)) return refuseTold("its entity is gone", error.NotFound);
+        if (!session.world.hasComponent(entity, components.Replicated)) return refuseTold("the entity has no Replicated: every client has what the scene file has of it, and nothing after that", error.InvalidField);
+    }
+    if (request.player != 0 and player_slot.playerOf(&session.world, request.player) == null) return refuseTold("nobody in the scene has that PlayerSlot", error.NotFound);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var rules = try told_view.Rules.of(arena.allocator(), &session.world, if (session.play_state == .stopped) null else session.physics, session.project.manifest().netSettings());
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    told_view.write(&rules, .{
+        .slot = request.player,
+        .entity = request.entity,
+        .limit = request.max,
+        // Sixteen players and as many reasons are long; a longer list has to be asked for.
+        .chars = if (request.max > (api.WhoIsToldRequest{}).max) std.math.maxInt(usize) else answer_budget.rows_chars,
+    }, &text.writer) catch return error.OutOfMemory;
+    return text.toOwnedSlice();
+}
+
+/// The tool says the same sentence (`mcp/tool_args.writeRefusal`).
+fn refuseTold(detail: []const u8, mapped: api.Error) api.Error {
+    log.err("who_is_told: {s}", .{detail});
+    return mapped;
 }
 
 /// Release a `net_status` answer.
@@ -439,12 +557,23 @@ pub const GameRequest = struct {
     }
 };
 
-/// Open what `request` names: the person's `host` / `join`.
+/// Open what `request` names: the person's `host` / `join`. The game asked,
+/// so its menus go on while the match does not run (`online_menus`).
 fn openRequest(session: *Session, request: *const GameRequest) api.Error!void {
-    return switch (request.verb) {
+    try switch (request.verb) {
         .host => host(session, request.port, request.options),
         .join => join(session, request.address(), request.options),
     };
+    session.net_live.?.keeps_menus = behaviour.of(session.project.manifest()).online_menus;
+}
+
+/// **Whether the world waits for a match** the game opened itself: the host
+/// has not answered, the players are not all in, the join was refused, or it
+/// is over. `Session.advance` runs the ticks then, with the world held as
+/// behind a screen that pauses it (docs/NETWORKING.md -> "A game's own menus").
+pub fn holdsWorld(session: *const Session) bool {
+    const live = session.net_live orelse return false;
+    return live.keeps_menus and !live.isRunning();
 }
 
 /// **The one door for the game's own requests** (`door` names it in the
@@ -596,6 +725,8 @@ pub fn scriptNetInfo(ctx: *anyopaque) scripting.ScriptRuntime.NetInfo {
     const self = from(ctx);
     const live = self.net_live orelse return .{};
     return .{
+        .state = if (live.refused) .refused else if (live.stopped) .stopped else if (live.running) .playing else if (live.net.joining) .joining else .waiting,
+        .note = live.noteText(),
         .networked = true,
         .is_host = live.net.role == .host,
         .started = live.running,

@@ -71,7 +71,7 @@ test "the descriptors cover every exposed field and carry their ranges" {
     const meta = components.material_meta;
     try std.testing.expectEqualStrings("Material", meta.name);
     try std.testing.expectEqualStrings("Rendering", meta.category);
-    try std.testing.expectEqual(@as(usize, 49), meta.fields.len);
+    try std.testing.expectEqual(@as(usize, 60), meta.fields.len);
     try std.testing.expectEqual(@sizeOf(Material), meta.size);
 
     for (meta.fields) |descriptor| {
@@ -98,8 +98,9 @@ test "the descriptors cover every exposed field and carry their ranges" {
     // Draw-only: an art style's surface never moves the state digest.
     try std.testing.expect(meta.field("keep_base").?.presentation);
     // So are the surface layers, each named as the model's own
-    // (`assets/surface_layers.zig`), and the occlusion map's: an older scene's
-    // digest stands, and its file is saved as it was.
+    // (`assets/surface_layers.zig`), the occlusion map's, the depth, the detail
+    // and the tiling: an older scene's digest stands, and its file is saved as
+    // it was.
     const Layers = @import("../assets/surface_layers.zig").Layers;
     inline for (comptime std.meta.fieldNames(Layers)) |name| {
         // A map's own settings, which only a file has.
@@ -107,7 +108,7 @@ test "the descriptors cover every exposed field and carry their ranges" {
         try std.testing.expect(@hasField(Material, name));
         try std.testing.expect(meta.field(name).?.presentation and meta.field(name).?.omit_default);
     }
-    for ([_][]const u8{ "occlusion_texture", "occlusion_strength" }) |name| {
+    for ([_][]const u8{ "occlusion_texture", "occlusion_strength", "depth", "height_texture", "depth_shadow", "depth_cut", "detail_normal_texture", "detail_scale", "detail_strength", "far_scale", "tiling", "mapping" }) |name| {
         try std.testing.expect(meta.field(name).?.presentation and meta.field(name).?.omit_default);
     }
     try std.testing.expect(Layers.from(&Material{}).worn().eql(.empty));

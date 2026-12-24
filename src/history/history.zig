@@ -23,6 +23,7 @@
 const std = @import("std");
 
 const git = @import("git.zig");
+const left_out = @import("left_out.zig");
 const slug_mod = @import("slug.zig");
 const scene_diff = @import("scene_diff.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
@@ -135,6 +136,14 @@ pub const prefix = struct {
     pub const upgrade = "upgrade: ";
 };
 
+/// What `remove_file` calls the commit that keeps a file as it stands before it
+/// goes, around the file's path: `agent: Kept ui/shop.json before removing it`
+/// when the agent wrote it last, `edit: …` when somebody else did. It is no entry
+/// of the undo stack (`Reading.isKept`), and the prefix decides what Undo does
+/// with it (`keptUnder`).
+pub const kept_head = "Kept ";
+pub const kept_tail = " before removing it";
+
 // ─── The undo/redo stack (docs/HISTORY.md → "Undo and redo") ───────────
 
 /// What a commit does to the project once its `Revert "` / `Reapply "` wrappers
@@ -161,6 +170,15 @@ pub const Reading = struct {
     wrappers: usize,
     /// The subject with every wrapper removed (`agent: …` / `edit: …`).
     inner: []const u8,
+
+    /// Whether the commit only keeps a file's copy (`kept_head`), whatever wraps
+    /// it: Undo and Redo pass over it.
+    pub fn isKept(self: Reading) bool {
+        if (self.direction == .not_a_checkpoint) return false;
+        const caption = captionOf(self.inner);
+        if (caption.len <= kept_head.len + kept_tail.len) return false;
+        return std.mem.startsWith(u8, caption, kept_head) and std.mem.endsWith(u8, caption, kept_tail);
+    }
 };
 
 /// Read a commit subject as a stack entry. Each `Revert "` wrapper flips the
@@ -220,10 +238,15 @@ pub fn stackOf(subjects: []const []const u8) Stack {
 /// commit that is not a stack entry** — a rollback, a restore, the project's
 /// first commit — because those replace the tree wholesale and a reverse patch
 /// across one would not apply. Roll back instead; it reaches any checkpoint.
+///
+/// A file's copy kept before its removal is no step of its own: it belongs to the
+/// checkpoint that holds the removal (`keptUnder`).
 pub fn undoTarget(subjects: []const []const u8) ?usize {
     var undone: usize = 0;
     for (subjects, 0..) |subject, index| {
-        switch (read(subject).direction) {
+        const reading = read(subject);
+        if (reading.isKept()) continue;
+        switch (reading.direction) {
             .reverts => undone += 1,
             .applies => {
                 if (undone == 0) return index;
@@ -243,6 +266,7 @@ pub fn redoTarget(subjects: []const []const u8) ?usize {
     for (subjects, 0..) |subject, index| {
         const reading = read(subject);
         if (reading.wrappers == 0) return null;
+        if (reading.isKept()) continue;
         switch (reading.direction) {
             .applies => redone += 1,
             .reverts => {
@@ -253,6 +277,40 @@ pub fn redoTarget(subjects: []const []const u8) ?usize {
         }
     }
     return null;
+}
+
+/// **What Undo takes back together with `subjects[target]`**, newest first: the
+/// copies of files the agent had made or changed since the checkpoint before, and
+/// then removed. One Undo so gives back the project as it was at that checkpoint.
+/// A copy of what somebody else wrote (`edit: Kept …`) is not among them: Undo
+/// brings that file back, and it stays. Caller frees.
+pub fn keptUnder(allocator: std.mem.Allocator, subjects: []const []const u8, target: usize) error{OutOfMemory}![]usize {
+    var found: std.ArrayList(usize) = .empty;
+    errdefer found.deinit(allocator);
+    // The undo and the redo of a checkpoint are one commit each, copies and all.
+    if (read(subjects[target]).wrappers == 0) {
+        for (subjects[target + 1 ..], target + 1..) |subject, index| {
+            const reading = read(subject);
+            if (reading.wrappers > 0) continue;
+            // The checkpoint before: the copies under it are its own.
+            if (!reading.isKept()) break;
+            if (std.mem.startsWith(u8, reading.inner, prefix.agent_turn)) try found.append(allocator, index);
+        }
+    }
+    return found.toOwnedSlice(allocator);
+}
+
+/// The copies above `subjects[target]`, newest first, which Undo passed over on
+/// its way there. One of them can hold a later version of a file the target
+/// wrote, and the target then goes back only together with it. Caller frees.
+pub fn keptOver(allocator: std.mem.Allocator, subjects: []const []const u8, target: usize) error{OutOfMemory}![]usize {
+    var found: std.ArrayList(usize) = .empty;
+    errdefer found.deinit(allocator);
+    for (subjects[0..target], 0..) |subject, index| {
+        const reading = read(subject);
+        if (reading.wrappers == 0 and reading.isKept()) try found.append(allocator, index);
+    }
+    return found.toOwnedSlice(allocator);
 }
 
 /// Commit trailers a rollback commit carries, so "Return to latest" can find
@@ -1225,7 +1283,7 @@ pub const History = struct {
         var current: []const u8 = was_head;
         if (parts.dirty.len > 0 and choices.dirty == .save_first) {
             const subject = std.fmt.allocPrint(scratch, "{s}saved before rolling back to {s}", .{ prefix.direct_edit, shortOf(target) }) catch return error.OutOfMemory;
-            if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
+            try self.stageAll(scratch);
             saved_commit = try self.commitIndex(scratch, subject, null);
             if (saved_commit) |sha| {
                 current = sha;
@@ -1329,6 +1387,16 @@ pub const History = struct {
     }
 
     // ─── Writing: the four things an operation does to the tree ──────────
+
+    /// Stage every change there is, but for what no checkpoint holds.
+    fn stageAll(self: *History, scratch: std.mem.Allocator) Error!void {
+        left_out.ensure(scratch, self.runner.io, self.runner.root) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The work is saved all the same.
+            error.GitFailed, error.IoFailed => log.warn("measurements of this computer are not kept out of the checkpoint ({s})", .{@errorName(err)}),
+        };
+        if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
+    }
 
     /// Commit whatever is staged. Null when git had nothing to commit — the
     /// same "empty sha" the ops layer's checkpoint reports. Caller frees.
@@ -1701,7 +1769,7 @@ pub const History = struct {
         if (parts.dirty.len > 0) switch (choices.dirty.?) {
             .save_first => {
                 const subject = try std.fmt.allocPrint(scratch, "{s}saved before switching to {s}", .{ prefix.direct_edit, branch });
-                if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
+                try self.stageAll(scratch);
                 saved_commit = try self.commitIndex(scratch, subject, null);
                 if (saved_commit) |sha| {
                     parts = try self.planParts(scratch, sha, tip);

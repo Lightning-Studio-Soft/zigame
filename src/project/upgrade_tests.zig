@@ -4,6 +4,7 @@ const std = @import("std");
 const upgrade = @import("upgrade.zig");
 const migrate = @import("upgrade_migrate.zig");
 const files_mod = @import("upgrade_files.zig");
+const sample = @import("../save/sample.zig");
 const png = @import("../image/png.zig");
 const Sandbox = @import("../package/update_engine_testing.zig").Sandbox;
 
@@ -154,6 +155,36 @@ test "upgrade compare: a scene the new engine cannot draw, a screen whose widget
     try expectEqual(upgrade.Kind.memory, report.differences[2].kind);
 }
 
+test "upgrade compare: a widget whose name the older engine had let go of is the same widget" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // What 1.0.0 can answer for the value of a settings row: its name was read after its memory moved.
+    const lost: []const upgrade.Widget = &.{
+        .{ .entity = 7, .kind = "Button", .name = "\x00\x00\x00\x00\x00\x00.value", .x = 10, .y = 10, .width = 100, .height = 20, .text = "100%" },
+        .{ .entity = 8, .kind = "Button", .name = "\xaa\xaa\xaa.value", .x = 10, .y = 40, .width = 100, .height = 20 },
+    };
+    const right: []const upgrade.Widget = &.{
+        .{ .entity = 7, .kind = "Button", .name = "Master.value", .x = 10, .y = 10, .width = 100, .height = 20, .text = "100%" },
+        .{ .entity = 8, .kind = "Button", .name = "Music.value", .x = 10, .y = 40, .width = 100, .height = 20 },
+    };
+    const old: upgrade.Record = .{ .engine = "1.0.0", .screens = &.{.{ .name = "options", .widgets = lost }} };
+    const new: upgrade.Record = .{ .engine = "1.1.0", .screens = &.{.{ .name = "options", .widgets = right }} };
+    const same = try upgrade.compare(arena, io, "1.0.0", old, new, .{});
+    try expectEqual(1, same.compared.screens);
+    try expectEqual(0, same.differences.len);
+
+    // It is still looked at: where it stands, what it says and what it is. No zero byte reaches a person.
+    const moved: []const upgrade.Widget = &.{
+        .{ .entity = 7, .kind = "Button", .name = "Master.value", .x = 10, .y = 40, .width = 100, .height = 20, .text = "80%" },
+        .{ .entity = 8, .kind = "Text", .name = "Music.value", .x = 10, .y = 40, .width = 100, .height = 20 },
+    };
+    const other: upgrade.Record = .{ .engine = "1.1.0", .screens = &.{.{ .name = "options", .widgets = moved }} };
+    const report = try upgrade.compare(arena, io, "1.0.0", old, other, .{});
+    try expectEqual(1, report.differences.len);
+    try expectEqualStrings("1 widget moved or resized, Button the most, by 30 px; 1 gone; 1 new; Button reads differently", report.differences[0].what);
+}
+
 test "upgrade compare: one-sided, the new side's failures and a replay off its recording are still named" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
@@ -192,6 +223,93 @@ test "upgrade compare: the files a step changed are notes, after every real diff
     try expectEqual(1, report.real());
 }
 
+test "upgrade compare: what the project was kept from is said in words, with both ways and how to turn it on" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const new: upgrade.Record = .{ .engine = "1.1.0" };
+    const kept = [_]upgrade.Kept{.{ .name = "slow_doors", .title = "Slow doors", .since = "1.1.0", .now = "a door takes a second", .before = "a door opens at once" }};
+    const report = try upgrade.compare(arena, io, "1.0.0", .{ .engine = "1.0.0" }, new, .{ .kept = &kept });
+    // It is no difference: the game plays as it did.
+    try expectEqual(0, report.differences.len);
+    var words: std.Io.Writer.Allocating = .init(arena);
+    try upgrade.writeWords(&words.writer, report, 10);
+    try expect(std.mem.endsWith(u8, words.written(),
+        \\Kept as it was, until you turn it on (Settings, Project details, or `zigame behaviour <dir> on <name>`):
+        \\  slow_doors (since 1.1.0)
+        \\      on:  a door takes a second
+        \\      off: a door opens at once
+        \\
+    ));
+}
+
+test "upgrade compare: what a player's save loses on the new engine is said with nothing to put beside it, and is broken when the old one lost nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const lost = [_]sample.Loss{
+        .{ .of = "Hero", .what = "Health", .why = "Health has no field \"armor\", so none of it is read" },
+        .{ .of = "Enemy", .count = 3, .what = "Weather", .why = "the game has no such component" },
+        .{ .what = "the variable gold", .why = "it is 7 in the save and 0 in the game" },
+        .{ .of = "Hero", .what = "self.state.bag", .why = "it is not in the game" },
+    };
+    const samples = [_]sample.Check{
+        .{ .file = "tests/saves/v1.json", .lost = &lost },
+        .{ .file = "tests/saves/v2.json", .refused = "it is not JSON" },
+        .{ .file = "tests/saves/v3.json", .errors = &.{"scripts/hero.lua:4: no gold"} },
+        .{ .file = "tests/saves/v4.json" },
+    };
+    const new: upgrade.Record = .{ .engine = "1.2.0", .saves = .{ .samples = &samples } };
+
+    // 1.0.0 has no way to load one, whether it played the rest or not.
+    for ([_]?upgrade.Record{ null, .{ .engine = "1.0.0" } }) |old| {
+        const report = try upgrade.compare(arena, io, "1.0.0", old, new, .{});
+        try expectDifferences(report,
+            \\broken save tests/saves/v2.json: does not load on 1.2.0: it is not JSON
+            \\broken save tests/saves/v3.json: a script fails with it: scripts/hero.lua:4: no gold
+            \\diverged save tests/saves/v1.json: loads on 1.2.0 without 4 things it holds: Hero: Health: Health has no field "armor", so none of it is read; Enemy and 2 more: Weather: the game has no such component; the variable gold: it is 7 in the save and 0 in the game; and 1 more (`zigame saves <dir> check`)
+            \\
+        );
+        var words: std.Io.Writer.Allocating = .init(arena);
+        try upgrade.writeWords(&words.writer, report, 10);
+        try expect(std.mem.indexOf(u8, words.written(), "Players' saves: 1 of 4 samples load whole on 1.2.0.\n") != null);
+    }
+
+    // What the old side lost and failed at too is a note; the rest is the upgrade's.
+    const before = [_]sample.Check{
+        .{ .file = "tests/saves/v1.json", .lost = lost[1..] },
+        .{ .file = "tests/saves/v2.json", .refused = "it is not JSON" },
+        .{ .file = "tests/saves/v3.json", .errors = &.{"scripts/hero.lua:4: no gold"} },
+        .{ .file = "tests/saves/v4.json" },
+    };
+    try expectDifferences(try upgrade.compare(arena, io, "1.1.0", .{ .engine = "1.1.0", .saves = .{ .samples = &before } }, new, .{}),
+        \\broken save tests/saves/v1.json: loads on 1.2.0 without 1 thing it holds: Hero: Health: Health has no field "armor", so none of it is read
+        \\note save tests/saves/v1.json: loads without 3 things it holds, as on 1.1.0
+        \\note save tests/saves/v2.json: does not load on 1.2.0, nor before: it is not JSON
+        \\note save tests/saves/v3.json: a script fails with it, as before: scripts/hero.lua:4: no gold
+        \\
+    );
+
+    // An engine that stops over them, and a project that keeps none.
+    try expectDifferences(try upgrade.compare(arena, io, "1.0.0", null, .{ .engine = "1.2.0", .saves = .{ .problem = "ended by signal 11" } }, .{}),
+        \\broken save tests/saves: 1.2.0 could not load them: ended by signal 11
+        \\
+    );
+    try expectDifferences(try upgrade.compare(arena, io, "1.0.0", null, .{ .engine = "1.2.0", .saves = .{ .unkept = 2 } }, .{}),
+        \\note save saves/: 2 saved games and no sample: `zigame saves <dir> keep <slot>` makes one, and every upgrade then says what its player would lose
+        \\
+    );
+}
+
+fn expectDifferences(report: upgrade.Report, wanted: []const u8) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    for (report.differences) |difference| {
+        try out.writer.print("{s} {s} {s}: {s}\n", .{ @tagName(difference.severity), @tagName(difference.kind), difference.name, difference.what });
+    }
+    try expectEqualStrings(wanted, out.written());
+}
+
 test "upgrade record: a record and a report read back as they were written" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
@@ -201,6 +319,7 @@ test "upgrade record: a record and a report read back as they were written" {
         .pictures = &.{.{ .scene = "scenes/main.json", .path = "/x/main.png" }},
         .tests = .{ .cases = &.{.{ .name = "a", .file = "tests/a.lua", .outcome = .skipped }} },
         .replays = &.{.{ .name = "replays/a.replay", .frames = 2, .digests = &.{ 0xffff_ffff_ffff_fff0, 7 }, .left_recording = 1 }},
+        .saves = .{ .samples = &.{.{ .file = "tests/saves/v1.json", .kind = .progress, .lost = &.{.{ .what = "the level scenes/a.json", .why = "gone" }} }} },
         .bench = .{ .frames = 60, .ms_per_frame = 1.5, .peak_bytes = 12345 },
     };
     const text = try upgrade.recordJson(arena, record);
@@ -209,12 +328,27 @@ test "upgrade record: a record and a report read back as they were written" {
     try expectEqual(upgrade.Outcome.skipped, back.tests.?.cases[0].outcome);
     try expectEqual(@as(u64, 0xffff_ffff_ffff_fff0), back.replays[0].digests[0]);
     try expectEqual(@as(?u64, 1), back.replays[0].left_recording);
+    try expectEqual(sample.Kind.progress, back.saves.?.samples[0].kind);
+    try expectEqualStrings("gone", back.saves.?.samples[0].lost[0].why);
     try expectEqual(@as(u64, 12345), back.bench.?.peak_bytes);
     try expect(upgrade.parseRecord(arena, "{\"engine\": 3}") == null);
 
     const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.1.0", .differences = &.{.{ .severity = .diverged, .kind = .replay, .name = "replays/a.replay", .what = "x", .frame = 4 }} };
     const report_back = upgrade.parseReport(arena, try upgrade.reportJson(arena, report)).?;
     try expectEqual(@as(?u64, 4), report_back.differences[0].frame);
+}
+
+test "upgrade record: a report from before what was kept had a title is read, so its try can still be taken" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const report = upgrade.parseReport(arena_state.allocator(),
+        \\{"from": "1.0.0", "to": "1.1.0", "kept": [
+        \\  {"name": "slow_doors", "since": "1.1.0", "now": "a door takes a second", "before": "a door opens at once"}
+        \\]}
+    ) orelse return error.TestUnexpectedResult;
+    try expectEqual(1, report.kept.len);
+    try expectEqualStrings("slow_doors", report.kept[0].name);
+    try expectEqualStrings("a door opens at once", report.kept[0].before);
 }
 
 test "upgrade chain: every release between the two, oldest first, then the new one" {
@@ -267,7 +401,7 @@ test "upgrade chain: each step runs its migrations in order and names exactly th
         .{ .to = "1.0.1", .what = "scene format 2", .run = renameField },
         .{ .to = "1.1.0", .what = "nothing", .run = sameBytes },
     };
-    const steps = try migrate.bringForward(arena, io, root, "1.0.0", &.{ "1.0.1", "1.1.0" }, &migrations);
+    const steps = try migrate.bringForward(arena, io, root, "1.0.0", &.{ "1.0.1", "1.1.0" }, .{ .migrations = &migrations });
     try expectEqualStrings("abc", ran.items);
     try expectEqual(2, steps.len);
     try expectEqualStrings("1.0.0", steps[0].from);
@@ -279,7 +413,8 @@ test "upgrade chain: each step runs its migrations in order and names exactly th
     try expectEqualStrings("notes.txt", steps[1].changed[0].path);
     try expectEqual(upgrade.Change.How.added, steps[1].changed[0].how);
     try expectEqualStrings("project.json", steps[1].changed[1].path);
-    try expectEqual(2, steps[1].did.len);
+    try expectEqual(3, steps[1].did.len);
+    try expectEqualStrings("the project still behaves as on zigame 1.0.0: strict_save_keys, keep_new_variables, online_menus, host_runs_every_scene, clients_act_at_once, hear_script_variables, slow_motion_in_window, day_events, scenes_follow_origin, saves_follow_origin, even_mouse_look, sky_follows_origin, spin_follows_origin, ground_made_anew", steps[1].did[2]);
 
     const manifest = try std.json.parseFromSliceLeaky(std.json.Value, arena, try readText(arena, root, "project.json"), .{});
     try expectEqualStrings("1.1.0", manifest.object.get("engine").?.string);
@@ -287,21 +422,36 @@ test "upgrade chain: each step runs its migrations in order and names exactly th
     try expect(manifest.object.get("future_key") != null);
 }
 
-test "upgrade chain: with no migration the one step is the engine's, and names project.json" {
+test "upgrade chain: project.json keeps the lines, spaces and numbers its writer gave it, but for what changes" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    try writeText(sandbox.path(), "project.json", "{\r\n  \"name\":   \"Demo\",\r\n\r\n  \"engine\": \"1.0.0\",\r\n  \"behaviour\": { \"strict_save_keys\": true },\r\n  \"gravity\": [0, -9.810, 0], \"their_own\": 1e3\r\n}");
+    _ = try migrate.bringForward(arena, io, sandbox.path(), "1.0.0", &.{"1.1.0"}, .{});
+    try expectEqualStrings(
+        "{\r\n  \"name\":   \"Demo\",\r\n\r\n  \"engine\": \"1.1.0\",\r\n  \"behaviour\": { \"as\": \"1.0.0\", \"strict_save_keys\": true },\r\n  \"gravity\": [0, -9.810, 0], \"their_own\": 1e3\r\n}",
+        try readText(arena, sandbox.path(), "project.json"),
+    );
+}
+
+test "upgrade chain: with nothing changed between the two the one step is the engine's, and names project.json" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     try writeText(sandbox.path(), "project.json", "{\"name\":\"Demo\",\"engine\":\"1.0.0\"}\n");
-    const steps = try migrate.bringForward(arena, io, sandbox.path(), "1.0.0", &.{"1.1.0"}, &migrate.chain);
+    const steps = try migrate.bringForward(arena, io, sandbox.path(), "1.0.0", &.{"1.0.1"}, .{});
     try expectEqual(1, steps.len);
     try expectEqual(1, steps[0].changed.len);
     try expectEqualStrings("project.json", steps[0].changed[0].path);
     try expectEqual(0, steps[0].did.len);
+    try expectEqualStrings("{\"name\":\"Demo\",\"engine\":\"1.0.1\"}\n", try readText(arena, sandbox.path(), "project.json"));
 }
 
-test "upgrade files: the copy leaves out the history, zigame's own folder, build output and the lanes, and says what changed" {
+test "upgrade files: the copy leaves out the history, zigame's own folder, build output, packaged games and the lanes, and says what changed" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -315,10 +465,15 @@ test "upgrade files: the copy leaves out the history, zigame's own folder, build
     try writeText(project, ".git/HEAD", "ref\n");
     try writeText(project, ".zigame/engine/1.0.0/zigame", "big");
     try writeText(project, "zig-out/bin/x", "built");
+    try writeText(project, "dist/releases/1.0.0/windows/Demo.exe", "packaged");
     try writeText(project, ".claude/worktrees/lane/project.json", "{}\n");
     try writeText(project, ".claude/settings.json", "{}\n");
+    // What a program writes there by itself: zigame its port, macOS and Windows
+    // where somebody looked at a folder.
+    try writeText(project, ".mcp.json", "{}\n");
+    for ([_][]const u8{ ".DS_Store", "scenes/.DS_Store", "assets/deep/Thumbs.db", "assets/desktop.ini", "assets/Desktop.ini" }) |path| try writeText(project, path, "looked at");
 
-    const copied = try files_mod.copyTree(arena, io, project, copy);
+    const copied = try files_mod.copyProject(arena, io, project, copy, .{});
     try expectEqual(4, copied.len);
     try expectEqualStrings(".claude/settings.json", copied[0].path);
     try expectEqualStrings("assets/deep/a.bin", copied[1].path);
@@ -340,6 +495,56 @@ test "upgrade files: the copy leaves out the history, zigame's own folder, build
     try expectEqualStrings("scenes/new.json", found[2].path);
     try expectEqual(upgrade.Change.How.added, found[2].how);
 
-    try expectEqualStrings(files_mod.digestIn(copied, "project.json").?, (try files_mod.digestAt(arena, io, project, "project.json")).?);
-    try expect(try files_mod.digestAt(arena, io, project, "nothing.json") == null);
+    try expectEqualStrings(files_mod.digestIn(copied, "project.json").?, (try files_mod.digestAt(arena, io, project, "project.json", .{})).?);
+    try expect(try files_mod.digestAt(arena, io, project, "nothing.json", .{}) == null);
+}
+
+test "upgrade files: a file that cannot be read, or written, is named with why" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project = try std.fs.path.join(arena, &.{ sandbox.path(), "game" });
+    try writeText(project, "project.json", "{}\n");
+    try writeText(project, "scenes/main.json", "{}\n");
+    const main = try std.fs.path.join(arena, &.{ project, "scenes/main.json" });
+    try Dir.cwd().setFilePermissions(io, main, .fromMode(0), .{});
+    // Nothing is kept from an administrator.
+    if (Dir.cwd().access(io, main, .{ .read = true })) |_| return error.SkipZigTest else |_| {}
+    var trouble: files_mod.Trouble = .{};
+    const copy = try std.fs.path.join(arena, &.{ sandbox.path(), "copy" });
+    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, copy, .{ .trouble = &trouble }));
+    try expectEqualStrings("scenes/main.json could not be read: it may not be read, or another program has it open", try trouble.words(arena));
+    trouble = .{};
+    try std.testing.expectError(error.IoFailed, files_mod.copyToPlay(arena, io, project, copy, .{ .trouble = &trouble }));
+    try expectEqualStrings("scenes/main.json could not be read: it may not be read, or another program has it open", try trouble.words(arena));
+
+    try Dir.cwd().setFilePermissions(io, main, .default_file, .{});
+    try writeText(sandbox.path(), "full", "a file where the copy's folder goes");
+    const nowhere = try std.fs.path.join(arena, &.{ sandbox.path(), "full", "copy" });
+    trouble = .{};
+    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, nowhere, .{ .trouble = &trouble }));
+    try expect(std.mem.endsWith(u8, try trouble.words(arena), "could not be written: there is a file where its folder goes"));
+}
+
+test "upgrade files: a copy that is told to stop goes no further, and one to be played has every file" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project = try std.fs.path.join(arena, &.{ sandbox.path(), "game" });
+    try writeText(project, "project.json", "{}\n");
+    try writeText(project, "scenes/main.json", "{}\n");
+    var stop: std.atomic.Value(bool) = .init(true);
+    const never = try std.fs.path.join(arena, &.{ sandbox.path(), "never" });
+    try std.testing.expectError(error.IoFailed, files_mod.copyToPlay(arena, io, project, never, .{ .stop = &stop }));
+    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, never, .{ .stop = &stop }));
+    try std.testing.expectError(error.FileNotFound, Dir.cwd().access(io, never, .{}));
+    stop.store(false, .release);
+    const copy = try std.fs.path.join(arena, &.{ sandbox.path(), "copy" });
+    try files_mod.copyToPlay(arena, io, project, copy, .{ .stop = &stop });
+    try expectEqual(@as(usize, 0), (try files_mod.changes(arena, try files_mod.files(arena, io, project), try files_mod.files(arena, io, copy))).len);
 }

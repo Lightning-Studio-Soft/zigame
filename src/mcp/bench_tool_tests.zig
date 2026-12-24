@@ -133,3 +133,50 @@ test "the bench tool passes render_width and render_height through, and a scene'
     try std.testing.expect(load_ms.float > 0);
     try std.testing.expect(result.value.object.get("render_ms_per_frame") == null);
 }
+
+test "the bench tool says which of the project's budgets are passed, and check says the download's" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+    defer allocator.free(root);
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
+    project.deinit();
+    const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const ctx: tools.Context = .{ .arena = arena, .io = std.testing.io, .ops = session.ops(), .project_dir = root };
+    try session.project.writeFile("assets/film.raw", &@as([400 * 1024]u8, @splat(' ')));
+
+    try std.testing.expectEqualStrings("Budgets saved to project.json; the performance panel uses them at once.", try answerOf(ctx, "set_perf_settings", "{\"settings\":{\"budget_ms\":1000,\"download_budget_mb\":0.3}}"));
+    const bench = try std.json.parseFromSliceLeaky(std.json.Value, arena, try answerOf(ctx, "bench", "{\"frames\":3}"), .{});
+    const budgets = (bench.object.get("budgets") orelse return error.ReplyHasNoBudgets).array.items;
+    try std.testing.expectEqual(@as(usize, 2), budgets.len);
+    try std.testing.expectEqualStrings("frame", budgets[0].object.get("budget").?.string);
+    try std.testing.expect(!budgets[0].object.get("over").?.bool and budgets[0].object.get("without_picture").?.bool);
+    // Within its budget there is nothing to read.
+    try std.testing.expect(budgets[0].object.get("says") == null);
+    try std.testing.expectEqualStrings("download", budgets[1].object.get("budget").?.string);
+    try std.testing.expect(budgets[1].object.get("over").?.bool);
+    try std.testing.expectEqualStrings("If the game does not read assets/film.raw, keep it outside the project's folder.", budgets[1].object.get("next").?.string);
+
+    const checked = try answerOf(ctx, "check", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, checked, budgets[1].object.get("says").?.string) != null);
+    try std.testing.expect(std.mem.indexOf(u8, checked, "keep it outside the project's folder.") != null);
+}
+
+/// The text a tool answers `arguments` with.
+fn answerOf(ctx: tools.Context, tool: []const u8, arguments: []const u8) ![]const u8 {
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, arguments, .{});
+    var document: std.Io.Writer.Allocating = .init(ctx.arena);
+    var out: std.json.Stringify = .{ .writer = &document.writer };
+    var problem: []const u8 = "";
+    try tools.call(ctx, tool, parsed.object, &out, &problem);
+    const reply = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, document.written(), .{});
+    try std.testing.expect(reply.object.get("isError") == null);
+    return reply.object.get("content").?.array.items[0].object.get("text").?.string;
+}

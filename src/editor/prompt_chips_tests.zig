@@ -11,6 +11,7 @@ const prompts = @import("../project/prompts.zig");
 const templates = @import("../project/templates.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
+const tour_pane_tests = @import("tour_pane_tests.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const allocator = std.testing.allocator;
@@ -19,13 +20,11 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 test "the chips show only on an empty chat with an empty box" {
-    try expect(prompt_chips.shouldShow(3, false, true));
+    try expect(prompt_chips.shouldShow(false, true));
     // A message has been sent: the chat is not empty any more.
-    try expect(!prompt_chips.shouldShow(3, true, true));
+    try expect(!prompt_chips.shouldShow(true, true));
     // Something is typed: a click must never overwrite it.
-    try expect(!prompt_chips.shouldShow(3, false, false));
-    // A project with no prompts.json has nothing to offer.
-    try expect(!prompt_chips.shouldShow(0, false, true));
+    try expect(!prompt_chips.shouldShow(false, false));
 }
 
 /// A LIVE chat pane (the agent host with a found, "ready" CLI and no child
@@ -131,10 +130,34 @@ test "a fresh platformer's empty chat offers its three prompts, and a click fill
         try expectEqualStrings(", twice", after[wanted.len..]);
 
         // Nothing went anywhere: no user message, no turn in flight, not even
-        // the "the agent is not running" note a send would have produced.
+        // the "Not sent" a send would have produced.
         try expect(!fixture.pane.hasUserMessage());
         try expect(!fixture.pane.busy);
         try expectEqual(before, fixture.pane.convo.entries.items.len);
+    }
+}
+
+test "under the prompts is the way to what zigame can do, and a project without prompts has it alone" {
+    var harness = try harness_mod.openShared(allocator, 560, 760);
+    defer harness.deinit();
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+    for ([_]usize{ prompts.template_count, 0 }) |count| {
+        if (count == 0) fixture.pane.example_prompts = .{};
+        try harness.settle(&fixture, 6);
+        try harness.open();
+        try expectEqual(count > 0, visible(prompt_chips.chip_tags[0]));
+        try harness.moveToTag(prompt_chips.features_tag);
+        try harness.press();
+        try harness.release();
+        fixture.draw();
+        try harness.close();
+        const asked = fixture.pane.sheet_request orelse return error.NothingAsked;
+        fixture.pane.sheet_request = null;
+        try expect(asked.which == .features);
+        // It opens a sheet: the box stays empty and nothing is sent.
+        try expect(fixture.pane.composerIsEmpty());
+        try expect(!fixture.pane.hasUserMessage());
     }
 }
 
@@ -144,6 +167,7 @@ test "every template's and example's chips lint clean, one-line prompts included
             var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(560 * scale)), @intFromFloat(@round(760 * scale)));
             defer harness.deinit();
             harness.scale = scale;
+            harness.drawn = tour_pane_tests.wantsPictures();
             var fixture = try Fixture.init(template.name);
             defer fixture.deinit();
             try harness.settle(&fixture, 6);
@@ -151,6 +175,7 @@ test "every template's and example's chips lint clean, one-line prompts included
             try expect(visible(prompt_chips.chip_tags[0]));
             fixture.draw();
             try harness.close();
+            if (std.mem.eql(u8, template.name, "platformer")) try tour_pane_tests.savePicture(&harness, "empty-chat");
             var lint = try harness.lintUi(&fixture, allocator);
             defer lint.findings.deinit();
             defer lint.dump.deinit();
@@ -224,7 +249,7 @@ test "a project without a prompts.json opens on a chat with no chips" {
     try expectEqual(@as(usize, 0), fixture.pane.example_prompts.count);
     try harness.settle(&fixture, 4);
     try harness.open();
-    try expect(!visible(prompt_chips.group_tag));
+    try expect(!visible(prompt_chips.chip_tags[0]));
     fixture.draw();
     try harness.close();
     // The template does ship them, of course.
@@ -254,7 +279,7 @@ test "a game that opens somewhere its template did not offers none of the templa
     try expectEqual(@as(usize, 0), fixture.pane.example_prompts.count);
     try harness.settle(&fixture, 4);
     try harness.open();
-    try expect(!visible(prompt_chips.group_tag));
+    try expect(!visible(prompt_chips.chip_tags[0]));
     fixture.draw();
     try harness.close();
 

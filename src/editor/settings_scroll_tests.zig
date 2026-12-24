@@ -176,6 +176,7 @@ test "settings_scroll: measured frame times per page (ZIGAME_MEASURE_SETTINGS=1)
     _ = wanted;
     var harness = try harness_mod.openShared(allocator, 3840, 2160);
     defer harness.deinit();
+    harness.drawn = true;
     harness.scale = 1.75;
     var fixture = try Fixture.init(&harness);
     defer fixture.deinit();

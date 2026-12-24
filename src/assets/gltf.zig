@@ -31,6 +31,7 @@ const surface_layers = @import("surface_layers.zig");
 const bounds = @import("../util/span.zig");
 const picture = @import("../image/picture.zig");
 const mesh_simplify = @import("mesh_simplify.zig");
+const pose_bounds = @import("pose_bounds.zig");
 
 const Mesh = mesh_mod.Mesh;
 const Vertex = mesh_mod.Vertex;
@@ -327,6 +328,12 @@ pub const Primitive = struct {
     /// The same mesh with fewer triangles, finest first. The parser makes none:
     /// `mesh_levels.attach` does, for a renderer (docs/ASSETS.md → "Detail levels").
     levels: []const mesh_simplify.Level = &.{},
+    /// How closely each of its UV layouts packs a picture (`uv_density.zig`),
+    /// for a renderer that streams them; 0 is not known.
+    uv_density: [2]f32 = .{ 0, 0 },
+    /// Where one that bends (a skin, morph targets) can be, whatever pose it is
+    /// in; null for one that may be anywhere. `pose_bounds.attach` works it out.
+    pose_bounds: ?pose_bounds.PoseBounds = null,
 
     /// What it wears in `variant` (an index into `Model.variants`), or as the
     /// file leaves it.
@@ -2669,6 +2676,8 @@ test {
     _ = @import("layer_maps.zig");
     _ = @import("gltf_extensions_tests.zig");
     _ = @import("gltf_rest_pose_tests.zig");
+    // Where a mesh that bends can be, whatever pose it is in.
+    _ = @import("pose_bounds.zig");
     _ = @import("gltf_import_tests.zig");
     _ = @import("gltf_uri_tests.zig");
     _ = @import("gltf_wasm32_tests.zig");

@@ -77,6 +77,36 @@ test "ensureSize creates the HDR intermediate and a halving bloom chain, and is 
     try std.testing.expect(pipeline.composite_bg != null);
 }
 
+test "ensureSizes: a scene of another size remakes its own picture alone, and the target's own size again is where it was" {
+    const device = try gpuOrSkip();
+    var pipeline = post_pipeline.PostPipeline.init(device.device, device.queue, world_renderer.target_format);
+    defer pipeline.deinit();
+    const Sizes = struct {
+        fn expect(of: *const post_pipeline.PostPipeline, generation: u32, width: u32, height: u32) !void {
+            try std.testing.expectEqual(generation, of.generation);
+            try std.testing.expectEqual(width, of.hdr.?.width);
+            try std.testing.expectEqual(height, of.hdr.?.height);
+            // Bloom and the rest stay the target's.
+            try std.testing.expectEqual(@as(u32, 128), of.bloom_mips[0].?.width);
+            try std.testing.expectEqual(@as(u32, 64), of.bloom_mips[0].?.height);
+        }
+    };
+    pipeline.ensureSizes(.of(.{ .scale = 0.5 }, 256, 128));
+    try Sizes.expect(&pipeline, 1, 128, 64);
+    const before = liveTextures(device.instance);
+    for (0..16) |round| {
+        const scale: f32 = if (round % 2 == 0) 0.75 else 0.5;
+        pipeline.ensureSizes(.of(.{ .scale = scale }, 256, 128));
+        try Sizes.expect(&pipeline, @intCast(round + 2), @round(256 * scale), @round(128 * scale));
+    }
+    _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+    try std.testing.expect(liveTextures(device.instance) <= before + 2);
+    pipeline.ensureSize(256, 128);
+    try Sizes.expect(&pipeline, 18, 256, 128);
+    pipeline.ensureSizes(.of(null, 256, 128));
+    try Sizes.expect(&pipeline, 18, 256, 128);
+}
+
 test "render with bloom off writes the final target with no bloom-chain draws recorded" {
     const device = try gpuOrSkip();
 

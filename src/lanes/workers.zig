@@ -19,6 +19,7 @@ const lane_route = @import("../mcp/lane_route.zig");
 const forward = @import("forward.zig");
 const StdinWriter = @import("../agent/stdin_writer.zig").StdinWriter;
 const process_tree = @import("../agent/process_tree.zig");
+const child_run = @import("../util/child_run.zig");
 
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.lanes);
@@ -244,7 +245,7 @@ pub const Workers = struct {
         const owned_folder = try self.allocator.dupe(u8, folder);
         errdefer self.allocator.free(owned_folder);
 
-        var child = std.process.spawn(self.io, .{
+        var child = child_run.start(self.io, .{
             .argv = &.{ self.exe_path, "worker", owned_folder },
             .cwd = .{ .path = owned_folder },
             .environ_map = self.options.environ,

@@ -15,6 +15,7 @@
 //! any file under `assets/`. Nothing here runs Blender; it only answers paths.
 const std = @import("std");
 const asset_path = @import("../assets/asset_path.zig");
+const formats = @import("../project/formats.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -88,7 +89,7 @@ pub fn mappingFor(arena: Allocator, io: std.Io, project_root: []const u8, source
     const sidecar_path = try std.fs.path.join(arena, &.{ project_root, sidecar_relative });
     if (Dir.cwd().readFileAlloc(io, sidecar_path, arena, .limited(max_sidecar_bytes))) |bytes| {
         return readSidecar(arena, bytes, source);
-    } else |_| {}
+    } else |err| if (err == error.OutOfMemory) return error.OutOfMemory;
     return .{ .to = try defaultTarget(arena, source) };
 }
 
@@ -99,9 +100,16 @@ pub fn defaultTarget(arena: Allocator, source: []const u8) error{OutOfMemory}![]
 
 /// Read a sidecar's bytes. A sidecar without `to` keeps the convention.
 pub fn readSidecar(arena: Allocator, bytes: []const u8, source: []const u8) Error!Mapping {
-    var parsed = std.json.parseFromSlice(std.json.Value, arena, bytes, .{}) catch return error.BadSidecar;
+    var parsed = std.json.parseFromSlice(std.json.Value, arena, bytes, .{}) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.BadSidecar,
+    };
     defer parsed.deinit();
-    const object = switch (parsed.value) {
+    const document = formats.today(parsed.arena.allocator(), .art_export, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NewerFile, error.NoNumber => error.BadSidecar,
+    };
+    const object = switch (document) {
         .object => |object| object,
         else => return error.BadSidecar,
     };

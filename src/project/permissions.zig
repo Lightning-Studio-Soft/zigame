@@ -44,6 +44,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const Allocator = std.mem.Allocator;
+const tool_table = @import("../ops/api/tool_table.zig");
 const log = @import("../util/log.zig").scoped(.permissions);
 const is_windows = builtin.os.tag == .windows;
 
@@ -70,7 +71,7 @@ pub const override_variable = "ZIGAME_PERMISSIONS";
 /// and Codex's hook say `mcp__zigame__destroy`, Codex's stream `zigame__destroy`.
 pub const engine_prefixes = [_][]const u8{ "mcp__zigame__", "zigame__" };
 /// A project tool's MCP name starts with this (`ops/api.project_tool_prefix`,
-/// restated: this layer does not import the ops contract).
+/// restated: of the ops contract this layer reads the table of tool names alone).
 pub const project_tool_prefix = "project_";
 
 /// **Never remembered, never answered from the file**: the approval bridge
@@ -185,12 +186,13 @@ pub const Key = struct {
 
 /// **The engine's name for a tool a CLI asked about**: the engine server's
 /// prefix of either CLI taken off (`mcp__zigame__destroy` → `destroy`); any
-/// other name as it is (`Bash`, another server's `mcp__other__x`).
+/// other name as it is (`Bash`, another server's `mcp__other__x`). A tool's old
+/// name is its name of today, so an answer given before a rename still stands.
 pub fn toolKey(tool_name: []const u8) []const u8 {
     for (engine_prefixes) |prefix| {
-        if (std.mem.startsWith(u8, tool_name, prefix)) return tool_name[prefix.len..];
+        if (std.mem.startsWith(u8, tool_name, prefix)) return tool_table.nameToday(tool_name[prefix.len..]);
     }
-    return tool_name;
+    return tool_table.nameToday(tool_name);
 }
 
 /// Whether `tool` (a `toolKey`) is a project tool.
@@ -296,6 +298,15 @@ pub fn samePath(left: []const u8, right: []const u8) bool {
         if (normalizeByte(left_byte) != normalizeByte(right_byte)) return false;
     }
     return true;
+}
+
+/// What `path` says behind `folder` ("" for the folder itself); null for a
+/// path that is not in it.
+pub fn below(folder: []const u8, path: []const u8) ?[]const u8 {
+    const bare = std.mem.trimEnd(u8, folder, "/\\");
+    if (path.len < bare.len or !samePath(path[0..bare.len], bare)) return null;
+    const rest = path[bare.len..];
+    return if (rest.len == 0 or std.fs.path.isSep(rest[0])) rest else null;
 }
 
 fn normalizeByte(byte: u8) u8 {
@@ -630,10 +641,11 @@ fn readEntries(allocator: Allocator, arena: Allocator, project: *Store.Project, 
     for (tools) |entry| {
         if (project.tools.items.len >= max_tools) break;
         if (isProjectTool(entry.tool) and (!project_tools or !isDigestText(entry.digest))) continue;
-        const key: Key = .{ .tool = entry.tool, .digest = if (isProjectTool(entry.tool)) 0 else null };
+        const tool = tool_table.nameToday(entry.tool);
+        const key: Key = .{ .tool = tool, .digest = if (isProjectTool(tool)) 0 else null };
         if (!isRememberable(key)) continue;
         try project.tools.append(allocator, .{
-            .tool = try arena.dupe(u8, entry.tool),
+            .tool = try arena.dupe(u8, tool),
             .digest = if (isProjectTool(entry.tool)) try arena.dupe(u8, entry.digest) else "",
             .allowed_at = entry.allowed_at,
         });

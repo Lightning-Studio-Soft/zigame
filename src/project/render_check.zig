@@ -12,6 +12,7 @@ const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const project_mod = @import("project.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const decal_owner = @import("../scene/decal_owner.zig");
 const picture = @import("../image/picture.zig");
 const shader_check = @import("shader_check.zig");
 const height_files = @import("../terrain/height_files.zig");
@@ -22,7 +23,8 @@ const World = world_mod.World;
 const Entity = world_mod.Entity;
 
 /// Check every render component of the scene features in `world`.
-/// `collector` has `add(severity, path, line, comptime fmt, args)`;
+/// `collector` has `add(severity, path, line, comptime fmt, args)` and
+/// `isFirstLook(path)`, true once for each file;
 /// `checkers.mesh(allocator, collector, project, rel, label, name)` is
 /// validate's own glTF check, run on every mesh name that is not a
 /// primitive, and `checkers.texture` its material-file/PNG check.
@@ -46,6 +48,9 @@ pub fn check(
         try checkPicture(collector, project, rel, label, "Decal.texture", decal.getTexture());
         if (!world.hasComponent(entity, components.Transform)) {
             try collector.add(.warn, rel, null, "{s}: a Decal without a Transform is projected from the origin", .{label});
+        }
+        if (decal.only_parent and decal_owner.of(world, entity) == null) {
+            try collector.add(.warn, rel, null, "{s}: Decal.only_parent with no mesh over it lies on nothing", .{label});
         }
     }
     for (world.entitiesWith(components.Terrain)) |entity| {
@@ -157,6 +162,7 @@ pub fn checkMaterial(
     if (!project.exists(path)) {
         return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" does not exist", .{ label, path });
     }
+    if (!try collector.isFirstLook(path)) return;
     const source = project.readFile(allocator, path, shader_check.max_bytes + 1) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
@@ -164,7 +170,7 @@ pub fn checkMaterial(
     defer allocator.free(source);
     if (shader_check.check(source)) |finding| {
         const line: ?u32 = if (finding.line == 0) null else @intCast(finding.line);
-        return collector.add(.err, path, line, "{s}", .{finding.message});
+        return collector.add(.err, path, line, "{f}", .{finding});
     }
 }
 
@@ -188,6 +194,7 @@ fn checkLut(
     if (!project.exists(path)) {
         return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\" does not exist", .{ label, path });
     }
+    if (!try collector.isFirstLook(path)) return;
     const text = project.readFile(allocator, path, cube_lut.max_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),

@@ -24,7 +24,8 @@ const allocator = std.testing.allocator;
 const World = world_mod.World;
 
 /// The site's fixed parts: camera, light, ground, fences, the truck, the wall,
-/// the crane, seven pieces of cargo, two beams, the job and the HUD.
+/// the crane, seven pieces of cargo, two beams, the job and the HUD. The menu
+/// comes after the workers (`buildScene`).
 const draft =
     \\{"zigame_scene": 1, "entities": [
     \\{"id": 0, "name": "Camera", "parent": null, "components": {"Transform": {"position": [0, 14.5, 12.6], "rotation": [-0.4226183, 0, 0, 0.9063078]}, "Camera": {"fov": 50, "far": 200}}},
@@ -56,7 +57,7 @@ const draft =
     \\{"id": 26, "name": "Site", "parent": null, "components": {"Variables": {"vars": [{"name": "delivered", "kind": "number", "number": 0, "description": "Cargo on the truck's flatbed"}, {"name": "total", "kind": "number", "number": 7, "description": "Cargo on the site"}, {"name": "message", "kind": "text", "text": "", "description": "The line in the middle when the job is done"}]}, "Script": {"path": "scripts/site.lua"}, "Replicated": {"fields": "Variables", "velocity": false}}},
     \\{"id": 27, "name": "HUD", "parent": null, "components": {"Label": {"text": "Cargo on the truck: {delivered} / {total}", "size": 30, "anchor": "top_left", "offset": [24, 24], "outline": 2}}},
     \\{"id": 28, "name": "Message", "parent": null, "components": {"Label": {"text": "{message}", "size": 38, "anchor": "top", "offset": [0, 80], "outline": 2}}},
-    \\{"id": 29, "name": "Help", "parent": null, "components": {"Label": {"text": "WASD walk, Space grab. Player two: the arrows and Enter.", "size": 20, "anchor": "bottom_left", "offset": [24, -20], "outline": 2}}}
+    \\{"id": 29, "name": "Help", "parent": null, "components": {"Label": {"text": "{action:up}{action:left}{action:down}{action:right} walk, {action:grab} grab. Player two: {action:p2_up}{action:p2_left}{action:p2_down}{action:p2_right} and {action:p2_grab}. {action:pause} menu.", "size": 20, "anchor": "bottom_left", "offset": [24, -20], "outline": 2}}}
     \\]}
 ;
 
@@ -100,6 +101,13 @@ fn buildScene(registry: *const component_registry.ComponentRegistry) ![]u8 {
             if (std.mem.startsWith(u8, part_name, "Forearm")) try world.setComponent(part, components.Grab, .{ .break_force = 1500 });
         }
     }
+    // The menu, last: put in anywhere above, it would move every worker's id.
+    var screens = components.Screens{ .pause_screen_len = 5, .pause_action_len = 5, .screen_count = 1 };
+    screens.pause_screen[0..5].* = "pause".*;
+    screens.pause_action[0..5].* = "pause".*;
+    screens.screens[0].setName("pause");
+    screens.screens[0].setPath("ui/pause.json");
+    try world.setComponent(try world.createNamedEntity("Game"), components.Screens, screens);
     return serialization.worldToJson(allocator, &world, registry);
 }
 

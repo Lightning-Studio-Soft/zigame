@@ -33,6 +33,7 @@ const std = @import("std");
 const sfx = @import("sfx.zig");
 const music = @import("music.zig");
 const synth = @import("synth.zig");
+const formats = @import("../project/formats.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -148,7 +149,13 @@ pub fn parse(allocator: Allocator, bytes: []const u8, diag: *Diag) Error!Documen
         },
     };
     defer parsed.deinit();
-    const root = switch (parsed.value) {
+    const today = formats.today(parsed.arena.allocator(), .recipe, parsed.value) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        var words: [256]u8 = undefined;
+        diag.set("{s}", .{formats.why(&words, .recipe, parsed.value, err)});
+        return error.InvalidJson;
+    };
+    const root = switch (today) {
         .object => |object| object,
         else => {
             diag.set("not a JSON object", .{});
@@ -481,6 +488,7 @@ pub fn write(allocator: Allocator, document: Document) error{OutOfMemory}![]u8 {
 
 fn writeDocument(json: *std.json.Stringify, document: Document) std.Io.Writer.Error!void {
     try json.beginObject();
+    try formats.write(json, .recipe);
     try json.objectField("generator");
     try json.write(@tagName(document.recipe));
     try json.objectField("version");

@@ -30,13 +30,14 @@ const Allocator = std.mem.Allocator;
 /// The sheet's panel.
 pub const sheet_tag = "prefabs-sheet";
 pub const close_tag = "prefabs.close";
+/// The list, whose height the sheet takes (`preview_pane.fittedSheetRect`).
+pub const list_tag = "prefabs.list";
 /// The footer's "Make prefab" (from the selection).
 pub const make_tag = "prefabs.make";
 pub const problem_tag = "prefabs.problem";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 480;
-pub const sheet_height: f32 = 440;
 
 /// Rows held at once; a project with more says so.
 pub const max_rows: usize = 32;
@@ -260,12 +261,13 @@ pub const PrefabsSheet = struct {
             // sheet (the assets sheet's rule).
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .both,
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport },
             });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{
+                .tag = list_tag,
                 .expand = .horizontal,
                 // The overlay scroll bar's own gutter, so it never covers a
                 // row's Place button.
@@ -308,6 +310,7 @@ pub const PrefabsSheet = struct {
             defer holder.deinit();
             var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
                 .expand = .horizontal,
+                .padding = .{ .x = layout.snap(layout.text_inset) },
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
             });
@@ -346,6 +349,7 @@ pub const PrefabsSheet = struct {
             .expand = .horizontal,
             .min_size_content = .{ .w = 0, .h = height },
             .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
+            .padding = .{ .x = layout.snap(layout.text_inset) },
             .background = self.drag_row == index,
             .color_fill = .{ .color = theme.accentSoft() },
             .corners = dvui.CornerRect.round(theme.radius_sm),
@@ -354,9 +358,11 @@ pub const PrefabsSheet = struct {
         const rect = line.data().borderRectScale().r;
         glyph(index, row.problem_len == 0);
         {
+            // Long words are cut, so that Place keeps its room.
             var words = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .id_extra = index,
                 .expand = .horizontal,
+                .max_size_content = .{ .w = layout.snap(layout.name_least), .h = dvui.max_float_safe },
                 .gravity_y = 0.5,
             });
             defer words.deinit();

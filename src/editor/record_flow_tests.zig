@@ -8,10 +8,10 @@ const api = @import("../ops/api.zig");
 const preview_pane = @import("preview_pane.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const input_map = @import("../runtime/input_map.zig");
 const ops_mod = @import("../ops/ops.zig");
+const max_replay_bytes = @import("../harness/replay.zig").max_bytes;
 
 const chat_pane = @import("chat_pane.zig");
 const preview_recording = @import("preview_recording.zig");
@@ -121,7 +121,7 @@ const Stage = struct {
     fn shot(self: *Stage, name: []const u8) !void {
         const folder = std.c.getenv("ZIGAME_RECORD_SHOTS") orelse return;
         const harness = self.harness;
-        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const pixels = try harness.readback(allocator);
         defer allocator.free(pixels);
         var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });
@@ -150,6 +150,31 @@ const Stage = struct {
             std.debug.print("{s} @{d}: {s}:{d} {s}: {s}\n", .{ label, self.harness.scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
         }
         try expectEqual(@as(usize, 0), lint.findings.items.len);
+    }
+
+    /// How many times the frame says `words`.
+    fn says(self: *Stage, words: []const u8) !usize {
+        var lint = try self.harness.lintUi(self, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        var count: usize = 0;
+        for (lint.dump.frame.widgets) |*widget| {
+            if (widget.visible and std.mem.indexOf(u8, widget.text, words) != null) count += 1;
+        }
+        return count;
+    }
+
+    /// The recording at `from`, at `to` as zigame `engine` would have made it.
+    fn recordedOn(self: *Stage, engine: []const u8, from: []const u8, to: []const u8) !void {
+        const text = try self.session.project.readFile(allocator, from, max_replay_bytes);
+        defer allocator.free(text);
+        var buffers: [2][64]u8 = undefined;
+        const ours = try std.fmt.bufPrint(&buffers[0], "\"engine\":\"{s}\"", .{self.session.engine_versions_host.ours});
+        const theirs = try std.fmt.bufPrint(&buffers[1], "\"engine\":\"{s}\"", .{engine});
+        try expectEqual(@as(usize, 1), std.mem.count(u8, text, ours));
+        const made = try std.mem.replaceOwned(u8, allocator, text, ours, theirs);
+        defer allocator.free(made);
+        try self.session.project.writeFile(to, made);
     }
 
     fn record(self: *Stage, frames: usize) !void {
@@ -183,6 +208,7 @@ const Opened = struct {
         harness.* = try harness_mod.openShared(allocator, @intFromFloat(@round(1280 * scale)), @intFromFloat(@round(720 * scale)));
         errdefer harness.deinit();
         harness.scale = scale;
+        harness.drawn = std.c.getenv("ZIGAME_RECORD_SHOTS") != null;
         const stage = try Stage.init(harness);
         errdefer stage.deinit();
         try stage.settle(ui_dump.Run.settle_frames);
@@ -286,6 +312,43 @@ test "record_flow: Watch plays the recording in the preview, and its end brings 
     }
 }
 
+test "record_flow: a recording from another zigame says so on its card, while it is watched, and on the notice after" {
+    const on_its_card = "Recorded on zigame 1.0.0, so it may play out differently here";
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const opened = try Opened.open(scale);
+        defer opened.close();
+        const stage = opened.stage;
+        const preview = &stage.scene.preview;
+        try stage.record(100);
+        try stage.click(Tool.stop.tagName().?);
+        const ours = preview.recording_notice.item.?;
+        try expectEqual(@as(usize, 0), try stage.says("Recorded on zigame"));
+        // As `/replays` puts one of an earlier session in the chat.
+        const old = "replays/old.replay";
+        try stage.recordedOn("1.0.0", ours.path, old);
+        preview.recording_notice.open = false;
+        stage.scene.chat.offerRecording(ours.frames, 0, old);
+        try stage.settle(20);
+        try stage.rest();
+        try expectEqual(@as(usize, 1), try stage.says(on_its_card));
+        try stage.clean("the card of another zigame's");
+        try stage.shot("from-another-zigame");
+
+        try stage.click(chat_pane.recording_tags.watch.?);
+        try stage.rest();
+        try stage.settle(20);
+        try expectEqual(@as(usize, 1), try stage.says("· recorded on zigame 1.0.0, so it may differ"));
+        try stage.clean("watching another zigame's");
+        try stage.shot("watching-another-zigames");
+        try stage.settle(@intCast(ours.frames));
+        try stage.settle(10);
+        try expect(stage.tagged(preview_recording.notice_tag));
+        try expectEqual(@as(usize, 2), try stage.says(on_its_card));
+        try stage.clean("the notice of another zigame's");
+        try stage.shot("notice-of-another-zigames");
+    }
+}
+
 test "record_flow: a slip of the finger says so and leaves no file" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         const opened = try Opened.open(scale);
@@ -313,7 +376,7 @@ test "record_flow: a slip of the finger says so and leaves no file" {
     }
 }
 
-test "record_flow: the room kept for a notice's words is the room they take" {
+test "record_flow: the room kept for a notice's words, and for a recording's card, is the room they take" {
     const sentences = [_][]const u8{
         "Too short to keep: it ran for 0.4 seconds. Record plays the game and records until you stop it.",
         "The recording could not be played (see the log drawer)",
@@ -335,12 +398,47 @@ test "record_flow: the room kept for a notice's words is the room they take" {
                 try harness.close();
             }
             const taken = harness.window().tags.get("words-probe").?.rect.h / scale;
-            if (kept < taken - 0.5 or taken < 10) {
+            if (@abs(kept - taken) > 1 or taken < 10) {
                 std.debug.print("@{d}: {d:.1} kept for words that take {d:.1}: \"{s}\"\n", .{ scale, kept, taken, sentence });
-                return error.WordsCut;
+                return error.AnotherHeight;
             }
         }
+        try cardsFit(harness);
     }
+}
+
+/// The notice's card in each of its states, of this zigame's recording and of
+/// another one's, in a wide preview and in a narrow one, inside the height its
+/// panel is given.
+fn cardsFit(harness: *Harness) !void {
+    const corner: recording_card.Corner = .{ .icon = ds.icons.x, .tip = "Close (Esc)" };
+    const looks = [_]recording_card.Look{
+        .{ .width = 394, .still_width = 160, .corner = corner },
+        .{ .width = 280, .still_width = 96, .corner = corner },
+    };
+    const reason = "the disk is full";
+    var item: recordings.Item = .{ .path = "replays/a.replay", .frames = 700, .done = 30, .total = 75, .reason_len = reason.len };
+    @memcpy(item.reason_buffer[0..reason.len], reason);
+    var wrong: usize = 0;
+    for (looks) |look| for (std.enums.values(recordings.State)) |state| for ([_][]const u8{ "", "1.0.0" }) |recorder| {
+        item.state = state;
+        item.recorder_len = recorder.len;
+        @memcpy(item.recorder_buffer[0..recorder.len], recorder);
+        var kept: f32 = 0;
+        for (0..3) |_| {
+            try harness.open();
+            var box = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = look.width, .h = 0 }, .max_size_content = .width(look.width), .tag = "card-probe" });
+            _ = recording_card.draw(@src(), &item, look, 0);
+            box.deinit();
+            kept = recording_card.height(look, &item);
+            try harness.close();
+        }
+        const taken = harness.window().tags.get("card-probe").?.rect.h / harness.scale;
+        if (@abs(kept - taken) <= 1 and taken > look.still_width * 9 / 16) continue;
+        std.debug.print("@{d}: {d:.1} kept for a card {d} wide that takes {d:.1}, {s}, recorded on \"{s}\"\n", .{ harness.scale, kept, look.width, taken, @tagName(state), recorder });
+        wrong += 1;
+    };
+    try expectEqual(@as(usize, 0), wrong);
 }
 
 test "record_flow: however Play stops, the recording is as long as it was played" {

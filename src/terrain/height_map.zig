@@ -50,7 +50,12 @@ pub const Scale = struct {
 
     /// Metres between two neighbouring samples.
     pub fn step(self: Scale, map: *const HeightMap) f32 {
-        return self.size / @as(f32, @floatFromInt(map.quads()));
+        return self.stepOf(map.quads());
+    }
+
+    /// The same of any map `quads` quads a side.
+    pub fn stepOf(self: Scale, quads: u32) f32 {
+        return self.size / @as(f32, @floatFromInt(quads));
     }
 
     /// Metres of one step of a sample.

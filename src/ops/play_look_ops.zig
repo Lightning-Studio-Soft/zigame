@@ -22,6 +22,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const events_mod = @import("../harness/events.zig");
 const variables_mod = @import("../components/variables.zig");
+const event_bus = @import("../components/event_bus.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const editor_settings = @import("../project/editor_settings.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -121,6 +122,15 @@ fn refusal(self: *Session, arena: Allocator, request: api.PlayLookRequest) error
     if (request.width == 0 or request.height == 0 or request.width > api.max_render_side or request.height > api.max_render_side) {
         return try std.fmt.allocPrint(arena, "a picture is 1 to {d} pixels on a side", .{api.max_render_side});
     }
+    const sheet_bytes = if (request.sheet) @as(u64, pictures) * request.width * request.height * 4 else 0;
+    if (sheet_bytes > api.max_look_sheet_bytes) {
+        // What fits is named in the same shape.
+        const scale = @sqrt(@as(f64, @floatFromInt(api.max_look_sheet_bytes)) / @as(f64, @floatFromInt(sheet_bytes)));
+        const fits: [2]u32 = .{ @intFromFloat(@as(f64, @floatFromInt(request.width)) * scale), @intFromFloat(@as(f64, @floatFromInt(request.height)) * scale) };
+        return try std.fmt.allocPrint(arena, "{d} pictures of {d}x{d} for one sheet take {d} MB of memory, and the most is {d}: ask for {d}x{d} or smaller, for fewer pictures, or for no sheet (each is a file of its own then)", .{
+            pictures, request.width, request.height, sheet_bytes >> 20, api.max_look_sheet_bytes >> 20, fits[0], fits[1],
+        });
+    }
     if (request.out.len == 0) return "no name for the pictures";
     if (!(request.allow_outside_project and std.fs.path.isAbsolute(request.out)) and asset_path.escapesProject(request.out)) {
         return try std.fmt.allocPrint(arena, "{s} escapes the project", .{request.out});
@@ -147,6 +157,7 @@ const Drive = struct {
         const lines_from = log_buffer.mark();
         const timed = Timed.now(self);
         var happened: Happened = .{ .arena = drive.arena };
+        for (self.bus.waiting()) |*event| if (event.from_script) try happened.sent_before.append(drive.arena, try drive.arena.dupe(u8, event.topic()));
         row.* = .{
             .name = try drive.arena.dupe(u8, moment.name),
             .until = try drive.arena.dupe(u8, moment.until),
@@ -311,9 +322,15 @@ fn fileWord(arena: Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
 const Happened = struct {
     arena: Allocator,
     events: [max_events]api.PlayLookEvent = undefined,
-    /// Events folded into each by the reactions' own row for the same thing: a script's
-    /// `emit` is recorded when it is called and again when it is delivered.
+    /// One event can have two rows in the trace: a script's `emit` when it is called and again
+    /// when the reactions get it, a frame later; the engine's own when the reactions get it and
+    /// again when it is sent on to a script that listens. So the rows of each kind are counted
+    /// apart, and the larger number is how often it happened.
+    called: [max_events]u32 = @splat(0),
     delivered: [max_events]u32 = @splat(0),
+    /// The events a script sent just before this moment. The reactions get them in it, but they
+    /// are the moment's before.
+    sent_before: std.ArrayList([]const u8) = .empty,
     /// What tells each row from the others: a variable's name, or what the row says.
     keys: [max_events][]const u8 = undefined,
     variables: [max_events]bool = undefined,
@@ -335,26 +352,30 @@ const Happened = struct {
         // `noteVariables` says what became of the variables: the trace hears of a script's write
         // a frame after it, which may be the next moment's.
         if (record.kind == .variable_changed) return false;
-        const met = until.len > 0 and (std.mem.eql(u8, until, record.kind.name()) or std.mem.eql(u8, until, subject));
+        // The reactions' row says who else had a part in it; the row of a call has the name only.
+        const delivery = record.kind == .script_event and detail == .object and detail.object.contains("other");
+        if (delivery) for (self.sent_before.items, 0..) |name, at| if (std.mem.eql(u8, name, subject)) {
+            _ = self.sent_before.orderedRemove(at);
+            return false;
+        };
+        // The row of a call has the whole name, the row of a delivery what the event kept of it.
+        const met = until.len > 0 and (std.mem.eql(u8, until, record.kind.name()) or std.mem.eql(u8, if (delivery) event_bus.kept(until) else until, subject));
 
         var buffer: [256]u8 = undefined;
         // `key` tells two events apart; `what` is what the row says of the newest.
         const key = switch (record.kind) {
             // The caller's own doing, and the other half of a contact.
             .input, .play_state, .checkpoint, .undo, .test_assert, .collision_end, .variable_changed => return met,
-            .script_event => subject,
+            .script_event => event_bus.kept(subject),
             .fight => std.fmt.bufPrint(&buffer, "{s} by {s}", .{ subject, record.entityName() }) catch subject,
             .audio_play => std.fmt.bufPrint(&buffer, "sound {s}", .{std.fs.path.basenamePosix(textOf(detail, "clip"))}) catch "sound",
             .collision_begin, .trigger_enter, .trigger_exit => std.fmt.bufPrint(&buffer, "{s} {s} + {s}", .{ record.kind.name(), record.entityName(), textOf(detail, "other_name") }) catch record.kind.name(),
             else => std.fmt.bufPrint(&buffer, "{s}{s}{s}", .{ record.kind.name(), if (record.name_len > 0) " " else "", record.entityName() }) catch record.kind.name(),
         };
         const index = try self.slot(key, false, record.frame) orelse return met;
-        const event = &self.events[index];
-        if (record.kind == .script_event and record.entityId() != null) {
-            // The delivery of an `emit` counted already, unless a reaction fired it itself.
-            self.delivered[index] += 1;
-            event.count = @max(event.count, self.delivered[index]);
-        } else event.count += 1;
+        if (record.kind == .script_event and subject.len > self.events[index].what.len) self.events[index].what = try self.arena.dupe(u8, subject);
+        (if (delivery) &self.delivered else &self.called)[index] += 1;
+        self.events[index].count = @max(self.called[index], self.delivered[index]);
         return met;
     }
 

@@ -15,7 +15,8 @@
 //! moves the number and never the picture. Then, by state:
 //!
 //! - **following** the end: glides from there to the end (`chat_motion.Glide`),
-//!   and only ever toward it: no row in view ever comes back down.
+//!   and only ever toward it: no row in view ever comes back down. A long answer
+//!   that came at once stops it at its first row (`readFrom`).
 //! - **held** by the person, who scrolled up: does not move at all.
 //! - **dragging** the thumb: only the pointer moves it (`Grab`). What arrives
 //!   meanwhile waits below: the bar is frozen as it was when the hand took it,
@@ -26,6 +27,7 @@
 //! | from | to | when |
 //! | --- | --- | --- |
 //! | following | held | the person moves up: wheel, touch, a key, a click in the track, a control focused above |
+//! | following | held | the first row of an answer longer than the view is at its top |
 //! | held | following | the person moves down to the end; Jump to latest; End; a message sent |
 //! | any | dragging | the thumb is pressed |
 //! | dragging | following | let go at the end (or never moved, having followed) |
@@ -180,8 +182,10 @@ pub const Input = struct {
     /// height.
     max: f32,
     viewport: f32,
-    /// The rows as this pass lays them out (`Heights.lay` has run).
+    /// The rows as this pass lays them out (`Heights.lay` has run), and the gap
+    /// between two of them.
     heights: *const Heights,
+    gap: f32 = 0,
     /// What is about to leave at the bottom (the New messages button, the activity
     /// line of a turn that ended): the end comes up by it, so whoever goes to the end,
     /// the follow or the person, goes to where it will be (`end`) and is not brought
@@ -274,6 +278,11 @@ pub const Scroll = struct {
     person: bool = false,
     /// The person asked for the top or the end by a key.
     asked: ?enum { top, end } = null,
+    /// What came at once and is not placed yet (`readFrom`).
+    answer: ?Answer = null,
+
+    /// Rows `from` up to `to`.
+    const Answer = struct { from: usize, to: usize };
 
     /// How many passes a new width takes to reach every row in view.
     const resize_passes = 4;
@@ -289,6 +298,34 @@ pub const Scroll = struct {
     /// The person opened a card: it grows under their pointer on the next pass.
     pub fn personOpened(self: *Scroll) void {
         self.opened = 4;
+    }
+
+    /// **Rows `from` up to `to` came at once, and are read from their beginning.**
+    /// Longer than the view, they stop the follow at their first row, and the
+    /// transcript is held there as if the person had scrolled to it. What fits
+    /// the view is followed to the end like anything else.
+    pub fn readFrom(self: *Scroll, from: usize, to: usize) void {
+        self.answer = .{ .from = from, .to = to };
+    }
+
+    /// The offset that has the first row of a long answer at the top of the view, the
+    /// gap over it included; null when there is none, and while it fits.
+    fn answerStart(self: *const Scroll, input: Input) ?f32 {
+        const answer = self.answer orelse return null;
+        const tops = input.heights.tops.items;
+        if (answer.from >= tops.len) return null;
+        const above = tops[answer.from] - input.gap;
+        const start: f32 = if (above > sliver) above else 0;
+        return if (start < input.end() - end_slack) start else null;
+    }
+
+    /// Whether the answer is as tall as it will be.
+    fn answerMeasured(self: *const Scroll, heights: *const Heights) bool {
+        const answer = self.answer orelse return false;
+        for (answer.from..answer.to) |row| {
+            if (!heights.sure(row)) return false;
+        }
+        return true;
     }
 
     pub fn state(self: *const Scroll, following: bool) State {
@@ -316,16 +353,20 @@ pub const Scroll = struct {
         var moved = input.offset - self.wrote;
         const was_at_end = self.end - self.at < end_slack;
         const end = input.end();
+        const start = self.answerStart(input);
 
         // Where what is on screen is in this pass's layout.
         var base = self.anchored(heights, rows, motion.now);
+        // An answer in an empty chat: its rows had no height on their first pass, and
+        // the place kept can be one under its first.
+        if (start) |first| base = @min(base, first);
         // The rows under one that grew (a reply still writing over the calls it
         // made) would go down with it and glide back up: they stay, and what is
         // over them goes up. Not under a card the person just opened, which
         // stays where they pressed it.
         if (following.* and self.grab == null and input.may_follow and self.pinned == 0 and self.opened == 0 and heights.epoch == self.epoch) {
             if (heights.rise(self.at, self.at + self.viewport, rows)) |down| {
-                base = @max(base, @min(self.at + down, end));
+                base = @max(base, @min(self.at + down, start orelse end));
             }
         }
         self.opened -|= 1;
@@ -376,17 +417,25 @@ pub const Scroll = struct {
             }
         }
         if (!held) self.grab = null;
+        const count = heights.values.items.len;
+        if (self.answer) |answer| {
+            const hand = self.person or self.grab != null;
+            // The person moved it before it was placed: it rests where they put it.
+            if (hand and start != null and following.*) following.* = end - at < end_slack;
+            const fits = start == null and self.answerMeasured(heights);
+            if (hand or fits or !input.may_follow or answer.to > count) self.answer = null;
+        }
 
         // The window, not the chat, moved the end.
         if (heights.epoch != self.epoch) self.pinned = if (was_at_end) resize_passes else 0;
         // A chat put back at once is at its end from the start: none of it is news.
-        const count = heights.values.items.len;
         if (count - heights.first_new >= put_back or (heights.first_new == 0 and count > 1)) self.pinned = @max(self.pinned, opening_passes);
         self.epoch = heights.epoch;
 
         const follows = following.* and self.grab == null and input.may_follow;
         if (follows) {
-            const target = if (at <= end + end_slack) end else input.max;
+            const reading = if (self.answer != null) start else null;
+            const target = if (reading) |first| @max(at, first) else if (at <= end + end_slack) end else input.max;
             // A view that got lower (the composer grew a line) takes what is at
             // its foot up with it at once: only news is glided after.
             const lower = self.viewport - input.viewport;
@@ -406,6 +455,11 @@ pub const Scroll = struct {
         // what arrives next does not take them back down to the old one.
         if (self.at < at - still) self.anchor = null;
         if (!follows and self.grab == null and !following.* and end - self.at < end_slack and motion.now >= hold_until.*) following.* = true;
+        // A long answer's first row is at the top: the rest is the person's to scroll to.
+        if (follows and self.answer != null and start != null and self.at >= start.? - still) {
+            self.answer = null;
+            following.* = false;
+        }
         self.end = end;
         self.viewport = input.viewport;
         self.wrote = snapped(self.at, input.max, input.scale);
@@ -451,7 +505,8 @@ pub const Scroll = struct {
     /// Once a pass, after `place`: the bar for the next one. `dt` is 0 on a
     /// frame's second pass.
     pub fn showBar(self: *Scroll, input: Input, following: bool, dt: f64) void {
-        self.bar.update(input, self.at, following, self.person, self.grab != null, dt);
+        // On its way to the first row of an answer, the thumb goes to where that is.
+        self.bar.update(input, self.at, following and self.answerStart(input) == null, self.person, self.grab != null, dt);
         self.bar_wrote = self.bar.offset();
     }
 };

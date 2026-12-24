@@ -17,6 +17,7 @@ const cloth_ops = @import("cloth_ops.zig");
 const play_ops = @import("play_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const physics_ops = @import("physics_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const screen_ops = @import("screen_ops.zig");
@@ -24,6 +25,7 @@ const harness_ops = @import("harness_ops.zig");
 const script_ops = @import("script_ops.zig");
 const log_buffer = @import("log_buffer.zig");
 const prefab_mod = @import("../scene/prefab.zig");
+const usage = @import("../assets/usage.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -100,9 +102,8 @@ pub fn adoptWorld(self: *Session, fresh: World) void {
     audio_ops.stopAudio(self);
     self.world.deinit();
     self.world = fresh;
-    if (self.snapshot) |snapshot| self.allocator.free(snapshot);
-    self.snapshot = null;
-    play_ops.dropSceneSetSnapshot(self);
+    procgen_ops.tellSky(self);
+    play_ops.dropSnapshot(self);
     // One world, one scene: whatever `scene_path` names is its base, with
     // its file ids as the live ids.
     if (self.scene_path) |path| self.scene_set.reset(path) else self.scene_set.clear();
@@ -184,6 +185,7 @@ pub fn loadSceneText(self: *Session, path: []const u8, bytes: []const u8, diag: 
     self.prefabs.deinit();
     self.prefabs = library;
     adoptWorld(self, fresh);
+    procgen_ops.noteFilesOrigin(self);
     // A scene load is the moment the project is re-read, so an edited
     // `project.json` input map is in force from the next Play.
     self.reloadInputMap();
@@ -297,7 +299,7 @@ pub fn opSaveScene(ctx: *anyopaque, path: []const u8) api.Error!void {
 /// y = 0.98 for a ball that starts at 3).
 fn sceneWorld(self: *Session, scratch: *World) api.Error!*World {
     if (self.play_state == .stopped) return &self.world;
-    const json = self.snapshot orelse return &self.world;
+    const json = self.snapshot orelse return fail("save_scene", "a rollback match took a change of level back, and the scene as it was at Play went with it: press Stop first (a save never writes the running frame)", error.PlayInProgress);
     scratch.* = World.init(self.allocator);
     errdefer scratch.deinit();
     var diag = serialization.Diag{};
@@ -313,6 +315,29 @@ pub fn sceneSavesWholeWorld(self: *const Session) bool {
         if (self.scene_set_snapshot) |*captured| return captured.set.count == 0 or captured.set.baseIsIdentity();
     }
     return scene_ops.savesWholeWorld(self);
+}
+
+/// **The scenes that are open, as a save would write them now**, for whoever
+/// asks what uses a file of the project (`assets/usage.zig`): what is in all of
+/// them under the first one's path, and nothing more under the others'. With
+/// `saved_too` what their files say counts besides, for a deletion that nothing
+/// brings back. None when nothing was opened: the files are all there is.
+pub fn openScenes(self: *Session, arena: Allocator, saved_too: bool) api.Error![]const usage.Open {
+    const loaded = self.scene_set.slice();
+    if (loaded.len == 0 and self.scene_path == null and self.world.entityCount() == 0) return &.{};
+    var scene_world: World = undefined;
+    const world = try sceneWorld(self, &scene_world);
+    defer if (world != &self.world) scene_world.deinit();
+    var notes = prefab_mod.Notes.init(self.allocator);
+    defer notes.deinit();
+    const first = if (loaded.len > 0) loaded[0].getPath() else self.scene_path orelse "";
+    const path = if (self.play_state == .stopped) first else self.snapshot_scene_path orelse first;
+    const open = try arena.alloc(usage.Open, @max(loaded.len, 1));
+    open[0] = .{ .path = try arena.dupe(u8, path), .text = try prefab_mod.writeDocument(arena, &self.prefabs, world, &notes), .saved_too = saved_too };
+    if (loaded.len > 1) for (loaded[1..], open[1..]) |*scene, *slot| {
+        slot.* = .{ .path = try arena.dupe(u8, scene.getPath()), .text = "", .saved_too = saved_too };
+    };
+    return open;
 }
 
 /// The whole live world as one scene document, prefab instances collapsed

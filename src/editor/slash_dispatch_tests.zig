@@ -94,7 +94,7 @@ const Fixture = struct {
     fn expectNoTurn(self: *Fixture) !void {
         try expectEqual(@as(usize, 0), self.count(.user));
         try expect(!self.pane.busy);
-        try expect(self.note("the agent is not running") == null);
+        try expect(self.note("Not sent") == null);
         try expect(self.agent.host.claude.child == null);
     }
 };
@@ -309,10 +309,10 @@ test "the log drawer's console runs a / command the same way" {
     const answer = runner.run(runner.ctx, "/spawn Lamp");
     try expect(std.mem.startsWith(u8, answer, "/spawn Lamp → "));
     try expect(fixture.session.findEntityByName("Lamp") != null);
-    // `/help` ends with every ops door by name.
+    // `/help` names every ops door.
     const help = runner.run(runner.ctx, "/help");
     try expect(std.mem.indexOf(u8, help, "/set_input_map") != null);
-    // A name that is neither a built-in nor an ops door still lists them.
+    // A name that is neither a built-in nor an ops door says so.
     try expect(std.mem.startsWith(u8, runner.run(runner.ctx, "/bogus"), "Unknown command: /bogus"));
     try fixture.expectNoTurn();
 }

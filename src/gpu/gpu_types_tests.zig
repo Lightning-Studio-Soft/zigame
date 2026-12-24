@@ -8,8 +8,8 @@ test "InstanceData size is 176 bytes" {
     try expect(@sizeOf(gpu_types.InstanceData) == 176);
 }
 
-test "SceneUniforms size is 128 bytes" {
-    try expect(@sizeOf(gpu_types.SceneUniforms) == 128);
+test "SceneUniforms size is 144 bytes" {
+    try expect(@sizeOf(gpu_types.SceneUniforms) == 144);
 }
 
 test "SpriteInstance size is 80 bytes" {
@@ -75,6 +75,14 @@ test "InstanceData carries the receive-shadows flag" {
     try expect(lit.flags[0] == 1.0);
     const unlit = gpu_types.InstanceData.fromMatrixWithFlags(zm.identity(), .{}, .{ .receive_shadows = false });
     try expect(unlit.flags[0] == 0.0);
+}
+
+test "InstanceData carries whose it is beside whether it is lit, apart from the weather it turns away" {
+    var inst = gpu_types.InstanceData.fromMatrixWithFlags(zm.identity(), .{ .unlit = true, .second_uv = 15, .turned_away = 127 }, .{ .fade = -1 });
+    const others = inst.flags[0];
+    try expect(inst.flags[1] == 1);
+    inst.setReceiver(1023);
+    try expect(inst.flags[0] == others and inst.flags[1] == 1 + 2 * 1023);
 }
 
 test "InstanceData carries the maps of the second UV layout beside the shadow bit and the fade" {

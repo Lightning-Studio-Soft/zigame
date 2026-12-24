@@ -40,8 +40,14 @@ pub const ground_border = @import("ground_border.zig");
 /// What grows, as shapes a body meets, and the shapes it is made of.
 pub const growth = @import("growth.zig");
 pub const GrowthForms = world.GrowthForms;
-/// Who stands ground up when a query or a step is about to meet it.
+/// Who keeps ground that stands only under what moves.
 pub const GroundHook = types.GroundHook;
+/// What a query asks of that ground, and a piece of it to put it to.
+pub const Question = world.Question;
+pub const Piece = world.Piece;
+/// What moves in a step, and what of it a step leaves where it is.
+pub const Mover = world.Mover;
+pub const Held = world.Held;
 /// Where a query looks.
 pub const Sweep = types.Sweep;
 /// A box in the world.
@@ -58,6 +64,11 @@ pub const QueryFilter = types.QueryFilter;
 pub const GroundInfo = types.GroundInfo;
 /// What wall a character is pressing against.
 pub const WallInfo = types.WallInfo;
+/// How a body or a character moves at one moment.
+pub const Motion = types.Motion;
+pub const Push = types.Push;
+/// The most memory a world that can go back may have.
+pub const rewind_capacity = world.rewind_capacity;
 /// The project's collision layers and the pairs that ignore each other.
 pub const LayerMatrix = layers.Matrix;
 /// The 3D simulation.
@@ -84,10 +95,13 @@ test {
     _ = @import("ragdoll_tests.zig");
     _ = @import("cross_platform_tests.zig");
     _ = @import("reset_tests.zig");
+    _ = @import("rewind_tests.zig");
     // Streamed terrain chunks as static mesh bodies (docs/PROCGEN.md).
     _ = @import("static_mesh_tests.zig");
     _ = @import("ground_border.zig");
     _ = @import("growth.zig");
+    // A break or a dig of the agent's that is taken back.
+    _ = @import("trial_tests.zig");
     // The ground of a height map (docs/PHYSICS.md).
     _ = @import("height_field_tests.zig");
     _ = @import("state.zig");
@@ -99,4 +113,6 @@ test {
     _ = @import("shift_body_tests.zig");
     _ = @import("moving_platform_tests.zig");
     _ = @import("review_phys_tests.zig");
+    _ = @import("counted_heap_tests.zig");
+    _ = @import("held_shapes.zig");
 }

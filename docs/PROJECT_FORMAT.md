@@ -15,6 +15,8 @@ MyGame/
                       may be loaded at once: a persistent start scene and levels under it ("Several scenes at once")
   prefabs/<name>.json PREFABS: a scene file with one root, used by any number of scenes as an
                       instance that stores only what differs — see "Prefabs"
+  cues/<name>.cue.json CUES: what a moment looks and sounds like (a hit, a heal), played by name from a
+                      reaction row or Lua, and told over the network in a few bytes — see "Cues"
   scripts/*.lua       behaviour scripts referenced by a `Script` component
   packages/<name>/    PACKAGES: Lua behaviours, prefabs and assets pulled by git URL and pinned by
                       content hash in project.json (`zigame add <url>`) — see "Packages"
@@ -25,6 +27,8 @@ MyGame/
                       component and shown by `show_screen` — see docs/UI.md
   strings.json        optional: key -> line, for a `Text`, `Label` or `Button` whose line is
                       `@key`. A project without one behaves as if the table were empty
+  subtitles.json      optional: the words of the project's sounds, who says them and in which colour,
+                      for players who do not hear them — docs/AUDIO.md -> "Subtitles"
   assets/             meshes (glb/gltf), textures (png), sounds — referenced by project-relative path;
                       a kit keeps its own folder, `assets/<kit>/` (docs/ASSETS.md -> "Importing a kit")
   art/tripo/<job>/    optional: one job made through Tripo on the person's own account: job.json,
@@ -43,6 +47,7 @@ MyGame/
   snapshots/*.json    the LIVE world saved mid-play (`zigame snapshot`), so a late level can be tested
                       without playing from the start — a scene file like any other, and committed
   tests/*.lua         the project's play tests (`zigame test`) — docs/TESTING.md
+  tests/saves/*.json  optional: players' saved games the game must still open — see "Sample saves"
   src/root.zig        optional: NATIVE CODE — components and systems in Zig, built by the pinned
                       compiler into a library the registry takes like built-ins — see "Native code"
   prompts.json        optional: {"prompts": ["...", ...]} — the example prompts the editor's empty chat
@@ -59,12 +64,13 @@ MyGame/
   .zigame/agent-system.md   the standing instructions the editor appends to the agent's system prompt (rewritten per spawn)
   .zigame/thumbs/     each checkpoint's picture, for the editor's History list (docs/HISTORY.md → "Pictures")
   .zigame/videos/     the videos of the editor's Record, and their stills (docs/EDITOR.md → "Record a video")
-  .zigame/docs/       the engine's docs its agent needs (21 of docs/*.md), which the guide, the recipes and the tools cite — "The agent guide"
+  .zigame/docs/       the engine's docs its agent needs (most of docs/*.md, the editor's guide too), which the guide, the recipes and the tools cite — "The agent guide"
   .claude/CLAUDE.md   the agent guide: a stamped block the engine generates, plus anything the person
   AGENTS.md           writes above or below it (the two files are the same block) — see "The agent guide"
   .mcp.json           {"mcpServers":{"zigame":{"type":"http","url":"http://127.0.0.1:<port>/mcp"}}} — the PROJECT's
                       port (4141 from `zigame new`), which the editor and `zigame mcp` bind first ("The MCP port")
-  .gitignore          ".zigame/", "__pycache__/", "*.pyc" (Python helpers the agent writes in design/)
+  .gitignore          ".zigame/", "__pycache__/", "*.pyc" (Python helpers the agent writes in design/), and
+                      "*.replay.perf.json" (a measurement of one computer: docs/PRIVACY.md)
   .github/workflows/zigame-publish.yml   optional: "Publish from GitHub" (`zigame publish-workflow`),
                       builds every platform on a pushed v* tag — docs/PACKAGING.md; never bundled
   .git/               `Project.create` runs `git init` + a first commit when git is installed
@@ -147,7 +153,8 @@ A key this engine does not know is kept as it is — every settings edit re-enco
 whole document around it — but **nothing in `project.json` may nest arrays and objects
 more than 64 deep** (`util/json_depth.zig`): a deeper file is refused at open with that
 sentence, because the re-encoding panicked at depth 257. The same
-limit holds for an MCP request body and for a line of an agent CLI's stream.
+limit holds for an MCP request body, for a line of an agent CLI's stream and for the two sides
+of a scene merge. A row of a trace nested deeper is left out of what `zigame events` prints.
 
 `version`, `author` and `icon` are optional top-level project details. Defaults are
 `0.0.0`, an empty author and no custom icon. Version strings have up to 64 UTF-8 bytes
@@ -235,6 +242,10 @@ bloom, grading, vignette, colour fringe, film grain, FXAA and the screen-space e
 }
 ```
 
+`rendering.textures` beside it says how much graphics memory textures may take, in megabytes (2048
+without it), and whether they are streamed to stay within it: `{"budget_mb": 4096, "streaming":
+true}` (docs/ASSETS.md → "Streamed textures"). It changes nothing a script or a tick can read.
+
 The highest-priority active camera's `PostProcess` component overrides the whole
 fallback, including `enabled:false`. Without that component, the project defaults
 apply to preview, screenshots and standalone rendering. No active camera also uses
@@ -253,11 +264,33 @@ is validated before atomic replacement, so errors preserve file bytes and live
 defaults. Apply works during play/pause and does not replace the simulation. Direct
 file edits take effect on reopen. Packaged games retain the same manifest defaults.
 
+`rendering.air_quality` (`auto`, `low`, `medium`, `high`) is how fine the lit fog of
+`Environment.air` is worked out, whatever the camera; missing or null is `auto`
+(docs/RENDERING.md → "Air that light shines through"). `rendering.cloud_quality`, with the same
+words, is how large and how closely the clouds are drawn (docs/RENDERING.md → "Clouds"), and
+`rendering.weather_quality` how many drops and flakes fall (docs/RENDERING.md → "Rain, snow and sand").
+
 The fallback carries the stylized stages too — `edges`, `edge_color` (three numbers),
 `edge_thickness`, `pixelate`, `posterize`, `dither`, `halftone`, `halftone_size`, `painterly`,
 `crt`, `crt_curvature`, `god_rays`, `god_rays_density`, in the component's ranges — so a level
 whose camera has no `PostProcess` draws the project's art style. The LUT, speed lines and
 impact frames stay a camera's.
+
+`resolution` beside it sets how large the scene is drawn against the screen (docs/RENDERING.md →
+"Render scale"), whatever the camera has; the HUD, the screens and the text stay at full size:
+
+```json
+"rendering": { "resolution": { "scale": 0.67, "min_scale": 0.5, "max_scale": 1 } }
+```
+
+`scale` is a share of the screen's side, 0.33 to 2: 0.5 draws a quarter of the pixels, 2 draws four
+times as many and averages them. `min_scale` and `max_scale` are the limits of the player's own
+choice (the `Setting` widget's `render_scale`) and of `frame_rate`: the frames a second a window
+holds by drawing the scene smaller or larger (15 to 500, 0 for none). `upscaler` is how the picture
+becomes the screen's size: `temporal` (the default) rebuilds it from the frames before it and smooths
+edges, at a `scale` of 1 too, where only a flat 2D game is shown as it was drawn; `spatial` uses one
+frame alone. `sharpness` (0 to 1, 0.5) is how crisp `temporal` finishes it. A missing or null block
+draws at the screen's size, as before there was one.
 
 ### Art style
 
@@ -283,32 +316,56 @@ overlay draws its budget line red and a sustained breach becomes a warning card 
 (docs/TESTING.md → "The perf monitor"). Optional:
 
 ```json
-"perf": { "budget_ms": 33.3, "memory_budget_mb": 1024 }
+"perf": { "budget_ms": 33.3, "memory_budget_mb": 1024, "download_budget_mb": 100 }
 ```
 
 | Field | Meaning | Default | Accepted |
 | --- | --- | --- | --- |
 | `budget_ms` | one frame's budget, milliseconds | `16.6` (60 Hz) | 1 … 1000 |
 | `memory_budget_mb` | the **memory budget**: megabytes the game may hold — GPU textures, meshes, the ECS, the Lua heap and decoded audio together | none (memory held to nothing) | 16 … 262144, or `null` |
+| `download_budget_mb` | the **download budget**: megabytes the game's own files may take in a build | none (they are held to nothing) | 0.1 … 262144, or `null` |
 
 The memory budget works like the frame one: the overlay's memory line goes red while the
 game is over it, and 45 of the last 60 frames over raises ONE warning (latched until the
 window recovers) that names the category holding the most (`memory went over the 1024.0 MB
 budget on 45 of the last 60 frames (1212.0 MB, GPU textures 1100.0 MB)`).
 
+**A bench holds a run to all three** (docs/TESTING.md → "Against the project's budgets").
+
 ONE number, not one per system: the display sets it (33.3 for a 30 Hz game, 8.3 for 120
-Hz), and which system took the time is what the warning answers. `zigame perf <dir> ls|set
-<json-object>`, the agent's `get_perf_settings` / `set_perf_settings`
+Hz), and which system took the time is what the warning answers. The game makes 60 steps a
+second at any budget: at 33.3 a picture owes two of them, and `zigame perf` and `bench` hold
+both to it. `zigame perf <dir> ls|set <json-object>`, the agent's `get_perf_settings` / `set_perf_settings`
 (`{"settings":{"budget_ms":33.3}}`) and the overlay's **30 Hz / 60 Hz / 120 Hz** buttons
 (one `edit:` checkpoint) share one op. `null` resets it to the default; unknown keys are
 refused and unrelated ones survive; an out-of-range value refuses the manifest (`zigame
 check` names the line). Allowed while playing — it moves the line, not the game — and the
 live session takes it at once; a hand edit takes effect on reopen.
 
+#### How big the download is
+
+The download budget needs no run. `zigame check` (the `check` tool), and so every build, warns of a
+game past it, with its three largest files and what to do first:
+
+```
+project.json: warning: The game's own files take 70 MB in a build, and the download budget is 50 MB. The largest: assets/boss.glb (34 MB), assets/theme.wav (24 MB) and assets/ground.png (12 MB). Nothing in the project names assets/boss.glb: `zigame asset <dir> rm assets/boss.glb` takes it out.
+```
+
+A file is called one that nothing names only when that is sure. After the where-used index
+(docs/ASSETS.md → "Where-used"), every file of the project is searched for its name and its path, notes
+and credits too (`project/mentions.zig`). When one of them has it, the warning says which one and how
+large the file is, and tells you to delete nothing.
+
+It counts every file a build carries (docs/PACKAGING.md → "What is copied, and what is not"), as large
+as it is in the project, a texture too, however much of it `rendering.textures.budget_mb` lets into
+memory. The engine's own part comes on top: about 3 MB in a browser, and 22 to 25 MB on Linux and
+Windows once zipped. So do the detail levels and compressed textures that a build for a computer makes.
+
 ### Network
 
-`net.tick_rate` is **how many times a second lockstep exchanges input frames** and steps the
-match (docs/NETWORKING.md → "The lockstep tick rate"). Optional:
+`net` is **how the game plays over the network**: lockstep's tick rate (docs/NETWORKING.md →
+"The lockstep tick rate"), what a state-sync host tells each client (→ "Who is told") and how it judges
+their players' blows (→ "Fair hits"). Each is optional:
 
 ```json
 "net": { "tick_rate": 30 }
@@ -317,16 +374,22 @@ match (docs/NETWORKING.md → "The lockstep tick rate"). Optional:
 | Field | Meaning | Default | Accepted |
 | --- | --- | --- | --- |
 | `tick_rate` | lockstep ticks a second; the game still steps at 60 Hz, each tick's frames held for its steps | `60` | `60`, `30`, `20`, `15` |
+| `relevance` | state sync: how far from a client's player a `Replicated` thing is told at all, metres, when its own `relevance` is 0 | `0` (everywhere) | `0` to `100000` |
+| `sight` | state sync: everything is told only to a client whose player could see it, as if each had `Replicated.sight` | `false` | |
+| `bytes_per_second` | state sync: the most one client is sent of what appears and what changes | `30000` | `3000` to `35000` |
+| `fair_hits` | state sync: a player's shots and blades meet everybody where that player saw them (docs/NETWORKING.md → "Fair hits") | `false` | |
+| `cover_ms` | with `fair_hits`: how long somebody has to be behind cover before a blow at where they were no longer reaches them | `200` | `0` to `1000` |
+| `rewind_max_ms` | state sync: the furthest back the host looks for what a player saw | `500`; with `fair_hits` `700` | `0` to `1000` |
 
-30 halves the frames and digests on the wire (Swarmfall runs at 30, as its crowd steps); a
-lower rate adds up to a tick of input latency. It is the GAME's: every peer must agree, so it
-lives in the game's files, and the game identity a packet carries hashes the manifest — two
-peers that disagree never meet. Rollback and state sync step and send every 60 Hz frame and
-ignore it. Another value refuses the manifest (`zigame check` names the line). Its doors are
-one op pair like the other project settings: `zigame network <dir> ls|set <json-object>`, the
+A `tick_rate` of 30 halves the frames and digests on the wire (Swarmfall runs at 30, as its crowd
+steps); a lower rate adds up to a tick of input latency. Rollback and state sync step and send
+every 60 Hz frame and ignore it. They are the GAME's: every peer must agree, so they live in the
+game's files, and the game identity a packet carries hashes the manifest — two peers that disagree
+never meet. Another value refuses the manifest (`zigame check` names the line). The doors are one
+op pair like the other project settings: `zigame network <dir> ls|set <json-object>`, the
 `get_net_settings` / `set_net_settings` tools and `/get_net_settings` `/set_net_settings` in the
-chat (`{"tick_rate": 30}`, null resets to 60); a set is refused while a match is live, since
-every peer plays the rate it started with. `net_simulate` says the rate it ran at (`lockstep at
+chat (`{"tick_rate": 30}`, null resets one); a set is refused while a match is live, since every
+peer plays the settings it started with. `net_simulate` says the rate it ran at (`lockstep at
 30 Hz`, `tick_rate` in `--json`).
 
 ### Publish
@@ -525,8 +588,9 @@ Rules:
   change the person did not make. Those fields are `Script.runs_while_paused`, the `style`
   and glow fields of `Text`, `Button` and `Panel`, a `Panel`'s `image` and `image_slice`,
   `crouch` and `crouch_height` of `CharacterBody`, `crouch_action` and `crouch_speed` of
-  `PlayerController`, `MeshRenderer.variant`, `Material`'s occlusion map and surface layers (`occlusion_texture`,
-  `ior` to `diffuse_transmission_color`), and `layout`, `max_lean_deg` and the `wheels` rows
+  `PlayerController`, `variant` and `receive_decals` of `MeshRenderer`, `lit`, `only_parent` and `fade_distance`
+  of `Decal`, `Material`'s occlusion map, surface layers, depth and layout (`occlusion_texture`,
+  `ior` to `diffuse_transmission_color`, `depth` to `mapping`), and `layout`, `max_lean_deg` and the `wheels` rows
   of `Vehicle` (a row table marked the same way is left out while it has no rows); every field
   1.0.0 had is always written. A save, `get_entity` and the network write every field. `src/scene/fixtures/format-1.0.0.json` (every component at its defaults, as 1.0.0
   wrote it) must round-trip byte for byte.
@@ -567,6 +631,7 @@ game goes on looking and playing as it was made:
 | --- | --- |
 | an older version that is on this computer | checks it and starts it with the same command line; its answer, its streams and its exit code are the command's |
 | an older version that is not here | opens nothing and downloads nothing; a command ends with exit 1 and the line that fetches it |
+| an older version that doesn't have the command, or a flag of it | doesn't pass it on: exit 1, the version the command came with, and the two ways to use it (move the project, or `--this-engine`) |
 | this version, a newer one, or none | opens it here |
 | a version nobody released, or one with no program for this computer | opens it here, and says so |
 
@@ -576,18 +641,160 @@ A development build (one built without `-Drelease=true`) opens every project its
   in the zigame you started. Nothing is remembered: the next command follows `project.json` again.
 - **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
   word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
-  version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
-  every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
+  version in `project.json`. The one exception is 1.0.0 on Linux and on a Mac, whose program doesn't
+  start on every one of them: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side
+  by side").
+- **A `project.json` without `"engine"`** counts as made with the zigame that opens it, so the game
+  behaves as in that version. `zigame check` says so. If an older zigame made it, write its version.
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
   first, on both versions, and sets `"engine"` only when you take it, as one checkpoint that Undo
   reverts (docs/PACKAGING.md → "Upgrading a project").
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
-  `signing`, `turbo`) are always the zigame you started, and so is `upgrade`, which plays the
-  project on both versions.
+  `signing`, `turbo`) are always the zigame you started, and so are `upgrade`, which plays the
+  project on both versions, and `behaviour` and `saves`, which ask about this version.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".
+
+### Every file's number
+
+Every kind of project file zigame writes has a number. It is 1, and one more each time what the
+file says changes so that an older reader would get it wrong. A field that is only added doesn't
+count: a reader that doesn't know it leaves it out, and a file without it gets its default.
+
+- **An older file opens.** Its reader takes it through each change since, in memory, and leaves
+  the file alone. So a player's save, a package and a project nobody upgraded all work.
+- **`zigame upgrade` writes the project's own files anew**, by the same steps. A byte that no step
+  changes stays as you wrote it: spacing, order, blank lines.
+- **A newer file is refused in words**, with its number and the one this zigame reads up to, and
+  is left as it is ("A file this zigame cannot read"). Whatever would write in its place looks at
+  the number of the file that is there first (`src/project/newer_file.zig`): a save slot, a
+  player's progress, a snapshot, a baseline, a recording, every file of the project. It writes
+  nothing, and says why. `zigame check` names each such file.
+
+Nothing 1.0.0 wrote has changed since. A recording of a person's play is a 2 since 1.1.0: it holds the
+game's actions beside the keys, which 1.0.0 would pass over (docs/TESTING.md → "Replays"). Every other
+file is a 1 today. 1.0.0 gave some kinds a number and others none. A file with none is a 1, and those
+kinds say theirs from 2 on.
+
+| Kind of file | Its number's key |
+| --- | --- |
+| scene, prefab, screen | `zigame_scene` |
+| saved game, player's progress | `zigame_save`, `zigame_progress` |
+| snapshot, replay (its first line) | `zigame_snapshot`, `zigame_replay` |
+| Tripo job | `zigame_tripo_job` |
+| bench baseline, tile set, terrain edits | `zigame_bench_baseline`, `version`, `version`; may be left out |
+| `project.json`, `strings.json`, `prompts.json`, `credits.json`, a package's `package.json` | `zigame_project`, `zigame_strings`, `zigame_prompts`, `zigame_credits`, `zigame_package`; from 2 on |
+| material, state machine, a fighter's moves, generator graph, sound recipe | `zigame_material`, `zigame_states`, `zigame_moves`, `zigame_generator`, `zigame_recipe`; from 2 on |
+| `*.import.json`, art export, Tripo budget | `zigame_import`, `zigame_export`, `zigame_tripo_budget`; from 2 on |
+
+What zigame makes again by itself (`.zigame/`) and what it keeps for you outside a project, such as
+the folders you trust and your permission rules, isn't in this table.
+
+**To change what a file says** (in zigame's own code), add a step to `formats.steps`
+(`src/project/formats.zig`): the format, the version that brings it, one line for the upgrade's
+report, and a function that makes an older parsed file into a newer one (`null` when the newer file
+only says more: then no older one is written anew). The number follows from the steps, so it can't go
+up without the way there. A step is never deleted. A file each kind
+wrote with 1.0.0 is kept in `tests/museum/` and has to open for good.
+
+### When a name changes
+
+A component, a field, a row table, a word, a key of `project.json`, a function of the script API,
+a tool, its argument, a command or a flag that gets another name **keeps the old one**. Files,
+scripts, commands and agents that say it go on working, and zigame writes the new one.
+
+- **It is said once**, where the old name came in: the log, with the script's line; a command's
+  stderr; the answer of a tool.
+- **`zigame check` lists every use** in the project, with its line and today's name.
+- **`zigame upgrade` rewrites them.** In a scene, a prefab, a screen, a one-component file and
+  `project.json` it changes the name's own bytes and nothing else. A list of names that would be
+  longer than its field holds stays as it is, and `zigame check` says so. A script is read by a parser
+  and never searched, so the same word in a comment, a string or a table of the game's own stays.
+  Where it can't be sure (`thing:get("Clasp")` may be the game's own inventory, and `defaults` may
+  stand for the component in `(hand:get("Clasp") or defaults).range`), it leaves the line and lists
+  it for you. It does the same with a comparison with an old word there, since the engine answers
+  today's. A script that isn't Lua and a file over 64 MB are listed as not looked at.
+- **A copy that a script makes with `pairs`** of a component's table has today's field names alone: an
+  old one read from it gives nil, and nothing lists that. Nor does anything list a text that a script
+  builds from a word, such as `"models/" .. hand.shape .. ".glb"`: it has today's word in it.
+- **A permission rule** in `.claude/settings.json` that names a tool is rewritten too, since a rule
+  is matched against today's names and an old one would allow or refuse nothing. In
+  `.claude/settings.local.json` it is listed and stays: no checkpoint has that file, so Undo could
+  not bring it back. A tool in `.codex/`, `.gemini/` or `.agents/` is listed too, and yours to change.
+  So is a command in a shell script or a workflow, which still works.
+- **A package's files** are its author's and are never rewritten; they go on working.
+
+A file that says both names means the new one, and of two old names of one thing the newer counts. Only
+a callback goes the other way: a script that has the old name was written before the new one was the
+engine's, so it is a function of the script's own. No name of 1.0.0 has changed so far.
+
+**To rename something** (in zigame's own code), say the old name beside the new one, with the
+version that changes it:
+
+| What | Where, and how |
+| --- | --- |
+| a component, a field, a row table | its `meta`, `FieldDescriptor` or `RowsDescriptor`: `.was = &.{.{ .name = "range", .since = "1.2.0" }}` |
+| a word of an enum field | in the enum: `pub const was = [_]old_name.OldWord{.{ .word = "fast", .now = "quick", .since = "1.2.0" }}` |
+| a key of `project.json` | in the struct that holds it: `pub const was = [_]old_keys.Was{…}` (`src/project/old_keys.zig`) |
+| a tool, an argument, its word | the tool's row: `.was`, `.old_arguments`, `.old_words` (`src/ops/api/tool_table.zig`) |
+| a command, a flag, a flag's word | its row in `args.usage_lines`: `.old_commands`, `.old_flags` (`src/cli/old_commands.zig`) |
+| a function, a method or a callback of the script API | a row of `old_lua_names.names` (`src/scripting/old_lua_names.zig`) |
+
+A renamed field keeps its type, its default and its meaning. Anything more is a step of the
+format, or a switch: the next section.
+
+### Behaviour
+
+When a newer zigame does something else with the same game, a game finished before that goes on as
+it was until somebody turns the change on. Every such change has a name, and `project.json` says
+whose behaviour the project has:
+
+```json
+"engine": "1.1.0",
+"behaviour": { "as": "1.0.0", "strict_save_keys": true }
+```
+
+- **No `behaviour`** is the behaviour of the project's `engine`, so a new project has the newest.
+- **`as`** is another version's. `zigame upgrade` writes the one it moved the project from, when
+  something changed between the two; its report lists each change with what it did and what it does.
+- **A change's own name** turns that one on or off, whatever the version says.
+
+In the editor each change has a switch in **Settings → Project details**, under "Kept from an older
+zigame". Only a game that keeps something has them. On the command line:
+
+```bash
+zigame behaviour <dir>                        # each change: on or off, and what both ways do
+zigame behaviour <dir> on strict_save_keys    # turn one on; `off` turns it back, `all` is all of them
+```
+
+Turning one is one `edit:` checkpoint, so Undo turns it back, and it is refused while the game plays.
+The tools are `get_behaviour` and `set_behaviour`, which asks the person. `zigame check` names what
+it can't use in the block: a name nobody has, a version that is none. The project opens without it.
+
+| Change | On | Off |
+| --- | --- | --- |
+| `strict_save_keys` (1.1.0) | loading a save puts a saved entity back onto the scene's only when both have the same `Persist` key, or both have none | a saved entity with no key goes onto whatever `Persist` entity has its id in the scene, and one with a key onto one without |
+| `keep_new_variables` (1.1.0) | loading a save from before the game had a variable gives that variable the value the scene starts with | loading a save takes away every variable the save doesn't know, so a script that asks for one the game has gained since finds none |
+| `online_menus` (1.1.0) | while a match the game opened doesn't run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on | once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends |
+| `host_runs_every_scene` (1.1.0) | in a state-sync match, the scripts, spawners and other behaviours of what has no `Replicated` run at the host alone, in a scene loaded or added later as in the first | they run at the host alone in the first scene, and on every machine in one loaded or added later, so a spawner there makes its things once for each player |
+| `clients_act_at_once` (1.1.0) | in a state-sync match, a player sees what their `Shooter`, a `Switch` and a `Collectible` do on their own screen in the tick they use them, and the host confirms it or takes it back; what `Replicated` sends a part of, a health bar say, has the scene's values in the rest; a `Mover`, `Hitbox` or `Spawner` whose settings are sent runs at the host alone | a player who is not the host sees a `Switch` turn and a `Collectible` go a round trip after they used them, and their `Shooter` fires shots of its own on their screen beside the host's; what `Replicated` sends a part of has the component's defaults in the rest; a `Mover`, `Hitbox` or `Spawner` whose settings are sent runs on their machine too |
+| `hear_script_variables` (1.1.0) | a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and `zigame.on("variable")` hears every change | a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and `zigame.on("variable")` hears nothing |
+| `slow_motion_in_window` (1.1.0) | `zigame.time.set_scale` changes how fast the game runs in its own window too (`zigame run`, a packaged game) | `zigame.time.set_scale` changes how fast the game runs in the editor and the browser, and does nothing in the game's own window |
+| `day_events` (1.1.0) | under an atmosphere sky the events dawn and dusk are sent when the sun rises and sets, for zigame.on and for reactions on the entity with the Environment | nothing is said when the sun rises or sets, so only a script's own dawn and dusk are heard |
+| `scenes_follow_origin` (1.1.0) | a scene loaded on top after a `FloatingOrigin` has moved stands where its file says | a scene loaded on top after a `FloatingOrigin` has moved stands as far from where its file says as the origin has moved, so the game has to move it back itself |
+| `saves_follow_origin` (1.1.0) | a game saved after a `FloatingOrigin` has moved comes back where it was saved | a game saved after a `FloatingOrigin` has moved comes back as far from where it was saved as the origin has moved between the save and the load |
+| `even_mouse_look` (1.1.0) | the same movement of the mouse turns the view as far on every screen | the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second |
+| `sky_follows_origin` (1.1.0) | under an atmosphere sky the air is as high over flat land after a `FloatingOrigin` has moved up or down as before | under an atmosphere sky the air starts at y = 0 wherever a `FloatingOrigin` has moved, so the sky and its light change at once when the origin goes up or down |
+| `spin_follows_origin` (1.1.0) | a body that spins goes on spinning when a `FloatingOrigin` moves | a body stops spinning each time a `FloatingOrigin` moves, and keeps only its speed |
+| `ground_made_anew` (1.1.0) | a `Planet` or `TerrainVolume` whose seed, size or graph changes while the game plays is another ground at once, to see and to stand on | a `Planet` or `TerrainVolume` whose seed, size or graph changes while the game plays mostly goes on looking and holding things up as before, though `zigame.planet` answers for the new ground |
+
+A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
+on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to
+`behaviour.Set` (`src/project/behaviour.zig`), and ask `behaviour.of(manifest)` where the code
+goes two ways. Its row in Settings, with the row's `title` as its name, comes from the table. The old
+way stays in the code, and a row is never deleted.
 
 ### Sibling order
 
@@ -672,7 +879,7 @@ components`; a test fails when the table has drifted).
 | Component | What it is | Fields (type, default, range) |
 | --- | --- | --- |
 | `Transform` | Position, rotation, and scale in world space. | `position` vec3 [0,0,0] — World-space position in metres.<br>`rotation` vec4 [0,0,0,1] — Stored as a quaternion (x, y, z, w); identity is [0, 0, 0, 1]. The inspector shows it as degrees about X, Y and Z.<br>`scale` vec3 [1,1,1] — Per-axis scale; 1 is unscaled. |
-| `MeshRenderer` | Renders a mesh with a material. | `mesh` string "" — cube, sphere, plane, cylinder, cone, torus, or a glTF/GLB under assets/ (assets/x.glb, assets/x.glb#Node).<br>`material` string "" — A preset (ground, blue, orange, red, green, yellow, white, black, metal, gold), #rrggbb, or a PNG or JPEG under assets/ as the base-colour texture; empty keeps the mesh file's materials.<br>`variant` string "" — One of the looks a glTF file offers (KHR_materials_variants), by name; `zigame asset <dir> render <file>` lists them. Empty is the file's own look.<br>`visible` bool true — Off hides the mesh without removing it.<br>`cast_shadows` bool true — Whether this mesh casts a shadow onto the rest of the scene.<br>`receive_shadows` bool true — Whether other objects' shadows fall on this mesh.<br>`detail_levels` bool true — Draw a model with fewer triangles as the camera moves away, never so few that a pixel shows it. Off draws all of them; a Lod beside it wins. |
+| `MeshRenderer` | Renders a mesh with a material. | `mesh` string "" — cube, sphere, plane, cylinder, cone, torus, or a glTF/GLB under assets/ (assets/x.glb, assets/x.glb#Node).<br>`material` string "" — A preset (ground, blue, orange, red, green, yellow, white, black, metal, gold), #rrggbb, or a PNG or JPEG under assets/ as the base-colour texture; empty keeps the mesh file's materials.<br>`variant` string "" — One of the looks a glTF file offers (KHR_materials_variants), by name; `zigame asset <dir> render <file>` lists them. Empty is the file's own look.<br>`visible` bool true — Off hides the mesh without removing it.<br>`cast_shadows` bool true — Whether this mesh casts a shadow onto the rest of the scene.<br>`receive_shadows` bool true — Whether other objects' shadows fall on this mesh.<br>`detail_levels` bool true — Draw a model with fewer triangles as the camera moves away, never so few that a pixel shows it. Off draws all of them; a Lod beside it wins.<br>`receive_decals` bool true — Whether a Decal whose box it is in lies on it. Off for a character on a floor with decals. |
 | `Camera` | Camera used for rendering the scene. | `mode` enum `perspective` — perspective or orthographic.<br>`fov` number 60 (1…179) — Vertical field of view in degrees (perspective).<br>`ortho_size` number 10 (0.1…1000) — Half-height of the view in metres (orthographic).<br>`near` number 0.1 (0.001…100) — Nothing closer than this is drawn, in metres.<br>`far` number 1000 (1…100000) — Nothing further than this is drawn, in metres.<br>`priority` int 0 — The highest active camera renders.<br>`active` bool true — Off takes this camera out of the running; the next highest priority one is used. |
 | `Light` | Light source for scene illumination. | `kind` enum `directional` — directional (sun, uses the Transform's -Z), point or spot.<br>`color` color [1,1,1,1] — RGBA, 0..1.<br>`intensity` number 1 (0…100) — How bright the light is; 0 turns it off.<br>`range` number 10 (0.1…10000) — Metres (point and spot).<br>`inner_cone` number 30 (0…90) — Degrees (spot).<br>`outer_cone` number 45 (0…90) — Degrees (spot).<br>`cast_shadows` bool true — Off lights the scene without casting any shadow (cheaper).<br>`shadow_cascades` int 1 (1…4) — Sun only: how many shadow maps split the view out to Shadow Distance (1-4). More = sharp near shadows over a long reach.<br>`shadow_distance` number 40 (1…2000) — Sun only: metres from the camera the shadows reach.<br>`cascade_blend` number 0.1 (0…0.5) — Sun only: the fraction of each cascade over which it fades into the next, hiding the seam. 0 = hard switch.<br>`shadow_softness` number 0 (0…10) — Light size for soft shadows that sharpen where they touch their caster: degrees for a sun (0.5 is the real sun), metres of radius for a spot. 0 = fixed hard filter. |
 | `Tag` | String tag for grouping and filtering entities. The scene tree draws it as a chip in the tag's colour, which belongs to the word project-wide (project.json editor.tag_colors, set_tag_color); a click on the chip selects every entity with the tag. | `value` string "" — Free-form label, up to 31 bytes. |
@@ -682,11 +889,11 @@ components`; a test fails when the table has drifted).
 | `Collider` | The shape a RigidBody collides with, and the layer it collides on. Metres. | `shape` enum `box` — box, sphere, capsule, plane (an infinite ground), mesh (every triangle, for what physics does not move) or convex (a shrink-wrapped hull, for what it does).<br>`size` vec3 [0.5,0.5,0.5] — Box only: half-extents in metres. [0.5, 0.5, 0.5] is a 1 m cube.<br>`radius` number 0.5 (0.001…1000) — Sphere and capsule: radius in metres.<br>`height` number 2 (0.001…1000) — Capsule only: total height in metres, tip to tip.<br>`offset` vec3 [0,0,0] — Shape centre relative to the entity's position.<br>`mesh` string "" — mesh and convex: the glTF file to take the shape from. Empty uses this entity's MeshRenderer mesh.<br>`layer` string "" — Which collision layer this belongs to, by name. Empty is default. Declared in project.json under collision.<br>`enabled` bool true — Off takes the body out of the simulation entirely.<br>`scaled` bool false — Multiply the shape by Transform.scale. Off keeps physics independent of how big the model looks.<br>`one_way` bool false — Solid from one side only: things pass up through it and land on top.<br>`one_way_normal` vec3 [0,1,0] — Which way a one-way collider is solid from — the side you land on. |
 | `AudioSource` | A sound this entity plays. Needs a Transform when Spatial is on. | `clip` string "" — Project-relative sound file, e.g. assets/coin.wav. WAV and OGG.<br>`bus` string "sfx" — Mix group, by name: sfx, music, ui, voice, or one the project declares. Each has its own volume.<br>`load` enum `decode` — decode holds the clip in memory (short sounds); stream decodes while playing (music).<br>`volume` number 1 (0…4) — Linear gain: 0 is silent, 1 is the file as recorded.<br>`pitch` number 1 (0.05…8) — Speed and pitch together: 2 is an octave up.<br>`pan` number 0 (-1…1) — -1 left, 0 centre, 1 right. Ignored when Spatial is on.<br>`looping` bool false — Restart at the end instead of stopping.<br>`play_on_start` bool true — Start when the scene plays; setting it true again replays a stopped sound.<br>`spatial` bool false — Place the sound at this entity's Transform, heard from the AudioListener.<br>`attenuation` enum `inverse` — Falloff curve when Spatial is on: none, inverse, linear or exponential.<br>`min_distance` number 1 (0.001…10000) — Metres: full volume closer than this.<br>`max_distance` number 100 (0.001…100000) — Metres: where the falloff curve bottoms out.<br>`rolloff` number 1 (0…20) — How sharply the volume drops with distance. 1 is the standard curve.<br>`doppler_factor` number 0 (0…10) — Pitch shift from motion. 0 is off. |
 | `AudioListener` | The ears: spatial sounds are mixed relative to this entity's Transform. | `active` bool true — Whether the world is heard from this entity. The first active listener wins.<br>`master_volume` number 1 (0…2) — Gain over every bus: the master slider. 0 is silence. |
-| `Label` | A line of HUD text drawn over the game view, optionally bold, outlined or shadowed; {name} shows a game variable. Pixels are at 1080p. | `text` string "" — The line to draw, up to 255 bytes. One label is one line: no wrapping. {name} shows a game variable and follows it.<br>`size` number 28 (1…512) — Text height in pixels at 1080p; scaled by the target's height.<br>`color` color [1,1,1,1] — Text colour, RGBA 0..1.<br>`anchor` enum `top_left` — Which corner, edge or centre of the screen the text is pinned to.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`visible` bool true — Off hides the label without removing it.<br>`world` bool false — On places the label over the entity in the world (a name tag) instead of pinning it to the screen; it is clamped to the frame and hidden behind the camera.<br>`world_offset` vec3 [0,1,0] — Where a world-space label sits relative to the entity, in metres.<br>`max_distance` number 0 (0…10000) — Hide a world label beyond this distance in metres (0 = always shown).<br>`hide_offscreen` bool false — Hide a world label when offscreen instead of clamping it to the screen edge.<br>`font` string "" — sans (the UI face), mono (steady digits for counters and timers), or a project font's name from project.json.<br>`weight` enum `regular` — regular or bold.<br>`outline` number 0 (0…16) — Outline thickness in pixels at 1080p: what makes text readable over a bright scene. 0 is none.<br>`outline_color` color [0,0,0,1] — The outline's colour, RGBA 0..1.<br>`shadow` number 0 (0…16) — Shadow offset in pixels at 1080p, down and to the right; 0 is none.<br>`shadow_color` color [0,0,0,0.6] — The shadow's colour, RGBA 0..1. |
+| `Label` | A line of HUD text drawn over the game view, optionally bold, outlined or shadowed; {name} shows a game variable. Pixels are at 1080p. | `text` string "" — The line to draw, up to 255 bytes. One label is one line: no wrapping. {name} shows a game variable and follows it.<br>`size` number 28 (1…512) — Text height in pixels at 1080p; scaled by the target's height.<br>`color` color [1,1,1,1] — Text colour, RGBA 0..1.<br>`anchor` enum `top_left` — Which corner, edge or centre of the screen the text is pinned to.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`visible` bool true — Off hides the label without removing it.<br>`world` bool false — On places the label over the entity in the world (a name tag) instead of pinning it to the screen; it is clamped to the frame and hidden behind the camera.<br>`world_offset` vec3 [0,1,0] — Where a world-space label sits relative to the entity, in metres.<br>`max_distance` number 0 (0…10000) — Hide a world label beyond this distance in metres (0 = always shown).<br>`hide_offscreen` bool false — Hide a world label when offscreen instead of clamping it to the screen edge.<br>`keep_inside` bool false — Keep the whole line inside the picture: near an edge the label slides in, its outline and shadow too, instead of being cut.<br>`font` string "" — sans (the UI face), mono (steady digits for counters and timers), or a project font's name from project.json.<br>`weight` enum `regular` — regular or bold.<br>`outline` number 0 (0…16) — Outline thickness in pixels at 1080p: what makes text readable over a bright scene. 0 is none.<br>`outline_color` color [0,0,0,1] — The outline's colour, RGBA 0..1.<br>`shadow` number 0 (0…16) — Shadow offset in pixels at 1080p, down and to the right; 0 is none.<br>`shadow_color` color [0,0,0,0.6] — The shadow's colour, RGBA 0..1. |
 | `CharacterBody` | A walking character: upright capsule, climbs steps, reports ground state, rides moving platforms (move and jump are relative to what it stands on: never add a platform's speed yourself), crouches. Needs a Transform; replaces RigidBody. | `radius` number 0.4 (0.01…100) — Capsule radius in metres.<br>`height` number 1.8 (0.02…100) — Total capsule height in metres, tip to tip. Must exceed 2 x radius.<br>`max_slope_deg` number 45 (0…89) — Steepest slope in degrees the character can walk on.<br>`step_height` number 0.3 (0…10) — Tallest step climbed without jumping, in metres.<br>`gravity_scale` number 1 (-10…10) — 0 floats, 1 is normal gravity, 2 falls twice as hard.<br>`mass` number 70 (0.001…100000) — Kilograms; only decides how hard the character pushes dynamic bodies.<br>`lock_2d` bool false — Side-view mode: zero every z motion so the character stays on one plane.<br>`collide_characters` bool true — Stopped by other characters. Off walks through them — a ghost, or a crowd that must never jam.<br>`layer` string "" — Which collision layer it is on, by name. Empty is default. Declared in project.json under collision.<br>`crouch_height` number 1 (0.02…100) — Capsule height in metres while crouched, tip to tip: the top comes down, the feet stay. Kept between 2 x radius and Height.<br>`crouch` bool false — Ask it to crouch. Off, it stands up as soon as nothing is overhead. |
-| `Material` | The surface material of the MeshRenderer beside it: base colour, metallic, roughness, emission, opacity and texture maps; layers for glass, water, car paint, velvet, brushed metal, soap film and leaves; model toon adds bands, a shadow tint, a rim and a stylized specular; shader names a custom WGSL material. | `base_color` color [1,1,1,1] — Linear RGB tint multiplied into whatever MeshRenderer.material resolved to (preset, #rrggbb, texture or the glTF factor). White changes nothing.<br>`metallic` number 0 (0…1) — 0 = dielectric, 1 = metal. Metals lose their diffuse term and tint reflections with the base colour.<br>`roughness` number 0.5 (0…1) — 0 = mirror-sharp highlight, 1 = fully diffuse. The shader clamps to 0.04.<br>`emissive` color [0,0,0,1] — Light the surface emits on its own (linear RGB), scaled by Emissive Strength. Black emits nothing.<br>`emissive_strength` number 1 (0…100) — Multiplier on Emissive. Above 1 the emission survives tone mapping and reads as a glow.<br>`normal_scale` number 1 (0…2) — How hard the normal map bends the shading normal: this Normal Texture, or the model's own. Ignored without one.<br>`occlusion_strength` number 1 (0…1) — How much of the baked shading shows: this Occlusion Texture, or the model's own. Ignored without one.<br>`alpha` number 1 (0…1) — Opacity. Below 1 the mesh draws in the sorted translucent pass after all opaque geometry and stops casting shadows.<br>`alpha_mode` enum `blend` — blend (alpha below 1 blends and casts no shadow), cutout (alpha test: below the cutoff is discarded, the draw stays opaque and casts a cut-out shadow), opaque (alpha ignored).<br>`alpha_cutoff` number 0.5 (0…1) — The alpha test's threshold; only Alpha Mode cutout uses it.<br>`uv_scale` vec2 [1,1] (-1000…1000) — Multiplies the mesh's UVs before every map is sampled: [4, 4] repeats a tile four times. A model's maps on its second UV layout stay put.<br>`uv_offset` vec2 [0,0] (-1000…1000) — Added after UV Scale — slides the texture across the surface.<br>`double_sided` bool false — Draw back faces too (leaf cards, single-sided walls seen from behind).<br>`unlit` bool false — Skip lighting: the pixel is base colour + emission, no shadows cast or received.<br>`base_color_texture` string "" — PNG or JPEG under assets/ multiplied into the base colour (sRGB). Empty = none.<br>`metallic_roughness_texture` string "" — PNG or JPEG under assets/, read linearly: green = roughness, blue = metallic, multiplied into the fields above. Empty = none.<br>`normal_texture` string "" — Tangent-space normal map (PNG or JPEG under assets/, read linearly). Empty = the model's own, if it has one.<br>`occlusion_texture` string "" — Baked shading (PNG or JPEG under assets/): red darkens the light from around. May be the Metallic-Roughness file (ORM). Empty = the model's own, if it has one.<br>`emissive_texture` string "" — PNG or JPEG under assets/ multiplied into Emissive (sRGB). Empty = none.<br>`model` enum `pbr` — pbr (metallic/roughness, the default) or toon (light stepped into bands, a tinted shadow side, rim light and a stylized specular dot).<br>`toon_bands` int 1 (1…4) — Toon only: how many lit bands (1 = two-tone shadow/lit, up to 4). Ignored with a Ramp Texture.<br>`toon_thresholds` vec4 [0.5,0.72,0.88,0.96] (0…1) — Toon only: where band 1..4 begins on the half-Lambert scale (0.5 = the terminator).<br>`toon_softness` vec4 [0.04,0.04,0.04,0.04] (0…0.5) — Toon only: how soft each band's edge is (0 = a hard step); the first also widens a cast shadow's edge.<br>`shadow_tint` color [0.55,0.5,0.7,1] — Toon only: multiplied into the base colour on the shadow side (linear RGB).<br>`rim_width` number 0 (0…1) — Toon only: width of the bright rim along the silhouette. 0 = off.<br>`rim_color` color [1,1,1,1] — Toon only: the rim light's colour (linear RGB).<br>`specular_size` number 0 (0…1) — Toon only: size of the stylized specular dot, painted only on glossy surfaces (roughness under 0.5). 0 = off.<br>`specular_sharpness` number 0.8 (0…1) — Toon only: how hard the dot's edge is (1 = a disc).<br>`ramp_texture` string "" — Toon only: PNG or JPEG under assets/ sampled across u by the light value; its colour replaces the bands and the shadow tint. Empty = the bands.<br>`shader` string "" — A WGSL file under assets/shaders/ whose surface() function shades this material instead of pbr or toon (docs/RENDERING.md -> Custom materials). Empty = the Model.<br>`keep_base` bool false — Keep the mesh's own metallic, roughness and emission (its glTF material, preset or hex colour) instead of this component's: only the model, the toon dials, the maps and the base colour's multiply apply. What an art style adds to a mesh with no Material.<br>`ior` number 1.5 (1…1000) — How strongly what is not metal mirrors, and how far glass bends: 1.33 water, 1.5 glass and plastic (the default), 2.4 diamond.<br>`specular` number 1 (0…1) — Strength of the highlight of what is not metal; 0 removes it.<br>`specular_color` color [1,1,1,1] — Tint of the highlight of what is not metal (linear RGB).<br>`clearcoat` number 0 (0…1) — A clear varnish over everything: car paint, lacquered wood. 0 = none.<br>`clearcoat_roughness` number 0 (0…1) — The varnish's own roughness; 0 is a mirror.<br>`sheen_color` color [0,0,0,1] — Fibres that catch the light at the edge: velvet, satin, dust (linear RGB). Black = none.<br>`sheen_roughness` number 0.3 (0…1) — How far in from the edge the sheen reaches: low is a thin rim, high is a haze.<br>`anisotropy` number 0 (0…1) — Stretches the highlight along the surface's grain: brushed metal, hair, satin. 0 = round.<br>`anisotropy_rotation` number 0 (-360…360) — Degrees the grain is turned from the mesh's u direction.<br>`iridescence` number 0 (0…1) — A thin film whose colour turns with the view: soap, oil, a beetle. 0 = none.<br>`iridescence_ior` number 1.3 (1…5) — The film's index of refraction; further from the surface's own makes the colours stronger.<br>`iridescence_thickness` number 400 (0…5000) — The film's thickness in nanometres, which sets its colours: 200 to 600 is soap and oil.<br>`transmission` number 0 (0…1) — Glass: the share of the light that goes through, showing what is behind it, blurred by Roughness. Keep Alpha at 1. 0 = not glass.<br>`thickness` number 0 (0…1000) — How much of it the light crosses, in the mesh's own size, for glass to bend and tint what is behind. 0 = a thin pane, which does neither.<br>`attenuation_distance` number 0 (0…1000) — Metres inside the glass after which white light is the Attenuation Color; 0 = never. Needs Thickness.<br>`attenuation_color` color [1,1,1,1] — What white light has become after the Attenuation Distance inside (linear RGB).<br>`diffuse_transmission` number 0 (0…1) — The share of the light that goes through and scatters: leaves, paper, a lampshade lit from behind. 0 = none.<br>`diffuse_transmission_color` color [1,1,1,1] — Tint of the light that came through (linear RGB). |
+| `Material` | Changes the material of the MeshRenderer beside it, the colour and surface of the player, a wall or any object: base colour, metallic, roughness, emission, opacity and texture maps; layers for glass, water, car paint, velvet, brushed metal, soap film and leaves; depth, close detail, hidden tiling; model toon adds bands, a shadow tint, a rim and a stylized specular; shader names a custom WGSL material. | `base_color` color [1,1,1,1] — Linear RGB tint multiplied into whatever MeshRenderer.material resolved to (preset, #rrggbb, texture or the glTF factor). White changes nothing.<br>`metallic` number 0 (0…1) — 0 = dielectric, 1 = metal. Metals lose their diffuse term and tint reflections with the base colour.<br>`roughness` number 0.5 (0…1) — 0 = mirror-sharp highlight, 1 = fully diffuse. The shader clamps to 0.04.<br>`emissive` color [0,0,0,1] — Light the surface emits on its own (linear RGB), scaled by Emissive Strength. Black emits nothing.<br>`emissive_strength` number 1 (0…100) — Multiplier on Emissive. Above 1 the emission survives tone mapping and reads as a glow.<br>`normal_scale` number 1 (0…2) — How hard the normal map bends the shading normal: this Normal Texture, or the model's own. Ignored without one.<br>`occlusion_strength` number 1 (0…1) — How much of the baked shading shows: this Occlusion Texture, or the model's own. Ignored without one.<br>`alpha` number 1 (0…1) — Opacity. Below 1 the mesh draws in the sorted translucent pass after all opaque geometry and stops casting shadows.<br>`alpha_mode` enum `blend` — blend (alpha below 1 blends and casts no shadow), cutout (alpha test: below the cutoff is discarded, the draw stays opaque and casts a cut-out shadow), opaque (alpha ignored).<br>`alpha_cutoff` number 0.5 (0…1) — The alpha test's threshold; only Alpha Mode cutout uses it.<br>`uv_scale` vec2 [1,1] (-1000…1000) — Multiplies the mesh's UVs before every map is sampled: [4, 4] repeats a tile four times. A model's maps on its second UV layout stay put.<br>`uv_offset` vec2 [0,0] (-1000…1000) — Added after UV Scale — slides the texture across the surface.<br>`double_sided` bool false — Draw back faces too (leaf cards, single-sided walls seen from behind).<br>`unlit` bool false — Skip lighting: the pixel is base colour + emission, no shadows cast or received.<br>`weather` number 1 (0…1) — How much of the scene's Weather this takes: 1 rain wets it and snow lies on it, 0 it stays dry and bare. Changes nothing without a Weather.<br>`base_color_texture` string "" — PNG or JPEG under assets/ multiplied into the base colour (sRGB). Empty = none.<br>`metallic_roughness_texture` string "" — PNG or JPEG under assets/, read linearly: green = roughness, blue = metallic, multiplied into the fields above. Empty = none.<br>`normal_texture` string "" — Tangent-space normal map (PNG or JPEG under assets/, read linearly). Empty = the model's own, if it has one.<br>`occlusion_texture` string "" — Baked shading (PNG or JPEG under assets/): red darkens the light from around. May be the Metallic-Roughness file (ORM). Empty = the model's own, if it has one.<br>`emissive_texture` string "" — PNG or JPEG under assets/ multiplied into Emissive (sRGB). Empty = none.<br>`model` enum `pbr` — pbr (metallic/roughness, the default) or toon (light stepped into bands, a tinted shadow side, rim light and a stylized specular dot).<br>`toon_bands` int 1 (1…4) — Toon only: how many lit bands (1 = two-tone shadow/lit, up to 4). Ignored with a Ramp Texture.<br>`toon_thresholds` vec4 [0.5,0.72,0.88,0.96] (0…1) — Toon only: where band 1..4 begins on the half-Lambert scale (0.5 = the terminator).<br>`toon_softness` vec4 [0.04,0.04,0.04,0.04] (0…0.5) — Toon only: how soft each band's edge is (0 = a hard step); the first also widens a cast shadow's edge.<br>`shadow_tint` color [0.55,0.5,0.7,1] — Toon only: multiplied into the base colour on the shadow side (linear RGB).<br>`rim_width` number 0 (0…1) — Toon only: width of the bright rim along the silhouette. 0 = off.<br>`rim_color` color [1,1,1,1] — Toon only: the rim light's colour (linear RGB).<br>`specular_size` number 0 (0…1) — Toon only: size of the stylized specular dot, painted only on glossy surfaces (roughness under 0.5). 0 = off.<br>`specular_sharpness` number 0.8 (0…1) — Toon only: how hard the dot's edge is (1 = a disc).<br>`ramp_texture` string "" — Toon only: PNG or JPEG under assets/ sampled across u by the light value; its colour replaces the bands and the shadow tint. Empty = the bands.<br>`shader` string "" — A WGSL file under assets/shaders/ whose surface() function shades this material instead of pbr or toon (docs/RENDERING.md -> Custom materials). Empty = the Model.<br>`keep_base` bool false — Keep the mesh's own metallic, roughness and emission (its glTF material, preset or hex colour) instead of this component's: only the model, the toon dials, the maps and the base colour's multiply apply. What an art style adds to a mesh with no Material.<br>`ior` number 1.5 (1…1000) — How strongly what is not metal mirrors, and how far glass bends: 1.33 water, 1.5 glass and plastic (the default), 2.4 diamond.<br>`specular` number 1 (0…1) — Strength of the highlight of what is not metal; 0 removes it.<br>`specular_color` color [1,1,1,1] — Tint of the highlight of what is not metal (linear RGB).<br>`clearcoat` number 0 (0…1) — A clear varnish over everything: car paint, lacquered wood. 0 = none.<br>`clearcoat_roughness` number 0 (0…1) — The varnish's own roughness; 0 is a mirror.<br>`sheen_color` color [0,0,0,1] — Fibres that catch the light at the edge: velvet, satin, dust (linear RGB). Black = none.<br>`sheen_roughness` number 0.3 (0…1) — How far in from the edge the sheen reaches: low is a thin rim, high is a haze.<br>`anisotropy` number 0 (0…1) — Stretches the highlight along the surface's grain: brushed metal, hair, satin. 0 = round.<br>`anisotropy_rotation` number 0 (-360…360) — Degrees the grain is turned from the mesh's u direction.<br>`iridescence` number 0 (0…1) — A thin film whose colour turns with the view: soap, oil, a beetle. 0 = none.<br>`iridescence_ior` number 1.3 (1…5) — The film's index of refraction; further from the surface's own makes the colours stronger.<br>`iridescence_thickness` number 400 (0…5000) — The film's thickness in nanometres, which sets its colours: 200 to 600 is soap and oil.<br>`transmission` number 0 (0…1) — Glass: the share of the light that goes through, showing what is behind it, blurred by Roughness. Keep Alpha at 1. 0 = not glass.<br>`thickness` number 0 (0…1000) — How much of it the light crosses, in the mesh's own size, for glass to bend and tint what is behind. 0 = a thin pane, which does neither.<br>`attenuation_distance` number 0 (0…1000) — Metres inside the glass after which white light is the Attenuation Color; 0 = never. Needs Thickness.<br>`attenuation_color` color [1,1,1,1] — What white light has become after the Attenuation Distance inside (linear RGB).<br>`diffuse_transmission` number 0 (0…1) — The share of the light that goes through and scatters: leaves, paper, a lampshade lit from behind. 0 = none.<br>`diffuse_transmission_color` color [1,1,1,1] — Tint of the light that came through (linear RGB).<br>`depth` number 0 (0…10) — Metres the lowest points lie under the mesh: stones stand up and joints sink, by the Height Texture. 0 = flat.<br>`height_texture` string "" — PNG or JPEG under assets/: red is how high each point is, white at the mesh. Empty = made from the Normal Texture.<br>`depth_shadow` number 1 (0…1) — How dark the shadows are the heights throw on each other.<br>`depth_cut` bool false — Draw nothing past the mesh's own texture layout: the edge of a wall is its stones' outline.<br>`detail_normal_texture` string "" — Grain for up close: a second normal map (PNG or JPEG under assets/). Too small to see, it dulls the highlight.<br>`detail_scale` number 8 (0.01…1000) — How often the detail lies in one repeat of the other maps.<br>`detail_strength` number 1 (0…4) — How hard the detail bends the light.<br>`far_scale` number 0 (0…16) — No tile shows from afar: the maps are laid this many times larger each time a repeat gets small in the picture. For rock, soil and grass (cobbles would grow). 4 is a good start, 0 = never.<br>`tiling` enum `repeat` — repeat, or scattered: patches each shifted their own way, so no tile shows. For stone, soil, grass and cobbles, not for bricks.<br>`mapping` enum `mesh` — mesh (its own UVs), or world and object: laid out from three sides, UV Scale repeats a metre. object goes with the thing. |
 | `Animator` | Plays a named glTF animation clip on a skinned mesh. | `clip` string "" — Animation clip name, matched against the glTF file's animations (e.g. Walk). Empty plays nothing.<br>`speed` number 1 (-10…10) — Playback speed multiplier: 2 is twice as fast, negative plays backwards.<br>`playing` bool true — Whether Time advances while the scene plays.<br>`loop` bool true — Restart at the clip's duration instead of holding the last pose.<br>`time` number 0 (0…3600) — Seconds into the clip. Advances automatically while Playing; scrub it by hand while stopped.<br>`fade` number 0 (0…10) — Seconds to cross-fade when Clip changes while playing (0 cuts at once).<br>`root_motion` bool false — The clip's own travel moves the entity (or its CharacterBody) instead of walking the mesh away from it.<br>`step_fps` number 0 (0…120) — Stepped animation: sample the pose at this many steps per second (12 = on twos at 24 fps). 0 = smooth. |
-| `ParticleEmitter` | A CPU particle fountain or burst. Runtime particles are not saved with the scene. | `rate` number 8 (0…100000) — Particles emitted per second while Playing and Looping. 0 = burst only.<br>`burst` int 0 (0…4096) — Particles emitted once on start (or manually via zigame.particles.burst).<br>`lifetime` number 1.5 (0.01…3600) — Seconds a particle lives before it is removed.<br>`lifetime_jitter` number 0 (0…3600) — ± seconds randomised per particle around Lifetime.<br>`speed` number 2 (0…1000) — Initial speed in metres per second.<br>`speed_jitter` number 0.5 (0…1000) — ± metres per second randomised per particle around Speed.<br>`direction` vec3 [0,1,0] — Emission axis, rotated by the entity's orientation.<br>`spread_deg` number 15 (0…180) — Half-angle in degrees of the cone particles spawn into around Direction.<br>`gravity` vec3 [0,-9.81,0] — Acceleration applied to every live particle every second.<br>`drag` number 0 (0…20) — Velocity damping per second: 0 none, higher slows particles faster.<br>`size_start` number 0.15 (0…100) — Size in metres at birth.<br>`size_end` number 0 (0…100) — Size in metres at death.<br>`color_start` color [1,1,1,1] — Colour at birth, RGBA 0..1.<br>`color_end` color [1,1,1,0] — Colour at death, RGBA 0..1 (alpha 0 is the usual fade out).<br>`shape` enum `point` — Where new particles start: point, sphere or box.<br>`shape_size` vec3 [0.3,0.3,0.3] — Sphere: radius is shape_size.x. Box: full extents. Point: ignored.<br>`local_space` bool false — On: particles follow the entity. Off: particles stay where they spawned.<br>`looping` bool true — Off restricts emission to the one-time Burst; already-live particles still age out.<br>`playing` bool true — Whether the emitter is active.<br>`max_particles` int 256 (0…4096) — Most particles alive at once; the oldest is recycled beyond it.<br>`blend` enum `alpha` — alpha (sorted translucency) or additive (glow, unsorted).<br>`texture` string "" — A PNG or JPEG under assets/; empty draws a procedural soft round dot.<br>`seed` int 0 — Seeds the emitter's own deterministic random stream.<br>`rotation_deg` number 0 (-360…360) — Each particle's in-plane rotation at birth, in degrees.<br>`rotation_jitter_deg` number 0 (0…180) — ± degrees randomised per particle around Rotation.<br>`spin_deg` number 0 (-3600…3600) — How fast each particle turns, in degrees per second.<br>`spin_jitter_deg` number 0 (0…3600) — ± degrees per second randomised per particle around Spin.<br>`sub_emitter` entity none — Another entity's ParticleEmitter, fired where a particle of this one dies or hits something (with its own settings).<br>`sub_emit_on` enum `death` — When the sub-emitter fires: at a particle's death, or at each collision.<br>`sub_emit_count` int 4 (0…256) — Particles the sub-emitter fires each time.<br>`collision` enum `none` — What particles bounce off: none, a flat ground at Ground Height, or the physics colliders.<br>`ground_height` number 0 (-100000…100000) — World height of the ground a 'ground' collision bounces particles off.<br>`bounce` number 0.4 (0…1) — Fraction of its speed into the surface a particle keeps at a hit: 0 stops, 1 bounces back as fast.<br>`friction` number 0.1 (0…1) — Fraction of its speed along the surface a particle loses at a hit.<br>`die_on_collision` bool false — A particle that hits something dies there (and fires a death sub-emitter).<br>`render` enum `billboard` — What each particle is drawn as: a billboard, a copy of Mesh, one ribbon through them all, or a trail each.<br>`mesh` string "" — Render mesh: a primitive (cube, sphere, ...) or assets/<file>.glb. Empty is a cube.<br>`spin_axis` vec3 [0,0,0] — The axis a mesh particle spins about (world space). Zero: each particle tumbles about its own.<br>`trail_seconds` number 0.25 (0…10) — Render trail: how far back along its path each particle's streak reaches, in seconds.<br>`simulation` enum `cpu` — cpu: in the world, deterministic (the default). gpu: a compute pass outside the world, billboards only, never in a replay. |
+| `ParticleEmitter` | A CPU particle fountain or burst. Runtime particles are not saved with the scene. | `rate` number 8 (0…100000) — Particles emitted per second while Playing and Looping. 0 = burst only.<br>`burst` int 0 (0…4096) — Particles emitted once on start (or manually via zigame.particles.burst).<br>`lifetime` number 1.5 (0.01…3600) — Seconds a particle lives before it is removed.<br>`lifetime_jitter` number 0 (0…3600) — ± seconds randomised per particle around Lifetime.<br>`speed` number 2 (0…1000) — Initial speed in metres per second.<br>`speed_jitter` number 0.5 (0…1000) — ± metres per second randomised per particle around Speed.<br>`direction` vec3 [0,1,0] — Emission axis, rotated by the entity's orientation.<br>`spread_deg` number 15 (0…180) — Half-angle in degrees of the cone particles spawn into around Direction.<br>`gravity` vec3 [0,-9.81,0] — Acceleration applied to every live particle every second.<br>`drag` number 0 (0…20) — Velocity damping per second: 0 none, higher slows particles faster.<br>`size_start` number 0.15 (0…100) — Size in metres at birth.<br>`size_end` number 0 (0…100) — Size in metres at death.<br>`color_start` color [1,1,1,1] — Colour at birth, RGBA 0..1.<br>`color_end` color [1,1,1,0] — Colour at death, RGBA 0..1 (alpha 0 is the usual fade out).<br>`shape` enum `point` — Where new particles start: point, sphere or box.<br>`shape_size` vec3 [0.3,0.3,0.3] — Sphere: radius is shape_size.x. Box: full extents. Point: ignored.<br>`local_space` bool false — On: particles follow the entity. Off: particles stay where they spawned.<br>`looping` bool true — Off restricts emission to the one-time Burst; already-live particles still age out.<br>`playing` bool true — Whether the emitter is active.<br>`max_particles` int 256 (0…4096) — Most particles alive at once; the oldest is recycled beyond it.<br>`blend` enum `alpha` — alpha (sorted translucency) or additive (glow, unsorted).<br>`texture` string "" — A PNG or JPEG under assets/; empty draws a procedural soft round dot.<br>`seed` int 0 — Seeds the emitter's own deterministic random stream.<br>`rotation_deg` number 0 (-360…360) — Each particle's in-plane rotation at birth, in degrees.<br>`rotation_jitter_deg` number 0 (0…180) — ± degrees randomised per particle around Rotation.<br>`spin_deg` number 0 (-3600…3600) — How fast each particle turns, in degrees per second.<br>`spin_jitter_deg` number 0 (0…3600) — ± degrees per second randomised per particle around Spin.<br>`sub_emitter` entity none — Another entity's ParticleEmitter, fired where a particle of this one dies or hits something (with its own settings).<br>`sub_emit_on` enum `death` — When the sub-emitter fires: at a particle's death, or at each collision.<br>`sub_emit_count` int 4 (0…256) — Particles the sub-emitter fires each time.<br>`collision` enum `none` — What particles bounce off: none, a flat ground at Ground Height, or the physics colliders.<br>`ground_height` number 0 (-100000…100000) — World height of the ground a 'ground' collision bounces particles off.<br>`bounce` number 0.4 (0…1) — Fraction of its speed into the surface a particle keeps at a hit: 0 stops, 1 bounces back as fast.<br>`friction` number 0.1 (0…1) — Fraction of its speed along the surface a particle loses at a hit.<br>`die_on_collision` bool false — A particle that hits something dies there (and fires a death sub-emitter).<br>`render` enum `billboard` — What each particle is drawn as: a billboard, a copy of Mesh, one ribbon through them all, or a trail each.<br>`mesh` string "" — Render mesh: a primitive (cube, sphere, ...) or assets/<file>.glb. Empty is a cube.<br>`spin_axis` vec3 [0,0,0] — The axis a mesh particle spins about (world space). Zero: each particle tumbles about its own.<br>`trail_seconds` number 0.25 (0…10) — Render trail: how far back along its path each particle's streak reaches, in seconds.<br>`simulation` enum `cpu` — cpu: in the world, deterministic (the default). gpu: a compute pass outside the world, billboards only, never in a replay.<br>`weather_wind` number 1 (0…1) — How much of the scene's Weather wind carries particles that have Drag. 0 is indoors. |
 | `Sprite` | A flat, textured quad. Renders through its own alpha-blended pass, after opaque meshes and before particles. | `texture` string "" — A PNG or JPEG under assets/; empty draws a plain white quad tinted by Color.<br>`size` vec2 [1,1] (0.001…10000) — Full width/height in world metres, before Transform.scale.<br>`pivot` vec2 [0.5,0.5] (0…1) — Where Transform.position sits in the quad, 0..1 (0.5, 0.5 is the centre).<br>`color` color [1,1,1,1] — Multiplies the sampled texture (or the plain quad), RGBA 0..1.<br>`flip_x` bool false — Mirror the sampled UVs horizontally.<br>`flip_y` bool false — Mirror the sampled UVs vertically.<br>`frame` int 0 (0…65535) — Which cell of the sheet to draw (row-major from the top-left).<br>`frames` vec2 [1,1] (1…1024) — Columns x rows the texture is cut into; {1, 1} is the whole texture.<br>`layer` int 0 — Draw order within the sprite pass: higher draws on top on overlap.<br>`billboard` bool false — On: always faces the camera. Off: lies flat in the entity's local XY plane.<br>`filter` enum `auto` — auto (the texture's import sidecar decides), linear (smooth) or nearest (crisp pixel art). |
 | `Tilemap` | A grid of tiles cut from one sheet, laid out in the entity's local XY plane. | `tileset` string "" — A PNG or JPEG under assets/: the sheet every tile index is cut from.<br>`tile_size` vec2 [16,16] (1…8192) — One tile's size in the sheet, in pixels.<br>`columns` int 1 (1…8192) — Columns of tiles in the sheet.<br>`width` int 1 (1…100000) — The map's declared width in cells (informational; the file drives what draws).<br>`height` int 1 (1…100000) — The map's declared height in cells (informational; the file drives what draws).<br>`cell_size` vec2 [1,1] (0.001…1000) — One cell's size in world metres, before Transform.scale.<br>`layer` int 0 — Draw order within the sprite pass: higher draws on top on overlap.<br>`map` string "" — A project-relative path under assets/ to the map's tile-index text file.<br>`filter` enum `auto` — auto (the texture's import sidecar decides), linear (smooth) or nearest (crisp pixel art).<br>`solid` enum `none` — Which cells stop things: none, filled (every tile) or range (a block of tile indices).<br>`solid_first` int 0 (0…65535) — Range: the first tile index that counts as solid.<br>`solid_last` int 0 (0…65535) — Range: the last tile index that counts as solid.<br>`solid_depth` number 1 (0.01…1000) — How thick a solid cell is on the Z axis, in metres.<br>`auto_tile` bool false — Pick each filled cell's tile from a 16-tile block by its four neighbours.<br>`auto_base` int 0 (0…65535) — The first of those sixteen tiles in the sheet.<br>`solid_layer` string "" — Which collision layer the solid cells are on, by name. Empty is default. |
 | `PostProcess` | Screen-space post-processing on a camera: exposure, tone mapping, bloom, colour grading, vignette, chromatic aberration, film grain, FXAA, TAA, ambient occlusion, screen-space reflections, depth of field, motion blur, and the stylized set (edges, LUT, pixelate, posterize, halftone, painterly, CRT, god rays, speed lines, impact frames). | `enabled` bool true — Off (or no component at all): renders exactly today's path, no cost.<br>`exposure` number 0 (-10…10) — Stops (EV); the scene is multiplied by 2^exposure before tone mapping. 0 = no change.<br>`tonemap` enum `aces` — aces (the default curve), reinhard (softer roll-off) or none (hard clip at 1.0).<br>`bloom` number 0 (0…1) — Strength of the bloom added over the image. 0 skips the bloom chain entirely.<br>`bloom_threshold` number 1 (0…10) — Linear luminance a pixel must exceed to contribute to bloom.<br>`vignette` number 0 (0…1) — Strength of the corner darkening. 0 = off.<br>`saturation` number 1 (0…4) — Colour saturation after tone mapping: 0 = grey, 1 = unchanged.<br>`contrast` number 1 (0…4) — Contrast around mid-grey after tone mapping: 1 = unchanged.<br>`color_tint` color [1,1,1,1] — Multiplies the graded colour. White = unchanged.<br>`chromatic_aberration` number 0 (0…1) — Strength of the RGB fringing toward the edges. 0 = off.<br>`film_grain` number 0 (0…1) — Strength of the animated per-pixel noise. 0 = off.<br>`grain_seed` number 0 (0…1000) — Offset folded into the grain's per-frame animation; vary it so cameras don't show identical noise.<br>`fxaa` bool false — FXAA 3.11 edge smoothing (quality preset 12) over the graded image.<br>`ssao` number 0 (0…1) — Screen-space ambient occlusion: darkens corners and contact points. 0 = off.<br>`ssao_radius` number 0.5 (0.05…5) — Metres SSAO looks around a point for geometry that hides it.<br>`ssr` number 0 (0…1) — Screen-space reflections: glossy surfaces (Material roughness under the limit) mirror what is on screen, then the probe, then the sky. 0 = off.<br>`ssr_distance` number 30 (0.1…1000) — Metres a reflected ray is followed before the surface falls back to the probe or the sky.<br>`ssr_thickness` number 0.25 (0.01…10) — Metres deep what is on screen is taken to be; smaller for a scene of small or thin things.<br>`ssr_max_roughness` number 0.5 (0.05…1) — Roughness at which surfaces stop mirroring the screen (whole up to half of it).<br>`depth_of_field` number 0 (0…1) — How blurred what is out of focus gets (1 = a 16 px radius at 1080p). 0 = off.<br>`focus_distance` number 10 (0.05…10000) — Metres from the camera that are in perfect focus.<br>`focus_range` number 3 (0.01…10000) — Depth in metres of the sharp band around the focus distance; the blur grows over as many metres again.<br>`motion_blur` number 0 (0…1) — The fraction of each frame's motion smeared into the picture (0.5 = a 180 degree shutter). 0 = off.<br>`taa` bool false — Temporal anti-aliasing: jittered frames blended into a reprojected history, so edges stop crawling.<br>`edges` number 0 (0…1) — Screen-space edge lines where depth or normals jump: every silhouette and crease at once. 0 = off.<br>`edge_color` color [0,0,0,1] — The edge lines' colour (linear RGB).<br>`edge_thickness` number 1.5 (1…4) — Edge line width in pixels at 1080p.<br>`lut` string "" — A colour grading LUT: an Adobe .cube file under assets/, applied after tone mapping. Empty = none.<br>`lut_strength` number 1 (0…1) — How much of the LUT's grade is applied (1 = all of it).<br>`pixelate` number 0 (0…64) — Block size in pixels at 1080p. 0 or 1 = off.<br>`posterize` number 0 (0…32) — Levels per channel. 0 = off.<br>`dither` number 0 (0…1) — Ordered (Bayer) dithering strength before posterizing. 0 = off.<br>`halftone` number 0 (0…1) — The picture as dots sized by luma. 0 = off.<br>`halftone_size` number 6 (2…32) — The dot grid's pitch in pixels at 1080p.<br>`painterly` number 0 (0…8) — Kuwahara filter radius in pixels at 1080p: a brushed, flat look. 0 = off.<br>`crt` number 0 (0…1) — Scanline darkening. 0 = off.<br>`crt_curvature` number 0 (0…1) — Barrel curvature of the picture. 0 = flat.<br>`god_rays` number 0 (0…1) — Screen-space light shafts from the sun. 0 = off.<br>`god_rays_density` number 0.9 (0.5…1) — How quickly the shafts fade along their length.<br>`speed_lines` number 0 (0…1) — Radial streaks racing outward from the centre, animated. 0 = off.<br>`impact_frames` int 0 (0…600) — Frames left of the impact look (counted down one per tick). Set to 3 on a heavy hit.<br>`impact_style` enum `invert` — invert, posterize (black and white) or invert_posterize (the manga flash). |
@@ -702,7 +909,7 @@ components`; a test fails when the table has drifted).
 | `Hitbox` | A box that applies this entity's Damage to every Health standing in it. | `size` vec3 [0.5,0.5,0.5] — Half-extents of the box in metres: 0.5 is a one-metre cube.<br>`offset` vec3 [0,0,0] — Where the box sits relative to the entity, in metres.<br>`from_collider` bool false — Take the box from this entity's Collider instead of Size.<br>`enabled` bool true — Off makes the hitbox harmless — a sword between swings. |
 | `Spawner` | Many similar things (balls, coins, crates) are one Spawner: it makes copies of a template, a burst at once when the game starts (in a box, grid, ring or line, each varied from a seed) and more on a clock. | `prefab` entity none — The entity (and its children) to copy. Used when Prefab Path is empty.<br>`prefab_path` string "" — Optional prefab JSON file under prefabs/ to instantiate.<br>`interval` number 2 (0.01…3600) — Seconds between one copy and the next.<br>`count` int 0 (0…1000000) — How many copies to make in all, the burst's included; 0 never stops.<br>`max_alive` int 5 (0…1000000) — How many copies the clock keeps alive at once (a burst makes all of its own).<br>`lifetime` number 0 (0…3600) — Seconds each copy lives before removing itself; 0 leaves it alone.<br>`area` vec3 [0,0,0] — Half-extents of the box copies are scattered in (round each point, for grid, ring and line). All zero puts them on the point.<br>`offset` vec3 [0,0,0] — Where the layout sits relative to the spawner, in metres (a line starts here).<br>`enabled` bool true — Off stops the clock and the burst at Play; spawn_now and a reaction still work.<br>`burst` int 0 (0…100000) — Copies made all at once when the game starts, and again on spawn_now. The editor draws them where they will start; the scene file never holds them.<br>`layout` enum `box` — Where copies go: box scatters them in Area, grid lines them up (Grid, Spacing), ring puts them round a circle (Radius), line spreads them from Offset to To.<br>`grid` vec3 [0,0,0] — Grid layout: how many copies along x, y and z. A 0 is worked out from the burst (one layer, square on x and z).<br>`spacing` vec3 [1,1,1] — Grid layout: metres between neighbours on x, y and z.<br>`radius` number 1 (0…100000) — Ring layout: the circle's radius in metres, round the y axis.<br>`to` vec3 [0,0,0] — Line layout: where the line ends, relative to the spawner (it starts at Offset).<br>`seed` int 0 (0…4294967295) — Picks the scatter and the variations: the same seed gives the same copies everywhere. 0 uses the spawner's id.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order.<br>`variations` up to 8 Variation rows — Each copy gets its own value of these fields, drawn between min and max from the seed: the same copy gets the same value every run. At most 8 rows. |
 | `Projectile` | Flies in a straight line (or an arc) and takes Health off what it reaches. | `speed` number 10 (0…10000) — Metres per second along Direction.<br>`direction` vec3 [0,0,-1] — Which way it goes, in the entity's own local space.<br>`lifetime` number 3 (0.01…600) — Seconds before it removes itself, hit or not.<br>`damage` number 10 (0…1000000) — How much Health a hit takes off.<br>`radius` number 0.3 (0.001…100) — How close it has to get, in metres.<br>`hit_tag` string "" — Only entities carrying this Tag are hit; empty hits anything with a Health.<br>`gravity` bool false — Pull it down as it flies, so it arcs.<br>`destroy_on_hit` bool true — Remove it when it hits something.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
-| `Shooter` | Fires copies of a Projectile on an input action or on a clock, at a fixed rate. | `projectile` entity none — The Projectile entity to copy. Nothing is fired without one.<br>`rate` number 3 (0.01…100) — Shots per second while the action is held.<br>`muzzle` vec3 [0,0,-1] — Where the bullet appears, relative to the shooter in its own local space.<br>`action` string "fire" — The input action that fires it (fire, jump, interact). Empty fires on nothing but Auto.<br>`auto` bool false — Fire on the clock with no input at all — a turret.<br>`enabled` bool true — Off stops it firing.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
+| `Shooter` | Fires copies of a Projectile on an input action or on a clock, at a fixed rate. | `projectile` entity none — The Projectile entity to copy. Nothing is fired without one.<br>`rate` number 3 (0.01…100) — Shots per second while the action is held.<br>`muzzle` vec3 [0,0,-1] — Where the bullet appears, relative to the shooter in its own local space.<br>`action` string "fire" — The input action that fires it (fire, jump, interact). Empty fires on nothing but Auto.<br>`auto` bool false — Fire on the clock with no input at all — a turret.<br>`enabled` bool true — Off stops it firing.<br>`prefab_path` string "" — A prefab file under prefabs/ with a Projectile on its root, fired instead of Projectile. A bullet in the scene flies off itself and is gone after its lifetime; a file is always there.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Checkpoint` | Sets the respawn point of whatever walks into it, and emits enter. | `size` vec3 [0.5,1,0.5] — Half-extents of the box in metres.<br>`offset` vec3 [0,0,0] — Where the box sits relative to the entity, in metres.<br>`respawn_offset` vec3 [0,0,0] — Where the entity is put back, relative to this one, in metres.<br>`filter_tag` string "player" — Only entities carrying this Tag set their respawn point here.<br>`enabled` bool true — Off makes it an ornament.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Respawn` | Brings the entity back at the last Checkpoint after a delay, instead of removing it. | `delay` number 1 (0…600) — Seconds between dying and coming back.<br>`reset_health` bool true — Fill Health back up to its maximum on the way back.<br>`point` vec3 [0,0,0] — Where it comes back to, in world metres. A Checkpoint writes this.<br>`has_point` bool false — Off means it goes back to where the scene put it, ignoring Point.<br>`lives` int 0 (0…1000000) — How many times it may come back; 0 is forever.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Door` | Slides out of the way (or vanishes) when open. Switches address it by link name. | `link` string "" — The name Switches address it by. Every Switch with the same link opens it.<br>`open` bool false — Whether it is open. A Switch or a reaction row writes this.<br>`move` vec3 [0,3,0] — How far it slides when open, in metres. All zero makes it vanish instead.<br>`speed` number 2 (0.01…1000) — Metres per second it travels.<br>`enabled` bool true — Off freezes it wherever it is.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
@@ -722,7 +929,7 @@ components`; a test fails when the table has drifted).
 | `Screens` | The game's list of screens: a name and a file each, which come up on start, and which one the pause action toggles. One per scene, like Variables. | `pause_screen` string "" — Which screen the pause action toggles; empty turns that off.<br>`pause_action` string "" — The action that toggles it (an action, never a key). Empty means pause.<br>`screens` up to 12 Screen rows — Every screen this game can show, and which come up when the scene starts. |
 | `SaveSlots` | The saved games as buttons: every save newest first with Load and Delete (asked twice), or one Continue for the newest. It emits click after a slot's load is asked for, so a reaction row does the rest. | `mode` enum `list` — list shows every save, newest first, with Load and Delete; latest is one Continue button for the newest save, and takes no room when there is none.<br>`row_text` string "{slot} · {playtime}" — What a slot's button says: {slot}, {scene}, {playtime} and {when} come from the save; @key looks the line up in strings.json.<br>`empty_text` string "No saved games" — Shown in a list with no saves. Empty takes no room at all.<br>`delete_text` string "Delete" — The delete button on each row. Empty leaves it out: a list that only loads.<br>`confirm_text` string "Confirm" — What the delete button says once pressed; pressing it again deletes the save.<br>`prompt_text` string "Delete {slot}?" — What the row says while a delete waits for the second press. {slot} is the save's name.<br>`max_rows` int 4 (1…8) — At most this many saves are listed, newest first. There is no scrolling: a screen is a menu.<br>`row_height` number 0 (0…512) — A row's height in pixels at 1080p; 0 takes the theme's button height.<br>`gap` number 12 (0…128) — Space between rows, pixels at 1080p.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [720,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Prefab` | Marks an entity as part of a prefab instance: which file, which instance and which of the prefab's entities it is. Written by make_prefab and instantiate; a saved scene stores the instance as one entry instead. | `source` string "" — The prefab file this instance was made from, e.g. prefabs/player.json. Set on the instance root only.<br>`root` entity none — The instance root this entity belongs to (itself, on the root).<br>`local` int 0 (0…) — This entity's id inside the prefab file: what the scene file's ids and overrides are keyed by. |
-| `Environment` | The scene's sky (colour, gradient or HDRI), the light and reflections it throws, fog, and the sun's shadow quality. One per scene. | `sky` enum `gradient` — color is one colour everywhere, gradient runs zenith to horizon to ground, hdri is a .hdr panorama, atmosphere is the light a planet's air scatters.<br>`sky_color` color [0.3,0.45,0.7,1] — The sky when Sky is color. Linear light, tone-mapped with the scene.<br>`zenith_color` color [0.06,0.16,0.45,1] — Gradient: the sky straight overhead.<br>`horizon_color` color [0.32,0.4,0.52,1] — Gradient: the sky at eye level. Fog of the same colour melts into it.<br>`ground_color` color [0.1,0.09,0.08,1] — Gradient: below the horizon, which the underside of everything reflects.<br>`hdri` string "" — Hdri: a Radiance .hdr panorama under assets/, e.g. assets/skies/dusk.hdr.<br>`hdri_rotation` number 0 (-360…360) — Hdri: turns the panorama about the vertical axis, in degrees.<br>`sky_intensity` number 1 (0…100) — Multiplies the whole sky: what you see, the light it throws and its reflections.<br>`ambient_intensity` number 1 (0…10) — Multiplies the soft light the sky throws on every surface. 0 leaves only the lights.<br>`reflection_intensity` number 1 (0…10) — Multiplies the sky's reflection in shiny and metal surfaces. 0 turns reflections off.<br>`fog` enum `none` — none, linear (from Fog Start to Fog End) or exponential (Fog Density per metre).<br>`fog_color` color [0.32,0.4,0.52,1] — The colour far things fade to. Match the horizon for a seamless distance.<br>`fog_start` number 10 (0…100000) — Linear fog: metres from the camera where it begins.<br>`fog_end` number 80 (0…100000) — Linear fog: metres from the camera where it is complete. Must be past Fog Start.<br>`fog_density` number 0.02 (0…10) — Exponential fog: how much it thickens per metre. 0.02 hides things ~150 m away.<br>`fog_height` number 0 (-100000…100000) — Exponential fog: the height in metres at which it has Fog Density.<br>`fog_height_falloff` number 0 (0…10) — Exponential fog: how fast it thins going up, per metre. 0 is the same at every height.<br>`shadow_quality` enum `high` — The sun's shadow: low (1024², one tap), medium (2048², 3x3 filter) or high (4096², 3x3 filter).<br>`time_of_day` number 12 (0…24) — Atmosphere: the hour that places the sun. 6 rises in +X, 12 is overhead at the top of the world, 18 sets.<br>`day_length` number 0 (0…86400) — Atmosphere: seconds a whole day takes while playing. 0 holds the clock.<br>`sun_tilt` number 25 (-89…89) — Atmosphere: degrees the sun's path leans from straight overhead, toward +Z.<br>`sun_intensity` number 20 (0…1000) — Atmosphere: how bright the sunlight the air scatters is.<br>`atmosphere_height` number 0 (0…1000000) — Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet).<br>`atmosphere_density` number 1 (0…100) — Atmosphere: above 1 thickens the air, below thins it. |
+| `Environment` | The scene's sky (colour, gradient, HDRI or atmosphere; atmosphere_model full has a true sunset), its light and reflections, fog, air that light shines through (god rays), and sun shadows. One per scene. | `sky` enum `gradient` — color is one colour everywhere, gradient runs zenith to horizon to ground, hdri is a .hdr panorama, atmosphere is the light a planet's air scatters.<br>`sky_color` color [0.3,0.45,0.7,1] — The sky when Sky is color. Linear light, tone-mapped with the scene.<br>`zenith_color` color [0.06,0.16,0.45,1] — Gradient: the sky straight overhead.<br>`horizon_color` color [0.32,0.4,0.52,1] — Gradient: the sky at eye level. Fog of the same colour melts into it.<br>`ground_color` color [0.1,0.09,0.08,1] — Gradient: below the horizon, which the underside of everything reflects.<br>`hdri` string "" — Hdri: a Radiance .hdr panorama under assets/, e.g. assets/skies/dusk.hdr.<br>`hdri_rotation` number 0 (-360…360) — Hdri: turns the panorama about the vertical axis, in degrees.<br>`sky_intensity` number 1 (0…100) — Multiplies the whole sky: what you see, the light it throws and its reflections.<br>`ambient_intensity` number 1 (0…10) — Multiplies the soft light the sky throws on every surface. 0 leaves only the lights.<br>`reflection_intensity` number 1 (0…10) — Multiplies the sky's reflection in shiny and metal surfaces. 0 turns reflections off.<br>`fog` enum `none` — none, linear (from Fog Start to Fog End) or exponential (Fog Density per metre).<br>`fog_color` color [0.32,0.4,0.52,1] — The colour far things fade to. Match the horizon for a seamless distance.<br>`fog_start` number 10 (0…100000) — Linear fog: metres from the camera where it begins.<br>`fog_end` number 80 (0…100000) — Linear fog: metres from the camera where it is complete. Must be past Fog Start.<br>`fog_density` number 0.02 (0…10) — Exponential fog: how much it thickens per metre. 0.02 hides things ~150 m away.<br>`fog_height` number 0 (-100000…100000) — Exponential fog: the height in metres at which it has Fog Density.<br>`fog_height_falloff` number 0 (0…10) — Exponential fog: how fast it thins going up, per metre. 0 is the same at every height.<br>`shadow_quality` enum `high` — The sun's shadow: low (1024², one tap), medium (2048², 3x3 filter) or high (4096², 3x3 filter).<br>`shadow_memory` int 128 (0…4096) — How many megabytes of graphics memory shadows may use to draw faster while something moves among many things that stand still. The picture is the same with less. 0 uses none.<br>`shadow_lights` int 0 (0…64) — How many lamps and spot lights can have a shadow at once, up to 64. The ones that matter most in the picture come first. 0 is eight of each.<br>`contact_shadows` number 0 (0…5) — Small shadows where things touch, such as under a cup on a table: how many metres they reach. 0.3 suits a room, 0 is off.<br>`time_of_day` number 12 (0…24) — Atmosphere: the hour that places the sun. 6 rises in +X, 12 is overhead at the top of the world, 18 sets.<br>`day_length` number 0 (0…86400) — Atmosphere: seconds a whole day takes while playing. 0 holds the clock.<br>`sun_tilt` number 25 (-89…89) — Atmosphere: degrees the sun's path leans from straight overhead, toward +Z.<br>`sun_intensity` number 20 (0…1000) — Atmosphere: how bright the sunlight the air scatters is.<br>`atmosphere_height` number 0 (0…1000000) — Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet).<br>`atmosphere_density` number 1 (0…100) — Atmosphere: above 1 thickens the air, below thins it.<br>`air` bool false — Fog in depth that light shines through: shafts of sun, cones under lamps. FogVolumes add to it.<br>`air_density` number 0.02 (0…10) — Fog per metre at and below Air Height. 0.02 is haze, 0.1 thick fog.<br>`air_color` color [1,1,1,1] — What the fog scatters. White keeps the colour of the light in it.<br>`air_height` number 0 (-100000…100000) — The height in metres up to which the fog is even; above, it thins.<br>`air_height_falloff` number 0.05 (0…10) — How fast the fog thins above Air Height, per metre. 0 never thins, and hides the sky.<br>`air_anisotropy` number 0.5 (-0.9…0.9) — How much light goes on ahead: 0 all around, 0.8 a bright halo toward the light.<br>`air_distance` number 100 (1…2000) — How far ahead shadows and lamps shine through the fog, in metres. Nearer is finer.<br>`air_ambient` number 1 (0…10) — Multiplies the sky's light in the fog.<br>`air_light` number 1 (0…100) — Multiplies the sun's and the lamps' light in the fog.<br>`air_noise` number 0 (0…1) — How ragged the fog is: 0 even, 1 with clear gaps.<br>`air_noise_size` number 12 (0.1…10000) — Metres across one patch of the noise.<br>`air_wind` vec3 [0,0,0] — Metres a second the noise drifts.<br>`atmosphere_model` enum `simple` — Atmosphere: simple, or full: true dusk and dawn, haze before far hills, a moon and stars.<br>`aerial_perspective` number 1 (0…10) — Full sky: how strong the haze in front of far things is.<br>`sun_size` number 0.53 (0.05…20) — Full sky: degrees across the sun and the moon. 0.53 is the real one.<br>`moon_phase` number 0.5 (0…1) — Full sky: 0 new, 0.25 half, 0.5 full (rises as the sun sets), 0.75 half.<br>`moon_intensity` number 1 (0…1000) — Full sky: multiplies the moonlight and the moon's face.<br>`stars` number 1 (0…100) — Full sky: how bright the stars are. 0 shows none. |
 | `SubScenes` | The scenes loaded under this one whenever it is opened: the levels under a persistent scene that holds the player and the UI. One per scene, like Screens. | `scenes` up to 7 Scene rows — The scenes loaded under this one, additively, whenever it is opened: the levels under a persistent scene. |
 | `Joint` | Holds this body to another one or to the world: fixed, ball, hinge, slider, distance or cone, with limits, springs, a motor and a break force. | `kind` enum `hinge` — fixed welds, point is a ball joint, hinge turns about the axis, slider moves along it, distance keeps two points apart, cone swings within a cone.<br>`target` entity none — The other body (an entity with a RigidBody). None holds this one to the world.<br>`anchor` vec3 [0,0,0] — Where the joint sits, in this entity's own space. A door's hinge is at its edge.<br>`axis` vec3 [0,1,0] — The hinge axis, the slider's direction or the cone's centre line, in this entity's own space.<br>`limited` bool false — Whether the limits below apply (hinge, slider, cone twist).<br>`limit_min` number -45 (-3600…3600) — Lowest angle in degrees (hinge, cone twist) or position in metres (slider), from where it starts.<br>`limit_max` number 45 (-3600…3600) — Highest angle in degrees or position in metres.<br>`cone_angle` number 45 (0…179) — Cone only: how far in degrees the body may swing off the axis.<br>`target_anchor` vec3 [0,0,0] — Distance only: the other end, in the target's own space, or a world position when there is no target.<br>`min_distance` number 0 (0…10000) — Distance only: the shortest the two ends may get, in metres.<br>`max_distance` number 0 (0…10000) — Distance only: the longest, in metres. Both 0 is a rod as long as the ends are apart at the start.<br>`spring_frequency` number 0 (0…1000) — Softness of the limits and of a distance joint, in hertz: 0 is rigid, 2 a lazy spring.<br>`spring_damping` number 0.5 (0…1) — How quickly the spring stops bouncing: 0 forever, 1 not at all.<br>`motor` enum `off` — Hinge and slider: off, turn at a velocity, or turn to a position and hold it.<br>`motor_target` number 0 (-100000…100000) — Velocity motor: degrees (or metres) per second. Position motor: the angle (or position) to hold.<br>`motor_max_force` number 0 (0…1000000000) — Strongest the motor may push, in newton-metres or newtons. 0 is as strong as it needs to be.<br>`friction` number 0 (0…1000000000) — Friction in a free hinge, slider or cone: a door that stays where it is pushed.<br>`break_force` number 0 (0…1000000000) — The force in newtons that snaps the joint (it emits broke). 0 never breaks.<br>`collide_connected` bool false — Whether the two bodies still collide with each other. Off suits chains and ragdolls.<br>`enabled` bool true — Off takes the joint out of the simulation without forgetting it. |
 | `Buoyancy` | A body of water: every dynamic body reaching into its box floats (by the ratio Buoyancy), feels drag, and drifts with the flow. The surface is the top face. | `size` vec3 [5,1,5] — Half-extents of the water in metres. The surface is the top face.<br>`offset` vec3 [0,0,0] — The water's centre relative to this entity, in metres.<br>`buoyancy` number 1.5 (0…20) — Water density over the body's: 1 stays put, 2 floats half out of the water, 0.5 sinks.<br>`linear_drag` number 0.5 (0…100) — How hard moving through the water slows a body.<br>`angular_drag` number 0.05 (0…100) — How hard the water slows a body's spin.<br>`flow` vec3 [0,0,0] — The current in metres per second: what a floating body drifts with.<br>`enabled` bool true — Off drains the pool without deleting it. |
@@ -733,7 +940,7 @@ components`; a test fails when the table has drifted).
 | `FootIk` | Two-bone IK that plants a skinned character's feet on the ground under them (a raycast per foot). | `left_foot` string "" — The left foot's joint name in the glTF file (its parent is the knee, the knee's the hip). Empty: none.<br>`right_foot` string "" — The right foot's joint name in the glTF file. Empty: none.<br>`ray_up` number 0.5 (0…10) — How far above the animated foot the ground cast starts, in metres: the highest step a foot climbs onto.<br>`ray_down` number 0.5 (0…10) — How far below the animated foot the ground cast reaches, in metres.<br>`weight` number 1 (0…1) — How much of the IK is applied: 0 plays the clip untouched, 1 plants the feet.<br>`enabled` bool true — Off plays the clip untouched. |
 | `Morph` | Sets a glTF mesh's morph-target (blend shape) weights, by index or by the file's target names: added to its clip's, or instead of them. | `weights` vec4 [0,0,0,0] — Weights of the mesh's morph targets 0, 1, 2 and 3 (usually 0..1).<br>`more_weights` vec4 [0,0,0,0] — Weights of morph targets 4, 5, 6 and 7.<br>`replace` bool false — Off: added to the clip's (or the file's) weights. On: these are the weights.<br>`named` string "" — Weights by the file's target names, any target: name=weight pairs, e.g. blink=1 happy=0.5 (a bare name is 1). A part without the name is left alone. |
 | `Lod` | Simpler meshes for the MeshRenderer beside it as the camera moves away, and nothing past a distance. | `mesh1` string "" — Drawn instead of the MeshRenderer's mesh from Distance 1 on: a primitive or assets/x.glb (#Node). Empty keeps the nearer mesh.<br>`distance1` number 20 (0…100000) — Metres from the camera where Mesh 1 takes over.<br>`mesh2` string "" — Drawn from Distance 2 on. Empty keeps the nearer mesh.<br>`distance2` number 50 (0…100000) — Metres from the camera where Mesh 2 takes over.<br>`cull_distance` number 0 (0…100000) — Past this many metres nothing is drawn, shadow included; 0 never hides it. |
-| `Decal` | A picture projected down its box onto the opaque surfaces in it: scorch marks, posters, puddles. | `texture` string "" — A PNG or JPEG under assets/; empty projects a plain rectangle of Color.<br>`color` color [1,1,1,1] — Multiplies the texture, RGBA 0..1; alpha scales the opacity.<br>`size` vec3 [1,1,1] (0.001…10000) — The projection box in metres: X width, Z height (texture top at -Z), Y how deep it reaches down its local -Y.<br>`blend` enum `alpha` — alpha paints over the surface (unlit); multiply darkens the lit surface (dirt, scorch marks).<br>`normal_fade` number 0.5 (0…1) — 0 projects onto every surface in the box; 1 fades out surfaces turned away from the projection axis.<br>`order` int 0 — Draw order among decals: higher lands on top where two overlap. |
+| `Decal` | A picture projected down its box onto the opaque surfaces in it: scorch marks, posters, puddles. | `texture` string "" — A PNG or JPEG under assets/; empty projects a plain rectangle of Color.<br>`color` color [1,1,1,1] — Multiplies the texture, RGBA 0..1; alpha scales the opacity.<br>`size` vec3 [1,1,1] (0.001…10000) — The projection box in metres: X width, Z height (texture top at -Z), Y how deep it reaches down its local -Y.<br>`blend` enum `alpha` — alpha paints over the surface; multiply darkens the lit surface (dirt, scorch marks).<br>`normal_fade` number 0.5 (0…1) — 0 projects onto every surface in the box; 1 fades out surfaces turned away from the projection axis.<br>`order` int 0 — Draw order among decals: higher lands on top where two overlap.<br>`lit` bool false — The light falls on it, and a Material beside it gives it a normal, roughness, metal and glow map; off, it is as bright by night as by day.<br>`only_parent` bool false — Lies on the nearest parent with a mesh and what hangs under that, never on what else is in its box: a number on a moving car.<br>`fade_distance` number 0 (0…100000) — Metres from the camera at which it is gone, faded over the last fifth; 0 never fades. |
 | `Light2D` | A light for sprites and tile maps; the first one turns 2D lighting on for the scene. | `kind` enum `point` — point (at the entity, fading to Radius) or ambient (the same light on every sprite).<br>`color` color [1,1,1,1] — RGBA 0..1, linear light.<br>`intensity` number 1 (0…100) — Multiplies the colour; 0 turns the light off.<br>`radius` number 5 (0.01…10000) — Metres the point light reaches.<br>`falloff` number 2 (0.1…16) — How it fades to the edge: 1 linear, 2 softer at the rim, higher a tighter pool.<br>`height` number 1 (0…1000) — Metres above the sprite plane: how steeply it rakes across a normal map. |
 | `SpriteLighting` | A normal map for the Sprite or Tilemap beside it under 2D lights, or its way out of them. | `normal_map` string "" — A tangent-space normal map (PNG or JPEG under assets/, green up) laid out like the sprite's texture; empty lights it flat.<br>`normal_strength` number 1 (0…2) — How strongly the normal map bends the light: 0 flat, 1 as painted.<br>`lit` bool true — Off: ignores every Light2D and draws unlit. |
 | `Terrain` | Ground over a square, from fractal noise or from a 16-bit height map up to 8 x 8 km, drawn with any material. | `size` number 64 (0.1…100000) — Side of the square in metres, centred on the entity.<br>`resolution` int 64 (2…256) — Vertices along each side (2..256); 64 is about 8,000 triangles.<br>`height` number 8 (0…10000) — Metres from the lowest valley to the highest peak, at most.<br>`frequency` number 0.05 (0.0001…100) — Features per metre: 0.05 is a hill every twenty metres.<br>`octaves` int 5 (1…8) — Layers of detail, each twice as fine and half as tall.<br>`seed` int 1 — Which landscape: another seed, other hills.<br>`material` string "ground" — A preset, #rrggbb, a PNG or JPEG under assets/ or a material file, as for a MeshRenderer.<br>`cast_shadows` bool true — Whether the hills cast shadows.<br>`receive_shadows` bool true — Whether other objects' shadows fall on it.<br>`heightmap` string "" — Heights from a file instead of the noise: a 16-bit grey PNG, a raw .r16, or tiles as land/tile_{x}_{y}.r16, up to 8193 x 8193. Black stands at the entity, white Height metres over it; Size is the side in metres. |
@@ -741,7 +948,7 @@ components`; a test fails when the table has drifted).
 | `ReflectionProbe` | A local reflection captured at the entity, reflected instead of the sky by what stands in its box. | `size` vec3 [10,10,10] (0.01…100000) — The box of influence in metres, centred on the entity: entities inside it reflect this probe.<br>`intensity` number 1 (0…100) — Multiplies the reflection.<br>`resolution` int 128 (16…512) — Pixels a side of each captured cube face (16..512).<br>`realtime` bool false — Capture every frame (six extra renders a frame), not only when the probe changes. |
 | `Occluder` | Marks an opaque cube or plane (a wall, a floor) as hiding what is behind it from the draw lists. | `enabled` bool true — Off: hides nothing from the draw lists (it still draws). |
 | `Planet` | A round world generated from a seed and a generator graph, streamed in chunks around the camera; digs, fills and smooths are an edit log saved with the project. | `radius` number 200 (1…100000) — The nominal radius in metres, before the surface is displaced.<br>`seed` int 1 — Which planet: another seed, another world from the same graph.<br>`max_height` number 20 (0…10000) — Metres the graph's surface value 1 stands for: the highest peak above the nominal radius.<br>`graph` string "" — The generator graph file, assets/<name>.gen.json; empty is the engine's earth-like default.<br>`edits` string "" — The edit log file, assets/<name>.edits.json: every dig, fill and smooth, replayed on load.<br>`resolution` int 16 (8…32) — Cells along a chunk's side (8..32).<br>`detail` int 5 (0…8) — Octree levels below the root (0..8); each halves the finest chunk.<br>`lod_distance` number 1.5 (0.5…8) — A chunk splits while the camera is closer than this many chunk sizes.<br>`seamless` bool false — Join chunks of different detail into one surface, with no band where they meet.<br>`material` string "ground" — What a biome the graph names no material for is drawn with, as for a MeshRenderer.<br>`cast_shadows` bool true — Whether the terrain casts shadows.<br>`receive_shadows` bool true — Whether other objects' shadows fall on it.<br>`collision` bool true — The streamed chunks are static collision in the physics world (3D).<br>`structures` string "" — A tile set, assets/<name>.wfc.json: ruins placed by rule from the seed. Empty places none. |
-| `TerrainVolume` | A flat, bounded, diggable ground generated from a seed and a generator graph, streamed in chunks; the level for a game that is not round. | `size` vec3 [96,32,96] — The box in metres (x, y, z), centred on the entity; the ground is at half its height.<br>`seed` int 1 — Which terrain: another seed, another ground from the same graph.<br>`max_height` number 8 (0…10000) — Metres the graph's surface value 1 stands for: the highest hill above the ground plane.<br>`graph` string "" — The generator graph file, assets/<name>.gen.json; empty is the engine's default.<br>`edits` string "" — The edit log file, assets/<name>.edits.json: every dig, fill and smooth, replayed on load.<br>`resolution` int 16 (8…32) — Cells along a chunk's side (8..32).<br>`detail` int 4 (0…8) — Octree levels below the root (0..8); each halves the finest chunk.<br>`lod_distance` number 1.5 (0.5…8) — A chunk splits while the camera is closer than this many chunk sizes.<br>`seamless` bool false — Join chunks of different detail into one surface, with no band where they meet.<br>`cuts_terrain` bool false — Set into the height-mapped Terrain under it: the ground stays the map's until it is dug, filled or carved.<br>`material` string "ground" — What a biome the graph names no material for is drawn with, as for a MeshRenderer.<br>`cast_shadows` bool true — Whether the ground casts shadows.<br>`receive_shadows` bool true — Whether other objects' shadows fall on it.<br>`collision` bool true — The streamed chunks are static collision in the physics world (3D).<br>`structures` string "" — A tile set, assets/<name>.wfc.json: ruins placed by rule from the seed. Empty places none. |
+| `TerrainVolume` | A flat box of ground to dig holes, tunnels and caves in, from a seed and a graph; `cuts_terrain` sets it into a height-mapped Terrain. | `size` vec3 [96,32,96] — The box in metres (x, y, z), centred on the entity; the ground is at half its height.<br>`seed` int 1 — Which terrain: another seed, another ground from the same graph.<br>`max_height` number 8 (0…10000) — Metres the graph's surface value 1 stands for: the highest hill above the ground plane.<br>`graph` string "" — The generator graph file, assets/<name>.gen.json; empty is the engine's default.<br>`edits` string "" — The edit log file, assets/<name>.edits.json: every dig, fill and smooth, replayed on load.<br>`resolution` int 16 (8…32) — Cells along a chunk's side (8..32).<br>`detail` int 4 (0…8) — Octree levels below the root (0..8); each halves the finest chunk.<br>`lod_distance` number 1.5 (0.5…8) — A chunk splits while the camera is closer than this many chunk sizes.<br>`seamless` bool false — Join chunks of different detail into one surface, with no band where they meet.<br>`cuts_terrain` bool false — Set into the height-mapped Terrain under it, for a cave or a hole in a landscape: the ground stays the map's until you dig, fill or carve it.<br>`material` string "ground" — What a biome the graph names no material for is drawn with, as for a MeshRenderer.<br>`cast_shadows` bool true — Whether the ground casts shadows.<br>`receive_shadows` bool true — Whether other objects' shadows fall on it.<br>`collision` bool true — The streamed chunks are static collision in the physics world (3D).<br>`structures` string "" — A tile set, assets/<name>.wfc.json: ruins placed by rule from the seed. Empty places none. |
 | `Outline` | An inked line around the mesh (an inverted hull): a width in screen pixels, one colour, thinned by the vertex colours' alpha when asked. | `enabled` bool true — Off: no line is drawn.<br>`width` number 2 (0…32) — Line width in pixels at 1080p (scaled with the picture's height).<br>`color` color [0,0,0,1] — The line's colour (linear RGB).<br>`vertex_alpha_width` bool false — Multiply the width by each vertex's COLOR_0 alpha (a glTF mesh's vertex colours), so a painted alpha thins or removes the line. |
 | `FaceShading` | Anime face shadows on a toon head: an SDF shadow map, its threshold swept by the light's angle around the head, replaces N.L on this mesh. | `enabled` bool true — Off: the face is lit by N.L like any toon surface.<br>`texture` string "" — Grey PNG or JPEG under assets/: each texel is the light angle (0..1 for 0..180 degrees from the front toward the head's +X side, the way u runs) at which it falls into shadow. Empty = N.L.<br>`head` entity none — The entity whose axes are the head's: +Z forward (the way a glTF model faces), +X the side u runs toward; unset = this entity.<br>`softness` number 0.02 (0…0.5) — How soft the shadow's edge is (0 = a hard line). |
 | `HitFlash` | A per-entity emissive flash with decay: set strength to 1 on a hit and it fades on its own. | `color` color [1,1,1,1] — The flash's colour (linear RGB), added to the emission times Strength.<br>`strength` number 0 (0…10) — How much of the colour is added right now; set to 1 on a hit. Fades to 0 by Decay per second.<br>`decay` number 6 (0…100) — How much Strength loses per second. |
@@ -757,19 +964,28 @@ components`; a test fails when the table has drifted).
 | `FloatingOrigin` | Keeps the playing world near zero for 32-bit floats: past a threshold the origin moves by whole cells to the camera and every root entity shifts back. One per scene. | `enabled` bool true — Keep the playing world near zero: re-centre when the focus strays past the threshold.<br>`focus` entity none — The entity the world is kept centred on; empty is the active camera.<br>`threshold` number 1024 (16…1000000) — Metres from zero, on any axis, the focus may reach before the origin moves to it.<br>`cell` number 512 (1…1000000) — The origin moves in whole cells of this many metres; a power of two keeps whole-metre positions exact.<br>`origin_x` int 0 — Where the origin is along X, in cells: a world position is origin x cell + the Transform's.<br>`origin_y` int 0 — Where the origin is along Y, in cells.<br>`origin_z` int 0 — Where the origin is along Z, in cells.<br>`shifts` int 0 — How many times the origin has moved while playing. |
 | `Crowd` | Up to a million units outside the ECS, walking a flow field to every entity tagged target_tag. | `capacity` int 10000 (1…1000000) — The most units alive at once (1 to 1,000,000); sizes the rows once.<br>`spawn_at_start` int 0 (0…1000000) — Units spawned when the crowd is made, in a disc of Spawn Radius around the entity.<br>`spawn_radius` number 5 (0…10000) — Metres around the entity the starting units are spread over.<br>`region_size` number 100 (1…8192) — Side of the square the crowd lives on, in metres, centred on the entity.<br>`cell_size` number 1 (0.25…16) — Flow-field cell in metres: finer steers closer to walls and costs more.<br>`tick_rate` number 30 (1…120) — Simulation steps per second; 30 is the lockstep rate.<br>`speed` number 3 (0…100) — Metres per second on flat ground.<br>`radius` number 0.4 (0.05…10) — Half a unit's width in metres; two units closer than two radii push apart.<br>`separation` number 1 (0…10) — How hard units push apart; 0 lets them overlap.<br>`climb_density` number 6 (0.1…1000) — Units per square metre over which units start to climb.<br>`climb_height` number 3 (0…100) — The most a unit climbs in metres; 0 never climbs. A dense swarm crosses a wall lower than this.<br>`climb_speed` number 1.5 (0…50) — Metres per second a unit climbs, and comes back down.<br>`max_slope` number 1 (0.05…100) — Rise per metre from which ground is a wall to the crowd.<br>`health` number 1 (0.001…1000000) — A new unit's health; crowd_damage takes it away and a unit at 0 dies.<br>`target_tag` string "" — The units walk to every entity whose Tag is this word; empty stands still.<br>`avoid_layers` string "" — Collision layers whose static colliders block the crowd, comma separated; empty is every layer.<br>`mesh` string "cube" — The primitive each unit is drawn as: cube, sphere, cylinder, cone, torus.<br>`material` string "orange" — The material every unit wears: a preset name or #rrggbb.<br>`unit_height` number 0.8 (0.05…50) — How tall a unit is drawn, in metres.<br>`seed` int 1 (0…4294967295) — The spawn placement stream: another seed, another spread.<br>`attack_damage` number 0 (0…1000000) — Health a unit in reach of an attackable takes off it per second; 0 never attacks.<br>`attack_range` number 0.6 (0…100) — Metres from an attackable's edge (its collider's footprint) a unit attacks from.<br>`attack_tags` string "" — What the units attack: entities with a Health whose Tag is one of these, comma separated; empty is the target tag.<br>`followers` int 0 (0…15) — Visual-only units drawn around each simulated one (0 to 15): they trail and bob, are placed on the GPU and never simulated.<br>`impostor_distance` number 0 (0…100000) — Metres from the camera past which a unit is drawn as a card baked from its mesh; 0 never. Far crowds cost a fraction.<br>`model` string "" — A skinned glTF each unit is drawn as (assets/x.glb), its clips baked to vertex animation; empty draws Mesh.<br>`walk_clip` string "" — The Model's clip a moving unit plays at its own walk phase; empty is the file's first clip.<br>`idle_clip` string "" — The Model's clip a still unit plays; empty plays the walk clip.<br>`look` enum `material` — What each unit wears: material (Material on every unit) or model (the Model's own colours, metal and glow, vertex by vertex).<br>`lod_model` string "" — A lower-poly glTF with the Model's rig and clips, drawn instead of it past LOD Distance: the same frames and scale, fewer triangles. Empty draws the Model up to the cards.<br>`lod_distance` number 0 (0…100000) — Metres from the camera past which a unit is drawn as the LOD Model; 0 never. Cards still start at Impostor Distance.<br>`attack_clip` string "" — The Model's clip a unit plays while it stands within Attack Range of something it attacks; empty never.<br>`climb_clip` string "" — The Model's clip a unit plays while it has climbed onto the pile, more than a quarter of its height up; empty never. |
 | `CrowdWaves` | A spawn point: sends a crowd's units in growing waves on a schedule, deterministically, on the crowd's own clock. | `crowd` entity none — The entity with the Crowd these waves join; unset is the scene's first crowd.<br>`enabled` bool true — Whether the schedule runs; off holds it where it is (a game turns it on at start).<br>`count` int 200 (0…1000000) — Units in the first wave, spread round this entity.<br>`growth` int 0 (0…1000000) — Units each later wave adds to the one before.<br>`interval` number 30 (0.1…3600) — Seconds between two waves.<br>`next_in` number 5 (0…3600) — Seconds until the next wave: authored, the first wave's delay; while playing, the countdown.<br>`radius` number 5 (0…1000) — Metres round this entity a wave is spread over.<br>`waves` int 0 (0…100000) — How many waves come; 0 never stops.<br>`wave` int 0 (0…100000) — Waves sent so far: what a HUD shows and a win condition reads. |
-| `Replicated` | Part of a networked game's shared state: the host sends what changed (fields named, velocity) to every client. | `fields` string "" — What the host sends: components (Transform) or single fields (Rope.length), comma-separated. Empty is Transform.<br>`velocity` bool true — Send the physics body's velocity too: clients extrapolate with it and correct their own player by it.<br>`priority` number 1 (0…100) — How much this entity matters next to the others when a snapshot is full; nearer the player and longer unsent count too.<br>`precision` number 0.001 (0.0001…1) — The step a position is sent in, metres: 0.001 is a millimetre.<br>`relevance` number 0 (0…100000) — How far from a client's player this is sent at all, metres; 0 is always (the score, a round timer). Farther, that client does not have it: it leaves and comes back whole when near. |
+| `Replicated` | Part of a networked game's shared state: the host sends what changed (fields named, velocity) to every client. | `fields` string "" — What the host sends: components (Transform) or single fields (Rope.length), comma-separated. Empty is Transform.<br>`velocity` bool true — Send the physics body's velocity too: clients extrapolate with it and correct their own player by it.<br>`priority` number 1 (0…100) — How much this entity matters next to the others when a snapshot is full; nearer the player and longer unsent count too.<br>`precision` number 0.001 (0.0001…1) — The step a position is sent in, metres: 0.001 is a millimetre.<br>`relevance` number 0 (0…100000) — How far from a client's player this is sent at all, metres; 0 is always (the score, a round timer), or the project's own number. Farther, that client does not have it: it leaves and comes back whole when near.<br>`audience` enum `everyone` — Who is told of it: everyone, its team, its party (Team), only the player it belongs to, or whoever is told of one of its parts (a ragdoll's root).<br>`sight` bool false — Told only to a client whose player could see it: no wall between them. Team mates always have it.<br>`always` bool false — Told wherever the player is: no distance, room or wall keeps it back (the score, a round timer).<br>`rate` number 0 (0…30) — Times a second it is sent at most; 0 is every snapshot (30). A client draws it that much later, so it still moves smoothly. |
 | `Levels` | The game's levels in play order, each a scene loaded under this one; start_level, complete_level and leave_level move between them, and the player's progress (unlocked, best time, best score) is kept in the save folder. One per game, on the start scene, like Screens. | `unlock` enum `in_order` — in_order opens each level once the one before it is completed; all opens every level from the start.<br>`score_variable` string "" — The game variable a completed level records as its score (higher is better, the best is kept). Empty records none.<br>`menu_screen` string "title" — Shown when the player leaves a level, after every other screen comes down. Empty shows nothing.<br>`hud_screen` string "hud" — Shown when a level starts, after every menu comes down. Empty shows nothing.<br>`complete_screen` string "level_complete" — Shown when a level is completed. Empty shows nothing.<br>`finished_screen` string "" — Shown instead of the complete screen when the LAST level is completed. Empty uses the complete screen.<br>`levels` up to 16 Level rows — The levels in the order a player plays them; each is a scene loaded under this one.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `LevelSelect` | The game's levels as buttons, in play order: an open level starts when pressed, a locked one is greyed out, a completed one shows its best time. It emits click after the level's start is asked for, so a reaction row can add a sound. | `row_text` string "{number}. {name}" — What an open level's button says: {number}, {name}, {best_time}, {best_score} and {scene} come from the level; @key looks the line up in strings.json.<br>`done_text` string "{number}. {name} - best {best_time}" — What a completed level's button says, with the same {number}, {name}, {best_time}, {best_score} and {scene}.<br>`locked_text` string "{number}. Locked" — What a locked level's button says; a locked level is shown greyed out and cannot be pressed.<br>`max_rows` int 8 (1…16) — At most this many levels are listed, in play order. There is no scrolling: a screen is a menu.<br>`row_height` number 0 (0…512) — A row's height in pixels at 1080p; 0 takes the theme's button height.<br>`gap` number 12 (0…128) — Space between rows, pixels at 1080p.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [720,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
-| `Setting` | One of the player's options: a volume (volume.music) as a bar left and right move, or the full-screen switch. The choice is the player's, kept beside the saves and applied whenever the game starts. | `setting` string "volume.master" — What it changes: volume.<bus> (volume.master, volume.music, volume.sfx or a bus the project adds) or fullscreen.<br>`label` string "Volume" — The words beside it: Music, Sound effects, Full screen. @key looks the line up in strings.json.<br>`step` number 0.1 (0.01…1) — How much one press of left or right moves a volume: 0.1 is ten steps from silent to full.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [720,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw. |
+| `Setting` | One of the player's options: a volume (volume.music) or the render scale as a bar left and right move, the full-screen switch, or the frame rate to hold. The choice is the player's, kept beside the saves and applied whenever the game starts. | `setting` string "volume.master" — What it changes: volume.<bus> (volume.master, volume.music, volume.sfx or a bus the project adds), fullscreen, render_scale (how large the scene is drawn against the screen), or frame_rate (the rate it is drawn small enough to hold: Off, 30, 60, 90, 120, 144).<br>`label` string "Volume" — The words beside it: Music, Sound effects, Full screen. @key looks the line up in strings.json.<br>`step` number 0.1 (0.01…1) — How much one press of left or right moves a volume or the render scale: 0.1 is ten steps from silent to full.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [720,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw. |
 | `Credits` | Who made what the game uses: one line per record of credits.json (each asset's or kit's author and licence, its attribution when the licence asks for one), so a credits screen is never out of date. | `row_text` string "{credit}" — Each credit's line: {credit} is the record's attribution, or Title by Author (Licence); {title}, {author}, {license} and {source} are its fields.<br>`empty_text` string "" — Shown when the project credits nothing (no credits.json). Empty takes no room.<br>`max_rows` int 12 (1…24) — At most this many lines, in credits.json's order. There is no scrolling: a screen is a page.<br>`row_height` number 40 (8…256) — A line's height in pixels at 1080p.<br>`gap` number 4 (0…128) — Space between lines, pixels at 1080p.<br>`text_size` number 24 (0…256) — Text height in pixels at 1080p; 0 takes the theme's.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [1200,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw. |
 | `BoneAttachment` | Follows a named skeleton bone of a skinned character (weapons, hats, muzzle sockets). | `target` entity none — Entity with the skinned mesh and Animator (leave empty to follow the parent).<br>`bone` string "" — Name of the glTF joint/node to attach to (e.g. Hand.R, Head).<br>`offset` vec3 [0,0,0] — Local offset from the bone's origin, in metres.<br>`follow_rotation` bool true — Rotate this entity along with the bone.<br>`enabled` bool true — Suspend attachment without removing the component. |
-| `Cloth` | Real-time XPBD cloth simulation for any clothing (tights, pants, skirts, capes, or custom glTF garments) with zero-interpenetration body and self collision. | `preset` enum `sheet` — Procedural garment shape (sheet, tube, skirt, pants) or mesh for an arbitrary glTF/GLB garment.<br>`mesh` string "" — glTF/GLB garment asset path (assets/x.glb or assets/x.glb#Name) when Preset is mesh.<br>`material` string "white" — Material preset, #rrggbb, PNG, or material JSON file.<br>`skeleton` entity none — Optional skinned character entity whose Animator drives skinned glTF cloth vertices.<br>`body` entity none — Optional body MeshRenderer entity collided directly via triangle-mesh BVH with angle-weighted pseudonormals.<br>`cols` int 24 (2…128) — Horizontal or circumferential subdivisions for procedural presets.<br>`rows` int 24 (2…128) — Vertical subdivisions for procedural presets.<br>`width` number 1 (0.02…50) — Panel width in metres (sheet preset).<br>`height` number 0.94 (0.02…50) — Garment vertical length in metres.<br>`top_radius` number 0.165 (0.01…10) — Top / waist radius in metres (tube, skirt, pants).<br>`bottom_radius` number 0.052 (0.01…10) — Bottom / ankle / hem radius in metres (tube, skirt, pants).<br>`density` number 0.22 (0.01…10) — Fabric areal mass in kg/m² (silk ~0.12, spandex ~0.22, denim ~0.42).<br>`shrink` number 1 (0.65…1.35) — Rest-length multiplier: below 1 gives snug compression tights; above 1 relaxes drape.<br>`thickness` number 0.008 (0.001…0.1) — Fabric collision thickness in metres (body clearance is half this).<br>`stretch_compliance` number 0.000005 (0…1) — XPBD stretch compliance (0 inextensible woven, 5e-5 stretchy spandex).<br>`shear_compliance` number 0.00004 (0…1) — XPBD diagonal shear compliance.<br>`bend_compliance` number 0.0006 (0…1) — XPBD dihedral bending compliance (5e-3 silk, 6e-4 knit/tights, 1e-5 denim).<br>`damping` number 0.85 (0…20) — Velocity damping per second.<br>`friction` number 0.45 (0…1) — Coulomb friction against body colliders and fabric layers (0 to 1).<br>`substeps` int 8 (1…24) — XPBD substeps per frame (default 8 = 480 Hz at 60 FPS).<br>`wind` vec3 [0,0,0] — Ambient wind velocity in metres per second.<br>`turbulence` number 0 (0…50) — Deterministic spatial wind gust amplitude in metres per second.<br>`drag` number 0.025 (0…2) — Aerodynamic drag / billowing coefficient.<br>`pin_mode` enum `top` — Automatic pinned region when no vertex-colour pin map is supplied.<br>`max_tether` number 0 (0…5) — Maximum tether distance in metres for COLOR_0 red-channel tethers on glTF garments.<br>`self_collision` bool true — Prevent fabric folds from intersecting themselves.<br>`collide_world` bool true — Collide against ClothCollider shapes, CharacterBody capsules, static Colliders, and Body mesh.<br>`layer` int 0 (0…7) — Garment stacking layer (0 to 7): higher layers stay strictly outside lower layers.<br>`double_sided` bool true — Draw both front and back faces of the cloth with flipped interior normals.<br>`cast_shadows` bool true — Cast shadows onto the body and scene.<br>`receive_shadows` bool true — Receive shadows from lights and the body.<br>`enabled` bool true — Suspend cloth simulation without removing the component. |
+| `Cloth` | Real-time XPBD cloth simulation for any clothing (tights, pants, skirts, capes, or custom glTF garments) with zero-interpenetration body and self collision. | `preset` enum `sheet` — Procedural garment shape (sheet, tube, skirt, pants) or mesh for an arbitrary glTF/GLB garment.<br>`mesh` string "" — glTF/GLB garment asset path (assets/x.glb or assets/x.glb#Name) when Preset is mesh.<br>`material` string "white" — Material preset, #rrggbb, PNG, or material JSON file.<br>`skeleton` entity none — Optional skinned character entity whose Animator drives skinned glTF cloth vertices.<br>`body` entity none — Optional body MeshRenderer entity collided directly via triangle-mesh BVH with angle-weighted pseudonormals.<br>`cols` int 24 (2…128) — Horizontal or circumferential subdivisions for procedural presets.<br>`rows` int 24 (2…128) — Vertical subdivisions for procedural presets.<br>`width` number 1 (0.02…50) — Panel width in metres (sheet preset).<br>`height` number 0.94 (0.02…50) — Garment vertical length in metres.<br>`top_radius` number 0.165 (0.01…10) — Top / waist radius in metres (tube, skirt, pants).<br>`bottom_radius` number 0.052 (0.01…10) — Bottom / ankle / hem radius in metres (tube, skirt, pants).<br>`density` number 0.22 (0.01…10) — Fabric areal mass in kg/m² (silk ~0.12, spandex ~0.22, denim ~0.42).<br>`shrink` number 1 (0.65…1.35) — Rest-length multiplier: below 1 gives snug compression tights; above 1 relaxes drape.<br>`thickness` number 0.008 (0.001…0.1) — Fabric collision thickness in metres (body clearance is half this).<br>`stretch_compliance` number 0.000005 (0…1) — XPBD stretch compliance (0 inextensible woven, 5e-5 stretchy spandex).<br>`shear_compliance` number 0.00004 (0…1) — XPBD diagonal shear compliance.<br>`bend_compliance` number 0.0006 (0…1) — XPBD dihedral bending compliance (5e-3 silk, 6e-4 knit/tights, 1e-5 denim).<br>`damping` number 0.85 (0…20) — Velocity damping per second.<br>`friction` number 0.45 (0…1) — Coulomb friction against body colliders and fabric layers (0 to 1).<br>`substeps` int 8 (1…24) — XPBD substeps per frame (default 8 = 480 Hz at 60 FPS).<br>`wind` vec3 [0,0,0] — Ambient wind velocity in metres per second.<br>`turbulence` number 0 (0…50) — Deterministic spatial wind gust amplitude in metres per second.<br>`drag` number 0.025 (0…2) — Aerodynamic drag / billowing coefficient.<br>`pin_mode` enum `top` — Automatic pinned region when no vertex-colour pin map is supplied.<br>`max_tether` number 0 (0…5) — Maximum tether distance in metres for COLOR_0 red-channel tethers on glTF garments.<br>`self_collision` bool true — Prevent fabric folds from intersecting themselves.<br>`collide_world` bool true — Collide against ClothCollider shapes, CharacterBody capsules, static Colliders, and Body mesh.<br>`layer` int 0 (0…7) — Garment stacking layer (0 to 7): higher layers stay strictly outside lower layers.<br>`double_sided` bool true — Draw both front and back faces of the cloth with flipped interior normals.<br>`cast_shadows` bool true — Cast shadows onto the body and scene.<br>`receive_shadows` bool true — Receive shadows from lights and the body.<br>`enabled` bool true — Suspend cloth simulation without removing the component.<br>`weather_wind` number 1 (0…1) — How much of the scene's Weather wind blows it, on top of Wind. 0 is indoors. |
 | `ClothCollider` | Anatomical body collider for Cloth (tapered capsules for limbs, spheres, boxes, planes, or live skinned triangle-mesh BVHs). | `kind` enum `tapered_capsule` — Collider shape: tapered_capsule (limbs/thighs), capsule, sphere, box, plane, or mesh (direct BVH).<br>`target` entity none — Optional entity for Bone lookup or Mesh collision source; empty uses this entity (or parent for Bone).<br>`bone` string "" — Optional glTF joint/node name to attach this collider to (e.g. Thigh.L, Calf.R).<br>`offset_a` vec3 [0,0,0] — Local endpoint A, center, or plane origin in metres.<br>`offset_b` vec3 [0,-0.4,0] — Local endpoint B (capsules) or plane outward normal (plane).<br>`radius_a` number 0.09 (0.002…20) — Radius at endpoint A (or sphere/capsule radius) in metres.<br>`radius_b` number 0.06 (0.002…20) — Radius at endpoint B (tapered_capsule) in metres.<br>`size` vec3 [0.3,0.3,0.3] — Full box dimensions (width, height, depth) in metres when Kind is box.<br>`margin` number 0 (0…0.25) — Extra skin clearance in metres added on top of cloth half-thickness.<br>`friction` number 0.45 (0…1) — Surface Coulomb friction coefficient (0 frictionless to 1 sticky).<br>`enabled` bool true — Disable this cloth collider without removing the component. |
 | `AnimationLayers` | Plays more clips or blend trees over the Animator's, each with a weight, its own bones, override or additive: arms that swing while the legs walk. | `layers` up to 8 Layer rows — The clips or trees over the Animator's, the first one lowest: up to 8. |
 | `AnimationStates` | Runs an animation state machine file on this character: states that play clips or blend trees, transitions on parameters with cross-fades, and events at a time in a state. | `machine` string "" — The state machine: a JSON file under assets/ (assets/animations/hero.states.json) that any number of characters share.<br>`parameters` up to 16 Parameter rows — Values this character gives the machine's parameters (zigame.animation.set_param); one not listed has the machine's own.<br>`layers` up to 9 Layer rows — Where each layer's machine is: its state, the time in it and a transition running. Set by the engine. |
 | `TerrainMaterials` | Up to eight surface materials over a height-mapped Terrain beside it, each by a mask, a slope and a height (rock on cliffs, snow on peaks, a path where a picture says), blended where they meet, with no repeat seen across kilometres. | `materials` up to 8 Material rows — Up to 8 materials painted in order over the terrain's own: each lies where its mask, slope and height say, and blends where they meet. |
-| `TerrainScatter` | Grass, rocks and trees grown on a height-mapped Terrain beside it by rule (density, spacing, slope, height, a mask or one of its materials, a seed): the same places on every machine, drawn near the eye and thinned far off, solid where a rule says so. | `rules` up to 8 Rule rows — Up to 8 things that grow, each by density, spacing, slope, height, a mask or a material, from its seed. |
+| `TerrainScatter` | Grass, rocks and trees grown by rule on the height-mapped Terrain beside it (density, slope, height, a mask), `solid` ones with collision, so nobody walks through: the same places on every machine. | `rules` up to 8 Rule rows — Up to 8 things that grow, each by density, spacing, slope, height, a mask or a material, from its seed. |
 | `LimbIk` | Hands and feet that climb: each reaches a point or finds a surface of any angle (a wall, a hold, a ledge), palm or sole turned to it, fingers closing, planted without sliding; the body follows what a limb cannot reach, and the head and eyes look at things. | `body` string "" — The bone the body moves by when a limb cannot reach. Empty: the skin's root joint (the hips).<br>`body_reach` number 0.25 (0…5) — How far the body may move toward what a limb cannot reach, in metres (0: never).<br>`body_speed` number 1.5 (0…50) — How fast it moves there, in metres a second.<br>`offset` vec3 [0,0,0] — How far the body has moved, in the model's space. Kept by the engine.<br>`look_bones` string "" — The bones that look, each with the most it turns in degrees: Neck 30, Head 50, LeftEye 25, RightEye 25.<br>`look_target` vec3 [0,0,0] — The point looked at, in the world.<br>`look_entity` entity none — An entity looked at instead of the point.<br>`look_weight` number 0 (0…1) — 0 looks where the clip does, 1 at the target.<br>`enabled` bool true — Off plays the clip untouched.<br>`limbs` up to 8 Limb rows — The arms, legs or spines that reach: up to 8. |
+| `InputContext` | What a player is doing, for the input map's contexts: while driving is on, the driving actions have the buttons. An enter_context row and zigame.input.enter_context set it. | `on` string "" — The contexts of the input map this turns on for the player: driving, or several with commas between them.<br>`off` string "" — Contexts it turns off that are on when play starts ("on": true in project.json).<br>`player` int 0 (0…16) — Whose buttons, from 1. 0 is the player this entity belongs to (its PlayerSlot, or one above it), else player 1. |
+| `SettingsPage` | The player's own controls and options as a page: another key or button for each control with clashes shown, look speed and direction, holding or pressing once, text size, colour-blind modes, shaking, subtitles. It changes the player's settings beside the saves, never the project. The screens controls and accessibility are ready ones; this is for a page of the game's own. It emits click and focus for its reaction rows. | `pages` string "" — Which pages it has and in what order, commas between them: keyboard, controller, looking, touch, timing, seeing, hearing. Empty is all of them.<br>`player` int 0 (0…8) — Whose settings it changes: 1 is player 1. 0 asks on a row of its own when more than one person plays at this machine.<br>`rows` int 8 (1…12) — How many rows are in view. The list moves when there are more.<br>`row_height` number 0 (0…512) — A row's height in pixels at 1080p; 0 takes the theme's button height.<br>`gap` number 8 (0…128) — Space between rows, pixels at 1080p.<br>`back_button` bool true — A Back button under the list, which goes back to the menu behind. Esc and a controller's B do that without one.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [1200,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
+| `FogVolume` | A box or sphere of fog that light shines through; Density below 0 clears the air. Needs Environment.air. | `shape` enum `box` — box or sphere (an ellipsoid when Size is not even).<br>`size` vec3 [10,4,10] (0.01…100000) — Width, height and depth in metres, before the Transform's scale.<br>`density` number 0.1 (-10…10) — Fog added inside, per metre. 0.1 hides things ~30 m away. Below 0 it takes the scene's fog away.<br>`color` color [1,1,1,1] — What the fog scatters. White keeps the colour of the light in it.<br>`softness` number 0.5 (0…1) — How soft the edge is: 0 is hard, 1 fades from the very middle. |
+| `Weather` | The scene's weather: clear, cloudy, overcast, rain, storm, snow, fog or sandstorm, with wind. Game state: a script writes kind and reads wetness and snow_depth. | `kind` enum `clear` — clear, cloudy, overcast, rain, storm, snow, fog or sandstorm. Write it while playing and the weather changes over Blend Seconds.<br>`intensity` number 1 (0…1) — How strong it is: 0.2 is a drizzle, 1 is pouring.<br>`blend_seconds` number 20 (0…3600) — Seconds a change takes. 0 changes at once.<br>`wind` number 0 (0…100) — Metres a second. 0 is the kind's own: 2 when clear, 14 in a storm.<br>`wind_direction` vec3 [1,0,0] (-1…1) — The way it blows, along X and Z. Its length means nothing.<br>`changes_minutes` number 0 (0…1440) — Minutes, about, between changes it makes by itself, always the same ones for one Seed. 0 changes only when told.<br>`climate` enum `mild` — What it may turn into by itself: mild rains, cold snows and the snow stays, dry has sandstorms.<br>`seed` int 1 — Another seed, other changes, gusts and lightning.<br>`sound` bool true — Rain, wind, sand and thunder are heard, on the bus named ambient, else on sfx.<br>`change` number 1 (0…1) — How far the change is: 0 just begun, 1 all there. The engine moves it.<br>`wetness` number 0 (0…1) — How wet the ground is: 0 dry, 1 soaked. Rain wets it in under a minute; it dries in minutes.<br>`snow_depth` number 0 (0…0.5) — Metres of snow that lie. A new number is a snowed-on scene from the start.<br>`begun` bool false — The engine's own: whether the fields below hold anything yet.<br>`heading` enum `clear` — The engine's own: the kind the change goes to.<br>`now_sky` vec4 [0,0,0,0] — The engine's own: how much is covered, how high the clouds are, how dark, fog per metre.<br>`now_fall` vec4 [0,0,0,0] — The engine's own: rain, snow, sand and lightning, each 0 to 1.<br>`now_wind` vec4 [0,0,0,0] — The engine's own: metres a second along X and Z, and how far the gusts have come.<br>`age` int 0 — The engine's own: ticks since it began.<br>`turn` int 0 — The engine's own: changes made by itself.<br>`until_change` number 0 — The engine's own: seconds until the next change it makes by itself. |
+| `NightLight` | A lamp that comes on at dusk and goes off at dawn: it dims the Light and the glow of the mesh on its entity by where the sun stands. | `sun_below` number 3 (-90…90) — Degrees over the horizon: with the sun lower than this the lamp comes on.<br>`fade` number 0.5 (0…90) — Degrees the sun sinks on while the lamp comes up. 0 switches it.<br>`spread` number 2 (0…90) — Each lamp up to this many degrees later than Sun Below, so that a street comes on lamp by lamp.<br>`in_storms` bool true — It comes on by day too when the Weather is a storm. |
+| `Clouds` | The clouds of the scene's sky: coverage, kind (a sheet, heaps, towers), heights, colour, drift and shadow. One per scene; a Weather brings its own over them. | `coverage` number 0.45 (0…1) — How much of the sky they cover: 0 none, 1 closed.<br>`kind` number 0.5 (0…1) — 0 is a flat sheet, 0.5 heaps, 1 towers.<br>`bottom` number 1200 (0…20000) — Metres over the ground where they begin; over a Planet's ground when there is one.<br>`top` number 3200 (0…30000) — Metres over the ground where the tallest end: more than Bottom.<br>`density` number 1 (0…10) — How thick they are to the light: 1 as clouds are, less for mist.<br>`color` color [1,1,1,1] — What they send back of the light that falls on them; white as clouds are.<br>`detail` number 0.5 (0…1) — How frayed their edges are: 0 smooth.<br>`wind` vec3 [6,0,0] (-200…200) — Metres a second they drift along X and Z. The wind of a Weather takes its place.<br>`seed` int 1 — Another number, another sky.<br>`high_clouds` number 0.25 (0…1) — Thin ice clouds far over them: 0 none.<br>`shadow` number 1 (0…1) — How dark their shadow is on the land: 0 casts none. |
+| `Team` | Whose side this is on: a team and a party by name, for the entity and everything under it. Replicated's Audience tells a thing to one of them only. | `team` string "" — Whose side this is on, by name (red), for it and everything under it. Empty is none.<br>`party` string "" — The few who play together, by name (wolves). Empty is none. |
+| `Room` | A box of the level whose replicated things are told only to the players in it, near it, or in a room it opens to. Everything outside every room is told everywhere. | `size` vec3 [5,3,5] — Half-extents of the box in metres. Never turned: the entity's rotation and scale do not count.<br>`offset` vec3 [0,0,0] — Where the box sits relative to the entity, in metres.<br>`margin` number 2 (0…1000) — A player this close outside already has what is in the room, so nothing appears as they step in, metres.<br>`opens_to` string "" — The rooms seen from this one, by entity name, comma-separated; outside is where no room is. Either of the two may say it. |
+| `SurfaceWear` | Dirt, dust, moss, snow, wetness and bare edges on its mesh or, without one, on all its children's. | `dirt` number 0 (0…1) — In hollows and joints first, and in runs down a wall. Rust, with a Dirt Color of rust.<br>`dust` number 0 (0…1) — A veil on what faces up.<br>`moss` number 0 (0…1) — In patches where water stays, never on what faces down.<br>`snow` number 0 (0…1) — On what faces up, the low places first.<br>`wetness` number 0 (0…1) — Dark and shiny; from 0.4 on water stands in puddles on what is level.<br>`edge_wear` number 0 (0…1) — Rubbed bare where the surface sticks out.<br>`dirt_color` color [0.08,0.06,0.04,1] — Linear RGB.<br>`dust_color` color [0.42,0.37,0.3,1] — Linear RGB.<br>`moss_color` color [0.06,0.1,0.02,1] — Linear RGB.<br>`snow_color` color [0.8,0.84,0.9,1] — Linear RGB.<br>`edge_color` color [0.45,0.43,0.4,1] — Linear RGB.<br>`edge_metallic` number 0 (0…1) — 1: the bare edges are metal.<br>`patch_size` number 1.5 (0.01…1000) — How wide the patches are it comes in, in metres.<br>`mask_texture` string "" — PNG or JPEG under assets/ painted over the mesh's texture layout: red dirt and dust, green moss and snow, blue water, alpha edges; black takes it away. Empty = everywhere.<br>`vertex_mask` bool false — The mesh's own vertex colours are the mask, the same four.<br>`moves` bool false — For what moves or bends: the patches stay on it, and on a character's skin. |
 <!-- /generated -->
 
 The authoritative list is `.zigame/schema/components/<Name>.json` in any opened project, or
@@ -798,8 +1014,9 @@ will draw it as rows.
 Rules: a write **replaces** the whole list (a scene file says what the table is,
 never what to append); a row's omitted keys take the row type's defaults; more
 rows than the capacity is an error naming the limit; rows past the count are
-blanked, so the bytes — and every saved file — are deterministic. Two tables
-exist today: `Reactions` (below) and `Variables.vars`.
+blanked, so the bytes — and every saved file — are deterministic. A behaviour's
+`reactions` (below), `Variables.vars` and `Screens.screens` are such tables. Lua
+writes one in the same shape: docs/SCRIPTING.md → "Rows".
 
 ### Reactions
 
@@ -824,18 +1041,21 @@ more is a script, and a script subscribes to the very same events with
 | `add_to_variable` | the variable's name | how much (default 1) |
 | `set_variable` | the variable's name | a number, `true`/`false`, or a word |
 | `play_sound` | a sound file under `assets/` | volume (default 1) |
+| `cue` | a cue's name, or the path of a sound or a prefab: seen and heard on every machine of a match ("Cues") | who it is about: empty (this entity) or `other` (the one the event names: who was hit, who came in) |
 | `show_text` | the name of an entity with a `Label` | the line to show |
 | `load_scene` | a scene file | how: empty or `replace`, `additive`, `unload`, or `swap` (load it and unload the scene this row's entity is in) — "Several scenes at once" |
-| `emit_event` | the event's name | a number carried with it |
+| `emit_event` | the event's name, at most 31 bytes: a script that listens for a longer one hears nothing (`zigame check` says so) | a number carried with it |
 | `enable` / `disable` | `Component`, or `Name/Component` | — |
 | `show_screen` | a screen in the scene's `Screens` list | — |
 | `hide_screen` | a screen's name; empty is the screen the row is on | — |
 | `toggle_screen` | a screen's name | — |
 | `quit_game` | — | — |
-| `rumble` | — (the player's controllers) | `low, high, seconds`: one number drives both motors, missing ones default to 0.5 and 0.25 s (below, "Rumble") |
+| `rumble` | — (the player's controllers) | a pattern's name, with its strength or without (`hit`, `explosion, 0.5`), or `low, high, seconds`: one number drives both motors, missing ones default to 0.5 and 0.25 s (below, "Rumble") |
 | `start_level` | a level of the start scene's `Levels`: its name, its number from 1, `next`, `current`, or empty to continue ("Levels and progression") | — |
 | `complete_level` | — (the level being played) | — |
+| `pad_light` | — (the player's controllers) | a colour and for how long, `#ff3300, 0.3`; a colour alone stays, and empty is the player's own again (below, "The light") |
 | `leave_level` | — (back to the menu) | — |
+| `enter_context` / `leave_context` | a context of the input map ("Contexts") | whose buttons, a player from 1; empty is the player who came (a trigger's visitor with a `PlayerSlot`), else this entity's, else 1 |
 
 **Which component emits which**, so a row can be written without reading any
 source: `Button` → `click` and `focus` (docs/UI.md); `Trigger`/`Checkpoint`/`Switch` → `enter`, `exit`, `stay`; `Timer` →
@@ -936,17 +1156,29 @@ The world around the scene lives in one `Environment` component (docs/RENDERING.
   fog colour equal to the horizon melts the distance into it.
 - **`shadow_quality`** is the sun's map and filter: `low` (1024², one tap), `medium`
   (2048², 3×3) or `high` (4096², 3×3).
+- **`shadow_memory`** (1.1.0) is how many megabytes of graphics memory the second pictures of kept
+  shadow maps may take: 128 by default, 0 for none. The shadows look the same with less and take more
+  time to draw (docs/RENDERING.md → "Kept shadow maps").
+- **`shadow_lights`** (1.1.0) is how many point and spot lights have a shadow at once, up to 64, the
+  most important first. 0, the default, is eight of each (docs/RENDERING.md → "More lights with shadows").
+- **`contact_shadows`** (1.1.0) is how far the fine shadows where things touch reach, in metres: 0.3
+  suits a room, 0, the default, is off (docs/RENDERING.md → "Contact shadows").
 - **`zigame check`** refuses an `hdri` sky with no file, a path that leaves the project, a
   file that is missing or is not a Radiance file (naming why: not `#?RADIANCE`, rotated,
   cut short, a broken scanline, larger than 16384 × 8192), and linear fog whose end is not
   past its start; it warns about a panorama that is not 2:1, an HDRI path set while the sky
-  is something else, exponential fog with no density, and a second `Environment`.
+  is something else, exponential fog with no density, a second `Environment`, and a
+  `FogVolume` while `air` is off. Of the weather it warns about a second `Weather`, one in a 2D
+  project, and a `NightLight` with neither a `Light` nor a mesh beside it; of the clouds, a second `Clouds`,
+  a `top` that is not over `bottom`, a 2D project, an `hdri` sky and a scene with no `Environment`.
 - **The doors:** the component is edited like any other (`set_component`, the drawer,
   `self:set` in Lua). `get_environment` / `set_environment` (MCP tools; `zigame
   environment <dir> ls | set <json-object> | preset <noon|sunset|night>`, which saves the
   default scene; the drawer's Noon / Sunset / Night buttons) read it and patch it, making it when the
-  scene has none: `set_environment` takes `{"preset": "sunset", "environment": {...fields}}`
-  — either or both, the preset first — and validates everything before anything changes.
+  scene has none: `set_environment` takes `{"preset": "sunset", "environment": {...fields},
+  "weather": {...fields}}` — any of them, the preset first — and validates everything before anything
+  changes. `weather` is the scene's `Weather` (docs/RENDERING.md → "Weather"), with doors of its own:
+  `zigame weather <dir> ls | set <kind> [--in <seconds>]` and `/weather` in the chat.
   A **sun preset** (`environment/presets.zig`) is a write, not a mode: it puts plain
   numbers into the sky, ambient, reflection and fog-colour fields and into the scene's
   first directional `Light` (turning its `Transform`, setting its colour and intensity — a
@@ -1250,6 +1482,51 @@ at the next Play.
 - An agent that spawns the fifth entity in a row with the same components gets a `next:` line
   naming the Spawner (`CheckpointReminder.noteSpawn`).
 
+## Cues
+
+**A cue is what a moment looks and sounds like**: sparks and a thud for a hit, a glow for a heal.
+It is seen and heard and changes nothing a rule reads, so it is written once, in a file of its
+own, played by name from anywhere, and told over a network in a few bytes where the effect itself
+would cost hundreds (docs/NETWORKING.md → "Cues").
+
+`cues/hit.cue.json`, every key optional:
+
+```json
+{
+  "effect": "prefabs/sparks.json", "life": 0.5, "follow": false,
+  "sound": "assets/hit.wav", "volume": 0.8, "pitch": 1, "pitch_spread": 0.1, "bus": "sfx", "flat": false,
+  "animation": "Flinch", "layer": "Upper", "trigger": "",
+  "range": 0
+}
+```
+
+| Key | |
+| --- | --- |
+| `effect` | a prefab, the project's or a package's, put at the place, turned to the surface when there is one. Only what is for the eye and the ear is kept of it: meshes, particles, trails, lights, sounds, a `Mover`, a `Label`; no body, script or camera, and no rule: what a `Mover`'s rows would start when it arrives does not start |
+| `life` | seconds until it is gone (0.05 to 600, default 2); a part with a shorter `Lifetime` goes when that ends |
+| `follow` | it rides on the entity the cue is about, and stays where it was when that is gone |
+| `sound` | a sound file, heard from the place, or everywhere alike with `flat` |
+| `volume`, `pitch`, `bus` | as in `AudioSource`; an empty bus is `sfx` |
+| `pitch_spread` | up to this much higher or lower each time (0 to 1) |
+| `animation`, `layer` | a clip the entity plays once, on that row of its `AnimationLayers`; the layer then goes back to what it played |
+| `trigger` | a trigger of the entity's `AnimationStates` machine to fire |
+| `range` | in a match: how far from a player's own character it is sent to them, in metres; 0 is everyone who has the entity |
+
+- **Play one** with a reaction row (`{"on":"hit","do":"cue","target":"hit"}`), from Lua
+  (`zigame.cue("hit", crate)`, docs/SCRIPTING.md → "Cues"), or with the `play_cue` tool, which
+  answers what was seen and heard.
+- **A lamp in an effect stands in the middle of whoever the cue is about**, and their own body hides
+  all its light while it casts shadows: give that `Light` `"cast_shadows": false`, or raise it on a
+  child of the effect. `zigame check` says so.
+- **A cue that is only one thing needs no file**: `assets/hit.wav` or `prefabs/sparks.json` in the
+  name's place is a cue of that alone.
+- An effect is made of entities of the running game with names of their own. They are never saved, and
+  Stop takes them all. One effect has 64 at most: a cue with a bigger one is not played, and says
+  so. All the effects together have 256: the oldest go to make room for a new one.
+- A change to the file is heard at the next play of it, with no restart. `zigame check` names a file
+  that does not read, an effect or a sound that is not there, an effect of too many entities, and a
+  row whose cue does not exist, in a scene and in a prefab.
+
 ## Several scenes at once
 
 A game bigger than one screen is a **persistent scene** — the player, the camera, the
@@ -1419,9 +1696,13 @@ chose:
   "levels": [
     { "scene": "scenes/level1.json", "completed": true, "best_time": 41.25, "best_score": 12 }
   ],
-  "settings": { "volume": { "music": 0.8 }, "fullscreen": true }
+  "settings": { "volume": { "music": 0.8 }, "fullscreen": true, "render_scale": 0.67, "frame_rate": 60 }
 }
 ```
+
+Progress a newer zigame wrote (a player went back to an older version of the game) stays as it is.
+The game plays on from nothing earned, what the player does then is forgotten when it closes, and
+the log says so once.
 
 - Keyed by scene file, sorted, deterministic bytes, versioned (a newer file is refused by name, a
   hand edit's slip is skipped). `rename_scene` rewrites it like a save.
@@ -1489,6 +1770,55 @@ used to leave each save invalid JSON; and a prefab (whose instances are not rewr
 `project.json` was accepted as a "scene" to rename. A path longer
 than 127 bytes is refused by `save_scene` and `rename_scene` — it used to be cut short,
 and the base scene was saved under the cut name.
+
+## Removing a file
+
+`remove_file` takes one file nothing uses any more out of the project: a screen no list has, a
+model that was tried, a script nothing runs (`src/ops/remove_file_ops.zig`).
+
+| Door | How |
+| --- | --- |
+| CLI | `zigame remove-file <dir> <path> [--json]`: one `edit:` checkpoint; exit 1 and the reason when it stays |
+| MCP | `remove_file {path}`: it asks on the approval card (the built-in Turbo policy `safe` allows it), and the turn's checkpoint holds it |
+| Chat | `/remove_file <path>`: a card, then one `edit:` checkpoint |
+
+**A file that is used stays**, and the answer says where: `assets/models/fox.glb is used by
+scenes/main.json (Fox), scripts/game.lua:12`. The scenes that are open are read as they are now.
+It is the scan of `/assets` and `zigame asset rm` (docs/ASSETS.md → "Where-used"): a file uses
+another when it names it by
+
+- its path, with or without `assets/`, in data or in a script's string;
+- a name a script puts together that fits it: `"assets/sounds/" .. name` uses every sound there, and
+  `path:gsub("%.png$", "_n.png")` every file with `_n.png` in its name;
+- a name the engine completes: a `Screens` row (`win` is `ui/win.json`), `zigame.require("util")`,
+  a play test's `t.load_snapshot("boss")`;
+- where it is beside that file: a model's textures, `@import("enemy.zig")`;
+
+and a `.blend` uses the model it exports to, because the next save would bring it back. What is
+not sure keeps the file too, such as a note that has its name: `assets/boss.glb may be used by
+notes/plan.md:3 (has its name). Change that first, or the person can delete it by hand.` The
+credits do not count, nor what a file says of itself. A README or a notice in `assets/` stays while a
+file is there that it can be about.
+
+**It cannot see every name**, and the tool's own text says so: the agent searches the scripts for
+the file's name, without its ending, before it asks. Missed is what `gsub` makes of a text on another
+line, and a module whose name comes from another file (`zigame.require(self.brain)`); the rare rest is
+in docs/ASSETS.md.
+
+**Undo brings back what the person had.** A file that is new, or changed since the last
+checkpoint, is committed alone first (`Kept <path> before removing it`), so nothing is lost. Whose
+it was decides what Undo does then: a file the person took away, or one that somebody else than the
+agent wrote (the edit trail knows, docs/HISTORY.md), comes back exactly like that; the agent's own
+work of the turn goes back with the turn, so one Undo gives the project before it. A file
+`.gitignore` leaves out, or any file of a project without Git, stays; a name in another case is the
+same file only where the disk says so (Windows, a Mac). Its import settings, the recipe it was made
+from and its own credit go with it and come back with it.
+
+**These stay whoever uses them**: a scene (`/scenes` deletes one), `tests/`, `tools/`, `saves/`,
+`packages/` (`remove_package`), `art/tripo/`, what was dug on a world (`*.edits.json`), a licence
+text, a name that starts with a dot, and what is read by its name: `project.json`, `strings.json`,
+`subtitles.json`, `credits.json`, `prompts.json`, `src/root.zig`, `AGENTS.md`, `DESIGN.md`,
+`README.md`, `CHANGELOG.md`. Nothing is removed while the game plays.
 
 ## Packages
 
@@ -1569,7 +1899,7 @@ ONE `edit:` checkpoint):
 | `listPackages` | `zigame packages [dir] ls [--json]` | `list_packages` | every package: state (ok, modified, missing, invalid, unrecorded) with the reason, version, description, url, rev, and the behaviours and prefabs it offers as the paths a scene names |
 | `addPackage` | `zigame add [dir] <url>[#rev] [--rev R]`, `zigame packages [dir] add <url>` | `add_package` (asks) | fetch at `rev` (a branch, a tag or a commit; default the repository's default branch; `url#rev` works too), read `package.json`, lay it down as `packages/<name>/`, pin `name, url, rev, hash`; refused for a name already added, a folder in the way, a URL or rev starting with `-` |
 | `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back |
-| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen or prefab names its files unless forced |
+| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced |
 
 Adding and updating fetch someone else's code, so those two MCP tools ask the person first
 (`requires_user_interaction`). Removing is a project edit the turn's checkpoint keeps, so the
@@ -1807,9 +2137,23 @@ in the game changes. Code: `src/runtime/action_map.zig` (the map, core tier),
 | `dead_zone` | 0 … just under 1. Below it an analogue source reads as nothing, and the rest of the travel is rescaled so ±1 is still reachable. A digital action bound to a trigger uses it as its threshold |
 | `invert` | negate the result — a player's "invert Y" |
 | `scale` | multiply the result |
+| `trigger`, `seconds`, `delay`, `combo` | when a digital action's buttons count: a tap, a hold, a double tap, again and again, on and off, or several in order (below, "Tap, hold and the others") |
+| `contexts` | the contexts it answers in, e.g. `["on_foot"]`; none is always (below, "Contexts") |
+| `reach`, `curve`, `round`, `mouse_scale`, `mouse_curve` | how a stick and the mouse count (below, "Sticks and the mouse") |
+| `label` | what the player's own controls page calls it: text, or an `@key` of `strings.json` |
+| `player` | `false`: no control of the player's, so that page, a touch screen and the options leave it out (below, "Which controls a player has") |
+| `held` | `true` says it is kept down while it lasts (sprint, aim), so a player may ask for one press instead (docs/CONTROLS.md → "The options"); `false` says it is not. Left out, the action's name decides |
+| `feel` | how the trigger behind it pushes back: `weapon`, `resist`, `buzz` (below, "Triggers") |
 | `description` | what it is for, shown by `zigame input ls` and the `/input` sheet |
 
-Six keys inside `input` are not actions. **`"local_players": 2`** is how many
+Each of these is written only when it is not the default, so a map that uses none of them is
+the file it always was. A key, button or axis may be a **chord**: what is held, a `+`, what is
+pressed (`"Left Ctrl+S"`, `"leftshoulder+south"`, three at most).
+
+Seven keys inside `input` are not actions, and neither are `"rumbles"` and `"lights"` (lists; below, "Rumble" and
+"The light"), `"lost_controller"` (a word) and `"drop_in"` (true or false; below, "Gamepads"). **`"contexts"`** is a list of the map's contexts (below),
+and **`"controls"`** a list of the actions a player has (below).
+**`"local_players": 2`** is how many
 people play at this machine, 1 to 8, each on their own controller (below,
 "Gamepads"); it is written only when it is not 1. **`"join_screen": false`** turns
 off the join screen such a game begins on, and **`"join_minimum": 2`** is how many
@@ -1836,11 +2180,23 @@ validates against):
 - **gamepad buttons** — `south`, `east`, `west`, `north`, `back`, `guide`,
   `start`, `leftstick`, `rightstick`, `leftshoulder`, `rightshoulder`, `dpup`,
   `dpdown`, `dpleft`, `dpright`. Position, not vendor: `south` is A on an Xbox
-  pad and Cross on a PlayStation one.
+  pad and Cross on a PlayStation one. Only some controllers have the other six, so a
+  game never needs one, but a player can put a control on them (docs/CONTROLS.md):
+  `misc1` (share, capture or mute), `touchpad` (a PlayStation controller's, pressed in) and
+  the paddles on the back, `paddle1` and `paddle3` under the right hand, `paddle2` and
+  `paddle4` under the left, which no browser reports.
 - **axes** — `leftx`, `lefty`, `rightx`, `righty`, `lefttrigger`,
-  `righttrigger`, plus the pointer's per-frame movement `mousedx` / `mousedy`.
-  SDL's `lefty` is positive **down**, which is why the default `Vertical` binds
+  `righttrigger`. SDL's `lefty` is positive **down**, which is why the default `Vertical` binds
   `-lefty`.
+- **the mouse's movement**, an axis too — `mousedx` / `mousedy`: 20 pixels in one simulation step
+  are a full deflection. What moved in a frame without a step, or with fewer than were due on a slow
+  computer, is the next one's, so the same movement turns a view as far on every screen. This is
+  `even_mouse_look`, which a game from 1.0.0 keeps off until you turn it on ("Behaviour"): there a
+  faster screen turns a view less.
+- **tilting the controller**, two axes — `gyrox` / `gyroy`: how fast it is turned to the right and
+  tilted down (1 is 180 degrees a second), for a game that is played by tilting. A game that only
+  looks around leaves them out: to look or aim by tilting is each player's own choice, `gyro.aim`
+  (docs/CONTROLS.md).
 
 **A file that declares `input` replaces the defaults.** There is no merging: the
 file is the truth, so a project cannot lose an action to a table it cannot see.
@@ -1857,6 +2213,24 @@ A project with no `input` at all gets the built-in map — twelve actions, keybo
 | `fire` | digital | Left Ctrl, left mouse | west (X / Square), right trigger |
 | `interact` | digital | E | north (Y / Triangle) |
 | `pause` | digital | Escape | start |
+
+**Which controls a player has.** Most games read a few of the twelve, and a player's own page
+must not offer the rest. `controls` names the ones this game has, the engine's or its own:
+
+```json
+"input": { "controls": ["Horizontal", "jump"] }
+```
+
+The controls page then lists Left, Right and Jump, the screen of a phone has a stick and *Jump*,
+the options leave out what only looking around hears of, and a layout for one hand has room for
+the rest (docs/CONTROLS.md). Every action still works, so no script, replay or test changes. A
+name for half of a listed axis (`left` beside `Horizontal`) keeps following it, and a game that
+looks around names `LookX` and `LookY` too. The menus' own actions and `pause` are never in the
+list. Left out, a player has every action but the ones that say `"player": false` themselves.
+`zigame input <dir> controls Horizontal jump` and `set_input_map` with `{"controls": [...]}` write
+it (`all`, or an empty list, is every action again), and an action added by either is in it. `zigame
+check` names what no action is called, a control that a scene listens to and the list leaves out,
+and, in a game on the engine's own actions without a list, the list to write.
 
 **How it reaches the game.** Hosts report only raw input — key names, mouse
 buttons, gamepad buttons, and the value of every stick, trigger and the mouse's
@@ -1880,11 +2254,89 @@ bounds a stranger's map is the file (`project.json` is read up to 1 MiB). Over t
 frame is the map's own size, so every action plays online up to 2,048 digital and 256 axis
 actions, the most one packet carries (docs/NETWORKING.md → "Input frames").
 
+**Tap, hold and the others.** A digital action is down while a button of its is. `trigger`
+makes it something else, so one button can be two actions and a double tap a dodge:
+
+```json
+"use":      { "keys": ["E"], "buttons": ["west"], "trigger": "tap" },
+"throw":    { "keys": ["E"], "buttons": ["west"], "trigger": "hold", "seconds": 0.2 },
+"roll":     { "keys": ["S"], "trigger": "double_tap" },
+"save":     { "keys": ["Left Ctrl+S"] },
+"fireball": { "combo": ["down", "down+right", "right", "punch"], "seconds": 0.3 }
+```
+
+| `trigger` | the action is down | `seconds` |
+| --- | --- | --- |
+| `press` | while a button is (the default) | — |
+| `tap` | for one frame, as a button that was down no longer than `seconds` is let go | 0.2 |
+| `hold` | once a button has been down longer than `seconds`, until it is let go | 0.4 |
+| `double_tap` | from the second of two presses within `seconds`, while it is held | 0.3 |
+| `repeat` | for one frame at the press, again after `delay` (0.4), then every `seconds` | 0.1 |
+| `toggle` | from one press to the next | — |
+| `combo` | once the actions of `combo` were pressed in order, no more than `seconds` between two, while the last is held | 0.4 |
+
+A tap and a hold of one button with the same `seconds` are never both and never neither. A combo's
+steps are names of other actions, up to 8 (never another combo): `down+right` is two at once and
+`-Horizontal` an axis action pushed to its other end; a wrong press in between does not spoil it,
+a late one does. **A chord** begins with its last input pressed while the others are held, and has
+that press to itself: Ctrl+S is not also S. Times are counted in stepped frames (60 a second), so
+a play test and a replay count the same ones. `inject_input` with the name of an action that takes
+time sets the action itself, whatever keys are behind it.
+
+**Contexts.** Different buttons for different things the player does: Space jumps on foot and is
+the horn while driving a car.
+
+```json
+"input": {
+  "contexts": [ { "name": "on_foot", "on": true },
+                { "name": "driving", "priority": 1, "alone": true } ],
+  "jump": { "keys": ["Space"], "buttons": ["south"], "contexts": ["on_foot"] },
+  "horn": { "keys": ["Space"], "buttons": ["south"], "contexts": ["driving"] }
+}
+```
+
+| key | what it is |
+| --- | --- |
+| `name` | up to 16 contexts, each a name of one word |
+| `priority` | −100 … 100, 0 by default. A button two contexts bind goes to the higher one that is on, and only to it; the same priority shares it. An action in no context has priority 0 |
+| `on` | on when play starts |
+| `alone` | while it is on, every context of a lower priority is off |
+| `menus` | on by itself while a screen has the input, and only then; its actions still answer there |
+
+An action of a context that is off reads as up (an axis as 0). The game turns contexts on and off
+with an **`InputContext`** component on anything that belongs to the player (`{"on": "driving"}`: in a
+car's prefab it comes and goes with the car), with the reactions `enter_context` and `leave_context`
+(a trigger zone's `player_entered` row, no script), or with `zigame.input.enter_context("driving")`
+(docs/SCRIPTING.md → "Input"). They are part of the world, so a save, a rewind and every machine of
+a match have them, and Stop puts them back. **A button that is down while its context comes on waits
+to be let go**: the E that got into the car does not get out of it. A stick goes on. The menus' own
+`ui_` actions and `pause` are never taken by a context.
+
+**Why one does not come.** While the game runs, the `player_settings` tool answers with `now`: the
+contexts that are on, and what each action that is not at rest is doing at this frame, in words:
+`throw: held 0.20 of 0.30 s`, `roll: one tap, 0.12 s left for the second`, `fireball: step 2 of 4
+done, 0.25 s left for the next`, `jump: pressed, but a higher context has that button`, `Horizontal:
+-0.71`. `inject_input` with the raw key, `step`, and look again.
+
+**Sticks and the mouse.** What a stick reads goes through, in this order: the dead zone; `reach`,
+the raw reading that already counts as all the way (0.1 … 1, for a stick that never gets to its
+end); `curve`, the power it is raised to (1 is straight, 2 is fine near the middle and quick at the
+edge, 0.2 … 5); then `scale` and `invert`. With `"round": true` the first three work on how far the
+stick is pushed, whichever way, so a small push up is not lost while walking right. The mouse has no
+dead zone: `mouse_scale` (up to 20) and `mouse_curve` are its own.
+
+`zigame check` names a trigger, a time or a curve that cannot be, a combo of an action that is not
+there or is a combo itself, a chord with a name nobody reports, an action, a row or an `InputContext`
+that names a context the map has not, and a context nothing ever turns on.
+
 **Reading and writing it.** `zigame input <dir> ls [--json]` prints every action
 with its bindings and `zigame input <dir> set <action> [--keys …]
 [--negative-keys …] [--mouse …] [--buttons …] [--negative-buttons …] [--axes …]
-[--kind digital|axis] [--dead-zone F] [--invert] [--scale F]` rebinds one
-(`rm <action>` deletes it); the ops are `get_input_map` / `set_input_map` and the
+[--kind digital|axis] [--dead-zone F] [--invert] [--scale F]
+['{"trigger":"hold","contexts":["on_foot"]}']` rebinds one, the rest of its row as JSON
+(`rm <action>` deletes it); `zigame input <dir> context <name> [priority=N] [on] [alone]
+[menus]` writes a context (`set_input_map` with `{"context": {"name": "driving", "priority": 1}}`),
+and `context <name> rm` deletes one no action is in; the ops are `get_input_map` / `set_input_map` and the
 MCP tools have the same names. Each list **replaces** that source's bindings and
 leaves the others alone, so "jump is also the A button" is one call. Writing
 rewrites the WHOLE map into `project.json` — half a map in the file would
@@ -1914,7 +2366,7 @@ player 1**, and the controllers are dealt in the order they were plugged in:
 | a controller for everyone | the first is player 1, the second player 2; one too many is nobody's |
 | fewer controllers than players | the keyboard is player 1 and the controllers are players 2, 3 …: keyboard against controller |
 | one more plugged in | until somebody presses something, they are all dealt again; after that it takes the place of one that left, else the lowest player from 2 up with none, else player 1 |
-| one pulled out and put back | it is the player it was. The game hears `controller_left` and `controller_joined` (`event.value` is the controller's number), so it can pause |
+| one pulled out and put back | it is the player it was. The game hears `controller_left` and `controller_joined` (`event.value` is the controller's number); to have it wait for its player, see "A controller that is gone" below |
 
 Each player's input is that player's slot: `zigame.input.player(2)`, a
 `PlayerSlot`, a `Fighter` with `player` 2 (docs/NETWORKING.md → "Players"). Either
@@ -2000,6 +2452,42 @@ with no key or no join key, a join action no action is called, and hands in a ga
 without a seat, and `zigame.input.seats()` gives a hand's seat its `hand` (its place in
 the list, from 1).
 
+**A controller that is gone.** `"lost_controller": "pause"` in
+`input` has the game wait when the controller of somebody who plays goes away: its battery is
+empty, or its cable came out. A screen comes up in the game's own theme, the world stands still
+behind it, and it says whose controller it is and what to do ("Player 2's controller is gone.
+Plug it in, switch it on, or take another one."). The same one back is that player's again, and
+so is a new one that is plugged in; one that was there and drives nobody takes the place with a
+join button (A, Start). The screen then says it is back, and waits for somebody to press **Go
+on** with any controller, a key or the mouse; pressed while it is still gone, they play on without
+it and are not asked again. For the first half second a press is no answer: it was meant for the
+game.
+
+It has to be the controller they **play with** (`src/ops/lost_pad_ops.zig`): the one they used
+last, and the last thing they touched. One that falls asleep on the table, or that they put down for the keyboard, stops
+nothing. The default is `"go_on"`, as it always was, and in a network match a game never waits,
+because the others do not. A recording holds which controller was in whose hands (`"in_use":
+true` on its row), so a replay waits on the same frames. `zigame input <dir> lost_controller
+pause` writes it. The screen, its words and how a game shows its own: docs/UI.md → "The screen of
+a lost controller".
+
+**Joining during play** (`"drop_in"`). A game for two or more that people come to and leave as
+it runs has `"input": { "local_players": 4, "drop_in": true }`. It begins with player 1 alone, and
+no join screen comes up by itself:
+
+| | |
+| --- | --- |
+| the first thing anybody touches | is player 1's: the keyboard, or the controller that was pressed. That press is the game's already |
+| a join button on another device (A, Start, Enter, Space, or the game's own `join_actions`) | makes it the next player's: the place of a controller that left, else the lowest free one. The press itself reaches nobody. A click joins nobody, because the pointer is player 1's |
+| `zigame.input.leave(player)`, from a pause menu's "Leave" | gives that player's place up; a join button on their device takes one again |
+| a controller that goes | its player has left, until it is back; with `"lost_controller": "pause"` the game waits first, and they have left when somebody goes on without them |
+
+The game hears **`player_joined`** and **`player_left`** (`event.value` is the player's number, from
+1), which is where it makes their hero and takes it away. Who is there now is
+`zigame.input.seats()`. A recording holds every place taken and given up. In a play test
+`t.join_press(0)` is the keyboard's press and `t.join_press(1)` the first controller's: the first
+of them is player 1.
+
 The doors to whose is whose are one op, `controllers`: the `/input` sheet's
 Controllers card (a click gives a controller to the next player, and another sets
 how many play), the `controllers` MCP tool and `/controllers`
@@ -2032,24 +2520,61 @@ stayed held when it came back and the character kept walking
 ### Rumble
 
 A controller's motors are **output**: a hit that shakes the pad, a pickup that
-buzzes it. One request is two motor strengths and a duration —
+buzzes it. The easy way is a **pattern** by its name, a few beats that already
+feel like something:
+
+| Pattern | |
+| --- | --- |
+| `tap` | a light tick: a menu, a coin |
+| `bump` | a soft knock: a landing, a door |
+| `hit` | a blow that lands |
+| `hurt` | a blow the player takes |
+| `shot` | a gun's kick, in the right trigger too |
+| `explosion` | a blast that rolls away |
+| `heartbeat` | two soft thumps |
+| `rattle` | a shake: gravel, a loose engine |
+| `quake` | the ground moves |
+| `win` | three rising ticks |
+| `lose` | a long fall |
+
+A project adds its own, up to 16, in `project.json`:
+
+```json
+"input": { "rumbles": [
+  { "name": "cannon", "beats": [[1, 0.6, 0.15], [0, 0, 0.05], [0.4, 0.1, 0.3]] }
+] }
+```
+
+A beat is `[low, high, seconds]`, or `[low, high, seconds, left, right]` where the
+triggers are to shake too; two zeros are a pause, and there are up to 12, of up to 2
+seconds each. One with a name of the engine's takes its place. `zigame input <dir>
+rumble cannon 1,0.6,0.15 0,0,0.05 0.4,0.1,0.3` and `set_input_map` with `rumble` write
+the same.
+
+One request is a pattern and how much of it, or the motors themselves:
 
 | | |
 | --- | --- |
+| `pattern` | the name of one; the next three are then its own |
+| `strength` | how much of the pattern, 0 … 1 (1 when it does not say) |
 | `low` | the heavy, low-frequency motor (the left grip on most pads), 0 … 1 |
 | `high` | the light, high-frequency motor (the right grip), 0 … 1 |
-| `seconds` | how long, 0 … 10; 0 (or both motors at 0) stops a rumble |
+| `seconds` | how long, 0 … 10; 0 (or every motor at 0) stops a rumble |
+| `left`, `right` | the small motors in the triggers, 0 … 1; a controller without them leaves them out |
 | `player` | whose controllers; omitted is **player 1**, which in a one-player game is every connected controller |
 | `pad` | one controller instead, by the number the `/input` sheet and `controllers` list it under |
+
+A new rumble ends the one the same hands still feel. Each player turns it down or off
+for themselves (`pad.rumble`, docs/CONTROLS.md), which the trace below does not see.
 
 — and every door to it is one function (`Session.requestRumble`):
 
 | Door | How |
 | --- | --- |
-| a reaction row | `{ "on": "hit", "do": "rumble", "value": "0.8, 0.4, 0.3" }` — `value` is `low, high, seconds` in the Lua call's order: `"0.6"` is both motors at 0.6, `""` is 0.5 / 0.5 for 0.25 s. The row rumbles player 1; with two local players, the one who drives its entity (`Fighter.player`, `PlayerSlot`). `target` is unused. It works on a screen's Button too (docs/UI.md), where the trace row carries the widget's name and no entity id |
-| a script | `zigame.input.rumble(low, high, seconds [, pad])`, `zigame.input.player(2).rumble(low, high, seconds)` (docs/SCRIPTING.md → "Input") |
-| the agent | the `rumble` MCP tool — `{low, high, seconds, player, pad}`; it answers how many controllers the host has and how many took it |
-| a person | the `/input` sheet's **Test rumble** button beside each controller, and `zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] [--pad N] [--json]` — opens this machine's controllers, sends one rumble through the op and waits it out; exit 1 when nothing took it |
+| a reaction row | `{ "on": "hit", "do": "rumble", "value": "hit" }`, `"value": "explosion, 0.5"`, or the motors: `"value": "0.8, 0.4, 0.3"` is `low, high, seconds` in the Lua call's order (then `left, right`), `"0.6"` is both motors at 0.6, `""` is 0.5 / 0.5 for 0.25 s. The row rumbles player 1; with two local players, the one who drives its entity (`Fighter.player`, `PlayerSlot`). `target` is unused. It works on a screen's Button too (docs/UI.md), where the trace row carries the widget's name and no entity id |
+| a script | `zigame.input.rumble("hit" [, strength [, pad]])`, `zigame.input.rumble(low, high, seconds [, pad])`, `zigame.input.player(2).rumble("hit")`, or a table that says any of it (docs/SCRIPTING.md → "Input") |
+| the agent | the `rumble` MCP tool — `{pattern, strength}` or `{low, high, seconds, left, right}`, with `player` or `pad`; it answers how many controllers the host has and how many took it |
+| a person | the `/input` sheet's **Test rumble** button beside each controller, and `zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--player N] [--pad N] [--json]` — opens this machine's controllers, sends one rumble through the op and waits it out; exit 1 when nothing took it |
 
 **Every request is a `rumble` row in the event trace** — the values, the pad,
 who asked (`reaction`, `script` or `op`), and `muted` — on the frame it was asked
@@ -2067,8 +2592,9 @@ shaking; `run_tests` and `bench` never reach the person's pad at all.
 
 A host hands its controllers to the session (`Session.setHaptics`): the editor
 and a windowed `zigame run` hand over their SDL pads (`runtime/sdl_keys.hapticsDevice`,
-`SDL_RumbleGamepad` in `platform/gamepad.zig`), re-reading the device list each
-time they are asked, so a pad plugged in a moment ago is found; a headless run,
+`SDL_RumbleGamepad` and `SDL_RumbleGamepadTriggers` in `platform/gamepad.zig`), re-reading the device list each
+time they are asked, so a pad plugged in a moment ago is found; the browser build hands over the
+page's, whose motors a browser reaches or not (docs/WEB.md → "The ABI"); a headless run,
 a test and the MCP stub hand over nothing and every request is recorded and sent
 nowhere.
 
@@ -2080,8 +2606,68 @@ process has no game running; that is a reaction row or a script inside the
 editor or `zigame run`, checked with `zigame events <dir> --kind rumble` after a
 run, and the agent's `rumble` tool against the live editor. `"input": { "haptics": false }` mutes a whole project the same way —
 the rows are still written, with `"muted": true`. `zigame check` refuses a
-`rumble` row whose value is not up to three numbers in range, with the same
-sentence the op and a script error use.
+`rumble` row whose value is no pattern the project or the engine has and no numbers in
+range, with the same sentence the op and a script error use.
+
+### Triggers
+
+An action can say how the trigger behind it pushes back:
+
+```json
+"input": {
+  "fire":  { "axes": ["righttrigger"], "dead_zone": 0.5, "feel": "weapon" },
+  "brake": { "axes": ["lefttrigger"], "dead_zone": 0.2, "contexts": ["driving"],
+             "feel": { "kind": "resist", "from": 0.1, "strength": 1 } }
+}
+```
+
+| `feel` | |
+| --- | --- |
+| `resist` | heavier from `from` on: a brake, a bow |
+| `weapon` | a wall at `from` that gives way at `to`: a gun |
+| `buzz` | it shakes under the finger from `from` on, `hertz` times a second: a drill |
+| `none` | like any trigger; the same as leaving it out |
+
+`from`, `to` and `strength` are 0 … 1 (0.3, 0.6 and 0.8 when it does not say) and `hertz` is
+1 … 200 (30). The trigger is whichever one the player has behind that action, so a changed
+control takes its feel along, and an action on no trigger is felt by nobody. An action feels
+only while it counts: the brake above is stiff in the car, not on foot, and no trigger pushes
+back while a menu has the input. Of two actions on one trigger, the one whose context has the
+higher priority is felt.
+
+A DualSense has a motor that holds the trigger back, over USB and Bluetooth. A controller with
+a small motor in each trigger gets the nearest thing, a tick or a shake; any other does nothing,
+and no game is told which it was. `zigame input <dir> set fire '{"feel": "weapon"}'` and
+`set_input_map` write it; `zigame.input.feel("fire", "buzz", { hertz = 12 })` changes it while
+the game runs, and `zigame.input.feel("fire")` puts back what the project says. A player turns
+it off with `pad.triggers` (docs/CONTROLS.md); `"haptics": false` turns it off for everybody.
+
+### The light
+
+Some controllers have a coloured light. `"lights"` gives each player's one, in their order,
+which is also how two people see whose is whose:
+
+```json
+"input": { "local_players": 2, "lights": ["#2b7bff", "#ff4030"] }
+```
+
+`zigame input <dir> lights 2b7bff ff4030` and `set_input_map` with `lights` write it. A game
+changes it as it goes: red for a moment as the player is hurt, green while they hold the key.
+
+| Door | How |
+| --- | --- |
+| a reaction row | `{ "on": "hit", "do": "pad_light", "value": "#ff3300, 0.3" }` is a flash of 0.3 s, `"value": "#20c060"` stays until another, and an empty value is the player's own again. Whose controller it is goes as for `rumble` |
+| a script | `zigame.input.light("#ff3300", 0.3)`, `zigame.input.light("#20c060")`, `zigame.input.light()`, and the same on `zigame.input.player(2)` |
+
+A flash is up to 60 seconds and goes back to what was there. The light is the player's own
+wish too: `pad.light` off keeps it dark, and `flash` weakens a flash like every other one
+(docs/CONTROLS.md). With several people at one machine a controller's small player lights show
+its seat. Stop gives every controller back the light it had.
+
+**Both are output, like a rumble**: no part of the world, and no script is told whether a
+controller took it. The event trace has a **`pad`** row for each light that was asked for and
+each time a player's triggers change, with a controller there or not: `zigame events . --kind
+pad` (docs/TESTING.md → "Rumble").
 
 ### Touch controls
 
@@ -2109,7 +2695,9 @@ game (docs/WEB.md → "Touch controls"). Which ones is the game's to say, in `pr
 Each button presses an **action**, so the page sends what the input map binds to it: its
 gamepad button (`south` … `dpright`, `start`) on the page's virtual pad, else its trigger
 pulled all the way, else its key. A game needs no touch code, and a rebinding is felt on a
-phone too. An action bound only to the mouse or a stick cannot be a button.
+phone too. An action bound only to the mouse or a stick cannot be a button. How large and how
+clear the controls are, and on which side the stick is, each player says for themselves
+(docs/CONTROLS.md → "The options").
 
 **Without `web.touch`** the layout comes from the input map (`project/touch_layout.zig` →
 `derive`): the stick is the left stick when a game action reads `leftx`/`lefty` (else the
@@ -2118,7 +2706,8 @@ the left stick the menus' `ui_` actions read); every other digital action a cont
 press is a button, in the map's order — one bound to `start`, `back`, `guide` or Escape
 goes to the top row, and the movement ones (named after a direction, or bound only to the
 d-pad or the left stick) and the `ui_` ones are the stick's. The built-in map therefore
-gives every template a stick and **Jump, Fire, Interact**, with **Pause** at the top.
+gives a stick and **Jump, Fire, Interact**, with **Pause** at the top, and a game that names
+its `controls` ("Which controls a player has") a button for those alone.
 
 The reader is lenient like the input map's: a part it cannot use (a stick it does not
 know, an action the map does not have, a seventh button) is skipped and that part's
@@ -2136,8 +2725,9 @@ lives).
 ```json
 {
   "zigame_save": 1,
-  "engine": "1.0.0",
+  "engine": "1.1.0",
   "project": "My Game",
+  "version": "1.2.0",
   "scene": "scenes/main.json",
   "playtime": 91.4,
   "variables": { "vars": [ { "name": "coins", "number": 7, "…": "…" } ] },
@@ -2175,7 +2765,9 @@ lives).
   `load_game` switches back to that scene (preserving `.playing` state) and restores
   simulation `elapsed` time and physics state. Every entity in the document is matched
   first by live id (if unclaimed and its `Persist.key` is the row's, so no key matches only
-  no key: an entity that took a destroyed one's id is not that entity), falling back to a
+  no key: an entity that took a destroyed one's id is not that entity; this is
+  `strict_save_keys`, which a game from 1.0.0 keeps off until you turn it on, "Behaviour"),
+  falling back to a
   unique `Persist.key` match (never overwriting unrelated non-`Persist` entities), or
   created at its id, or at an id no entity has had when that one is taken; every row's
   entity comes back an active `Persist` carrying the row's `key`, whatever the row's
@@ -2183,20 +2775,36 @@ lives).
   save), so the next load matches the entity the same way; parent-child hierarchy links
   are restored in a second pass after all entities exist; a
   `Persist` entity the save does **not** mention is destroyed, because it did not exist when
-  the player saved. An entity marked `Persist.active = false` is out of both halves — the
-  file and the sweep. Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
+  the player saved. A game variable it does not mention has the value the scene starts with,
+  because the game gained it since (`keep_new_variables`, off for a game from 1.0.0). An entity marked
+  `Persist.active = false` is out of both halves — the file and the sweep.
+  Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
   sections persist JSON-serializable Lua `self.state`, live voxel edits, and crowd rows when
   present (omitted when empty for byte-exact compatibility). Crowd rows come back under the
   id the load gave each crowd entity, and a `"crowds"` blob that fails any check restores no
-  crowd at all (`Crowds.restoreMapped`). Calling `zigame.save.read(slot)`
+  crowd at all (`Crowds.restoreMapped`). In a scene with a `FloatingOrigin`, `"origin"` says what
+  the positions are counted from (`x`, `y`, `z` in cells of `cell` metres), and a load moves the
+  world's origin there first (`saves_follow_origin`, off for a game from 1.0.0; docs/PROCGEN.md →
+  "The floating origin"). Calling `zigame.save.read(slot)`
   from Lua defers the load until right after the script update step so scripts never mutate
   their own live state mid-callback.
-- **Versioned, with a migration hook.** `zigame_save` is the document version;
-  `save.migrate` brings an older document forward before anything is applied and
-  a newer one is refused by name. Adding a field is not a migration (unknown
-  keys are ignored and a missing one takes its default); a field whose meaning
-  changed is. A component this build does not have is skipped with one warning,
-  so an older engine still loads a newer game's save.
+- **It opens in every later version.** `zigame_save` is the file's number: an
+  older one is brought forward in memory before anything is applied, and a newer
+  one is refused in words and never saved over ("Every file's number"). A component or a field that
+  was renamed is read by its old name ("When a name changes"). A component this
+  build does not have is skipped with one warning, so an older engine still loads
+  a newer game's save.
+- **The game's own data is the game's to bring forward.** `version` is the
+  game's own `version` in `project.json` when it was saved (left out when it has
+  none), and `zigame.save.on_load(fn)` tells a script what the save said once it
+  is loaded: its `coins` that are `gold` now, an item that became two
+  (docs/SCRIPTING.md → "Saving the game").
+- **A number past its field's range is held to it.** What a running game wrote is
+  read back as near as the field can hold it, and costs nothing else of its
+  component (a looping clip's clock passes `Animator.time`'s hour, and falls below
+  0 when it plays backwards); a snapshot, and an entity a host sends, are read the
+  same way. A scene file, which a person writes, is refused with the reason
+  (`serialization.Diag.hold_range`).
 - **A stranger's save is refused, never crashed on.** A file nested deeper than
   64 arrays and objects is not a save (`util/json_depth.zig`; a script's state
   stops at 32 tables): std's JSON writer, which writes `script_states` back
@@ -2228,6 +2836,51 @@ keyboard and gamepad — docs/UI.md → "Saved games: the slot picker". It reads
 two game templates ship one (Continue and a list of three on the title, Save on the
 pause menu); the top-down game persists its pickups (the `coins` variable comes with
 every save), the platformer its player.
+
+## Sample saves
+
+Once people play a game, their saves have to open in every later version of it. Loading goes on
+past what it has no place for, because half a saved game is worth more to a player than none, and
+says so only in the log. So keep a few of the players' saves in the project, and let zigame say
+what each one loses before a player finds out:
+
+```bash
+zigame saves <dir>                         # the saved games of the project
+zigame saves <dir> keep slot1 --name v1    # copy one to tests/saves/v1.json; `progress` keeps the player's progress
+zigame saves <dir> check                   # load every sample as a player's game does; exit 1 when one loses something
+```
+
+A **check** starts the game at its start scene, loads the sample as Continue would, and compares
+what the game would save then with what the sample said. It names each value that is gone or
+different and, where the loader knows, why. Then the scripts bring the save forward
+(`zigame.save.on_load`) and the game plays ten frames; a script that fails there is named too.
+
+```
+tests/saves/v1.json: a saved game of scenes/main.json, 12 entities, by zigame 1.1.0 (the game's 1.2.0)
+  lost: Hero: Health: Health has no field "armor", so none of it is read
+  lost: Enemy and 2 more: Weather: the game has no such component
+  lost: Guard: a load takes the scene's own away and makes a new one, without Spear, which is under it in the scene: its key was "guard" and is "guard-1" now
+  taken away, as the player used it up or the game has gained it since: Coin, Lantern
+```
+
+A save finds an entity of the scene by its `Persist` key, or by its id when it has none. So a key
+you rename, or an entity with no key that you make again, is one that old saves no longer find: the
+scene's own is destroyed, a new one is made from the save, and what the scene has under it stays
+behind. Give it its old key or id back. An entity you take the `Persist` from stays in the scene, and
+a load makes a second one beside it from the save.
+
+The check can't be certain where neither has a key and nothing is under it, because a thing the
+player picked up and dropped again looks the same. Then it says so in the last line, `Key (the save
+makes one of its own)`, and counts no loss.
+
+- **`zigame upgrade` does the same** with the new version, before you take it, and the report says
+  what each sample loses there. What the old version lost of it too is only a note.
+- **Nothing of yours is touched.** What the game saves during a check goes to a folder of its own,
+  deleted after it, and its progress nowhere.
+- The tools are `keep_save`, which asks the person, and `check_saves`. A call checks 64 samples at
+  most.
+- A sample is a player's file. Take out what is personal before you commit one: a name they typed,
+  a chat, anything a script kept in `self.state`. A packaged game never carries `tests/saves/`.
 
 ## Per-user files (outside any project)
 
@@ -2430,8 +3083,8 @@ were cut from a sheet (`front.png`, `left.png`, `back.png`, `right.png`), the do
   any project path: through `Project.resolve`, so a file naming a path outside the project
   is refused. A stranger's `job.json` is hostile: its `task_id` is checked before it goes
   into a URL.
-- `tripo_import` takes `cleaned` when it is set, else `model`; an FBX `model` needs
-  `tripo_clean` first.
+- `tripo_import` takes `cleaned` when it is set, else `model`; an FBX `model` becomes a
+  `.glb` on its way in.
 - `terms` starts as a note; the person writes there what their Tripo plan allows, and
   `tripo_import` carries it into `credits.json` as the asset's attribution.
 
@@ -2443,8 +3096,8 @@ budget <credits>`); no tool can.
 
 The engine watches the project while a `Session` is open (the editor, `zigame mcp`,
 `zigame run`): `src/project/watcher.zig` is a portable **polling** watcher — a thread
-rescans `scenes/`, `prefabs/`, `assets/`, `scripts/`, `src/`, `packages/`, `tools/`, `art/` and
-`ui/`, and the project's own `project.json` and `strings.json` at the root
+rescans `scenes/`, `prefabs/`, `cues/`, `assets/`, `scripts/`, `src/`, `packages/`, `tools/`, `art/`
+and `ui/`, and the project's own `project.json`, `strings.json` and `subtitles.json` at the root
 (`watcher.project_root_files`), every 50 ms (or ten times what a
 scan costs, whichever is longer, so a big project's walk stays under a tenth of a core)
 comparing each file's mtime and size, and the owner thread drains its changes in
@@ -2483,11 +3136,14 @@ follows. The rules, each covered by a test in `watcher_tests.zig` / `ops_tests.z
   still reported. A write announced before the scan reported the last confirmed one keeps
   that signature beside its arm, so the late report of the first does not use up the arm
   of the second (`merge_lane` saves the scene, then git writes the merge: on Windows the
-  merge came back as an edit and the reload lost what the person changed meanwhile). An
-  arm that is never confirmed expires after 40 scans (two seconds), so a write that never
-  happened cannot hide a later edit by the user. A batch the engine writes **and applies
-  itself** (a merge) uses `Watcher.settleFiles(paths)` once it is on disk: each file is
-  known as it is, and nothing queued or armed for it is left.
+  merge came back as an edit and the reload lost what the person changed meanwhile). A write
+  confirmed while a scan is under way is later than all that scan can report, so that report
+  is dropped and the next scan judges the file (an agent dug fifteen times, each dig a save:
+  the scene was loaded again and Play stopped). An arm that is never confirmed
+  expires after 40 scans (two seconds), so a write that never happened cannot hide a later
+  edit by the user. A batch the engine writes **and applies itself** (a merge) uses
+  `Watcher.settleFiles(paths)` once it is on disk: each file is known as it is, and nothing
+  queued or armed for it is left.
 - **A prefab** (`prefabs/*.json`) modified on disk rebuilds every instance in the live world
   that uses it, directly or through a nested prefab, **in place**: its entities keep their
   ids (so the selection and every reference survive) and each instance keeps its overrides —
@@ -2534,6 +3190,9 @@ follows. The rules, each covered by a test in `watcher_tests.zig` / `ops_tests.z
   (docs/UI.md → "The strings table"); a file that is not a flat object is one
   `strings.json:<line>: error: …` line and the old lines stay; a deleted one empties the table.
   `set_string`'s own write is announced like the manifest's.
+- **`subtitles.json`** gives the sounds their new words from the next time each is played
+  (docs/AUDIO.md → "Subtitles"); a file that does not load is one line of warning and the old words
+  stay, a deleted one leaves the sounds without.
 - **A screen** (`ui/<name>.json`): every shown screen loaded from it rebuilds and stays up, a
   screen that is not up reads it when next shown (docs/UI.md → "A screen file edited while it
   is up").
@@ -2633,7 +3292,7 @@ fn wobble(ctx: *zigame.Context) void {
 | --- | --- |
 | `describe(T, .{ .name, .category, .description }, &fields)` | a component: the storage conventions and the comptime checks of the engine's own `component_meta.describe` ("Adding a component") — `f32`/`f64`, 8–64-bit ints, `bool`, `zigame.Vec` for vectors and colours, `[N]u8` + a `u8` length for strings, `enum(u8)` with tags `0..n-1`, `zigame.Entity`. A descriptor naming a field that does not exist, or of the wrong type, is a compile error. Row tables are not in ABI 1 |
 | `system("name", fn)` | a system: `fn (ctx: *zigame.Context) void` or `!void`, run in the order `systems` lists them |
-| `ctx.query(T)` / `ctx.get(entity, T)` | the entities carrying one of this library's components (or `zigame.Transform`), and one entity's component to read and write in place |
+| `ctx.query(T)` / `ctx.get(entity, T)` | the entities carrying one of this library's components (or `zigame.Transform`), and one entity's component to read and write in place, during this call: ask again next frame, since a write through a pointer that was kept is not heard and the picture stays as it was |
 | `ctx.has(entity, "Name")` | whether it carries any component, built-in or native |
 | `ctx.dt()`, `ctx.frame()`, `ctx.time()` | the fixed step (1/60 s), frames and seconds since Play |
 | `ctx.emit("name", entity, number)` | a named event on the behaviour bus, as a script's `zigame.emit` (reaction rows answer it next frame) |
@@ -2687,8 +3346,13 @@ the entities that had it, and the log says so. Entity ids, names, parents and ev
 built-in component are untouched. While playing, the play snapshot is carried the same way,
 so Stop restores the scene in the new layout. **The scene FILE is not rewritten**: after
 dropping a field or a component, save the scene (a checkpoint does), or the next load
-refuses the file with the name of what it no longer knows — exactly as `check` says. A
-native component may not take a built-in's name.
+refuses the file with the name of what it no longer knows — exactly as `check` says.
+
+**Your component keeps its name.** A later zigame may have a built-in called as yours is: a `Team`, a `Room`.
+Yours wins: the scenes, the saves, the scripts and the schema mean your own, as before, and
+the built-in is out of reach in this project. `zigame check` says so in a line; to use both, rename yours in `src/` and
+wherever it is written. Only the names zigame 1.0.0 had (`Transform`, `Health`, …) are taken: a component of
+yours called like one of those is refused.
 
 **A panic is not a crash.** The library is built with safety checks on and its panic
 handler returns to the engine: a system that panics (an index out of bounds, an overflow,
@@ -2777,9 +3441,25 @@ when a step needs it. The components are described in **`.zigame/components/<cat
 one file per drawer category (`agent_files.component_paths`, `writeComponentsFile`); the
 guide lists each category's file and its components and describes none. The MCP tools are
 not listed: the server's tool list carries each with its description and schema.
-**The guide's first instruction is to ask `how_to` before reading**:
- it answers a question in a few lines
-and names the lines of the files that say more, so a guide is opened only there.
+**The guide's first instruction is to ask `how_to` before reading**: it answers a question in a
+few lines and names the lines of the files that say more, so a guide is opened only there.
+**A person's question about zigame itself is answered there too** ("can I sell my game", "photo to
+3d", "where are the settings"), from one list of what zigame can do (`src/project/features.zig`)
+and the facts beside it (`facts.zig`): what it is, where to click, what it needs, and whether this
+computer has that (git, Blender, a Tripo key, a certificate; never the key). "What can it do" answers
+with the areas and the best of each, "it does not work" with how to find out what is wrong, and what to
+do when it is zigame itself. A test asks hundreds of questions in people's own words and wants
+the right row among the first three answers (`src/knowhow/asked.zig`). `/help <words>` in the chat and
+`zigame features <words>` in a terminal give a person the same answers without an agent
+(`src/knowhow/help.zig`), and docs/FEATURES.md is the whole list as a page (`zigame docs features`
+writes it; a test holds it to the list). **In the editor an answer comes with links** for the
+agent's reply, `[Connect Tripo](zigame:show/tripo)`: a click shows the person the place, with the
+control marked. Only the list's own names open anything (`features.show_link`, `Session.links_open`).
+**A connection the person lacks is offered once** (Tripo, Blender, itch.io, a certificate): when it
+would do the job better, in one sentence with what it costs, and the work goes on without it. The
+answer is a line under "Decisions" in the project's `DESIGN.md`, `- Tripo: no` (or `offered`, or
+`yes`; `src/project/offers.zig`). It is the person's to read and to change, it goes with the
+project, and `how_to` repeats it beside whatever needs the connection, so a later session knows it.
 The recipes themselves are files, **`.zigame/recipes/<key>.md`** — one per recipe, written
 beside the guide (like `.zigame/SCRIPTING.md`). The guide names each file with its title and
 one line on when to read it (`Recipe.when`) and tells the agent to read the one recipe a step
@@ -2847,7 +3527,7 @@ field or a template id change fails a test:
 - `project/agent_recipes_tests.zig`: every tool a recipe names is in `api.tools` and none
   is in `forbidden_tool_names`; every example's arguments carry the tool schema's required
   keys, no key it does not list and only values its enums allow; every component in a
-  `set_component` or `spawn`, and `set_environment`'s `environment` fields, are applied
+  `set_component` or `spawn`, and `set_environment`'s `environment` and `weather` fields, are applied
   through the registry (a renamed field fails);
   every file an example writes loads as a scene; every command line parses with
   `cli_args.parse`; `events` kinds and injected actions exist; the real-game recipe names
@@ -2963,7 +3643,8 @@ next one carries the files). A read-only project (a packaged game) answers
 
 **The budget.** The guide is read on every turn and must go in one `Read`, so its size is
 pinned: 16 KiB for the file (`agent_guide_tests.guide_budget_bytes`, about 5,600 tokens) and
-8 KiB for each component file and fighting file (`topic_budget_bytes`). It was 60 KiB until 2026-12-05, when
+12 KiB for each component file and fighting file (`topic_budget_bytes`; 8 until the weather joined the
+rendering file). It was 60 KiB until 2026-12-05, when
 the first hour's agent could not read the 47.9 KB guide at all — Claude Code's Read refused
 it, "File content (16633 tokens) exceeds maximum allowed tokens (10000)" (F10) — so the
 components moved to their category files, the tool names went (the server lists them) and
@@ -3014,7 +3695,7 @@ command line or an agent can name. Inside a major version a newer zigame only ad
 what worked keeps working:
 
 - nothing is removed or renamed: a component, a field, a tool or its argument, a command, a
-  flag, a Lua function, a `project.json` key;
+  flag, a Lua function, a `project.json` key, a function a custom shader calls;
 - a default stays what it was, since a file may never have written the field;
 - a type, a word or a range may be widened and never narrowed, and an argument that was
   optional is never required.
@@ -3023,7 +3704,9 @@ what worked keeps working:
 its type, range, words and default, written from that release's own code and never changed
 afterwards. `zig build test` compares this engine with every release of its major version and
 fails on a line that is gone or narrower, naming it (`src/surface/compare.zig` has the rules).
-To change such a thing, add the new name beside the old one and keep the old one working.
+A thing gets a better name by saying the old one beside it ("When a name changes"); a function of
+the engine's shaders stays, as it was, beside the better one. What a shader could name in 1.0.0 is
+a file of its own, `1.0.0-shaders.txt`: a later zigame wrote it from that release's shaders.
 A pre-release (`1.1.0-rc.1`) promises nothing, so it has no file and no museum games: `surface
 -- release` refuses it, and the release it leads to freezes what that release ships.
 
@@ -3033,9 +3716,11 @@ tools/zig build surface -- print      # this engine's whole surface
 tools/zig build surface -- release    # write src/surface/<version>.txt, in the release's commit
 ```
 
+The surface is names. What a file means is its format's number ("Every file's number"), and what
+zigame does with a finished game is a behaviour the project keeps ("Behaviour").
+
 Not covered: titles, descriptions and the editor's look, the Zig API a native game imports
-(its ABI number is), a flag `zigame --help` does not show, and how a game feels or looks when
-a fix changes it.
+(its ABI number is), and a flag `zigame --help` does not show.
 
 ## Validation (`zigame check`)
 
@@ -3062,6 +3747,14 @@ a fix changes it.
   nothing bound to it and for an axis action with no stick or trigger, which a
   gamepad could never drive;
 - a `save_game` / `load_game` reaction row whose slot is not a slot name;
+- **cues** ("Cues"): a `cues/*.cue.json` that does not read (the key and why), names an effect or a
+  sound that is not in the project, or plays nothing at all (a warning), and a `cue` reaction row
+  whose cue, sound or prefab does not exist;
+- what an older zigame wrote and this one still reads: a file of an older format, and every old
+  name of a component, a field, a word, a key, a tool, a command or a script function, each with
+  its line and today's name; `zigame upgrade` rewrites them ("When a name changes");
+- the `behaviour` block: a name this zigame has no change for, or a version that is none
+  ("Behaviour");
 - **prefabs**: every scene loads with its instances expanded, so an instance naming a prefab
   that does not exist, a prefab that contains itself, or an override of an unknown component
   or field is an error AT THE INSTANCE'S LINE (`scenes/level.json:5: error: entity 4: prefab
@@ -3074,6 +3767,9 @@ a fix changes it.
   `replace`, `additive`, `unload` or `swap`. A scene loaded UNDER another (a `SubScenes`
   row, an additive or swap loader or row) is a level and uses that scene's camera, so it
   gets no "scene has no Camera" warning.
+- a **networked game** (state sync): a warning for a field that changes and is not sent, a rule that
+  runs on a client, a script that trusts a client's number (docs/NETWORKING.md → "What `zigame check`
+  says");
 - **packages** ("Packages"): an error for a package whose files do not match the
   hash `project.json` pins (edited by hand), whose folder is missing, or whose
   `package.json` is missing, malformed or names another package, and for an entry of

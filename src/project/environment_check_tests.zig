@@ -168,6 +168,49 @@ test "linear fog that ends before it starts is an error; exponential fog with no
     }
 }
 
+test "a fog volume in a scene whose air is off is a warning, and none with it on" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Fog", .{ .git = false });
+    defer project.deinit();
+    inline for (.{ "false", "true" }) |on| {
+        const diagnostics = try checkScene(&project, "{\"zigame_scene\": 1, \"entities\": [{\"id\": 0, \"name\": \"E\", \"components\": {\"Environment\": {\"air\": " ++ on ++ "}}}, {\"id\": 1, \"name\": \"Mist\", \"components\": {\"FogVolume\": {}}}]}");
+        defer validate.freeDiagnostics(allocator, diagnostics);
+        try std.testing.expectEqual(comptime std.mem.eql(u8, on, "false"), has(diagnostics, .warn, "FogVolume shows nothing"));
+    }
+}
+
+test "a fog volume with no size, too many in one place, and a full sky that is no atmosphere are warnings" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Fog", .{ .git = false });
+    defer project.deinit();
+    const Case = struct { sky: []const u8 = "atmosphere", scale: []const u8 = "1", count: usize = 1, apart: usize = 1, want: ?[]const u8 = null };
+    for ([_]Case{
+        .{},
+        .{ .count = 128 },
+        // As many as you like, when no frame can see them all.
+        .{ .count = 140, .apart = 50 },
+        .{ .scale = "0", .want = "FogVolume shows nothing: its size" },
+        .{ .count = 129, .want = "129 FogVolumes lie within" },
+        .{ .sky = "gradient", .want = "atmosphere_model full changes nothing" },
+    }) |case| {
+        var scene: std.Io.Writer.Allocating = .init(allocator);
+        defer scene.deinit();
+        try scene.writer.print("{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"E\", \"components\": {{\"Environment\": {{\"air\": true, \"air_distance\": 200, \"sky\": \"{s}\", \"atmosphere_model\": \"full\"}}}}}}", .{case.sky});
+        for (0..case.count) |index| {
+            try scene.writer.print(", {{\"id\": {d}, \"name\": \"Mist\", \"components\": {{\"Transform\": {{\"position\": [{d}, 0, 0], \"scale\": [1, {s}, 1]}}, \"FogVolume\": {{}}}}}}", .{ index + 1, index * case.apart, case.scale });
+        }
+        try scene.writer.writeAll("]}");
+        const diagnostics = try checkScene(&project, scene.written());
+        defer validate.freeDiagnostics(allocator, diagnostics);
+        for ([_][]const u8{ "FogVolume shows nothing: its size", "FogVolumes lie within", "atmosphere_model full changes nothing" }) |text| {
+            const wanted = if (case.want) |want| std.mem.indexOf(u8, want, text) != null else false;
+            try std.testing.expectEqual(wanted, has(diagnostics, .warn, text));
+        }
+    }
+}
+
 test "a second Environment is a warning that names the one that draws" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

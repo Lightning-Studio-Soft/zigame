@@ -48,4 +48,8 @@ test {
     _ = @import("sound_design/golden_tests.zig");
     // What the editor writes into projects stays out of a player's download.
     _ = @import("web/download_tests.zig");
+    // Memory that can be taken back, and the physics worlds that stand in it: a
+    // rollback match in a page goes back as one on a desktop does.
+    _ = @import("util/state_block.zig");
+    _ = @import("physics/rewind_tests.zig");
 }

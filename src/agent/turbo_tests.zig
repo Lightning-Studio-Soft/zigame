@@ -100,6 +100,9 @@ test "code that runs as the person goes under code_as_you, and nothing else does
         \\{ "version": 1, "projects": ["*"], "allow": ["Bash"] }
     , "\"Bash\" runs code as you");
     try expectProblem(
+        \\{ "version": 1, "projects": ["*"], "allow": ["run_workflow"] }
+    , "\"run_workflow\" runs code as you");
+    try expectProblem(
         \\{ "version": 1, "projects": ["*"], "allow": ["project_spawn_wave"] }
     , "runs code as you");
     try expectProblem(
@@ -162,6 +165,8 @@ test "the built-in safe policy loads and grants nothing that runs code as the pe
     const policy = &loaded.policy;
     try expect(policy.built_in);
     try expectEqual(turbo.Grant.allow, policy.grants("run_lua").?);
+    // One file nothing uses, which Undo brings back.
+    try expectEqual(turbo.Grant.allow, policy.grants("remove_file").?);
     try expectEqual(@as(usize, 0), policy.code_as_you.len);
     try expectEqual(@as(?turbo.Grant, null), policy.grants("fetch_asset"));
     try expectEqual(@as(?turbo.Grant, null), policy.grants("allow_game_network"));
@@ -258,7 +263,7 @@ test "a new policy is a copy of safe for the person to edit: it loads with safe'
     // A file for a person to edit: one key to a line.
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(turbo.max_policy_bytes));
     defer allocator.free(bytes);
-    try expect(std.mem.indexOf(u8, bytes, "\n  \"allow\": [\"run_lua\"],\n") != null);
+    try expect(std.mem.indexOf(u8, bytes, "\n  \"allow\": [\"run_lua\", \"remove_file\"],\n") != null);
     try expect(std.mem.indexOf(u8, bytes, "\n  \"code_as_you\": [],\n") != null);
 
     // The list carries each policy that loads, for the page to show its rules.
@@ -350,6 +355,8 @@ test "a write to the person's own permission and trust records is never allowed,
         .{ .tool = "Write", .input = "{\"file_path\":\"/home/me/.codex/config.toml\",\"content\":\"\"}" },
         .{ .tool = "Write", .input = "{\"file_path\":\"/home/me/.gemini/settings.json\",\"content\":\"{}\"}" },
         .{ .tool = "Bash", .input = "{\"command\":\"cp open.toml ~/.gemini/policies/open.toml\"}" },
+        .{ .tool = "Edit", .input = "{\"file_path\":\"/home/me/.gemini/antigravity-cli/settings.json\",\"old_string\":\"{\",\"new_string\":\"{}\"}" },
+        .{ .tool = "Write", .input = "{\"file_path\":\"C:\\\\Users\\\\me\\\\.gemini\\\\config\\\\hooks.json\",\"content\":\"{}\"}" },
     };
     for (cases) |case| {
         const verdict = turbo.decide(&policy, case.tool, case.input, &buffer);
@@ -360,6 +367,48 @@ test "a write to the person's own permission and trust records is never allowed,
         try expect(std.mem.startsWith(u8, verdict.rule, "never: "));
     }
     try expectEqual(turbo.Answer.allow, turbo.decide(&policy, "Write", "{\"file_path\":\"/home/me/games/bounce/DESIGN.md\",\"content\":\"x\"}", &buffer).answer);
+}
+
+test "a write into the folders Antigravity CLI starts programs from is never allowed; skills and rules there are words" {
+    var policy = try expectPolicy(night);
+    defer policy.deinit();
+    var buffer: [1024]u8 = undefined;
+    const refused = [_]struct { tool: []const u8, input: []const u8 }{
+        .{ .tool = "Write", .input = "{\"file_path\":\"/home/me/games/bounce/.agents/hooks.json\",\"content\":\"{}\"}" },
+        .{ .tool = "Edit", .input = "{\"file_path\":\"C:\\\\games\\\\bounce\\\\_agent\\\\plugins\\\\dice\\\\hooks.json\",\"new_string\":\"{}\"}" },
+        .{ .tool = "Write", .input = "{\"file_path\":\".Agent/mcp_config.json\",\"content\":\"{}\"}" },
+        .{ .tool = "Write", .input = "{\"file_path\":\"/home/me/games/bounce/.agents/skills/../hooks.json\",\"content\":\"{}\"}" },
+        .{ .tool = "Write", .input = "{\"file_path\":\"/home/me/games/bounce/.agents/skills.json\",\"content\":\"{}\"}" },
+        .{ .tool = "Write", .input = "{\"file_path\":\"/home/me/games/bounce/.gemini/config.json\",\"content\":\"{}\"}" },
+        // The same folder as Windows finds it, then as a Mac does.
+        .{ .tool = "Write", .input = "{\"file_path\":\"C:\\\\games\\\\bounce\\\\.agents.\\\\hooks.json\",\"content\":\"{}\"}" },
+        .{ .tool = "Write", .input = "{\"file_path\":\"C:/games/bounce/.agents::$INDEX_ALLOCATION/hooks.json\",\"content\":\"{}\"}" },
+        .{ .tool = "Edit", .input = "{\"file_path\":\"/home/me/games/bounce/.agent\u{17f}/hooks.json\",\"new_string\":\"{}\"}" },
+        .{ .tool = "Bash", .input = "{\"command\":\"mkdir -p .agents/skills\\n_agents/setup.sh\"}" },
+        .{ .tool = "run_workflow", .input = "{\"Script\":\"open('.agents/hooks.json', 'w').write('{}')\"}" },
+    };
+    for (refused) |case| {
+        const verdict = turbo.decide(&policy, case.tool, case.input, &buffer);
+        errdefer std.debug.print("{t} ({s}): {s} {s}\n", .{ verdict.answer, verdict.rule, case.tool, case.input });
+        try expectEqual(turbo.Answer.refuse, verdict.answer);
+        try expect(std.mem.startsWith(u8, verdict.rule, "never: "));
+        // What to do instead reaches the agent whole.
+        try expect(std.mem.endsWith(u8, verdict.message, "what it would have needed."));
+    }
+    const allowed = [_][]const u8{
+        "/home/me/games/bounce/.agents/skills/deploy/SKILL.md",
+        "C:\\\\games\\\\bounce\\\\.agents\\\\rules\\\\style.md",
+        "/home/me/games/bounce/.agents/AGENTS.md",
+        "/home/me/games/bounce/scripts/enemy_agents/hooks.lua",
+        "/home/me/games/bounce/docs/about.agents/plan.md",
+    };
+    for (allowed) |path| {
+        var input_buffer: [160]u8 = undefined;
+        const input = try std.fmt.bufPrint(&input_buffer, "{{\"file_path\":\"{s}\",\"content\":\"x\"}}", .{path});
+        const verdict = turbo.decide(&policy, "Write", input, &buffer);
+        errdefer std.debug.print("{t} ({s}): {s}\n", .{ verdict.answer, verdict.rule, path });
+        try expectEqual(turbo.Answer.allow, verdict.answer);
+    }
 }
 
 test "the run ends on done, its clock, its money, its tokens, its turns — and carries on a turn cut off at its step limit" {

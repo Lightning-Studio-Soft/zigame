@@ -6,15 +6,15 @@
 #
 # params:
 #   name: string = "Lantern" -- the object's name in the file
-#   height: number = 0.6 -- the whole lantern (m)
-#   radius: number -- the paper body's radius (m); default 37 % of the height
+#   height: number(>0) = 0.6 -- the whole lantern (m)
+#   radius: number(>0) -- the paper body's radius (m); default 37 % of the height
 #   style: "hanging" | "standing" = "hanging" -- hung by a ring, or on a post and foot
-#   ribs: integer = 8 -- paper ribs (rounded up to even)
-#   glow: number = 2.0 -- emission strength (0 for none)
-#   post: number = 1.2 -- a standing lantern's post (m)
-#   palette: object{paper, lacquer, metal} = {"paper": "#ffcf7a", "lacquer": "#9b3a2e", "metal": "#3b3440"} -- colours
+#   ribs: integer(0..256) = 8 -- paper ribs (rounded up to even)
+#   glow: number(0..) = 2.0 -- emission strength (0 for none)
+#   post: number(0..) = 1.2 -- a standing lantern's post (m)
+#   palette: object{paper, lacquer, metal} of colour = {"paper": "#ffcf7a", "lacquer": "#9b3a2e", "metal": "#3b3440"} -- colours
 #       (#rrggbb) laid over these, region by region
-#   triangle_budget: integer = 3000 -- the most triangles to keep
+#   triangle_budget: integer(0..) = 3000 -- the most triangles it should have
 #
 import math
 

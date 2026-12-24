@@ -144,6 +144,31 @@ test "an .app puts the launcher in MacOS and the game in Resources" {
     try expectEqualStrings("APPL????", pkg_info);
 }
 
+test "an .app never updates itself: what the updater puts into it would end its signature" {
+    var bundle = try Bundle.init();
+    defer bundle.deinit();
+    const launch_json = try launch.render(allocator, .{
+        .title = "My Game",
+        .version = "1.2.0",
+        .update = .{ .url = "https://example.test/mygame/latest.json", .public_key = "a key" },
+    });
+    defer allocator.free(launch_json);
+    try writeInto(bundle.root(), &.{launch.file_name}, launch_json);
+    var app = try mac_app.write(allocator, io, bundle.root(), bundle.out(), .{ .name = "My Game" });
+    defer app.deinit();
+    const in_app = try readFile(&.{ app.path, "Contents", "Resources", launch.file_name });
+    defer allocator.free(in_app);
+    const config = try launch.parse(allocator, in_app);
+    defer config.deinit();
+    try expect(config.value.update == null);
+    // Everything else is the bundle's, and the bundle is as it was.
+    try expectEqualStrings("My Game", config.value.title);
+    try expectEqualStrings("1.2.0", config.value.version);
+    const in_bundle = try readFile(&.{ bundle.root(), launch.file_name });
+    defer allocator.free(in_bundle);
+    try expectEqualStrings(launch_json, in_bundle);
+}
+
 test "an .app carries the bundle's CREDITS.md in Resources, beside the notices" {
     var bundle = try Bundle.init();
     defer bundle.deinit();

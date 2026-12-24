@@ -18,6 +18,12 @@
 //! side (textures, meshes) and the CPU side (ECS, Lua heap, decoded audio),
 //! the categories `perf_ops.memoryUsage` splits the session into.
 //!
+//! **Its pages**: the frames above are the first. "10 min" has all of the last
+//! ten minutes and what stood out in them (`perf_history_page.zig`), "Why" is
+//! the report of what the frames went to (`perf_why_page.zig`), "Memory" of
+//! what is kept (`perf_memory_page.zig`), and "Views" shows the picture in the
+//! colours of what it costs (`perf_views_page.zig`).
+//!
 //! The model (`modelOf`) is pure — no dvui, no allocation — so a test compares
 //! it with the session to the last digit; `draw` formats it into labels a UI
 //! dump can read back.
@@ -26,9 +32,15 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
+const page_rows = @import("perf_page_rows.zig");
 const harness = @import("../harness/harness.zig");
 const Session = @import("../ops/ops.zig").Session;
+const api = @import("../ops/api.zig");
 const perf_ops = @import("../ops/perf_ops.zig");
+const WhyPage = @import("perf_why_page.zig").WhyPage;
+const HistoryPage = @import("perf_history_page.zig").HistoryPage;
+const MemoryPage = @import("perf_memory_page.zig").MemoryPage;
+const views_page = @import("perf_views_page.zig");
 
 const perf = harness.perf;
 const System = perf.System;
@@ -47,6 +59,36 @@ pub const Preset = struct {
     label: []const u8,
     budget_ms: f64,
     tag: []const u8,
+};
+
+/// The panel's pages, in the order of their buttons.
+pub const Page = enum {
+    frames,
+    history,
+    why,
+    memory,
+    views,
+
+    pub fn label(self: Page) []const u8 {
+        return switch (self) {
+            .frames => "Frames",
+            .history => "10 min",
+            .why => "Why",
+            .memory => "Memory",
+            .views => "Views",
+        };
+    }
+
+    /// Its button's tag.
+    pub fn tagName(self: Page) []const u8 {
+        return switch (self) {
+            .frames => "perf.page.frames",
+            .history => "perf.page.history",
+            .why => "perf.page.why",
+            .memory => "perf.page.memory",
+            .views => "perf.page.views",
+        };
+    }
 };
 
 /// The tag of `system`'s "avg" cell.
@@ -76,8 +118,8 @@ pub const gpu_passes_shown = 4;
 /// The first of the memory lines in `counts_tags` (the rest follow it).
 pub const first_memory_line: usize = 5;
 
-/// Logical width the panel asks for.
-pub const panel_width: f32 = 320;
+/// Logical width the panel asks for: its pages' five buttons side by side.
+pub const panel_width: f32 = 368;
 const row_height: f32 = 16;
 const graph_height: f32 = 72;
 const swatch_size: f32 = 8;
@@ -245,9 +287,10 @@ pub fn formatSummary(buffer: []u8, model: *const Model) []const u8 {
 
 /// The count lines: `draw calls 3 · triangles 36`, `entities 4 · 0.0
 /// allocations/frame`, the GPU's — `GPU 8.31 ms · 14 passes`, `main 4.10 ·
-/// composite 1.02`, `bloom 0.61 · fxaa 0.55` — then the memory budget's — `memory 812.4 MB of 1024.0 MB`
-/// (or `· no budget`), `GPU: textures 540.0 MB · meshes 12.0 MB`, `CPU: ECS
-/// 3.1 MB · Lua 1.2 MB · audio 4.0 MB`.
+/// composite 1.02`, `bloom 0.61 · fxaa 0.55` — then the memory budget's — `the
+/// game's own memory 812.4 MB of 1024.0 MB` (or `· no budget`), `GPU: textures
+/// 540.0 MB · meshes 12.0 MB`, `CPU: ECS 3.1 MB · Lua 1.2 MB · audio 4.0 MB`.
+/// What the picture and the physics take beside it is on the Memory page.
 pub fn formatCounts(buffers: *[count_lines][64]u8, model: *const Model) [count_lines][]const u8 {
     var total: [16]u8 = undefined;
     var budget: [16]u8 = undefined;
@@ -263,12 +306,12 @@ pub fn formatCounts(buffers: *[count_lines][64]u8, model: *const Model) [count_l
         formatPasses(&buffers[3], model.gpu_passes[0..2]),
         formatPasses(&buffers[4], model.gpu_passes[2..4]),
         if (model.memory_budget_bytes > 0)
-            std.fmt.bufPrint(&buffers[5], "memory {s} of {s}", .{
+            std.fmt.bufPrint(&buffers[5], "the game's own memory {s} of {s}", .{
                 formatBytes(&total, usage.total()),
                 formatBytes(&budget, model.memory_budget_bytes),
             }) catch ""
         else
-            std.fmt.bufPrint(&buffers[5], "memory {s} · no budget", .{formatBytes(&total, usage.total())}) catch "",
+            std.fmt.bufPrint(&buffers[5], "the game's own memory {s} · no budget", .{formatBytes(&total, usage.total())}) catch "",
         std.fmt.bufPrint(&buffers[6], "GPU: textures {s} · meshes {s}", .{
             formatBytes(&cells[0], usage.of(.gpu_textures)),
             formatBytes(&cells[1], usage.of(.meshes)),
@@ -306,67 +349,162 @@ pub const Outcome = union(enum) {
     close,
     /// A budget preset was pressed: save it (`set_perf_settings`).
     budget: f64,
+    /// Select what a row of the "Why" or the "Memory" page is about.
+    select: api.Entity,
 };
 
-/// The panel's open/closed state — the only state it has.
+/// The panel: whether it is open, and the page it is on.
 pub const PerfOverlay = struct {
     open: bool = false,
+    page: Page = .frames,
+    why: WhyPage = .{},
+    history: HistoryPage = .{},
+    memory: MemoryPage = .{},
+    /// The view the panel last knew the session to show.
+    view: api.DebugView = .none,
+    fit: Fit = .{},
+    /// It was drawn since the last picture. Closed, it is until it has faded out.
+    on_screen: bool = false,
+
+    pub fn deinit(self: *PerfOverlay) void {
+        self.why.deinit();
+        self.memory.deinit();
+    }
 
     pub fn toggle(self: *PerfOverlay) void {
         self.open = !self.open;
     }
 
-    /// The rect the panel takes in `free` (the picture minus the drawer): its
-    /// top-left corner, a margin in, never wider or taller than there is room.
-    pub fn rectIn(free: dvui.Rect) dvui.Rect {
-        const scale = dvui.windowNaturalScale();
-        const margin = layout.snapAt(ds.tokens.current.space_md, scale);
-        return .{
-            .x = layout.snapAt(free.x + margin, scale),
-            .y = layout.snapAt(free.y + margin, scale),
-            .w = layout.snapAt(@max(0, @min(panel_width, free.w - 2 * margin)), scale),
-            .h = layout.snapAt(@max(0, @min(panelHeight(scale), free.h - 2 * margin)), scale),
-        };
+    /// Before the pane draws a picture: a view somebody else asked for (the
+    /// agent's `set_debug_draw`) opens the panel on the page that says what its
+    /// colours are, and closing the panel gives the game its picture back.
+    pub fn syncView(self: *PerfOverlay, session: *Session) void {
+        if (session.debug_view != self.view) {
+            self.view = session.debug_view;
+            if (self.view == .none) return;
+            self.open = true;
+            self.page = .views;
+        } else if (!self.open) {
+            session.debug_view = .none;
+            self.view = .none;
+        }
+    }
+
+    /// The pane drew a picture. Once a frame, before the panel is drawn.
+    pub fn pictureDrawn(self: *PerfOverlay, session: *Session) void {
+        if (!self.open) self.fit.followAtOnce();
+        // It fades out with what it had.
+        const fading = !self.open and self.on_screen;
+        self.on_screen = false;
+        if (fading) return;
+        // Off the screen, nothing is asked for a page, and it starts afresh.
+        if (self.open and self.page == .why) self.why.refresh(session) else self.why.deinit();
+        if (self.open and self.page == .memory) self.memory.refresh(session) else self.memory.deinit();
     }
 
     /// Draw the panel over the picture, inside the pane's glass scene.
-    pub fn draw(self: *PerfOverlay, session: *const Session, free: dvui.Rect, scene: ds.GlassSceneHandle) Outcome {
-        _ = self;
+    pub fn draw(self: *PerfOverlay, session: *Session, free: dvui.Rect, scene: ds.GlassSceneHandle) Outcome {
         const theme = ds.tokens.current;
-        const model = modelOf(session);
+        const scale = dvui.windowNaturalScale();
+        // The picture minus the drawer, a margin in: its top-left corner.
+        const margin = layout.snapAt(theme.space_md, scale);
+        const width = layout.snapAt(@max(0, @min(panel_width, free.w - 2 * margin)), scale);
+        // In a small window the pages' names stand on more lines than one.
+        const inside = width - 2 * layout.snapAt(ds.tokens.current.space_2xs, scale) - chrome_edges(scale);
+        const lines: f32 = @floatFromInt(page_rows.choiceLines(Page, inside));
+        const more = (lines - 1) * layout.snapAt(layout.control_height, scale);
+        const around = aroundPage(scale) + more;
+        const room = layout.snapAt(@max(0, @min(panelHeight(scale) + more, free.h - 2 * margin) - around), scale);
+        self.on_screen = true;
+        // It fades out as tall as it was, whatever its page has left to say.
+        if (self.open) self.fit.begin(self.page, room);
         var sheet = ds.glass(@src())
-            .rect(rectIn(free))
+            .rect(.{
+                .x = layout.snapAt(free.x + margin, scale),
+                .y = layout.snapAt(free.y + margin, scale),
+                .w = width,
+                .h = layout.snapAt(around + self.fit.height, scale),
+            })
             .scene(scene)
             .tag(panel_tag)
-            .padding(layout.snap(theme.space_md))
+            // With `page_rows.inset`, as far in as the margin is out.
+            .padding(layout.snap(theme.space_2xs))
             .gap(0)
             .radius(theme.radius_lg)
             .draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
 
+        const inset = page_rows.inset();
         var outcome: Outcome = .none;
         {
-            var header = dvui.box(@src(), .{ .dir = .horizontal }, fixedRow(layout.control_height));
+            var header = dvui.box(@src(), .{ .dir = .horizontal }, fixedRow(layout.control_height).override(.{ .margin = .{ .x = inset, .y = inset, .w = inset } }));
             defer header.deinit();
             dvui.labelNoFmt(@src(), "Performance", .{}, .{
                 .font = ds.fontMedium(theme.font_size_lg),
+                .padding = dvui.Rect.all(0),
                 .gravity_y = 0.5,
                 .color_text = .{ .color = chrome.onGlass(.primary) },
             });
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_perf", ds.icons.x).variant(.ghost).tag(close_tag).draw()) outcome = .close;
         }
+        if (page_rows.choices(@src(), Page, self.page, Page.tagName, null)) |page| self.page = page;
 
-        var scroll = ds.scrollArea(@src()).expand(.both).draw();
+        // What is seen of the page. A scroll area reports all of its content as
+        // its minimum, so what it may take is said here.
+        var window = dvui.box(@src(), .{}, .{
+            .expand = .horizontal,
+            .margin = .{ .y = page_rows.paragraphGap(), .h = inset },
+            .min_size_content = .{ .w = 0, .h = self.fit.seen },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = self.fit.seen },
+        });
+        defer window.deinit();
+        // One page's place in its scroll is not another's.
+        var scroll = ds.scrollArea(@src()).expand(.both).idExtra(@backingInt(self.page)).draw();
         defer scroll.deinit();
-        var body = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .expand = .horizontal });
+        // The first page is one table; the others are paragraphs.
+        const gap = if (self.page == .frames) layout.snap(theme.space_2xs) else page_rows.paragraphGap();
+        var body = dvui.box(@src(), .{ .dir = .vertical, .gap = gap }, .{ .expand = .horizontal });
         defer body.deinit();
+        var column: page_rows.Column = .{ .box = body, .room = room };
+        defer self.fit.drew(&column);
+        const pressed: Outcome = switch (self.page) {
+            .frames => drawFrames(&column, session),
+            .history => none: {
+                const opened = self.history.opened;
+                self.history.draw(&column, session);
+                if (self.history.opened != opened) self.fit.followAtOnce();
+                break :none .none;
+            },
+            .why => if (self.why.draw(&column)) |entity| .{ .select = entity } else .none,
+            .memory => selected: {
+                const selected = self.memory.draw(&column);
+                if (self.memory.wanted != .nothing) self.fit.followAtOnce();
+                break :selected if (selected) |entity| .{ .select = entity } else .none;
+            },
+            .views => none: {
+                const textures: perf.TextureUse = session.render_stats.textures orelse .{};
+                if (views_page.draw(&column, session.debug_view, textures.short_bytes != 0)) |view| {
+                    self.view = session.ops().debugView(view) catch self.view;
+                    self.fit.followAtOnce();
+                }
+                break :none .none;
+            },
+        };
+        return if (pressed == .none) outcome else pressed;
+    }
 
+    /// The first page: the last two seconds of frames, by system.
+    fn drawFrames(column: *page_rows.Column, session: *const Session) Outcome {
+        const theme = ds.tokens.current;
+        const model = modelOf(session);
+        var outcome: Outcome = .none;
         var summary_buffer: [96]u8 = undefined;
         {
-            var line = dvui.box(@src(), .{ .dir = .horizontal }, fixedRow(row_height));
+            var line = dvui.box(@src(), .{ .dir = .horizontal }, pageRow(row_height, 0));
             defer line.deinit();
+            column.drew(line.data());
             dvui.labelNoFmt(@src(), formatSummary(&summary_buffer, &model), .{ .ellipsize = true }, cellOptions(.{
                 .expand = true,
                 .color = if (model.overNow()) theme.destructive else chrome.onGlass(.secondary),
@@ -374,8 +512,8 @@ pub const PerfOverlay = struct {
             }));
         }
 
-        drawGraph(session, &model);
-        drawTable(&model);
+        drawGraph(column, session, &model);
+        drawTable(column, &model);
 
         var count_buffers: [count_lines][64]u8 = undefined;
         const counts = formatCounts(&count_buffers, &model);
@@ -383,8 +521,9 @@ pub const PerfOverlay = struct {
             var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
             defer box.deinit();
             for (counts, 0..) |text, index| {
-                var line = dvui.box(@src(), .{ .dir = .horizontal }, withId(fixedRow(row_height), index));
+                var line = dvui.box(@src(), .{ .dir = .horizontal }, pageRow(row_height, index));
                 defer line.deinit();
+                column.drew(line.data());
                 // The memory total goes red over its budget, as the frame line does.
                 const over = index == first_memory_line and model.overMemory();
                 dvui.labelNoFmt(@src(), text, .{ .ellipsize = true }, cellOptions(.{
@@ -397,10 +536,13 @@ pub const PerfOverlay = struct {
         }
 
         {
-            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, fixedRow(layout.control_height));
+            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, pageRow(layout.control_height, 0));
             defer row.deinit();
+            column.drew(row.data());
+            // In a small window the word gives way to the buttons.
+            const left = row.data().contentRect().w - presetsWidth(layout.snap(theme.space_2xs));
             dvui.labelNoFmt(@src(), "Budget", .{}, cellOptions(.{
-                .width = name_width,
+                .width = layout.snapDown(std.math.clamp(left, 0, name_width)),
                 .color = chrome.onGlass(.muted),
             }));
             for (presets, 0..) |preset, index| {
@@ -418,19 +560,95 @@ pub const PerfOverlay = struct {
     }
 };
 
-/// The panel's natural height at `scale`: what `draw` lays out, top to
-/// bottom, so the rect is sized to its content rather than guessed.
-pub fn panelHeight(scale: f32) f32 {
+/// What the buttons of the budget take side by side, `gap` before each.
+fn presetsWidth(gap: f32) f32 {
     const theme = ds.tokens.current;
-    const padding = layout.snapAt(theme.space_md, scale);
-    const gap = layout.snapAt(theme.space_2xs, scale);
+    var width: f32 = 0;
+    for (presets) |preset| {
+        // The font and the padding of a small button (`layout.button`).
+        const word = ds.fontBold(theme.font_size_sm).textSize(preset.label).w;
+        width += gap + layout.snapUp(word + 2 * layout.snap(theme.space_md));
+    }
+    return width;
+}
+
+/// The panel's height on its first page at `scale`: what `draw` lays out, top
+/// to bottom, so the rect is sized to its content rather than guessed. No page
+/// makes it taller.
+pub fn panelHeight(scale: f32) f32 {
+    const gap = layout.snapAt(ds.tokens.current.space_2xs, scale);
     const row = layout.snapAt(row_height, scale);
-    const control = layout.snapAt(layout.control_height, scale);
-    // header | summary, graph, table (heading + one row per system), counts, budget
+    // summary, graph, table (heading + one row per system), counts, budget
     const table = row * @as(f32, @floatFromInt(1 + perf.system_count));
     const counts = row * @as(f32, @floatFromInt(count_lines));
-    return 2 * padding + chrome_edges(scale) + control + row + gap + layout.snapAt(graph_height, scale) + gap + table + gap + counts + gap + control;
+    return aroundPage(scale) + row + gap + layout.snapAt(graph_height, scale) + gap + table + gap + counts + gap + layout.snapAt(layout.control_height, scale);
 }
+
+/// What the panel has around its page: two edges, two insets, its title and the
+/// names of its pages.
+fn aroundPage(scale: f32) f32 {
+    const theme = ds.tokens.current;
+    const inset = layout.snapAt(theme.space_2xs, scale) + layout.snapAt(theme.space_sm, scale);
+    return 2 * inset + chrome_edges(scale) + 2 * layout.snapAt(layout.control_height, scale) + layout.snapAt(theme.space_md, scale);
+}
+
+/// **How much of a page the panel shows**: all of it, up to the room there is.
+/// With a longer one it ends under the last line that is whole, and scrolls. A
+/// page of numbers that change every second does not make it jump: it grows at
+/// once, and gets shorter after a press, or when less has been enough for a
+/// while.
+pub const Fit = struct {
+    /// The panel's height without what is around the page.
+    height: f32 = 0,
+    /// Of that, what the page is seen in.
+    seen: f32 = 0,
+    page: ?Page = null,
+    /// What the page was laid out in the frame before, and its last whole line.
+    column: ?dvui.Id = null,
+    whole: f32 = 0,
+    /// Frames in a row that less has been enough for.
+    less_for: u32 = 0,
+    /// Frames to come in which it gets shorter without waiting.
+    at_once: u32 = follow_frames,
+
+    /// A page takes a few frames to find its size after a press.
+    pub const follow_frames = 12;
+    /// More than two reports of the Why page.
+    pub const patience = 150;
+
+    pub fn begin(self: *Fit, page: Page, room: f32) void {
+        if (self.page != page) {
+            self.page = page;
+            self.column = null;
+            self.followAtOnce();
+        }
+        const measured = if (self.column) |id| dvui.minSizeGet(id) else null;
+        const needed = if (measured) |size| size.h else 0;
+        // A page nobody drew yet, or that waits for its report, has what there was.
+        self.take(if (needed > 0) needed else if (self.height > 0) self.height else room, room);
+    }
+
+    /// What was pressed changes the page.
+    pub fn followAtOnce(self: *Fit) void {
+        self.at_once = follow_frames;
+    }
+
+    /// The page needs `needed`, and there is `room`.
+    pub fn take(self: *Fit, needed: f32, room: f32) void {
+        const goes_on = needed > room + 0.5 and self.whole > 0;
+        const height = @min(if (goes_on) self.whole else needed, room);
+        const wait = height < self.height and self.at_once == 0 and self.less_for < patience;
+        self.less_for = if (wait) self.less_for + 1 else 0;
+        self.height = if (wait) @min(self.height, room) else height;
+        self.at_once -|= 1;
+        self.seen = if (goes_on) height else self.height;
+    }
+
+    fn drew(self: *Fit, column: *const page_rows.Column) void {
+        self.column = column.box.data().id;
+        self.whole = layout.snapUp(column.whole);
+    }
+};
 
 /// A glass panel's two edges (`preview_pane.glassEdges`).
 fn chrome_edges(scale: f32) f32 {
@@ -447,10 +665,9 @@ fn fixedRow(height: f32) dvui.Options {
     };
 }
 
-fn withId(options: dvui.Options, id_extra: usize) dvui.Options {
-    var copy = options;
-    copy.id_extra = id_extra;
-    return copy;
+/// The same in a page.
+fn pageRow(height: f32, id_extra: usize) dvui.Options {
+    return fixedRow(height).override(.{ .id_extra = id_extra, .padding = page_rows.sides() });
 }
 
 const CellSpec = struct {
@@ -489,16 +706,18 @@ fn cellOptions(spec: CellSpec) dvui.Options {
 /// of its systems in `display_order`, bottom up, scaled so the budget line
 /// sits halfway up. A frame over twice the budget is cut at the top — the
 /// numbers are in the table.
-fn drawGraph(session: *const Session, model: *const Model) void {
+fn drawGraph(column: *page_rows.Column, session: *const Session, model: *const Model) void {
     const theme = ds.tokens.current;
     var graph = dvui.box(@src(), .{}, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = layout.snap(graph_height) },
         .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(graph_height) },
+        .margin = page_rows.sides(),
         .name = "PerfGraph",
         .tag = graph_tag,
     });
     defer graph.deinit();
+    column.drew(graph.data());
     // The well the bars stand in, painted rather than a box background: the
     // budget label below is the box's one child, placed in a CORNER, and a
     // filled box's lone child is expected in its middle (`ui_lint.centred`).
@@ -519,14 +738,14 @@ fn drawGraph(session: *const Session, model: *const Model) void {
     if (area.w <= 0 or area.h <= 0) return;
     const monitor = &session.perf;
     const top_ms = @max(model.budget_ms * 2, 0.001);
-    const column = area.w / @as(f32, @floatFromInt(perf.history_capacity));
-    const gap: f32 = if (column >= 3) 1 else 0;
+    const width = area.w / @as(f32, @floatFromInt(perf.history_capacity));
+    const gap: f32 = if (width >= 3) 1 else 0;
     const count = monitor.len;
     for (0..count) |index| {
         const sample = monitor.at(index);
         const slot: f32 = @floatFromInt(perf.history_capacity - count + index);
-        const left = @round(area.x + slot * column);
-        const right = @round(area.x + (slot + 1) * column) - gap;
+        const left = @round(area.x + slot * width);
+        const right = @round(area.x + (slot + 1) * width) - gap;
         if (right <= left) continue;
         var bottom = area.y + area.h;
         for (perf.display_order) |system| {
@@ -553,11 +772,11 @@ fn drawGraph(session: *const Session, model: *const Model) void {
 
 /// **The table**: a heading, then one row per system — its colour, its name,
 /// its mean since Play and its newest frame.
-fn drawTable(model: *const Model) void {
+fn drawTable(column: *page_rows.Column, model: *const Model) void {
     var table = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     defer table.deinit();
     {
-        var heading = dvui.box(@src(), .{ .dir = .horizontal }, fixedRow(row_height));
+        var heading = dvui.box(@src(), .{ .dir = .horizontal }, pageRow(row_height, 0));
         defer heading.deinit();
         swatch(null, 0);
         dvui.labelNoFmt(@src(), "system", .{}, cellOptions(.{ .width = name_width, .color = chrome.onGlass(.weak) }));
@@ -566,8 +785,9 @@ fn drawTable(model: *const Model) void {
     }
     inline for (perf.display_order, 0..) |system, index| {
         const row = model.rows[index];
-        var line = dvui.box(@src(), .{ .dir = .horizontal }, withId(fixedRow(row_height), index));
+        var line = dvui.box(@src(), .{ .dir = .horizontal }, pageRow(row_height, index));
         defer line.deinit();
+        column.drew(line.data());
         swatch(colorOf(system), index + 1);
         dvui.labelNoFmt(@src(), system.name(), .{}, cellOptions(.{ .width = name_width, .color = chrome.onGlass(.secondary), .id_extra = index }));
         var average_buffer: [24]u8 = undefined;
@@ -589,7 +809,7 @@ fn drawTable(model: *const Model) void {
 
 /// A system's colour square, in a cell as wide as a swatch and a gap; null
 /// draws the empty cell a heading row keeps the columns with.
-fn swatch(color: ?dvui.Color, id_extra: usize) void {
+pub fn swatch(color: ?dvui.Color, id_extra: usize) void {
     const theme = ds.tokens.current;
     var cell = dvui.box(@src(), .{}, .{
         .id_extra = id_extra,
@@ -612,6 +832,11 @@ fn swatch(color: ?dvui.Color, id_extra: usize) void {
 
 test {
     _ = @import("perf_overlay_tests.zig");
+    // The pages, named so a filter finds their tests.
+    _ = @import("perf_history_page.zig");
+    _ = @import("perf_why_page.zig");
+    _ = @import("perf_memory_page.zig");
+    _ = views_page;
     // Editor idle against Phase 18's 1 ms target (docs/TESTING.md -> "Targets").
     _ = @import("perf_overlay_idle_tests.zig");
 }

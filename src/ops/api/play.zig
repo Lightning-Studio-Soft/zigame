@@ -6,6 +6,7 @@
 //! callers say `api.<Name>`.
 const std = @import("std");
 const api = @import("../api.zig");
+const TextureUse = @import("../../harness/perf.zig").TextureUse;
 
 const Entity = api.Entity;
 const Error = api.Error;
@@ -103,6 +104,11 @@ pub const InputKind = enum {
     gamepad_axis,
     /// A gamepad button by name, treated like a key.
     gamepad_button,
+    /// A named action itself, whatever its buttons, its trigger and its
+    /// contexts.
+    action_state,
+    /// A named axis action held at `value`, the same way.
+    action_axis,
 };
 
 /// How long an injection lasts.
@@ -130,6 +136,14 @@ pub const RumbleRequest = struct {
     /// Whose controllers, when `pad` does not say; null is player 1 (all of
     /// them in a one-player game).
     player: ?u8 = null,
+    /// The small motors in the triggers, 0 … 1, on a controller that has them.
+    left: f32 = 0,
+    right: f32 = 0,
+    /// A pattern by its name (`runtime/rumble_patterns.zig`, or one of
+    /// `input.rumbles`), in place of the numbers above; empty is none.
+    pattern: []const u8 = "",
+    /// How much of the pattern: 0 … 1.
+    strength: f32 = 1,
 };
 
 /// `controllers`: which controller drives which of the people at this machine
@@ -217,7 +231,8 @@ pub const InjectInputRequest = struct {
     /// Pointer position in preview pixels (`mouse_move`, `mouse_button`).
     x: f32 = 0,
     y: f32 = 0,
-    /// Axis value for `gamepad_axis`, conventionally -1 … 1.
+    /// The value of a `gamepad_axis` or an `action_axis`, conventionally
+    /// -1 … 1.
     value: f32 = 0,
     /// Which player slot takes it, from 1 (docs/NETWORKING.md → "Players");
     /// `InvalidField` past the session's slots.
@@ -441,10 +456,33 @@ pub const GpuTimes = struct {
     passes: []const GpuPassTime,
 };
 
+/// The budgets `project.json` can set (`perf`).
+pub const Budget = enum { frame, memory, download };
+
+/// One of them, and what a bench measured of it
+/// (docs/PROJECT_FORMAT.md → "Performance budget").
+pub const BudgetReading = struct {
+    budget: Budget,
+    /// Milliseconds of a frame, megabytes of the others.
+    used: f64,
+    allowed: f64,
+    over: bool,
+    /// Measured without a picture, so the graphics card's part is not in it.
+    without_picture: bool = false,
+    /// What was measured and what is allowed, in a sentence.
+    says: []const u8,
+    /// What to do about it; "" where it is not passed.
+    next: []const u8,
+};
+
 pub const BenchResult = struct {
     frames: u32,
     ms_per_frame: f64,
     worst_frame_ms: f64,
+    /// Milliseconds of each frame in which the game was ready to go on and
+    /// other programs had the processor: every time here has it in it, but for
+    /// the budgets'. 0 where the system does not count it.
+    other_programs_ms: f64 = 0,
     systems: []const BenchSystem,
     entities: u32,
     draw_calls: u32,
@@ -480,6 +518,9 @@ pub const BenchResult = struct {
     /// vertex and index buffers. 0 when nothing rendered.
     texture_bytes: u64 = 0,
     mesh_bytes: u64 = 0,
+    /// How the textures' levels stood then (docs/ASSETS.md → "Streamed
+    /// textures"); null when nothing rendered.
+    textures: ?TextureUse = null,
     /// Runs measured (`BenchRequest.runs`); every timing above is its best.
     runs: u32 = 1,
     /// Whether the baseline was an answer here (`bench.judge`); null when
@@ -496,6 +537,9 @@ pub const BenchResult = struct {
     baseline_allocations_per_frame: ?f64 = null,
     baseline_script_blocks_per_frame: ?f64 = null,
     baseline_draw_calls: ?u32 = null,
+    /// What was measured against the project's budgets: the frame always, the
+    /// memory and the download where `project.json` sets them.
+    budgets: []const BudgetReading = &.{},
 };
 
 /// Whether a baseline could answer a compare here (`bench.Verdict`).
@@ -601,6 +645,10 @@ pub const PerfResult = struct {
     crowd_cards: u64 = 0,
     crowd_culled: u64 = 0,
     crowd_occluded: u64 = 0,
+    /// What the textures take, and how far their levels are from what the
+    /// picture asks for (docs/ASSETS.md → "Streamed textures"); null until a
+    /// host rendered and said so.
+    textures: ?TextureUse = null,
 };
 
 /// Save the LIVE world (mid-play state included) as `snapshots/<name>.json`.
@@ -625,6 +673,9 @@ pub const ReplayRequest = struct {
     /// Also return the state digest of every frame (`zigame run --digest`).
     /// Off by default: 600 numbers are for a diff, not for a reader.
     digests: bool = false,
+    /// Play it on this zigame, whatever version recorded it. Otherwise the
+    /// version that did plays it, when it is on this machine.
+    this_engine: bool = false,
 };
 
 /// What a replay run found. Free with `Session.freeReplayResult`.
@@ -651,6 +702,14 @@ pub const ReplayResult = struct {
     /// Rows the injector refused (an action this build no longer has). Named
     /// in the log, one line each.
     skipped_inputs: u32,
+    /// The zigame that made the recording, when that is another one than this;
+    /// "" when it is this one, or the file does not say.
+    recorded_on: []const u8 = "",
+    /// With `recorded_on`: the zigame that played it now.
+    played_on: []const u8 = "",
+    /// With `recorded_on`: the two in words, and what fetches the version that
+    /// plays it as it was recorded when that is not here.
+    note: []const u8 = "",
 
     /// True when every digest checkpoint in the file matched.
     pub fn reproduced(self: ReplayResult) bool {
@@ -690,6 +749,8 @@ pub const ReplaySummary = struct {
     written_at: i64,
     /// Why the file could not be read, or "" when it is a good replay.
     reason: []const u8,
+    /// The zigame that recorded it, when that is another one than this.
+    recorded_on: []const u8 = "",
 };
 
 /// **One line of Lua against the live world** — a watch expression
@@ -728,6 +789,10 @@ pub const RunLuaRequest = struct {
     /// While the game plays: change the running game only, so Stop throws the
     /// change away (a test's set-up). Ignored when stopped.
     running_only: bool = false,
+    /// The agent's chunk that fails keeps what it had changed, instead of
+    /// being taken back (`ops/lua_take_back.zig`). A person's own door always
+    /// keeps it.
+    keep_changes: bool = false,
     /// A checkpoint of its own when the chunk changed the STOPPED world
     /// (`edit:` for the command line). Null for the agent — the turn's
     /// checkpoint carries the change — and for a `/lua` row, which makes its own.
@@ -768,8 +833,16 @@ pub const RunLuaResult = struct {
     value_json: []const u8 = "null",
     /// Why it has no answer ("" when it has one): the Lua error with its line
     /// (`run_lua:3: …`), the budget, the memory cap. What the chunk changed
-    /// before it failed stays changed, and is in `changes`.
+    /// before it failed was taken back (`taken_back`), or it is in `changes`.
     err: []const u8 = "",
+    /// How many changes to the scene a chunk that failed had made when all it
+    /// did was taken back; null when nothing was: it finished, or it keeps
+    /// what it did (`keep_changes`, a person's door).
+    taken_back: ?u32 = null,
+    /// The calls of that chunk whose effect is out of the game's hands and
+    /// stays: a save on the disk, a sound. And in words what could not be put
+    /// back: "the bodies' speeds".
+    not_taken_back: []const []const u8 = &.{},
     /// Everything it changed, by entity (the World read before and after).
     changes: []const LuaChange = &.{},
     /// While playing: where the changes went.

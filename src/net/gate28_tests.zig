@@ -1,4 +1,4 @@
-//! **Phase 28's gate** (docs/NETWORKING.md → "Relevance", "Lag
+//! **Phase 28's gate** (docs/NETWORKING.md → "Who is told", "Lag
 //! compensation"): state sync at sixteen players.
 //!
 //! - Sixteen players — four clients and twelve bots — on a 36 m square at
@@ -165,8 +165,8 @@ const relevance_extras = [_]test_project.Extra{
 
 const Seen = struct {
     far: ?u32 = null,
-    /// Frames the client had `Far` after its first second, and the host had
-    /// it in the client's `known` (sent).
+    /// Frames the client had `Far` after its first second, and the host held
+    /// it for one the client has.
     far_on_client: u32 = 0,
     far_sent: u32 = 0,
     /// Frames the client had the rover, and those it had it without its flag
@@ -184,7 +184,7 @@ const Seen = struct {
             self.far = far;
             const host = driver.syncHost() orelse return;
             const link = host.linkFor(2) orelse return;
-            if (tick > 60 and link.known.contains(far)) self.far_sent += 1;
+            if (tick > 60 and link.roster.has(far)) self.far_sent += 1;
             return;
         }
         if (slot != 2) return;

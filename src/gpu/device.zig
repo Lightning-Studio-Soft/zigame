@@ -281,6 +281,7 @@ pub const GpuDevice = struct {
 
         var info: wgpu.WGPUAdapterInfo = .{};
         if (wgpu.wgpuAdapterGetInfo(adapter, &info) == wgpu.WGPUStatus_Success) {
+            @import("adapter_class.zig").note(.{ .type = info.adapterType, .backend = info.backendType });
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
             std.log.info("wgpu adapter: {s} ({s}), backend {d}", .{
                 info.device.data[0..info.device.length],

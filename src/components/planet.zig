@@ -41,7 +41,10 @@ pub const Planet = struct {
     /// A chunk splits while the camera is closer than this many chunk sizes.
     lod_distance: f32 = 1.5,
     /// Chunks of different levels are drawn as one surface, without a band
-    /// where they meet (docs/PROCGEN.md → "Where detail levels meet").
+    /// where they meet (docs/PROCGEN.md → "Where detail levels meet"). What
+    /// is solid, and what a script reads, is the same either way. Off here, for
+    /// the scenes that do not say; the doors that make a new one turn it on
+    /// (`procgen_ops.startNew`).
     seamless: bool = false,
     /// What a biome the graph names no material for is drawn with — the names
     /// `MeshRenderer.material` takes.
@@ -107,7 +110,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "resolution", .display_name = "Resolution", .field_type = .int, .min = 8.0, .max = 32.0, .tooltip = "Cells along a chunk's side (8..32)." },
     .{ .name = "detail", .display_name = "Detail", .field_type = .int, .min = 0.0, .max = 8.0, .tooltip = "Octree levels below the root (0..8); each halves the finest chunk." },
     .{ .name = "lod_distance", .display_name = "LOD Distance", .field_type = .float, .min = 0.5, .max = 8.0, .speed = 0.1, .tooltip = "A chunk splits while the camera is closer than this many chunk sizes." },
-    .{ .name = "seamless", .display_name = "Seamless", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Join chunks of different detail into one surface, with no band where they meet." },
+    .{ .name = "seamless", .display_name = "Seamless", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Join chunks of different detail into one surface, with no band where they meet." },
     .{ .name = "material", .display_name = "Material", .field_type = .string, .len_field = "material_len", .tooltip = "What a biome the graph names no material for is drawn with, as for a MeshRenderer." },
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether the terrain casts shadows." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .tooltip = "Whether other objects' shadows fall on it." },

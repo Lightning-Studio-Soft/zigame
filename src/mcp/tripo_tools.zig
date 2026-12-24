@@ -113,6 +113,7 @@ pub fn tripoJobs(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .key_set = result.key_set,
         .budget = result.budget,
         .charged = result.charged,
+        .unread = result.unread,
         .jobs = result.jobs,
         .presets = result.presets,
     });

@@ -1,33 +1,31 @@
 //! **The ground of a `Planet` or a `TerrainVolume`, solid** (docs/PROCGEN.md →
 //! "Collision"): which of their chunks stand in the physics world, and when.
 //!
-//! **No clock in it.** A chunk is meshed when the frame's budget gets to it,
-//! and that is another frame on another machine. So a game is never shown one
-//! come: while it runs, its ground is exactly the chunks its own camera wants on
-//! the tick, and one that does not stand yet is stood up before anything can
-//! tell. Before a step, every chunk something moving may touch; before a ray, a
-//! cast or an overlap looks, every chunk on its way. The others follow nearest
-//! first, `per_tick` a tick, so that a question asked later seldom waits.
+//! **The finest there is, under whatever moves.** What carries a body never depends on a
+//! camera. The picture gets coarser with the distance, by metres, and is only a picture:
+//! before a step, the finest chunks that something moving may come to stand up, one
+//! static body each, wherever it is and whatever is drawn there. What nothing came near
+//! for a while, and nothing lies on, goes again; what something sleeps on goes when there is
+//! no other room for what moves. All of it is one level, so there is no border in it for a
+//! ball or a ray to slip through.
 //!
-//! **Bodies come from the tick alone**, in the order of their keys, never from
-//! the frame around it: Jolt settles a tie between two contacts by the numbers
-//! of their bodies, so a number handed out early is another game.
+//! **Never the camera, never the clock.** What stands follows from the steps alone, in the
+//! order of what moves and then of the keys, on any number of threads the same: Jolt
+//! settles a tie between two contacts by the numbers of their bodies, so two peers must
+//! hold the same ones, whatever each of them looks at.
 //!
-//! - A chunk meshed again to the same triangles keeps its body: only a dig
-//!   changes them, and the cache forgetting a chunk is the clock's doing.
-//! - A `seamless` world is solid where it is drawn: its ground is the leaves the
-//!   camera wants, joined to each other (`chunk_join.Cover`). When one beside a
-//!   chunk that stands gives way to a finer or a coarser one, that chunk is
-//!   `stale`: it stands as it was, among the `missing`, until something could
-//!   tell or its turn comes.
-//! - A Stop, a loaded save and a moved origin empty the physics world. The
-//!   shapes are kept here, and stand again without being made again.
-//! - What sleeps where the ground is dug or filled wakes with it.
-//! - While stopped nothing is simulated: what the frame draws is solid, for the
-//!   editor and for a console's ray, and the first tick begins with a physics
-//!   world that never saw it.
+//! - A question (`ask`: a ray, a cast, an overlap) is answered from the shapes alone. It
+//!   makes those on its way that nothing needed before, and no body.
+//! - **Held, never dropped**: what has no ground yet, because there is no memory for it or
+//!   no room (`State.most_standing`), stays where it is until it has. Where there is not
+//!   room for all, each gets all it needs or none (`allot`).
+//! - Dug or filled ground is another from the next step on, and what sleeps there wakes.
+//! - A Stop, a loaded save and a moved origin empty the physics world. The shapes are kept
+//!   here, and stand again without being made again.
+//! - While stopped nothing is simulated and every question is answered all the same. The
+//!   chunk below the camera stands, for who counts them, and the first tick begins with a
+//!   physics world that never saw it.
 const std = @import("std");
-const zm = @import("zmath");
 const ops_mod = @import("ops.zig");
 const planet = @import("../procgen/planet.zig");
 const chunk_world = @import("../procgen/chunk_world.zig");
@@ -35,157 +33,198 @@ const chunk_join = @import("../procgen/chunk_join.zig");
 const edits_mod = @import("../procgen/edits.zig");
 const physics = @import("../physics/physics.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
-const jobs = @import("../util/jobs.zig");
+const ground_place = @import("ground_place.zig");
+const ground_chunks = @import("ground_chunks.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const log = @import("../util/log.zig").scoped(.procgen);
 
 const Session = ops_mod.Session;
 const Entity = @import("api.zig").Entity;
 const Allocator = std.mem.Allocator;
 const ChunkKey = planet.ChunkKey;
+const ChunkWorld = planet.ChunkWorld;
 const Box = edits_mod.Box;
+const Swath = ground_place.Swath;
+const Lay = ground_chunks.Lay;
+const Met = ground_chunks.Met;
 const Error = error{OutOfMemory};
 
-/// How far from the camera ground stands on the tick that wants it, in finest
-/// chunk sizes: what the game stands on, made in one go.
-pub const reach_chunks: f32 = 2;
-/// The chunks further off that are stood up each tick, though nothing asked.
-pub const per_tick: usize = 4;
-/// What reaches further than a body's own box: a wheel on its suspension, a
-/// character's step down.
-const moving_margin: f32 = 3;
+/// What is around a body that its own speed does not take it through, metres: at rest a
+/// hand's breadth, for what leans on it or nudges it. A fast one bounces, and knocks away
+/// what it runs into, up to twice as far as it goes itself.
+const least_margin: f32 = 0.1;
+const most_margin: f32 = 1;
+/// What is driven no further than this in a step knocks nothing out of its own margin.
+const slow_way: f32 = 0.05;
+/// Chunks about one thing that moves. What is wider than that is held.
+const most_about: u64 = 32 * 32 * 32;
+/// Steps a chunk stands after nothing came near it, and between two looks for those.
+const stands_for: u64 = 120;
+const tidied_every: u64 = 32;
+/// Chunks a question has made at once, and how many it looks at before it asks for them.
+/// The nearest hit ends it, so what is further along is made in vain.
+const made_at_once: usize = 8;
+const looked_at_once: usize = 32;
+/// Finest chunks that may hold ground a region is looked for in, nearest first.
+const most_in_region: usize = 1024;
 
 /// The Session's voxel ground.
 pub const State = struct {
     grounds: std.AutoArrayHashMapUnmanaged(Entity, Ground) = .empty,
     /// Bodies stand from while the game was stopped.
     looked: bool = false,
+    /// Steps since the physics world last held nothing.
+    steps: u64 = 0,
+    /// Steps and questions since the start: what tells the chunks nobody asks for.
+    clock: u64 = 0,
+    /// What that was when the last step began.
+    stepped: u64 = 0,
+    standing: usize = 0,
+    /// The most chunks that stand at once, of the bodies a physics world has room for.
+    most_standing: usize = 2048,
+    /// Chunks of one ground that are kept once a step is over, standing or not.
+    most_kept: usize = 6144,
     warned_2d: bool = false,
     warned_scale: bool = false,
     warned_full: bool = false,
+    /// There was no memory for some of it, and the step at which that was last so.
+    starved: bool = false,
+    starved_at: u64 = 0,
     /// Shapes made since the start: what a test counts.
     shapes_made: u64 = 0,
+    // What the last look was about, kept for its memory.
+    movers: std.ArrayList(physics.Mover) = .empty,
+    absent: std.ArrayList(u64) = .empty,
+    rising: std.ArrayList(Rise) = .empty,
+    met: std.ArrayList(Met) = .empty,
 
     /// Before the physics world goes: the shapes are its own.
     pub fn deinit(self: *State, allocator: Allocator) void {
         for (self.grounds.values()) |*ground| ground.deinit(allocator);
         self.grounds.deinit(allocator);
+        self.movers.deinit(allocator);
+        self.absent.deinit(allocator);
+        self.rising.deinit(allocator);
+        self.met.deinit(allocator);
         self.* = undefined;
     }
 
-    /// How many bodies `entity`'s chunks stand as.
+    /// How many of `entity`'s chunks stand as bodies.
     pub fn bodyCount(self: *const State, entity: Entity) u32 {
         const ground = self.grounds.getPtr(entity) orelse return 0;
         var count: u32 = 0;
-        var solids = ground.solids.valueIterator();
-        while (solids.next()) |solid| count += @intFromBool(solid.stands and solid.mesh != null);
+        var blocks = ground.blocks.valueIterator();
+        while (blocks.next()) |block| count += @intFromBool(block.stands);
         return count;
     }
+};
+
+/// A chunk of one of the `grounds` that has to stand for one of the `movers`.
+const Rise = struct { ground: u32, mover: u32, key: u64 };
+
+/// A finest chunk that something came near or asked for.
+const Block = struct {
+    /// Null where there is no surface.
+    mesh: ?physics.GroundMesh = null,
+    /// What its triangles take up, in the ground's own space.
+    bounds: Box = .{ .min = @splat(0), .max = @splat(0) },
+    /// Of those triangles, 0 when there are none; and of the ones its body has.
+    digest: u64 = 0,
+    stood: u64 = 0,
+    /// What its body takes up.
+    stood_in: Box = .{ .min = @splat(0), .max = @splat(0) },
+    /// When something last asked for it (`State.clock`), and the step at which something
+    /// last came near what is solid of it.
+    used: u64 = 0,
+    needed: u64 = 0,
+    /// The step at which something was last found to lie on it (`liesOn`), 0 for never.
+    lain: u64 = 0,
+    /// The step at which something last got it where not all could have theirs (`allot`).
+    given: u64 = 0,
+    stands: bool = false,
+    /// It was dug or filled since.
+    stale: bool = false,
 };
 
 /// The ground of one entity.
 const Ground = struct {
     entity: Entity,
-    /// The instance it is the ground of.
+    /// The instance it is the ground of, and whether that went on from another then.
     serial: u64,
-    position: [3]f32,
-    rotation: [4]f32,
-    /// What was made solid of what is wanted, by chunk key.
-    solids: std.AutoHashMapUnmanaged(u64, Solid) = .empty,
-    /// The chunks wanted that do not stand as they should, nearest to the camera
-    /// first.
-    missing: std.MultiArrayList(Missing) = .empty,
-    /// Which chunks it is made of, which list of them it was last matched to,
-    /// and the chunk world's `revision` and `lists` then.
-    chosen: Chosen = .wanted,
-    choice: u64 = never,
-    revision: u64 = never,
-    list: u64 = never,
-    /// How often it had been dug or filled when what slept on it was last woken.
-    changes: u64 = 0,
+    goes_on: bool,
+    place: ground_place.Place,
+    past: ground_chunks.Past,
+    /// By packed key: every chunk that was asked for and may hold ground.
+    blocks: std.AutoHashMapUnmanaged(u64, Block) = .empty,
+    /// Everywhere it was ever dug or filled.
+    changed: ?Box = null,
+    /// How often that was when `blocks` were last told, and when what sleeps was.
+    seen: u64,
+    roused: u64,
+    /// Something that stands is not what is there now.
+    outdated: bool = false,
+    /// Where it was dug or filled before what it went back to (`Marks`), and what sleeps
+    /// there was not told yet.
+    untold: std.ArrayList(Box) = .empty,
 
-    const never = std.math.maxInt(u64);
+    /// The ground of `instance`, nothing of it made.
+    fn of(session: *Session, instance: *planet.Instance) Ground {
+        const world = solidWorld(instance);
+        const lay: Lay = .of(world);
+        const changes = world.changes.count;
+        return .{
+            .entity = instance.entity,
+            .serial = instance.serial,
+            .goes_on = instance.before != null,
+            .place = placeOf(session, instance.entity),
+            .past = lay.past,
+            .changed = lay.changed,
+            .seen = changes,
+            .roused = changes,
+        };
+    }
 
     fn deinit(self: *Ground, allocator: Allocator) void {
-        var solids = self.solids.valueIterator();
-        while (solids.next()) |solid| if (solid.mesh) |mesh| mesh.release();
-        self.solids.deinit(allocator);
-        self.missing.deinit(allocator);
+        var blocks = self.blocks.valueIterator();
+        while (blocks.next()) |block| if (block.mesh) |mesh| mesh.release();
+        self.blocks.deinit(allocator);
+        self.untold.deinit(allocator);
     }
 
-    const Missing = struct {
-        key: ChunkKey,
-        /// How far from the camera it was when it was listed.
-        away: f32,
-        /// Where its triangles may be, in its world's own space: every query asks.
-        box: Box,
-    };
+    fn layIn(self: *const Ground, world: *const ChunkWorld) Lay {
+        return .{ .world = world, .past = self.past, .changed = self.changed };
+    }
 
-    /// Nearest first, and what is as near in key order.
-    const NearestFirst = struct {
-        keys: []const ChunkKey,
-        away: []const f32,
-
-        pub fn lessThan(order: NearestFirst, one: usize, other: usize) bool {
-            if (order.away[one] != order.away[other]) return order.away[one] < order.away[other];
-            return ChunkKey.lessThan({}, order.keys[one], order.keys[other]);
+    /// Take note of where it was dug or filled since the last look.
+    fn follow(self: *Ground, world: *const ChunkWorld) void {
+        const changes = &world.changes;
+        if (self.seen == changes.count) return;
+        var held: [chunk_world.Changes.kept]Box = undefined;
+        // An edit reaches as far (`ChunkWorld.editsTouching`): what is noted is a cell
+        // bigger than its shape, and a chunk reads a cell past its box.
+        const reach = world.editReach(0);
+        for (changes.since(self.seen, &held)) |place| {
+            const span: ground_chunks.Span = .about(world, place.min, place.max, @splat(reach));
+            var blocks = self.blocks.iterator();
+            while (blocks.next()) |entry| {
+                if (!span.has(ChunkKey.unpack(entry.key_ptr.*))) continue;
+                entry.value_ptr.stale = true;
+                if (entry.value_ptr.stands) self.outdated = true;
+            }
         }
-    };
-
-    fn stands(self: *const Ground, key: ChunkKey) bool {
-        const solid = self.solids.getPtr(key.pack()) orelse return false;
-        return solid.stands and !solid.stale;
+        self.changed = ground_chunks.changedOf(world);
+        self.seen = changes.count;
     }
 
-    /// A box of its own space where it stands: one of the world about it.
-    fn placed(self: *const Ground, local: Box) Box {
-        const half = [3]f32{ (local.max[0] - local.min[0]) * 0.5, (local.max[1] - local.min[1]) * 0.5, (local.max[2] - local.min[2]) * 0.5 };
-        const middle = zm.rotate(self.rotation, zm.f32x4(local.min[0] + half[0], local.min[1] + half[1], local.min[2] + half[2], 0));
-        const side_x = zm.rotate(self.rotation, zm.f32x4(half[0], 0, 0, 0));
-        const side_y = zm.rotate(self.rotation, zm.f32x4(0, half[1], 0, 0));
-        const side_z = zm.rotate(self.rotation, zm.f32x4(0, 0, half[2], 0));
-        const across = @abs(side_x) + @abs(side_y) + @abs(side_z);
-        var box: Box = undefined;
-        inline for (0..3) |axis| {
-            box.min[axis] = self.position[axis] + middle[axis] - across[axis];
-            box.max[axis] = self.position[axis] + middle[axis] + across[axis];
-        }
-        return box;
+    /// Whether the chunk with that packed key is made, and as the ground is now.
+    fn knows(self: *const Ground, key: u64) bool {
+        const block = self.blocks.getPtr(key) orelse return false;
+        return !block.stale;
     }
-};
 
-/// A chunk's box in its world's own space, with what its triangles may reach
-/// past it.
-fn grown(world: *const planet.ChunkWorld, key: ChunkKey) Box {
-    var box = world.chunkBox(key);
-    var past = chunk_join.Cover.reachOf(world, key);
-    // Against a side of a window it ends on the map's samples: the nearest are up
-    // to a step past it, and as high as the map goes there.
-    if (world.currentSpec().window) |window| if (window.atFace(key)) {
-        const ground = window.rangeOf(key);
-        past = @max(past, window.step);
-        box.min[1] = @min(box.min[1], ground.low);
-        box.max[1] = @max(box.max[1], ground.high);
-    };
-    for (0..3) |axis| {
-        box.min[axis] -= past;
-        box.max[axis] += past;
+    fn piece(self: *const Ground, mesh: physics.GroundMesh) physics.Piece {
+        return .{ .entity = self.entity, .mesh = mesh, .position = self.place.position, .rotation = self.place.rotation };
     }
-    return box;
-}
-
-/// A chunk that was made solid.
-const Solid = struct {
-    /// The chunk's build it was last compared with, what it was joined to then
-    /// in a seamless world, and that mesh's digest.
-    version: u32,
-    joined_as: u64 = 0,
-    digest: u64,
-    /// Null for a chunk with no surface.
-    mesh: ?physics.GroundMesh,
-    /// It counts as ground now: its body, if it has a mesh, is in the world.
-    stands: bool,
-    /// What it is joined to is another since.
-    stale: bool = false,
 };
 
 fn stateOf(session: *Session) *State {
@@ -208,6 +247,31 @@ fn simulationOf(session: *Session) ?*physics.PhysicsWorld {
     return null;
 }
 
+/// What a ground is the ground of, while that is there.
+fn instanceOf(session: *Session, ground: *const Ground) ?*planet.Instance {
+    const instance = session.procgen.registry.get(ground.entity) orelse return null;
+    return if (instance.serial == ground.serial and (instance.before != null) == ground.goes_on) instance else null;
+}
+
+/// The world whose chunks are solid: the instance's own. While it goes on from another
+/// (`Instance.before`) that has its chunks in other places, it is that one's, all of it.
+fn solidWorld(instance: *planet.Instance) *ChunkWorld {
+    const before = instance.before orelse return &instance.world;
+    return if (instance.world.sharesLattice(&before.world)) &instance.world else &before.world;
+}
+
+/// Said once, until a step has all it needs again.
+fn outOfMemory(state: *State) void {
+    if (!state.starved) log.warn("the ground's collision ran out of memory: what has none under it stays where it is", .{});
+    state.starved = true;
+    state.starved_at = state.steps;
+}
+
+fn full(state: *State, ground: *const Ground) void {
+    if (!state.warned_full) log.warn("entity {d}: more of its ground is under what moves than can be solid at once ({d} chunks); what has none under it stays where it is", .{ ground.entity, state.most_standing });
+    state.warned_full = true;
+}
+
 // ─── The doors ─────────────────────────────────────────────────────────────
 
 /// From the tick, before anything else of it: a run begins with a physics world
@@ -221,168 +285,95 @@ pub fn beginTick(session: *Session) void {
     session.procgen.bodies_stale = true;
 }
 
-/// From the tick, once every instance wants what the game's camera asks for:
-/// its ground is that. Answers whether there is any: `reach` and `beforeStep` are to
-/// be called then, so that whatever asks the physics world finds the ground there.
+/// From the tick, and again after entities were moved in the middle of one: every world that
+/// is solid has a ground, where the world is. Answers whether there is any: `beforeStep`
+/// and `ask` are to be called then.
 pub fn tick(session: *Session) bool {
     const state = stateOf(session);
     if (session.procgen.registry.count() == 0 and state.grounds.count() == 0) return false;
     const simulation = simulationOf(session) orelse return false;
-    match(session, simulation, .wanted) catch {
-        outOfMemory();
-        return true;
-    };
-    standNear(session, simulation) catch outOfMemory();
+    match(session, simulation) catch outOfMemory(state);
+    return state.grounds.count() > 0;
+}
+
+/// While stopped, once a frame: the same, and the ground below the camera stands.
+pub fn look(session: *Session) bool {
+    if (!tick(session)) return false;
+    const state = stateOf(session);
+    const simulation = simulationOf(session) orelse return false;
+    state.clock += 1;
+    for (state.grounds.values()) |*ground| {
+        const instance = instanceOf(session, ground) orelse continue;
+        standBelow(session, simulation, instance, ground) catch outOfMemory(state);
+        trim(session, ground);
+    }
+    if (state.standing > 0) state.looked = true;
     return true;
-}
-
-/// What the game stands on, and the next few of the rest.
-fn standNear(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
-    const state = stateOf(session);
-    for (state.grounds.values()) |*ground| {
-        const instance = session.procgen.registry.get(ground.entity) orelse continue;
-        const world = &instance.world;
-        const missing = ground.missing.items(.key);
-        const near = reach_chunks * world.chunkSize(0);
-        var count: usize = 0;
-        while (count < missing.len and chunk_world.distanceToBox(world.camera, world.chunkBox(missing[count])) <= near) count += 1;
-        try stand(session, simulation, instance, ground, missing[0..@min(count + per_tick, missing.len)]);
-    }
-}
-
-/// From the middle of a tick: what is wanted is other ground than `tick` knew
-/// (`held_ground_ops.zig`). Whatever asks from here on finds that.
-pub fn wantedAgain(session: *Session) void {
-    const simulation = simulationOf(session) orelse return;
-    match(session, simulation, .wanted) catch return outOfMemory();
-}
-
-/// While stopped: what is drawn is solid.
-pub fn look(session: *Session) void {
-    const state = stateOf(session);
-    if (session.procgen.registry.count() == 0 and state.grounds.count() == 0) return;
-    const simulation = simulationOf(session) orelse return;
-    match(session, simulation, .visible) catch return outOfMemory();
-    for (state.grounds.values()) |*ground| {
-        const instance = session.procgen.registry.get(ground.entity) orelse continue;
-        stand(session, simulation, instance, ground, ground.missing.items(.key)) catch return outOfMemory();
-        if (ground.solids.count() > 0) state.looked = true;
-    }
-}
-
-/// A chunk was built or dropped by a dig, a loaded log or a peer's: the ground
-/// that stands is what the chunks are now.
-pub fn refresh(session: *Session) void {
-    const state = stateOf(session);
-    if (state.grounds.count() == 0) return;
-    const simulation = simulationOf(session) orelse return;
-    for (state.grounds.values()) |*ground| {
-        const instance = session.procgen.registry.get(ground.entity) orelse continue;
-        if (instance.serial != ground.serial) continue;
-        // An edit can have a seamless world want leaves it did not.
-        const settled = if (instance.world.currentSpec().seamless and ground.choice != Ground.never)
-            follow(session, simulation, instance, ground)
-        else
-            renew(session, simulation, instance, ground);
-        settled catch return outOfMemory();
-        rouse(simulation, instance, ground);
-    }
 }
 
 /// Every body went with the physics world they were in. The shapes stay.
 pub fn fell(session: *Session) void {
-    for (stateOf(session).grounds.values()) |*ground| {
-        var solids = ground.solids.valueIterator();
-        while (solids.next()) |solid| solid.stands = false;
-        ground.choice = Ground.never;
+    const state = stateOf(session);
+    for (state.grounds.values()) |*ground| {
+        var blocks = ground.blocks.valueIterator();
+        while (blocks.next()) |block| {
+            block.stands = false;
+            block.needed = 0;
+            block.lain = 0;
+            block.given = 0;
+        }
+        ground.outdated = false;
     }
+    state.standing = 0;
+    state.steps = 0;
 }
 
 /// The physics world goes for good: the shapes with it.
 pub fn forget(session: *Session) void {
     const state = stateOf(session);
-    for (state.grounds.values()) |*ground| {
-        if (session.procgen.registry.get(ground.entity)) |instance| if (instance.serial == ground.serial) {
-            var solids = ground.solids.keyIterator();
-            while (solids.next()) |packed_key| instance.world.hold(ChunkKey.unpack(packed_key.*), false);
-        };
-        ground.deinit(session.allocator);
-    }
+    for (state.grounds.values()) |*ground| ground.deinit(session.allocator);
     state.grounds.clearRetainingCapacity();
+    state.standing = 0;
+    state.steps = 0;
 }
 
-/// After `fell` in the middle of a tick, once the entities are where they
-/// belong: what stood stands again.
-pub fn standAgain(session: *Session) void {
+/// From the step that is about to begin: the ground stands under whatever moves in the next
+/// `dt` seconds. Answers what stays where it is because its ground does not.
+pub fn beforeStep(session: *Session, dt: f32) physics.Held {
+    const state = stateOf(session);
+    if (state.grounds.count() == 0) return .{};
+    const simulation = simulationOf(session) orelse return .{};
+    state.steps += 1;
+    state.clock += 1;
+    state.stepped = state.clock;
+    carryAll(session, simulation, dt) catch {
+        outOfMemory(state);
+        return .{ .everything = true };
+    };
+    if (state.starved_at != state.steps) state.starved = false;
+    for (state.grounds.values()) |*ground| trim(session, ground);
+    return .{ .movers = state.movers.items };
+}
+
+/// Show `question` the ground it may meet, the nearest first.
+pub fn ask(session: *Session, question: *physics.Question) void {
     const state = stateOf(session);
     if (state.grounds.count() == 0) return;
-    const simulation = simulationOf(session) orelse return;
+    state.clock += 1;
     for (state.grounds.values()) |*ground| {
-        const instance = session.procgen.registry.get(ground.entity) orelse continue;
-        if (instance.serial != ground.serial) continue;
-        _ = place(session, ground);
-        standKept(session, simulation, instance, ground) catch return outOfMemory();
+        if (!question.wants(ground.entity, false)) continue;
+        const instance = instanceOf(session, ground) orelse continue;
+        ground.follow(solidWorld(instance));
+        search(session, instance, ground, question) catch outOfMemory(state);
+        trim(session, ground);
     }
 }
 
-fn outOfMemory() void {
-    log.warn("the ground's collision ran out of memory; some of it is not solid", .{});
-}
+// ─── Grounds and entities ──────────────────────────────────────────────────
 
-// ─── What the simulation asks ──────────────────────────────────────────────
-
-/// The chunks along `sweep`, before a query looks there.
-pub fn reach(session: *Session, sweep: physics.Sweep) void {
-    const simulation = simulationOf(session) orelse return;
-    for (stateOf(session).grounds.values()) |*ground| {
-        if (ground.missing.len == 0) continue;
-        const instance = session.procgen.registry.get(ground.entity) orelse continue;
-        if (instance.serial != ground.serial) continue;
-        const local = localSweep(ground, sweep);
-        var asked: std.ArrayList(ChunkKey) = .empty;
-        defer asked.deinit(session.allocator);
-        for (ground.missing.items(.key), ground.missing.items(.box)) |key, *box| {
-            if (!local.meets(box.min, box.max)) continue;
-            asked.append(session.allocator, key) catch return outOfMemory();
-        }
-        stand(session, simulation, instance, ground, asked.items) catch return outOfMemory();
-    }
-}
-
-/// The chunks something may move onto in the next `dt` seconds.
-pub fn beforeStep(session: *Session, dt: f32) void {
-    const simulation = simulationOf(session) orelse return;
-    for (stateOf(session).grounds.values()) |*ground| {
-        if (ground.missing.len == 0) continue;
-        const instance = session.procgen.registry.get(ground.entity) orelse continue;
-        var asked: std.ArrayList(ChunkKey) = .empty;
-        defer asked.deinit(session.allocator);
-        for (ground.missing.items(.key), ground.missing.items(.box)) |key, local| {
-            const box = ground.placed(local);
-            if (!simulation.movingNear(box.min, box.max, dt, moving_margin)) continue;
-            asked.append(session.allocator, key) catch return outOfMemory();
-        }
-        stand(session, simulation, instance, ground, asked.items) catch return outOfMemory();
-    }
-}
-
-/// A world sweep in the space the chunks are in.
-fn localSweep(ground: *const Ground, sweep: physics.Sweep) physics.Sweep {
-    const back = zm.conjugate(ground.rotation);
-    const from = zm.rotate(back, zm.f32x4(sweep.from[0] - ground.position[0], sweep.from[1] - ground.position[1], sweep.from[2] - ground.position[2], 0));
-    const along = zm.rotate(back, zm.f32x4(sweep.along[0], sweep.along[1], sweep.along[2], 0));
-    return .{ .from = .{ from[0], from[1], from[2] }, .along = .{ along[0], along[1], along[2] }, .grow = sweep.grow };
-}
-
-// ─── Matching the ground to the chunks ─────────────────────────────────────
-
-/// Which chunks are ground: what the last camera asked for, or what is drawn
-/// (those, and what stands in for one still to come).
-const Chosen = enum { wanted, visible };
-
-/// Every instance that collides has a ground, in entity order, holding what is
-/// `chosen` and nothing else; what is not made yet is in `missing`.
-fn match(session: *Session, simulation: *physics.PhysicsWorld, chosen: Chosen) Error!void {
+/// Every instance that collides has a ground, in the order of the entities, where its
+/// entity is.
+fn match(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
     const state = stateOf(session);
     const allocator = session.allocator;
     const registry = &session.procgen.registry;
@@ -391,10 +382,8 @@ fn match(session: *Session, simulation: *physics.PhysicsWorld, chosen: Chosen) E
     while (index > 0) {
         index -= 1;
         const ground = &state.grounds.values()[index];
-        if (registry.get(ground.entity)) |instance| {
-            if (instance.collision and instance.serial == ground.serial) continue;
-            try clear(session, simulation, instance, ground);
-        } else try clear(session, simulation, null, ground);
+        if (instanceOf(session, ground)) |instance| if (instance.collision) continue;
+        try clear(session, simulation, ground);
         ground.deinit(allocator);
         state.grounds.orderedRemoveAt(index);
     }
@@ -403,38 +392,29 @@ fn match(session: *Session, simulation: *physics.PhysicsWorld, chosen: Chosen) E
     while (instances.next()) |entry| {
         const instance = entry.*;
         if (!instance.collision or state.grounds.contains(instance.entity)) continue;
-        const at = placeOf(session, instance.entity);
-        try state.grounds.put(allocator, instance.entity, .{ .entity = instance.entity, .serial = instance.serial, .position = at.position, .rotation = at.rotation, .changes = instance.world.changes.count });
+        try state.grounds.put(allocator, instance.entity, .of(session, instance));
         added = true;
     }
-    if (added) state.grounds.sort(ByEntity{ .entities = state.grounds.keys() });
+    if (added) inEntityOrder(state);
     for (state.grounds.values()) |*ground| {
-        const instance = registry.get(ground.entity) orelse continue;
-        if (place(session, ground)) moveBodies(simulation, ground);
-        ground.chosen = chosen;
-        if (!instance.world.currentSpec().seamless) try renew(session, simulation, instance, ground);
-        try follow(session, simulation, instance, ground);
-        rouse(simulation, instance, ground);
+        const place = placeOf(session, ground.entity);
+        if (std.meta.eql(place, ground.place)) continue;
+        const keys = try standingOf(state, allocator, ground);
+        ground.place = place;
+        for (keys) |key| simulation.moveStaticMesh(bodyKey(ground.entity, key), place.position, place.rotation);
     }
 }
 
-/// Wake what sleeps where the ground was dug or filled since the last look: nothing
-/// else tells a body at rest that what it lies on is gone. Ground that came or went
-/// with its level of detail wakes nothing.
-fn rouse(simulation: *physics.PhysicsWorld, instance: *const planet.Instance, ground: *Ground) void {
-    const changes = &instance.world.changes;
-    var held: [chunk_world.Changes.kept]Box = undefined;
-    for (changes.since(ground.changes, &held)) |changed| {
-        var box = changed;
-        for (&box.min, &box.max) |*low, *high| {
-            // It may be everywhere, which has no middle.
-            low.* = @max(low.* - 0.1, -1e9);
-            high.* = @min(high.* + 0.1, 1e9);
-        }
-        const at = ground.placed(box);
-        simulation.wakeIn(at.min, at.max);
-    }
-    ground.changes = changes.count;
+fn inEntityOrder(state: *State) void {
+    state.grounds.sort(ByEntity{ .entities = state.grounds.keys() });
+}
+
+/// The chunks of a ground that stand, lowest first.
+fn standingOf(state: *State, allocator: Allocator, ground: *const Ground) Error![]const u64 {
+    state.absent.clearRetainingCapacity();
+    var blocks = ground.blocks.iterator();
+    while (blocks.next()) |entry| if (entry.value_ptr.stands) try state.absent.append(allocator, entry.key_ptr.*);
+    return inOrder(state.absent.items);
 }
 
 const ByEntity = struct {
@@ -445,9 +425,7 @@ const ByEntity = struct {
     }
 };
 
-const Place = struct { position: [3]f32, rotation: [4]f32 };
-
-fn placeOf(session: *Session, entity: Entity) Place {
+fn placeOf(session: *Session, entity: Entity) ground_place.Place {
     const state = stateOf(session);
     const transform = hierarchy.worldTransform(&session.world, entity);
     if (!state.warned_scale and (@abs(transform.scale[0] - 1) > 1e-4 or @abs(transform.scale[1] - 1) > 1e-4 or @abs(transform.scale[2] - 1) > 1e-4)) {
@@ -460,314 +438,655 @@ fn placeOf(session: *Session, entity: Entity) Place {
     };
 }
 
-/// Take where the entity is now. Answers whether it moved.
-fn place(session: *Session, ground: *Ground) bool {
-    const at = placeOf(session, ground.entity);
-    if (std.meta.eql(ground.position, at.position) and std.meta.eql(ground.rotation, at.rotation)) return false;
-    ground.position = at.position;
-    ground.rotation = at.rotation;
+/// Take down all of a ground, lowest first, and wake what lay on it.
+fn clear(session: *Session, simulation: *physics.PhysicsWorld, ground: *Ground) Error!void {
+    for (try standingOf(stateOf(session), session.allocator, ground)) |key| {
+        const block = ground.blocks.getPtr(key).?;
+        const at = ground.place.boxToWorld(block.stood_in.min, block.stood_in.max, 0.1);
+        simulation.wakeIn(at.min, at.max);
+        takeDown(session, simulation, ground, key, block);
+    }
+}
+
+fn takeDown(session: *Session, simulation: *physics.PhysicsWorld, ground: *const Ground, key: u64, block: *Block) void {
+    simulation.removeStaticMesh(bodyKey(ground.entity, key));
+    block.stands = false;
+    // Another machine may have let go of all of it since (`trim`): whatever counts later is
+    // of what stands.
+    block.lain = 0;
+    stateOf(session).standing -= 1;
+}
+
+/// `keys`, lowest first and each once.
+fn inOrder(keys: []u64) []const u64 {
+    std.mem.sort(u64, keys, {}, std.sort.asc(u64));
+    var count: usize = 0;
+    for (keys) |key| {
+        if (count > 0 and keys[count - 1] == key) continue;
+        keys[count] = key;
+        count += 1;
+    }
+    return keys[0..count];
+}
+
+// ─── Under what moves ──────────────────────────────────────────────────────
+
+fn carryAll(session: *Session, simulation: *physics.PhysicsWorld, dt: f32) Error!void {
+    const state = stateOf(session);
+    for (state.grounds.values()) |*ground| {
+        const instance = instanceOf(session, ground) orelse continue;
+        ground.follow(solidWorld(instance));
+        rouse(simulation, solidWorld(instance), ground);
+        if (ground.outdated) try restand(session, simulation, instance, ground);
+    }
+    try simulation.movers(session.allocator, dt, &state.movers);
+    state.rising.clearRetainingCapacity();
+    for (state.grounds.values(), 0..) |*ground, index| {
+        const instance = instanceOf(session, ground) orelse continue;
+        try findAll(session, instance, ground, @intCast(index));
+    }
+    try carry(session, simulation);
+    if (state.steps % tidied_every == 0) try tidy(session, simulation);
+}
+
+/// Wake what sleeps where the ground was dug or filled since the last step: nothing else
+/// tells a body at rest that what it lies on is gone.
+fn rouse(simulation: *physics.PhysicsWorld, world: *const ChunkWorld, ground: *Ground) void {
+    const changes = &world.changes;
+    for (ground.untold.items) |changed| wakeWhere(simulation, ground, changed);
+    ground.untold.clearRetainingCapacity();
+    if (ground.roused == changes.count) return;
+    var held: [chunk_world.Changes.kept]Box = undefined;
+    for (changes.since(ground.roused, &held)) |changed| wakeWhere(simulation, ground, changed);
+    ground.roused = changes.count;
+}
+
+fn wakeWhere(simulation: *physics.PhysicsWorld, ground: *const Ground, changed: Box) void {
+    var box = changed;
+    for (&box.min, &box.max) |*low, *high| {
+        // It may be everywhere, which has no middle.
+        low.* = @max(low.*, -1e9);
+        high.* = @min(high.*, 1e9);
+    }
+    const at = ground.place.boxToWorld(box.min, box.max, 0.1);
+    simulation.wakeIn(at.min, at.max);
+}
+
+/// What stands is what is there now, in the order of the keys. One there is no memory for
+/// stands as it did, and what is near it is held (`find`).
+fn restand(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground) Error!void {
+    const allocator = session.allocator;
+    var keys: std.ArrayList(u64) = .empty;
+    defer keys.deinit(allocator);
+    var stale: std.ArrayList(u64) = .empty;
+    defer stale.deinit(allocator);
+    var blocks = ground.blocks.iterator();
+    while (blocks.next()) |entry| {
+        const block = entry.value_ptr;
+        if (!block.stands or (!block.stale and block.stood == block.digest)) continue;
+        try keys.append(allocator, entry.key_ptr.*);
+        if (block.stale) try stale.append(allocator, entry.key_ptr.*);
+    }
+    try make(session, instance, ground, inOrder(stale.items));
+    ground.outdated = false;
+    for (inOrder(keys.items)) |key| {
+        const block = ground.blocks.getPtr(key).?;
+        if (block.stale) ground.outdated = true;
+        if (block.stale or block.stood == block.digest) continue;
+        takeDown(session, simulation, ground, key, block);
+        // The place of the body that went is free.
+        _ = raise(session, simulation, ground, key, block);
+    }
+}
+
+/// Have what `rising` lacks stand, in its order. A mover that does not get all it needs is held.
+fn carry(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
+    const state = stateOf(session);
+    const rising = state.rising.items;
+    if (rising.len == 0) return;
+    if (state.standing + rising.len > state.most_standing) try allot(session, simulation);
+    for (rising) |rise| {
+        const mover = &state.movers.items[rise.mover];
+        if (mover.held) continue;
+        const ground = &state.grounds.values()[rise.ground];
+        const block = ground.blocks.getPtr(rise.key) orelse continue;
+        if (!raise(session, simulation, ground, rise.key, block)) mover.held = true;
+    }
+}
+
+/// There may not be room for all: one after the other gets all it needs, and whoever can't
+/// have that gets nothing and is held. So whoever has its ground goes on, comes to rest and
+/// leaves it to the next. Would each keep the part it has, all would wait for each other.
+/// The `movers` are in order: the characters come first.
+fn allot(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
+    const state = stateOf(session);
+    var needs: std.ArrayList(*Block) = .empty;
+    defer needs.deinit(session.allocator);
+    var given: usize = 0;
+    var lacking: usize = 0;
+    // What rests and only stays awake for its neighbours lies as well without: were it served
+    // first, it would keep its ground from the one beside it, and that would keep it awake.
+    for ([_]bool{ false, true }) |rests| for (state.movers.items) |*mover| {
+        if (mover.held or mover.rests != rests) continue;
+        needs.clearRetainingCapacity();
+        for (state.grounds.values()) |*ground| {
+            const instance = instanceOf(session, ground) orelse continue;
+            const about = aboutOf(ground, ground.layIn(solidWorld(instance)), mover) orelse continue;
+            var span = about.span;
+            while (span.next()) |key| {
+                const block = ground.blocks.getPtr(key.pack()) orelse continue;
+                if (block.given != state.steps and about.meets(block)) try needs.append(session.allocator, block);
+            }
+            if (given + needs.items.len <= state.most_standing) continue;
+            mover.held = true;
+            full(state, ground);
+            break;
+        }
+        if (mover.held) continue;
+        given += needs.items.len;
+        for (needs.items) |block| {
+            block.given = state.steps;
+            lacking += @intFromBool(!block.stands);
+        }
+    };
+    const wanted = state.standing + lacking;
+    if (wanted > state.most_standing) try makeRoom(session, simulation, wanted - state.most_standing);
+}
+
+/// The chunks of the ground that has the place `index` which one of the `movers` needs and
+/// which don't stand, to `rising`. The shapes it lacks are made first, all of them at once.
+fn findAll(session: *Session, instance: *planet.Instance, ground: *Ground, index: u32) Error!void {
+    const state = stateOf(session);
+    const lay = ground.layIn(solidWorld(instance));
+    const begun = state.rising.items.len;
+    state.absent.clearRetainingCapacity();
+    for (0..state.movers.items.len) |mover| try find(session, lay, ground, index, @intCast(mover), false);
+    if (state.absent.items.len == 0) return;
+    try make(session, instance, ground, inOrder(state.absent.items));
+    state.rising.shrinkRetainingCapacity(begun);
+    for (0..state.movers.items.len) |mover| try find(session, lay, ground, index, @intCast(mover), true);
+}
+
+/// The finest chunks about where a mover may come to in the step.
+const About = struct {
+    swath: Swath,
+    span: ground_chunks.Span,
+
+    /// Whether it may meet what is solid of a chunk that is made.
+    fn meets(self: *const About, block: *const Block) bool {
+        return block.mesh != null and self.swath.meets(block.bounds.min, block.bounds.max);
+    }
+};
+
+/// Null for a mover that needs none, and for a driven one that is too wide to have any.
+fn aboutOf(ground: *const Ground, lay: Lay, mover: *const physics.Mover) ?About {
+    const swath = ground.place.swathAbout(mover.box, marginOf(mover) orelse return null);
+    const span = lay.about(lowOf(swath), highOf(swath));
+    if (mover.driven and span.count() > most_about) return null;
+    return .{ .swath = swath, .span = span };
+}
+
+/// How far around the box of a mover its ground has to stand; null when it needs none.
+fn marginOf(mover: *const physics.Mover) ?f32 {
+    if (mover.character) return 0;
+    // Nothing carries it: the ground is for what it knocks away.
+    if (mover.driven and mover.way <= slow_way) return null;
+    return @min(most_margin, least_margin + 2 * mover.way);
+}
+
+/// The chunks that one of the `movers` may come to: those that are not known go to
+/// `absent`, and those with ground it may meet that does not stand to `rising`. Once they
+/// are `made`, it is held where one is still not known.
+fn find(session: *Session, lay: Lay, ground: *Ground, place: u32, index: u32, made: bool) Error!void {
+    const state = stateOf(session);
+    const allocator = session.allocator;
+    const mover = &state.movers.items[index];
+    if (mover.held) return;
+    const about = aboutOf(ground, lay, mover) orelse return;
+    var span = about.span;
+    if (span.count() > most_about) {
+        mover.held = true;
+        return full(state, ground);
+    }
+    while (span.next()) |key| {
+        const number = key.pack();
+        const known = ground.blocks.getPtr(number);
+        if (known == null or known.?.stale) {
+            if (known == null) {
+                const box = lay.boxOf(key);
+                if (!about.swath.meets(box.min, box.max) or !lay.mayHold(key)) continue;
+            }
+            if (made) {
+                mover.held = true;
+                return;
+            }
+            try state.absent.append(allocator, number);
+            continue;
+        }
+        const block = known.?;
+        block.used = state.clock;
+        if (!about.meets(block)) continue;
+        block.needed = state.steps;
+        if (!block.stands) try state.rising.append(allocator, .{ .ground = place, .mover = index, .key = number });
+    }
+}
+
+fn lowOf(swath: Swath) [3]f32 {
+    var out = swath.line.from;
+    for (&out, swath.half) |*at, half| at.* -= half;
+    return out;
+}
+
+fn highOf(swath: Swath) [3]f32 {
+    var out = swath.line.from;
+    for (&out, swath.half) |*at, half| at.* += half;
+    return out;
+}
+
+/// Have a chunk stand. Answers whether what it is stands now.
+fn raise(session: *Session, simulation: *physics.PhysicsWorld, ground: *Ground, key: u64, block: *Block) bool {
+    const state = stateOf(session);
+    if (block.stands) return true;
+    const mesh = block.mesh orelse return true;
+    if (state.standing >= state.most_standing) {
+        full(state, ground);
+        return false;
+    }
+    simulation.setGroundMesh(bodyKey(ground.entity, key), ground.entity, mesh, ground.place.position, ground.place.rotation) catch |err| {
+        if (err == error.OutOfMemory) outOfMemory(state) else full(state, ground);
+        return false;
+    };
+    block.stands = true;
+    block.stood = block.digest;
+    block.stood_in = block.bounds;
+    state.standing += 1;
     return true;
 }
 
-fn moveBodies(simulation: *physics.PhysicsWorld, ground: *const Ground) void {
-    var solids = ground.solids.iterator();
-    while (solids.next()) |entry| {
-        if (!entry.value_ptr.stands or entry.value_ptr.mesh == null) continue;
-        simulation.moveStaticMesh(bodyKey(ground.entity, entry.key_ptr.*), ground.position, ground.rotation);
-    }
+/// Whether something that could move is on a chunk or beside it, asleep or not.
+fn liesOn(simulation: *physics.PhysicsWorld, ground: *const Ground, block: *const Block) bool {
+    const at = ground.place.boxToWorld(block.bounds.min, block.bounds.max, 0);
+    return simulation.movingNear(at.min, at.max, 0, least_margin);
 }
 
-/// Take down what is not chosen any more, and list what is and does not stand.
-fn follow(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground) Error!void {
-    // Without the memory for all of it, all of it again on the next tick.
-    errdefer ground.choice = Ground.never;
-    const world = &instance.world;
-    const seamless = world.currentSpec().seamless;
-    // The same walk of the octree wants the same leaves, and the same settling
-    // draws the same ones.
-    const choice = switch (ground.chosen) {
-        .wanted => world.choices * 2,
-        .visible => world.settlings * 2 + 1,
-    };
-    if (choice == ground.choice) {
-        if (seamless and try rejoin(session, simulation, instance, ground)) try listMissing(session, world, ground);
-        return;
-    }
-    ground.choice = choice;
-    const keys = switch (ground.chosen) {
-        .wanted => world.wantedChunks(),
-        .visible => world.visibleChunks(),
-    };
-    const allocator = session.allocator;
-    var gone: std.ArrayList(u64) = .empty;
-    defer gone.deinit(allocator);
-    var solids = ground.solids.keyIterator();
-    while (solids.next()) |packed_key| {
-        if (!holds(keys, packed_key.*)) try gone.append(allocator, packed_key.*);
-    }
-    takeDown(simulation, instance, ground, gone.items);
-    if (seamless) _ = try rejoin(session, simulation, instance, ground);
-    try listMissing(session, world, ground);
-}
-
-/// What is chosen and does not stand as it should, nearest to the camera first.
-fn listMissing(session: *Session, world: *const planet.ChunkWorld, ground: *Ground) Error!void {
-    const keys = switch (ground.chosen) {
-        .wanted => world.wantedChunks(),
-        .visible => world.visibleChunks(),
-    };
-    ground.missing.clearRetainingCapacity();
-    try ground.missing.ensureTotalCapacity(session.allocator, keys.len);
-    for (keys) |key| {
-        if (ground.stands(key)) continue;
-        ground.missing.appendAssumeCapacity(.{ .key = key, .away = chunk_world.distanceToBox(world.camera, world.chunkBox(key)), .box = grown(world, key) });
-    }
-    // No two are equal, so the quick sort gives one order; the stable one is an
-    // insertion sort in this std.
-    ground.missing.sortUnstable(Ground.NearestFirst{ .keys = ground.missing.items(.key), .away = ground.missing.items(.away) });
-}
-
-/// `renew` for a seamless world, once what is not chosen is down: what was dug
-/// stands as it is now, and what is only joined to something else is marked
-/// `stale`. Answers whether any was.
-fn rejoin(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground) Error!bool {
-    const world = &instance.world;
-    const list = switch (ground.chosen) {
-        .wanted => world.lists * 2,
-        .visible => world.settlings * 2 + 1,
-    };
-    if (world.revision == ground.revision and list == ground.list) return false;
-    const allocator = session.allocator;
-    const count: usize = ground.solids.count();
-    if (count == 0) {
-        ground.revision = world.revision;
-        ground.list = list;
-        return false;
-    }
-    const keys = try allocator.alloc(ChunkKey, count);
-    defer allocator.free(keys);
-    const joined = try allocator.alloc(u64, count);
-    defer allocator.free(joined);
-    var solids = ground.solids.keyIterator();
-    for (keys) |*key| key.* = ChunkKey.unpack(solids.next().?.*);
-    std.mem.sort(ChunkKey, keys, {}, ChunkKey.lessThan);
-    (try coverOf(world, ground.chosen)).signaturesOf(session.procgen.poolOf(session), keys, joined);
-    var changed: std.ArrayList(ChunkKey) = .empty;
-    defer changed.deinit(allocator);
-    var any = false;
-    for (keys, joined) |key, now| {
-        const solid = ground.solids.getPtr(key.pack()).?;
-        const chunk = world.chunkAt(key);
-        if (chunk == null or chunk.?.version != solid.version) {
-            // One that only waits for its body is compared when it gets it.
-            if (solid.stands) try changed.append(allocator, key);
-            continue;
+/// Let go of what nothing came near for a while. Under what sleeps it stays while there is
+/// room (`makeRoom`): something may hit that, and it moves within the same step.
+fn tidy(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
+    const state = stateOf(session);
+    var keys: std.ArrayList(u64) = .empty;
+    defer keys.deinit(session.allocator);
+    for (state.grounds.values()) |*ground| {
+        keys.clearRetainingCapacity();
+        var blocks = ground.blocks.iterator();
+        while (blocks.next()) |entry| {
+            const block = entry.value_ptr;
+            if (block.stands and @max(block.needed, block.lain) + stands_for < state.steps) try keys.append(session.allocator, entry.key_ptr.*);
         }
-        const stale = solid.joined_as != now;
-        if (stale and !solid.stale) any = true;
-        solid.stale = stale;
+        for (inOrder(keys.items)) |key| {
+            const block = ground.blocks.getPtr(key).?;
+            if (liesOn(simulation, ground, block)) block.lain = state.steps else takeDown(session, simulation, ground, key, block);
+        }
     }
-    ground.revision = world.revision;
-    ground.list = list;
-    try stand(session, simulation, instance, ground, changed.items);
-    return any;
 }
 
-/// The chunks a seamless ground's are joined to.
-fn coverOf(world: *planet.ChunkWorld, chosen: Chosen) Error!chunk_join.Cover {
-    return switch (chosen) {
-        .wanted => try world.seams.wanted(world),
-        .visible => world.seams.drawn(world),
+/// Take down `count` chunks that nothing was given (`allot`), the longest unneeded first: those
+/// nothing lies on, and where that is not enough, what is under something that sleeps. That
+/// lies as it lay without it. Once awake it asks for its ground like all that moves, and in
+/// the step that wakes it `JoltWorld.keepOut` has it stay above.
+fn makeRoom(session: *Session, simulation: *physics.PhysicsWorld, count: usize) Error!void {
+    const state = stateOf(session);
+    const Idle = struct {
+        ground: usize,
+        key: u64,
+        needed: u64,
+
+        fn lessThan(_: void, one: @This(), other: @This()) bool {
+            if (one.needed != other.needed) return one.needed < other.needed;
+            if (one.ground != other.ground) return one.ground < other.ground;
+            return one.key < other.key;
+        }
+    };
+    var idle: std.ArrayList(Idle) = .empty;
+    defer idle.deinit(session.allocator);
+    for (state.grounds.values(), 0..) |*ground, index| {
+        var blocks = ground.blocks.iterator();
+        while (blocks.next()) |entry| {
+            if (!entry.value_ptr.stands or entry.value_ptr.given == state.steps) continue;
+            try idle.append(session.allocator, .{ .ground = index, .key = entry.key_ptr.*, .needed = entry.value_ptr.needed });
+        }
+    }
+    std.mem.sort(Idle, idle.items, {}, Idle.lessThan);
+    var left = count;
+    for ([_]bool{ false, true }) |under_sleepers| for (idle.items) |item| {
+        if (left == 0) return;
+        const ground = &state.grounds.values()[item.ground];
+        const block = ground.blocks.getPtr(item.key).?;
+        if (!block.stands) continue;
+        if (!under_sleepers) {
+            // Whoever walks on needs some in every few steps: what was found under a sleeper
+            // lately is not asked about in each of them.
+            if (block.lain > 0 and block.lain + stands_for >= state.steps) continue;
+            if (liesOn(simulation, ground, block)) {
+                block.lain = state.steps;
+                continue;
+            }
+        }
+        takeDown(session, simulation, ground, item.key, block);
+        left -= 1;
     };
 }
 
-/// Whether `keys`, in key order, hold the chunk packed as `packed_key`.
-fn holds(keys: []const ChunkKey, packed_key: u64) bool {
-    return std.sort.binarySearch(ChunkKey, keys, packed_key, struct {
-        fn order(wanted: u64, key: ChunkKey) std.math.Order {
-            return std.math.order(wanted, key.pack());
+// ─── On the way of a question ──────────────────────────────────────────────
+
+/// Put `question` to the ground on its way, or in its region until some is found, the
+/// nearest first.
+fn search(session: *Session, instance: *planet.Instance, ground: *Ground, question: *physics.Question) Error!void {
+    const state = stateOf(session);
+    const lay = ground.layIn(solidWorld(instance));
+    const region = question.kind == .region;
+    var near: ground_chunks.Near = if (region) .around(&lay, ground.place.swathIn(question), question.ballRadius()) else .along(&lay, ground.place.swathOf(question.sweep));
+    var changes: std.ArrayList(edits_mod.Edit) = .empty;
+    defer changes.deinit(session.allocator);
+    var looked: usize = 0;
+    while (!region or looked < most_in_region) {
+        state.met.clearRetainingCapacity();
+        var absent: usize = 0;
+        while (state.met.items.len < looked_at_once and absent < made_at_once) {
+            const met = near.next(question) orelse break;
+            absent += @intFromBool(!ground.knows(met.key));
+            try state.met.append(session.allocator, met);
         }
-    }.order) != null;
-}
-
-/// Drop the bodies and the shapes of `packed_keys`, lowest first.
-fn takeDown(simulation: *physics.PhysicsWorld, instance: ?*planet.Instance, ground: *Ground, packed_keys: []u64) void {
-    std.mem.sort(u64, packed_keys, {}, std.sort.asc(u64));
-    for (packed_keys) |packed_key| {
-        const removed = ground.solids.fetchRemove(packed_key) orelse continue;
-        if (removed.value.mesh) |mesh| {
-            if (removed.value.stands) simulation.removeStaticMesh(bodyKey(ground.entity, packed_key));
-            mesh.release();
+        if (state.met.items.len == 0) return;
+        looked += state.met.items.len;
+        try show(session, instance, ground, question, near.swath);
+        if (!question.wants(ground.entity, false)) return;
+        // The nearest are not in it: what follows may be the air of a hall, or that between two
+        // digs, and more of it than there is time for.
+        if (region and near.changes == null) {
+            try lay.changesIn(session.allocator, near.swath, &changes);
+            near.changes = changes.items;
         }
-        if (instance) |live| live.world.hold(ChunkKey.unpack(packed_key), false);
     }
 }
 
-fn clear(session: *Session, simulation: *physics.PhysicsWorld, instance: ?*planet.Instance, ground: *Ground) Error!void {
-    var all: std.ArrayList(u64) = .empty;
-    defer all.deinit(session.allocator);
-    var solids = ground.solids.keyIterator();
-    while (solids.next()) |packed_key| try all.append(session.allocator, packed_key.*);
-    takeDown(simulation, instance, ground, all.items);
-    ground.missing.clearRetainingCapacity();
-}
-
-/// The chunks that stand and were built or dropped since the last look stand as
-/// they are now.
-fn renew(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground) Error!void {
-    const world = &instance.world;
-    if (world.revision == ground.revision) return;
-    var changed: std.ArrayList(ChunkKey) = .empty;
-    defer changed.deinit(session.allocator);
-    var solids = ground.solids.iterator();
-    while (solids.next()) |entry| {
-        if (!entry.value_ptr.stands) continue;
-        const key = ChunkKey.unpack(entry.key_ptr.*);
-        if (world.chunkAt(key)) |chunk| if (chunk.version == entry.value_ptr.version) continue;
-        try changed.append(session.allocator, key);
+/// Put `question` to the chunks `met`, in their order: those that are not known are made
+/// first.
+fn show(session: *Session, instance: *planet.Instance, ground: *Ground, question: *physics.Question, swath: Swath) Error!void {
+    const state = stateOf(session);
+    state.absent.clearRetainingCapacity();
+    for (state.met.items) |met| if (!ground.knows(met.key)) try state.absent.append(session.allocator, met.key);
+    if (state.absent.items.len > 0) try make(session, instance, ground, inOrder(state.absent.items));
+    for (state.met.items) |met| {
+        if (question.past(met.share)) continue;
+        const block = ground.blocks.getPtr(met.key) orelse continue;
+        block.used = state.clock;
+        const mesh = block.mesh orelse continue;
+        if (swath.meets(block.bounds.min, block.bounds.max)) question.show(ground.piece(mesh));
+        if (!question.wants(ground.entity, false)) return;
     }
-    ground.revision = world.revision;
-    try stand(session, simulation, instance, ground, changed.items);
 }
 
-/// Every chunk that has a shape and no body gets its body back.
-fn standKept(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground) Error!void {
-    var kept: std.ArrayList(ChunkKey) = .empty;
-    defer kept.deinit(session.allocator);
-    var solids = ground.solids.iterator();
-    while (solids.next()) |entry| {
-        if (!entry.value_ptr.stands) try kept.append(session.allocator, ChunkKey.unpack(entry.key_ptr.*));
-    }
-    try stand(session, simulation, instance, ground, kept.items);
-}
+// ─── Making them ───────────────────────────────────────────────────────────
 
-// ─── Standing chunks up ────────────────────────────────────────────────────
-
-/// Have the chunks at `keys` stand as they are now: meshed where they were not,
-/// their shapes made on the pool, their bodies made here in key order. One there is
-/// no memory for stands as it did, and is looked at again on the next tick.
-fn stand(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground, asked: []const ChunkKey) Error!void {
-    if (asked.len == 0) return;
-    errdefer ground.revision = Ground.never;
+/// Make the chunks with the packed `keys`, each once and lowest first, as they are now: on
+/// the pool, a partition a chunk. One there is no memory for stays as it was.
+fn make(session: *Session, instance: *planet.Instance, ground: *Ground, keys: []const u64) Error!void {
+    if (keys.len == 0) return;
+    const state = stateOf(session);
     const allocator = session.allocator;
-    const world = &instance.world;
-    const keys = try allocator.dupe(ChunkKey, asked);
-    defer allocator.free(keys);
-    std.mem.sort(ChunkKey, keys, {}, ChunkKey.lessThan);
-    // What is drawn is built, and so is all it is joined to.
-    if (ground.chosen == .wanted) try world.ensureJoined(keys) else try world.ensure(keys);
-    try ground.solids.ensureUnusedCapacity(allocator, @intCast(keys.len));
+    try ground.blocks.ensureUnusedCapacity(allocator, @intCast(keys.len));
     const made = try allocator.alloc(Made, keys.len);
     defer allocator.free(made);
-    const cover: ?chunk_join.Cover = if (world.currentSpec().seamless) try coverOf(world, ground.chosen) else null;
-    var shapes = Shapes{ .world = world, .cover = cover, .solids = &ground.solids, .keys = keys, .made = made };
+    var work = Work{ .instance = instance, .blocks = &ground.blocks, .keys = keys, .made = made };
     if (session.procgen.poolOf(session)) |pool| {
-        pool.run(keys.len, @intCast(keys.len), &shapes, Shapes.partition);
-    } else shapes.partition(0, 0, keys.len);
+        pool.run(keys.len, @intCast(keys.len), &work, Work.partition);
+    } else work.partition(0, 0, keys.len);
     for (keys, made) |key, result| {
         if (result.failed) {
-            ground.revision = Ground.never;
-            outOfMemory();
+            outOfMemory(state);
             continue;
         }
-        const slot = ground.solids.getOrPutAssumeCapacity(key.pack());
-        const solid = slot.value_ptr;
-        const body = bodyKey(ground.entity, key.pack());
-        if (!slot.found_existing) solid.* = .{ .version = 0, .digest = 0, .mesh = null, .stands = false };
-        solid.version = result.version;
-        solid.joined_as = result.joined_as;
-        solid.stale = false;
-        world.hold(key, true);
-        if (!result.kept) {
-            if (solid.mesh) |old| {
-                if (solid.stands) simulation.removeStaticMesh(body);
-                old.release();
-            }
-            solid.digest = result.digest;
-            solid.mesh = result.mesh;
-            if (result.mesh != null) stateOf(session).shapes_made += 1;
-            solid.stands = false;
-        }
-        if (solid.stands) continue;
-        if (solid.mesh) |mesh| simulation.setGroundMesh(body, ground.entity, mesh, ground.position, ground.rotation) catch |err| {
-            const state = stateOf(session);
-            if (!state.warned_full) log.warn("entity {d}: some of its chunks are not solid ({s})", .{ ground.entity, @errorName(err) });
-            state.warned_full = true;
-            continue;
-        };
-        solid.stands = true;
+        const slot = ground.blocks.getOrPutAssumeCapacity(key);
+        const block = slot.value_ptr;
+        if (!slot.found_existing) block.* = .{};
+        block.used = state.clock;
+        block.stale = false;
+        if (result.kept) continue;
+        if (block.mesh) |mesh| mesh.release();
+        block.mesh = result.mesh;
+        block.bounds = result.bounds;
+        block.digest = result.digest;
+        state.shapes_made += @intFromBool(result.mesh != null);
+        // A question may come before the step that has it stand.
+        if (block.stands) ground.outdated = true;
     }
-    var left: usize = 0;
-    for (0..ground.missing.len) |index| {
-        if (ground.stands(ground.missing.items(.key)[index])) continue;
-        if (left != index) ground.missing.set(left, ground.missing.get(index));
-        left += 1;
-    }
-    ground.missing.shrinkRetainingCapacity(left);
 }
 
 /// What a chunk comes to.
 const Made = struct {
-    version: u32,
-    joined_as: u64 = 0,
+    mesh: ?physics.GroundMesh = null,
+    bounds: Box = .{ .min = @splat(0), .max = @splat(0) },
     digest: u64 = 0,
-    /// Its triangles are those of the shape there already.
+    /// Its triangles are those there already.
     kept: bool = false,
     failed: bool = false,
-    mesh: ?physics.GroundMesh = null,
 };
 
-/// The shapes of a run of chunks, a partition a chunk.
-const Shapes = struct {
-    world: *const planet.ChunkWorld,
-    /// What the chunks of a seamless world are joined to.
-    cover: ?chunk_join.Cover,
-    solids: *const std.AutoHashMapUnmanaged(u64, Solid),
-    keys: []const ChunkKey,
+const Work = struct {
+    instance: *planet.Instance,
+    blocks: *const std.AutoHashMapUnmanaged(u64, Block),
+    keys: []const u64,
     made: []Made,
 
-    fn partition(self: *Shapes, _: u32, start: usize, end: usize) void {
-        for (self.keys[start..end], self.made[start..end]) |key, *out| out.* = self.shapeOf(key);
+    fn partition(self: *Work, _: u32, start: usize, end: usize) void {
+        for (self.keys[start..end], self.made[start..end]) |key, *out| out.* = self.chunkAt(key) catch .{ .failed = true };
     }
 
-    fn shapeOf(self: *const Shapes, key: ChunkKey) Made {
-        const chunk = self.world.chunkAt(key) orelse return .{ .version = 0 };
-        const before = self.solids.getPtr(key.pack());
-        const cover = self.cover orelse {
-            if (before) |solid| if (solid.version == chunk.version) return .{ .version = chunk.version, .kept = true };
-            return shapeFrom(if (chunk.mesh) |*mesh| mesh else null, before, .{ .version = chunk.version });
+    fn chunkAt(self: *const Work, key: u64) Error!Made {
+        const before: ?*const Block = self.blocks.getPtr(key);
+        const ground = self.instance.groundAt(.unpack(key));
+        const world = if (ground == self.instance) solidWorld(self.instance) else &ground.world;
+        var mesh = try chunk_join.solidOf(world, .unpack(key)) orelse return .{ .kept = before != null and before.?.digest == 0 };
+        defer mesh.deinit();
+        var out = Made{ .digest = mesh.digest() | 1 };
+        if (before) |block| if (block.digest == out.digest) return .{ .kept = true };
+        // They are one surface, and one for what rolls over it.
+        const Vertex = @TypeOf(mesh.vertices[0]);
+        const marks = try physics.ground_border.marksOf(Vertex, mesh.allocator, mesh.vertices, mesh.solid());
+        defer mesh.allocator.free(marks);
+        out.mesh = physics.GroundMesh.build(Vertex, mesh.vertices, mesh.solid(), marks) catch |err| switch (err) {
+            // One with no triangle left once its slivers go is no ground.
+            error.EmptyMesh, error.GroundMeshFailed => return out,
         };
-        const at = cover.placeOf(chunk);
-        const made = Made{ .version = chunk.version, .joined_as = at.signature };
-        if (before) |solid| if (solid.version == chunk.version and solid.joined_as == at.signature) return .{ .version = made.version, .joined_as = made.joined_as, .kept = true };
-        if (at.signature == 0) return shapeFrom(null, before, made);
-        // What is drawn of it, or about to be, is this very mesh once the camera's
-        // chunks are all built.
-        if (chunk.joined_as == at.signature) return shapeFrom(if (chunk.joined) |*mesh| mesh else null, before, made);
-        if (chunk.next.made_as == at.signature) return shapeFrom(if (chunk.next.mesh) |*mesh| mesh else null, before, made);
-        var mesh = chunk_join.join(cover, chunk, &at.around) catch return .{ .version = chunk.version, .failed = true };
-        defer if (mesh) |*joined| joined.deinit();
-        return shapeFrom(if (mesh) |*joined| joined else null, before, made);
-    }
-
-    /// `made` with the shape of `mesh`, or the one there is already.
-    fn shapeFrom(mesh: ?*const planet.ChunkMesh, before: ?*const Solid, made: Made) Made {
-        var out = made;
-        const live = mesh orelse return out;
-        out.digest = live.digest();
-        if (before) |solid| if (solid.mesh != null and solid.digest == out.digest) {
-            out.kept = true;
-            return out;
-        };
-        // Joined chunks are one surface, and one for what rolls over it.
-        const Vertex = @TypeOf(live.vertices[0]);
-        const marks: ?[]physics.ground_border.Mark = if (made.joined_as != 0) physics.ground_border.marksOf(Vertex, live.allocator, live.vertices, live.solid()) catch return .{ .version = made.version, .failed = true } else null;
-        defer if (marks) |said| live.allocator.free(said);
-        // One with no triangle left once its slivers go is no ground.
-        out.mesh = physics.GroundMesh.build(Vertex, live.vertices, live.solid(), marks) catch null;
+        out.bounds = .{ .min = @splat(std.math.inf(f32)), .max = @splat(-std.math.inf(f32)) };
+        for (mesh.solid()) |index| {
+            const vertex = &mesh.vertices[index];
+            for (&out.bounds.min, &out.bounds.max, [3]f32{ vertex.px, vertex.py, vertex.pz }) |*low, *high, at| {
+                low.* = @min(low.*, at);
+                high.* = @max(high.*, at);
+            }
+        }
         return out;
     }
 };
+
+/// Let go of what nothing asked for the longest once there are too many, whether steps are
+/// taken or not: a menu, a console or a long loop asks without any. A shape is nothing the
+/// simulation can tell: one that is needed again is made again.
+fn trim(session: *Session, ground: *Ground) void {
+    const state = stateOf(session);
+    if (ground.blocks.count() <= state.most_kept) return;
+    const Old = struct {
+        key: u64,
+        used: u64,
+
+        fn lessThan(_: void, one: @This(), other: @This()) bool {
+            return one.used < other.used;
+        }
+    };
+    var old: std.ArrayList(Old) = .empty;
+    defer old.deinit(session.allocator);
+    var blocks = ground.blocks.iterator();
+    while (blocks.next()) |entry| {
+        // What the last step needed, the next one does.
+        if (entry.value_ptr.stands or entry.value_ptr.used == state.stepped) continue;
+        old.append(session.allocator, .{ .key = entry.key_ptr.*, .used = entry.value_ptr.used }) catch return;
+    }
+    std.mem.sortUnstable(Old, old.items, {}, Old.lessThan);
+    const gone = @min(old.items.len, ground.blocks.count() - state.most_kept * 3 / 4);
+    for (old.items[0..gone]) |one| {
+        const removed = ground.blocks.fetchRemove(one.key) orelse continue;
+        if (removed.value.mesh) |mesh| mesh.release();
+    }
+}
+
+// ─── Going back ────────────────────────────────────────────────────────────
+
+/// **Which ground stands, for whoever may go back to it**: the save of a rollback
+/// (`net/state_snapshot.zig`) and what is remembered before a chunk of the agent's Lua
+/// (`lua_take_back.zig`). The physics world has its own bodies back by itself. This says which
+/// they are, for how long nothing needed them, and what the next step had still to tell.
+pub const Marks = struct {
+    steps: u64 = 0,
+    grounds: std.ArrayList(Marked) = .empty,
+    standing: std.ArrayList(Standing) = .empty,
+    untold: std.ArrayList(Box) = .empty,
+
+    const Marked = struct {
+        entity: Entity,
+        serial: u64,
+        goes_on: bool,
+        place: ground_place.Place,
+        /// How many of `standing` and of `untold` are its own.
+        chunks: usize,
+        places: usize,
+    };
+    const Standing = struct { key: u64, stood: u64, stood_in: Box, needed: u64, lain: u64 };
+
+    /// The ground as it stands, between two steps.
+    pub fn of(session: *Session) Error!Marks {
+        const state = stateOf(session);
+        const allocator = session.allocator;
+        var self = Marks{ .steps = state.steps };
+        errdefer self.deinit(allocator);
+        for (state.grounds.values()) |*ground| {
+            const chunks = self.standing.items.len;
+            for (try standingOf(state, allocator, ground)) |key| {
+                const block = ground.blocks.getPtr(key).?;
+                try self.standing.append(allocator, .{ .key = key, .stood = block.stood, .stood_in = block.stood_in, .needed = block.needed, .lain = block.lain });
+            }
+            const places = self.untold.items.len;
+            var held: [chunk_world.Changes.kept]Box = undefined;
+            try self.untold.appendSlice(allocator, ground.untold.items);
+            if (instanceOf(session, ground)) |instance| try self.untold.appendSlice(allocator, solidWorld(instance).changes.since(ground.roused, &held));
+            try self.grounds.append(allocator, .{
+                .entity = ground.entity,
+                .serial = ground.serial,
+                .goes_on = ground.goes_on,
+                .place = ground.place,
+                .chunks = self.standing.items.len - chunks,
+                .places = self.untold.items.len - places,
+            });
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *Marks, allocator: Allocator) void {
+        self.grounds.deinit(allocator);
+        self.standing.deinit(allocator);
+        self.untold.deinit(allocator);
+    }
+
+    /// The ground as it stood. The bodies are back in the physics world already, and the worlds
+    /// have the edits they had. What is known of the ground's shape stays known: what an edit
+    /// that is gone changed is stale, like after any other. A world whose digs the host of a
+    /// match orders has kept them, and what sleeps there is still to be told of them.
+    pub fn putBack(self: *const Marks, session: *Session) Error!void {
+        const state = stateOf(session);
+        const allocator = session.allocator;
+        fell(session);
+        state.steps = self.steps;
+        // One that came since comes again, if it does, as new as it was.
+        var index = state.grounds.count();
+        while (index > 0) {
+            index -= 1;
+            const ground = &state.grounds.values()[index];
+            if (self.has(ground)) continue;
+            ground.deinit(allocator);
+            state.grounds.orderedRemoveAt(index);
+        }
+        var standing = self.standing.items;
+        var untold = self.untold.items;
+        for (self.grounds.items) |marked| {
+            defer standing = standing[marked.chunks..];
+            defer untold = untold[marked.places..];
+            try putOneBack(session, &marked, standing[0..marked.chunks], if (procgen_ops.isShared(session, marked.entity)) null else untold[0..marked.places]);
+        }
+        inEntityOrder(state);
+    }
+
+    fn has(self: *const Marks, ground: *const Ground) bool {
+        for (self.grounds.items) |marked| if (marked.entity == ground.entity) return marked.serial == ground.serial and marked.goes_on == ground.goes_on;
+        return false;
+    }
+
+    fn putOneBack(session: *Session, marked: *const Marked, standing: []const Standing, untold: ?[]const Box) Error!void {
+        const state = stateOf(session);
+        const allocator = session.allocator;
+        const slot = try state.grounds.getOrPut(allocator, marked.entity);
+        const ground = slot.value_ptr;
+        // Without the world it is the ground of, the next tick takes it down (`match`).
+        if (!slot.found_existing) ground.* = .{ .entity = marked.entity, .serial = marked.serial, .goes_on = marked.goes_on, .place = marked.place, .past = .{ .inside = 0, .face = @splat(0) }, .seen = 0, .roused = 0 };
+        const instance = instanceOf(session, ground);
+        if (!slot.found_existing) if (instance) |one| {
+            ground.* = .of(session, one);
+        };
+        ground.place = marked.place;
+        if (untold) |places| {
+            if (instance) |one| ground.roused = solidWorld(one).changes.count;
+            ground.untold.clearRetainingCapacity();
+            try ground.untold.appendSlice(allocator, places);
+        }
+        // Its chunks may have been made anew since.
+        ground.outdated = true;
+        try ground.blocks.ensureUnusedCapacity(allocator, @intCast(standing.len));
+        for (standing) |chunk| {
+            const block = ground.blocks.getOrPutAssumeCapacity(chunk.key);
+            if (!block.found_existing) block.value_ptr.* = .{ .used = state.clock, .stale = true };
+            block.value_ptr.stands = true;
+            block.value_ptr.stood = chunk.stood;
+            block.value_ptr.stood_in = chunk.stood_in;
+            block.value_ptr.needed = chunk.needed;
+            block.value_ptr.lain = chunk.lain;
+        }
+        state.standing += standing.len;
+    }
+};
+
+// ─── While stopped ─────────────────────────────────────────────────────────
+
+/// Have the finest chunk with the ground below the camera stand, and no other.
+fn standBelow(session: *Session, simulation: *physics.PhysicsWorld, instance: *planet.Instance, ground: *Ground) Error!void {
+    const state = stateOf(session);
+    const world = solidWorld(instance);
+    ground.follow(world);
+    ground.roused = ground.seen;
+    ground.untold.clearRetainingCapacity();
+    const below = world.surfacePoint(world.camera);
+    var span: ground_chunks.Span = .about(world, below, below, @splat(0));
+    const wanted = if (span.next()) |key| key.pack() else null;
+    state.absent.clearRetainingCapacity();
+    var blocks = ground.blocks.iterator();
+    while (blocks.next()) |entry| if (entry.value_ptr.stands and entry.key_ptr.* != wanted) try state.absent.append(session.allocator, entry.key_ptr.*);
+    for (inOrder(state.absent.items)) |key| takeDown(session, simulation, ground, key, ground.blocks.getPtr(key).?);
+    const key = wanted orelse return;
+    if (!ground.knows(key)) try make(session, instance, ground, &.{key});
+    if (ground.outdated) try restand(session, simulation, instance, ground);
+    if (ground.blocks.getPtr(key)) |block| {
+        block.used = state.clock;
+        _ = raise(session, simulation, ground, key, block);
+    }
+}
 
 /// What the physics world knows a chunk's body by.
 fn bodyKey(entity: Entity, packed_chunk: u64) u64 {
@@ -778,5 +1097,7 @@ fn bodyKey(entity: Entity, packed_chunk: u64) u64 {
 }
 
 test {
+    _ = @import("ground_hosts_tests.zig");
+    _ = @import("ground_underfoot_tests.zig");
     _ = @import("voxel_ground_ops_tests.zig");
 }

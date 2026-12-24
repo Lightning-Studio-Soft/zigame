@@ -109,7 +109,7 @@ struct PostUniforms {
     params1: vec4<f32>,
     // .x = grain_time (already includes PostProcess.grain_seed), .y =
     // tonemap mode (0 aces, 1 reinhard, 2 none) as a float index, .z = fxaa
-    // (0/1), .w unused.
+    // (0/1), .w = 1 adds the noise that keeps bands out.
     params2: vec4<f32>,
     // .rgb = colour tint, .a unused.
     color_tint: vec4<f32>,
@@ -212,14 +212,19 @@ fn stylize(input: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
         let reach = smoothstep(start, 1.0, radial);
         color = mix(color, vec3<f32>(1.0), on * reach * min(speed * 1.5, 1.0));
     }
-    // The impact frame.
-    if (post.stylize2.x > 0.5) {
+    // The impact frame, as much of it as whoever looks has asked for.
+    let impact = post.stylize2.x;
+    if (impact > 0.0) {
+        let before = color;
         let style = u32(post.stylize2.y + 0.5);
         if (style == 0u || style == 2u) {
             color = vec3<f32>(1.0) - color;
         }
         if (style == 1u || style == 2u) {
             color = vec3<f32>(step(0.5, dot(color, LUMA)));
+        }
+        if (impact < 1.0) {
+            color = mix(before, color, impact);
         }
     }
     return color;
@@ -325,5 +330,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     color = stylize(color, in.clip_position.xy, in.uv);
     // Past the CRT's glass: black.
     color = color * (1.0 - off_glass);
+    // Against bands, while the full sky or the air is drawn (`tonemap.wgsl`).
+    if (post.params2.w > 0.5) {
+        color = color + air_half_level(in.clip_position.xy);
+    }
     return vec4<f32>(color, 1.0);
 }

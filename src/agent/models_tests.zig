@@ -4,7 +4,7 @@
 //! (`fixtures/codex_models.json` is `codex debug models --bundled` from
 //! codex-cli 0.155.0-alpha.9.2 with each model's long instruction texts left
 //! out; `fixtures/codex_models_0160.json` the same from 0.160.0, with only the
-//! fields the picker reads); Gemini's from its session.
+//! fields the picker reads); Gemini's and Antigravity's from their sessions.
 const std = @import("std");
 const models = @import("models.zig");
 
@@ -113,7 +113,61 @@ test "Gemini's session names its models; they take no effort" {
     try std.testing.expectEqual(@as(usize, 0), gemini.effortsFor("auto", &scratch).len);
 }
 
-test "an unreadable catalog, a missing CLI and Gemini before a session all offer only the default" {
+test "captured: Antigravity CLI's session names each model once, with the levels it takes, the lowest first" {
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("fixtures/antigravity_open.jsonl"), '\n');
+    _ = lines.next(); // the answer to `initialize`
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, lines.next().?, .{});
+    defer parsed.deinit();
+    var offered = try models.fromAntigravitySession(allocator, parsed.value.object.get("result").?.object);
+    defer offered.deinit();
+    try std.testing.expectEqual(@as(usize, 3), offered.models.len);
+    try std.testing.expectEqual(models.Source.session, offered.source);
+    const Case = struct { value: []const u8, name: []const u8, levels: []const []const u8, default: ?[]const u8 };
+    const cases = [_]Case{
+        // The one that runs, so its level is the one it is at.
+        .{ .value = "gemini-4-neon", .name = "Gemini 4 Neon", .levels = &.{ "low", "medium", "high", "xhigh" }, .default = "high" },
+        .{ .value = "gemini-4-carbon", .name = "Gemini 4 Carbon", .levels = &.{ "low", "medium", "high" }, .default = null },
+        .{ .value = "gemini-3.1-pro", .name = "Gemini 3.1 Pro", .levels = &.{ "low", "high" }, .default = null },
+    };
+    for (cases) |case| {
+        const model = offered.find(case.value) orelse return error.ModelMissing;
+        try std.testing.expectEqualStrings(case.name, model.display_name);
+        try std.testing.expectEqual(case.levels.len, model.efforts.len);
+        for (case.levels, model.efforts) |want, got| try std.testing.expectEqualStrings(want, got);
+        try std.testing.expectEqual(case.default == null, model.default_effort == null);
+        if (case.default) |level| try std.testing.expectEqualStrings(level, model.default_effort.?);
+    }
+    // With no model chosen, the one it opened on, and what that one takes.
+    try std.testing.expectEqualStrings("Gemini 4 Neon", offered.default.?.display_name);
+    var scratch: [models.max_efforts][]const u8 = undefined;
+    const levels = offered.effortsFor(null, &scratch);
+    try std.testing.expectEqual(@as(usize, 4), levels.len);
+    for (cases[0].levels, levels) |want, got| try std.testing.expectEqualStrings(want, got);
+
+    // An answer that names none of it offers the program's own default.
+    var bare = try models.fromAntigravitySession(allocator, .empty);
+    defer bare.deinit();
+    try std.testing.expectEqual(@as(usize, 0), bare.models.len);
+    try std.testing.expect(bare.default == null);
+}
+
+test "an Antigravity CLI whose session names no model it runs offers the levels every model takes" {
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"models":{"availableModels":[{"modelId":"one-high"},{"modelId":"one-low"},{"modelId":"two-low"},{"modelId":"two-medium"}]},
+        \\ "configOptions":[{"id":"model","options":[{"value":"one","name":"One"},{"value":"two","name":"Two"}]}]}
+    , .{});
+    defer parsed.deinit();
+    var offered = try models.fromAntigravitySession(allocator, parsed.value.object);
+    defer offered.deinit();
+    try std.testing.expectEqual(@as(usize, 2), offered.models.len);
+    try std.testing.expect(offered.default == null);
+    var scratch: [models.max_efforts][]const u8 = undefined;
+    const common = offered.effortsFor(null, &scratch);
+    try std.testing.expectEqual(@as(usize, 1), common.len);
+    try std.testing.expectEqualStrings("low", common[0]);
+}
+
+test "an unreadable catalog, a missing CLI, and Gemini and Antigravity before a session all offer only the default" {
     var garbage = try models.parseCodexCatalog(allocator, "not json");
     defer garbage.deinit();
     try std.testing.expectEqual(@as(usize, 0), garbage.models.len);
@@ -133,6 +187,10 @@ test "an unreadable catalog, a missing CLI and Gemini before a session all offer
     var gemini = try models.list(allocator, std.testing.io, .gemini, "gemini");
     defer gemini.deinit();
     try std.testing.expectEqual(@as(usize, 0), gemini.models.len);
+
+    var antigravity = try models.list(allocator, std.testing.io, .antigravity, "agy");
+    defer antigravity.deinit();
+    try std.testing.expectEqual(@as(usize, 0), antigravity.models.len);
 }
 
 test "a model name or effort that could smuggle a flag into the argv is refused" {

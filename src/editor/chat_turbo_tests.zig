@@ -11,7 +11,9 @@
 //!   agent is done, with its summary in the chat and its log on disk;
 //! - the money limit (`--max-budget-usd`, the CLI's `error_max_budget_usd`),
 //!   the clock (the turn is interrupted) and a trust change each end a run;
-//! - the Turbo line is linted at 1.0 and 1.75, and its Turn off ends it.
+//! - the Turbo line is linted at 1.0 and 1.75, and its Turn off ends it;
+//! - its button keeps its words in the narrowest chat, and its own words are
+//!   the longest that fit.
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
@@ -25,6 +27,8 @@ const chat_turbo = @import("chat_turbo.zig");
 const driver_chat = @import("driver_chat.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
+const ui_lint = @import("ui_lint.zig");
+const Shell = @import("shell.zig").Shell;
 const Patience = @import("../harness/patience.zig").Patience;
 
 const ChatPane = chat_pane.ChatPane;
@@ -553,4 +557,57 @@ test "Turbo: a policy that does not load leaves Turbo mode off and says why, and
     try expect(try fixture.tagged(&harness, chat_turbo.line_tag));
     try fixture.send(&harness, "/turbo off");
     try expect(fixture.agent.turboMode() == null);
+}
+
+/// The Turbo line alone, in a chat as wide as the window.
+const StripBody = struct {
+    strip: chat_turbo.Strip,
+
+    pub fn draw(self: *StripBody) void {
+        var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+        defer column.deinit();
+        _ = chat_turbo.drawStrip(self.strip);
+    }
+};
+
+test "Turbo: the line's button is whole however narrow the chat, and its words are the longest that fit" {
+    const idle: agent_mod.turbo_run.Status = .{ .running = false, .started_ms = 0, .ms_left = 0, .cost_usd = 3.72, .tokens = 1_204_331, .turns = 1, .allowed = 8, .refused = 1, .decided = 0, .last_end = null };
+    var running = idle;
+    running.running = true;
+    running.ms_left = 58 * 60_000;
+    for ([_]f32{ 1, 1.75 }) |scale| for ([_]f32{ Shell.chat_min_width, 400, 485, 640 }) |width| {
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(120 * scale));
+        harness.scale = scale;
+        defer harness.deinit();
+        for ([_]chat_turbo.Strip{
+            .{ .policy_name = "safe", .status = idle, .reports_cost = true },
+            .{ .policy_name = "safe", .status = running, .reports_cost = true },
+            .{ .policy_name = "a-long-night-of-mushrooms-and-foxes", .status = running, .reports_cost = false },
+        }) |strip| {
+            var body: StripBody = .{ .strip = strip };
+            try harness.settle(&body, 4);
+            var lint = try harness.lintUi(&body, allocator);
+            defer lint.findings.deinit();
+            defer lint.dump.deinit();
+            var said: []const u8 = "";
+            var labels: usize = 0;
+            for (lint.dump.frame.widgets) |*widget| {
+                if (!std.mem.eql(u8, widget.name, "Label")) continue;
+                labels += 1;
+                if (std.mem.startsWith(u8, widget.text, "Turbo")) said = widget.text;
+                const cut = ui_lint.labelCut(widget);
+                if (cut <= ui_lint.tolerance) continue;
+                std.debug.print("a chat {d} wide @{d}: \"{s}\" is cut by {d:.0} pixels\n", .{ width, scale, widget.text, cut });
+                return error.WordsCut;
+            }
+            try expectEqual(@as(usize, 2), labels);
+            for (lint.findings.items) |finding| std.debug.print("a chat {d} wide @{d}: {s}\n", .{ width, scale, finding.message });
+            try expectEqual(@as(usize, 0), lint.findings.items.len);
+            // All of it where there is room, less in the narrowest chat.
+            var buffer: [200]u8 = undefined;
+            const whole = chat_turbo.lineText(&buffer, strip, 0);
+            if (width == 640 and strip.policy_name.len < 10) try std.testing.expectEqualStrings(whole, said);
+            if (width == Shell.chat_min_width) try expect(said.len > 0 and said.len < whole.len);
+        }
+    };
 }

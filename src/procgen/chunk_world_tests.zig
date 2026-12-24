@@ -5,6 +5,7 @@ const std = @import("std");
 const chunk_world = @import("chunk_world.zig");
 const graph_mod = @import("graph.zig");
 const jobs = @import("../util/jobs.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const ChunkWorld = chunk_world.ChunkWorld;
 const ChunkKey = chunk_world.ChunkKey;
@@ -177,6 +178,41 @@ test "an edit reaches only the chunks near it, and a world given the log builds 
     try std.testing.expectError(error.InvalidEdit, world.edit(.{ .radius = 0 }));
 }
 
+test "a world put back to its mark has the ground, the edits and the builds it had" {
+    var graph = try Graph.parse(allocator, hills_json);
+    defer graph.deinit();
+    var world = try ChunkWorld.init(allocator, &graph, small, .{});
+    defer world.deinit();
+    try world.update(.{ 0, 42, 0 });
+    try world.flush();
+    const surface = world.surfacePoint(.{ 0, 1, 0 });
+    _ = try world.edit(.{ .op = .dig, .center = surface, .radius = 1.5 });
+    const ground = world.digest();
+    const depth = world.density(surface);
+    const builds = try buildsOf(&world);
+    defer allocator.free(builds);
+
+    var marked = try world.mark(allocator);
+    defer marked.deinit(allocator);
+    _ = try world.edit(.{ .op = .fill, .center = surface, .radius = 4 });
+    _ = try world.edit(.{ .op = .dig, .shape = .box, .center = surface, .half_extents = .{ 1, 6, 1 } });
+    try expect(world.digest() != ground);
+    world.putBack(&marked);
+    try expectEqual(ground, world.digest());
+    try expectEqual(depth, world.density(surface));
+    try expectEqual(@as(u32, 1), world.stats().edits);
+    const again = try buildsOf(&world);
+    defer allocator.free(again);
+    try std.testing.expectEqualSlices(u32, builds, again);
+}
+
+/// Which build of each wanted chunk stands, in key order.
+fn buildsOf(world: *const ChunkWorld) ![]u32 {
+    const builds = try allocator.alloc(u32, world.wantedChunks().len);
+    for (builds, world.wantedChunks()) |*build, key| build.* = world.chunkAt(key).?.version;
+    return builds;
+}
+
 test "a volume streams and is ground below and air above" {
     var graph = try Graph.parse(allocator, hills_json);
     defer graph.deinit();
@@ -235,19 +271,13 @@ test "a pool of one, of three and of eight threads builds every chunk to the sam
     }
 }
 
-test "a camera that stands still costs nothing once its view is there, and one chunk asked for by name is built whoever is next" {
+test "a camera that stands still costs nothing once its view is there" {
     var graph = try Graph.parse(allocator, hills_json);
     defer graph.deinit();
     var world = try ChunkWorld.init(allocator, &graph, small, .{});
     defer world.deinit();
     const camera = [3]f32{ 0, 42, 0 };
     try world.update(camera);
-    // The last in the queue, which the budget would come to at the very end.
-    const last = world.pending.items[world.pending.items.len - 1];
-    try expect(world.chunkAt(last) == null);
-    try world.ensure(&.{last});
-    try expect(world.chunkAt(last) != null);
-    for (world.pending.items) |key| try expect(!key.eql(last));
     try world.flush();
     const digest = world.digest();
     const walks = world.choices;
@@ -263,36 +293,6 @@ test "a camera that stands still costs nothing once its view is there, and one c
     try expectEqual(digest, world.digest());
 }
 
-test "a chunk that is held stays when no camera wants it, is dug with the rest, and goes once it is let go" {
-    var graph = try Graph.parse(allocator, hills_json);
-    defer graph.deinit();
-    var world = try ChunkWorld.init(allocator, &graph, small, .{});
-    defer world.deinit();
-    try world.update(.{ 0, 42, 0 });
-    try world.flush();
-    const surface = world.surfacePoint(.{ 0, 1, 0 });
-    // The finest chunk with the pole's surface in it.
-    var under: ?ChunkKey = null;
-    for (world.visibleChunks()) |key| {
-        const box = world.chunkBox(key);
-        if (key.level == 0 and chunk_world.distanceToBox(surface, box) == 0) under = key;
-    }
-    const key = under orelse return error.TestUnexpectedResult;
-    try expect(ChunkKey.unpack(key.pack()).eql(key));
-    world.hold(key, true);
-    try world.update(.{ 0, -90, 0 });
-    try world.flush();
-    const before = world.chunkAt(key) orelse return error.TestHeldChunkWasDropped;
-    const version = before.version;
-    const digest = before.mesh.?.digest();
-    _ = try world.edit(.{ .center = surface, .radius = 2 });
-    try expect(world.chunkAt(key).?.version != version);
-    try expect(world.chunkAt(key).?.mesh.?.digest() != digest);
-    world.hold(key, false);
-    try world.update(.{ 0, -91, 0 });
-    try expect(world.chunkAt(key) == null);
-}
-
 test "a walk of the octree there was no memory for leaves the list before it, and the next one is whole" {
     var graph = try Graph.parse(allocator, hills_json);
     defer graph.deinit();
@@ -301,7 +301,7 @@ test "a walk of the octree there was no memory for leaves the list before it, an
     defer fresh.deinit();
     try fresh.update(eyes[1]);
     // It outlives what was made with it.
-    var failing = std.testing.FailingAllocator.init(allocator, .{});
+    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
     var world = try ChunkWorld.init(failing.allocator(), &graph, small, .{ .chunk_allocator = allocator });
     defer world.deinit();
     try world.update(eyes[0]);
@@ -314,7 +314,6 @@ test "a walk of the octree there was no memory for leaves the list before it, an
         errdefer std.debug.print("allocation {d} failed: {d} chunks wanted, {d} before and {d} in a new world\n", .{ failures, world.wantedChunks().len, before.len, fresh.wantedChunks().len });
         // The memory runs out one allocation later each time.
         failing.fail_index = failing.alloc_index + failures;
-        failing.resize_fail_index = failing.resize_index;
         const done = if (world.update(eyes[1])) |_| true else |_| false;
         failing.fail_index = std.math.maxInt(usize);
         if (done) break;

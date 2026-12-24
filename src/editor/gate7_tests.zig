@@ -1554,7 +1554,8 @@ fn stepTuneWhilePlaying(gate: *Gate) !void {
     }
 }
 
-/// Scroll the drawer until the tagged field is on screen, and answer its rect.
+/// Scroll the drawer until the middle of the tagged field, which is what is
+/// pressed, is on screen, and answer its rect.
 fn revealTaggedField(gate: *Gate) !dvui.Rect.Physical {
     const panel = try drawerRect(gate);
     var attempts: usize = 0;
@@ -1564,7 +1565,9 @@ fn revealTaggedField(gate: *Gate) !dvui.Rect.Physical {
         const found = dvui.tagGet(inspect_drawer.scalar_field_tag);
         try gate.harness.close();
         if (found) |tagged| {
-            if (tagged.visible and tagged.rect.h > 1) return tagged.rect;
+            const fields = gate.preview.drawer.panelMeasure().viewport;
+            const middle = tagged.rect.y + tagged.rect.h / 2;
+            if (tagged.visible and middle > fields.y + 2 and middle < fields.y + fields.h - 2) return tagged.rect;
         }
         try gate.beginFrame();
         try gate.harness.moveTo(panel.x + panel.w * 0.5, panel.y + panel.h * 0.75);

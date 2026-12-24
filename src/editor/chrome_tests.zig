@@ -398,6 +398,7 @@ test "nothing the editor draws covers the game's own HUD corner" {
     // defect disappears from the measurement while staying in the product.
     var fixture = try HudFixture.open();
     defer fixture.deinit();
+    try fixture.harness.drawPicture(&fixture.scene);
 
     var dump = try ui_dump.captureUi(allocator, &fixture.harness, &fixture.scene, .{
         .pane = .preview,
@@ -434,13 +435,7 @@ const min_label_pixels: usize = 40;
 /// The whole window as pixels, for a fixture that owns its own harness rather
 /// than a `ui_dump.Run`.
 fn readWindow(harness: *harness_mod.Harness) !ui_dump.Shot {
-    const pixels = try headless.readback(
-        allocator,
-        harness.device.instance,
-        harness.device.device,
-        harness.device.queue,
-        &harness.target,
-    );
+    const pixels = try harness.readback(allocator);
     return .{ .pixels = pixels, .width = harness.width, .height = harness.height };
 }
 
@@ -566,9 +561,7 @@ const HudFixture = struct {
 test "the compact toolbar at 1.75 aligns with the game and leaves a visible gutter" {
     var fixture = try HudFixture.open();
     defer fixture.deinit();
-    // The game texture is already rendered. Capture just the editor window:
-    // a nested HUD render owns another dvui window and another capture frame.
-    fixture.scene.live_preview_2d = false;
+    try fixture.harness.drawPicture(&fixture.scene);
     var measured = try ui_dump.lintUi(allocator, &fixture.harness, &fixture.scene, .{ .pane = .preview, .scale = report_scale });
     defer measured.findings.deinit();
     defer measured.dump.deinit();
@@ -580,7 +573,7 @@ test "the compact toolbar at 1.75 aligns with the game and leaves a visible gutt
     try std.testing.expectApproxEqAbs(picture.x, lead.x, 1);
     try std.testing.expectApproxEqAbs(@round(ds.tokens.current.preview_inset * report_scale), picture.y - bar.bottom(), 1);
     try std.testing.expectEqual(@as(usize, 0), measured.findings.items.len);
-    const pixels = try headless.readback(allocator, fixture.harness.device.instance, fixture.harness.device.device, fixture.harness.device.queue, &fixture.harness.target);
+    const pixels = try fixture.harness.readback(allocator);
     defer allocator.free(pixels);
     try ui_dump.writeShot(allocator, .{ .width = report_width, .height = report_height, .pixels = pixels }, ".zig-cache/ui-review/toolbar-175.png");
 }
@@ -747,6 +740,7 @@ test "the glass surfaces cost less than a millisecond a frame" {
         const pixels_h: u32 = @intFromFloat(@round(860 * scale));
         var harness = try harness_mod.openShared(allocator, pixels_w, pixels_h);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
 
         var body: Surfaces = .{};
@@ -832,11 +826,13 @@ const clock_slop_ms: f64 = 0.5;
 ///  * **the ring is never run dry.** `uniform_slot_count` is 256 in the wgpu
 ///    backend and a frame that asks for more silently reuses a slot the GPU is
 ///    still reading, which is a flicker nobody can reproduce.
+///  * **a moving witness takes more than one.** The renderer counts from one,
+///    so one slot is a frame that was never drawn, and its clock says nothing.
 ///  * **a frozen witness never costs MORE than a moving one.** Re-blurring is
 ///    the expensive arm by construction, and if freezing it ever cost more,
 ///    `PreviewPane.glassWitness` — the whole throttle — would be backwards.
 fn glassSlotsOk(cached: u32, capturing: u32) bool {
-    return cached > 0 and capturing > 0 and cached < 256 and capturing < 256 and cached <= capturing;
+    return cached > 0 and capturing > 1 and cached < 256 and capturing < 256 and cached <= capturing;
 }
 
 /// **A budget breached once may be a scheduling stall; breached twice, it is a
@@ -887,8 +883,9 @@ test "the glass budget is gated on the clock; the slot counts never are" {
     // A frame that filled the ring would reuse a slot the GPU is still reading.
     try std.testing.expect(!glassSlotsOk(12, 256));
     try std.testing.expect(!glassSlotsOk(256, 300));
-    // …and a frame that used none of it did not draw.
+    // …and frames that were only measured take none, and none counts as one.
     try std.testing.expect(!glassSlotsOk(0, 12));
+    try std.testing.expect(!glassSlotsOk(1, 1));
 }
 
 /// The editor's three floating surfaces — a tool bar, a status row and a
@@ -993,6 +990,7 @@ test "the render backend hands its views back: a capture a frame holds the same 
     // capture every frame, and both counts identical frame after frame.
     var harness = try harness_mod.openShared(allocator, 1400, 860);
     defer harness.deinit();
+    harness.drawn = true;
 
     // The synthetic clock, because dvui's own animations run on
     // `Window.begin`'s timestamp and a panel that is still fading in captures
@@ -1043,6 +1041,7 @@ test "headless frames are paced: each waits for the GPU to finish the one two be
     // this file draws.
     var harness = try harness_mod.openShared(allocator, 2450, 1505);
     defer harness.deinit();
+    harness.drawn = true;
     harness.scale = 1.75;
     var body: Surfaces = .{ .mode = .capturing };
     try harness.settle(&body, 2);
@@ -1073,7 +1072,7 @@ fn countDrawn(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, _: ?*anyo
     _ = frames_drawn.fetchAdd(1, .acq_rel);
 }
 
-test "fifty harness open/close cycles with glass leave the device exactly as they found it" {
+test "harness open/close cycles with glass leave the device exactly as they found it" {
     // **The harness's half of the contract.** The suite shares ONE headless
     // device (`headless.sharedDevice`), so anything a pane test leaves on it is
     // paid for by every test that runs afterwards — and the bill arrives as
@@ -1094,22 +1093,29 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
     // (0 textures, 0 views, 0 buffers, fifty times). It can still say no —
     // skipping `self.target.deinit()` in `Harness.deinit` fails it on cycle 0
     // with "2 textures (was 1), 2 views (was 1)".
+    //
+    // Fifty are for a graphics driver, which has run out of its own things after
+    // dozens. A software adapter has no such driver and takes up to twenty
+    // seconds for each, so there are five of them there.
     var body: Surfaces = .{ .mode = .capturing };
     const device = try headless.sharedDevice();
+    const cycles: usize = if (device.software) 5 else 50;
 
     // One whole cycle first: the design system's fonts, dvui's own caches and
     // the renderer's pipelines are built once and belong in the baseline.
     {
         var warm = try harness_mod.openShared(allocator, 700, 500);
         warm.fixed_clock = true;
+        warm.drawn = true;
         try warm.settle(&body, 12);
         warm.deinit();
     }
     const settled = headless.census(device.instance);
 
-    for (0..50) |cycle| {
+    for (0..cycles) |cycle| {
         var harness = try harness_mod.openShared(allocator, 700, 500);
         harness.fixed_clock = true;
+        harness.drawn = true;
         body = .{ .mode = .capturing };
         try harness.settle(&body, 12);
         harness.deinit();
@@ -1123,8 +1129,8 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
         }
     }
     std.debug.print(
-        "fifty capturing harness cycles: {d} textures, {d} views, {d} buffers, flat\n",
-        .{ settled.textures, settled.texture_views, settled.buffers },
+        "{d} capturing harness cycles: {d} textures, {d} views, {d} buffers, flat\n",
+        .{ cycles, settled.textures, settled.texture_views, settled.buffers },
     );
 }
 
@@ -1364,13 +1370,7 @@ const ErrorScope = struct {
 
 /// One frame's colour target, read back as RGBA. The caller frees it.
 fn readShot(harness: *harness_mod.Harness) !ui_dump.Shot {
-    const pixels = try headless.readback(
-        allocator,
-        harness.device.instance,
-        harness.device.device,
-        harness.device.queue,
-        &harness.target,
-    );
+    const pixels = try harness.readback(allocator);
     return .{ .pixels = pixels, .width = harness.width, .height = harness.height };
 }
 
@@ -1383,6 +1383,7 @@ test "a glass panel blurs the step behind it, and the fallback does not" {
     // and this test is red.
     var harness = try harness_mod.openShared(allocator, 800, 600);
     defer harness.deinit();
+    harness.drawn = true;
 
     const scope = ErrorScope.push(harness.device.device, harness.device.instance);
 
@@ -1467,7 +1468,8 @@ test "a glass panel blurs the step behind it, and the fallback does not" {
 /// backdrop capture on or off, read back as pixels.
 const DrawerArm = struct {
     column: []f32,
-    x: u32,
+    /// The drawer's own size, physical.
+    width: u32,
     height: u32,
 
     fn deinit(self: *DrawerArm) void {
@@ -1477,39 +1479,32 @@ const DrawerArm = struct {
 
 /// Draw the drawer over a REAL rendered scene and read one column of pixels
 /// out of the strip of bare glass along its left edge.
-///
-/// The panel's rect comes from the PICTURE rather than from the dump: the
-/// drawer is a `dvui.FloatingWidget` docked to the picture's right edge over
-/// its full height (which is what the geometry test above asserts), and a
-/// dump taken while a backdrop capture is open comes back empty.
 fn drawerArm(session: *Session, capture: bool, scale: f32) !DrawerArm {
     theme_dvui.setBackdropCapture(capture);
     var run = try ui_dump.Run.open(allocator, session, .drawer, scale, .rest);
     defer run.deinit();
+    run.harness.drawn = true;
     run.scene.live_preview = true;
     run.scene.preview.drawer.reveal = 1;
     // Long enough for the resize debounce, the render target and the first
     // backdrop capture (which is empty by construction) to settle.
     try run.settle(ui_dump.Run.settle_frames * 2);
 
+    // The drawer alone (`Run.shot`).
     var shot = try run.shot(allocator);
     defer shot.deinit(allocator);
+    try std.testing.expect(shot.width < run.harness.width / 2);
 
-    const picture = run.scene.preview.content_rect orelse return error.NoPicture;
     // A column in the margin along the drawer's left edge: past the hairline,
     // inside every card's own inset, so what it reads is the SURFACE — the
     // tint over whatever the glass reveals. The scene behind runs from a dark
     // sky at the top to a bright ground plane at the bottom, so a blurred
     // backdrop is a long vertical ramp where an opaque one is a flat wash.
-    const panel_x = picture.x + picture.w - inspect_drawer.width * scale;
-    const inset = @round(8 * scale);
-    const x: u32 = @intFromFloat(panel_x + inset);
-    const from_y: u32 = @intFromFloat(picture.y + inset);
-    const height: u32 = @intFromFloat(picture.h - 2 * inset);
-    const column = try allocator.alloc(f32, height);
+    const inset: u32 = @intFromFloat(@round(8 * scale));
+    const column = try allocator.alloc(f32, shot.height - 2 * inset);
     errdefer allocator.free(column);
-    lumaColumn(column, shot, x, from_y);
-    return .{ .column = column, .x = x, .height = height };
+    lumaColumn(column, shot, inset, inset);
+    return .{ .column = column, .width = shot.width, .height = shot.height };
 }
 
 test "the inspect drawer blurs the picture it is docked over" {
@@ -1540,7 +1535,7 @@ test "the inspect drawer blurs the picture it is docked over" {
     defer flat.deinit();
 
     // Same panel in both arms, or the two columns are not comparable.
-    try std.testing.expectEqual(lit.x, flat.x);
+    try std.testing.expectEqual(lit.width, flat.width);
     try std.testing.expectEqual(lit.height, flat.height);
     try std.testing.expectEqual(lit.column.len, flat.column.len);
 
@@ -1614,6 +1609,7 @@ test "every glass surface in the editor is open at once without exhausting the u
 
     var run = try ui_dump.Run.open(allocator, session, .shell, 1.75, .hover);
     defer run.deinit();
+    run.harness.drawn = true;
     const scope = ErrorScope.push(run.harness.device.device, run.harness.device.instance);
     run.scene.live_preview = true;
     run.scene.openDrawer();
@@ -1954,11 +1950,12 @@ test "the glass hairline is one whole physical pixel on the GPU, at 1.0, 1.75 an
         const height: u32 = @intFromFloat(@round(170 * scale));
         var harness = try harness_mod.openShared(allocator, width, height);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         harness.fixed_clock = true;
         var body: GlassEdges = .{};
         try harness.settle(&body, 6);
-        const full = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const full = try harness.readback(allocator);
         defer allocator.free(full);
         const shot: ui_dump.Shot = .{ .pixels = full, .width = width, .height = height };
 

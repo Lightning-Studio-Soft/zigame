@@ -12,6 +12,8 @@ const conversation = @import("conversation.zig");
 const prompt_chips = @import("prompt_chips.zig");
 const trust_card = @import("trust_card.zig");
 const update_notice = @import("update_notice.zig");
+const whats_new = @import("whats_new.zig");
+const chat_waiting = @import("chat_waiting.zig");
 const approval_card = @import("approval_card.zig");
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const transcript_window = @import("transcript_window.zig");
@@ -93,24 +95,7 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         });
         defer above.deinit();
         defer above_drawn = above.packed_children > 0;
-        // The trust card comes first: nothing of the folder's runs, the
-        // agent included, until it is answered.
-        if (self.trust_prompt) |prompt| {
-            if (trust_card.draw(prompt)) |choice| self.queue(.{ .trust = choice });
-        }
-        // The first launch's one question about version checks: after the
-        // trust card is answered, never over or before it.
-        update_notice.drawQuestion(self);
-        self.drawFirstRun(ctx);
-        // The Set up Blender card, when something opened it.
-        switch (self.blender_card.draw(ctx.now)) {
-            .none => {},
-            .install => self.queue(.blender_install),
-            .check_again => self.queue(.blender_check_again),
-            .close => self.queue(.blender_close),
-        }
-        // The Tripo card: one per job whose steps run in the background.
-        self.tripo_card.draw(self.session);
+        for (std.enums.values(chat_waiting.Standing)) |card| drawStanding(self, ctx, card);
         // The project's example prompts, while nothing has been written —
         // at the TOP of the list, where the empty state is read first. At
         // the bottom they were the last child of a list that had just
@@ -120,8 +105,12 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         // (Not under the trust card: nothing can be sent until it is answered.
         // Nor under the setup card: no CLI to send them to yet, and there
         // they sat between the card and the notes it writes.)
-        if (self.trust_prompt == null and !self.setupCardShown() and prompt_chips.shouldShow(self.example_prompts.count, self.hasUserMessage(), self.composerIsEmpty())) {
-            if (prompt_chips.draw(&self.example_prompts)) |index| self.fillComposer(self.example_prompts.get(index));
+        if (self.trust_prompt == null and !self.setupCardShown() and prompt_chips.shouldShow(self.hasUserMessage(), self.composerIsEmpty())) {
+            switch (prompt_chips.draw(&self.example_prompts)) {
+                .none => {},
+                .prompt => |index| self.fillComposer(self.example_prompts.get(index)),
+                .features => self.sheet_request = .{ .which = .features },
+            }
         }
     }
     const padding = ds.paddingEach(if (above_drawn) theme.space_sm else 0, theme.space_md, theme.space_md, theme.space_md);
@@ -183,6 +172,31 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
     // is it still while rows out of sight are being measured, or the bar's
     // thumb is on its way.
     if (self.motion.animating(self.isBusy()) or self.transcript_heights.guessing or self.scroll.bar.moving) dvui.refresh(null, @src(), null);
+}
+
+/// One of the cards over the conversation, when it is up. What each is for, and
+/// whether it wants an answer: `chat_waiting.Standing`.
+fn drawStanding(self: *ChatPane, ctx: *Context, card: chat_waiting.Standing) void {
+    switch (card) {
+        .trust => if (self.trust_prompt) |prompt| {
+            const provider = switch (self.mode) {
+                .live => |agent| agent.provider,
+                .demo => null,
+            };
+            if (trust_card.draw(prompt, provider)) |choice| self.queue(.{ .trust = choice });
+        },
+        .versions => update_notice.drawQuestion(self),
+        .news => whats_new.draw(self),
+        .setup => self.drawFirstRun(ctx),
+        .blender => switch (self.blender_card.draw(ctx.now)) {
+            .none => {},
+            .install => self.queue(.blender_install),
+            .check_again => self.queue(.blender_check_again),
+            .close => self.queue(.blender_close),
+        },
+        // One per job whose steps run in the background.
+        .tripo => self.tripo_card.draw(self.session),
+    }
 }
 
 /// **Put the transcript where it goes on this pass**, before its rows are
@@ -256,6 +270,7 @@ fn placeTranscript(self: *ChatPane, info: *dvui.ScrollInfo, container: *dvui.Scr
         .max = @max(0, content - info.viewport.h),
         .viewport = info.viewport.h,
         .heights = heights,
+        .gap = gap,
         .returning = chat_activity.leaving(self),
         // The trust card is read from its top: the bottom of a long one is its
         // buttons, and the list above them is what the person must see before
@@ -322,7 +337,7 @@ fn guessedHeight(entry: *const conversation.Entry, width: f32) f32 {
     return switch (entry.*) {
         .user => |user| line * wrappedLines(user.text, width) + 2 * theme.space_sm,
         .assistant => |*assistant| line * wrappedLines(assistant.shown(), width),
-        .system => |system| line * wrappedLines(system.text, width),
+        .system => |system| line * (wrappedLines(system.text, width) + if (system.question.len > 0) wrappedLines(system.question, width) + 1 else 0),
         .screenshot => |*shot| chat_pictures.cardHeight(shot, width),
         else => layout.control_height + theme.space_sm,
     };
@@ -657,6 +672,21 @@ fn drawLaneGroup(self: *ChatPane, tool: *conversation.Tool, index: usize, group:
     }
 }
 
+/// A reply's Markdown. A project file it names is a link to the document sheet.
+fn drawReply(self: *ChatPane, text: []const u8, index: usize) void {
+    const links: chat_links.Links = .{ .project = &self.session.project, .cache = &self.links_cache };
+    var clicked: []const u8 = "";
+    ds.chat.message(replySrc(), .assistant, text)
+        .paths(links.filter())
+        .images(chat_pictures.resolver(self))
+        .clicked(&clicked)
+        .idExtra(index)
+        .draw();
+    if (clicked.len == 0) return;
+    // Copied: a streaming reply's buffer may move before the click is applied.
+    if (self.convo.own(clicked)) |target| self.queue(.{ .open_document = target }) else |_| {}
+}
+
 pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void {
     // A row that just arrived fades in (`chat_motion.Fades`).
     const fade = if (chat_activity.reduced(self)) 1 else self.motion.fades.alpha(index, self.motion.now);
@@ -680,28 +710,18 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             ds.chat.message(@src(), .user, user.text).idExtra(index).draw();
             drawMentionChips(user.text, index);
         },
-        .assistant => |*assistant| {
-            // A project file the reply names is a link to the document
-            // sheet.
-            const links: chat_links.Links = .{ .project = &self.session.project, .cache = &self.links_cache };
-            var clicked: []const u8 = "";
-            // Its words are revealed at a bounded rate (`chat_motion.Reveal`).
-            // No streaming caret: the design system draws it as a line under
-            // the text that goes in one frame when the words stop, and the
-            // transcript jumped back by it; the activity line says "Writing…".
-            ds.chat.message(replySrc(), .assistant, self.motion.reveal.cut(index, assistant.shown()))
-                .paths(links.filter())
-                .images(chat_pictures.resolver(self))
-                .clicked(&clicked)
-                .idExtra(index)
-                .draw();
-            if (clicked.len > 0) {
-                // Copied: a streaming reply's buffer may move before the
-                // click is applied.
-                if (self.convo.own(clicked)) |target| self.queue(.{ .open_document = target }) else |_| {}
-            }
-        },
-        .system => |system| {
+        // Its words are revealed at a bounded rate (`chat_motion.Reveal`).
+        // No streaming caret: the design system draws it as a line under
+        // the text that goes in one frame when the words stop, and the
+        // transcript jumped back by it; the activity line says "Writing…".
+        .assistant => |*assistant| drawReply(self, self.motion.reveal.cut(index, assistant.shown()), index),
+        .system => |system| if (system.answer) {
+            // What was asked, then the answer: a message and its reply.
+            var exchange = dvui.box(@src(), .{ .dir = .vertical, .gap = ds.tokens.current.space_sm }, .{ .expand = .horizontal });
+            defer exchange.deinit();
+            if (system.question.len > 0) ds.chat.message(@src(), .user, system.question).draw();
+            drawReply(self, system.text, index);
+        } else {
             const theme = ds.tokens.current;
             drawWrapped(@src(), system.text, ds.font(theme.font_size_sm), theme.text_muted);
         },

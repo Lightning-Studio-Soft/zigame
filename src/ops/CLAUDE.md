@@ -59,6 +59,9 @@ guide as written (docs/PROJECT_FORMAT.md → "The agent guide"), and a recipe th
 run by `mcp/agent_recipes_tool_tests.zig`. A new tool that edits the scene or the project and
 makes no checkpoint of its own joins `CheckpointReminder.edits`;
  a new door that makes an entity for the person
-calls `art_style_ops.styleNew` (docs/RENDERING.md → "Art styles"); a new command gets its
-line in docs/COMMANDS.md.
+calls `art_style_ops.styleNew` (docs/RENDERING.md → "Art styles"), and `procgen_ops.startNew` on
+each component it adds (docs/PROCGEN.md → "Where detail levels meet"); a new command gets its
+line in docs/COMMANDS.md, and it or a new flag its version in `cli/new_commands.zig`. What a person can do
+with it is a row of `project/features.zig` (what `how_to`, `/help` and docs/FEATURES.md answer from), or a
+word in the row it belongs to: `features_tests` and `editor/feature_doors_tests` fail by its name and say which.
 

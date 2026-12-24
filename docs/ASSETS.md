@@ -41,12 +41,12 @@ and, for looking and removing:
 | --- | --- |
 | Click | the `/assets` sheet |
 | CLI | `zigame asset <dir> ls [--json]` · `zigame asset <dir> rm <path> [--force]` |
-| MCP | `list_assets` — **there is no `remove_asset` tool** |
+| MCP | `list_assets` · `remove_file {path}`, which asks (docs/PROJECT_FORMAT.md → "Removing a file") |
 
 Deleting a person's file is the person's decision, like `rollback` and `undo`
-(docs/HISTORY.md's rule, same reason). `list_assets` already tells the agent
-which assets have no users, so it can *say* "these four are unused" and let the
-person press the button.
+(docs/HISTORY.md's rule, same reason): the sheet and `rm --force` are theirs.
+`list_assets` tells the agent which assets have no users, and its `remove_file`
+asks for each one, never takes a used file, and never one Undo could not bring back.
 
 ## What an import does
 
@@ -363,7 +363,8 @@ what the doors call. The browser build leaves them out; a packaged desktop game 
 copy of the zigame executable (docs/PACKAGING.md), so it carries them and never
 uses them. **A stranger's file:** every length is checked before it is
 used, and one import may unpack at most 2 GB, whatever sizes the file claims. A
-file that is cut short or lies is refused in words, with the part that is wrong.
+file that is cut short or lies is refused in words, with the part that is wrong,
+and so is one of two sizes (a WebP whose canvas is not as large as its picture).
 
 ## Lights in a model
 
@@ -499,18 +500,24 @@ card is listed under "What is left".
 
 ## Tripo (on the person's own account)
 
-**Tripo is opt-in, one approved step at a time.** Blender stays the default path;
- the agent offers Tripo only when the person asks for it or agrees to it, and
-every call is on the person's own Tripo account and key — zigame holds no account
-and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe in
-`project/agent_recipes.zig` says the same to the agent).
+**Tripo is opt-in, one approved step at a time.** Blender stays the default path. The
+agent offers Tripo once, in one sentence with what it costs, where it would do the job
+better: a model of a picture of yours, a realistic or organic figure, or a result from
+Blender that isn't good enough. It goes on without Tripo until you say yes, and keeps your
+answer under "Decisions" in the project's `DESIGN.md` (`- Tripo: no`), so it is never
+offered again there; change the line and it counts. A `yes` there may have come with
+somebody else's project, so the agent is told to ask you before it spends. Every call is on your own Tripo
+account and key — zigame holds no account and proxies nothing (`src/tripo/`,
+`src/ops/tripo_ops.zig`; the `tripo` recipe in `project/agent_recipes.zig` says the same
+to the agent).
 
 - **Linking** is the person's API key, set in Settings → Art tools
   (a field that shows a dot per character) or with `zigame tripo
   key set` (read from the terminal, not echoed) into `tripo.json` beside `signing.json` in zigame's
   per-user config folder, mode 0600 on POSIX (`tripo/key.zig`). Never in a
   project, never printed or logged, never a tool: `status` says set or not set,
-  `clear` deletes it.
+  `clear` deletes it. The key and the credits it spends belong to Tripo's developer
+  platform; the credits of a plan on Tripo's website are others and do not count.
 - **Workflows are presets written as data** (`tripo/presets.zig`); a call may
   override any option (`model`, `quad`, `face_limit`, `texture`, `pbr`,
   `texture_quality`):
@@ -565,7 +572,7 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
      the sheet; the MCP tool also carries the sheet as an image, so the agent
      sees it and the chat shows it as a picture card. With no GPU the clean
      still succeeds, and `views.refused` says why nothing was drawn.
-  6. `tripo_import` — the GLB `tripo_clean` made, else the downloaded GLB,
+  6. `tripo_import` — the GLB `tripo_clean` made, else the download (GLB or FBX),
      through `import_assets` into `assets/models/tripo/` (or
      `into`), credited "generated with Tripo", licence `custom`, with the terms
      `job.json` records as the attribution: the person writes there what their
@@ -599,15 +606,19 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
 - **The budget** is the project's own cap, `art/tripo/budget.json`
   (`{"credits": N}`), 500 credits until the person names one. Only the person sets it
   (`zigame tripo <dir> budget N`); `tripo_generate` refuses a job whose expected
-  cost is more than what is left, and says so.
+  cost is more than what is left, and says so. A budget or a job of the project
+  that cannot be read (broken, or a newer zigame's) stops every send, as nobody
+  can say what is left: `tripo_check`, `tripo_jobs` (`unread`) and `zigame check`
+  name the file and why.
 - **A refusal is an answer**, never an error, with its sentence for the person:
   no key; a key Tripo refuses (401); too few credits on the account (403, code
   2010); a rate or concurrency limit (429); a picture Tripo will not take (code
   2008); a failed, cancelled or expired task; no answer in time; an answer its
   docs do not describe.
-- **A quad model comes back as FBX** (Tripo's docs: `quad` forces FBX).
-  `tripo_import` refuses one not yet cleaned and names `tripo_clean`, which welds
-  its seams, stands it on its feet and makes the GLB.
+- **A quad model comes back as FBX** (Tripo's docs: `quad` forces FBX), and
+  `tripo_import` takes it: it becomes a `.glb` like any other ("FBX and OBJ", above),
+  skeleton and clips included, with no Blender. `tripo_clean` is for the rest: it welds
+  the seams, stands the model on its feet and keeps the quads in a `.blend`.
 - **Tests never reach Tripo.** `src/tripo/fake_tripo.zig` is a fake server behind
   `Session.asset_host.fetcher`, the seam `fetch_asset` uses, extended for a
   POST with JSON or a multipart upload and a bearer header (`update.Fetcher.send`).
@@ -617,6 +628,7 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   (`hold`) so a test sees a background step under way. The tests:
   `src/tripo/*_tests.zig`, `src/ops/tripo_ops_tests.zig`,
   `src/ops/tripo_background_tests.zig`, `src/editor/tripo_card_tests.zig`,
+  `src/ops/tripo_fbx_tests.zig` (a character's FBX, with the reader the engine tier has),
   `src/ops/tripo_clean_tests.zig` (the fake Blender end to end, and real
   Blender on a centimetre FBX and a seamed GLB when one is installed),
   `src/mcp/tripo_tools_tests.zig`, `src/cli/tripo_command_tests.zig`; the
@@ -673,8 +685,8 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   `credits.json` generates; a `credits.json` that does not parse is an error.
 - **`list_assets`** (and `zigame asset ls`, the `/assets` sheet's data) answers each
   file's licence, author and source from the record that covers it. The MCP tool does so
-  with `detail: true`. By default it answers the counts (`uncredited` among them) and a
-  page of paths.
+  with `detail: true`, and with it the first place that names the file (`used_in`). By default
+  it answers the counts (`unused`, `may_be_used` and `uncredited` among them) and a page of paths.
 - **In the game**: a `Credits` widget on a credits screen shows one line per record
   — its attribution when it has one, else "Title by Author (licence)" — so a kit
   imported tomorrow is credited on screen tomorrow (docs/UI.md -> "Credits"). A
@@ -776,6 +788,22 @@ warning saying so.
 loop that ends before it starts, a non-finite number) and leaves the file on
 disk as it was, so a sidecar the editor wrote always loads.
 
+### A picture longer than 8192 pixels
+
+A texture is at most 8192 pixels on a side. A longer picture is halved, both sides together,
+until it fits, in linear light like its mip levels (`assets/mip_chain.zig` `build`), and is drawn
+from that copy: in a material, a model, a sprite, a tile map, on a game's screens and in the chat.
+The file stays as it is.
+
+- **What counts the picture's own pixels goes on doing so**: a tile map's `tile_size`, the
+  `image_slice` of a `Panel`. A sprite sheet's cells are parts of the picture, so they stay too.
+- **You are told**: by the import, by `zigame check` for a material's picture, and by one line in
+  the log when its file is read, with the size it has and the size it is drawn from.
+- **A long strip loses the most**: 16384x256 is drawn from 8192x128. Cut it into rows, or save it
+  smaller.
+- The copy is what is compressed, kept between runs and streamed ("Compressed textures"), and what
+  it takes is what "Pictures that cost more than they show" counts.
+
 ### The model keys: `scale`, `up_axis`, `merge`
 
 One function acts on them, `gltf.Model.applyImport`, and **every consumer of a
@@ -855,6 +883,9 @@ load **in the background** (`AssetCache.Loading.background`):
   untextured `MeshRenderer` is the default grey, a sprite a plain quad); a tile
   map or a material file is simply not drawn / not worn yet. Nothing about a
   load in flight is logged as a failure.
+- **A model Blender is still making** is drawn the same way (`AssetCache.expect`, set by
+  `ops/blender_background.zig`): its file is not there, and the box is the one its stage will
+  about fill, until `invalidate` says the file has come. In every host, a synchronous one too.
 - **A hot reload keeps the old asset on screen until the new one lands.**
   `invalidate` queues the reload and leaves the entry in place; the landing
   replaces it (dropping the bind groups that held the old views first). A
@@ -883,9 +914,10 @@ behind its frames are **the same picture**
 (`src/assets/sync_identity_tests.zig` draws three scenes both ways on one device,
 and compares each with its recorded picture). And **a readback is always synchronous**: `gpu/headless.zig`
 switches the renderer to it for that one render, so the agent's `screenshot`
-through the editor's live preview renderer claims every pending load (runs it
-right there if the worker has not started it, waits if it has) and never
-captures a placeholder.
+through the editor's live preview renderer first claims every pending load, in
+view or not (runs it right there if the worker has not started it, waits if it
+has). It never captures a placeholder, nor the old look of a file that was just
+edited; one that is broken or gone looks as it does in every frame after.
 
 **Assets are not world state.** A load never writes the world; the one place
 asset data reaches a `World` is the editor's hidden `MeshBounds` (hit tests),
@@ -1002,32 +1034,44 @@ pixels, the one from the hill in 5,174 (the edges of far crowns).
 ### Compressed textures
 
 A picture a material wears sits on the graphics card as 4x4 blocks the card samples directly: a
-quarter of the memory, and less to read for each pixel. Nobody asks for it.
+quarter of the memory or less, and less to read for each pixel. Nobody asks for it.
 
-- **The format is the map's** (`assets/texture_cook.zig`): BC7 for base colour, emission,
-  metallic-roughness and occlusion, BC5 for a tangent-space normal map. BC5 keeps x and y; the
-  shader rebuilds z (`texel_normal` in `scene_uniforms.wgsl`), so every level is of length 1.
+- **The format is the map's** (`assets/texture_cook.zig`): BC7 for base colour, emission and
+  metallic-roughness, BC5 for a tangent-space normal map, BC7 for one that is a detail
+  ([RENDERING.md](RENDERING.md) → "Close and far": its blue says how uneven each texel is, made with
+  its levels), BC4 for an occlusion map of its own and
+  for a surface's heights ([RENDERING.md](RENDERING.md) → "Depth in a surface"), which are one number
+  a texel and take an eighth. BC5 keeps x and y; the shader rebuilds z
+  (`texel_normal` in `scene_uniforms.wgsl`), so every level is of length 1. Named in the same file as
+  the roughness, the occlusion is that picture's red and costs nothing.
+- **Not used**: BC1, which takes half of BC7 and changes a colour at least three times as much (1.4 to
+  6.5 of 255, root mean square, in 40 pictures, against 0 to 1.2); BC2 and BC3, as large as BC7 and
+  worse; ASTC, since every desktop card has the BC formats and a browser loads whole.
 - **A surface layer's maps** (a clear coat, sheen, glass) share one texture array, which has one
   format, so an array goes into BC7 whole or stays as it is. The coat's normal map is in it with
   its z, held to a normal map's limits.
 - **The encoder is ours** (`image/block_encode.zig`): Zig, no library. A 1024 texture with its
   mip chain takes about 0.1 seconds, a noisy photograph of that size a second.
 - **A picture that would look worse stays as it is.** The blocks are measured against the
-  original: 3 of 255 on average for colours and packed numbers, 2 for normals, with hardly a
-  block (one in 500) far off. All of 127 pictures from the example games, the dense scene, a
+  original: 3 of 255 on average for colours and packed numbers, 2 for normals and an occlusion, with
+  hardly a block (one in 500) far off. An occlusion too fine for BC4 goes into BC7. All of 127
+  pictures from the example games, the dense scene, a
   character and a photographed leather passed: 0.4 on average and 1.67 at most. The worst corner of
   the worst ones, enlarged six times, could not be told from the original.
-- **Never touched**: sprites, tile maps, particles, decals, screens, fonts, the sky, light ramps,
-  lookup tables, a file with `"filter": "nearest"`, one under 128x128 pixels, and one whose
+- **Never touched**: sprites, tile maps, particles, unlit decals, screens, fonts, the sky, light
+  ramps, lookup tables, a file with `"filter": "nearest"`, one under 128x128 pixels, and one whose
   sides are not multiples of 4 (the card has no such blocks).
 - **Off** for one file with `"compress": false` in its import settings.
 - **Where it is on**: `zigame run`, a packaged game, the editor's preview and `bench`, on a
   graphics card that has the formats (every desktop one). Screenshots, thumbnails, goldens and
   render tests sample the file's own texels, and so do the browser build and a card without the
-  formats. A Debug build uses what was made and makes none.
+  formats. A Debug build uses what was made and makes none. A screenshot of a scene whose pictures
+  take more than their budget that way compresses them after all, once ("Streamed textures").
 
-A picture nobody compressed yet is drawn as it is. One thread beside the game makes the blocks
-and the texture is swapped when they are there, so nothing waits (`assets/cooker.zig`).
+A picture nobody compressed yet is drawn as it is. Up to four threads beside the game make the
+blocks, those of what is blurred on the screen first, and the texture is swapped when they are
+there, so nothing waits (`assets/cooker.zig`). A picture that keeps its texels has its levels kept
+as they are, for "Streamed textures" below.
 `bench` makes them before its first frame. The dense scene's textures go from 413.8 to 103.5 MB and
 Lamplighter's from 38.4 to 9.6 MB. A frame takes as long as before on a Radeon 8060S at 1080p: the
 gain is room.
@@ -1035,19 +1079,125 @@ gain is room.
 **A packaged game carries them ready-made** (`package/cook_assets.zig`): `zigame build`,
 `zigame publish` and `/publish` compress what the copied files name as a map (the scenes,
 prefabs, materials and scripts) and what is inside their models, so a player's machine never does.
+Once any of them names a `SurfaceWear`, that is also the heights of every normal map that has none
+beside it, for dirt lies in their hollows ([RENDERING.md](RENDERING.md) → "Wear").
 The original picture stays beside the blocks, for a card without them, so **the download grows**,
 and the build prints by how much: with the detail levels 10 MB on Lamplighter's 35 (5 on 33 once
 zipped), and on the dense scene, which is nearly all textures, 100 MB on 67 (54 on 62 zipped). A
 map whose name a script puts together from parts is not found and is drawn as it is. The browser
 build carries none and stays the size it was.
 
+### Streamed textures
+
+A game may have more textures than the graphics card has room for, so those of its materials are kept
+within 2 GB, or what `project.json` says: `"rendering": {"textures": {"budget_mb": 4096}}`
+(**Settings → Rendering**, `zigame rendering <dir> set '{"textures": {"budget_mb": 4096}}'`, the tool
+`set_rendering_settings`, and `/set_rendering_settings` in the editor's chat). While all of them
+fit, each is whole, as it always was. Past that a material's textures hold the mip levels the picture
+shows, and larger ones come as something gets near:
+
+- **What a draw needs** (`assets/texture_need.zig`): from how far ahead the nearest part of the mesh
+  is that the picture can show, and how closely the mesh packs its pictures, which is measured when
+  it is loaded (`assets/uv_density.zig`). No pixel reads a larger level than that, so the picture is
+  the one with every level in memory, byte for byte. What is behind the camera needs what it would
+  if the camera turned. A mesh that stands still says it every thirteenth frame
+  (`gpu/world_textures.zig`), and at once when it comes into the picture, when it moves or gets other
+  textures, when the camera is about to pass it, zooms or is suddenly somewhere else, and for a picture
+  that is read back. A scene drawn smaller than its window asks for what the whole one shows, and one
+  rebuilt from several frames for a level more, since that is what it reads
+  (docs/RENDERING.md → "Render scale").
+  The shadow of a picture with holes in it (a fence, leaves) is no reason for a level: past the budget
+  it is thrown by the level the picture shows, where a shadow map may be finer than that. Nor is a turn
+  on the spot: from the middle of the picture to its corner a thing grows by up to a level, and says so
+  within those thirteen frames.
+- **What there is room for** (`assets/texture_plan.zig`): when even that is too much, levels go one
+  at a time, first where a pixel of the screen loses least for the memory it frees, so what is behind
+  the camera goes before what is in front of it. When there is room left, what the picture shows gets
+  the next larger level before it asks for it, the one it will ask for soonest first, and what is
+  loaded stays in the rest. A level the picture no longer asks for still counts for 16 frames, and for
+  128 while it asks for hardly less, so nothing comes and goes with an eye that sways.
+- **How it gets there** (`gpu/texture_stream.zig`): a texture starts with its levels of up to 128
+  pixels. Two threads read the larger ones, each frame uploads what fits in two milliseconds, and a
+  level is drawn once all of it is there. A blurred texture gets its 1024 level before any other gets
+  its last one.
+- **A picture nobody compressed yet**, or whose levels could not be kept (a folder that may not be
+  written to, a full disk), is in no file to read levels from. It comes whole, gives levels
+  back when there is no room for them, and is loaded again when it needs them; a model's own
+  pictures share half of what room is left until they are compressed.
+- **A kept file that is spoiled** (each level is held to a checksum) is thrown away and made again. A
+  packaged game writes nothing into its own folder: it reads the picture itself instead.
+- **A picture that is read back waits**: a screenshot, a thumbnail or a replay's frame has every
+  level it shows before it is drawn, however slow the disk is. The window goes on with what its own
+  draws asked for: a few pictures from another camera make it forget nothing. When the graphics card is
+  gone or has no memory for a level, the picture fails with that error; a window draws what it has and
+  tries again, later each time.
+- **Whole always**: what a mesh does not say how near it is to (a sprite, a particle, an unlit decal,
+  a screen, a custom shader's textures), a toon ramp, and everything in a browser, which has no threads to read
+  with, or on a card without the block formats. A picture with no kept levels is whole too (`"filter": "nearest"`,
+  under 128x128 pixels).
+  `"streaming": false` beside the budget holds every texture whole, whatever that takes.
+- **What never gives way** can be more than a small budget by itself: the textures that are whole always,
+  and of each other one its levels of up to 128 pixels. 96 textures took 2.1 MB of a budget of 1.
+- **How it stands** is `textures` in `get_perf` and in `bench`'s JSON (docs/TESTING.md → "The perf
+  monitor"): what they take, what the picture asks for and what is short of it. File by file it is in
+  `zigame perf --memory` and on the performance panel's **Memory** page: how much of each texture is
+  there, and why no more is. Where that shows, the view `textures` colours blue (docs/RENDERING.md →
+  "Views of what a picture costs").
+
+A street of 96 materials with four maps of 4096x4096 each, drawn at 1920x1080 on a Radeon 8060S, its
+files not read before:
+
+| | `"budget_mb": 1536` | `"streaming": false` |
+| --- | --- | --- |
+| every surface has its picture | after 0.4 s | after 11 s, 10 of them in one frame |
+| every pixel is sharp | after 1.6 s | after 11 s |
+| the textures take | 0.4 GB, and 1.4 GB at most on a run down the street | 7 GB |
+| the whole game takes of graphics memory | 0.6 GB, and about 2 GB on that run | 15 GB while it loads, then 7.6 GB |
+
+On that run, 34 s at 8 m a second, no texture was ever half a level short of what the picture asked
+for. After a jump to a place not seen before, with 300 to 650 MB to bring, everything was sharp in 0.9 s
+on average and 1.4 s at most. Asking takes the processor about a millisecond a frame for 10,000 meshes
+that all move, far less for those that stand still, and nothing while every texture is whole.
+
+It is about the picture alone: no tick, script or digest can tell what is loaded.
+
+### Pictures that cost more than they show
+
+`zigame check` (and the `check` tool) looks at every picture the scenes and prefabs wear and names
+the ones that take memory for nothing or are read as what they are not
+(`project/texture_check.zig`). Each is a warning that says who wears it and what to do:
+
+- **Too large for where it is used**: it has more than 4096 texels to a metre on the thing that shows
+  it the largest, in any scene. What is half a metre from a 4K screen's camera shows 3741 of them, so
+  a 4096 map on a box 20 cm wide has thirty for each one that is seen. It names the size that looks the
+  same, and what that saves (nothing is said below 4 MB). How large a thing shows a picture comes from
+  its mesh's UVs, its size in the scene, and the material's `uv_scale`, `detail_scale` and `mapping`.
+- **Not compressed for its sides**: a graphics card keeps blocks of 4x4 texels, so a picture of
+  1023x1023 takes four times what one of 1024x1024 does.
+- **Without its smaller sizes**: `"mipmaps": false` on what a mesh wears flickers from afar, and all of
+  it stays in memory however far it is.
+- **In the wrong colour space**: an import setting `"color_space"` that contradicts how a material
+  reads the picture, and a normal map that was saved as colours (its red and green are 188 on average
+  where they should be 128, so the whole surface leans).
+- **Not there, or not readable**: a map a material names that no file is, or one no loader takes.
+
+A picture is judged once, by all that wear it: a texture on a tiny coin and on a wall is judged by the
+wall. What a script, a screen, a package or `project.json` names may be shown at any size, and so may
+what lies on terrain, cloth, a sprite or a particle: of those none is called too large. Of a file only
+its first bytes are read, whatever size it says it has. Twelve of each kind are named, and the rest are
+counted.
+
 ### Kept between runs
 
 What takes time to make is written to `.zigame/cooked/` and read from there afterwards
 (`assets/cooked.zig`). A file is named after a hash of what it was made from, so it is never out of
-date: another model is another name. The folder is git-ignored with the rest of `.zigame/`, may be
-deleted at any time, and loses its oldest files past 2 GB. The project's own files are never
-changed. A packaged game has its own, made when it was built, and never writes there.
+date: another model is another name. A texture's file has its levels one after the other, the
+smallest first, each with a checksum (`assets/level_file.zig`), so one is read without the rest; one
+that is spoiled is made again. A second small file says which one a picture became, so a picture that
+did not change is not even read. The folder is git-ignored with the rest of `.zigame/` and may be
+deleted at any time. Past 2 GB it loses what nobody read for a month, oldest first, and past 32 GB
+the oldest of the rest. The project's own files are never changed. A packaged game has its own, made
+when it was built, and never writes there.
 
 ## Materials as files
 
@@ -1183,23 +1333,71 @@ its copy, so a web export has it like any other file.
 ## Where-used
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
-sidecar, and **how many files reference it**. The scan is generic: it parses
-every `scenes/**.json` and `assets/materials/**.json`, plus `project.json`, and
-compares every string value, so it finds `MeshRenderer.mesh`,
+sidecar, **how often the project names it**, and the first place that does
+(`scenes/main.json:12`). One scan (`src/assets/usage.zig`) answers for that list and its
+`/assets` → Delete unused, for `zigame asset rm`, and for the agent's `remove_file`, which takes
+files of any kind (docs/PROJECT_FORMAT.md → "Removing a file"). It is generic: it parses the
+JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
+tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
+`project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
-`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip` and any component added
-after it was written — with no list of field names to keep in step. Lua scripts
-are scanned as text: a script that mentions the path in a string counts as a
-user, which is what keeps `zigame asset rm` from deleting a sound the game
-plays. **A model's own files count too**: every `.gltf` and `.glb`
+`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
+component added after it was written — with no list of field names to keep in step.
+The Lua of every folder, the native code in `src/` and the Python tools in `tools/` and `art/` are
+scanned as text: a script that mentions the path in a string counts as a user, which is what keeps
+`zigame asset rm` from deleting a sound the game plays (quotes in a comment count too, and
+`@import("enemy.zig")` is the file beside). A file's whole name counts whatever a line puts beside
+it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument of
+`string.format`, a rich text's `<img src=assets/key.png>`, also one that `gsub` puts into it; and in
+Lua's `[[…]]` as in quotes.
+
+**A name put together fits every file it can be** (`assets/built_names.zig`):
+`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, a table's
+`hop{n}` beside a script that adds the folder does too, and `path:gsub("%.png$", "_n.png")`
+fits every file with `_n.png` in its name. Such a file is told as **"may be used"**, with the
+line that says so: a single `"assets/" .. file` fits every asset there is.
+What a function or a choice gives can be anything: `table.concat(parts, "/") .. ".png"` and
+`(big and "boss" or "slime") .. ".png"` fit every picture. Where the rest says no file, the text
+written there does: `(self.folder or "assets/foes") .. "/" .. name` fits all that is in `assets/foes`.
+A name whose ending another line puts on, `local path = folder .. "/idle"`, fits every file that goes
+on from there.
+A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/"` or
+`path:find("assets/")`, has no file in mind, and counts only when it is a whole name.
+
+**A name the engine completes is a file too** (`assets/completed_names.zig`): a row `win` of a
+`Screens` is `ui/win.json`, `zigame.require("util")` is `scripts/util.lua`, a play test's
+`t.load_snapshot("boss")` is `snapshots/boss.json`. A script that hands `zigame.require` a variable
+may mean any text it has in it.
+
+**The scenes that are open count as they are now**, a picture that was put on a minute ago and
+saved nowhere among them. What their files say counts beside them for the list and for `asset rm`,
+where a file no checkpoint has would be lost; `remove_file` keeps a copy first, and goes by the open
+scene alone.
+
+**What none of these names is looked for in every other text of the project**
+(`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
+other capitals (the same file, on a disk that ignores them). A file whose whole name stands
+there may be used too, unless another folder is written before it. So may all that is left
+when a file or folder of the project cannot be read. A licence or a README is kept as long as a
+file is there that it can be about, in its folder or below, and a `.blend` in `assets/` always: no
+model says which one it was made from. (`remove_file` takes that one, for Undo brings it back.)
+
+**A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
 alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
-GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it.
+GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it. A
+`.blend` in `art/` uses the model it is exported to, which its next save would bring back;
+and an asset uses its own import settings and its recipe.
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
-its sidecar); with a non-zero count it refuses and tells you to pass `--force`.
-That is why the scan reports running out of memory instead of skipping the file
+its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
+`--force`. `/assets` → Delete unused takes those with a count of 0 alone, and `remove_file`
+names every user. Nobody sees a name that `gsub` makes of a text on another line, one written with
+escapes (`"assets\47fox.png"`), a module whose name comes from another file, or, on a disk that takes
+the two for one file, another case of a letter outside ASCII (`ÉTÉ.png` for `été.png`) and its other
+Unicode form.
+The scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the
 importer's dedupe walk and a glTF's parse one at a time; the renderer's cache,
@@ -1210,7 +1408,7 @@ which answers "not loaded" rather than an error by design, has the same sweep in
 
 | Kind | Formats | Notes |
 | --- | --- | --- |
-| Texture | PNG, JPEG | `image/png.zig` (8-bit grey, RGB or RGBA, not interlaced) and `image/jpeg.zig`, both dependency-free; see "JPEG" below. The file's first bytes decide which, whatever its extension says (`image/picture.zig`). |
+| Texture | PNG, JPEG | `image/png.zig` (8-bit grey, RGB or RGBA, not interlaced) and `image/jpeg.zig`, both dependency-free; see "JPEG" below. The file's first bytes decide which, whatever its extension says (`image/picture.zig`). A PNG with a second header, or a JPEG with a second frame, is refused: it would be of two sizes. |
 | Model | glTF 2.0 `.gltf` + `.glb` | the subset in docs/PROJECT_FORMAT.md → "Assets"; images inside a glTF are PNG or JPEG; extensions: "glTF extensions" below. **Sparse accessors are read** (`assets/gltf.zig`, `Loader.sparse`), over a buffer view or over zeros — what Blender writes for shape keys by default (`export_try_sparse_sk`) — wherever an accessor is: positions, normals, UVs, colours, joints, weights, indices, morph deltas, inverse binds, keyframes. Each count, offset and index is checked first; an index past the accessor, or out of the spec's increasing order, refuses the file by name (`accessors[41].sparse.indices[3] is 900, past the accessor's 812 elements`) |
 | Sound | WAV, OGG Vorbis | docs/AUDIO.md ("Formats"); FLAC and MP3 are compiled out |
 | Font | TTF, OTF, TTC | through dvui's FreeType |
@@ -1325,6 +1523,8 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/assets/gltf_material.zig` | a material's maps, and how a mesh's two UV layouts serve them |
 | `src/assets/material_file.zig` | `assets/materials/*.json` ⇄ the `Material` component |
 | `src/assets/usage.zig` | the where-used index |
+| `src/assets/built_names.zig` | the names a line of code or a table puts together, as patterns |
+| `src/assets/completed_names.zig` | the names the engine completes: a screen's, a module's, a snapshot's |
 | `src/assets/cache.zig` | the GPU-side cache: textures (per colour space), meshes, tilemaps, materials, sidecars; synchronous or background loading, `pump`, the placeholders' `isPending` |
 | `src/assets/decode.zig` | every CPU step of a load (read through a `Reader`, decode, mip chain, parse) — run inline or on a loader thread |
 | `src/assets/mesh_prepare.zig`, `mesh_order.zig` | a loaded model's triangles and vertices in the order the GPU draws fastest |
@@ -1332,10 +1532,10 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/assets/cooked.zig` | what was made of the project's files, kept in `.zigame/cooked/` |
 | `src/assets/texture_cook.zig` | which pictures become blocks, how good they must be |
 | `src/assets/cooker.zig` | the thread that makes them beside the game |
-| `src/image/block_encode.zig` | the BC7 and BC5 encoder |
+| `src/image/block_encode.zig` | the BC7, BC5 and BC4 encoder |
 | `src/package/cook_assets.zig` | detail levels and blocks made for a packaged game |
 | `src/assets/loader.zig` | the background loader: one to four worker threads, `submit` / `takeDone` / `claim` / `cancel` |
-| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
+| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light, and the halving of a picture longer than a texture may be; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
 | `src/assets/texture.zig` | GPU textures, uploaded from a chain |
 | `src/project/fonts.zig` | the project's fonts, held for the process |
 | `src/ops/asset_ops.zig` | `importAsset`, `listAssets`, `removeAsset` |
@@ -1440,9 +1640,11 @@ kind's icon, the file's name, its folder, its size, how many files use it, and a
 
 - **click a row** → select every entity that names that file and close. The scan
   is generic (every string field of every component), like the where-used count;
-- **Delete unused** → a confirmation card, then `ops.removeAsset` per unused
-  file. The op refuses a file that gained a user in between, and the sheet says
-  how many it could not delete;
+- **Delete unused** → a confirmation card, then a version, then `ops.removeAsset`
+  per unused file, so Undo brings them back; where no version can be saved, nothing is
+  deleted, and a file that no version holds (`.gitignore` leaves it out, or it is in a
+  repository of its own) is kept. The op refuses a file that gained a user in between, and
+  the sheet says how many it kept or could not delete;
 - **Reveal** → the platform's file manager, on the current row;
 - **Re-import** → exactly what a hot reload does, through the same door
   (`Session.onAssetChanged`): the renderer's cached texture or mesh, the
@@ -1510,7 +1712,7 @@ card, `zigame blender <dir> setup`, Settings → Art tools):
 | Door | How |
 | --- | --- |
 | Click | `/blender` (the card: status, Install / Enable add-on, Check again), Settings → Art tools |
-| CLI | `zigame blender <dir> status \| setup [--force] \| run [script.py] --file art/x.blend [--stage S] [--params {…}] [--background] \| stage S art/x.blend [--params {…}] \| stages [S] \| render art/x.blend [--views a,b] [--size WxH] \| export art/x.blend [--to assets/….glb] \| check mesh\|rig\|animation art/x.blend`, each with `--json` |
+| CLI | `zigame blender <dir> status \| setup [--force] \| run [script.py] --file art/x.blend [--stage S] [--params {…}] [--background] \| stage S art/x.blend [--params {…}] [--spawn {…}] \| stages [S] \| render art/x.blend [--views a,b] [--size WxH] \| export art/x.blend [--to assets/….glb] \| check mesh\|rig\|animation art/x.blend`, each with `--json` |
 | MCP | `blender_status`, `blender_run` (a script: **asks the person**, who may choose "always"; refused in an untrusted project and by a read-only turn), `blender_stage` (a shipped stage, headless: no approval), `blender_stages`, `blender_render`, `blender_export`, `art_check_mesh`, `art_check_rig`, `art_check_animation` — **no `setup_blender` tool** |
 
 Behind every door are seven ops on the Session: `blender_status`, `setup_blender` (in
@@ -1549,22 +1751,70 @@ lines the engine finds in stdout), `zigame.out`, `zigame.file`, `zigame.project`
   does not answer is stale and ignored; `background: true` skips the window.
 
 A job that fails keeps its folder for reading (the log names it); one that succeeds is
-removed.
+removed. A stage's parameters are checked before Blender starts ("A stage's parameters" below).
 
-**Off the frame in the editor** (`ops/blender_background.zig`). The agent's `blender_run`,
-`blender_stage` (the same op), `blender_render` and `blender_export` reach the Session through the mailbox
-(`Session.threadSafeOps`). In the editor the mailbox hands each one to `Session.blender_jobs`
-(its `deferrer`) instead of running it on the frame: the owner thread checks and plans the call
-as before (the file, the trust, the stage, the job folder), then Blender runs on a worker
-thread with its own `Io` and arena that touches no Session and no World, and once a frame the
-chat pane's Blender card folds a finished one on the
-owner thread — the same answer the call makes in line — and answers the waiting call. So the
-agent's call still waits for Blender, and the editor keeps drawing. Closing the session fails
-a waiting call at once, as a queued one is failed. The editor ends that Blender with itself; any
-other host lets it finish on its own. The CLI and `zigame mcp` have no host stepping the jobs, so
-there the call runs in line as before; nothing threaded is reached from the Session's tick or by a
-single-threaded build.
-`blender_background_tests.zig` holds the stand-in Blender until ten frames have run.
+### Side by side (`ops/blender_background.zig`)
+
+In the editor, in `zigame mcp` and in a lane's worker every Blender call is a **job**. The
+owner thread checks and plans it (the file, the trust, the stage and its parameters, Blender
+found), Blender runs on a worker thread with its own `Io` and arena that touches no Session
+and no World, and `Jobs.step` takes in what it made on the owner thread, once a frame. The
+editor draws on meanwhile. A command, and one typed in the chat, runs its Blender in line.
+
+- **As many at once as the machine takes.** One fewer than its threads, eight at most, and one
+  more only while 2 GB of memory stay free beside 1 GB for it and for each that has just
+  started. One always runs. Each is its own process with its own job folder. The editor and
+  each lane's worker are processes of their own, so they count together: a job holds one of
+  eight locked files in the per-user tools folder while its Blender works
+  (`blender/seats.zig`).
+- **In order where it matters.** Two jobs on one `.blend`, or that write one model, run in the
+  order they were asked for, and so does one that names a file another writes, in its
+  parameters or its script.
+- **`blender_stage` answers once its job has its place**: `started` and the job's number. An
+  agent CLI sends the calls of a tool that changes things one after another, each after the
+  answer to the one before, so eight stages that waited for Blender took as long as eight.
+  `"wait": true` waits for the end. **`lods` and `report` wait by themselves**: their answer
+  (the fields to set, what the file holds) is what they are run for, and `"wait": false` sends
+  them off like the others. `blender_run` waits unless it is told `"wait": false`.
+- **What a job came to** is a line on the agent's next answer, whatever tool that is
+  (`[blender] Job 3, rock, is done (1.9 s): assets/models/rock.glb, 1422 triangles, 0.73 x 0.58
+  x 0.69 m.`), or Blender's own words when it failed. One that was killed (a computer whose
+  memory runs out does that), that crashed or that was still at work after twenty minutes is
+  said to be that, and not by the last line it printed. A stage that writes a model itself is
+  told by that one (`to`: `assets/models/rock_lods.glb`). `blender_status` lists the jobs, and
+  with `"job": 3` answers that one whole (`ops/blender_news.zig`).
+- **The model stands in the scene at once** (`ops/stage_spawn.zig`): `spawn` on
+  `blender_stage` is a row of `place`'s, `{"name": "Fox", "position": [0, 0, 0]}`, or a list
+  of rows for copies. The entities are made when the job is asked for, before Blender has
+  started, and the answer's `spawned` are their ids, so whoever watches sees the scene fill
+  and a camera or a script has its entity. What a row leaves out is filled in: the name (the
+  model's, or the file's), the `MeshRenderer` that draws the `.glb`, an `Animator` on
+  `idle` for a creature that has one. A row `place` would refuse is refused before Blender
+  starts. A model something in the scene draws already gets no second entity, so a stage run
+  again with other parameters only makes its model again.
+- **Until it is made, a plain grey box of about its size stands there**
+  (`blender/stage_box.zig`; "Loading in the background"), and no log line calls the file
+  missing. When it will not come, because the stage failed or was stopped, the box goes and
+  the entity stays, drawn by nothing: the job's line names it (`Rock (entity 12) stands in the
+  scene without its model: make it again, or destroy the entity.`).
+- **A call that needs a file a job is still writing waits for that job and no other**
+  (`ops/blender_wait.zig`): one that names the `.blend`, its `.glb` or the model the stage
+  writes itself (`render_asset`), a `place` that stands something on the ground by its size, a
+  line of Lua that plays its clips, and a picture or a step of the game when the open world has
+  that model. One that only says which model an entity wears (`spawn`, `set_component`,
+  `place`) goes on. A checkpoint, `check`, `run_tests` and a build read every file, so they
+  wait for all of the agent's jobs. Every other call goes on.
+- **A stage makes the file's `.glb` in the same Blender**: once the `.blend` is saved it is
+  read back and exported into the job's folder, and the engine moves it into place whole. The
+  file is the one a second Blender would write, without that one's start.
+- **A turn ends when its models are in** (`editor/chat_turn_end.zig`), so its checkpoint has
+  them. The chat's Blender card has a row for each job meanwhile.
+- **Their end.** Stop, a cancelled turn and an agent that is gone end the agent's jobs, and
+  closing ends every one. A Blender whose engine crashed ends itself within a second
+  (`lib.end_with_parent`; on Windows its job object ends it).
+
+`blender_background_tests.zig` holds the stand-in Blender and counts what runs at once;
+`editor/blender_turn_tests.zig` plays a turn that makes eight models.
 
 ### The stages and their checks
 
@@ -1679,19 +1929,40 @@ Each stage's script says what it takes in a strict header under its opening comm
 
 ```
 # params:
-#   size: number[3] = [1.2, 1.0, 0.8] -- width, depth, height (m)
-#   palette: object{rock, top, moss} = {...} -- colours (#rrggbb) over these
+#   size: number[3](>0) = [1.2, 1.0, 0.8] -- width, depth, height (m)
+#   palette: object{rock, top, moss} of colour = {...} -- colours over these
+#   shape: object -- proportions laid over the preset's, key by key
+#   shape.ear_length: number(>0) = fox 0.19, cat 0.1, kit 0.2 -- the ears
 ```
 
 one line a parameter (`name: type = default -- what it does`, a longer line going on
-indented), `object{a, b}` naming the keys an object takes, `# params: none`, or `# params:
-from base_mesh, retopo, …` for `character`, which runs those stages with one parameter set.
+indented), `# params: none`, or `# params: from base_mesh, retopo, …` for `character`, which runs
+those stages with one parameter set.
+
+- **A type** is `string`, `boolean`, `colour` (`"#rrggbb"`, `[r, g, b]`, or a material's
+  `{"color": …, "emission": …}`), `number`, `integer`, `number[3]` (three of them), choices
+  (`"a" | "b"`), `array of …`, `object` (any keys), `object{a, b}` (these) or
+  `object{a, b} of …`. A number's range follows it: `(>0)`, `(0..1)`, `(1..)`.
+- **A name with a dot** is a key of the object above it, which then takes those keys and no
+  other. A default by preset (`fox 0.19, cat 0.1, kit 0.2`) says what each `preset` of the stage
+  has there; a preset it leaves out has no such number.
+
 `blender_stages` (MCP), `zigame blender <dir> stages [stage]` and `/blender_stages` answer the
 list of stages with one line each, or one stage's parameters with their types, defaults and
-lines. A stage given a key its header does not say — at the top, or inside an `object{…}` — is
-refused, naming the keys it takes; a stage's `to` (`export`, `lods`) must be `assets/….glb`
-inside the project. `stage_params_tests.zig` holds every header to the keys its script reads
-(`p.get("…")`, `p["…"]`) and every declared key to being read.
+lines, a table's keys under `keys` ("ear_length": "fox 0.19, cat 0.1, kit 0.2; the ears").
+
+**A wrong argument is refused in words, before Blender starts** (`stage_params.refusal`): a key
+the header does not say, at the top or in an object, with the nearest name and the keys it takes; a
+value of another type or out of its range (`stage rock's size[2] is -3: give a number above 0`);
+and a preset turned into a `kind` it has no numbers for, with the keys to give in `shape` or the
+presets to start from. A `null` is a key left out. A stage's `to` (`export`, `lods`) must be
+`assets/….glb` inside the project. What only the file can say (no mesh of that name, no armature, a
+`voxel` too fine for the model's size) the stage's script refuses in words too: it raises
+`lib.Refused`, saves nothing and exports nothing. A stage never answers a Python traceback: one that
+breaks answers the line under it, and the whole is `stderr.txt` in its job folder.
+
+`stage_params_tests.zig` holds every header to the keys its script reads (`p.get("…")`,
+`p["…"]`), every declared key to being read, and every default to the script's own.
 
 ### A stage needs no approval; a script asks
 
@@ -1887,18 +2158,18 @@ at 9,373 and the hair not reduced at LOD1.
 and what is not"). Each exports to `assets/models/<name>.glb` by convention, or
 to where `art/<name>.blend.export.json` says (`{"to": "assets/enemies/wisp.glb", "object":
 "Wisp"}`). The watcher (`project/watcher.zig`, `art/` among its folders) sees a saved `.blend`
-and exports it to its twin (`ops/art_ops.zig`) — on a worker with its own `Io`
-(`art_ops.Exporter`), since Blender takes seconds — and the `assets/` write then reaches
-`Session.onAssetChanged` like any other, so the preview hot-reloads the model. Files that
-arrive together (an undo, a `git pull`) wait in a queue and the one worker runs Blender on
-them in turn; a file saved again before its turn is exported once, and the frame waits for
-none of it. Closing the project finishes the export under way and says how many it dropped.
+and exports it to its twin (`ops/art_ops.zig`), one more job beside the agent's and after them
+("Side by side" above), and the model is loaded again wherever it is shown. Files that arrive
+together (an undo, a `git pull`) are exported side by side; a file saved again before its turn
+is exported once, and the frame waits for none of it. A stage has made its file's `.glb`
+itself, so its save is not exported again. Closing the project ends the exports under way:
+`.zigame/blender/unexported.json` names those not done, and they are made the next time the
+project opens.
 A merged lane's `.blend` is exported only when its model did not come with it: the lane
 already exported the others (docs/HISTORY.md → "Merging"). ⚠ The export never runs on the
 Session's `Io`, which has a single caller, and nothing on the owner thread may wait for one:
-until 1.0 each export waited there for the one before it, so a merge with fifteen `.blend`
-files held the editor for 30 s. A test sets `blender_host.synchronous_exports` to run it in
-place, so the twin is there when it looks.
+a merge with fifteen `.blend` files would hold the editor for as long as Blender takes. A test
+sets `blender_host.synchronous_exports` to run it in place, so the twin is there when it looks.
 A `blender_export` answers what the engine read in the
 file: primitives, skins, clips, morph targets (up to 64 since this phase, docs/RENDERING.md →
 "Morph targets"), and every warning.
@@ -1936,7 +2207,9 @@ order). The numbers are the drawn part's (`#Node`), read with the
 file's import sidecar applied, the way the renderer reads it. Without a GPU the answer still
 carries the numbers and says nothing was drawn (`ok: false`). **`views: ["none"]`**
 (`--views none`) asks for the numbers alone: nothing is drawn, no GPU is needed, and the answer
-is `ok: true` — how an agent learns a model's node and clip names.
+is `ok: true` — how an agent learns a model's node and clip names. One call draws at most 2^30
+pixels, all its pictures together (16 of 8192x8192, 73 of 3835x3835): past that it is refused,
+and the answer says how many of that size it draws, or at what size it draws them all.
 
 **The views, defined once** (`viewAngle` in `ops/asset_render_ops.zig`). glTF's frame: +Y up,
 the model facing +Z, so its own left is +X. Each view is named for the side of the model it

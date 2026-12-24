@@ -46,10 +46,43 @@ const Sandbox = struct {
     /// A watcher over the sandbox whose thread stays asleep (huge interval
     /// AND settle), so only `scanOnce` advances it.
     fn watch(self: *Sandbox, options: watcher_mod.Options) !*Watcher {
+        return self.watchThrough(std.testing.io, options);
+    }
+
+    fn watchThrough(self: *Sandbox, io: std.Io, options: watcher_mod.Options) !*Watcher {
         var manual = options;
         manual.interval_ms = 60 * 60 * 1000;
         manual.settle_ms = 60 * 60 * 1000;
-        return Watcher.init(std.testing.allocator, std.testing.io, self.root(), manual);
+        return Watcher.init(std.testing.allocator, io, self.root(), manual);
+    }
+
+    /// The engine writes the scene, as `save_scene` does.
+    fn save(self: *Sandbox, watcher: *Watcher, data: []const u8) !void {
+        try watcher.expectWrite("scenes/main.json");
+        try self.write("scenes/main.json", data);
+        try watcher.confirmWrite("scenes/main.json");
+    }
+};
+
+/// The engine saves the scene while a scan is under way: once the scan has been through
+/// the folders and comes to project.json, and before it reports anything.
+const MidScan = struct {
+    const Save = struct { sandbox: *Sandbox, watcher: *Watcher, data: []const u8 };
+
+    var next: ?Save = null;
+
+    fn io(vtable: *std.Io.VTable) std.Io {
+        vtable.* = std.testing.io.vtable.*;
+        vtable.dirStatFile = statFile;
+        return .{ .userdata = std.testing.io.userdata, .vtable = vtable };
+    }
+
+    fn statFile(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.StatFileOptions) std.Io.Dir.StatFileError!std.Io.File.Stat {
+        if (next) |one| if (std.mem.endsWith(u8, path, "project.json")) {
+            next = null;
+            one.sandbox.save(one.watcher, one.data) catch |err| std.debug.panic("the save in the scan: {t}", .{err});
+        };
+        return std.testing.io.vtable.dirStatFile(ctx, dir, path, options);
     }
 };
 
@@ -636,6 +669,41 @@ test "two writes of the engine's in a row: the first one's late report does not 
     watcher.scanOnce();
     watcher.scanOnce();
     try expectOne(watcher, "scenes/main.json", .modified);
+}
+
+test "a save confirmed while a scan is under way does not come back as an edit, whatever the scan had seen before it" {
+    // An agent digs fifteen times, and each dig saves the scene. The scan that was sure of
+    // one save reported it when the next was confirmed already: it was no longer the write
+    // that was awaited, the scene was loaded again, Play stopped, and what was made since
+    // the save was gone.
+    for ([_]enum { saved, edited, deleted }{ .saved, .edited, .deleted }) |seen| {
+        errdefer std.debug.print("the scan had seen the scene {t}\n", .{seen});
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        try sandbox.write("scenes/main.json", "{}");
+        try sandbox.write("project.json", "{}");
+        var vtable: std.Io.VTable = undefined;
+        const watcher = try sandbox.watchThrough(MidScan.io(&vtable), .{});
+        defer watcher.deinit();
+        switch (seen) {
+            .saved => try sandbox.save(watcher, "the first save"),
+            .edited => try sandbox.write("scenes/main.json", "another program's, soon written over"),
+            .deleted => try sandbox.delete("scenes/main.json"),
+        }
+        watcher.scanOnce();
+        try expectNone(watcher);
+        MidScan.next = .{ .sandbox = &sandbox, .watcher = watcher, .data = "the save after it, which is there to stay" };
+        watcher.scanOnce();
+        try expect(MidScan.next == null);
+        try expectNone(watcher);
+        for (0..2) |_| watcher.scanOnce();
+        try expectNone(watcher);
+
+        // An edit after it is a real one.
+        try sandbox.write("scenes/main.json", "edited by the user afterwards, which is the longest of them all");
+        for (0..2) |_| watcher.scanOnce();
+        try expectOne(watcher, "scenes/main.json", .modified);
+    }
 }
 
 test "settleFiles: what a merge wrote is never reported — written, created or removed, queued already or not — and an edit after it is" {

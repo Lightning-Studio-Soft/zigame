@@ -130,7 +130,7 @@ pub fn statusCaption(self: *ChatPane, buffer: []u8) []const u8 {
     return switch (self.mode) {
         .demo => "scripted demo · no agent",
         .live => |agent| switch (agent.status) {
-            .no_cli => "no agent CLI · see the setup card",
+            .no_cli => "no agent yet · set one up below",
             .stopped => "agent stopped",
             .starting => std.fmt.bufPrint(buffer, "starting {s}…", .{agent.capabilities().display_name}) catch "starting the agent…",
             .exited => "agent exited",

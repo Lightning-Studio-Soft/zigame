@@ -268,6 +268,33 @@ test "a snapshot survives a scene reload and becomes the next Play's start" {
     try expectEqual(mid, fixture.session.stateDigest());
 }
 
+test "a snapshot of a clip that plays backwards, or has for an hour, loads, and the next Play starts there" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const world = &fixture.session.world;
+    for ([_]f32{ -12.3, 3700.5 }, [_]f32{ 0, 3600 }) |time, held| {
+        try ops.setPlayState(.playing);
+        const walker = try world.createNamedEntity("Walker");
+        var animator = components.Animator{ .speed = -1, .time = time };
+        animator.setClip("Walk");
+        try world.setComponent(walker, components.Animator, animator);
+        try ops.snapshot(.{ .name = "walking" });
+        try ops.setPlayState(.stopped);
+
+        try ops.loadSnapshot("walking");
+        for ([_]bool{ false, true }) |playing| {
+            if (playing) try ops.setPlayState(.playing);
+            const back = world.entitiesWith(components.Animator);
+            try expectEqual(@as(usize, 1), back.len);
+            const shown = world.getComponent(back[0], components.Animator).?;
+            try expectEqualStrings("Walk", shown.getClip());
+            try expectEqual(held, shown.time);
+        }
+        try ops.loadScene("scenes/main.json");
+    }
+}
+
 test "a snapshot naming a component this build does not have fails, and keeps the world" {
     var fixture = try Fixture.init("sandbox3d");
     defer fixture.deinit();

@@ -4,6 +4,7 @@ const std = @import("std");
 const core = @import("../core.zig");
 const support = @import("test_support.zig");
 const event_bus = @import("../components/event_bus.zig");
+const Snapshot = @import("snapshot.zig").Snapshot;
 
 const Harness = support.Harness;
 const Variables = core.components.Variables;
@@ -103,6 +104,53 @@ test "zigame.on receives the engine's own events, with both parties and the valu
     try expectEqual(@as(f64, 5), try stateNumber(&harness, listener, "taken"));
     try expectEqual(@as(f64, @floatFromInt(player)), try stateNumber(&harness, listener, "who"));
     try expectEqualStrings("collect", try stateString(&harness, listener, "name"));
+}
+
+test "what this machine only guesses of the host's reaches the listener that asked, and says so" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/listener.lua",
+        \\local ignored = setmetatable({}, { __index = function() error("a third argument was never read") end })
+        \\function on_start(self)
+        \\  self.state.old, self.state.asked, self.state.said = 0, 0, 0
+        \\  zigame.on("collect", function(event) self.state.old = self.state.old + 1 end)
+        \\  zigame.on("collect", function(event) self.state.old = self.state.old + 1 end, ignored)
+        \\  zigame.on("collect", function(event) self.state.old = self.state.old + 1 end, 7)
+        \\  zigame.on("collect", function(event) self.state.old = self.state.old + 1 end, { predicted = false })
+        \\  zigame.on("collect", function(event)
+        \\    self.state.asked = self.state.asked + 1
+        \\    if event.predicted then self.state.said = self.state.said + 1 end
+        \\  end, { predicted = true })
+        \\end
+        \\
+    );
+    const listener = try harness.spawnScript("Listener", "scripts/listener.lua");
+    const coin = try harness.world.createNamedEntity("Coin");
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+
+    const guessed = event_bus.Event{ .kind = .collect, .source = coin, .predicted = true };
+    harness.runtime.queueGameEvent(&guessed);
+    // Taken back and played again between the two frames (rollback): who asked
+    // is still who asked.
+    var saved = try Snapshot.capture(std.testing.allocator, harness.runtime);
+    defer saved.deinit(harness.runtime);
+    try saved.restore(harness.runtime);
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+    try expectEqual(@as(f64, 0), try stateNumber(&harness, listener, "old"));
+    try expectEqual(@as(f64, 1), try stateNumber(&harness, listener, "asked"));
+    try expectEqual(@as(f64, 1), try stateNumber(&harness, listener, "said"));
+
+    // What did happen reaches all five.
+    const happened = event_bus.Event{ .kind = .collect, .source = coin };
+    harness.runtime.queueGameEvent(&happened);
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+    try expectEqual(@as(f64, 4), try stateNumber(&harness, listener, "old"));
+    try expectEqual(@as(f64, 2), try stateNumber(&harness, listener, "asked"));
+    try expectEqual(@as(f64, 1), try stateNumber(&harness, listener, "said"));
 }
 
 test "zigame.emit reaches the engine bus too, so a reaction row can answer it" {
@@ -222,6 +270,31 @@ test "a Script a script adds starts at its declared defaults, not at zero" {
     try expectEqual(@as(f64, 7), try stateNumber(&harness, made, "speed"));
     try expectEqualStrings("hello", try stateString(&harness, made, "title"));
     try expect(try stateBool(&harness, made, "loud"));
+}
+
+test "a script starts from what it declares, and what it writes to its own Script it reads at once" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/tuned.lua",
+        \\zigame.fields { speed = { 7, min = 0, max = 20 } }
+        \\
+        \\function on_start(self)
+        \\  self.state.began = self.fields.speed
+        \\  self:set("Script", { speed = 9 })
+        \\  self.state.now = self.fields.speed
+        \\end
+        \\
+    );
+    const entity = try harness.world.createNamedEntity("Tuned");
+    var script = core.components.ScriptComponent{};
+    script.setPath("scripts/tuned.lua");
+    harness.runtime.fields.applyDefaults("scripts/tuned.lua", &script.values);
+    try harness.world.setComponent(entity, core.components.ScriptComponent, script);
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+    try expectEqual(@as(f64, 7), try stateNumber(&harness, entity, "began"));
+    try expectEqual(@as(f64, 9), try stateNumber(&harness, entity, "now"));
 }
 
 test "a script whose entity another script destroyed this frame gets no on_update before its on_destroy" {

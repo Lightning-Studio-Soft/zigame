@@ -20,16 +20,17 @@ pub const Plan = struct {
 
 /// What this frame reflects: nothing, and at no cost, unless its camera asks
 /// for reflections and a mesh in view is glossy enough to have them.
-pub fn planReflections(self: *WorldRenderer, params: ?post_pipeline_mod.Params, projection: math.Mat, view: math.Mat, width: u32, height: u32) Plan {
+/// `small_things` and `over_time` are `post_reflections.Frame`'s.
+pub fn planReflections(self: *WorldRenderer, params: ?post_pipeline_mod.Params, projection: math.Mat, view: math.Mat, width: u32, height: u32, small_things: bool, over_time: ?post_reflections.OverTime) Plan {
     const asked = params orelse return .{};
     if (asked.ssr <= 0) return .{};
     const plan = Plan{
-        .solid = post_reflections.anyGlossy(self.draws.items[0..self.opaque_count], self.instances.items, asked.ssr_max_roughness),
-        .translucent = post_reflections.anyGlossy(self.draws.items[self.opaque_count..], self.instances.items, asked.ssr_max_roughness),
+        .solid = post_reflections.anyGlossy(&self.pipeline, self.draws.items[0..self.opaque_count], self.instances.items, asked.ssr_max_roughness),
+        .translucent = post_reflections.anyGlossy(&self.pipeline, self.draws.items[self.opaque_count..], self.instances.items, asked.ssr_max_roughness),
     };
     if (!plan.any()) return plan;
     if (self.reflections == null) self.reflections = .init(self.device, self.queue);
-    self.reflections.?.beginFrame(.{ .width = width, .height = height, .params = asked, .projection = projection, .view = view });
+    self.reflections.?.beginFrame(.{ .width = width, .height = height, .params = asked, .projection = projection, .view = view, .small_things = small_things, .over_time = over_time });
     return plan;
 }
 
@@ -46,7 +47,7 @@ pub fn reflectSolid(self: *WorldRenderer, picture: wgpu.WGPUTextureView, max_rou
         self.drawDecals(target, inv_view_proj, width, height, true);
         lit = target;
     }
-    reflections.apply(&self.pipeline, self.draws.items[0..self.opaque_count], self.instances.items, max_roughness, picture, lit, target);
+    reflections.apply(&self.pipeline, self.draws.items[0..self.opaque_count], self.instances.items, max_roughness, picture, lit, target, true);
     return target;
 }
 
@@ -54,23 +55,6 @@ pub fn reflectSolid(self: *WorldRenderer, picture: wgpu.WGPUTextureView, max_rou
 pub fn reflectTranslucent(self: *WorldRenderer, picture: wgpu.WGPUTextureView, max_roughness: f32) wgpu.WGPUTextureView {
     const reflections = &self.reflections.?;
     const target = reflections.targetFor(picture, self.post.hdrView());
-    reflections.apply(&self.pipeline, self.draws.items[self.opaque_count..], self.instances.items, max_roughness, picture, picture, target);
+    reflections.apply(&self.pipeline, self.draws.items[self.opaque_count..], self.instances.items, max_roughness, picture, picture, target, false);
     return target;
-}
-
-/// The frame's decals onto `target` (docs/RENDERING.md → "Decals"). No decal,
-/// no pass.
-pub fn drawDecals(self: *WorldRenderer, target: wgpu.WGPUTextureView, inv_view_proj: math.Mat, width: u32, height: u32, hdr: bool) void {
-    self.decal_pipeline.render(
-        self.pipeline.scene_bind_group,
-        target,
-        self.pipeline.depth_view,
-        self.pipeline.depth_generation,
-        inv_view_proj,
-        width,
-        height,
-        self.decal_instances.items,
-        self.decal_draws.items,
-        hdr,
-    );
 }

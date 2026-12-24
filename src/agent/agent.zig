@@ -1,13 +1,14 @@
 //! The agent host (docs/ARCHITECTURE.md "Agent host"): the
 //! provider-agnostic contract (`api`), CLI discovery for the first-run sheet
-//! (`discover`), the Claude Code stream-json parser (`stream`) and the three
-//! adapters — `claude.ClaudeHost`, `codex.CodexHost` and `gemini.GeminiHost`.
+//! (`discover`), the Claude Code stream-json parser (`stream`) and the
+//! adapters — `claude.ClaudeHost`, `codex.CodexHost` and `gemini.GeminiHost`,
+//! which runs Google's two (`antigravity` is the second one's table).
 //! What was verified against each real CLI (and what was not).
 //! Zero C dependencies (lives in the core module).
 //!
-//! The adapters differ in shape, not just in flags: Claude Code and Gemini keep
-//! one process alive for the whole session and take turns on stdin, while Codex
-//! runs one process per turn. `api.Capabilities`, read off the host, is
+//! The adapters differ in shape, not just in flags: Claude Code and Google's
+//! CLIs keep one process alive for the whole session and take turns on stdin,
+//! while Codex runs one process per turn. `api.Capabilities`, read off the host, is
 //! what lets the editor treat them alike without pretending they are the same.
 const std = @import("std");
 
@@ -22,6 +23,8 @@ pub const codex_hook = @import("codex_hook.zig");
 pub const codex_trust = @import("codex_trust.zig");
 /// Gemini's parts (the protocol, the rules, the bridge) are its own imports.
 pub const gemini = @import("gemini.zig");
+/// Antigravity's too: what it does its own way in the host Gemini runs in.
+pub const antigravity = @import("antigravity.zig");
 pub const turn_usage = @import("turn_usage.zig");
 pub const models = @import("models.zig");
 /// The project's agent state on disk, and the person's model and effort choice in it.
@@ -50,6 +53,7 @@ pub fn capabilitiesOf(provider: Provider) Capabilities {
         .claude => .{},
         .codex => codex.capabilities,
         .gemini => gemini.capabilities,
+        .antigravity => antigravity.capabilities,
     };
 }
 
@@ -60,6 +64,7 @@ pub const Host = union(Provider) {
     claude: *ClaudeHost,
     codex: *CodexHost,
     gemini: *GeminiHost,
+    antigravity: *GeminiHost,
 
     /// Builds the adapter for `wanted`.
     pub fn create(allocator: std.mem.Allocator, wanted: Provider) std.mem.Allocator.Error!Host {
@@ -67,6 +72,7 @@ pub const Host = union(Provider) {
             .claude => .{ .claude = try ClaudeHost.create(allocator, .{}) },
             .codex => .{ .codex = try CodexHost.create(allocator, .{}) },
             .gemini => .{ .gemini = try GeminiHost.create(allocator, .{}) },
+            .antigravity => .{ .antigravity = try GeminiHost.create(allocator, .{ .cli = &antigravity.antigravity_cli }) },
         };
     }
 
@@ -156,13 +162,14 @@ pub const Host = union(Provider) {
     }
 
     /// **The models the running CLI said it offers**, once (the caller owns
-    /// the list): Claude Code's `initialize` answer, Gemini's session. Codex
-    /// says none in a turn; its catalog is asked of the CLI (`models.askCodex`).
+    /// the list): Claude Code's `initialize` answer, Gemini's and Antigravity's
+    /// session. Codex says none in a turn; its catalog is asked of the CLI
+    /// (`models.askCodex`).
     pub fn takeReportedModels(self: Host) ?models.ModelList {
         return switch (self) {
             .codex => null,
             .claude => |host| host.takeReportedModels(),
-            .gemini => |host| host.takeReportedModels(),
+            .gemini, .antigravity => |host| host.takeReportedModels(),
         };
     }
 };

@@ -19,6 +19,9 @@ const scene_tools = @import("scene_tools.zig");
 const playtest_tools = @import("playtest_tools.zig");
 const play_look_tool = @import("play_look_tool.zig");
 const game_tools = @import("game_tools.zig");
+const player_tools = @import("player_tools.zig");
+const subtitle_tools = @import("subtitle_tools.zig");
+const color_tools = @import("color_tools.zig");
 const system_tools = @import("system_tools.zig");
 const settings_tools = @import("settings_tools.zig");
 const asset_tools = @import("asset_tools.zig");
@@ -35,6 +38,9 @@ pub const lane_route = @import("lane_route.zig");
 /// and a session's calls pinned to its lane.
 pub const lane_session_tools = @import("lane_session_tools.zig");
 const tool_args = @import("tool_args.zig");
+const old_name = @import("../ecs/old_name.zig");
+/// What the agent hears of the old names it says.
+pub const old_name_note = @import("old_name_note.zig");
 
 /// The person's edit trail of one copy (`ops/edit_trail.zig`), which `Context`
 /// and `server.Options` carry.
@@ -110,10 +116,17 @@ pub const Context = struct {
     /// could not be made, and why: Claude Code shows it only "HTTP 500"),
     /// as one more text block on its next answer of the main copy.
     answer_note: ?AnswerNote = null,
+    /// **What Blender's jobs came to** since the last answer
+    /// (`ops/blender_news.zig`), the same way.
+    job_note: ?AnswerNote = null,
+    /// The old names this server's answers have said already
+    /// (`old_name_note.zig`). Null: each answer says its own.
+    old_names: ?*old_name_note.Told = null,
 };
 
 /// Who has words for the agent's next answer (`lanes/hooks.zig` →
-/// `takeNote`): `take` answers them once, in `arena`, or null.
+/// `takeNote`, `ops/blender_background.zig` → `takeNews`): `take` answers them
+/// once, in `arena`, or null.
 pub const AnswerNote = struct {
     ctx: *anyopaque,
     take: *const fn (ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8,
@@ -163,7 +176,7 @@ pub const CheckpointReminder = struct {
         "set_physics_settings", "set_snap_settings", "set_metadata_settings", "set_net_settings",   "set_perf_settings",
         "set_camera_bookmark",  "set_tag_color",     "make_ragdoll",          "break_now",          "edit_planet",
         "blender_run",          "blender_export",    "save_scene",            "blender_stage",      "aim",
-        "edit_entities",        "unpack_spawner",
+        "edit_entities",        "unpack_spawner",    "remove_file",           "subtitles",
     };
 
     /// The call of a run whose answer names the batch tool, and every
@@ -390,8 +403,9 @@ pub const read_only_turn_refusal = "read-only turn: nothing may change in the ma
 /// Whether the tool of that name changes project or world state
 /// (`api.Tool.mutates`); false for a name that is no tool.
 pub fn mutates(name: []const u8) bool {
+    const today = api.toolNameToday(name);
     for (api.tools) |tool| {
-        if (std.mem.eql(u8, tool.name, name)) return tool.mutates;
+        if (std.mem.eql(u8, tool.name, today)) return tool.mutates;
     }
     // A project tool may change anything a script can: the engine
     // cannot know it does not, so a read-only turn refuses every one.
@@ -401,7 +415,7 @@ pub fn mutates(name: []const u8) bool {
 /// Whether `name` is a tool this server serves: a built-in, or a project
 /// tool's `project_<name>` (whether that one is registered is its handler's).
 pub fn isTool(name: []const u8) bool {
-    return std.meta.stringToEnum(ToolName, name) != null or std.mem.startsWith(u8, name, api.project_tool_prefix);
+    return std.meta.stringToEnum(ToolName, api.toolNameToday(name)) != null or std.mem.startsWith(u8, name, api.project_tool_prefix);
 }
 
 /// What the person's gates answer a call of `name` routed to a lane
@@ -490,6 +504,7 @@ const ToolName = enum {
     screenshot,
     capture,
     play_sound,
+    play_cue,
     set_variable,
     spawn_now,
     unpack_spawner,
@@ -526,17 +541,23 @@ const ToolName = enum {
     set_theme,
     get_strings,
     set_string,
+    subtitles,
+    check_colorblind,
     get_input_map,
     set_input_map,
     save_game,
     load_game,
     list_saves,
+    keep_save,
+    check_saves,
     get_progress,
     reset_progress,
+    player_settings,
     start_level,
     get_variables,
     import_asset,
     list_assets,
+    remove_file,
     import_assets,
     fetch_asset,
     credit_asset,
@@ -595,6 +616,8 @@ const ToolName = enum {
     get_timings,
     net_simulate,
     net_status,
+    who_is_told,
+    judged_shots,
     allow_game_network,
     get_perf,
     get_perf_settings,
@@ -613,6 +636,8 @@ const ToolName = enum {
     keep_engine,
     upgrade_project,
     upgrade_report,
+    get_behaviour,
+    set_behaviour,
     reparent,
     duplicate,
     list_prefabs,
@@ -783,7 +808,44 @@ fn writeSchema(out: *Stringify, schema: []const u8, lane: bool) Stringify.Error!
 /// Serves one `tools/call`. `arguments` is the request's `arguments` object, or
 /// null when omitted. Writes the result object into `out`; on `InvalidParams`,
 /// `problem.*` describes the offending argument.
+///
+/// **An old name is served** (docs/PROJECT_FORMAT.md -> "When a name changes"):
+/// the tool, its arguments and their words are put in today's names before
+/// anything looks at them (a gate, a lane, a handler), and the answer says the
+/// new ones.
 pub fn call(
+    ctx: Context,
+    name: []const u8,
+    arguments: ?std.json.ObjectMap,
+    out: *Stringify,
+    problem: *[]const u8,
+) CallError!void {
+    // Never on a permission answer, which the CLI reads as one JSON text.
+    if (std.mem.eql(u8, name, "approve")) return callInTodaysNames(ctx, name, arguments, out, problem);
+    var heard: old_name.Heard = .{};
+    const before = old_name.listen(&heard);
+    defer _ = old_name.listen(before);
+    var reply: std.Io.Writer.Allocating = .init(ctx.arena);
+    var held: Stringify = .{ .writer = &reply.writer };
+    callInTodaysNames(ctx, name, arguments, &held, problem) catch |err| {
+        // The problem names today's argument, and the caller said another.
+        if (err == error.InvalidParams) if (try old_name_note.text(ctx.arena, ctx.io, ctx.old_names, &heard)) |words| {
+            problem.* = try std.fmt.allocPrint(ctx.arena, "{s} ({s})", .{ problem.*, words });
+        };
+        return err;
+    };
+    const words = try old_name_note.text(ctx.arena, ctx.io, ctx.old_names, &heard);
+    try out.beginWriteRaw();
+    try out.writer.writeAll(if (words) |said| try withText(ctx.arena, reply.written(), said) else reply.written());
+    out.endWriteRaw();
+}
+
+fn callInTodaysNames(ctx: Context, name: []const u8, arguments: ?std.json.ObjectMap, out: *Stringify, problem: *[]const u8) CallError!void {
+    const tool = api.findTool(name) orelse return callRouted(ctx, name, arguments, out, problem);
+    return callRouted(ctx, tool.name, try api.toolArgumentsToday(ctx.arena, tool, arguments), out, problem);
+}
+
+fn callRouted(
     ctx: Context,
     name: []const u8,
     arguments: ?std.json.ObjectMap,
@@ -808,7 +870,7 @@ fn callCounted(
     out: *Stringify,
     problem: *[]const u8,
 ) CallError!void {
-    if (ctx.person or (ctx.reminder == null and ctx.edit_trail == null and ctx.answer_note == null)) return callTool(ctx, name, arguments, out, problem);
+    if (ctx.person or (ctx.reminder == null and ctx.edit_trail == null and ctx.answer_note == null and ctx.job_note == null)) return callTool(ctx, name, arguments, out, problem);
     // The agent is acting for as long as its call runs: a file written in
     // that time is its own, not the person's (`EditTrail.recordFile`).
     const window = if (ctx.edit_trail) |trail| trail.agentBegin(0, nowMs(ctx.io)) else 0;
@@ -834,9 +896,9 @@ fn callCounted(
     if (ctx.edit_trail) |trail| answer = try withTrailNote(ctx.arena, trail, name, answer);
     // Never on a permission answer, which the CLI reads as one JSON text.
     if (!std.mem.eql(u8, name, "approve")) {
-        if (ctx.answer_note) |note| {
+        for ([_]?AnswerNote{ ctx.answer_note, ctx.job_note }) |teller| if (teller) |note| {
             if (try note.take(note.ctx, ctx.arena)) |text| answer = try withText(ctx.arena, answer, text);
-        }
+        };
         // A lane session that ended since: the main agent hears it here, once.
         if (ctx.lane_sessions) |sessions| {
             if (try sessions.takeNote(ctx.arena)) |text| answer = try withText(ctx.arena, answer, text);
@@ -849,7 +911,7 @@ fn callCounted(
 
 /// **What the person changed since the agent's last call**, as one more text
 /// block on this answer. Every
-/// CLI reads a tool's answer, so this reaches Claude Code and Codex alike, in
+/// CLI reads a tool's answer, so this reaches them all alike, in
 /// the step right after the edit. `edit_trail` itself answers the whole trail,
 /// so it carries no note and counts as told.
 fn withTrailNote(arena: std.mem.Allocator, trail: *EditTrail, tool_name: []const u8, answer: []const u8) error{OutOfMemory}![]const u8 {
@@ -946,6 +1008,7 @@ fn callTool(
         .screenshot => try playtest_tools.screenshot(ctx, args, out),
         .capture => try playtest_tools.capture(ctx, args, out),
         .play_sound => try game_tools.playSound(ctx, args, out),
+        .play_cue => try game_tools.playCue(ctx, args, out),
         .set_variable => try game_tools.setVariable(ctx, args, out),
         .spawn_now => try game_tools.spawnNow(ctx, args, out),
         .unpack_spawner => try game_tools.unpackSpawner(ctx, args, out),
@@ -983,17 +1046,23 @@ fn callTool(
         .set_theme => try settings_tools.setTheme(ctx, args, out),
         .get_strings => try game_tools.getStrings(ctx, out),
         .set_string => try game_tools.setString(ctx, args, out),
+        .subtitles => try subtitle_tools.subtitles(ctx, args, out),
+        .check_colorblind => try color_tools.checkColorblind(ctx, args, out),
         .get_input_map => try game_tools.getInputMap(ctx, out),
         .set_input_map => try game_tools.setInputMap(ctx, args, out),
         .save_game => try game_tools.saveGame(ctx, args, out),
         .load_game => try game_tools.loadGame(ctx, args, out),
         .list_saves => try game_tools.listSaves(ctx, out),
+        .keep_save => try game_tools.keepSave(ctx, args, out),
+        .check_saves => try game_tools.checkSaves(ctx, args, out),
         .get_progress => try game_tools.getProgress(ctx, out),
         .reset_progress => try game_tools.resetProgress(ctx, out),
+        .player_settings => try player_tools.playerSettings(ctx, args, out),
         .start_level => try game_tools.startLevel(ctx, args, out),
         .get_variables => try game_tools.getVariables(ctx, args, out),
         .import_asset => try asset_tools.importAsset(ctx, args, out),
         .list_assets => try asset_tools.listAssets(ctx, args, out),
+        .remove_file => try asset_tools.removeFile(ctx, args, out),
         .import_assets => try asset_tools.importAssets(ctx, args, out),
         .fetch_asset => try asset_tools.fetchAsset(ctx, args, out),
         .credit_asset => try asset_tools.creditAsset(ctx, args, out),
@@ -1018,7 +1087,7 @@ fn callTool(
         .check => try build_tools.check(ctx, out),
         .write_agent_files => try build_tools.writeAgentFiles(ctx, out),
         .build_native => try build_tools.buildNative(ctx, args, out),
-        .blender_status => try build_tools.blenderStatus(ctx, out),
+        .blender_status => try build_tools.blenderStatus(ctx, args, out),
         .blender_run => try build_tools.blenderRun(ctx, args, out),
         .blender_stage => try build_tools.blenderStage(ctx, args, out),
         .blender_stages => try build_tools.blenderStages(ctx, args, out),
@@ -1052,6 +1121,8 @@ fn callTool(
         .get_timings => try playtest_tools.getTimings(ctx, out),
         .net_simulate => try system_tools.netSimulate(ctx, args, out),
         .net_status => try system_tools.netStatus(ctx, out),
+        .who_is_told => try system_tools.whoIsTold(ctx, args, out),
+        .judged_shots => try system_tools.judgedShots(ctx, args, out),
         .allow_game_network => try system_tools.allowGameNetwork(ctx, args, out),
         .fighter_frames => try system_tools.fighterFrames(ctx, args, out),
         .bake_vat => try system_tools.bakeVat(ctx, args, out),
@@ -1064,7 +1135,7 @@ fn callTool(
         .merge_lane => try merge_lane_tool.mergeLane(ctx, args, out),
         .lane_agent => try lane_session_tools.laneAgent(ctx, args, out),
         .lane_wait => try lane_session_tools.laneWait(ctx, args, out),
-        .get_perf => try playtest_tools.getPerf(ctx, out),
+        .get_perf => try playtest_tools.getPerf(ctx, args, out),
         .get_perf_settings => try settings_tools.getPerfSettings(ctx, out),
         .set_perf_settings => try settings_tools.setPerfSettings(ctx, args, out),
         .get_net_settings => try settings_tools.getNetSettings(ctx, out),
@@ -1081,6 +1152,8 @@ fn callTool(
         .keep_engine => try settings_tools.keepEngine(ctx, out),
         .upgrade_project => try settings_tools.upgradeProject(ctx, args, out),
         .upgrade_report => try settings_tools.upgradeReport(ctx, args, out),
+        .get_behaviour => try settings_tools.getBehaviour(ctx, out),
+        .set_behaviour => try settings_tools.setBehaviour(ctx, args, out),
         .reparent => try scene_tools.reparent(ctx, args, out),
         .duplicate => try scene_tools.duplicate(ctx, args, out),
         .list_prefabs => try scene_tools.listPrefabs(ctx, out),
@@ -1149,6 +1222,7 @@ pub fn describeOpsError(err: api.Error) []const u8 {
         error.InvalidComponent => "InvalidComponent: component name is not registered (see get_schema)",
         error.InvalidField => "InvalidField: field name or value does not match the component's descriptors",
         error.InvalidJson => "InvalidJson: malformed JSON in the request",
+        error.NewerFile => "NewerFile: a newer zigame wrote that file, so it is left as it is (see logs)",
         error.IoFailed => "IoFailed: file system failure (see logs)",
         error.NotSupported => "NotSupported: the running engine cannot do this (e.g. screenshot without a GPU device)",
         error.RenderFailed => "RenderFailed: GPU render or readback failed",
@@ -1321,6 +1395,8 @@ pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;
 test {
     // `bench` with `chrome_trace` through the tool, on a real session.
     _ = @import("bench_tool_tests.zig");
+    // `replay` of a recording another zigame made.
+    _ = @import("replay_tool_tests.zig");
     // "Publish from GitHub" through the tool, on a real session.
     _ = @import("publish_workflow_tool_tests.zig");
     // The scene tools on a real session.
@@ -1328,13 +1404,21 @@ test {
     // `eval`: the agent's read-only watch, on a real session.
     _ = @import("eval_tool_tests.zig");
     _ = @import("how_to_tool_tests.zig");
+    // `blender_stage`: which stage is answered when, on a real session.
+    _ = @import("blender_stage_tool_tests.zig");
     // `run_lua`: the agent's writing door, on a real session (D24 as amended).
     _ = @import("run_lua_tool_tests.zig");
     // Lean answers: the seven largest answers held to a budget (round 16).
     _ = @import("lean_answers_tests.zig");
+    // A tool called by an old name, and what the answer says of it.
+    _ = @import("old_name_note.zig");
     _ = @import("audio_tools_tests.zig");
     // list_fonts and set_theme's fonts (docs/ASSETS.md -> "Bundled fonts").
     _ = @import("font_tools_tests.zig");
+    _ = @import("input_tools_tests.zig");
+    _ = @import("player_tools.zig");
+    _ = @import("subtitle_tools.zig");
+    _ = @import("color_tools.zig");
     // make_sound and make_music on a real session (docs/AUDIO.md).
     _ = @import("sound_design_tools_tests.zig");
     // aim, place and make_texture through the agent's door (run 6).

@@ -191,6 +191,11 @@ test "blender_stage: `zigame blender stage` runs a shipped stage headless and na
     out.clearRetainingCapacity();
     try expectEqual(blender_command.exit_ok, try run(&fix, .{ .action = .stages, .stage = "rock" }, &out));
     try expectContains(out.written(), "  seed (integer");
+    // A stage with a table of numbers: a line a key, under its parameter.
+    out.clearRetainingCapacity();
+    try expectEqual(blender_command.exit_ok, try run(&fix, .{ .action = .stages, .stage = "creature" }, &out));
+    try expectContains(out.written(), "\n  shape (object");
+    try expectContains(out.written(), "\n    ear_length (number(>0), default fox 0.19, cat 0.1, kit 0.2): the ears\n");
     out.clearRetainingCapacity();
     try expectEqual(blender_command.exit_failure, try run(&fix, .{ .action = .stages, .stage = "rocks" }, &out));
 

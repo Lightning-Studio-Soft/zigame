@@ -64,6 +64,15 @@ pub fn sync(session: *Session) void {
     };
 }
 
+/// Lay the world around the crowds again (`Crowds.layAgain`), the edited
+/// ground with it.
+pub fn layAgain(session: *Session) void {
+    session.crowds.ground_hook = @import("procgen_ops.zig").crowdGroundHook(session);
+    session.crowds.layAgain(&session.world) catch |err| {
+        log.warn("the crowds see the world as it is from the next step on ({s})", .{@errorName(err)});
+    };
+}
+
 /// Every queued death becomes one trace row on the crowd's entity AND emits
 /// `"crowd_death"` onto the session bus and Lua listeners.
 fn drainDeaths(session: *Session) void {

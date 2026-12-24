@@ -47,6 +47,7 @@ const Dir = std.Io.Dir;
 const Environ = std.process.Environ;
 const log = @import("../util/log.zig").scoped(.build);
 const runtimes = @import("runtimes.zig");
+const child_run = @import("../util/child_run.zig");
 
 const is_windows = builtin.os.tag == .windows;
 const is_macos = builtin.os.tag.isDarwin();
@@ -868,7 +869,7 @@ pub const Signer = struct {
 
     /// Run a tool and answer its stdout + stderr (caller frees).
     fn runToolOutputSecret(self: *Signer, name: []const u8, argv: []const []const u8, target: []const u8, secret: []const u8) ![]u8 {
-        const result = std.process.run(self.allocator, self.io, .{
+        const result = child_run.runUnheld(self.allocator, self.io, .{
             .argv = argv,
             .stdout_limit = .limited(max_output),
             .stderr_limit = .limited(max_output),
@@ -1108,14 +1109,18 @@ pub const Reality = struct {
 /// docs/PACKAGING.md → "Signing and what players see" is the long form). No
 /// prices: they change; the shape of the cost does not.
 pub const reality = struct {
+    // Outside: https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation, checked 2026-12-22
+    // Outside: https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions, checked 2026-12-22
     pub const windows: Reality = .{
         .title = "Windows: SmartScreen",
-        .body = "The first time someone runs a downloaded program Windows has not seen before, SmartScreen shows \"Windows protected your PC\". They click More info, then Run anyway. Unsigned, it names an unknown publisher; signed, it names you, and the warning stops once enough players have run programs signed with your certificate (SmartScreen calls this reputation). Since 2024 no kind of certificate skips that wait, extended validation (EV) included.",
+        .body = "The first time someone runs a downloaded program Windows has not seen before, SmartScreen shows \"Windows protected your PC\". They click More info, then Run anyway. Unsigned, it names an unknown publisher, and every new version starts again from nothing; signed, it names you, and the warning stops once enough players have run programs signed with your certificate (SmartScreen calls this reputation). Since 2024 no kind of certificate skips that wait, extended validation (EV) included. Where Smart App Control is on, as on some Windows 11 PCs, an unsigned program that Microsoft does not know is refused outright, with no Run anyway; one with a valid signature runs.",
     };
+    // Outside: https://support.apple.com/en-us/102445, checked 2026-12-22
     pub const macos: Reality = .{
         .title = "macOS: Gatekeeper",
         .body = "A downloaded app that is not signed with a Developer ID and notarised by Apple does not open: macOS says it cannot check it for malicious software. The player can still open it once: on macOS 14 and earlier, Control-click the app and choose Open; on macOS 15 and later, try to open it, then go to System Settings > Privacy & Security and click Open Anyway. In Terminal, xattr -d com.apple.quarantine on the app does the same. Signed and notarised, it opens like any other app.",
     };
+    // Outside: https://developer.apple.com/programs/, checked 2026-12-22
     pub const costs: Reality = .{
         .title = "What signing costs",
         .body = "Windows: a code-signing certificate from a certificate authority is a yearly fee and days to weeks of identity checks (an individual shows ID; a company shows its registration). Its private key must live on a hardware token or in a cloud signing service, so it arrives as a USB key or an account, not a file to copy. macOS: the Apple Developer Program is a yearly fee and needs an Apple Account with two-factor authentication (an organisation also needs a D-U-N-S number); notarising each build is free and usually takes minutes. zigame never holds either: the certificate stays in your store or keychain.",

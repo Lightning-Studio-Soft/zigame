@@ -10,7 +10,8 @@
 //!    ray hits; none for `free`;
 //! 3. **holding and stepping**: a planted limb keeps its world point until
 //!    the desired one is `step` away or the point is out of reach, then steps
-//!    there over `step_time`, lifted `step_height` off the surface in an arc;
+//!    there over `step_time`, lifted `step_height` off the surface in an arc
+//!    (a `find` one with nothing under it any more, nor where it looks, lets go);
 //!    a limb that is not planted goes to the desired point (a far one by a
 //!    step too) and plants when its contact is within a centimetre of it;
 //! 4. the **body** moves toward what the limbs cannot reach, within
@@ -473,7 +474,7 @@ fn reachRatio(goal: *const limb_ik.Limb, model: *const gltf.Model, clip_world: [
     return math.length3(limb_ik.endTarget(clip_world, rest, goal).origin - root)[0] / length;
 }
 
-/// What the solved pose says about one limb.
+/// What the solved pose says about one limb; one that holds on to nothing lets go.
 fn measure(limb: *Limb, contact: limb_ik.Contact, to_world: Mat, raycast: ?system.Raycast) void {
     const point = pointThrough(to_world, contact.point);
     const sole = directionThrough(to_world, contact.sole);
@@ -489,7 +490,15 @@ fn measure(limb: *Limb, contact: limb_ik.Contact, to_world: Mat, raycast: ?syste
     // From above the contact, but short of anything over it (a wall a hold
     // tilts toward): a ray from inside the rock would find its far side.
     const lift = clear_mod.room(ray, point, normal, 0.1);
-    const hit = ray.cast(ray.ctx, point + normal * math.splat3(lift), -normal, lift + 0.1) orelse return;
+    const hit = ray.cast(ray.ctx, point + normal * math.splat3(lift), -normal, lift + 0.1) orelse {
+        // Nor does its own ray find anything: what it held was dug away, or has
+        // moved off. It lets go, and the clip takes it back.
+        if (limb.mode == .find and !limb.found and limb.gap < plant_gap) {
+            limb.planted = false;
+            limb.contact_held = false;
+        }
+        return;
+    };
     limb.surface = math.dot3(point - hit.point, normal)[0];
 }
 

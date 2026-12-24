@@ -21,3 +21,10 @@ fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
 fn reinhard_tonemap(x: vec3<f32>) -> vec3<f32> {
     return saturate(x / (vec3<f32>(1.0) + x));
 }
+
+/// Half a level of an 8-bit picture either way, the same for a pixel in every
+/// frame (interleaved gradient noise, after J. Jimenez, 2014): added at the
+/// last step to 8 bits, it keeps bands out of a dark sky and out of fog.
+fn air_half_level(pixel: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}

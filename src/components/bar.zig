@@ -86,7 +86,7 @@ pub const Bar = struct {
 };
 
 const own_fields = [_]FieldDescriptor{
-    .{ .name = "source", .display_name = "Source", .field_type = .string, .len_field = "source_len", .tooltip = "What the bar shows: {variable}, Component.field, or Name/Component.field of an entity in the GAME." },
+    .{ .name = "source", .display_name = "Source", .field_type = .string, .len_field = "source_len", .names = .one, .tooltip = "What the bar shows: {variable}, Component.field, or Name/Component.field of an entity in the GAME." },
     .{ .name = "min", .display_name = "Min", .field_type = .float, .speed = 1.0, .tooltip = "The value that reads as empty." },
     .{ .name = "max", .display_name = "Max", .field_type = .float, .speed = 1.0, .tooltip = "The value that reads as full." },
     .{ .name = "fill_color", .display_name = "Fill colour", .field_type = .string, .len_field = "fill_color_len", .tooltip = "The filled part: a theme role or #rrggbb. Empty is accent." },

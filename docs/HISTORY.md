@@ -87,6 +87,9 @@ person's checkpoint, and Undo of the turn reverts the turn alone; the person's
 checkpoint is the next one down the stack. A clean tree makes no commit. 
 (`chat_turn_tests.zig`, "a hand edit made before a turn…").
 
+No checkpoint takes `*.replay.perf.json`, which is a measurement of one computer (docs/PRIVACY.md → "What a
+recording holds"; `history/left_out.zig`).
+
 **A hand edit made during a turn belongs to the turn.** Git sees one working
 tree and cannot tell who wrote a file, so a file saved in another editor while
 the agent works is in the turn's checkpoint, and Undo of the turn takes it out
@@ -218,6 +221,18 @@ and `history.stackOf` for both at once):
   redo stack away, exactly as any editor does. Undo then follows the new line.
 - **A rollback, a restore, a hand-made commit or the project's first commit ends
   both runs** (they are `not_a_checkpoint`).
+- **A copy kept by `remove_file` is no step of its own.** `Kept <path> before removing
+  it` (docs/PROJECT_FORMAT.md → "Removing a file") belongs to the checkpoint that holds the
+  removal, and both walks pass over it. Its prefix says what Undo of that checkpoint does:
+  `agent: Kept …` is the turn's own work and goes back in the same commit
+  (`history.keptUnder`), so one Undo gives back the project before the turn; `edit: Kept …`
+  is what somebody else wrote, so the file is back and stays. Only when an older checkpoint
+  wrote the same file and cannot be reverted under it does that one take the copy along
+  (`history.keptOver`). Where somebody wrote a file again that the agent had made and removed,
+  their copy stands over the agent's and `git revert` refuses the one below: then the agent's
+  copies go back file by file, and no file further than somebody else left it last
+  (`checkpoint_ops.agentsFiles`). A turn that changed nothing in the end is undone by an empty
+  commit.
 
 Both keep the rules the plumbing already had: the working tree must be clean for
 a redo (a revert over local edits stops in a conflict, and a half-applied redo is

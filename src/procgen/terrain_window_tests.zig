@@ -8,6 +8,7 @@ const chunk_mesher = @import("chunk_mesher.zig");
 const graph_mod = @import("graph.zig");
 const terrain_window = @import("terrain_window.zig");
 const height_map = @import("../terrain/height_map.zig");
+const height_tiles = @import("../terrain/height_tiles.zig");
 const landscape = @import("../terrain/landscape.zig");
 const opening_mod = @import("../terrain/opening.zig");
 
@@ -197,6 +198,57 @@ fn expectEndsOnTheMap(world: *const ChunkWorld, land: *const Land) !void {
     try surface.expectEndsOnTheMap(land);
 }
 
+/// How far the drawn ground is from the map's at most, straight up and down, over a net of
+/// points all over the window.
+fn worstOff(world: *const ChunkWorld, land: *const Land) !f32 {
+    const window = land.window;
+    const apart: f32 = 0.5;
+    const count: usize = @intFromFloat(@as(f32, @floatFromInt(window.opening.quads)) * window.step / apart);
+    const tops = try allocator.alloc(f32, count * count);
+    defer allocator.free(tops);
+    @memset(tops, -std.math.inf(f32));
+    // Beside the lines anything is cut along.
+    const first = [2]f32{ window.base[0] + 0.37 * apart, window.base[2] + 0.41 * apart };
+    for (world.visibleChunks()) |key| {
+        const mesh = world.chunkAt(key).?.drawn() orelse continue;
+        const indices = mesh.surface();
+        for (0..indices.len / 3) |triangle| {
+            const a = mesh.vertices[indices[triangle * 3]];
+            const b = mesh.vertices[indices[triangle * 3 + 1]];
+            const c = mesh.vertices[indices[triangle * 3 + 2]];
+            const area = (b.px - a.px) * (c.pz - a.pz) - (b.pz - a.pz) * (c.px - a.px);
+            if (@abs(area) < 1e-9) continue;
+            const low = [2]usize{ netAt(first[0], apart, @min(a.px, b.px, c.px)), netAt(first[1], apart, @min(a.pz, b.pz, c.pz)) };
+            const high = [2]usize{ @min(count, netAt(first[0], apart, @max(a.px, b.px, c.px)) + 1), @min(count, netAt(first[1], apart, @max(a.pz, b.pz, c.pz)) + 1) };
+            var row = low[1];
+            while (row < high[1]) : (row += 1) {
+                var column = low[0];
+                while (column < high[0]) : (column += 1) {
+                    const x = first[0] + @as(f32, @floatFromInt(column)) * apart - a.px;
+                    const z = first[1] + @as(f32, @floatFromInt(row)) * apart - a.pz;
+                    const to_b = (x * (c.pz - a.pz) - z * (c.px - a.px)) / area;
+                    const to_c = ((b.px - a.px) * z - (b.pz - a.pz) * x) / area;
+                    if (to_b < -1e-5 or to_c < -1e-5 or to_b + to_c > 1 + 1e-5) continue;
+                    const top = &tops[row * count + column];
+                    top.* = @max(top.*, a.py + to_b * (b.py - a.py) + to_c * (c.py - a.py));
+                }
+            }
+        }
+    }
+    var worst: f32 = 0;
+    for (tops, 0..) |top, index| {
+        const x = first[0] + @as(f32, @floatFromInt(index % count)) * apart;
+        const z = first[1] + @as(f32, @floatFromInt(index / count)) * apart;
+        worst = @max(worst, @abs(top - land.groundAt(x, z)));
+    }
+    return worst;
+}
+
+/// The first point of a net at or after `at`, which begins at `first`.
+fn netAt(first: f32, apart: f32, at: f32) usize {
+    return @intFromFloat(@max(@ceil((at - first) / apart), 0));
+}
+
 fn levelsDrawn(world: *const ChunkWorld) usize {
     var count: usize = 0;
     for (world.stats().per_level) |chunks| count += @intFromBool(chunks > 0);
@@ -294,23 +346,127 @@ test "terrain_window: untouched ground is the map's own triangles' height and li
 }
 
 test "terrain_window: at any level and from anywhere it is one surface that ends on the map's own line" {
+    // In the middle, at a corner, past an edge, far over it, and so far that it is one chunk.
+    const places = [_][3]f32{ .{ 4, 3, 6 }, .{ -30, 0, -28 }, .{ 60, 4, 10 }, .{ 10, 300, 0 }, .{ 10, 900, 0 } };
+    const Case = struct { shape: Land.Shape, from: []const [3]f32, levels: usize };
     for ([_][]const u8{ rock, caves }) |graph| {
-        for ([_]Land.Shape{ .{ .graph = graph }, .{ .size = 90, .cell = 1, .resolution = 8, .graph = graph }, .{ .size = 40, .cell = 0.25, .resolution = 12, .graph = graph } }) |shape| {
+        for ([_]Case{
+            .{ .shape = .{}, .from = &places, .levels = 2 },
+            .{ .shape = .{ .size = 90, .cell = 1, .resolution = 8 }, .from = &places, .levels = 1 },
+            .{ .shape = .{ .size = 40, .cell = 0.25, .resolution = 12 }, .from = &places, .levels = 3 },
+            // As wide as the map: cells wider than a sample begin in it, 192 samples off.
+            .{ .shape = .{ .size = 250 }, .from = places[2..4], .levels = 3 },
+        }) |case| {
+            var shape = case.shape;
+            shape.graph = graph;
             var land = try Land.init(shape);
             defer land.deinit();
             var world = try ChunkWorld.init(allocator, &land.graph, land.spec(), .{ .threads = 3 });
             defer world.deinit();
             var levels: usize = 0;
-            // In the middle, at a corner, past an edge, far over it.
-            for ([_][3]f32{ .{ 4, 3, 6 }, .{ -30, 0, -28 }, .{ 60, 4, 10 }, .{ 10, 300, 0 } }) |camera| {
+            for (case.from) |camera| {
                 try world.update(camera);
                 try world.flush();
                 try expect(world.whole);
                 levels = @max(levels, levelsDrawn(&world));
+                errdefer std.debug.print("{d} m wide, from {any}: levels {any}\n", .{ shape.size, camera, world.stats().per_level });
                 try expectEndsOnTheMap(&world, &land);
             }
-            try expect(levels >= 3);
+            errdefer std.debug.print("{d} m wide: at most {d} levels at once\n", .{ shape.size, levels });
+            try expect(levels >= case.levels);
         }
+    }
+}
+
+test "terrain_window: a cliff keeps its edge from afar, as the map around it does" {
+    // Seventy metres of it in twenty-three, with a sharp edge above and below. As it is
+    // drawn all in cells of a sample:
+    const cliff = Land.Shape{ .slope = 3, .cell = 1 };
+    const fine = blk: {
+        var land = try Land.init(cliff);
+        defer land.deinit();
+        var spec = land.spec();
+        spec.lod_distance = 8;
+        var world = try ChunkWorld.init(allocator, &land.graph, spec, .{ .threads = 3 });
+        defer world.deinit();
+        try world.update(.{ 0, 0, 0 });
+        try world.flush();
+        try expectEqual(@as(usize, 1), levelsDrawn(&world));
+        break :blk try worstOff(&world, &land);
+    };
+    var land = try Land.init(.{ .slope = 3 });
+    defer land.deinit();
+    var world = try ChunkWorld.init(allocator, &land.graph, land.spec(), .{ .threads = 3 });
+    defer world.deinit();
+    // Metres from the edge of the window, sixty-four wide: the map is drawn in its finest
+    // quads up to 192.
+    for ([_]f32{ 45, 80, 115, 150 }) |away| {
+        try world.update(.{ land.window.base[0] - away, 20, 0 });
+        try world.flush();
+        const off = try worstOff(&world, &land);
+        errdefer std.debug.print("{d} m from it the ground is {d} m off the map's, and {d} at best; levels {any}\n", .{ away, off, fine, world.stats().per_level });
+        try expect(off <= fine + 0.02);
+    }
+}
+
+test "terrain_window: from any distance its cells are no wider than the map's quads there" {
+    var land = try Land.init(.{ .size = 250 });
+    defer land.deinit();
+    var world = try ChunkWorld.init(allocator, &land.graph, land.spec(), .{ .threads = 3 });
+    defer world.deinit();
+    const grid = height_tiles.Grid.of(&land.map, scale, .{ 1, 1, 1 });
+    const reach = height_tiles.Reach.wanted(&land.map, grid, 1);
+    const window = land.window;
+    var wider: usize = 0;
+    for ([_]f32{ 5, 100, 250, 380, 600 }) |away| {
+        const camera = [3]f32{ window.base[0] - away, 10, 0 };
+        try world.update(camera);
+        try world.flush();
+        for (world.visibleChunks()) |key| {
+            const box = world.chunkBox(key);
+            var squares: f32 = 0;
+            for (camera, box.min, box.max) |at, low, high| {
+                const over = @max(low - at, at - high, 0);
+                squares += over * over;
+            }
+            const apart = @sqrt(squares);
+            // The map's last level goes on without an end.
+            if (apart < reach.ends[reach.levels - 2]) {
+                var quad = window.step;
+                for (reach.ends[0 .. reach.levels - 1]) |end| {
+                    if (apart >= end) quad *= 2;
+                }
+                errdefer std.debug.print("{d} m off, a chunk {d} m away has cells of {d} m, and the map quads of {d}\n", .{ away, apart, world.cellSize(key.level), quad });
+                try expect(world.cellSize(key.level) <= quad);
+            }
+            wider += @intFromBool(world.cellSize(key.level) > window.step);
+        }
+    }
+    // And no finer than that everywhere: it would cost four times as much.
+    try expect(wider > 50);
+}
+
+test "terrain_window: a landscape's worth of it leaves room for the ground right before the camera" {
+    var land = try Land.init(.{ .size = 250, .cell = 1 });
+    defer land.deinit();
+    // Too few for all that is as near as the map is drawn fine.
+    var world = try ChunkWorld.init(allocator, &land.graph, land.spec(), .{ .threads = 3, .max_chunks = 256 });
+    defer world.deinit();
+    const window = land.window;
+    const wide = @as(f32, @floatFromInt(window.opening.quads)) * window.step;
+    for ([_][2]f32{ .{ 0.06, 0.06 }, .{ 0.94, 0.06 }, .{ 0.06, 0.94 }, .{ 0.94, 0.94 } }) |share| {
+        const x = window.base[0] + wide * share[0];
+        const z = window.base[2] + wide * share[1];
+        const ground = window.heightAt(x, z);
+        try world.update(.{ x, ground + 2, z });
+        try world.flush();
+        const under = for (world.visibleChunks()) |key| {
+            const box = world.chunkBox(key);
+            if (x >= box.min[0] and x < box.max[0] and z >= box.min[2] and z < box.max[2] and ground >= box.min[1] and ground < box.max[1]) break key;
+        } else return error.TestUnexpectedResult;
+        errdefer std.debug.print("at {any} of it the ground under the camera is of level {d}: {any}\n", .{ share, under.level, world.stats().per_level });
+        try expectEqual(@as(u8, 0), under.level);
+        try expectEndsOnTheMap(&world, &land);
     }
 }
 

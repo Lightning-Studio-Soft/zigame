@@ -11,6 +11,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const native_mod = @import("../native/native.zig");
+const perf_ops = @import("perf_ops.zig");
 const trust_ops = @import("trust_ops.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -33,7 +34,7 @@ fn from(ctx: *anyopaque) *Session {
 pub fn open(session: *Session, mode: native_mod.Mode, library: ?[]const u8) ?*Native {
     if (library) |path| {
         const native = Native.createFor(session.allocator, session.io, session.project.root, .prebuilt) catch return null;
-        native.swap(null, &session.registry, path, null) catch |err| {
+        native.swap(&session.world, &session.registry, path, null) catch |err| {
             log.warn("native library {s} not loaded ({s})", .{ path, @errorName(err) });
         };
         return native;
@@ -42,7 +43,7 @@ pub fn open(session: *Session, mode: native_mod.Mode, library: ?[]const u8) ?*Na
         log.warn("native code not opened ({s})", .{@errorName(err)});
         return null;
     }) orelse return null;
-    native.start(&session.registry);
+    native.startIn(&session.world, &session.registry);
     exportSchema(session, native);
     return native;
 }
@@ -67,6 +68,7 @@ pub fn tick(session: *Session, dt: f32) void {
         .frame = session.frame,
         .dt = dt,
         .time = session.elapsed,
+        .timing = perf_ops.partTiming(session),
     });
 }
 

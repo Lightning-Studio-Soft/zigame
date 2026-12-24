@@ -54,6 +54,7 @@ const welcome_mod = @import("welcome.zig");
 const context_mod = @import("context.zig");
 const window_keys = @import("window_keys.zig");
 const tour_mod = @import("tour.zig");
+const chat_model_picker = @import("chat_model_picker.zig");
 const closing_question = @import("closing_question.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
 const state_graph_demo = @import("state_graph_demo.zig");
@@ -61,7 +62,6 @@ const keyboard_focus = @import("keyboard_focus.zig");
 const title_bar = @import("title_bar.zig");
 const host_look = @import("host_look.zig");
 const ops_mod = @import("../ops/ops.zig");
-const headless = @import("../gpu/headless.zig");
 const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
@@ -740,6 +740,9 @@ pub const Scene = struct {
     ctx: context_mod.Context,
     ratio: f32 = split_ratio,
     now: f64 = 1.0,
+    /// Between two pictures of the window. A slow computer owes the game more
+    /// than one step in it.
+    frame_seconds: f64 = Session.fixed_dt,
     /// **Render the 3-D scene into the preview's texture**, the way
     /// `Shell.renderPreview` does between the settle and the visible pass. Off
     /// by default: most fixtures want the cheap "preparing preview…"
@@ -792,20 +795,33 @@ pub const Scene = struct {
 
     /// Build both panes over `session` (which the caller owns and keeps alive).
     pub fn init(allocator: std.mem.Allocator, harness: *Harness, session: *Session) !Scene {
-        var chat = try ChatPane.initDemo(allocator, session);
-        errdefer chat.deinit();
-        return .{
+        var scene: Scene = undefined;
+        try scene.initInPlace(allocator, harness, session);
+        return scene;
+    }
+
+    /// `init` on the heap, where the panes are made and stay: `destroy` ends it.
+    pub fn create(allocator: std.mem.Allocator, harness: *Harness, session: *Session) !*Scene {
+        const self = try allocator.create(Scene);
+        errdefer allocator.destroy(self);
+        try self.initInPlace(allocator, harness, session);
+        return self;
+    }
+
+    pub fn destroy(self: *Scene) void {
+        const allocator = self.allocator;
+        self.deinit();
+        allocator.destroy(self);
+    }
+
+    /// `init`, written straight to where the scene stays
+    /// (`PreviewPane.initInPlace` says why).
+    pub fn initInPlace(self: *Scene, allocator: std.mem.Allocator, harness: *Harness, session: *Session) !void {
+        self.* = .{
             .allocator = allocator,
             .session = session,
-            .preview = PreviewPane.init(
-                allocator,
-                harness.device.device,
-                harness.device.queue,
-                harness.device.instance,
-                &harness.overlay.renderer,
-                session,
-            ),
-            .chat = chat,
+            .preview = undefined,
+            .chat = try ChatPane.initDemo(allocator, session),
             .ctx = .{
                 // Never dereferenced here: the two calls that would are camera
                 // gestures, and a dump makes none (`gate7_tests.zig` says the
@@ -819,6 +835,14 @@ pub const Scene = struct {
                 .frame_ms = 16,
             },
         };
+        self.preview.initInPlace(
+            allocator,
+            harness.device.device,
+            harness.device.queue,
+            harness.device.instance,
+            &harness.overlay.renderer,
+            session,
+        );
     }
 
     pub fn deinit(self: *Scene) void {
@@ -866,11 +890,15 @@ pub const Scene = struct {
         // placeholder and the picture appears once the target exists.
         if (self.live_preview_2d) self.preview.scene.active_camera = .game;
         if (self.pass != .only) self.ctx.settle_pass = self.pass == .settle;
-        if (self.pass != .settle and (self.live_preview or self.live_preview_2d)) self.preview.renderScene(&self.ctx) catch {};
+        const draws_world = self.live_preview or self.live_preview_2d;
+        switch (self.pass) {
+            .settle => {},
+            // In the one pass the picture comes before the steps (`endFrame`).
+            .only => if (draws_world) self.preview.renderScene(&self.ctx) catch {},
+            .visible => if (draws_world) self.preview.drawFrame(&self.ctx) catch {} else self.preview.endFrame(),
+        }
         var root = title_bar.windowRoot(@src(), true, title_bar.edgeFor(host_look.system, true, false));
         if (self.claim_window_keys) window_keys.claim(&self.ctx, &self.chat, &self.preview, root.data());
-        self.tour.claimKeys(&self.ctx);
-        if (self.title_bar) self.drawTitleBar();
         // Photo mode (F11; docs/RENDERING.md → "Capture"), as `Shell.draw`
         // draws it: the picture alone at the window's size — no chat, no
         // split — and the window chords above still run, so F11 brings the
@@ -881,6 +909,8 @@ pub const Scene = struct {
             self.endFrame();
             return;
         }
+        self.tour.claimKeys(&self.ctx, self.preview.keepsKeys(&self.ctx));
+        if (self.title_bar) self.drawTitleBar();
         // The SAME snapping the real shell lays itself out with
         // (`shell.Shell.draw`): a dump of a layout the editor does not have
         // measures the wrong thing, and the pane boundary is the number every
@@ -897,31 +927,47 @@ pub const Scene = struct {
             .split_ratio = &self.ratio,
             .handle_size = Shell.handle_size,
         }, .{ .expand = .both, .background = false });
-        self.ctx.composer_empty = self.chat.composerIsEmpty();
+        self.ctx.composer_empty = self.chat.composerIsEmpty() and !self.tour.caret_lent;
         if (panes.showFirst()) self.chat.draw(&self.ctx);
         if (panes.showSecond()) self.preview.draw(&self.ctx);
         const panes_rect = panes.data().rectScale().r;
         panes.deinit();
-        // The shell's own order (`Shell.update` then `Shell.draw`): the two
-        // doors that start the tour, then the tour over both panes.
-        if (self.chat.takeTourRequest()) self.tour.start();
-        if (self.preview.takeTourRequest()) self.tour.start();
-        // The keyboard's focus ring, then the tour over it (`Shell.draw`'s order).
-        keyboard_focus.drawRing();
+        // The tour over both panes, then the keyboard's focus ring
+        // (`Shell.draw`'s order).
         self.tour.draw(tour_mod.Anchors.read(panes_rect, self.preview.viewport_rect));
         _ = tour_mod.remember(&self.tour, &self.tour_done);
+        keyboard_focus.drawRing();
         root.deinit();
 
+        // What `Shell.update` does between two frames, where no window is
+        // current: what asks dvui for something there does it in the next one.
+        const window = dvui.current_window;
+        dvui.current_window = null;
         if (self.hand_over) Shell.handOverSheets(&self.chat, &self.preview);
+        self.tour.follow(&self.chat, &self.preview);
+        dvui.current_window = window;
         self.endFrame();
     }
 
     fn drawTitleBar(self: *Scene) void {
+        var agent_clicked = false;
+        // As `Shell.agentCaption` says it where none runs.
+        const none_runs = switch (self.chat.mode) {
+            .live => |agent| agent.status != .starting and agent.status != .ready,
+            .demo => false,
+        };
         title_bar.draw(&self.ctx, self.session.project.manifest().name, &.{
             .{ .text = "MCP :4141", .mono = true },
-            .{ .text = "Claude · Opus", .icon = ds.Source.namedIcon("bot", ds.icons.bot) },
+            .{
+                .text = if (none_runs) "Agent: none" else "Claude · Opus",
+                .dim = none_runs,
+                .icon = ds.Source.namedIcon("bot", ds.icons.bot),
+                .tag = chat_model_picker.caption_tag,
+                .clicked = &agent_clicked,
+            },
         });
-        // As `Shell.drawTitleBar` answers it.
+        // As `Shell.drawTitleBar` answers them.
+        if (agent_clicked) self.chat.toggleAgentPicker(title_bar.pressable_caption);
         if (title_bar.takeSettingsPress()) self.preview.toggleSettings();
     }
 
@@ -931,8 +977,9 @@ pub const Scene = struct {
     fn endFrame(self: *Scene) void {
         // The world steps between the two passes, never after the second.
         if (self.pass == .visible) return;
-        _ = self.session.advance(Session.fixed_dt);
-        self.now += Session.fixed_dt;
+        _ = self.preview.advanceFrame(self.frame_seconds);
+        if (self.pass == .only) self.preview.endFrame();
+        self.now += self.frame_seconds;
         self.ctx.now = self.now;
     }
 };
@@ -1005,7 +1052,9 @@ pub const WelcomeScene = struct {
 /// session and a settled scene. The caller owns the session.
 pub const Run = struct {
     harness: Harness,
-    scene: Scene,
+    /// On the heap: a run is handed on by value, and its two panes are half a
+    /// megabyte.
+    scene: *Scene,
     /// The body drawn instead of `scene` when the pane is a sheet
     /// (`Pane.isSheet`). Null for the four shell panes.
     welcome: ?WelcomeScene = null,
@@ -1054,6 +1103,8 @@ pub const Run = struct {
         /// before the run settles, which outlasts the preview's resize
         /// debounce, so the first frame a caller captures has the picture.
         live_preview: bool = false,
+        /// The window, in logical pixels.
+        window: [2]u32 = .{ window_width, window_height },
     };
 
     pub fn open(
@@ -1075,8 +1126,8 @@ pub const Run = struct {
     ) !Run {
         const scale = options.scale;
         const state = options.state;
-        const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(window_width)) * scale));
-        const height: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(window_height)) * scale));
+        const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(options.window[0])) * scale));
+        const height: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(options.window[1])) * scale));
         var harness = try harness_mod.openShared(allocator, width, height);
         errdefer harness.deinit();
         harness.scale = scale;
@@ -1095,8 +1146,8 @@ pub const Run = struct {
         // pixels, possibly a different width, from something that has nothing
         // to do with this pane. Start from an empty ring.
         log_buffer.clear();
-        var scene = try Scene.init(allocator, &harness, session);
-        errdefer scene.deinit();
+        const scene = try Scene.create(allocator, &harness, session);
+        errdefer scene.destroy();
         scene.live_preview = options.live_preview;
         if (pane == .drawer) scene.openDrawer();
         if (pane == .tour) scene.tour.start();
@@ -1131,7 +1182,7 @@ pub const Run = struct {
     /// disagree about which of them it is.
     fn body(self: *Run) Body {
         if (self.welcome) |*sheet| return .{ .welcome = sheet };
-        return .{ .shell = &self.scene };
+        return .{ .shell = self.scene };
     }
 
     /// A pointer to whichever body is being measured.
@@ -1161,7 +1212,7 @@ pub const Run = struct {
     pub fn deinit(self: *Run) void {
         const allocator = self.scene.allocator;
         if (self.welcome) |*sheet| sheet.deinit();
-        self.scene.deinit();
+        self.scene.destroy();
         // After the scene: its sheet points into the demo until then.
         if (self.graph_demo) |shown| shown.destroy(allocator);
         // The design system's tokens are a process global: a high-contrast run
@@ -1203,15 +1254,13 @@ pub const Run = struct {
     /// The crop comes from the same capture the dump does, so the picture and
     /// the numbers are the same frame.
     pub fn shot(self: *Run, allocator: std.mem.Allocator) !Shot {
+        const drawn = self.harness.drawn;
+        defer self.harness.drawn = drawn;
+        const live = self.body();
+        try self.harness.drawPicture(live);
         var dump = try self.capture(allocator);
         defer dump.deinit();
-        const full = try headless.readback(
-            allocator,
-            self.harness.device.instance,
-            self.harness.device.device,
-            self.harness.device.queue,
-            &self.harness.target,
-        );
+        const full = try self.harness.readback(allocator);
         errdefer allocator.free(full);
         // The whole window for the shell, and NOT its root widget's rect: dvui
         // registers the window root inside `Window.begin`, before the harness
@@ -1246,7 +1295,7 @@ pub const Shot = struct {
 };
 
 /// Cut `rect` (physical pixels) out of a full-window readback, clamped to it.
-fn crop(
+pub fn crop(
     allocator: std.mem.Allocator,
     pixels: []const u8,
     width: u32,

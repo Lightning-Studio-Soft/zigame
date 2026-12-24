@@ -11,13 +11,18 @@
 pub const toggles = @import("toggles.zig");
 pub const pen = @import("pen.zig");
 pub const builder = @import("builder.zig");
+pub const net_layers = @import("net_layers.zig");
 
 pub const Toggles = toggles.Toggles;
 pub const Layer = toggles.Layer;
 pub const View = pen.View;
+/// What a picture costs, shown in its place (docs/RENDERING.md → "Views of
+/// what a picture costs").
+pub const views = @import("views.zig");
 pub const Builder = builder.Builder;
 pub const Input = builder.Input;
 pub const Stats = builder.Stats;
+pub const NetView = net_layers.NetView;
 pub const Batch = @import("../gpu/overlay_batch.zig").Batch;
 
 test {
@@ -25,6 +30,8 @@ test {
     _ = @import("toggles.zig");
     _ = @import("pen.zig");
     _ = @import("builder.zig");
+    _ = @import("views.zig");
     _ = @import("flow_field_draw_tests.zig");
+    _ = @import("net_layers.zig");
     _ = @import("../gpu/overlay_batch.zig");
 }

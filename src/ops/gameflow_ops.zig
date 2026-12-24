@@ -26,17 +26,24 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const play_ops = @import("play_ops.zig");
+const player_ops = @import("player_ops.zig");
+const prompt_ops = @import("prompt_ops.zig");
 const scene_ops = @import("scene_ops.zig");
+const settings_page_ops = @import("settings_page_ops.zig");
 const components = @import("../components/mod.zig");
 const reactions = @import("../components/reactions.zig");
 const levels_mod = @import("../components/levels.zig");
 const variables = @import("../components/variables.zig");
 const progress_mod = @import("../save/progress.zig");
+const newer_file = @import("../project/newer_file.zig");
 const scene_set = @import("../scene/scene_set.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const audio_buses = @import("../audio/buses.zig");
 const scripting = @import("../scripting/scripting.zig");
 const ui = @import("../ui/mod.zig");
 const setting_mod = @import("../components/setting.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const credits_assets = @import("../assets/credits.zig");
 const log = @import("../util/log.zig").scoped(.gameflow);
 
@@ -71,6 +78,8 @@ pub const State = struct {
     loaded: bool = false,
     /// Never read from or written to disk: a play test's, a replay's.
     scratch: bool = false,
+    /// The log has said that the file is a newer zigame's, and left as it is.
+    said_newer: bool = false,
     /// Moves whenever something a level select or a setting shows changed.
     revision: u32 = 1,
     /// Moves whenever the player's full-screen choice changed: a host that
@@ -139,6 +148,79 @@ pub fn reset(session: *Session) void {
     state.revision +%= 1;
 }
 
+// ─── Going back a few ticks ────────────────────────────────────────────────
+
+/// **Where a game is among its scenes and levels**, as the save of a match that
+/// can go back keeps it (`net/state_snapshot.zig`): which scenes are loaded
+/// (whose each entity is stands in the world) and where their files are counted
+/// from, the one the game last started in, the level being played and its
+/// clock. Not the progress: that is the player's, whatever becomes of the tick.
+pub const Moment = struct {
+    scenes: scene_set.SceneSet,
+    /// `Session.scene_path`, a copy.
+    path: ?[]u8,
+    /// Whether the game runs, which a scene that replaces the others ends until it is started again.
+    play_state: api.PlayState,
+    /// Which run it is: one that begins after a load keeps that scene for Stop.
+    run: @FieldType(Session, "runs"),
+    files_origin: floating_origin.Place,
+    started: @FieldType(Session, "started_scene"),
+    started_len: usize,
+    current: ?u8,
+    scene: @FieldType(State, "scene"),
+    scene_len: u8,
+    time: f64,
+    finished: bool,
+    last: progress_mod.Completion,
+
+    pub fn of(allocator: Allocator, session: *const Session) error{OutOfMemory}!Moment {
+        const state = &session.gameflow;
+        return .{
+            .scenes = session.scene_set,
+            .path = if (session.scene_path) |path| try allocator.dupe(u8, path) else null,
+            .play_state = session.play_state,
+            .run = session.runs,
+            .files_origin = session.procgen.files_origin,
+            .started = session.started_scene,
+            .started_len = session.started_scene_len,
+            .current = state.current,
+            .scene = state.scene,
+            .scene_len = state.scene_len,
+            .time = state.time,
+            .finished = state.finished,
+            .last = state.last,
+        };
+    }
+
+    pub fn deinit(self: *Moment, allocator: Allocator) void {
+        if (self.path) |path| allocator.free(path);
+        self.* = undefined;
+    }
+};
+
+/// Put the session back to `moment`, once its world is.
+pub fn goBack(session: *Session, moment: *const Moment) error{OutOfMemory}!void {
+    session.scene_set = moment.scenes;
+    if (moment.path) |path| try session.rememberScenePath(path);
+    // A load that is taken back ended nothing: the next tick goes on, where it would have begun a run
+    // (and forgotten what this one had said). A run that has begun since goes on too.
+    if (session.play_state == .stopped) session.play_state = moment.play_state;
+    // But what it kept for Stop is of the scene that was never loaded.
+    if (session.runs != moment.run) play_ops.dropSnapshot(session);
+    session.procgen.files_origin = moment.files_origin;
+    session.started_scene = moment.started;
+    session.started_scene_len = moment.started_len;
+    const state = &session.gameflow;
+    if (!std.meta.eql(state.current, moment.current) or state.finished != moment.finished) state.revision +%= 1;
+    state.current = moment.current;
+    state.scene = moment.scene;
+    state.scene_len = moment.scene_len;
+    state.time = moment.time;
+    state.finished = moment.finished;
+    state.last = moment.last;
+    state.pending_count = 0;
+}
+
 // ─── The progress file ─────────────────────────────────────────────────────
 
 /// `<save folder>/progress.json` (caller frees), through the saves' door:
@@ -149,7 +231,9 @@ pub fn progressPath(session: *Session, allocator: Allocator) api.Error![]u8 {
 
 /// **The player's progress**, read from disk the first time it is asked for.
 /// A missing file is a first launch; one that does not read is one warning
-/// and nothing earned (it is replaced the next time something is).
+/// and nothing earned (it is replaced the next time something is). One a newer
+/// zigame wrote is nothing earned too, and stays as it is: what is earned now
+/// is kept in memory (`leavesNewer`).
 pub fn progressOf(session: *Session) *Progress {
     const state = &session.gameflow;
     if (state.loaded or state.scratch) return &state.progress;
@@ -163,10 +247,20 @@ pub fn progressOf(session: *Session) *Progress {
     };
     defer session.allocator.free(text);
     state.progress = progress_mod.parse(session.allocator, text) catch |err| blk: {
-        log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
+        if (!leavesNewer(session, path)) log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
         break :blk .{};
     };
     return &state.progress;
+}
+
+/// Whether a newer zigame wrote the progress at `path`. Then one line of the
+/// log says so, once for as long as the game is open.
+fn leavesNewer(session: *Session, path: []const u8) bool {
+    var words: [newer_file.max_words]u8 = undefined;
+    const why = newer_file.why(session.allocator, session.io, .progress, path, &words) orelse return false;
+    if (!session.gameflow.said_newer) log.warn("{s} is left as it is, and what the player does now is forgotten when the game closes: {s}", .{ progress_mod.file_name, why });
+    session.gameflow.said_newer = true;
+    return true;
 }
 
 /// Write the progress back (never for a scratch copy).
@@ -179,6 +273,7 @@ fn writeProgress(session: *Session) void {
         return;
     };
     defer session.allocator.free(path);
+    if (leavesNewer(session, path)) return;
     const text = progress_mod.write(session.allocator, &state.progress) catch return;
     defer session.allocator.free(text);
     const cwd = std.Io.Dir.cwd();
@@ -193,6 +288,8 @@ pub const Kept = struct {
     progress: Progress,
     loaded: bool,
     scratch: bool,
+    /// Whether the players' own settings were a run's already.
+    settings: bool,
 };
 
 /// **Play from nothing, and keep nothing**: a play test or a replay starts
@@ -200,7 +297,7 @@ pub const Kept = struct {
 /// forgotten. The player's own progress is put back by `endScratch`.
 pub fn beginScratch(session: *Session) Kept {
     const state = &session.gameflow;
-    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch };
+    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch, .settings = player_ops.beginScratch(session) };
     state.progress = .{};
     state.scratch = true;
     state.revision +%= 1;
@@ -214,6 +311,7 @@ pub fn endScratch(session: *Session, kept: Kept) void {
     state.loaded = kept.loaded;
     state.scratch = kept.scratch;
     state.revision +%= 1;
+    player_ops.endScratch(session, kept.settings);
 }
 
 // ─── The levels ────────────────────────────────────────────────────────────
@@ -574,11 +672,70 @@ pub fn setFullscreen(session: *Session, on: bool) void {
     writeProgress(session);
 }
 
+/// **How the game is drawn for its player**: the project's rendering defaults
+/// with the player's own choices over them. What a host that shows the game to
+/// a player hands the renderer; a screenshot and a test take the project's
+/// alone (`manifest().rendering`), whoever played before them.
+pub fn renderingSettings(session: *Session) rendering_settings.Settings {
+    var settings = session.project.manifest().rendering orelse rendering_settings.Settings{};
+    const progress = progressOf(session);
+    if (progress.render_scale == null and progress.frame_rate == null) return settings;
+    var resolution = settings.resolution orelse rendering_settings.Resolution{};
+    if (progress.render_scale) |chosen| {
+        const limits = resolution.limits();
+        resolution.scale = std.math.clamp(chosen, limits[0], limits[1]);
+        // A rate is held below what they chose, never above.
+        resolution.max_scale = resolution.scale;
+        resolution.min_scale = @min(resolution.min_scale, resolution.scale);
+    }
+    if (progress.frame_rate) |rate| resolution.frame_rate = rate;
+    // Every pixel and no rate to hold, in a game that asks for neither: what
+    // they chose is the game as it is.
+    if (settings.resolution == null and resolution.scale == 1 and resolution.frame_rate == 0) return settings;
+    settings.resolution = resolution;
+    return settings;
+}
+
+/// The least and the most the player may choose for the render scale.
+fn renderScaleLimits(session: *Session) [2]f32 {
+    const settings = session.project.manifest().rendering orelse rendering_settings.Settings{};
+    return (settings.resolution orelse rendering_settings.Resolution{}).limits();
+}
+
+/// The render scale the player has: their own, else the project's.
+pub fn renderScale(session: *Session) f32 {
+    const settings = renderingSettings(session);
+    return if (settings.resolution) |resolution| resolution.scale else 1;
+}
+
+/// **The player moved the render scale**: the next frame is drawn at it, and
+/// the choice is written to their progress.
+pub fn setRenderScale(session: *Session, scale: f32) void {
+    const limits = renderScaleLimits(session);
+    progressOf(session).render_scale = std.math.clamp(scale, limits[0], limits[1]);
+    writeProgress(session);
+}
+
+/// The frame rate the scene's scale is held for: the player's own choice, else
+/// the project's. 0 is none.
+pub fn frameRate(session: *Session) f32 {
+    const settings = renderingSettings(session);
+    return if (settings.resolution) |resolution| resolution.frame_rate else 0;
+}
+
+/// **The player chose a frame rate** (0: none): the next frame is drawn for it,
+/// and the choice is written to their progress.
+pub fn setFrameRate(session: *Session, rate: f32) void {
+    progressOf(session).frame_rate = rate;
+    writeProgress(session);
+}
+
 // ─── What a widget shows: `{level.*}` ───────────────────────────────────────
 
 /// The names a `Text` or a `Button` may bind besides the game's variables
-/// (docs/UI.md -> "Bindings"), and the player's options: `{setting.fullscreen}`
-/// and `{setting.volume.<bus>}` for every bus.
+/// (docs/UI.md -> "Bindings"), and the player's options: `{setting.fullscreen}`,
+/// `{setting.render_scale}`, `{setting.frame_rate}` and
+/// `{setting.volume.<bus>}` for every bus.
 pub const binding_names = [_][]const u8{ "level.name", "level.number", "level.count", "level.time", "level.best_time", "level.best_score", "level.next" };
 
 /// Whether `name` is a binding the host answers (`{level.time}`,
@@ -591,15 +748,19 @@ pub fn isBindingName(name: []const u8) bool {
     return false;
 }
 
-/// **The text `{level.<x>}` or `{setting.<x>}` shows**, written into
-/// `buffer`; null for a name that is neither. Nothing playing reads as empty;
-/// a volume reads `70%`, the switch `On` or `Off`.
+/// **The text `{level.<x>}`, `{setting.<x>}` or `{action:<x>}` shows**, written
+/// into `buffer`; null for a name that is none of them. Nothing playing reads as empty;
+/// a volume and the render scale read `70%`, the switch `On` or `Off`, the frame rate
+/// `60` or `Off`.
 pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const u8 {
+    if (prompt_ops.value(session, name, buffer)) |pictures| return pictures;
     if (std.mem.startsWith(u8, name, "setting.")) {
         const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
         return switch (kind) {
             .fullscreen => if (fullscreen(session)) "On" else "Off",
-            .volume => |bus| std.fmt.bufPrint(buffer, "{d}%", .{@as(u32, @intFromFloat(@round(volumeShare(session, bus) * 100)))}) catch "",
+            .volume => |bus| percent(buffer, volumeShare(session, bus)),
+            .render_scale => percent(buffer, renderScale(session)),
+            .frame_rate => if (frameRate(session) > 0) std.fmt.bufPrint(buffer, "{d}", .{frameRate(session)}) catch "" else "Off",
         };
     }
     if (!std.mem.startsWith(u8, name, "level.")) return null;
@@ -635,6 +796,10 @@ pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const 
     return "";
 }
 
+fn percent(buffer: []u8, share: f32) []const u8 {
+    return std.fmt.bufPrint(buffer, "{d}%", .{@as(u32, @round(share * 100))}) catch "";
+}
+
 fn copyInto(buffer: []u8, text: []const u8) []const u8 {
     const length = @min(text.len, buffer.len);
     @memcpy(buffer[0..length], text[0..length]);
@@ -642,13 +807,19 @@ fn copyInto(buffer: []u8, text: []const u8) []const u8 {
 }
 
 /// **The number `{setting.<x>}` reads** for a `Bar`: a volume's share 0 … 1,
-/// the switch 1 or 0. Null for any other name.
+/// how far the render scale is from the least to the most it may be, 0 … 1,
+/// the switch 1 or 0, the frame rate itself. Null for any other name.
 pub fn bindingNumber(session: *Session, name: []const u8) ?f64 {
     if (!std.mem.startsWith(u8, name, "setting.")) return null;
     const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
     return switch (kind) {
         .fullscreen => if (fullscreen(session)) 1 else 0,
         .volume => |bus| volumeShare(session, bus),
+        .render_scale => along: {
+            const limits = renderScaleLimits(session);
+            break :along if (limits[1] > limits[0]) (renderScale(session) - limits[0]) / (limits[1] - limits[0]) else 1;
+        },
+        .frame_rate => frameRate(session),
     };
 }
 
@@ -675,6 +846,7 @@ pub fn refreshWidgets(session: *Session, instance: *ui.Instance) void {
         log.warn("settings not shown ({s})", .{@errorName(err)});
     };
     if (ui.credits_rows.needsBuild(world)) buildCredits(session, instance);
+    settings_page_ops.refresh(session, instance);
 }
 
 fn refreshLevelSelect(session: *Session, instance: *ui.Instance) void {
@@ -732,9 +904,10 @@ fn buildCredits(session: *Session, instance: *ui.Instance) void {
 }
 
 /// **A frame of a front screen's input, before the focus walk**: left and
-/// right on a focused setting change it, a click on a volume sets it where
-/// the pointer is, accept flips the full-screen switch. The press is taken
-/// out of `input` so the walk does not also act on it.
+/// right on a focused setting change it, a click on a bar sets it where
+/// the pointer is, accept flips the full-screen switch and goes to the next
+/// frame rate. The press is taken out of `input` so the walk does not also
+/// act on it.
 pub fn settingInput(session: *Session, instance: *ui.Instance, nodes: []const ui.layout.Node, input: *ui.stack.Input) void {
     const adjust = ui.setting_rows.input(&instance.world, nodes, &instance.focus, input) orelse return;
     const widget = instance.world.getComponent(adjust.widget, components.Setting) orelse return;
@@ -742,13 +915,14 @@ pub fn settingInput(session: *Session, instance: *ui.Instance, nodes: []const ui
     switch (kind) {
         .fullscreen => setFullscreen(session, !fullscreen(session)),
         .volume => |bus| {
-            const share = switch (adjust.change) {
-                .step => |direction| ui.setting_rows.stepped(volumeShare(session, bus), widget.step, direction),
-                .set => |value| value,
-                .flip => return,
-            };
+            const share = ui.setting_rows.changed(adjust.change, volumeShare(session, bus), widget.step, 0, 1);
             if (!setVolume(session, bus, share)) log.warn("setting {s}: the project has no bus \"{s}\"", .{ widget.getSetting(), bus });
         },
+        .render_scale => {
+            const limits = renderScaleLimits(session);
+            setRenderScale(session, ui.setting_rows.changed(adjust.change, renderScale(session), widget.step, limits[0], limits[1]));
+        },
+        .frame_rate => setFrameRate(session, ui.setting_rows.frameRateAfter(adjust.change, frameRate(session))),
     }
 }
 
@@ -816,6 +990,10 @@ fn writeReport(session: *Session, jws: *std.json.Stringify, progress: *const Pro
     try jws.endObject();
     try jws.objectField("fullscreen");
     try jws.write(progress.fullscreen);
+    try jws.objectField("render_scale");
+    try jws.write(progress.render_scale);
+    try jws.objectField("frame_rate");
+    try jws.write(progress.frame_rate);
     try jws.endObject();
 }
 
@@ -893,6 +1071,7 @@ pub fn newCase(session: *Session) void {
     if (!session.gameflow.scratch) return;
     session.gameflow.progress = .{};
     session.gameflow.revision +%= 1;
+    player_ops.forgetTrial(session);
 }
 
 // ─── `zigame.levels.*` ─────────────────────────────────────────────────────

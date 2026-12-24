@@ -1,5 +1,6 @@
-//! Saved rendering defaults; camera PostProcess components take precedence.
-//! Pure data and validation, independent of the renderer and GPU backend.
+//! Saved rendering defaults: post-processing, where a camera's PostProcess
+//! component takes precedence, and how much memory textures may take. Pure data
+//! and validation, independent of the renderer and GPU backend.
 const std = @import("std");
 
 pub const Error = error{InvalidRenderingSettings};
@@ -87,20 +88,141 @@ pub const PostProcess = struct {
     }
 };
 
+/// How the project's textures are held (docs/ASSETS.md → "Streamed textures").
+/// Presentation only: nothing a tick reads depends on it.
+pub const Textures = struct {
+    /// Megabytes of graphics memory they may take. While all of them fit, each
+    /// is whole; over it, each has the levels the screen shows.
+    budget_mb: u32 = 2048,
+    /// Off, every texture is whole, whatever that takes.
+    streaming: bool = true,
+
+    pub const most_mb = 1024 * 1024;
+
+    pub fn validate(self: Textures) Error!void {
+        if (self.budget_mb == 0 or self.budget_mb > most_mb) return error.InvalidRenderingSettings;
+    }
+};
+
+/// How large the scene is drawn against the screen it is shown on
+/// (docs/RENDERING.md -> "Render scale"). The HUD, the screens and the text
+/// are always drawn at the screen's own size.
+pub const Resolution = struct {
+    /// The drawn picture's side as a share of the screen's: 0.5 draws a quarter
+    /// of the pixels, 2 draws four times as many and averages them.
+    scale: f32 = 1,
+    /// The least and the most a player may choose instead (`Setting`
+    /// `render_scale`); `scale` itself is always allowed.
+    min_scale: f32 = 0.5,
+    max_scale: f32 = 1,
+    /// Frames a second a window holds by drawing the scene smaller when the GPU
+    /// is late and larger when it has time, between `min_scale` and `max_scale`,
+    /// from `scale` on (`gpu/scale_hold.zig`); 0 leaves the scale alone. A
+    /// picture somebody asks for is always drawn at `scale`.
+    frame_rate: f32 = 0,
+    /// How the picture is made the size of the screen.
+    upscaler: Upscaler = .temporal,
+    /// How much of the sharpness an average over time loses is given back, 0
+    /// to 1; `temporal` only.
+    sharpness: f32 = 0.5,
+
+    pub const Upscaler = enum {
+        /// From this frame and the ones before it: more detail than was drawn,
+        /// and smooth edges. A frame with none before it, a frame drawn larger
+        /// than the screen and a browser's frame use `spatial`.
+        temporal,
+        /// From this frame alone.
+        spatial,
+    };
+
+    /// The smallest and the largest scale of all.
+    pub const least_scale: f32 = 0.33;
+    pub const most_scale: f32 = 2;
+
+    /// The lowest and the highest frame rate that can be held.
+    pub const least_rate: f32 = 15;
+    pub const most_rate: f32 = 500;
+
+    pub fn validate(self: Resolution) Error!void {
+        for ([_]f32{ self.scale, self.min_scale, self.max_scale }) |scale| try range(scale, least_scale, most_scale);
+        if (self.min_scale > self.max_scale) return error.InvalidRenderingSettings;
+        if (self.frame_rate != 0) try range(self.frame_rate, least_rate, most_rate);
+        try range(self.sharpness, 0, 1);
+    }
+
+    /// The least and the most the scale may become while the game runs.
+    pub fn limits(self: Resolution) [2]f32 {
+        return .{ @min(self.min_scale, self.scale), @max(self.max_scale, self.scale) };
+    }
+};
+
+/// `rendering.air_quality` in `project.json`.
+pub const AirQuality = @import("../environment/air.zig").Quality;
+/// `rendering.cloud_quality` in `project.json`.
+pub const CloudQuality = @import("../environment/cloud_cover.zig").Quality;
+/// `rendering.weather_quality` in `project.json`.
+pub const WeatherQuality = @import("../environment/downfall.zig").Quality;
+
 pub const Settings = struct {
     /// Null keeps the renderer's existing path when the camera has no override.
     post_process: ?PostProcess = null,
+    /// Null draws the scene at the size of the screen.
+    resolution: ?Resolution = null,
+    /// How fine the grid behind `Environment.air` is (`environment/air.zig`):
+    /// `auto` asks the graphics card. Null, left out of the file, is `auto`.
+    air_quality: ?AirQuality = null,
+    /// How large the picture of the clouds is and how closely it looks
+    /// (`environment/cloud_cover.zig`), the same way.
+    cloud_quality: ?CloudQuality = null,
+    /// How many drops and flakes fall around the camera, and how fine the map
+    /// is that knows the roofs (`environment/downfall.zig`), the same way.
+    weather_quality: ?WeatherQuality = null,
+    /// Null is `Textures` as it starts.
+    textures: ?Textures = null,
 
     pub fn validate(self: Settings) Error!void {
         if (self.post_process) |post| try post.validate();
+        if (self.resolution) |resolution| try resolution.validate();
+        if (self.textures) |textures| try textures.validate();
     }
 
-    /// Normalized saved defaults, including an explicit null when unset.
+    /// The same for a photo (`zigame capture`): worth every pixel, it is never
+    /// drawn smaller than it is.
+    pub fn forPhoto(self: Settings) Settings {
+        var settings = self;
+        if (settings.resolution) |*resolution| resolution.scale = @max(resolution.scale, 1);
+        return settings;
+    }
+
+    /// What holds, saved or not: the answer to a person or an agent who asks.
+    pub fn resolved(self: Settings) Settings {
+        var settings = self;
+        if (settings.textures == null) settings.textures = .{};
+        return settings;
+    }
+
+    /// Normalized saved defaults: an explicit null for post-processing that is
+    /// unset, any other part only when it is set. The editor's page writes its
+    /// draft back with this, as a patch: a part it has no rows for must not be
+    /// in it, neither with values nor as a null, which would remove it.
     pub fn json(self: Settings, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
         var writer: std.Io.Writer.Allocating = .init(allocator);
         defer writer.deinit();
-        std.json.Stringify.value(self, .{ .whitespace = .indent_2 }, &writer.writer) catch return error.OutOfMemory;
+        var stream: std.json.Stringify = .{ .writer = &writer.writer, .options = .{ .whitespace = .indent_2 } };
+        self.writeParts(&stream) catch return error.OutOfMemory;
         return writer.toOwnedSlice();
+    }
+
+    fn writeParts(self: Settings, stream: *std.json.Stringify) std.json.Stringify.Error!void {
+        try stream.beginObject();
+        inline for (@typeInfo(Settings).@"struct".field_names) |name| {
+            const always = comptime std.mem.eql(u8, name, "post_process");
+            if (always or @field(self, name) != null) {
+                try stream.objectField(name);
+                try stream.write(@field(self, name));
+            }
+        }
+        try stream.endObject();
     }
 };
 
@@ -120,18 +242,17 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     if (value != .object) return error.InvalidRenderingSettings;
     var entries = value.object.iterator();
     while (entries.next()) |entry| {
-        if (!std.mem.eql(u8, entry.key_ptr.*, "post_process")) return error.InvalidRenderingSettings;
-        const post = entry.value_ptr.*;
-        if (post == .null) continue;
-        if (post != .object) return error.InvalidRenderingSettings;
-        var fields = post.object.iterator();
-        while (fields.next()) |field| {
-            var known = false;
-            inline for (@typeInfo(PostProcess).@"struct".field_names) |name| {
-                if (std.mem.eql(u8, field.key_ptr.*, name)) known = true;
-            }
-            if (!known) return error.InvalidRenderingSettings;
-        }
+        // Its value is checked with the merged manifest, like every other.
+        if (std.mem.eql(u8, entry.key_ptr.*, "air_quality") or std.mem.eql(u8, entry.key_ptr.*, "cloud_quality") or std.mem.eql(u8, entry.key_ptr.*, "weather_quality")) continue;
+        const known = if (std.mem.eql(u8, entry.key_ptr.*, "post_process"))
+            onlyFieldsOf(PostProcess, entry.value_ptr.*)
+        else if (std.mem.eql(u8, entry.key_ptr.*, "resolution"))
+            onlyFieldsOf(Resolution, entry.value_ptr.*)
+        else if (std.mem.eql(u8, entry.key_ptr.*, "textures"))
+            onlyFieldsOf(Textures, entry.value_ptr.*)
+        else
+            false;
+        if (!known) return error.InvalidRenderingSettings;
     }
     var object: std.json.ObjectMap = .empty;
     try object.put(arena.allocator(), "rendering", value);
@@ -139,4 +260,19 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     defer writer.deinit();
     std.json.Stringify.value(std.json.Value{ .object = object }, .{}, &writer.writer) catch return error.OutOfMemory;
     return writer.toOwnedSlice();
+}
+
+/// Whether `value` is null, or an object that names nothing `Block` lacks.
+fn onlyFieldsOf(comptime Block: type, value: std.json.Value) bool {
+    if (value == .null) return true;
+    if (value != .object) return false;
+    var fields = value.object.iterator();
+    while (fields.next()) |field| {
+        var known = false;
+        inline for (@typeInfo(Block).@"struct".field_names) |name| {
+            if (std.mem.eql(u8, field.key_ptr.*, name)) known = true;
+        }
+        if (!known) return false;
+    }
+    return true;
 }

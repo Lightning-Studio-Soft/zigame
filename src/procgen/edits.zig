@@ -15,6 +15,7 @@
 //! the shortest text that reads back to the same f32, so the file round-trips
 //! byte for byte.
 const std = @import("std");
+const formats = @import("../project/formats.zig");
 
 /// What an edit does to the density.
 pub const Op = enum(u8) {
@@ -88,6 +89,16 @@ pub const Edit = struct {
         return .{
             .min = .{ self.center[0] - reach[0] - margin, self.center[1] - reach[1] - margin, self.center[2] - reach[2] - margin },
             .max = .{ self.center[0] + reach[0] + margin, self.center[1] + reach[1] + margin, self.center[2] + reach[2] + margin },
+        };
+    }
+
+    /// Whether all of `box` is in the shape.
+    pub fn holds(self: Edit, box: Box) bool {
+        var far: [3]f32 = undefined;
+        for (&far, self.center, box.min, box.max) |*most, at, low, high| most.* = @max(at - low, high - at);
+        return switch (self.shape) {
+            .sphere => far[0] * far[0] + far[1] * far[1] + far[2] * far[2] < self.radius * self.radius,
+            .box => far[0] < self.half_extents[0] and far[1] < self.half_extents[1] and far[2] < self.half_extents[2],
         };
     }
 
@@ -169,7 +180,7 @@ pub const EditLog = struct {
 
     /// Write the log as JSON to `writer`.
     pub fn write(self: *const EditLog, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        try writer.writeAll("{\"version\": 1, \"edits\": [");
+        try writer.print("{{\"version\": {d}, \"edits\": [", .{formats.number(.edits)});
         for (self.items.items, 0..) |edit, index| {
             try writer.writeAll(if (index == 0) "\n  " else ",\n  ");
             try writer.print("{{\"op\": \"{s}\", \"shape\": \"{s}\", \"at\": [{d}, {d}, {d}]", .{ @tagName(edit.op), @tagName(edit.shape), edit.center[0], edit.center[1], edit.center[2] });
@@ -190,13 +201,14 @@ pub const EditLog = struct {
             else => return error.InvalidEditLog,
         };
         defer parsed.deinit();
-        const root = switch (parsed.value) {
+        const document = formats.today(parsed.arena.allocator(), .edits, parsed.value) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NewerFile, error.NoNumber => error.InvalidEditLog,
+        };
+        const root = switch (document) {
             .object => |map| map,
             else => return error.InvalidEditLog,
         };
-        if (root.get("version")) |version| {
-            if (version != .integer or version.integer != 1) return error.InvalidEditLog;
-        }
         const list = switch (root.get("edits") orelse return error.InvalidEditLog) {
             .array => |array| array.items,
             else => return error.InvalidEditLog,

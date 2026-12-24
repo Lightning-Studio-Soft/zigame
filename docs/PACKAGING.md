@@ -309,6 +309,7 @@ never disagree:
 | `café` | `caf` |
 | `***` | refused — pass `--name` |
 | `CON` | refused — Windows reserves it for a device |
+| `game` | `game.exe`; refused for Linux and macOS — the program would have the name of the folder beside it. For a Mac and for Windows `Game` is the same name, so it is refused for macOS, and for Linux when one of them builds the game |
 
 ## What is copied, and what is not
 
@@ -319,12 +320,14 @@ The whole project folder is copied into `game/`, minus the workshop:
 | `.zigame/` (any depth) | engine cache, exported schema, screenshots, agent session. The build then makes the game one of its own with nothing but `cooked/` in it: the detail levels of its models and its material pictures compressed for the graphics card (docs/ASSETS.md → "Compressed textures"), so it never makes them on a player's machine. The size they add is printed; a browser build has none |
 | `.git/` (any depth) | version control |
 | `dist/` (top level) | previous bundles, including the one being written |
-| `.claude/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions; a shipped game has no agent |
+| `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions and settings, which can hold a server's key; a shipped game has no agent |
 | `.github/` (top level) | the publish workflow |
 | `.blend` and Blender's `.blend1` backups (any depth) | the art's sources; the game loads the `.glb` made from each, and the engine cannot read a `.blend` |
 | `.pfx`, `.p12` (any depth) | a signing certificate holds a private key |
+| `.replay.perf.json` (any depth) | what a recording's frames took names the machine it was played on (docs/TESTING.md → "The last ten minutes") |
 
-`bundle.isSkipped` is the one rule: the folder and the browser build's `game.tar` both ask it.
+`project/carried_files.zig` is the one rule: the folder, the browser build's `game.tar` and the download
+budget (docs/PROJECT_FORMAT.md → "How big the download is") all ask it.
 
 Everything else comes along, `.gitignore` and any folder of your own included. Directory
 symlinks are **not** followed (they are reported and skipped); file permissions are copied,
@@ -360,8 +363,10 @@ an older build cannot survive into a new one. The safety rules around that:
 
 - only `<out>/<Name>/` is ever deleted — never its parent, never anything beside it;
 - a folder is only emptied when it holds a `zigame-launch.json`, i.e. when it is a
-  previous bundle. Any other non-empty folder is left untouched and the build stops with
+  previous bundle, or a `.zigame-unfinished`, which a build keeps there until it is done.
+  Any other non-empty folder is left untouched and the build stops with
   "the output folder already holds something that is not a zigame bundle";
+- a build that fails takes its own half-made folder away again;
 - the output folder may not contain the project it packages.
 
 ## Before it builds
@@ -370,7 +375,7 @@ an older build cannot survive into a new one. The safety rules around that:
 any error: a missing default scene, a scene that does not parse, a component that does not
 exist, an asset a scene references and cannot be found. The errors are printed
 `path:line: severity: message`, and nothing is written. Warnings are printed and the build
-continues.
+continues: a game larger than its `perf.download_budget_mb` is one.
 
 ## Native code
 
@@ -787,6 +792,10 @@ it does on Windows and Linux. The launcher therefore looks in **two** places, in
 2. its sibling `../Resources` — `Contents/Resources` when the executable is in
    `Contents/MacOS`.
 
+The app's launch file has no `update` block, whatever `--update` wrote into the folder's: a
+file that the updater puts into an app ends the app's signature, and macOS may then refuse to
+open it. So a new version of an app is a new download.
+
 A launch file found in the first place wins, and one that is present but broken is still an
 error rather than a reason to look in the second (`launch.findNear`). The rule is not
 macOS-only: one code path is one behaviour to test, and a folder called `Resources` beside
@@ -1081,6 +1090,8 @@ older than itself. This machine's own platform always ships the running build.
 is not `v` plus `src/version.zig`'s version, makes the GitHub Release, builds and smoke-tests a
 runtime for each platform, and attaches the runtimes, the editor's downloads (below) and
 `runtimes.json`, which `zigame runtimes pin <tag>` turns into `src/package/runtimes/<engine>.json`.
+It signs the Mac's files and the update list itself ("What signs a release", below), and its page ends
+with a table of what the release holds and what is left for a person to do.
 
 It also refuses a commit whose whole GPU tier did not pass: a pull request runs only the tests nearest
 its change, and the nightly run all of them (docs/TESTING.md → "CI"). So before a tag, run the tier on
@@ -1094,20 +1105,93 @@ tools/ci/release_flags_test.sh`), and it has no MSI. `releases/latest` and every
 `releases/latest/download/<asset>` link (the install links, the updater, the version check)
 keep naming the newest full release.
 
-A full release isn't the latest at first either: its files arrive over an hour and the signed Mac
-download by hand, and until then those links would find nothing. When every download is there, make it
-the latest: `gh release edit v1.1.0 --latest`.
+A full release isn't the latest at first either: its files arrive over an hour, and until then those
+links would find nothing. Try the downloads first, then make it the latest:
+`gh release edit v1.1.0 --latest`.
 
-A **trial** of the whole workflow runs every night and on a pull request that changes it: it builds,
-smoke-tests and packages every platform and attaches nothing, so a break in the release build
-shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks that no step can publish
-from one.)
+A **trial** of the whole workflow runs every night and on a pull request that changes it or a script
+only it runs: it builds, smoke-tests and packages every platform, signs and attaches nothing, so a
+break in the release build shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks
+that no step can publish from one.) On each platform it also plays the museum's games on the released
+1.0.0 and on the new build (`tools/ci/old_games.sh`, docs/TESTING.md → "The museum").
 
 Every runtime is built for the **baseline CPU** of its platform, any x86-64 PC and any Apple silicon
 Mac: `-Dcpu=baseline` on Linux, `-Dtarget` on Windows (which means the same), and an M1 runner on the
 Mac, where SDL's build takes a CPU named for a cross build. A build that names neither is for the CPU it
 is built on and stops with an illegal instruction on an older one, so `-Drelease=true` refuses one for
 anything newer. The Linux job also runs its zigame on an emulated CPU with nothing newer than SSE3.
+
+### What signs a release
+
+Two jobs of the release's run hold a secret. `mac` signs the Mac's runtime, `zigame.app` and the `.dmg`,
+and has Apple notarize each (`tools/mac/sign_release.sh`). `update` signs `zigame-update.json`, the list
+an installed zigame updates itself from (`tools/ci/release_list.sh`). Neither compiles anything, and
+both use GitHub's own actions alone, each pinned by its commit.
+
+| Secret | What it is | Job |
+| --- | --- | --- |
+| `MACOS_CERT_P12` | the Developer ID certificate with its key, a `.p12` in base64 | `mac` |
+| `MACOS_CERT_PASSWORD` | that file's password | `mac` |
+| `APPLE_SIGN_IDENTITY` | the identity in it that signs, `Developer ID Application: … (TEAM)` | `mac` |
+| `ASC_KEY_P8` | the App Store Connect key that Apple's notary asks for, the `.p8`'s text | `mac` |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID` | that key's ID, and its issuer's | `mac` |
+| `ZIGAME_UPDATE_KEY` | the release key, the text of the file that `zigame update new-key` wrote | `update` |
+
+**Only a version tag reaches the secrets.** They are in the GitHub environment `release`, which is
+limited to tags named `v*`: GitHub gives them to such a tag's own run, and to no branch, pull request or
+nightly run, whatever its workflow says. So who can make a `v*` tag can read them, and the repository's
+ruleset for these tags says who that is. A release that is built again has to run from its tag, too:
+
+```bash
+gh workflow run release.yml --ref v1.1.0 -f tag=v1.1.0
+```
+
+Started from a branch, the run says so and publishes an unsigned Mac runtime, without a `.dmg` or an update
+list. A release that has its update list is finished, and no job replaces its downloads any more,
+whichever is run again: installed copies trust the digests in that list.
+
+**What is signed is the tag's commit.** The first job settles which commit that is, and every later one
+takes that commit, never the tag's name: a branch can have the same. A run that publishes reads no cache,
+and its packages are checked against the hashes the source names (`tools/ci/packages.sh`), since Zig
+takes one that it finds in `zig-pkg/` as it is.
+
+**No program of ours runs beside the certificate.** The runtime job, which has no secret, hands the
+unsigned runtime over with the `zigame.app` it made of itself. The `mac` job checks that they belong
+together, and puts the certificate and the notary's key in a keychain of that run alone
+(`tools/mac/ci_keychain.sh`), which it deletes whatever happened, before it attaches anything. The update
+list is the one exception, because zigame writes and signs it: the release's own Linux zigame sees that
+one key, and never Apple's, once its SHA-256 was found to be the one in `runtimes.json`. It signs only
+with the key whose public half is built into it.
+
+**The release never promises what it lacks.** `runtimes.json` names the signed Mac runtime from the start,
+and only files that are on the release as this run made them. When signing or notarizing fails, the run
+fails, and the release has no Mac files and no update list, rather than unsigned ones: `gh run rerun <run>
+--failed` tries again. The signed `.dmg` is opened and used on a Mac without a secret before the update
+list names its app. The list waits for every job that makes a file: after one that failed there is none,
+even where an earlier try left the file, and `--failed` still completes the release. A pre-release's list
+goes on `channel-pre` at once; a full one's waits for a person.
+
+**In a copy of the repository** (a fork) the environment is empty. Each of the two jobs then says in one
+notice what is missing, and the release comes out with an unsigned Mac runtime, no `.dmg` and no update
+list. To sign your own, make the environment `release`, limit it to `v*` tags before you put the secrets
+in, say in a ruleset who can make such a tag, and change what names this project: `team` and `preferred`
+in `tools/mac/sign_release.sh`, `release_repository` in `src/package/runtimes.zig`, and your key's public
+half in `src/package/update_release_key.zig`.
+
+**Microsoft Defender** looks at the Windows runtime and the zip in every run, trials too, before either is
+attached (`tools/ci/defender.ps1`). GitHub's machines come with its live protection off, so the job
+turns it on, with today's definitions, while zigame makes, packages and plays a game; then Defender's
+scanner reads every file. Where the live protection stays off, a warning says so and the scanner decides
+alone, once it has found a harmless test file. When Defender takes a file for malware, the job stops and
+names it, what it was taken for and the definitions. Those change every day and can be wrong, so the log
+also says how to try again, and how to publish without the check (`-f defender=skip`). The MSI is made
+afterwards from that very zip (its SHA-256 is compared), and is not looked at.
+
+`bash tools/ci/release_workflow_test.sh` holds the workflow to all this: it reads which job sees what,
+and runs the steps as they are written over a fake `gh`. The scripts have tests of their own, with
+every tool of Apple's and Microsoft's a stand-in (`tools/ci/release_*_test.sh`, `tools/mac/*_test.sh`),
+and a trial makes the keychain on one of GitHub's Macs, from a certificate made on the spot
+(`tools/mac/ci_keychain_rehearsal.sh`).
 
 ### The editor's downloads
 
@@ -1135,8 +1219,10 @@ information"); a Mach-O or PE has none inside. Each carries the editor's icon (b
   Launchpad. The app is signed and notarized by Apple. The command line is
   `/Applications/zigame.app/Contents/MacOS/zigame`.
 - **Windows:** right-click the zip → Extract All, run `zigame\zigame.exe`. It is not
-  code-signed in 1.0, so the first run shows SmartScreen's "Windows protected your PC": More
-  info → Run anyway.
+  code-signed, so the first run shows SmartScreen's "Windows protected your PC": More
+  info → Run anyway. A PC with **Smart App Control** on (some with Windows 11) refuses it
+  outright, with no Run anyway: it runs there only with Smart App Control off (Windows
+  Security → App & browser control), which is a choice for the whole computer.
 - **Linux:** `chmod +x` the AppImage and run it; if it says FUSE is missing, run it with
   `--appimage-extract-and-run`, or use the tarball (`tar -xzf`, then `zigame/zigame`).
 - **One program:** the editor, the command line and the launcher inside every game it
@@ -1320,7 +1406,7 @@ update rollback` stay text only.
 **zigame** to the Start menu and to Settings → Apps (uninstall it there). A newer MSI replaces an
 older one in place (a major upgrade on one UpgradeCode), as does the same version again or an
 older one (Go back). It is not signed: SmartScreen warns on the first run (More info → Run
-anyway), as for the zip.
+anyway), and Smart App Control refuses it, as for the zip.
 
 It is built on Linux with wixl (msitools) from the release's Windows zip:
 `tools/release/make_msi.sh zigame-windows-x86_64.zip <version> <out-dir>` (`tools/release/zigame.wxs`),
@@ -1341,22 +1427,63 @@ names, not `%SystemRoot%`), keeps the installed `.msi` for Go back, records the 
 `msi_result.json`, and starts zigame again on the project that was open. A start hands the update
 over at most twice: when another zigame stayed open both times (another window, or `zigame mcp`
 serving an agent), the update is dropped and the editor opens with a line saying why. An
-uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s); delete it by hand.
+uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s), as it leaves the rest of
+zigame's own folders ("Removing zigame", next).
+
+### Removing zigame
+
+| It came as | Remove it so |
+| --- | --- |
+| the Windows zip | delete the folder you unpacked |
+| the MSI | Settings → Apps → **zigame** → Uninstall |
+| the macOS app | drag **zigame** from Applications to the Trash |
+| the AppImage or the tarball | delete the file, or the folder you unpacked |
+
+A copy that updated itself keeps the version before it for **Go back**, in a folder called
+`.zigame-update`: inside an unpacked folder, and beside the app of a Mac or an AppImage, where it
+is deleted by hand.
+
+**What stays.** Your projects, wherever they are (a new one begins in the folder `zigame` in your
+home folder), and zigame's own folders. Delete those for a clean end; nothing but zigame and the
+games made with it reads them:
+
+| What | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Settings, trusted folders, what you always allow, the Tripo key, the signing setup, crash reports | `%APPDATA%\zigame` | `~/.config/zigame`, `~/Library/Application Support/zigame` | `~/.config/zigame`, `~/.local/share/zigame` |
+| For the players of games made with zigame: their saved games, and what a game in one file unpacked | `%APPDATA%\zigame\saves`, `%LOCALAPPDATA%\zigame\games` | `~/.local/share/zigame` | `~/.local/share/zigame` |
+| Blender and butler, if zigame installed them | `%LOCALAPPDATA%\zigame\tools` | `~/Library/Application Support/zigame/tools` | `~/.local/share/zigame/tools` |
+| Other versions of zigame, and what it builds for other systems with | `%LOCALAPPDATA%\zigame` | `~/Library/Caches/zigame` | `~/.cache/zigame` |
+| Downloaded updates, the logs of `/turbo` | `%LOCALAPPDATA%\zigame` | `~/Library/Application Support/zigame`, `~/.local/state/zigame` | `~/.local/state/zigame` |
+
+Where `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME` or `$XDG_CACHE_HOME` is set, it stands
+for `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache`. `zigame tripo key clear` removes
+the Tripo key alone.
+
+Two things lie outside, if you used them: the login of itch.io, a file of butler's own ("Uploading to
+itch.io" names it), and zigame's add-on in Blender's user scripts (docs/ASSETS.md → "Setting up").
 
 ### Signing a release's list
 
 The release key is made once, by its owner, outside any repository: `zigame update new-key
 <secret-key-file>` writes the secret half (never over an existing file, readable by its owner
 alone) and prints the public half for `src/package/update_release_key.zig`; the maintainers
-keep the secret half off every repository. Each release gathers its downloads (`release.yml`
-attaches the Windows zip and MSI and both Linux files; `tools/mac/sign_release.sh` makes the
-signed `.dmg` and `.app.tar.gz`), then runs `zigame update sign <downloads-dir> <version>
-<secret-key-file>` over that folder and attaches the `zigame-update.json` it writes. A kind
+keep the secret half off every repository. `release.yml` signs each release's list with it ("What signs
+a release", above). For one it could not sign, a person gathers the downloads in a folder (`gh
+release download`; `tools/mac/sign_release.sh` makes the signed `.dmg` and `.app.tar.gz`), runs
+`zigame update sign <downloads-dir> <version> <secret-key-file>` over it and attaches the
+`zigame-update.json` it writes. A kind
 whose download is not in the folder is left out of the list, and those installs keep the
 Download link. The list is good for 180 days (its signed `expires`): a release still the newest
-after that is signed again and its list replaced, or installs stop updating to it.
+after that is signed again by hand and its list replaced, or installs stop updating to it.
 
-Then, for every release, full ones too, the pre-release channel is pointed at it:
+**A new release key.** Installed copies know only the public half they were built with, so the first
+release with a new one in it is signed by hand: **with the old key, by the zigame of the release
+before**. That release's own zigame refuses the old key, and no installed copy takes what the new key
+signed. So leave the old key in the environment `release` until the list is attached, and put the new one
+there for the release after. A copy that skips that release no longer updates itself.
+
+Then, for every release, full ones too, the pre-release channel is pointed at it. The workflow does
+that for a pre-release; for a full one a person does, once its downloads were tried:
 
 ```bash
 tools/release/channel_pre.sh v1.1.0-rc.1      # needs gh (allowed to write releases) and jq; no key
@@ -1369,6 +1496,59 @@ refuses, and changes nothing, when the files name another version than the tag, 
 zigame's or is past its expiry, or `channel-pre` names a newer version already; a list signed again
 for the same release is copied again. Nothing is signed there: zigame believes the copy only by
 its signature (`tools/ci/channel_pre_test.sh` runs it against a fake `gh`).
+
+Last, the list of every release is made again, for the same release: the next section.
+
+### The list of every release
+
+`zigame-engines.json` names every release, with the address, size and SHA-256 of its program for
+each platform. A zigame carries the pins of the releases before it; the list is how it learns of
+one made after it, such as 1.0.1 after 1.1.0, so a project made with that version can have it
+("Engines kept side by side", below). Make it after every release, full or pre-release:
+
+```bash
+tools/release/engine_list.sh <secret-key-file>    # needs gh (signed in), jq and a built zigame
+```
+
+It comes after everything else of a release, the signed Mac files too (`tools/mac/sign_release.sh`,
+with its `runtimes.json` uploaded): the list names each file by its digest, so a file replaced later
+is not the one it names.
+
+The script uploads nothing. It reads the `runtimes.json` of every release on GitHub (and the pin
+committed in `src/package/runtimes/` where a release has none), has `zigame update sign-engines`
+write and sign `zig-out/engine-list/zigame-engines.json`, and prints the two commands that publish
+it, with the newest full release's tag filled in:
+
+```bash
+gh release upload v1.1.0 zig-out/engine-list/zigame-engines.json --repo Lightning-Studio-Soft/zigame --clobber
+gh release upload channel-pre zig-out/engine-list/zigame-engines.json --repo Lightning-Studio-Soft/zigame --clobber
+```
+
+A zigame asks those two places in that order (`engine_store_list.places`), and goes on to the next
+when one has no list, can't be reached, has not served it after 15 seconds, or serves one that was
+altered or has expired. So a release made a minute ago, whose list isn't attached yet, hides nothing.
+Another place is one more line there: the list is believed by its signature, wherever it comes from.
+
+Nothing is signed, and the script says which release and why, when:
+
+- a release's `runtimes.json` can't be read, or names another version than its tag;
+- the list published before is there and can't be downloaded, so nothing would hold the new one to it;
+- a release is not what it was: its programs differ from its committed pin, or a release in the
+  list published before is gone or changed. A release is never taken back and never changed. The one
+  way past it is for a file that was replaced on purpose after its list was published:
+  `--replaced 1.0.1/macos-aarch64` takes that release's program for that platform as it is now, and
+  prints the size and digest it had and the ones it has. Everything else is still held to. A zigame
+  that fetched the earlier file asks to fetch the new one once it reads the new list;
+- the key is not the one built into zigame (`src/package/update_release_key.zig`), as no zigame
+  would believe the list.
+
+The list is good for 180 days, as `zigame-update.json` is. Run the script again before then, new
+release or not: an expired list fetches nothing (the releases a zigame has pins for never need it).
+A zigame that has a list takes another only when it ends no sooner, so that an old one served
+again hides no release. So a list always ends later than the one published before: when that one
+was signed by a clock that was ahead, the new one ends a second after it, and the command says so.
+`tools/ci/engine_list_test.sh` runs the script against a fake `gh`, and
+`src/package/engine_list_publish_tests.zig` signs with a key of its own.
 
 ### Engines kept side by side
 
@@ -1399,21 +1579,22 @@ and `engine fetch` replaces it. The digests come from two places:
 
 - **The pins in this zigame** (`src/package/runtimes/<version>.json`): every release older than it.
   They need no network and win over the list.
-- **`zigame-engines.json`**, the signed list on the newest release. It names the releases made after
-  this zigame on an older line, such as 1.0.1. The rules are `zigame-update.json`'s: nothing in it
-  is read before its signature verifies with the release key built into zigame
-  (`update_release_key.zig`), an older list never replaces a newer one, and after its `expires` it
-  fetches nothing. An engine only the list names keeps a copy of that list beside it, so it can
-  still be checked with no network and after the list expired.
+- **`zigame-engines.json`**, the signed list of every release ("The list of every release", above).
+  It names the ones made after this zigame, such as 1.0.1 on an older line. It is read from the
+  newest release, and from the pre-release channel's when that one has no good list. The rules are
+  `zigame-update.json`'s: nothing in it is read before its signature verifies with the release key
+  built into zigame (`update_release_key.zig`), an older list never replaces a newer one, and after
+  its `expires` it fetches nothing. An engine only the list names keeps a copy of that list beside
+  it, so it can still be checked with no network and after the list expired.
 
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names. There is one exception, for a release
-whose program does not start on every PC (`stand_ins` in `engine_store_pins.zig`): 1.0.0's Linux program
-needs a recent CPU with AVX-512, so on Linux a 1.0.0 project runs on 1.0.1, which is 1.0.0 built for any
-x86-64 PC. `project.json` still names 1.0.0, and what says or fetches a version says 1.0.1, and why. A
-copy of 1.0.0 that is already on the PC or in the project still opens it until 1.0.1 is here, on a CPU
-with everything its program needs (`needs`, read from `/proc/cpuinfo`): what opened with no network
-still does.
+whose program does not start on every computer (`stand_ins` in `engine_store_pins.zig`): 1.0.0's Linux program
+needs an AMD CPU of the Zen 5 kind and its Mac program an M5, so on Linux and on a Mac a 1.0.0 project runs
+on 1.0.1, which is 1.0.0 built for any x86-64 PC and any Apple silicon Mac. `project.json` still names
+1.0.0, and what says or fetches a version says 1.0.1, and why. A copy of 1.0.0 that is already on the
+computer or in the project still opens it until 1.0.1 is here, on a CPU with everything its program needs
+(`needs`, read from `/proc/cpuinfo`, or asked of macOS): what opened with no network still does.
 
 **Keeping one in the project.** `zigame engine keep <dir>` (the agent's `keep_engine`, after your
 yes) copies the version a project runs on from this computer into the project's `.zigame/engine/`,
@@ -1426,13 +1607,11 @@ from. Delete the folder to take it back.
 
 **Starting one.** A command on an older project is handed to its version (docs/PROJECT_FORMAT.md →
 "The engine version"; `cli/engine_handover.zig`). On Linux and macOS this process becomes that
-engine; on Windows it starts it, waits, and ends with its exit code. The engine started is told so
+engine; on Windows it starts it, waits, and ends with its exit code. Killed there, it takes the
+engine with it, and what the engine started itself goes on. The engine started is told so
 (`ZIGAME_ENGINE_LAUNCH`, the id of the process the mark is for), and a zigame told so never starts
 another, so two versions can't hand a project back and forth. Only a release hands over:
 `release.yml` builds with `-Drelease=true`.
-
-Maintainers: a release that fixes an older line has to be in the list on the **newest** release, or
-no zigame learns of it. `engine_store_list.render` writes the list in its signed form.
 
 ### Upgrading a project
 
@@ -1455,22 +1634,40 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
 **What a try does.**
 
 1. It copies the project to `<cache>/zigame/upgrades/<name>-<16 hex of its path>/copy/`, beside
-   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache` and `zig-out`. The project is not
-   touched until you take it. A project has one try at a time.
+   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache`, `zig-out`, `dist`, `.claude/worktrees`,
+   `.mcp.json`, and what a file browser writes by itself (`.DS_Store`, `Thumbs.db`, `desktop.ini`).
+   The project is not touched until you take it. A project has one try at a time, and one zigame at a
+   time is at it: while the editor plays it, `zigame upgrade` in a terminal says so and leaves it
+   alone. A link to a file is copied as that file. A project with a link to a folder is refused before
+   anything is copied, as the copy would be without that folder: put the folder itself in the link's
+   place for the upgrade, and the link back after.
 2. The project's own engine, from the store above, plays the copy and records:
-   - a 640×360 picture of each scene;
+   - a 640×360 picture of each scene, of the first 40 when there are more;
    - each screen's layout at 1280×720;
    - the play tests;
-   - each `.replay`, with the digest of every frame;
+   - each recording in `replays/`, with the digest of every frame;
+   - each sample of a player's save, loaded as the game loads it (docs/PROJECT_FORMAT.md → "Sample
+     saves"; 1.0.0 can't, so there the new version's answer stands alone);
    - a 120-frame bench, with the most memory its process held.
-3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`'s
-   chain; no version needs a change to a project's files yet). Then `engine` is set to the new
-   version. The report names every file each step changed.
+3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`):
+   each file whose format changed is written anew, and so is each name that is another one now, in
+   the scenes, the scripts and `project.json` (docs/PROJECT_FORMAT.md → "Every file's number",
+   "When a name changes"). Then `engine` is set to the new version, and `behaviour` to the old one
+   where the two do something else with a game. The report names every file each step changed.
 4. The new engine plays the same things, and the two records are put side by side.
 
 Each engine runs as its own program on the copy. Each is told it was started for this
 (`ZIGAME_ENGINE_LAUNCH`), so it does not hand the copy on to another version. The project's code
 runs, so a project you have not trusted is refused (docs/PRIVACY.md → "Trusting a project").
+
+A try that can't go on says what stopped it: a file of the project that can't be read, a full disk, a
+file that another program has open. The project is as it was. Once the cause is gone, start it again.
+
+What the game writes while an engine plays it is no part of the upgrade. After each play the copy's
+`saves/`, `snapshots/` and `project.json` are put back as they were, also after one that was ended
+midway, so both engines start from the same saves, and taking the upgrade leaves your own saves as
+they are. You can play the copy yourself, to see the game on the new version: `again` and `take` put
+its `saves/` and `snapshots/` back first.
 
 **The report** lists the differences worst first, as words, or as JSON with `--json`. The agent's
 answer gives the worst ones that fit its budget, 12 at most, with long sentences cut, unless it
@@ -1478,30 +1675,72 @@ asks for `detail`.
 
 | Severity | What it means |
 | --- | --- |
-| broken | A test that passed fails, or a scene, screen or bench that ran cannot. |
-| diverged | A replay plays differently. The report gives the first frame that differs. |
+| broken | A test that passed fails, or a scene, screen or bench that ran cannot. A sample save doesn't load, or loses something the old version kept. |
+| diverged | A replay plays differently: the report gives the first frame that differs. A sample save the old version couldn't be asked about loses something. |
 | looks | A picture differs past the tolerance a project's own pictures have (`t.expect_golden`'s, docs/TESTING.md → "Pictures"), or a widget moved or changed size by more than 1 px. |
 | slower | A frame takes more than 20% and 0.25 ms longer, or the process holds more than 20% and 8 MB more memory. |
+| missed | It was not compared: neither version could do it, or the old one couldn't, or it was not looked at (a scene past the first 40). The report says which it is and why. |
 | note | Nothing lost: a test that now passes, a faster frame, a file brought forward, a fix made in the copy. |
+
+What was not compared is no difference, so it isn't counted as one. The report then says `No
+differences in what was compared.` and lists the rest under it, so look at those yourself.
+
+**What it keeps as it was.** Under the differences the report lists each behaviour the new version
+changed and the project keeps, with what each way does. The switches are in Settings → Project
+details, and `zigame behaviour <dir> on <name>` turns one on too (docs/PROJECT_FORMAT.md →
+"Behaviour"). So an upgrade changes how the game plays only where the report says so. A name it could
+not be sure of in a script is listed too, with its line, and stays as it was.
 
 **When the project's engine is not on this computer**, nothing is downloaded. The new engine plays
 the copy alone, and the report says it is one-sided and how to get the old engine
 (`zigame engine fetch 1.0.0`, with its size). It then names what fails on the new side by itself: a
-failing test, a replay that leaves its recording, a scene that cannot be drawn.
+failing test, a replay that leaves its recording, a scene that cannot be drawn. The report is
+one-sided too when the old engine is here and nothing of it runs, because a library is missing or a
+driver refuses it, say. It gives the reason in that engine's words, and `again` asks it once more.
+
+**Closing zigame ends a try**, with the engine that plays. What that side had played is not kept, as
+half of it would read as a difference. The report then says so: `again` plays the copy anew, and
+begins a try from the start that was still on the old engine.
 
 **Fixing it in the copy.** Fix what the report names in `copy/`; the path is in the report. Then run
 `again`. The new engine plays the copy again, the old engine's record is kept, and the report names
 each file changed in the copy as a note. Taking it brings those changes too.
 
 **Taking it** writes the files the copy changed into the project as one checkpoint,
-`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. The open scene is saved first. Changes to those
-files that are in no checkpoint yet become one of their own, `edit: saved before upgrading …`, so
-Undo of the upgrade keeps them. Taking it is refused, with nothing written, in these cases:
+`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. Changes to those files that are in no checkpoint yet
+become one of their own, `edit: saved before upgrading …`, so Undo of the upgrade keeps them. Taking
+it is refused, with nothing written, in these cases:
 
 - the game is playing;
-- the project has no checkpoints yet;
-- a file it would write was changed in the project since the copy was made. Leave the try and start
-  again.
+- the project has no checkpoint yet, or no git history of its own (`git init` in its folder begins
+  one);
+- a file it would write was changed in the project since the copy was made, and is not what the copy
+  has. Leave the try and start again;
+- a scene it would write is open with a change that is not saved yet. Save it, then the same;
+- git ignores `project.json`, so no checkpoint could bring the old version back.
+
+Any other file that git ignores is left as it is, for the same reason, and the answer names it. So is
+a file that is a link in the project: what it leads to may belong to others too. The new version reads
+both as they are.
+
+An upgrade is written whole or not at all. When a file can't be written, or git makes no checkpoint
+of them, every file is put back as it was, git's index with them, and the answer says why. The copy
+stays: take it again once the cause is gone. If zigame itself is ended while it writes, the next look
+at the upgrade (any `zigame upgrade` of the project, the editor's card, the agent's report) puts the
+files back before it does anything else, and names them. What is left alone then:
+
+- an upgrade that is in a checkpoint already, whoever made it: it is taken;
+- a file that a checkpoint made since has, and one you changed in between. The answer names both.
+
+While another git has the index, nothing is put back yet, so that no commit takes half an upgrade. The
+answer says so, and asks you to look again once that git is done. A file that can't be read or written
+yet is named too, and the next look puts it back.
+
+A file keeps its permissions, so a script that could be run still can be. `project.json` keeps its
+lines, spaces and numbers as they are written; only what the upgrade changes in it is new. JSON lets
+an object say the same key twice, which some people use for comments, but writing the file anew can
+keep only one of the two. So an upgrade of such a project is refused before anything is copied, with
+the key and its lines: give one of them another name.
 
 Undo of an upgrade brings back every file, and `engine` with them, so the project runs on its old
 version again (docs/HISTORY.md).
@@ -1706,6 +1945,17 @@ single-file exe too when `--single-file` is also given) and additionally writes:
                                               bundle (targz.zig)
 ```
 
+In that `.tar.gz` the licences, the credits and the icons lie in a folder, `beside/`, and not at
+the top as in the bundle: a game built with zigame 1.0 takes the one file beside
+`zigame-launch.json` for its launcher, and refuses an update with more. So the copies players
+already have take the next version too, when it downloads in the three seconds they give it. (A game
+called `beside` has them in `beside_/`, which no update takes: its players keep the ones they have.)
+
+Keep to one of the two, the folder or the one file. A copy of the other kind takes the new
+version as well, but a player who had one file finds a folder's parts beside it afterwards. A
+copy with something else in their place stays at the version it has, but one made with zigame
+1.0.0 or 1.0.1 replaces it: a player's own folder called `game` would be gone.
+
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 
 ```json
@@ -1785,15 +2035,22 @@ can fail a launch, and both are silent unless something is worth a log line:
    *can* rename one, which is the whole trick (Chrome and VS Code do the same): the running
    image is renamed to `<Name>.old`, the staged build moves into its place, and the next
    start — by which point the old image is no longer running — deletes `<Name>.old`. A
-   folder bundle's swap also replaces `zigame-launch.json` and `game/`, each staged aside
-   until its own move lands, so a failure half-way still leaves a complete bundle. The
-   re-verification matters because `.update/` sat on disk between the two runs: the marker
+   folder bundle's swap goes in this order: `game/`, which Windows refuses while a file in it
+   is open (a second copy that still plays, a virus scanner), and then nothing has changed;
+   the launcher; `zigame-launch.json`, which says the version; and what `beside/` holds. The
+   old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
+   stopped anywhere in it leaves the marker, and the next one does the rest. One start at a
+   time does this (`.update/swap.lock`): another that comes meanwhile waits for it. A game of one
+   file has only zigame's two licences beside it, which are replaced: when its next version is a
+   folder and something else with the name of one of its parts lies there, nothing is replaced and
+   that copy keeps its version.
+   The re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a
    bundle), and a mismatch — or a marker too old to carry a `size` at all — drops the
    marker and the staging folder instead of running what is there. Any failure
    (`error.FileBusy` and friends) is logged and changes nothing — the installed game keeps
-   playing exactly as it was;
+   playing exactly as it was, and the next start tries again (without downloading it again);
 2. **check** — started on its own thread right beside the window opening, never before it,
    so a slow or unreachable server can never delay a frame: fetch `latest.json` (3 s
    budget) → verify the signature → compare versions (`update.isNewer`: dotted numbers
@@ -1801,7 +2058,10 @@ can fail a launch, and both are silent unless something is worth a log line:
    numbers and pre-releases by SemVer's order (`rc.9` < `rc.10`, `beta` < `rc`), `+build`
    metadata is ignored, and anything unparseable sorts low so a malformed
    manifest can never look newer than what is installed) → download the artefact for this
-   os/arch into `<exe dir>/.update/<version>/` → verify `size` **and** `sha256` → write
+   os/arch into `<exe dir>/.update/<version>/`, for as long as its bytes keep coming and given
+   up after 30 s without any (`update.download_stall_ms`; up to 1.0.1 all of it had the 3 s of
+   `latest.json`, so those copies only take a version that downloads within them) → verify
+   `size` **and** `sha256` → write
    `<exe dir>/.update/pending.json`, the marker step 1 reads on the *next* start. Staging
    takes `<exe dir>/.update/stage.lock` first (created exclusively, taken over after 30
    minutes so one crashed run cannot stop updates for good): two copies of the game started
@@ -1874,10 +2134,14 @@ the freshly downloaded image, another program with it open), the rename is still
 `FileBusy`, and the swap is refused exactly as any other failure is: logged, the installed
 build keeps playing, and the next start tries again.
 
-**On the start that swaps**, the process is still the *old* build's code, and
-`single_file.prepareSelf` opens the executable by path — now the new file — so that one
-run plays the new payload with the old engine. Harmless while both builds share an engine
-version; an update that also moves the engine should relaunch after a swap (not built yet).
+**On the start that swaps**, the process is still the *old* build's code, with the old
+engine. So it starts the new build's program with the arguments it was given, and that one
+plays (`cli/launched_game.playSwapped`): on Linux and macOS the process becomes that program;
+on Windows it waits for it and ends with its exit code. The old one goes on only when that
+program does not start. Up to 1.0.1 it always did, so a copy built with 1.0.0 or 1.0.1 still
+plays the first start after an update with its old engine. When the new version uses something
+that engine does not know, that one start ends with "cannot start: its first scene could not be
+read. Download the game again."; the next one plays.
 
 ## Signing and what players see
 
@@ -2074,13 +2338,21 @@ would not sign, Gatekeeper for macOS, then what signing costs — and "signed wi
 **Windows: SmartScreen.** The first time someone runs a downloaded program that
 Windows has not seen before, SmartScreen shows "Windows protected your PC". The
 player clicks **More info**, then **Run anyway**. An unsigned program names an
-unknown publisher; a signed one names you, and the warning stops once enough
+unknown publisher, and each new version of it starts from nothing; a signed one
+names you, and the warning stops once enough
 players have run programs signed with your certificate — SmartScreen calls this
 reputation, and it belongs to the certificate, so keep using the same one. Since
 2024 no kind of certificate skips that wait, extended validation (EV) included:
 EV still costs more and still proves more about who you are, but it no longer
 buys a clean first run. A timestamped signature stays valid after the
-certificate expires; an untimestamped one does not.
+certificate expires; an untimestamped one does not
+([Microsoft on reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)).
+
+**Windows: Smart App Control.** Some Windows 11 PCs have it on. It refuses an unsigned
+program that Microsoft does not know, with no Run anyway and no exception for one
+program: the player can only turn it off for the whole computer. A program with a valid
+signature runs there, so on these PCs a certificate helps from the first day
+([Microsoft's answers](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)).
 
 **macOS: Gatekeeper.** A downloaded app that is not signed with a Developer ID
 **and** notarised by Apple does not open; macOS says it cannot check it for

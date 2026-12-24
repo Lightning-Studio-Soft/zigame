@@ -27,6 +27,8 @@ pub const ecs = struct {
     pub const field_access = @import("ecs/field_access.zig");
     /// A World as bytes and back, for a rollback every frame (docs/NETWORKING.md).
     pub const world_snapshot = @import("ecs/world_snapshot.zig");
+    /// What a stretch of code did to a World, and how to take it back.
+    pub const world_journal = @import("ecs/world_journal.zig");
 
     pub const SparseSet = sparse_set.SparseSet;
     pub const Entity = sparse_set.Entity;
@@ -288,6 +290,8 @@ pub const assets = struct {
     pub const mesh_levels = @import("assets/mesh_levels.zig");
     /// What was made of the project's files, kept between runs.
     pub const cooked = @import("assets/cooked.zig");
+    /// A picture's mip levels in one file, each readable alone.
+    pub const level_file = @import("assets/level_file.zig");
     /// A material's pictures as blocks the GPU samples directly.
     pub const texture_cook = @import("assets/texture_cook.zig");
     pub const block_encode = @import("image/block_encode.zig");
@@ -322,6 +326,14 @@ test {
     // in this tier, so name it here or its tests never run.
     _ = @import("scene/hierarchy.zig");
     _ = @import("scene/world_matrices.zig");
+    // A name that changed (docs/PROJECT_FORMAT.md -> "When a name changes").
+    _ = @import("ecs/old_name.zig");
+    _ = @import("scene/old_names.zig");
+    // A file whose format changed (docs/PROJECT_FORMAT.md -> "Every file's number").
+    _ = @import("project/formats.zig");
+    _ = @import("project/old_ways.zig");
+    _ = @import("project/behaviour.zig");
+    _ = @import("util/json_rewrite.zig");
     // The procedural worlds (Phase 27, docs/PROCGEN.md): the graph, the field,
     // the edit log, the chunk mesher and world, the registry and the gate —
     // CPU-only, so the fast tier runs them; the ops over them come through
@@ -341,6 +353,7 @@ test {
     // The deterministic job system (docs/SCALE.md): the crowd ticks on it, and
     // its own tests run on real threads.
     _ = @import("util/jobs.zig");
+    _ = @import("util/row_ranges.zig");
     // The headless run's real-time pacing: pure, on a fake clock, and only
     // `zigame run` (not in this tier) calls it.
     _ = @import("runtime/frame_pacer.zig");
@@ -367,6 +380,8 @@ test {
     _ = @import("gpu/fxaa_reference.zig");
     // TAA's camera jitter: pure maths over the camera interface.
     _ = @import("gpu/taa_jitter.zig");
+    // The render scale that holds a frame rate: numbers only.
+    _ = @import("gpu/scale_hold.zig");
     // Frustum culling's boxes and planes: pure, and only the world renderer
     // (not in this tier) calls it — docs/RENDERING.md -> "Culling".
     _ = @import("gpu/culling.zig");
@@ -388,6 +403,16 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // A kept texture, level by level: pure, and only the texture cook reads it.
+    _ = @import("assets/level_file.zig");
+    // Which levels of which textures are held: pure, for the texture stream.
+    // The heights a normal map adds up to, and what the levels of one for close
+    // up leave out: pure, and only a load asks for them.
+    _ = @import("image/relief.zig");
+    _ = @import("assets/detail_map.zig");
+    _ = @import("assets/uv_density.zig");
+    _ = @import("assets/texture_plan.zig");
+    _ = @import("assets/texture_need.zig");
     // The MCP stub implements the SAME `api.Ops.VTable` as the Session, and it
     // is otherwise only compiled by `test:all` — so a new op used to land here
     // green and break the slow target hours later (2026-09-05, `spawn_now`).
@@ -461,6 +486,7 @@ test {
     _ = @import("editor/frame_phases.zig");
     _ = @import("environment/environment.zig");
     _ = @import("project/environment_check.zig");
+    _ = @import("project/weather_check.zig");
     // `check` for Lod and the other scene-feature render components.
     _ = @import("project/render_check.zig");
     // `check` for a model's skins against the joint cap one draw can pose.
@@ -471,6 +497,8 @@ test {
     _ = @import("project/states_check.zig");
     _ = @import("project/limb_check.zig");
     _ = @import("util/nearest_name.zig");
+    // Where a text too long for its place is cut.
+    _ = @import("util/letters.zig");
     // `check` for fights: movesets, fighters, stages, the clips a model lacks
     // (reached otherwise only through validate.zig's body, so its tests never ran).
     _ = @import("project/fight_check.zig");
@@ -484,9 +512,16 @@ test {
     _ = @import("assets/fbx_textures.zig");
     _ = @import("assets/model_convert.zig");
     _ = @import("project/packed_check.zig");
+    _ = @import("project/texture_check.zig");
+    _ = @import("image/picture_head.zig");
+    _ = @import("project/carried_files.zig");
+    _ = @import("project/download_check.zig");
     _ = @import("assets/gltf_lights.zig");
     _ = @import("assets/converted_import.zig");
     _ = @import("project/shader_check.zig");
+    // The module such a shader is compiled in: text, and only the renderer (not in this tier) compiles it.
+    _ = @import("gpu/custom_module.zig");
+    _ = @import("gpu/wgsl.zig");
     // The engine's own shaders: a line one graphics driver is known to lose.
     _ = @import("gpu/shader_write_scan_tests.zig");
     _ = @import("ops/environment_ops.zig");
@@ -501,9 +536,16 @@ test {
     _ = @import("fuzz/fuzz.zig");
     // Bounds checks on file-supplied lengths that hold at a 32-bit `usize`.
     _ = @import("util/span.zig");
+    // The memory a physics world that can go back is made in.
+    _ = @import("util/state_block.zig");
+    // A folder for one run, and what a stopped program left of one.
+    _ = @import("util/scratch_dir.zig");
     // A program by name from PATH only, never from a project folder.
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
+    _ = @import("util/held_file.zig");
+    // An HTTP body that stops in the middle is an error, not the program's end.
+    _ = @import("util/http_fetch.zig");
     // A child of the shared blocking Io inherits the process's environment.
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.
@@ -512,6 +554,8 @@ test {
     _ = @import("util/repo_template_tests.zig");
     // A copy that cannot be written fails with why; std's copyFile panicked.
     _ = @import("util/copy_file_tests.zig");
+    // A test that makes allocations fail counts the same ones on every run.
+    _ = @import("util/steady_memory_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.
     _ = @import("util/libc_environ.zig");
     // The JSON depth every reader of a stranger's JSON checks before re-encoding it.
@@ -530,6 +574,8 @@ test {
     // The crowd tools (Phase 25) through the agent's handler, same reason.
     _ = @import("mcp/crowd_tool_tests.zig");
     _ = @import("cli/lua_command.zig");
+    _ = @import("cli/features_command.zig");
+    _ = @import("cli/planet_command.zig");
     // The command line's trust question.
     _ = @import("cli/trust_prompt.zig");
     _ = @import("cli/trust_open.zig");
@@ -541,16 +587,23 @@ test {
     _ = @import("project/permissions.zig");
     // An upgrade tried on a copy: the comparison, the chain, the files.
     _ = @import("project/upgrade.zig");
+    _ = @import("project/features.zig");
+    _ = @import("project/facts.zig");
+    _ = @import("project/offers.zig");
+    _ = @import("project/features_page.zig");
     _ = @import("knowhow/knowhow.zig");
     _ = @import("ops/how_to_ops.zig");
     _ = @import("ops/permission_ops.zig");
     _ = @import("cli/permissions_command.zig");
+    _ = @import("cli/behaviour_commands.zig");
+    _ = @import("cli/saves_commands.zig");
     // Lanes' command-line door: kept copies (`lanes keep`, rm past the
     // limit). Named so a filter finds it.
     _ = @import("cli/lanes_commands.zig");
     // The art pipeline (Phase 23): Blender found, installed, driven; the
     // ops over it and the command line's door. Named so a filter finds them.
     _ = @import("blender/blender.zig");
+    _ = @import("util/free_memory.zig");
     _ = @import("ops/blender_ops.zig");
     _ = @import("ops/art_ops.zig");
     _ = @import("cli/blender_command.zig");
@@ -569,11 +622,63 @@ test {
     // shards are lists of filters (`tools/graph plan` refuses to split the
     // tier while one is left).
     _ = @import("components/player_slot.zig");
+    // A player's own controls and options, and what the game does for them.
+    _ = @import("ops/prompt_ops.zig");
+    _ = @import("project/access_check.zig");
+    _ = @import("project/input_check.zig");
+    _ = @import("project/subtitle_check.zig");
+    _ = @import("project/subtitles.zig");
+    _ = @import("runtime/action_context.zig");
+    _ = @import("runtime/action_extras.zig");
+    _ = @import("runtime/action_memory.zig");
+    _ = @import("runtime/action_shape.zig");
+    _ = @import("runtime/color_vision.zig");
+    _ = @import("runtime/color_pairs.zig");
+    _ = @import("runtime/control_rows.zig");
+    _ = @import("runtime/gyro.zig");
+    _ = @import("runtime/one_hand.zig");
+    _ = @import("runtime/pad_light.zig");
+    _ = @import("runtime/pad_settings.zig");
+    _ = @import("runtime/rumble_patterns.zig");
+    _ = @import("runtime/subtitles.zig");
+    _ = @import("runtime/trigger_feel.zig");
+    _ = @import("runtime/voice.zig");
+    _ = @import("ui/subtitle_box.zig");
+    _ = @import("ecs/entity_ref.zig");
     _ = @import("ecs/sparse_index.zig");
+    _ = @import("net/client_actions.zig");
+    _ = @import("net/host_actions.zig");
+    _ = @import("net/shelf.zig");
+    _ = @import("net/client_cues.zig");
+    _ = @import("net/client_roster.zig");
+    _ = @import("net/cues.zig");
+    _ = @import("net/description.zig");
+    _ = @import("net/done_once.zig");
+    _ = @import("net/host_cues.zig");
+    _ = @import("net/host_roster.zig");
+    _ = @import("net/judge.zig");
+    _ = @import("net/pose_shapes.zig");
+    _ = @import("net/rooms.zig");
+    _ = @import("net/roster.zig");
+    _ = @import("net/shot_log.zig");
+    _ = @import("net/sight.zig");
+    _ = @import("net/sight_turns.zig");
+    _ = @import("net/told_view.zig");
+    _ = @import("project/cue_check.zig");
+    _ = @import("project/net_check.zig");
+    _ = @import("project/net_script_check.zig");
+    _ = @import("project/lua_words.zig");
+    _ = @import("ops/action_handlers.zig");
+    _ = @import("ops/action_ops.zig");
+    _ = @import("ops/action_undo.zig");
+    _ = @import("cues/cue_file.zig");
+    _ = @import("ops/cue_ops.zig");
+    _ = @import("ops/fair_hits.zig");
     _ = @import("editor/recent.zig");
     _ = @import("gpu/hud.zig");
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
+    _ = @import("history/left_out.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
     _ = @import("video/avi.zig");
@@ -584,12 +689,19 @@ test {
     _ = @import("mcp/tools.zig");
     _ = @import("ops/agent_model_ops.zig");
     _ = @import("ops/gpu_times.zig");
+    _ = @import("ops/ground_chunks.zig");
+    _ = @import("ops/budget_readings.zig");
     _ = @import("ops/play_look_report.zig");
     _ = @import("ops/held_ground_ops.zig");
     _ = @import("ops/hillside_tests.zig");
     _ = @import("ops/solid_growth_ops.zig");
+    _ = @import("ops/voxel_ground_ops.zig");
+    _ = @import("physics/counted_heap_tests.zig");
+    _ = @import("physics/ground_question.zig");
     _ = @import("procgen/chunk_join.zig");
+    _ = @import("procgen/chunk_thin.zig");
     _ = @import("procgen/edit_squares.zig");
+    _ = @import("ops/stage_spawn.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
     _ = @import("procgen/terrain_window.zig");

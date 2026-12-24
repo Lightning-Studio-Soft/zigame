@@ -17,6 +17,7 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const reactions = @import("reactions.zig");
 const variables = @import("variables.zig");
 const tag_mod = @import("tag.zig");
+const volume = @import("volume.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -95,31 +96,59 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
     for (world.entitiesWith(Collectible)) |entity| {
         const collectible = world.getComponent(entity, Collectible) orelse continue;
         if (!collectible.enabled or collectible.taken) continue;
+        if (ctx.showsOnly(entity, meta.name)) continue;
         const here = (world.getComponent(entity, Transform) orelse continue).position;
         const wanted_tag = collectible.getCollectorTag();
         const radius = collectible.radius;
 
         const collector = nearestCollector(world, entity, here, radius, wanted_tag) orelse continue;
-        const amount = collectible.amount;
-        const variable_name = collectible.getVariable();
-        const clip = collectible.getSound();
-
-        // Mark it taken before anything else runs: a reaction may destroy the
-        // collector, load a scene, or take another pass through this list.
-        {
-            const taken = world.getComponentMut(entity, Collectible) orelse continue;
-            taken.taken = true;
-        }
-        if (variable_name.len != 0) {
-            if (variables.addNumber(world, variable_name, amount)) |change| {
-                ctx.bus.emitNamed(.variable, variable_name, change.entity, change.number);
-            }
-        }
-        if (clip.len != 0) {
-            if (ctx.sound) |sound| sound.call(sound.ctx, clip, 1);
-        }
-        ctx.bus.emitAbout(.collect, entity, collector, amount);
+        take(ctx, entity, collector);
+        ctx.did(.take, collector, entity, null);
     }
+}
+
+/// **`collector` takes it**: marked, counted, heard and told. `reap` (or the
+/// action that took it) removes it after its reactions.
+pub fn take(ctx: *reactions.Context, entity: Entity, collector: Entity) void {
+    const world = ctx.world;
+    // Mark it taken before anything else runs: a reaction may destroy the
+    // collector, load a scene, or take another pass through this list.
+    const collectible = blk: {
+        const taken = world.getComponentMut(entity, Collectible) orelse return;
+        taken.taken = true;
+        break :blk taken.*;
+    };
+    const variable_name = collectible.getVariable();
+    if (variable_name.len != 0) {
+        if (variables.addNumber(world, variable_name, collectible.amount)) |change| {
+            ctx.bus.emitNamed(.variable, variable_name, change.entity, change.number);
+        }
+    }
+    const clip = collectible.getSound();
+    if (clip.len != 0) {
+        if (ctx.sound) |sound| sound.call(sound.ctx, clip, 1);
+    }
+    ctx.bus.emitAbout(.collect, entity, collector, collectible.amount);
+}
+
+/// The nearest of `candidates` (a player's own entities) that may take
+/// `collectible`, on `entity`, and is within its radius and `slack` metres
+/// more, or null.
+pub fn inReach(world: *const World, entity: Entity, collectible: *const Collectible, candidates: []const Entity, slack: f32) ?Entity {
+    const here = (world.getComponent(entity, Transform) orelse return null).position;
+    const reach = collectible.radius + slack;
+    var best: ?Entity = null;
+    var best_distance = reach * reach;
+    for (candidates) |candidate| {
+        if (candidate == entity or !volume.matchesTag(world, candidate, collectible.getCollectorTag())) continue;
+        const transform = world.getComponent(candidate, Transform) orelse continue;
+        const delta = transform.position - here;
+        const distance = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        if (distance > best_distance) continue;
+        best_distance = distance;
+        best = candidate;
+    }
+    return best;
 }
 
 fn nearestCollector(world: *const World, self: Entity, here: math.Vec, radius: f32, wanted_tag: []const u8) ?Entity {

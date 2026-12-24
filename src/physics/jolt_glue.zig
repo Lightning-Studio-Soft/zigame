@@ -15,6 +15,7 @@
 //! only refuses to start instead of corrupting a step.
 const std = @import("std");
 const growth = @import("growth.zig");
+const types = @import("types.zig");
 const log = @import("../util/log.zig").scoped(.physics);
 
 /// One joint in WORLD space (`JPC_ZG_JointDesc`).
@@ -136,6 +137,9 @@ pub extern fn JPC_ZG_System_RestoreState(system: *anyopaque, data: [*]const u8, 
 /// A `CharacterVirtual`'s own state, which the system's does not include.
 pub extern fn JPC_ZG_Character_SaveState(character: *const anyopaque, out_data: ?[*]u8, capacity: u32) u32;
 pub extern fn JPC_ZG_Character_RestoreState(character: *anyopaque, data: [*]const u8, size: u32) bool;
+/// Destroy a body and have its slot forget it, so the next body made gets the
+/// ID it would have got without this one. The last body made goes first.
+pub extern fn JPC_ZG_Body_Unmake(system: *anyopaque, body_id: u32) void;
 
 pub extern fn JPC_ZG_Body_ApplyBuoyancy(
     system: *anyopaque,
@@ -193,14 +197,32 @@ pub extern fn JPC_ZG_System_MovingInBox(system: *const anyopaque, broad_phase_la
 pub extern fn JPC_ZG_System_MovingBoxes(system: *const anyopaque, dt: f32, out_boxes: [*][6]f32, most: u32) u32;
 /// Wake what sleeps in a box.
 pub extern fn JPC_ZG_System_WakeInBox(system: *anyopaque, broad_phase_layer: u8, min: *const [3]f32, max: *const [3]f32) void;
+pub extern fn JPC_ZG_MoverSize() u32;
+/// Every dynamic body that is awake and every driven one that is no sensor, by number, with
+/// the box it is in over the next `dt` seconds: how many there are, `most` of them written.
+pub extern fn JPC_ZG_System_Movers(system: *const anyopaque, dt: f32, out_movers: [*]types.Mover, most: u32) u32;
+/// One dynamic body that wakes, as it was while it slept: where it is, with no box and no
+/// speed. False when there is none of that number.
+pub extern fn JPC_ZG_Body_Note(system: *const anyopaque, who: u32, out_mover: *types.Mover) bool;
+/// Have a body stay where it is through the next step.
+pub extern fn JPC_ZG_Body_Hold(system: *anyopaque, mover: *const types.Mover) void;
+/// Have a body be again what `kept` says it was before the step.
+pub extern fn JPC_ZG_Body_PutBack(system: *anyopaque, mover: *const types.Mover) void;
+
+/// What a query asks of a shape where a body of it would be, standing or not
+/// (`physics/ground_question.zig`). A share is of the way `along`.
+pub extern fn JPC_ZG_Shape_CastRay(shape: *const anyopaque, position: *const [3]f32, rotation: *const [4]f32, from: *const [3]f32, along: *const [3]f32, min_width: f32, io_share: *f32, out_normal: *[3]f32) bool;
+pub extern fn JPC_ZG_Shape_CastRayAll(shape: *const anyopaque, position: *const [3]f32, rotation: *const [4]f32, from: *const [3]f32, along: *const [3]f32, out_hits: [*]QueryHit, most: u32) u32;
+pub extern fn JPC_ZG_Shape_CastSphere(shape: *const anyopaque, position: *const [3]f32, rotation: *const [4]f32, from: *const [3]f32, radius: f32, along: *const [3]f32, io_left: *f32, out_hit: *QueryHit) bool;
+pub extern fn JPC_ZG_Shape_Touches(shape: *const anyopaque, position: *const [3]f32, rotation: *const [4]f32, center: *const [3]f32, radius: f32, half_extents: ?*const [3]f32, turn: ?*const [4]f32) bool;
 pub extern fn JPC_ZG_GrownSize() u32;
 /// Things that grow as one shape (`physics/jolt_growth.zig`), or null when Jolt
 /// refuses one of them; one reference, the caller's.
 pub extern fn JPC_ZG_Growth_Create(forms: *const anyopaque, form_count: u32, things: [*]const growth.Thing, count: u32) ?*anyopaque;
-pub extern fn JPC_ZG_Shape_IsGrown(shape: *const anyopaque) bool;
-/// The nearest grown thing at least `min_width` across on a line, as the share of
-/// the way.
-pub extern fn JPC_ZG_Query_CastGrown(system: *const anyopaque, from: *const [3]f32, along: *const [3]f32, min_width: f32, accept: ?BodyAcceptFn, ctx: ?*anyopaque, out_share: *f32) bool;
+/// Tell a shape how many references it has (`jolt_hold.zig`).
+pub extern fn JPC_ZG_Shape_SetRefCount(shape: *const anyopaque, count: u32) void;
+/// The same for the one material every character has a reference to.
+pub extern fn JPC_ZG_DefaultMaterial_SetRefCount(count: u32) void;
 /// The slope limit (radians) and the mass of a character that already exists.
 pub extern fn JPC_ZG_Character_SetTuning(character: *anyopaque, max_slope: f32, mass: f32) void;
 /// Another capsule for a character where it stands; false (and nothing changed)
@@ -222,6 +244,8 @@ pub extern fn JPC_ZG_Query_RaycastAll(
     out_hits: [*]QueryHit,
     max_hits: u32,
 ) u32;
+/// `out_left` is how near the hit is by Jolt's own order: its share of the way, or less
+/// than nothing for a sphere that is in something from the start, the deeper the less.
 pub extern fn JPC_ZG_Query_SphereCast(
     system: *const anyopaque,
     origin: *const [3]f32,
@@ -231,6 +255,7 @@ pub extern fn JPC_ZG_Query_SphereCast(
     accept: ?BodyAcceptFn,
     ctx: ?*anyopaque,
     out_hit: *QueryHit,
+    out_left: *f32,
 ) bool;
 pub extern fn JPC_ZG_Query_OverlapSphere(
     system: *const anyopaque,
@@ -261,10 +286,11 @@ pub fn assertLayout() error{PhysicsInitFailed}!void {
     JPC_ZG_LayoutSizes(&joint, &wheel, &vehicle);
     const query_hit = JPC_ZG_QueryHitSize();
     const grown = JPC_ZG_GrownSize();
-    if (joint == @sizeOf(JointDesc) and wheel == @sizeOf(WheelDesc) and vehicle == @sizeOf(VehicleDesc) and query_hit == @sizeOf(QueryHit) and grown == @sizeOf(growth.Thing)) return;
+    const mover = JPC_ZG_MoverSize();
+    if (joint == @sizeOf(JointDesc) and wheel == @sizeOf(WheelDesc) and vehicle == @sizeOf(VehicleDesc) and query_hit == @sizeOf(QueryHit) and grown == @sizeOf(growth.Thing) and mover == @sizeOf(types.Mover)) return;
     log.err(
-        "zigame's Jolt glue: C lays out JointDesc/WheelDesc/VehicleDesc/QueryHit/Grown as {d}/{d}/{d}/{d}/{d} bytes, Zig as {d}/{d}/{d}/{d}/{d} (vendor/zphysics/PORTING.md)",
-        .{ joint, wheel, vehicle, query_hit, grown, @sizeOf(JointDesc), @sizeOf(WheelDesc), @sizeOf(VehicleDesc), @sizeOf(QueryHit), @sizeOf(growth.Thing) },
+        "zigame's Jolt glue: C lays out JointDesc/WheelDesc/VehicleDesc/QueryHit/Grown/Mover as {d}/{d}/{d}/{d}/{d}/{d} bytes, Zig as {d}/{d}/{d}/{d}/{d}/{d} (vendor/zphysics/PORTING.md)",
+        .{ joint, wheel, vehicle, query_hit, grown, mover, @sizeOf(JointDesc), @sizeOf(WheelDesc), @sizeOf(VehicleDesc), @sizeOf(QueryHit), @sizeOf(growth.Thing), @sizeOf(types.Mover) },
     );
     return error.PhysicsInitFailed;
 }

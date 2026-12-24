@@ -49,6 +49,26 @@ test "the string fields keep their text and answer their defaults" {
     try expect(sound.pairFor("metal") == null);
 }
 
+test "a Breakable or a Joint that is whole again says so when it breaks anew" {
+    // A client's player breaks it, the host says no, and breaks it later.
+    inline for (.{ components.Breakable, components.Joint }) |Component| {
+        var fixture = try support.Fixture.init();
+        defer fixture.deinit();
+        const thing = try fixture.world.createNamedEntity("Wall");
+        try fixture.world.setComponent(thing, Transform, .{});
+        try fixture.world.setComponent(thing, Component, .{});
+        for (1..3) |times| {
+            fixture.world.getComponentMut(thing, Component).?.broken = true;
+            fixture.run(3);
+            var said: usize = 0;
+            for (fixture.recorder.seen.items) |event| said += @intFromBool(std.mem.eql(u8, event.topic(), "broke"));
+            try expectEqual(times, said);
+            fixture.world.getComponentMut(thing, Component).?.broken = false;
+            fixture.run(3);
+        }
+    }
+}
+
 test "a Breakable that broke emits broke once through the behaviour phase" {
     var fixture = try support.Fixture.init();
     defer fixture.deinit();

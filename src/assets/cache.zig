@@ -62,18 +62,25 @@ const gltf = @import("gltf.zig");
 const asset_path = @import("asset_path.zig");
 const tripo_preview = @import("tripo_preview.zig");
 const texture_mod = @import("texture.zig");
+const culling = @import("../gpu/culling.zig");
 const forward = @import("../gpu/forward_pipeline.zig");
 const LayerTextures = @import("../gpu/layered_pipeline.zig").LayerTextures;
 const blocking_io = @import("../util/blocking_io.zig");
+const job_pool = @import("../util/jobs.zig");
 const tilemap_mod = @import("tilemap.zig");
 const import_settings = @import("import_settings.zig");
 const material_file = @import("material_file.zig");
 const model_bounds = @import("model_bounds.zig");
 const decode = @import("decode.zig");
+const cooked = @import("cooked.zig");
 const cooker_mod = @import("cooker.zig");
+const level_file = @import("level_file.zig");
 const texture_cook = @import("texture_cook.zig");
+const texture_stream = @import("../gpu/texture_stream.zig");
+const perf = @import("../harness/perf.zig");
 const loader_mod = @import("loader.zig");
 const mip_chain = @import("mip_chain.zig");
+const frame_history = @import("../harness/frame_history.zig");
 
 pub const Texture = texture_mod.Texture;
 pub const TileGrid = tilemap_mod.TileGrid;
@@ -82,6 +89,7 @@ pub const MaterialValue = material_file.Material;
 /// How a file's bytes are fetched (the test seam: a slow disk, a counting one).
 pub const Reader = decode.Reader;
 const Allocator = std.mem.Allocator;
+const Stream = texture_stream.Stream;
 const log = @import("../util/log.zig").scoped(.assets);
 
 /// How the cache loads what it has not seen yet (see the file comment).
@@ -90,6 +98,16 @@ pub const Loading = enum {
     synchronous,
     /// Decode on the loader thread; upload in `pump`; draw a placeholder meanwhile.
     background,
+};
+
+/// What a frame is drawn without, for now (`AssetCache.coming`): the greater,
+/// the more.
+pub const Coming = enum(u2) {
+    nothing,
+    /// Levels of textures. There is room for all of them.
+    levels,
+    /// A model or a texture that is not there at all.
+    files,
 };
 
 /// A loaded mesh file: the CPU model (names, transforms, materials), one GPU
@@ -177,6 +195,9 @@ const Kind = enum {
     /// Worn by a material, one per `texture_cook.Role`.
     color_map,
     number_map,
+    single_map,
+    relief_map,
+    detail_map,
     normal_map,
     mesh,
     tilemap,
@@ -187,7 +208,7 @@ const Kind = enum {
     /// Whether a load of this kind reads the asset's import sidecar.
     fn readsSettings(self: Kind) bool {
         return switch (self) {
-            .texture, .linear_texture, .color_map, .number_map, .normal_map, .mesh => true,
+            .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map, .mesh => true,
             .tilemap, .material => false,
         };
     }
@@ -196,6 +217,9 @@ const Kind = enum {
         return switch (self) {
             .color_map => .color,
             .number_map => .numbers,
+            .single_map => .single,
+            .relief_map => .relief,
+            .detail_map => .detail,
             .normal_map => .normal,
             else => null,
         };
@@ -246,7 +270,7 @@ const LoadJob = struct {
         const source = decode.Source{ .io = io, .reader = self.reader, .allocator = self.allocator, .prepare = self.prepare };
         if (self.sidecar_absolute.len > 0) self.settings = decode.readSettings(source, self.sidecar_absolute, self.sidecar_key);
         self.result = switch (self.kind) {
-            .texture, .linear_texture, .color_map, .number_map, .normal_map => .{ .texture = self.kind.decodeAs(source, self.key, self.absolute, self.settings) },
+            .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => .{ .texture = self.kind.decodeAs(source, self.key, self.absolute, self.settings) },
             .mesh => .{ .mesh = decode.decodeModel(source, self.key, self.absolute, self.settings) },
             .tilemap => .{ .tilemap = decode.decodeTilemap(source, self.key, self.absolute) },
             .material => .{ .material = decode.decodeMaterial(source, self.key, self.absolute) },
@@ -318,6 +342,9 @@ pub const AssetCache = struct {
     /// (`Prepare.textures`): by what it wears them as.
     color_maps: Entry(Texture) = .empty,
     number_maps: Entry(Texture) = .empty,
+    single_maps: Entry(Texture) = .empty,
+    relief_maps: Entry(Texture) = .empty,
+    detail_maps: Entry(Texture) = .empty,
     normal_maps: Entry(Texture) = .empty,
     /// Parsed tile-index text files (`Tilemap.map`).
     tilemaps: Entry(TileGrid) = .empty,
@@ -334,6 +361,9 @@ pub const AssetCache = struct {
     material_groups: std.AutoHashMapUnmanaged(MaterialGroupKey, wgpu.WGPUBindGroup) = .empty,
     /// Successful loads so far (tests read it to prove caching and reloads).
     loads: u32 = 0,
+    /// The end of the last one's path, for a frame that took long over it
+    /// (docs/TESTING.md → "The last ten minutes").
+    newest: frame_history.Name = .{},
     /// Bumped by every `invalidate`, `clear` and `setRoot`, and by every
     /// background load that lands. Consumers that memoize work *derived*
     /// from a cached asset (`gpu/world_renderer.zig` caches a tilemap's built
@@ -343,6 +373,10 @@ pub const AssetCache = struct {
     generation: u32 = 0,
     /// Synchronous unless a host asked for the background (`setLoading`).
     loading: Loading = .synchronous,
+    /// While somebody only wants to know what a scene is drawn through
+    /// (`gpu/world_warmup.zig`): what counts as every picture that is not here
+    /// yet. No picture and no model is loaded meanwhile.
+    stand_in: ?*const Texture = null,
     /// How files are read — the disk, unless a test hands in a slow one.
     reader: Reader = .disk,
     /// What a load does to a model beyond reading it.
@@ -354,12 +388,38 @@ pub const AssetCache = struct {
     cooker: ?*cooker_mod.Cooker = null,
     /// Whether to (a packaged game never does: it has them, or goes without).
     cooks: bool = false,
+    /// The files whose kept pictures are spoiled, and nobody could remove those:
+    /// a packaged game's. They are read themselves (`Prepare.original`).
+    originals: std.StringHashMapUnmanaged(void) = .empty,
     /// Jobs submitted and not yet landed, per kind, keyed by the job's own key.
     pending: [Kind.count]std.StringHashMapUnmanaged(*LoadJob) = @splat(.empty),
+    /// The textures whose larger levels come and go (docs/ASSETS.md →
+    /// "Streamed textures"), from the first one that has any.
+    stream: ?*Stream = null,
+    /// How much memory the textures may take; `setTextureRules`.
+    texture_rules: texture_stream.Rules = .of(null),
+    /// What the textures take that are not streamed, as of `fixed_at`.
+    fixed_bytes: u64 = 0,
+    fixed_at: ?[2]u32 = null,
+    /// Whether a still picture's textures are being loaded as their files have
+    /// them, whether there turned out to be no room for that, and whether this
+    /// project's are compressed since then (`watchRoom`, `ranOut`).
+    watching: bool = false,
+    out_of_room: bool = false,
+    compressed_still: bool = false,
+    /// Bind groups nothing looks up any more. A draw of this frame may still
+    /// hold one, so they are released at the start of the next.
+    retired: std.ArrayList(wgpu.WGPUBindGroup) = .empty,
+    /// Bumped whenever a bind group may name a texture that is gone: one kept
+    /// from an earlier frame is looked up again.
+    views_changed: u32 = 0,
     /// The last box `modelBounds` measured per mesh reference, kept across
     /// invalidation so a model that is loading again has a size for its
     /// placeholder and for the editor's hit tests.
     known_bounds: std.StringHashMapUnmanaged(gltf.Bounds) = .empty,
+    /// Model files something is making right now, not on disk yet, each with
+    /// the box it will about fill (`expect`).
+    expected: std.StringHashMapUnmanaged(gltf.Bounds) = .empty,
     /// Background loads that have landed, ever (tests and the perf numbers).
     landed: u32 = 0,
 
@@ -370,23 +430,29 @@ pub const AssetCache = struct {
     pub fn deinit(self: *AssetCache) void {
         self.stopLoader();
         self.clear();
+        if (self.stream) |stream| stream.destroy();
+        self.releaseRetired();
+        self.retired.deinit(self.allocator);
         self.meshes.deinit(self.allocator);
         for (self.textureMaps()) |map| map.deinit(self.allocator);
         self.tilemaps.deinit(self.allocator);
         self.materials.deinit(self.allocator);
         self.clearSettings();
         self.settings.deinit(self.allocator);
+        self.originals.deinit(self.allocator);
         self.material_groups.deinit(self.allocator);
         for (&self.pending) |*map| map.deinit(self.allocator);
         self.forgetBounds();
         self.known_bounds.deinit(self.allocator);
+        self.forgetExpected();
+        self.expected.deinit(self.allocator);
         self.allocator.free(self.root);
         self.* = undefined;
     }
 
     /// Every map of pictures.
-    pub fn textureMaps(self: *AssetCache) [5]*Entry(Texture) {
-        return .{ &self.textures, &self.linear_textures, &self.color_maps, &self.number_maps, &self.normal_maps };
+    pub fn textureMaps(self: *AssetCache) [8]*Entry(Texture) {
+        return .{ &self.textures, &self.linear_textures, &self.color_maps, &self.number_maps, &self.single_maps, &self.relief_maps, &self.detail_maps, &self.normal_maps };
     }
 
     fn stopCooker(self: *AssetCache) void {
@@ -394,15 +460,16 @@ pub const AssetCache = struct {
         self.cooker = null;
     }
 
-    /// Have the blocks made that this load found missing.
-    fn cook(self: *AssetCache, kind: Kind, key: []const u8) void {
+    /// Have the blocks made that this load found missing; before all others
+    /// with `soon`, for a picture that is shown with too few levels.
+    fn cook(self: *AssetCache, kind: Kind, key: []const u8, soon: bool) void {
         if (comptime !cooker_mod.available) return;
         if (!self.cooks or self.loader == null) return;
         if (self.cooker == null) self.cooker = .create(self.allocator);
         const cooker = self.cooker orelse return;
         const absolute = self.absolutePathQuiet(key) orelse return;
         defer self.allocator.free(absolute);
-        cooker.want(kind.role(), key, absolute, self.reader, self.settingsFor(key));
+        cooker.want(kind.role(), key, absolute, self.reader, self.settingsFor(key), soon);
     }
 
     /// Stop the loader's threads and free every job it still holds.
@@ -427,7 +494,13 @@ pub const AssetCache = struct {
     pub fn setRoot(self: *AssetCache, root: []const u8) error{OutOfMemory}!void {
         const copy = try self.allocator.dupe(u8, root);
         self.clear();
+        // The next project's textures start a stream of their own.
+        if (self.stream) |stream| stream.destroy();
+        self.stream = null;
+        if (self.compressed_still) self.setTextures(.exact);
+        self.compressed_still = false;
         self.forgetBounds();
+        self.forgetExpected();
         self.allocator.free(self.root);
         self.root = copy;
     }
@@ -454,6 +527,17 @@ pub const AssetCache = struct {
         return previous;
     }
 
+    /// Finish every load in flight, before a frame that waits for its files
+    /// collects anything: what one of them replaces is let go of then, and no
+    /// draw may name it. A file that is broken or gone leaves the list as well.
+    pub fn finishPending(self: *AssetCache) void {
+        for (&self.pending) |*map| while (true) {
+            var jobs = map.valueIterator();
+            const job = jobs.next() orelse break;
+            self.finish(job.*);
+        };
+    }
+
     /// Undo `resolveEverything`.
     pub fn restoreLoading(self: *AssetCache, previous: Loading) void {
         self.loading = if (self.loader != null) previous else .synchronous;
@@ -463,6 +547,28 @@ pub const AssetCache = struct {
     /// the render thread, before the frame looks anything up. Called at the
     /// top of every `WorldRenderer.render`; a no-op without a loader.
     pub fn pump(self: *AssetCache) void {
+        self.releaseRetired();
+        self.landFinished();
+        const stream = self.stream orelse return;
+        stream.pump(self.fixedBytes());
+        _ = self.takeStreamed();
+    }
+
+    /// What the frames are drawn without for now.
+    pub fn coming(self: *const AssetCache) Coming {
+        if (self.pendingCount() != 0) return .files;
+        const stream = self.stream orelse return .nothing;
+        return if (stream.isFilling()) .levels else .nothing;
+    }
+
+    /// Whether anything is on its way that `pump` may have to take, or room for
+    /// it to find.
+    pub fn isBringing(self: *const AssetCache) bool {
+        for (&self.pending) |*map| if (map.count() != 0) return true;
+        return if (self.stream) |stream| stream.isBusy() else false;
+    }
+
+    fn landFinished(self: *AssetCache) void {
         const loader = self.loader orelse return;
         while (loader.takeDone()) |node| {
             const job = jobOf(node);
@@ -481,6 +587,263 @@ pub const AssetCache = struct {
         }
     }
 
+    // ─── Streamed textures ────────────────────────────────────────────────
+
+    /// How much graphics memory the textures may take from now on.
+    pub fn setTextureRules(self: *AssetCache, rules: texture_stream.Rules) void {
+        self.texture_rules = rules;
+        if (self.stream) |stream| stream.setRules(rules);
+        self.setTextures(self.prepare.textures);
+    }
+
+    /// The draws of a frame are about to be collected. A still picture has
+    /// every texel as its files have it; while it loads them it is watched
+    /// whether there is room for that.
+    pub fn watchRoom(self: *AssetCache) void {
+        self.out_of_room = false;
+        self.watching = texture_stream.available and self.loading == .synchronous and self.prepare.textures == .exact and self.texture_rules.on and
+            wgpu.wgpuDeviceHasFeature(self.device, wgpu.WGPUFeatureName_TextureCompressionBC) != 0;
+    }
+
+    /// They are collected. True when there was no room: everything is let go,
+    /// and from now on this project's pictures are compressed and streamed.
+    pub fn ranOut(self: *AssetCache) bool {
+        self.watching = false;
+        if (!self.out_of_room) return false;
+        self.out_of_room = false;
+        log.info("the textures take more than {d} MB as their files have them: they are compressed", .{self.texture_rules.budget >> 20});
+        self.clear();
+        self.setTextures(.cook);
+        self.compressed_still = true;
+        return true;
+    }
+
+    fn checkRoom(self: *AssetCache) void {
+        if (self.watching and self.textureBytes() > self.texture_rules.budget) self.out_of_room = true;
+    }
+
+    /// How a material's pictures are loaded from now on, and whether they
+    /// start with their small levels.
+    pub fn setTextures(self: *AssetCache, mode: texture_cook.Mode) void {
+        const streams = texture_stream.available and mode != .exact;
+        self.prepare.textures = mode;
+        self.prepare.at_once = if (streams and self.texture_rules.on) 0 else texture_cook.everything;
+        self.prepare.uv_density = streams;
+    }
+
+    /// Have the levels the frame just collected asked for, before it is drawn:
+    /// a picture that is read back, or a host that loads as it goes (`all`:
+    /// then every level there is room for). True when a draw collected before
+    /// holds something out of date and the frame has to be collected again.
+    pub fn settleStreamed(self: *AssetCache, all: bool) bool {
+        const stream = self.stream orelse return false;
+        const changed = stream.settle(self.fixedBytes(), all);
+        return self.takeStreamed() or changed;
+    }
+
+    /// How the textures stand, when all of them take `held` bytes.
+    pub fn textureUse(self: *const AssetCache, held: u64) perf.TextureUse {
+        var use = perf.TextureUse{
+            .blocks = if (self.prepare.textures == .exact) .none else .bc,
+            .streaming = self.prepare.at_once != texture_cook.everything,
+            .budget_bytes = self.texture_rules.budget,
+            .held_bytes = held,
+        };
+        const stream = self.stream orelse return use;
+        const numbers = stream.numbers();
+        use.streamed = @intCast(numbers.textures);
+        use.wanted_bytes = numbers.wanted;
+        use.fixed_bytes = numbers.budget -| numbers.room;
+        use.short_bytes = numbers.short;
+        use.blurred = @intCast(numbers.blurred);
+        use.loading = @intCast(numbers.loading);
+        use.loading_bytes = numbers.loading_bytes;
+        use.raised = numbers.raised;
+        use.lowered = numbers.lowered;
+        return use;
+    }
+
+    /// What every texture takes.
+    pub fn textureBytes(self: *AssetCache) u64 {
+        const fixed = self.fixedBytes();
+        return if (self.stream) |stream| fixed + stream.numbers().held else fixed;
+    }
+
+    fn fixedBytes(self: *AssetCache) u64 {
+        const at = [2]u32{ self.loads, self.generation };
+        if (self.fixed_at) |known| if (std.mem.eql(u32, &known, &at)) return self.fixed_bytes;
+        var total: u64 = 0;
+        for (self.textureMaps()) |map| {
+            var boxes = map.valueIterator();
+            while (boxes.next()) |slot| if (slot.*) |held| {
+                if (held.stream == null) total += held.byteCount();
+            };
+        }
+        var models = self.meshes.valueIterator();
+        while (models.next()) |slot| if (slot.*) |model| {
+            for (model.textures) |*held| if (held.*) |*there| {
+                if (there.stream == null) total += there.byteCount();
+            };
+            for (model.layers) |*layers| if (layers.*) |*there| {
+                for ([_]*const ?Texture{ &there.colors, &there.numbers }) |array| {
+                    if (array.*) |*held| total += held.byteCount();
+                }
+            };
+        };
+        self.fixed_bytes = total;
+        self.fixed_at = at;
+        return total;
+    }
+
+    /// Have the stream keep `held`, which was uploaded from `arrival` and can
+    /// get its larger levels again.
+    fn adopt(self: *AssetCache, arrival: texture_stream.Arrival, held: *Texture) void {
+        if (comptime !texture_stream.available) return;
+        held.stream = self.streamed(arrival) catch |err| blk: {
+            if (arrival.chain.skipped > 0) log.warn("{s}: stays at {d} pixels ({t})", .{ arrival.key, held.side(), err });
+            break :blk null;
+        };
+    }
+
+    fn streamed(self: *AssetCache, arrival: texture_stream.Arrival) error{OutOfMemory}!?*texture_stream.Streamed {
+        const stream = self.stream orelse blk: {
+            const made = try Stream.create(self.allocator, self.device, self.queue);
+            made.setRules(self.texture_rules);
+            self.stream = made;
+            break :blk made;
+        };
+        stream.reader = self.reader;
+        try stream.setRoot(self.root);
+        return stream.adopt(arrival);
+    }
+
+    /// Whether a picture whose levels are in no file (nobody compressed it yet,
+    /// or that could not be kept) is streamed all the same, by loading it again
+    /// for those it is to have. Only where that is done beside the frame, or
+    /// where each load compresses what it needs and the frame waits for it.
+    fn streamsLoose(self: *const AssetCache) bool {
+        return texture_stream.available and (self.loader != null or self.prepare.textures == .cook) and self.prepare.at_once != texture_cook.everything;
+    }
+
+    /// Such a picture comes whole, and there may be no room for all of it: it
+    /// goes up from the level the one it replaces is to have, or else from the
+    /// largest that fits.
+    fn fit(self: *AssetCache, chain: *mip_chain.Chain, before: ?*const texture_stream.Streamed) void {
+        if (chain.built != chain.wanted) return;
+        const table = level_file.Table.sizesOf(chain);
+        const last = table.lastFirst();
+        var first: u8 = 0;
+        if (before) |record| {
+            const old = &record.rest.table;
+            if (old.width == table.width and old.height == table.height) first = @min(record.planned(), last);
+        } else {
+            const room = self.texture_rules.budget -| self.textureBytes();
+            while (first < last and table.bytesFrom(first) > room) first += 1;
+        }
+        chain.drop(self.allocator, first);
+    }
+
+    /// The pictures of a model that are in no file come all at once, and are not
+    /// loaded again one by one: they take half of what room there is, until they
+    /// are compressed and kept.
+    fn fitModel(self: *AssetCache, decoded: *decode.DecodedModel) void {
+        const room = (self.texture_rules.budget -| self.textureBytes()) / 2;
+        var side: u32 = level_file.most_side;
+        while (side > level_file.tail_side) : (side /= 2) {
+            var total: u64 = 0;
+            for ([_][]?mip_chain.Chain{ decoded.images, decoded.linear_images }) |chains| for (chains) |*slot| if (slot.*) |*chain| {
+                if (chain.rest != null) continue;
+                const table = level_file.Table.sizesOf(chain);
+                total += table.bytesFrom(table.firstWithin(side));
+            };
+            if (total <= room) break;
+        }
+        for ([_][]?mip_chain.Chain{ decoded.images, decoded.linear_images }) |chains| for (chains) |*slot| if (slot.*) |*chain| {
+            if (chain.rest != null or chain.built != chain.wanted) continue;
+            chain.drop(self.allocator, level_file.Table.sizesOf(chain).firstWithin(side));
+        };
+    }
+
+    /// Follow what the stream changed: let go of the bind groups that name a
+    /// texture it replaced, and load again what turned out spoiled. True when
+    /// there was any of that.
+    fn takeStreamed(self: *AssetCache) bool {
+        const stream = self.stream orelse return false;
+        const changed = stream.gone.count() > 0 or stream.gone_unknown;
+        if (changed) {
+            var groups = self.material_groups.iterator();
+            while (groups.next()) |entry| {
+                const stale = stream.gone_unknown or for (entry.key_ptr.views) |view| {
+                    if (stream.gone.contains(view)) break true;
+                } else false;
+                if (!stale) continue;
+                self.retire(entry.value_ptr.*);
+                self.material_groups.removeByPtr(entry.key_ptr);
+            }
+            self.views_changed +%= 1;
+            // Whoever holds one of them is not told which.
+            if (stream.gone_unknown) self.generation +%= 1;
+            stream.gone.clearRetainingCapacity();
+            stream.gone_unknown = false;
+        }
+        var again = false;
+        while (stream.again.pop()) |entry| {
+            defer self.allocator.free(entry.key);
+            if (entry.spoiled) |file| {
+                const removed = !self.prepare.read_only and cooked.remove(self.allocator, blocking_io.io(), self.root, file);
+                log.warn("{s}: what was kept of it is spoiled; {s}", .{ entry.key, if (removed) "it is made again" else "the file itself is read" });
+                if (!removed) self.takeOriginal(entry.key) catch continue;
+            }
+            again = true;
+            if (self.loading == .background) _ = self.revalidate(entry.key) else self.reloadInline(entry.key);
+        }
+        return changed or again;
+    }
+
+    fn takeOriginal(self: *AssetCache, key: []const u8) error{OutOfMemory}!void {
+        const slot = try self.originals.getOrPut(self.allocator, key);
+        if (slot.found_existing) return;
+        errdefer self.originals.removeByPtr(slot.key_ptr);
+        slot.key_ptr.* = try self.allocator.dupe(u8, key);
+    }
+
+    fn reloadInline(self: *AssetCache, key: []const u8) void {
+        inline for (comptime std.enums.values(Kind)) |kind| {
+            if (self.mapFor(kind).contains(key)) self.replaceBoxed(TypeOf(kind), self.mapFor(kind), key, self.loadInline(kind, key));
+        }
+        self.generation +%= 1;
+    }
+
+    /// The longest side of what `key` holds now as `kind`: a load that takes
+    /// its place brings as much, so nothing is blurred by it.
+    fn sideHeld(self: *AssetCache, kind: Kind, key: []const u8) u32 {
+        var side: u32 = 0;
+        switch (kind) {
+            inline .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => |which| {
+                const slot = self.mapFor(which).get(key) orelse return 0;
+                if (slot) |held| side = held.side();
+            },
+            .mesh => {
+                const slot = self.meshes.get(key) orelse return 0;
+                const model = slot orelse return 0;
+                for (model.textures) |*held| if (held.*) |*there| {
+                    side = @max(side, there.side());
+                };
+            },
+            .tilemap, .material => {},
+        }
+        return side;
+    }
+
+    fn retire(self: *AssetCache, group: wgpu.WGPUBindGroup) void {
+        self.retired.append(self.allocator, group) catch wgpu.wgpuBindGroupRelease(group);
+    }
+
+    fn releaseRetired(self: *AssetCache) void {
+        for (self.retired.items) |group| wgpu.wgpuBindGroupRelease(group);
+        self.retired.clearRetainingCapacity();
+    }
+
     /// Loads queued, running or finished and not yet uploaded.
     pub fn pendingCount(self: *const AssetCache) usize {
         var total: usize = 0;
@@ -488,13 +851,35 @@ pub const AssetCache = struct {
         return total;
     }
 
-    /// True while `name` (any form) is being loaded in the background: the
-    /// frame draws a placeholder for it (a model) or its fallback (a
-    /// texture), and says nothing about it having failed.
+    /// True while `name` (any form) is being loaded in the background, or made
+    /// (`expect`): the frame draws a placeholder for it (a model) or its
+    /// fallback (a texture), and says nothing about it having failed.
     pub fn isPending(self: *const AssetCache, name: []const u8) bool {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = keyOf(&buffer, name) orelse return false;
-        return self.anyPending(key);
+        return self.anyPending(key) or self.expected.contains(key);
+    }
+
+    /// **The model file `name` is being made** (a Blender job writes it): until
+    /// `invalidate` says it changed, an entity that draws it draws the
+    /// placeholder, the size `about`, and a file that is not there is no error.
+    pub fn expect(self: *AssetCache, name: []const u8, about: gltf.Bounds) void {
+        var buffer: [asset_path.max_path_len]u8 = undefined;
+        const key = keyOf(&buffer, name) orelse return;
+        if (self.expected.getPtr(key)) |known| {
+            known.* = about;
+            return;
+        }
+        const owned = self.allocator.dupe(u8, key) catch return;
+        self.expected.put(self.allocator, owned, about) catch return self.allocator.free(owned);
+        // Measured again: it has a box now.
+        self.generation +%= 1;
+    }
+
+    fn forgetExpected(self: *AssetCache) void {
+        var keys = self.expected.keyIterator();
+        while (keys.next()) |key| self.allocator.free(key.*);
+        self.expected.clearRetainingCapacity();
     }
 
     fn anyPending(self: *const AssetCache, key: []const u8) bool {
@@ -517,6 +902,9 @@ pub const AssetCache = struct {
         self.clearMap(TileGrid, &self.tilemaps);
         self.clearMap(MaterialValue, &self.materials);
         self.clearSettings();
+        var originals = self.originals.keyIterator();
+        while (originals.next()) |key| self.allocator.free(key.*);
+        self.originals.clearRetainingCapacity();
     }
 
     fn clearSettings(self: *AssetCache) void {
@@ -540,7 +928,7 @@ pub const AssetCache = struct {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = keyOf(&buffer, name) orelse return import_settings.default;
         if (self.settings.get(key)) |cached| return cached;
-        if (self.loading == .background and self.anyPending(key)) return import_settings.default;
+        if (self.stand_in != null or (self.loading == .background and self.anyPending(key))) return import_settings.default;
         const parsed = self.loadSettings(key);
         self.putSettings(key, parsed);
         return parsed;
@@ -568,7 +956,10 @@ pub const AssetCache = struct {
 
     /// Where a synchronous load reads from: this thread's blocking `Io`.
     fn inlineSource(self: *AssetCache) decode.Source {
-        return .{ .io = blocking_io.io(), .reader = self.reader, .allocator = self.allocator, .prepare = self.prepare };
+        var prepare = self.prepare;
+        // Nothing else is done until it is there.
+        prepare.threads = std.math.lossyCast(u8, job_pool.defaultThreadCount());
+        return .{ .io = blocking_io.io(), .reader = self.reader, .allocator = self.allocator, .prepare = prepare };
     }
 
     /// The sampler a *material* use of this texture asks for. `Sprite.filter` /
@@ -604,6 +995,7 @@ pub const AssetCache = struct {
         const value = loaded orelse return null;
         if (self.allocator.create(T)) |slot| {
             slot.* = value;
+            if (T == Texture) if (slot.stream) |held| held.standAt(slot);
             return slot;
         } else |_| {
             var owned = value;
@@ -630,8 +1022,10 @@ pub const AssetCache = struct {
     /// there — a background reload landing over the asset it kept drawing.
     fn replaceBoxed(self: *AssetCache, comptime T: type, map: *Entry(T), key: []const u8, loaded: ?T) void {
         if (map.getPtr(key)) |slot| {
-            // The old value may be bound by a memoized group.
+            // The old value may be bound by a memoized group, and by whoever
+            // holds what was made of it: also where nothing had to land for it.
             self.dropMaterialGroups();
+            self.generation +%= 1;
             self.destroyBoxed(T, slot.*);
             slot.* = self.box(T, loaded);
             return;
@@ -643,18 +1037,31 @@ pub const AssetCache = struct {
         _ = self.storeBoxed(T, map, owned_key, loaded);
     }
 
-    /// Release every memoized material bind group (they reference views that may
+    /// Forget every memoized material bind group (they reference views that may
     /// be about to disappear).
     fn dropMaterialGroups(self: *AssetCache) void {
         var iter = self.material_groups.iterator();
-        while (iter.next()) |entry| wgpu.wgpuBindGroupRelease(entry.value_ptr.*);
+        while (iter.next()) |entry| self.retire(entry.value_ptr.*);
         self.material_groups.clearRetainingCapacity();
+        self.views_changed +%= 1;
     }
 
     /// The group-1 bind group for `maps` sampled through `filter`, built on
     /// first use and shared by every draw with the same maps and filter.
-    /// Null slots bind the pipeline's fallbacks.
+    /// Null slots bind the pipeline's fallbacks. Whoever asks here does not say
+    /// how near the pictures are, so every level of them is needed.
     pub fn materialGroup(self: *AssetCache, maps: texture_mod.MaterialMaps, filter: texture_mod.Filter) wgpu.WGPUBindGroup {
+        if (self.stream) |stream| if (stream.asking) {
+            for (maps.slots()) |slot| if (slot) |held| {
+                if (held.stream) |there| there.ask(0, texture_stream.unknown_cover);
+            };
+        };
+        return self.nearGroup(maps, filter);
+    }
+
+    /// `materialGroup` for a draw that says itself which levels it needs
+    /// (`gpu/world_textures.zig`).
+    pub fn nearGroup(self: *AssetCache, maps: texture_mod.MaterialMaps, filter: texture_mod.Filter) wgpu.WGPUBindGroup {
         const views = maps.views(self.material);
         var key: MaterialGroupKey = .{ .views = undefined, .filter = filter };
         for (views, 0..) |view, index| key.views[index] = @intFromPtr(view);
@@ -674,7 +1081,15 @@ pub const AssetCache = struct {
     /// reason is logged once until the entry is invalidated) — or, loading in
     /// the background, while it is on its way (`isPending`).
     pub fn mesh(self: *AssetCache, name: []const u8) ?*const MeshAsset {
+        if (self.expectedBox(name) != null) return null;
         return self.lookup(MeshAsset, .mesh, name);
+    }
+
+    fn expectedBox(self: *const AssetCache, name: []const u8) ?gltf.Bounds {
+        if (self.expected.count() == 0) return null;
+        var buffer: [asset_path.max_path_len]u8 = undefined;
+        const key = keyOf(&buffer, name) orelse return null;
+        return self.expected.get(key);
     }
 
     /// The box a mesh reference (`assets/x.glb`, `assets/x.glb#Node`) draws, in
@@ -695,9 +1110,10 @@ pub const AssetCache = struct {
         return measured;
     }
 
-    /// The last box `modelBounds` measured for `reference`, if it ever did.
+    /// The last box `modelBounds` measured for `reference`, if it ever did; for
+    /// a model being made, the box it will about fill.
     pub fn knownBounds(self: *const AssetCache, reference: []const u8) ?gltf.Bounds {
-        return self.known_bounds.get(reference);
+        return self.expectedBox(asset_path.parseRef(reference).path) orelse self.known_bounds.get(reference);
     }
 
     fn rememberBounds(self: *AssetCache, reference: []const u8, measured: gltf.Bounds) void {
@@ -738,12 +1154,17 @@ pub const AssetCache = struct {
     /// GPU's own blocks where they are made (docs/ASSETS.md → "Compressed
     /// textures"), else the same as `texture` and `linearTexture`.
     pub fn materialTexture(self: *AssetCache, name: []const u8, role: texture_cook.Role) ?*const Texture {
+        // Not what their files hold, whoever loads them.
+        if (role == .relief) return self.lookup(Texture, .relief_map, name);
+        if (role == .detail) return self.lookup(Texture, .detail_map, name);
         if (self.prepare.textures == .exact) return if (role == .color) self.texture(name) else self.linearTexture(name);
         return switch (role) {
             .color => self.lookup(Texture, .color_map, name),
             .numbers => self.lookup(Texture, .number_map, name),
+            .single => self.lookup(Texture, .single_map, name),
             // A file of its own has no array to fit into.
             .normal, .whole_normal => self.lookup(Texture, .normal_map, name),
+            .relief, .detail => unreachable,
         };
     }
 
@@ -765,7 +1186,7 @@ pub const AssetCache = struct {
     }
 
     fn mapFor(self: *AssetCache, comptime kind: Kind) switch (kind) {
-        .texture, .linear_texture, .color_map, .number_map, .normal_map => *Entry(Texture),
+        .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => *Entry(Texture),
         .mesh => *Entry(MeshAsset),
         .tilemap => *Entry(TileGrid),
         .material => *Entry(MaterialValue),
@@ -775,6 +1196,9 @@ pub const AssetCache = struct {
             .linear_texture => &self.linear_textures,
             .color_map => &self.color_maps,
             .number_map => &self.number_maps,
+            .single_map => &self.single_maps,
+            .relief_map => &self.relief_maps,
+            .detail_map => &self.detail_maps,
             .normal_map => &self.normal_maps,
             .mesh => &self.meshes,
             .tilemap => &self.tilemaps,
@@ -789,6 +1213,10 @@ pub const AssetCache = struct {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = keyOf(&buffer, name) orelse return null;
         const map = self.mapFor(kind);
+        if (T != MaterialValue) if (self.stand_in) |instead| {
+            if (map.get(key)) |known| return known;
+            return if (T == Texture) instead else null;
+        };
         if (self.pending[@backingInt(kind)].get(key)) |job| {
             if (self.loading == .synchronous) {
                 self.finish(job);
@@ -797,6 +1225,8 @@ pub const AssetCache = struct {
             return map.get(key) orelse null;
         }
         if (map.get(key)) |cached| return cached;
+        // What is collected now is not drawn (`ranOut`).
+        if (self.out_of_room) return null;
         const owned_key = self.allocator.dupe(u8, key) catch return null;
         if (self.loading == .background) {
             // A name that could never load fails now, logged once, exactly
@@ -807,13 +1237,15 @@ pub const AssetCache = struct {
                 return null;
             }
         }
-        return self.storeBoxed(T, map, owned_key, self.loadInline(kind, key));
+        const stored = self.storeBoxed(T, map, owned_key, self.loadInline(kind, key));
+        self.checkRoom();
+        return stored;
     }
 
     /// Load `key` right here (synchronous loading, or a background load that
     /// could not be queued).
     fn loadInline(self: *AssetCache, comptime kind: Kind, key: []const u8) ?switch (kind) {
-        .texture, .linear_texture, .color_map, .number_map, .normal_map => Texture,
+        .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => Texture,
         .mesh => MeshAsset,
         .tilemap => TileGrid,
         .material => MaterialValue,
@@ -821,13 +1253,14 @@ pub const AssetCache = struct {
         if (!precheck(kind, key)) return null;
         const absolute = self.absolutePath(key) orelse return null;
         defer self.allocator.free(absolute);
-        const source = self.inlineSource();
+        var source = self.inlineSource();
+        source.prepare.original = self.originals.contains(key);
         switch (kind) {
-            .texture, .linear_texture, .color_map, .number_map, .normal_map => {
+            .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => {
                 const settings = self.settingsFor(key);
                 var decoded = kind.decodeAs(source, key, absolute, settings) orelse return null;
                 defer decoded.deinit(self.allocator);
-                return self.uploadTexture(key, &decoded);
+                return self.uploadTexture(kind, key, &decoded);
             },
             .mesh => {
                 const settings = self.settingsFor(key);
@@ -855,7 +1288,7 @@ pub const AssetCache = struct {
     /// a valid grid or it is not.
     fn precheck(kind: Kind, key: []const u8) bool {
         switch (kind) {
-            .texture, .linear_texture, .color_map, .number_map, .normal_map => if (asset_path.kindOf(key) != .picture) {
+            .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => if (asset_path.kindOf(key) != .picture) {
                 log.err("{s}: not a texture file (expected " ++ picture.extensions_text ++ ")", .{key});
                 return false;
             },
@@ -872,21 +1305,35 @@ pub const AssetCache = struct {
         return true;
     }
 
-    fn uploadTexture(self: *AssetCache, key: []const u8, decoded: *const decode.DecodedTexture) Texture {
+    fn uploadTexture(self: *AssetCache, kind: Kind, key: []const u8, decoded: *decode.DecodedTexture) Texture {
         const space = texture_mod.ColorSpace.fromEncoding(decoded.encoding);
-        const uploaded = Texture.fromChain(self.device, self.queue, &decoded.chain, space);
-        self.loads += 1;
+        const chain = &decoded.chain;
+        const old: ?*const Texture = switch (kind) {
+            inline .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => |which| self.mapFor(which).get(key) orelse null,
+            .mesh, .tilemap, .material => unreachable,
+        };
+        const before = if (old) |there| there.stream else null;
+        const loose = decoded.uncooked and self.streamsLoose();
+        if (loose) self.fit(chain, before);
+        var uploaded = Texture.fromChain(self.device, self.queue, chain, space);
+        if (loose or chain.rest != null) self.adopt(.{ .key = key, .chain = chain, .before = before }, &uploaded);
+        self.noteLoad(key);
         log.info("{s}: texture {d}x{d} ({s}, {d} mip level(s), {s})", .{ key, uploaded.width, uploaded.height, @tagName(space), uploaded.mip_levels, @tagName(uploaded.coding) });
         return uploaded;
     }
 
-    fn noteTilemap(self: *AssetCache, key: []const u8, grid: *const TileGrid) void {
+    fn noteLoad(self: *AssetCache, key: []const u8) void {
         self.loads += 1;
+        self.newest = .ofFile(key);
+    }
+
+    fn noteTilemap(self: *AssetCache, key: []const u8, grid: *const TileGrid) void {
+        self.noteLoad(key);
         log.info("{s}: tilemap {d}x{d}", .{ key, grid.width, grid.height });
     }
 
     fn noteMaterial(self: *AssetCache, key: []const u8) void {
-        self.loads += 1;
+        self.noteLoad(key);
         log.info("{s}: material", .{key});
     }
 
@@ -903,6 +1350,8 @@ pub const AssetCache = struct {
         var decoded = parsed;
         errdefer decoded.deinit(self.allocator);
         const model = &decoded.model;
+        if (decoded.uncooked and (self.cooks or self.prepare.textures == .cook) and self.streamsLoose()) self.fitModel(&decoded);
+        const old: []const ?Texture = if (self.meshes.get(key) orelse null) |there| there.textures else &.{};
         const buffers = try self.allocator.alloc(forward.MeshBuffer, model.primitives.len);
         errdefer self.allocator.free(buffers);
         const layers = try self.allocator.alloc(?LayerTextures, decoded.layers.len);
@@ -910,6 +1359,8 @@ pub const AssetCache = struct {
         const textures = try self.allocator.alloc(?Texture, model.images.len * 2);
         for (buffers, model.primitives) |*buffer, *primitive| {
             buffer.* = forward.uploadMeshTo(self.device, &primitive.mesh);
+            buffer.uv_density = primitive.uv_density;
+            if (primitive.skin_vertices != null) buffer.rest_box = culling.boxOfVertices(primitive.mesh.vertices);
             // Skinned animation (docs/RENDERING.md → "Animation"): the second
             // vertex buffer `gpu/world_renderer.zig` binds alongside the mesh's
             // own when this primitive's entity carries an `Animator`.
@@ -936,10 +1387,14 @@ pub const AssetCache = struct {
         }
         var texture_count: usize = 0;
         for ([2][]?mip_chain.Chain{ decoded.images, decoded.linear_images }, [2]texture_mod.ColorSpace{ .srgb, .linear }, 0..) |chains, space, half| {
-            for (textures[half * chains.len ..][0..chains.len], chains) |*slot, chain| {
+            for (textures[half * chains.len ..][0..chains.len], chains, half * chains.len..) |*slot, chain, at| {
                 slot.* = null;
                 const pixels = chain orelse continue;
                 slot.* = Texture.fromChain(self.device, self.queue, &pixels, space);
+                const held = &slot.*.?;
+                const before = if (at < old.len) if (old[at]) |*there| there.stream else null else null;
+                if (pixels.rest != null) self.adopt(.{ .key = key, .chain = &pixels, .before = before }, held);
+                if (held.stream) |there| there.standAt(held);
                 texture_count += 1;
             }
         }
@@ -949,7 +1404,7 @@ pub const AssetCache = struct {
         }
         // The chains are on the GPU now; the model itself lives on.
         decoded.freeImages(self.allocator);
-        self.loads += 1;
+        self.noteLoad(key);
         log.info("{s}: {d} primitives, {d} triangles, {d} textures", .{ key, model.primitives.len, model.triangleCount(), texture_count });
         return .{ .model = decoded.model, .buffers = buffers, .textures = textures, .layers = layers };
     }
@@ -976,6 +1431,8 @@ pub const AssetCache = struct {
         };
         var ready = false;
         defer if (!ready) job.destroy();
+        job.prepare.at_once = @max(job.prepare.at_once, self.sideHeld(kind, key));
+        job.prepare.original = self.originals.contains(key);
         job.key = self.allocator.dupe(u8, key) catch return false;
         job.absolute = self.absolutePathQuiet(key) orelse return false;
         if (kind.readsSettings() and (known == null and !self.settings.contains(key))) {
@@ -1022,7 +1479,7 @@ pub const AssetCache = struct {
 
     fn TypeOf(comptime kind: Kind) type {
         return switch (kind) {
-            .texture, .linear_texture, .color_map, .number_map, .normal_map => Texture,
+            .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => Texture,
             .mesh => MeshAsset,
             .tilemap => TileGrid,
             .material => MaterialValue,
@@ -1071,12 +1528,14 @@ pub const AssetCache = struct {
         defer job.destroy();
         if (job.sidecar_absolute.len > 0) self.putSettings(job.key, job.settings);
         const key = job.key;
+        // What nobody can keep is not made either.
+        const kept = !job.prepare.original;
         switch (job.kind) {
-            inline .texture, .linear_texture, .color_map, .number_map, .normal_map => |kind| {
+            inline .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => |kind| {
                 var uploaded: ?Texture = null;
                 if (job.result.texture) |*decoded| {
-                    uploaded = self.uploadTexture(key, decoded);
-                    if (decoded.uncooked) self.cook(kind, key);
+                    uploaded = self.uploadTexture(kind, key, decoded);
+                    if (decoded.uncooked and kept) self.cook(kind, key, decoded.chain.skipped > 0);
                 }
                 self.replaceBoxed(Texture, self.mapFor(kind), key, uploaded);
             },
@@ -1084,7 +1543,7 @@ pub const AssetCache = struct {
                 var uploaded: ?MeshAsset = null;
                 if (job.result.mesh) |decoded| {
                     job.result = .none;
-                    if (decoded.uncooked) self.cook(.mesh, key);
+                    if (decoded.uncooked and kept) self.cook(.mesh, key, false);
                     uploaded = self.uploadModel(key, decoded) catch |err| blk: {
                         log.err("{s}: not loaded ({s})", .{ key, @errorName(err) });
                         break :blk null;
@@ -1127,7 +1586,11 @@ pub const AssetCache = struct {
             return;
         }
         self.generation +%= 1;
+        // It is there now, or will not come: read as any other file.
+        if (self.expected.fetchRemove(key)) |removed| self.allocator.free(removed.key);
         if (self.cooker) |cooker| cooker.forget(key);
+        // It may be another picture now, of which nothing is spoiled.
+        if (self.originals.fetchRemove(key)) |gone| self.allocator.free(gone.key);
         if (self.loading == .background) {
             self.invalidateInBackground(key);
             return;

@@ -7,6 +7,7 @@ const world_snapshot = @import("world_snapshot.zig");
 const component_meta = @import("component_meta.zig");
 const component_registry = @import("component_registry.zig");
 const digest = @import("../harness/digest.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const World = world_mod.World;
 const WorldSnapshot = world_snapshot.WorldSnapshot;
@@ -119,6 +120,53 @@ fn expectApprox(expected: f32, actual: f32) !void {
     try std.testing.expectApproxEqAbs(expected, actual, 1e-6);
 }
 
+test "room made for a capture is all the memory it takes, and where there is none the world stays as it was" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const source = &fixture.world;
+    // A run of free ids, ids far apart, and enough of everything to need more
+    // than the smallest arrays.
+    var made: [48]u32 = undefined;
+    for (&made, 0..) |*entity, index| {
+        entity.* = try source.createEntity();
+        try source.setComponent(entity.*, Position, .{ .x = @floatFromInt(index) });
+        if (index > 0) try source.setParent(entity.*, made[index - 1]);
+        if (index % 2 == 0) try source.setComponent(entity.*, Hidden, .{ .counter = index });
+    }
+    for (made[8..28]) |entity| source.destroyEntity(entity);
+    try source.createEntityWithId(1_000_000);
+    try source.setName(1_000_000, "Far");
+    var snapshot = try WorldSnapshot.capture(allocator, source);
+    defer snapshot.deinit(allocator);
+    const captured = fixture.digestOf();
+
+    // One request more is granted each time, until there is room.
+    var granted: usize = 0;
+    while (true) : (granted += 1) {
+        var memory = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
+        var world = World.init(memory.allocator());
+        defer world.deinit();
+        const here = try world.createNamedEntity("Here");
+        try world.setComponent(here, Position, .{ .x = 7, .y = 8 });
+        const before = digest.worldDigest(&world, &fixture.registry);
+        memory.resize_fail_index = memory.resize_index;
+        memory.fail_index = memory.alloc_index + granted;
+        snapshot.makeRoom(&world) catch |err| {
+            try expectEqual(error.OutOfMemory, err);
+            try expectEqual(before, digest.worldDigest(&world, &fixture.registry));
+            try std.testing.expectEqualStrings("Here", world.getName(here).?);
+            continue;
+        };
+        try expectEqual(before, digest.worldDigest(&world, &fixture.registry));
+        memory.fail_index = memory.alloc_index;
+        try snapshot.restore(&world);
+        try expectEqual(captured, digest.worldDigest(&world, &fixture.registry));
+        try expectEqual(source.entities.freeCount(), world.entities.freeCount());
+        break;
+    }
+    try expect(granted > 10);
+}
+
 test "bytes that are not a capture, or a capture cut short, are refused and leave the world cleared" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -134,4 +182,51 @@ test "bytes that are not a capture, or a capture cut short, are refused and leav
     // The good one still restores after all that.
     try snapshot.restore(&fixture.world);
     try expectEqual(@as(usize, 3), fixture.world.entityCount());
+    // Nobody is cleared for asking first.
+    try expectError(error.Malformed, cut.makeRoom(&fixture.world));
+    try expectError(error.Malformed, (WorldSnapshot{ .bytes = wrong }).makeRoom(&fixture.world));
+    try expectEqual(@as(usize, 3), fixture.world.entityCount());
+}
+
+test "after a restore an id that another entity had since is a new one, and every other is who it was" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const stays = try world.createEntity();
+    const lost = try world.createEntity();
+    const gone = try world.createEntity();
+    // Past the flat ids, in a page of its own.
+    const far = 20_000;
+    try world.createEntityWithId(far);
+    var snapshot = try WorldSnapshot.capture(allocator, &world);
+    defer snapshot.deinit(allocator);
+
+    // Two ids change hands and a third is free, and somebody looks at the world.
+    for ([_]u32{ lost, far }) |entity| {
+        world.destroyEntity(entity);
+        try world.createEntityWithId(entity);
+    }
+    world.destroyEntity(gone);
+    const looked = world.write_revision;
+    try snapshot.restore(&world);
+    try expectEqual(@as(usize, 4), world.entityCount());
+    // What follows an entity by its id has the other one's sound and place there.
+    try expect(world.bornAfter(lost, looked));
+    try expect(world.bornAfter(far, looked));
+    // Nobody else ever had these: whoever knows them still does.
+    try expect(!world.bornAfter(stays, looked));
+    try expect(!world.bornAfter(gone, looked));
+    // Whoever looks from here on knows all four, over a rollback that changes nothing too.
+    const settled = world.write_revision;
+    var again = try WorldSnapshot.capture(allocator, &world);
+    defer again.deinit(allocator);
+    try again.restore(&world);
+    for ([_]u32{ stays, lost, gone, far }) |entity| try expect(!world.bornAfter(entity, settled));
+
+    // In another world everybody is new, on ids it handed out before and on others.
+    var other = World.init(allocator);
+    defer other.deinit();
+    _ = try other.createEntity();
+    const other_looked = other.write_revision;
+    try snapshot.restore(&other);
+    for ([_]u32{ stays, lost, gone, far }) |entity| try expect(other.bornAfter(entity, other_looked));
 }

@@ -27,12 +27,14 @@ src/
 ├── test_reachability_tests.zig   in `test:all` only: every `*_tests.zig` under src/ must be in the test binary (a file no test root names compiles nothing)
 ├── math/               vec.zig (`math.Vec`, `math.Mat`), transform.zig (`Transform`), euler.zig — zmath underneath
 ├── ecs/                world.zig (`World`), sparse_set.zig, erased_store.zig (`ErasedStore`), component_meta.zig + component_registry.zig (the Component
-│                       Registry), field_access.zig, world_snapshot.zig — "The ECS and the Component Registry" below
+│                       Registry), field_access.zig, world_snapshot.zig, viewer.zig (how the person watching has it: shake, flash,
+│                       text size; never saved or sent) — "The ECS and the Component Registry" below;
+│                       world_journal.zig (what one action changed in a world, and how to put it back) over entity_ref.zig (an entity by its id and its birth)
 ├── components/         one file per built-in component (`fields` + `meta`, registered in `registerBuiltins()`); behaviours.zig, event_bus.zig and
 │                       reactions.zig + reaction_columns.zig are the tick's behaviour phase ("The tick order" below)
 ├── scene/              serialization.zig (scene JSON from the registry), prefab.zig, scene_set.zig, smooth_motion.zig, hierarchy.zig,
 │                       world_matrices.zig, entity_remap.zig; camera/ light/ mesh/
-├── environment/        the `Environment`'s sky (docs/RENDERING.md -> "Environment"): sky.zig, ibl.zig (IBL maps built on the CPU), atmosphere.zig, presets.zig
+├── environment/        the `Environment`'s sky (docs/RENDERING.md -> "Environment"): sky.zig, ibl.zig (IBL maps built on the CPU), atmosphere.zig, presets.zig; weather.zig and wind.zig, the `Weather`'s rules, moved in the tick; plant_wind.zig, how far that wind leans what grows; daylight.zig, whether the sun is up: `dawn`, `dusk` and `NightLight`; clouds.zig, which clouds stand in the sky; downfall.zig, what falls out of it
 ├── shaders/            every WGSL shader the gpu/ passes build (pbr, shadow_pass, postprocess, post_effects, outline, custom_material, crowd_*, …)
 ├── procgen/planet.zig  the procedural worlds: graph.zig (a .gen.json of noise/combine/curve/warp/erosion/
 │                       caves/biome nodes: reader with `check` diagnostics, evaluator — f32 + integer hashing only), field.zig (a Planet or a
@@ -56,7 +58,10 @@ src/
 │                       publish, packages), re-exported; api/tool_table.zig defines `tools`, joining the nine api/tools_*.zig row runs in order
 │                       (tool_table_tests.zig holds the order)
 ├── agent/              the coding-agent CLIs: api.zig (`AgentHost`, `api.Capabilities`), claude.zig, codex.zig, gemini.zig
-│                       (adapters; Gemini's parts are gemini_acp.zig, gemini_policy.zig and gemini_bridge.zig), stream.zig, discover.zig, models.zig, turn_usage.zig, codex_hook.zig + codex_trust.zig,
+│                       (adapters; Gemini's parts are gemini_acp.zig, gemini_policy.zig and gemini_bridge.zig; antigravity.zig and
+│                       antigravity_acp.zig fill acp_cli.zig's table of what Google's two do their own way on that one host;
+│                       project_file.zig tells both whether a file is the game's own),
+│                       stream.zig, discover.zig, models.zig, turn_usage.zig, codex_hook.zig + codex_trust.zig,
 │                       probe_main.zig (`zig build agent-probe`), fixtures/ (captured real turns)
 ├── history/            the history beyond undo (docs/HISTORY.md): history.zig, git.zig, change_summary.zig (core, pure), scene_diff.zig, slug.zig
 ├── cli/                args.zig (pure parser, help from `api.tools`), commands.zig (`run`/`execute`: dispatch), `<area>_commands.zig`
@@ -72,22 +77,25 @@ src/
 │                       reactions/import/widgets.zig. A test asks `ownsSourceFile` / `isOwnSource`, never a file name (docs/TESTING.md)
 ├── image/              dependency-free codecs: png.zig (encoder/decoder: screenshots, textures), jpeg.zig (decoder), picture.zig (either, by its bytes: what a texture goes through), hdr.zig
 ├── assets/             gltf.zig (glTF 2.0 / GLB loader, core), asset_path.zig, fixtures.zig; import.zig + import_settings.zig + material_file.zig + usage.zig (bringing outside files in — docs/ASSETS.md); import_kit.zig + zip_reader.zig + credits.zig (core: a kit — many files, a folder or a ZIP read safely from memory — in one call, and `credits.json`/`CREDITS.md`, where each asset came from and on what terms — docs/ASSETS.md -> "Importing a kit", "Credits and licences"); texture.zig + cache.zig (GPU, owned by the WorldRenderer); decode.zig + loader.zig + mip_chain.zig (core: loading OFF the frame — the preview and `zigame run` load in the background with placeholders, every readback/test/bench/replay/web build synchronously; docs/ASSETS.md -> "Loading in the background"); tilemap_chunks.zig (core: a map past 256x256 cells, up to 4096x4096, streams only the chunks the camera sees, pixel-equal to a whole build — docs/RENDERING.md -> "Streaming big tile maps")
-├── gpu/                forward pipeline; world_renderer.zig (World → pipeline, shared by preview + screenshots: the state, `render` and the re-exports; its parts are world_camera, world_materials, world_visibility, world_lighting, world_terrain, world_instances, world_particles, world_sprites and world_skinning); headless.zig (no-surface device, readback); hud.zig + hud_dvui.zig (the Label overlay AND the screens, drawn by every host on one second encoder; docs/HUD.md, docs/UI.md); overlay_pipeline.zig (the editor's gizmo lines/triangles, drawn after post-processing, null for every non-editor host); surface_format.zig + surface_present.zig (the swapchain in a format the surface offers, and the present pass to any other — docs/RENDERING.md → "The swapchain"); culling.zig + occlusion.zig + transparency.zig (frustum culling, the `Occluder` buffer, emitters sorted among translucent meshes — pure, core tier); decal_pipeline.zig + reflection_probes.zig (the `Decal` pass onto the opaque depth; `ReflectionProbe` captures, prefiltered on the GPU, bound as a group-0 variant) — docs/RENDERING.md → "Culling" … "Reflection probes"; Phase 22: the style buffer (`gpu_types.StyleParams`, group 0 binding 14) the toon and face-shaded surfaces read, `ForwardPipeline.renderOutlines` + shaders/outline.wgsl (inverted hulls), `buildCustomPipelines` + shaders/custom_material.wgsl (D38's WGSL materials, compiled under an error scope), post_effects' edge/paint/god-ray passes and the composite's LUT/pixelate/posterize/halftone/CRT/speed-line/impact stages — docs/RENDERING.md → "Toon shading" … "Capture"
+├── gpu/                forward pipeline; world_renderer.zig (World → pipeline, shared by preview + screenshots: the state, `render` and the re-exports; its parts are world_camera, world_materials, world_visibility, world_lighting, world_terrain, world_instances, world_particles, world_sprites, world_skinning, world_kept, world_hiding and world_air); headless.zig (no-surface device, readback); hud.zig + hud_dvui.zig (the Label overlay AND the screens, drawn by every host on one second encoder; docs/HUD.md, docs/UI.md); overlay_pipeline.zig (the editor's gizmo lines/triangles, drawn after post-processing, null for every non-editor host); surface_format.zig + surface_present.zig (the swapchain in a format the surface offers, and the present pass to any other — docs/RENDERING.md → "The swapchain"); culling.zig + occlusion.zig + transparency.zig (frustum culling, the `Occluder` buffer, emitters sorted among translucent meshes — pure, core tier); kept_draws.zig + kept_gather.zig + kept_growth.zig (what did not change since the last frame, on the CPU and on the GPU) and occluder_choice.zig + depth_pyramid.zig + kept_hide.zig (what hides what) — docs/RENDERING.md → "Kept draws", "What hides what"; decal_pipeline.zig + reflection_probes.zig (the `Decal` pass onto the opaque depth; `ReflectionProbe` captures, prefiltered on the GPU, bound as a group-0 variant) — docs/RENDERING.md → "Culling" … "Reflection probes"; Phase 22: the style buffer (`gpu_types.StyleParams`, group 0 binding 14) the toon and face-shaded surfaces read, `ForwardPipeline.renderOutlines` + shaders/outline.wgsl (inverted hulls), `buildCustomPipelines` + shaders/custom_material.wgsl (D38's WGSL materials, compiled under an error scope), post_effects' edge/paint/god-ray passes and the composite's LUT/pixelate/posterize/halftone/CRT/speed-line/impact stages — docs/RENDERING.md → "Toon shading" … "Capture"
 ├── project/            project.json manifest, loader, validation, embedded templates, the agent files (agent_files.zig: the guide as a stamped block + the merge that keeps a person's text; agent_recipes.zig: the recipe per feature, from the engine's own descriptions)
 ├── scripting/          Lua 5.4 runtime (one sandboxed state per World), registry-generated bindings, timers/events/input; docs/SCRIPTING.md
 ├── native/             a project's `src/` in Zig (docs/PROJECT_FORMAT.md -> "Native code"): sdk.zig (the project's API AND the
 │                       C ABI, one file), compiler.zig (the pinned Zig, found and run; content-hash cache in .zigame/native/),
 │                       module.zig (descriptors checked and copied), native.zig (`Native`: build, load, register, tick, swap),
-│                       guard.c (the setjmp panic guard), library.zig (LoadLibraryW / std.DynLib); example/root.zig is `Wobble`
+│                       guard.c (the setjmp panic guard), library.zig (LoadLibraryW / std.DynLib); example/root.zig is `Wobble`,
+│                       example/old_names/ a project with a `Team` of its own from before the engine had one
 ├── blender/            the art pipeline (docs/ASSETS.md -> "The art pipeline"; core tier, every Blender run behind a seam
 │                       a test fakes): discover.zig (PATH, Program Files, Steam, zigame's tools folder, the version), install.zig (the pinned
 │                       LTS from blender.org, SHA-256 against blender.org's own list, into the per-user tools folder, never PATH), addon.zig
 │                       (zigame's add-on written into Blender's user scripts), scripts.zig + scripts/ (the embedded Python: the shared lib,
 │                       the headless runner, the add-on with its loopback socket, the three checks, the pipeline stages), bridge.zig (a job
 │                       folder run headless with --disable-autoexec, or in the connected window), report.zig (the JSON between the markers),
-│                       art.zig (art/*.blend -> assets/ twins). The ops are ops/blender_ops.zig + art_ops.zig; the card editor/blender_card.zig
+│                       art.zig (art/*.blend -> assets/ twins). The ops are ops/blender_ops.zig + art_ops.zig; the jobs side by side
+│                       ops/blender_background.zig (blender_wait.zig: which call waits for which); the cards editor/blender_card.zig + blender_jobs_card.zig
 ├── physics/            PhysicsWorld over Jolt (vendor/zphysics) + the Box2D seam; RigidBody/Collider live in components/; docs/PHYSICS.md.
-│                       Joint (jolt_joints/box2d_joints), Buoyancy (water.zig), Vehicle (jolt_vehicles/box2d_vehicles),
+│                       Joint (jolt_joints/box2d_joints), Buoyancy (water.zig), Vehicle (jolt_vehicles/box2d_vehicles), going back a few
+│                       ticks for a rollback match (world.zig `save`/`goBack`, jolt_hold.zig, util/state_block.zig),
 │                       ragdoll.zig (a humanoid of jointed primitives), all in BOTH engines; jolt_glue.zig declares zigame's own
 │                       C glue (vendor/zphysics/libs/JoltC/JoltPhysicsC_Zigame.cpp) by hand, flat f32/u32 structs, size-checked at init.
 │                       The kit (docs/PHYSICS.md -> "The physics kit"): state.zig (`PhysicsWorld.saveState`/`restoreState`,
@@ -120,6 +128,8 @@ src/
 │                       models on the GPU) over shaders/crowd_*.wgsl; assets/vat.zig (a skinned glTF's clips baked to vertex animation, core tier);
 │                       crowd/render_tests.zig + gpu/gate25b_tests.zig (the draw gate: 250,000 simulated + 1,000,000 drawn at 1080p)
 ├── audio/              AudioEngine over miniaudio (vendor/miniaudio); AudioSource/AudioListener live in components/; host_mode.zig: a window host (`zigame run`, a packaged game, the editor, `zigame sound`) opens the sound device, everything headless and every test build none, ZIGAME_AUDIO=none mutes a run; nodes.zig: zigame's own miniaudio nodes (per-bus meters behind `get_buses`' rms/peak, the ReverbZone room, the AudioOcclusion low-pass fed by a physics ray the Session hands over as `AudioEngine.occluder`); docs/AUDIO.md
+├── cues/               cue_file.zig (the `cues/<name>.cue.json` format: an effect, a sound and an animation under one name; docs/PROJECT_FORMAT.md -> "Cues").
+│                       ops/cue_ops.zig plays one, net/cues.zig sends it
 ├── sound_design/       sounds and music the ENGINE makes (core tier, pure, browser-clean; docs/AUDIO.md -> "Making sounds and music"): synth.zig
 │                       (oscillators, the SVF filter, the scale, SplitMix64, a polynomial sine and power of two — never libm, so a recipe is the
 │                       same bytes everywhere), sfx.zig (sfxr-style sound effects: 18 presets, a seed, every parameter), music.zig (the composer:
@@ -127,7 +137,7 @@ src/
 │                       <file>.recipe.json sidecar), wave_file.zig (16-bit WAVE), analysis.zig (peak, rms, length, pitch, onsets, chroma);
 │                       golden_tests.zig pins every preset and a track of every mood to ONE digest `zig build web-test` reproduces in wasm32 —
 │                       a synth, preset or mood change moves it: re-pin it in the same commit
-├── debug_draw/         the debug draw (core tier): toggles.zig (the thirteen layers), pen.zig (camera + strokes),
+├── debug_draw/         the debug draw (core tier): toggles.zig (the layers), pen.zig (camera + strokes),
 │                       builder.zig (colliders/triggers/probes/frustum/ranges/waypoints/contacts, a crowd's flow field → overlay lines);
 │                       drawn by the gizmo's overlay pass (`gpu/overlay_batch.zig` is its wgpu-free batch)
 ├── fuzz/               the fuzz harness over every reader of a stranger's file (core tier; docs/TESTING.md -> "Fuzzing"):
@@ -137,21 +147,27 @@ src/
 ├── harness/            the testing + debugging harness (core tier): state digest, event ring, injected input,
 │                       .replay files, per-system frame timings, NaN/watchdog guards, golden pixels,
 │                       the `tests/*.lua` runner, the perf monitor (perf.zig: the overlay's frames, the
-│                       budget line and its one warning per sustained breach), the pacing line (pacing.zig: how
+│                       budget line and its one warning per sustained breach), the frame report (frame_report.zig:
+│                       why a game is slow, in words), the pacing line (pacing.zig: how
 │                       evenly a window host's frames reach the screen), the machine a bench
 │                       baseline was recorded on (machine.zig; bench.judge decides if it answers here); docs/TESTING.md
 ├── runtime/            action_map.zig (the project's input map: named actions -> keys, mouse, gamepad), input_map.zig (the raw input every host feeds to scripts), sdl_keys.zig (keyboard + the process's controllers), standalone.zig (`zigame run`: the game window), frame_clock.zig (the window hosts' clock: the compositor's jitter filtered — docs/RENDERING.md -> "Smooth motion")
+│                       and the players' side of it (docs/CONTROLS.md): player_settings.zig + player_options.zig (one player's own controls and
+│                       options, a file beside the saves), action_context.zig, action_extras.zig, action_memory.zig and action_shape.zig (contexts,
+│                       holds and combos, curves), one_hand.zig, control_rows.zig + control_listen.zig (what the controls page lists and waits for),
+│                       button_names.zig, rumble_patterns.zig, trigger_feel.zig, pad_light.zig, gyro.zig, color_vision.zig, subtitles.zig, voice.zig
 ├── ui/                 SCREENS and widgets (docs/UI.md): the theme + its three presets, the
 │                       strings table, the bindings, the pure layout pass, the focus walk, the
 │                       stack of shown screens, and those rectangles through the editor's layout
-│                       lint. Core tier and pure — only the PAINTING needs a device
+│                       lint; the player's settings page, the picture for a button in a text, the
+│                       subtitles' box. Core tier and pure — only the PAINTING needs a device
 ├── packages/           shared behaviours (docs/PROJECT_FORMAT.md -> "Packages"): package.json, the content hash, project.json's
 │                       `packages` entries, the git fetch (through util/git_process.zig), laying a package down, verify, the packages this
 │                       engine carries (builtin/: the templates' coins, camera and pickups) and the behaviour list the drawer offers
 ├── save/               saved games (docs/PROJECT_FORMAT.md -> "Saves"): the deterministic JSON format over `Variables` + `Persist` entities, and where a slot lives (the project, or the per-user data directory for a packaged game);
 │                       progress.zig is the PLAYER's progress.json beside them (levels completed, bests, options — "Levels and progression")
-├── net/                networking (docs/NETWORKING.md; core tier, a clock the caller advances): transport.zig (one datagram interface: sim_network.zig — latency/jitter/loss/duplication/reordering/bandwidth from one seed, a loopback at zero — and udp.zig over std.Io.net with a reader thread), channel.zig (unreliable + reliable-ordered messages, acks, resends, the game identity in every header; fuzz target net_packet), session.zig (host/join, peer ids and player slots, pings with a tick estimate, timeouts, the host's relay), input_frame.zig (a player's tick as 24 bytes of the map's actions), input_wire.zig (the input message, lockstep's and rollback's: acks + the frames a link lacks, run-length coded; fuzz target net_packet), input_links.zig (what both models share of it: each peer's acks, the message a link is owed, the host re-encoding per client, the frame store), lockstep.zig + rollback.zig (two of the models; lockstep's tick rate is project.json's net.tick_rate), state_sync.zig + state_sync_host.zig + state_sync_client.zig (the third, host-authoritative, Phase 26: snapshots by priority, interpolation, the own player predicted; over replication.zig — what a `Replicated` sends, from the registry's descriptors — and quantize.zig), state_snapshot.zig (the Session's simulation state as bytes: ecs/world_snapshot.zig + scripting/snapshot.zig), driver.zig (one peer's frame loop, shared), sim_harness.zig (N Sessions on one project through the simulated network: `net_simulate` and the gate), live.zig (`zigame net host`/`join` on a Session over UDP); test_project.zig is the physics-free two-player game the tests make, state_sync_test_project.zig the physics one; gate21_tests.zig and gate26_tests.zig (Knockabout) are the gates; bandwidth_tests.zig (lockstep, Swarmfall) and rollback_bandwidth_tests.zig (rollback, Afterimage and four peers) hold the bytes a second under ceilings
-├── util/               blocking_io.zig (the one blocking std.Io), log.zig (the project logger: err is not counted in test builds), crash_report.zig (the opt-in, local crash report the binary's panic handler writes — docs/PRIVACY.md),
+├── net/                networking (docs/NETWORKING.md; core tier, a clock the caller advances): transport.zig (one datagram interface: sim_network.zig — latency/jitter/loss/duplication/reordering/bandwidth from one seed, a loopback at zero — and udp.zig over std.Io.net with a reader thread), channel.zig (unreliable + reliable-ordered messages, acks, resends, the game identity in every header; fuzz target net_packet), session.zig (host/join, peer ids and player slots, pings with a tick estimate, timeouts, the host's relay), input_frame.zig (a player's tick as 24 bytes of the map's actions), input_wire.zig (the input message, lockstep's and rollback's: acks + the frames a link lacks, run-length coded; fuzz target net_packet), input_links.zig (what both models share of it: each peer's acks, the message a link is owed, the host re-encoding per client, the frame store), lockstep.zig + rollback.zig (two of the models; lockstep's tick rate is project.json's net.tick_rate), state_sync.zig + state_sync_host.zig + state_sync_client.zig (the third, host-authoritative, Phase 26: snapshots by priority, interpolation, the own player predicted; over replication.zig — what a `Replicated` sends, from the registry's descriptors — and quantize.zig), state_snapshot.zig (the Session's simulation state as bytes: ecs/world_snapshot.zig + scripting/snapshot.zig + the physics' own save, docs/PHYSICS.md -> "Going back a few ticks"), what state sync is made of besides: actions.zig + client_actions.zig + host_actions.zig + shelf.zig + done_once.zig (what a player does starts at once, the host confirms or refuses it, and what a rule does already is done once), cues.zig + host_cues.zig + client_cues.zig (what is only seen and heard), roster.zig + description.zig + host_roster.zig + client_roster.zig (what appears and what goes), relevance.zig + rooms.zig + sight.zig + sight_turns.zig + told_view.zig (who is told), lag_comp.zig + judge.zig + pose_shapes.zig + shot_log.zig (a hit judged where it was seen), driver.zig (one peer's frame loop, shared), sim_harness.zig (N Sessions on one project through the simulated network: `net_simulate` and the gate), live.zig (`zigame net host`/`join` on a Session over UDP); arena/ is a small networked game to copy, test_project.zig the physics-free two-player game the tests make, state_sync_test_project.zig the physics one; gate21_tests.zig and gate26_tests.zig (Knockabout) are the gates; bandwidth_tests.zig (lockstep, Swarmfall) and rollback_bandwidth_tests.zig (rollback, Afterimage and four peers) hold the bytes a second under ceilings
+├── util/               blocking_io.zig (the one blocking std.Io), log.zig (the project logger: err is not counted in test builds), crash_report.zig (the opt-in, local crash report the binary's panic handler writes — docs/PRIVACY.md), tied_child.zig (a program that ends when zigame does, killed or not: an older zigame that plays a recording),
 │                       jobs.zig (the deterministic job system, docs/SCALE.md: partitions by index, outputs per partition, reductions folded by the caller in index order — the same rows on 1 or 8 threads; the caller alone on a single-threaded build)
 ├── web/                the browser game (docs/WEB.md): game_host.zig (`web.Host`: one project driven a frame at a time), keys.zig + pads.zig (the page's keys and Standard Gamepad in the engine's names); host.zig is the wasm32-wasi module root (the `zigame_web_*` exports), NOT part of core — `core.web` is
 ├── schema/             JSON Schema export generated from the Component Registry
@@ -163,8 +179,8 @@ src/
 │                       linux), launcher.zig, update.zig, signing.zig, runtimes.zig + runtimes/ (the pin), workflow.zig, the publish_*.zig steps,
 │                       butler_install.zig, authenticode.zig, pe_subsystem.zig, rename_running.zig, web.zig + web_archive.zig (`build --web`),
 │                       notices.zig (THIRD_PARTY_NOTICES.md and zigame-LICENSE.txt beside every package)
-├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
-└── editor/             the shell: chat | preview panes over the Session, theme tokens, settings; gizmo.zig (pure drag/hit maths), shortcuts.zig (the one key table the handler and the F1 sheet share), context.zig (the shared Selection, the direct-edit captions, the play-mode edit log); asset_drop.zig + assets_sheet.zig + import_card.zig + asset_thumbs.zig (the drop target, `/assets` and the sidecar card — docs/ASSETS.md); reactions_editor.zig + input_sheet.zig + settings_sheet.zig (the row editor in the property grid, `/input` and `/settings` —); prefab_card.zig + prefabs_sheet.zig (the prefab card in the drawer and `/prefabs` with its drag-out —); tour.zig + prompt_chips.zig (the first hour: the five-tooltip tour over both panes, remembered as `tour_done` in `editor.json`, `/tour` and the F1 sheet reopen it, `ZIGAME_TOUR=0|1`; the project's `prompts.json` as chips in the empty chat that FILL the composer and never send —); appearance.zig + contrast_audit.zig (the interface size and high-contrast theme, and the audit that measures every text a frame draws —); keyboard_focus.zig (F6 between panels, the keyboard handed back when a panel closes, the focus ring every stop gets)
+├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), system_voice.zig (the machine's own voice, for menus read aloud), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
+└── editor/             the shell: chat | preview panes over the Session, theme tokens, settings; gizmo.zig (pure drag/hit maths), shortcuts.zig (the one key table the handler and the F1 sheet share), context.zig (the shared Selection, the direct-edit captions, the play-mode edit log); asset_drop.zig + assets_sheet.zig + import_card.zig + asset_thumbs.zig (the drop target, `/assets` and the sidecar card — docs/ASSETS.md); reactions_editor.zig + input_sheet.zig + settings_sheet.zig (the row editor in the property grid, `/input` and `/settings` —); prefab_card.zig + prefabs_sheet.zig (the prefab card in the drawer and `/prefabs` with its drag-out —); features_sheet.zig + feature_door.zig + feature_find.zig + feature_needs.zig + help_menu.zig (`/features`, what zigame can do, from `project/features.zig`: its rows, the place each opens, the search, what this computer has for it, and the help button that leads there); tips.zig + tip_line.zig + whats_new.zig (one offer at the right moment, once, and what came with an update); tour.zig + tour_steps.zig + tour_place.zig + prompt_chips.zig (the first hour: the tour over both panes, its steps as rows of data and where a bubble goes, remembered as `tour_done` in `editor.json`, `/tour`, the help button and the F1 sheet open it, `ZIGAME_TOUR=0|1`; the project's `prompts.json` as chips in the empty chat that FILL the composer and never send —); appearance.zig + contrast_audit.zig (the interface size and high-contrast theme, and the audit that measures every text a frame draws —); keyboard_focus.zig (F6 between panels, the keyboard handed back when a panel closes, the focus ring every stop gets)
 game/game.zig           starter game template (override with -Dgame=<path>)
 web/                    the browser build's JS: zigame-webgpu.js (the engine's wgpu* calls over WebGPU) + wgpu-layout.js (generated); src/web/wgpu.zig is the wasm32 `wgpu` module it implements — docs/WEB.md -> "The WebGPU bridge";
                         index.html + zigame.js (the page runtime `zigame build --web` ships: GPU, game.tar or a project's files into memory over its own WASI, saves in localStorage, input, one frame per animation frame),
@@ -180,12 +196,14 @@ tools/                  zig + zig.cmd (run the pinned compiler), zig_bump.sh, ve
                         test, test:all; --core for fmt, web-check, test), devmode.sh (pinned URLs <-> sibling checkouts), agent_probe.sh (the REAL
                         Claude CLI through the agent host, costs money); perf_check/ (`zig build perf-check`: the engine's perf gate over tests/perf/*.json,
                         docs/TESTING.md); agent/codex_fake_model.mjs (the REAL Codex CLI through whole turns against a scripted
-                        Responses-API model and a stand-in MCP server, scratch CODEX_HOME: no login, no paid turn);
+                        Responses-API model and a stand-in MCP server, scratch CODEX_HOME: no login, no paid turn),
+                        gemini_fake_model.mjs and antigravity_fake_model.mjs the same for Google's two;
                         web/ (Node: gen-wgpu.mjs regenerates the wasm32 wgpu module + layout table, check.mjs is the WebGPU bridge's check;
                         digest_check.mjs + play_check.mjs are the web game's checks, audio_check.mjs its sound in Chrome, gate.mjs the browser gate over the PACKAGED folder
                         (firefox_check.mjs runs it in Firefox through bidi.mjs, the WebDriver BiDi client; safari_check.mjs in Safari through webdriver.mjs, the classic
                         WebDriver client; webkit_probe.mjs asks WebKit), embed_check.mjs the same game
-                        as itch.io serves it (the ZIP on another origin, in an iframe behind "Run game"; itch_host.mjs is that shape), page-tests.mjs the page's
+                        as itch.io serves it (the ZIP on another origin, in an iframe behind "Run game"; itch_host.mjs is that shape), net_check.mjs a page in a native host's match (net_module.mjs is
+                        the page's module in one, without a browser), page-tests.mjs the page's
                         runtime under Node (stub.mjs builds src/web/stub_game.zig, the stand-in module), serve.mjs plays a project in a tab, run_wasi.mjs runs a wasm32-wasi test binary)
                         changelog/ (Zig: keeps CHANGELOG.md from the Conventional Commits, `zig build changelog`) and docs_site/ (Zig: a Markdown renderer,
                         the docs site and its link checker, `zig build docs-site`) — the release tools
@@ -240,8 +258,16 @@ defaults, `getComponentByMeta[Mut]`, `removeComponentByMeta`, `hasComponentByMet
 `componentsOf(entity)`, `entityIterator()`, `createEntityWithId`, `clear`);
 `ecs/field_access.zig` reads and writes one field through its descriptor.
 `World.write_revision` is bumped by every call that writes or hands out a mutable pointer,
-never by a read, and is unique across worlds; `World.idLimit()` is one past the highest
-alive id in O(1). Ids are recycled through a free list kept as runs, and who is alive is a
+never by a read, and is unique across worlds; the same calls note **which entity** they
+wrote, so `world.changesSince(T, revision)` names the entities whose `T` was set, handed out
+for writing or removed since a revision, and `entityChangesSince` the ones made, destroyed,
+renamed or reparented. What a refused action did is put back through the same calls
+(`ecs/world_journal.zig`), so that is named too.
+A reader keeps the revision of its last look, and there may be any
+number of readers; `.all` means "look at everything" (a cleared or restored world, a store
+handed out whole, another world's revision). The stamp sits beside the row's slot in the
+store's index (`ecs/change_stamps.zig`): two writes to note, nothing for a reader of the
+row. `World.idLimit()` is one past the highest alive id in O(1). Ids are recycled through a free list kept as runs, and who is alive is a
 flat array for the dense ids a game uses and pages of 256 ids past them
 (`ecs/entity_table.zig`): an id a file names far past the rest costs its page, never a slot
 for every id below it. ⚠ A new `World` method must join a table in `ecs/world_revision_tests.zig`
@@ -262,14 +288,15 @@ zigame                       one executable: `zigame <cmd>` CLI, `zigame editor`
 │                 (src/templates/); the engine-written agent files; file watcher   exists
 ├─ src/schema/    JSON Schema generated from the Component Registry                 exists
 ├─ src/surface/   The public surface, frozen at each release and compared         exists
-├─ src/knowhow/   the index `how_to` answers from: registry, tools, docs, shipped games  exists
+├─ src/knowhow/   the index `how_to` answers from: registry, tools, docs, shipped games,
+│                 and what zigame can do (project/features.zig, facts.zig)         exists
 ├─ src/ops/       api.zig (the contract) + Session: ONE function per operation;
 │                 mailbox proxy for worker threads                                  exists
 ├─ src/cli/       `zigame new|editor|run|check|screenshot|scene|mcp|schema` 1:1 onto ops  exists
 ├─ src/mcp/       MCP server (Streamable HTTP on 127.0.0.1) — tools/resources generated
 │                 from api.zig; `zig build mcp-stub` for interop tests               exists
 ├─ src/image/     PNG and JPEG codecs (textures, screenshots), Radiance HDR           exists
-├─ src/agent/     api.zig (the contract) + adapters: claude first, codex, gemini
+├─ src/agent/     api.zig (the contract) + adapters: claude first, codex, gemini, antigravity
 ├─ src/editor/    the shell: chat pane, preview pane, inspect drawer, first run     exists
 ├─ src/scripting/ Lua 5.4 runtime (one sandboxed state per World) + bindings generated
 │                 from the Component Registry; part of the core module, driven by
@@ -303,11 +330,20 @@ One frame of simulation is `ops.Session.tickSystems`, and the order is a contrac
 
 ```
 injected input   what `inject_input` queued is down for the whole frame
+controls         each player's keys, buttons and sticks go through their own map
+                 and are the game's ACTIONS from here on (in a match the tick's
+                 frames set them, in a replay the recording's action rows, where
+                 it has them); then what each player has in their hands, the next
+                 beat of a rumble, whose controller went, who came and who left
+                 (docs/CONTROLS.md).
+                 Before `ui`, so the screen one of these asks for is up, and has
+                 frozen the world, in the same frame
 ui               the shown SCREENS (docs/UI.md): the pause key, the focus walk, a
                  click, and the reaction rows those raise. FIRST, so a menu shown
                  by the key pressed this frame freezes the world in the same frame
                  and a button pressed this frame is not also a jump; and a screen
-                 that captures input has already muted the game's own actions
+                 that captures input has already muted the game's own actions.
+                 What is up now is then read aloud, to a player who asked for it
 movers           the bus opens; every Mover that MOVES (waypoints, oscillate,
                  rotate) moves — before physics, so the step carries a lift's
                  riders to where the lift is drawn this frame (docs/PHYSICS.md →
@@ -340,7 +376,10 @@ animation        each AnimationStates machine steps and chooses the clips; Anima
 particles        emitters simulate
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
-audio            last: every Transform is final, so a spatial sound is placed right
+subtitles        the words of the sounds that start below go up in the same frame
+audio            last: every Transform is final, so a spatial sound is placed right;
+                 after it the controllers are told what the frame made of their
+                 triggers and lights (a rumble goes out as it is asked for)
 ```
 
 The order **inside** the behaviour phase is a contract too, for three reasons:
@@ -360,7 +399,9 @@ matching `Reactions` rows of the entity the event is **about**, in registry orde
 then row order — which is what makes two runs of the same game agree on their state
 digest. Anything emitted *during* the drain (an `emit_event` row, a script's
 `zigame.emit`) is delivered at the start of the **next** frame, so a row that emits
-what it reacts to costs a frame per hop instead of hanging the tick. Every drained
+what it reacts to costs a frame per hop instead of hanging the tick. (What a player's
+action says is answered by the rows in the action, 32 hops at most, so that it can be
+taken back with it: docs/NETWORKING.md → "Predicted actions".) Every drained
 event is copied into the harness event trace and handed to the Lua bus, so
 `zigame.on`, `zigame events` and `t.events{}` all see the same events the reactions
 saw. A `load_scene` reaction leaves a request the Session performs after the frame:
@@ -419,7 +460,7 @@ talk to the same MCP server and the same files.
 ### Agent host
 
 The chat pane hosts a coding agent CLI as a child process — the user's own, not one we
-ship. Claude Code first, then the Codex and Gemini CLIs. The Claude facts below were
+ship. Claude Code first, then the Codex, Gemini and Antigravity CLIs. The Claude facts below were
 verified against the Claude Code docs on 2026-09-02; the flagged items were the risks and
 are settled at the end of this section. 
 
@@ -487,26 +528,38 @@ claude -p \
 **Three adapters:** `claude.ClaudeHost`, `codex.CodexHost` and
 `gemini.GeminiHost`, chosen by `agent.Host` (a tagged union — the MCP `approve` bridge needs
 the concrete type). They do not have the same shape, and that is the point of having more
-than one:
+than one. Google's two CLIs speak one protocol (ACP), so `GeminiHost` runs both, and a table says
+what each does its own way (`acp_cli.Cli`):
 
-| | Claude Code | Codex CLI | Gemini CLI |
-| --- | --- | --- | --- |
-| Process model | **one per session**, turns on stdin | **one per turn**: `codex app-server` (JSON-RPC on stdin and stdout), or `codex exec` in a project not trusted | one per session (`gemini --acp`, JSON-RPC on stdin and stdout) |
-| Resume | `--resume <uuid>` | `thread/resume <thread-id>` (`exec resume <thread-id>` through exec); a thread becomes the session's once Codex takes a turn in it | `session/load`, else a fresh session that says so |
-| Interrupt | in-band `control_request` | kill the turn's whole process tree, never waiting on the frame | in-band `session/cancel` |
-| Approvals | `--permission-prompt-tool` → our MCP `approve` | PermissionRequest `mcp_tool` hook → our MCP `approve`, under `--approve-for-me`, trusted via `codex app-server hooks/list`; the allowlist is the server's `default_tools_approval_mode = "approve"` with the tools that still ask named as `auto`, so the command line does not grow with the tools it approves | `session/request_permission` to the host, which calls our MCP `approve` itself; what asks is the editor's own policy file |
-| MCP config | `--mcp-config` JSON on the argv | `-c mcp_servers.zigame.url=…` per invocation | in `session/new` |
-| Tool prefix | `mcp__zigame__` | `zigame__` | `zigame__` |
-| Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only: `thread/tokenUsage/updated`, its `last` counted once per new `total` (`turn.completed.usage` through exec) | tokens only |
-| Read-only turn (Explain) | `set_permission_mode` → `plan`, back after the `result` | that turn in `--sandbox read-only` | `session/set_mode` → `plan`, back before the next turn |
-| Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card; a CLI started with every prompt skipped does not ask the bridge, so the `PreToolUse` hook refuses its own file and shell tools (`Hooks.turn_gate`) | not offered (`plan_turns = false`) | not offered |
-| Models (the picker) | family aliases → `--model` | `debug models --bundled` catalog → `-m` | the CLI's default only |
+| | Claude Code | Codex CLI | Gemini CLI | Antigravity CLI |
+| --- | --- | --- | --- | --- |
+| Process model | **one per session**, turns on stdin | **one per turn**: `codex app-server` (JSON-RPC on stdin and stdout), or `codex exec` in a project not trusted | one per session (`gemini --acp`, JSON-RPC on stdin and stdout) | one per session (`agy acp`, the same) |
+| Resume | `--resume <uuid>` | `thread/resume <thread-id>` (`exec resume <thread-id>` through exec); a thread becomes the session's once Codex takes a turn in it | `session/load`, else a fresh session that says so | `session/resume`, else the same |
+| Interrupt | in-band `control_request` | kill the turn's whole process tree, never waiting on the frame | in-band `session/cancel` | in-band `session/cancel` |
+| Approvals | `--permission-prompt-tool` → our MCP `approve` | PermissionRequest `mcp_tool` hook → our MCP `approve`, under `--approve-for-me`, trusted via `codex app-server hooks/list`; the allowlist is the server's `default_tools_approval_mode = "approve"` with the tools that still ask named as `auto`, so the command line does not grow with the tools it approves | `session/request_permission` to the host, which calls our MCP `approve` itself; what asks is the editor's own policy file | the same request, with the call's exact arguments; what asks is the CLI's mode `default`, set before the first message and again whenever the CLI leaves it |
+| MCP config | `--mcp-config` JSON on the argv | `-c mcp_servers.zigame.url=…` per invocation | in `session/new` | in `session/new`, under a name of the project's own: a server the person called `zigame` would answer instead |
+| Tool prefix | `mcp__zigame__` | `zigame__` | `zigame__` | `mcp__zigame__` |
+| Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only: `thread/tokenUsage/updated`, its `last` counted once per new `total` (`turn.completed.usage` through exec) | tokens only | tokens only |
+| Read-only turn (Explain) | `set_permission_mode` → `plan`, back after the `result` | that turn in `--sandbox read-only` | `session/set_mode` → `plan`, back before the next turn | the host refuses all but reads (the CLI's own `plan` writes files) |
+| Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card; a CLI started with every prompt skipped does not ask the bridge, so the `PreToolUse` hook refuses its own file and shell tools (`Hooks.turn_gate`) | not offered (`plan_turns = false`) | not offered | not offered |
+| Models (the picker) | family aliases → `--model` | `debug models --bundled` catalog → `-m` | the CLI's default only | the session's list, each with its levels → `session/set_config_option` |
+
+Antigravity CLI goes on without being asked when a command it left running ends. The host shows that
+as a turn of its own, which ends by silence, since the CLI marks no end (`quiet_after_words_ms`).
+A refused call, though, ends its whole turn, and its model hears no reason: the host sends the same
+turn on with the reason (`GeminiHost.sendOn`), five times in a row at most while nothing else runs.
+It asks about a command, but not about what it types into one that is running (`manage_task`), a web
+search or a note in its own folder. The chat shows them all. What the person always denies ends the
+turn, as typing does in a read-only one (`ranUnasked`); a note changes nothing of theirs and ends none.
 
 Every host writes its child's stdin through `agent/stdin_writer.zig`: a thread per child writes in
 order, and the frame only queues (a pipe holds 4 KiB on Windows). Every host runs its child in a
 process group (POSIX) or a job object (Windows) of its own and kills it whole, never waiting on the
 frame (`agent/process_tree.zig`). On Windows the job also ends the tree if the editor ends, even by a
-crash; a child that ends by itself leaves what it started running, as on POSIX.
+crash; a child that ends by itself leaves what it started running, as on POSIX. There an agent CLI's
+commands lead groups of their own, which a kill does not reach. So one of Google's that stays when its
+input closes gets a SIGTERM first, on which it ends them, and Antigravity CLI's command sandboxes, which
+it can leave behind on Linux, are ended before its input closes (`Cli.endHelpers`).
 
 Every one of those differences is declared in **`api.Capabilities`** (on the vtable, with
 Claude-shaped defaults) and read from the host. Nothing in `src/editor/` tests
@@ -519,7 +572,7 @@ interrupt and no approval hook each broke an assumption the editor had been maki
 `.zigame/agent.json`'s `provider` → `project.json`'s `agent.provider` (read as raw JSON;
 `project.Manifest` does not model the key) → Claude if installed → whichever CLI is. The
 recorded `provider` is what stops a resume crossing providers. The first-run card lists all
-three with their install commands, Claude first.
+four with their install commands, Claude first.
 
 **Implemented:** `src/agent/` (the trait as `api.AgentHost`, the three adapters, the Claude
 stream parser, discovery) and `src/editor/agent_session.zig` (the editor's session:
@@ -529,7 +582,8 @@ settled: the prompt tool's fields are `tool_name` / `input` /
 `tool_use_id` (snake_case) and the interrupt is the in-band `control_request`; the
 `PreToolUse` hook fallback was not needed. Codex's protocol is verified there too. **Gemini's
 was read from the published 0.73.0 package and checked with it offline**, against a scripted
-model: no turn has run on a real Google account.
+model: no turn has run with a real key or licence. Antigravity's was recorded from the published
+1.6.3 the same way; what a signed-in account may say differently is `antigravity_acp.guesses`.
 
 ### MCP server
 

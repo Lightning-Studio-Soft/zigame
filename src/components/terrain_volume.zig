@@ -33,7 +33,10 @@ pub const TerrainVolume = struct {
     /// A chunk splits while the camera is closer than this many chunk sizes.
     lod_distance: f32 = 1.5,
     /// Chunks of different levels are drawn as one surface, without a band
-    /// where they meet (docs/PROCGEN.md → "Where detail levels meet").
+    /// where they meet (docs/PROCGEN.md → "Where detail levels meet"). What
+    /// is solid, and what a script reads, is the same either way. Off here, for
+    /// the scenes that do not say; the doors that make a new one turn it on
+    /// (`procgen_ops.startNew`).
     seamless: bool = false,
     /// Set into the landscape: the height map under it is left open there, and
     /// the volume's ground in its place is the map's own until it is dug, filled
@@ -93,8 +96,8 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "resolution", .display_name = "Resolution", .field_type = .int, .min = 8.0, .max = 32.0, .tooltip = "Cells along a chunk's side (8..32)." },
     .{ .name = "detail", .display_name = "Detail", .field_type = .int, .min = 0.0, .max = 8.0, .tooltip = "Octree levels below the root (0..8); each halves the finest chunk." },
     .{ .name = "lod_distance", .display_name = "LOD Distance", .field_type = .float, .min = 0.5, .max = 8.0, .speed = 0.1, .tooltip = "A chunk splits while the camera is closer than this many chunk sizes." },
-    .{ .name = "seamless", .display_name = "Seamless", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Join chunks of different detail into one surface, with no band where they meet." },
-    .{ .name = "cuts_terrain", .display_name = "Cuts Terrain", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Set into the height-mapped Terrain under it: the ground stays the map's until it is dug, filled or carved." },
+    .{ .name = "seamless", .display_name = "Seamless", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Join chunks of different detail into one surface, with no band where they meet." },
+    .{ .name = "cuts_terrain", .display_name = "Cuts Terrain", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Set into the height-mapped Terrain under it, for a cave or a hole in a landscape: the ground stays the map's until you dig, fill or carve it." },
     .{ .name = "material", .display_name = "Material", .field_type = .string, .len_field = "material_len", .tooltip = "What a biome the graph names no material for is drawn with, as for a MeshRenderer." },
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether the ground casts shadows." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .tooltip = "Whether other objects' shadows fall on it." },
@@ -105,5 +108,5 @@ pub const fields = [_]FieldDescriptor{
 pub const meta = component_meta.describe(TerrainVolume, .{
     .name = "TerrainVolume",
     .category = "Rendering",
-    .description = "A flat, bounded, diggable ground generated from a seed and a generator graph, streamed in chunks; the level for a game that is not round.",
+    .description = "A flat box of ground to dig holes, tunnels and caves in, from a seed and a graph; `cuts_terrain` sets it into a height-mapped Terrain.",
 }, &fields);

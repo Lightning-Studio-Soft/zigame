@@ -11,6 +11,8 @@
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const input = @import("../scripting/input.zig");
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 
@@ -31,6 +33,79 @@ pub const meta = component_meta.describe(PlayerSlot, .{
     .category = "Behaviour",
     .description = "Marks the entity player N drives: the input slot its script reads and the one a network peer is assigned.",
 }, &fields);
+
+/// The player `entity` belongs to: its own `PlayerSlot`'s or its nearest
+/// ancestor's, 0 for none (the world).
+pub fn ownerOf(world: *const World, entity: Entity) u8 {
+    var current: ?Entity = entity;
+    var depth: usize = 0;
+    while (current) |at| : (depth += 1) {
+        if (depth > 64) return 0;
+        if (world.getComponent(at, PlayerSlot)) |slot| return slot.slot;
+        current = world.getParent(at);
+    }
+    return 0;
+}
+
+/// The entity player `slot` drives: of those that name it the one that walks or
+/// steers (`isDriven`) before a chest of theirs, then the oldest id; null for
+/// none.
+pub fn playerOf(world: *const World, slot: u8) ?Entity {
+    if (slot == 0) return null;
+    var found: ?Entity = null;
+    var found_driven = false;
+    for (world.entitiesWith(PlayerSlot)) |entity| {
+        const named = world.getComponent(entity, PlayerSlot) orelse continue;
+        if (named.slot != slot) continue;
+        const driven = isDriven(world, entity);
+        if (found) |best| {
+            if (found_driven != driven) {
+                if (found_driven) continue;
+            } else if (entity > best) continue;
+        }
+        found = entity;
+        found_driven = driven;
+    }
+    return found;
+}
+
+/// Whether the engine walks or steers it by somebody's keys.
+fn isDriven(world: *const World, entity: Entity) bool {
+    inline for (.{
+        @import("character_body.zig").CharacterBody,
+        @import("player_controller.zig").PlayerController,
+        @import("vehicle.zig").Vehicle,
+        @import("fighter.zig").Fighter,
+    }) |Driven| {
+        if (world.getComponent(entity, Driven) != null) return true;
+    }
+    return false;
+}
+
+/// Everything player `slot` drives: the entities that name it and all under
+/// them, in entity order from the oldest root, as many as `out` takes.
+pub fn entitiesOf(world: *const World, slot: u8, out: []Entity) []Entity {
+    var count: usize = 0;
+    if (slot == 0) return out[0..0];
+    for (world.entitiesWith(PlayerSlot)) |entity| {
+        const named = world.getComponent(entity, PlayerSlot) orelse continue;
+        if (named.slot != slot or count == out.len) continue;
+        out[count] = entity;
+        count += 1;
+    }
+    std.mem.sort(Entity, out[0..count], {}, std.sort.asc(Entity));
+    var next: usize = 0;
+    while (next < count) : (next += 1) {
+        const children = world.getChildren(out[next]) orelse continue;
+        for (children) |child| {
+            if (count == out.len) return out[0..count];
+            if (world.getComponent(child, PlayerSlot) != null) continue;
+            out[count] = child;
+            count += 1;
+        }
+    }
+    return out[0..count];
+}
 
 test {
     std.testing.refAllDecls(@This());

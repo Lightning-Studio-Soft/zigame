@@ -245,6 +245,22 @@ test "the measurer fills in the text width, and nothing does when there is none"
         .measure = layout.syntheticMeasure(),
     }, &fixture.nodes);
     try expectEqual(@as(f32, 5 * 20 * layout.synthetic_advance), (try fixture.node("Line")).text_width);
+
+    // A button drawn in the line takes a button's room, not its characters'.
+    const picture = "\u{E0A0}E\u{E0BF}";
+    var hold = components.Text{ .text_size = 20 };
+    hold.setText("Hold " ++ picture);
+    try fixture.world.setComponent(text, components.Text, hold);
+    fixture.nodes.clearRetainingCapacity();
+    try layout.layout(allocator, &fixture.world, .{
+        .width = 1920,
+        .height = 1080,
+        .theme = &fixture.theme,
+        .measure = layout.syntheticMeasure(),
+    }, &fixture.nodes);
+    const measured = (try fixture.node("Line")).text_width;
+    try std.testing.expectApproxEqAbs(20 * @import("button_run.zig").width("Hold " ++ picture, layout.synthetic_advance), measured, 0.001);
+    try expect(measured > 5 * 20 * layout.synthetic_advance and measured < 9 * 20 * layout.synthetic_advance);
 }
 
 // ─── Sibling order: the tree's, not the ids' ────────────────────────────────

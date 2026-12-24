@@ -78,6 +78,33 @@ test "the font size is a whole number of pixels" {
     try std.testing.expectEqual(@as(f32, @floatFromInt(item.size_px)), @round(@as(f32, @floatFromInt(item.size_px))));
 }
 
+test "a line that keeps itself inside slides in from every edge, its outline too; any other stays where it was" {
+    const words = [2]f32{ 200, 40 };
+    // A name tag: centred on its point, above it.
+    var tag: hud.Item = .{ .text = "Red mushroom", .x = 0, .y = 0, .align_x = 0.5, .align_y = 1, .size_px = 28, .color = .{ 1, 1, 1, 1 }, .font = "sans" };
+    for ([_]struct { point: [2]f32, off: [2]f32, on: [2]f32 }{
+        .{ .point = .{ 640, 360 }, .off = .{ 540, 320 }, .on = .{ 540, 320 } },
+        .{ .point = .{ 0, 360 }, .off = .{ -100, 320 }, .on = .{ 5, 320 } },
+        .{ .point = .{ 1280, 360 }, .off = .{ 1180, 320 }, .on = .{ 1075, 320 } },
+        .{ .point = .{ 640, 0 }, .off = .{ 540, -40 }, .on = .{ 540, 5 } },
+        .{ .point = .{ 640, 720 }, .off = .{ 540, 680 }, .on = .{ 540, 675 } },
+    }) |case| {
+        tag.x, tag.y = case.point;
+        tag.keep_inside = false;
+        try std.testing.expectEqual(case.off, hud.corner(tag, words, 5, 1280, 720));
+        tag.keep_inside = true;
+        try std.testing.expectEqual(case.on, hud.corner(tag, words, 5, 1280, 720));
+    }
+    // Wider than the picture: its start shows.
+    try std.testing.expectEqual([2]f32{ 5, 675 }, hud.corner(tag, .{ 2000, 40 }, 5, 1280, 720));
+
+    // The component's own switch reaches the item, and is off to begin with.
+    var label = labelWith("Red mushroom", .top);
+    try std.testing.expect(!hud.itemFor(&label, 1280, 720).?.keep_inside);
+    label.keep_inside = true;
+    try std.testing.expect(hud.itemFor(&label, 1280, 720).?.keep_inside);
+}
+
 test "hidden, empty and vanishingly small labels draw nothing" {
     var hidden = labelWith("x", .center);
     hidden.visible = false;
@@ -174,4 +201,64 @@ test "weight, outline and shadow reach the item, scaled like size and never belo
     try std.testing.expect(!bare.bold);
     try std.testing.expectEqual(@as(f32, 0), bare.outline);
     try std.testing.expectEqual(@as(f32, 0), bare.shadow);
+}
+
+test "larger words grow from where they are pinned, and stop at the edge of the picture" {
+    var score = labelWith("Score: 3", .top_left);
+    score.size = 28;
+    score.offset = .{ 24, 16, 0, 0 };
+    const plain = hud.itemFor(&score, 1920, 1080).?;
+    const large = hud.itemLarger(&score, 1920, 1080, 1.5).?;
+    try std.testing.expectEqual(@as(u16, 42), large.size_px);
+    // The room to the edges grows with them, so two lines under one another
+    // stay apart.
+    try std.testing.expectEqual(@as(f32, 36), large.x);
+    try std.testing.expectEqual(@as(f32, 24), large.y);
+    // Nothing asked for is nothing changed.
+    try std.testing.expectEqual(plain, hud.itemLarger(&score, 1920, 1080, 1).?);
+    try std.testing.expectEqual(plain, hud.itemLarger(&score, 1920, 1080, std.math.nan(f32)).?);
+
+    // Sixty letters at 40 px are 1440 of the 1920 there are: a third larger
+    // is all there is room for.
+    var line = labelWith("Sixty letters: a line that is nearly as wide as the picture..", .top);
+    line.size = 40;
+    line.offset = .{ 0, 20, 0, 0 };
+    const stretched = hud.itemLarger(&line, 1920, 1080, 2).?;
+    try std.testing.expect(stretched.size_px > 48 and stretched.size_px < 54);
+    // Low in the picture, from the middle: the letters grow and it stays in.
+    var low = labelWith("Press Space", .center);
+    low.size = 40;
+    low.offset = .{ 0, 400, 0, 0 };
+    const held = hud.itemLarger(&low, 1920, 1080, 2).?;
+    try std.testing.expect(held.size_px > 40 and held.y + @as(f32, @floatFromInt(held.size_px)) * 0.5 <= 1080);
+}
+
+test "a world whose viewer wants larger words has every label larger, the tags over things too" {
+    const allocator = std.testing.allocator;
+    var world = World.init(allocator);
+    defer world.deinit();
+    const camera = try world.createEntity();
+    try world.setComponent(camera, components.Transform, .{ .position = .{ 0, 0, 5, 1 } });
+    try world.setComponent(camera, components.CameraComponent, .{});
+    const pinned = try world.createEntity();
+    try world.setComponent(pinned, Label, labelWith("Lives 3", .top_left));
+    const over = try world.createEntity();
+    try world.setComponent(over, components.Transform, .{});
+    var tag = labelWith("Mira", .center);
+    tag.world = true;
+    try world.setComponent(over, Label, tag);
+    var plain: std.ArrayList(hud.Item) = .empty;
+    defer plain.deinit(allocator);
+    try hud.collect(allocator, &world, 1280, 720, &plain);
+    world.viewer.text = 1.5;
+    var large: std.ArrayList(hud.Item) = .empty;
+    defer large.deinit(allocator);
+    try hud.collect(allocator, &world, 1280, 720, &large);
+    try std.testing.expectEqual(@as(usize, 2), large.items.len);
+    for (plain.items, large.items) |before, after| {
+        const ratio = @as(f32, @floatFromInt(after.size_px)) / @as(f32, @floatFromInt(before.size_px));
+        try std.testing.expect(ratio > 1.4 and ratio < 1.6);
+    }
+    // A tag still stands on the point it names.
+    try std.testing.expectEqual(plain.items[1].x, large.items[1].x);
 }

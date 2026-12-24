@@ -5,10 +5,10 @@
 //! **Near what moves, and nowhere else.** A landscape grows a hundred thousand
 //! trees, and a few of them are ever touched. Before a step, the squares of the map
 //! (`scatter.cell_size`) with something on them that a moving body may meet are
-//! stood up, one static body each; before a ray, a cast or an overlap looks, the
-//! squares on its way. What nothing came near for a while goes again.
+//! stood up, one static body each. What nothing came near for a while goes again. A ray,
+//! a cast or an overlap is answered from the shapes alone (`ask`), and stands nothing up.
 //!
-//! **Never the camera, never the clock.** What stands follows from the ticks alone
+//! **Never the camera, never the clock.** What stands follows from the steps alone
 //! and is made in the order of the squares, on any number of threads the same: two
 //! peers, one of them drawing and the other not, hold the same bodies with the same
 //! numbers (`voxel_ground_ops.zig` says why the numbers matter).
@@ -17,8 +17,8 @@
 //!   is drawn thinner far from the eye, and stops a body there all the same.
 //! - Ground dug from under a tree takes the tree along on that tick, and whatever
 //!   slept against it wakes.
-//! - While stopped nothing is simulated: a console's ray finds what grows, and the
-//!   first tick begins with a physics world that never saw it.
+//! - While stopped nothing is simulated and nothing stands: a console's ray finds what
+//!   grows all the same.
 const std = @import("std");
 const zm = @import("zmath");
 const ops_mod = @import("ops.zig");
@@ -30,9 +30,11 @@ const window_ground = @import("../procgen/window_ground.zig");
 const planet = @import("../procgen/planet.zig");
 const physics = @import("../physics/physics.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
+const ground_place = @import("ground_place.zig");
 const log = @import("../util/log.zig").scoped(.physics);
 
 const growth = physics.growth;
+const Swath = ground_place.Swath;
 const Session = ops_mod.Session;
 const Entity = @import("api.zig").Entity;
 const Allocator = std.mem.Allocator;
@@ -43,14 +45,16 @@ const max_rules = components.terrain_scatter_mod.max_rules;
 pub const most_standing: usize = 1024;
 /// Squares one question looks at: what is wider than that meets the ground anyway.
 const most_asked: f32 = 4096;
-/// Ticks a square stands after nothing came near it, and is kept after nothing
+/// Squares a question has made at once: the nearest hit ends it.
+const made_at_once: usize = 8;
+/// Steps a square stands after nothing came near it, and is kept after nothing
 /// asked for it.
 const stands_for: u64 = 120;
 const kept_for: u64 = 600;
-/// Ticks between two looks for those.
+/// Steps between two looks for those.
 const tidied_every: u64 = 32;
-/// What reaches further than a body's own box, as for voxel ground: a wheel on its
-/// suspension, a character's step down.
+/// What reaches further than a body's own box: a wheel on its suspension, a
+/// character's step down.
 const moving_margin: f32 = 3;
 
 /// The Session's solid growth.
@@ -58,9 +62,11 @@ pub const State = struct {
     groves: std.AutoArrayHashMapUnmanaged(Entity, Grove) = .empty,
     /// What every one of them is made of, made with the first.
     forms: ?physics.GrowthForms = null,
-    /// Ticks since the physics world last held nothing.
-    ticks: u64 = 0,
+    /// Steps since the physics world last held nothing.
+    steps: u64 = 0,
     standing: usize = 0,
+    /// Squares of one grove that are kept once a question was answered, standing or not.
+    most_kept: usize = 8192,
     /// Squares made since the start: what a test counts.
     made: u64 = 0,
     warned_full: bool = false,
@@ -68,6 +74,7 @@ pub const State = struct {
     warned_forms: bool = false,
     boxes: std.ArrayList(physics.Box) = .empty,
     swaths: std.ArrayList(Swath) = .empty,
+    met: std.ArrayList(Met) = .empty,
 
     /// Before the physics world goes: the shapes are its own.
     pub fn deinit(self: *State, allocator: Allocator) void {
@@ -75,6 +82,7 @@ pub const State = struct {
         self.groves.deinit(allocator);
         self.boxes.deinit(allocator);
         self.swaths.deinit(allocator);
+        self.met.deinit(allocator);
         self.* = undefined;
     }
 
@@ -105,8 +113,7 @@ const Grove = struct {
     scale: height_map.Scale = .{ .size = 1, .height = 0 },
     /// The terrain's own scale, as its ground takes it.
     stretch: [3]f32 = .{ 1, 1, 1 },
-    position: [3]f32 = .{ 0, 0, 0 },
-    rotation: [4]f32 = .{ 0, 0, 0, 1 },
+    place: ground_place.Place = .{},
     /// Metres past its square a thing may reach sideways.
     overhang: f32 = 0,
     /// Squares along each side of the map.
@@ -117,6 +124,8 @@ const Grove = struct {
     strays: ?[]Stray = null,
     /// Where its ground was changed.
     watch: window_ground.Watch = .{},
+    /// Something that stands is not what grows there now.
+    outdated: bool = false,
 
     fn deinit(self: *Grove, allocator: Allocator) void {
         self.empty(allocator);
@@ -132,42 +141,6 @@ const Grove = struct {
         if (self.strays) |strays| allocator.free(strays);
         self.strays = null;
     }
-
-    /// A point of its own space in the world.
-    fn placeOf(self: *const Grove, point: [3]f32) [3]f32 {
-        const turned = zm.rotate(self.rotation, zm.f32x4(point[0], point[1], point[2], 0));
-        return .{ self.position[0] + turned[0], self.position[1] + turned[1], self.position[2] + turned[2] };
-    }
-
-    /// A question about the world in its own space.
-    fn swathOf(self: *const Grove, query: physics.Sweep) Swath {
-        const back = zm.conjugate(self.rotation);
-        const from = zm.rotate(back, zm.f32x4(query.from[0] - self.position[0], query.from[1] - self.position[1], query.from[2] - self.position[2], 0));
-        const along = zm.rotate(back, zm.f32x4(query.along[0], query.along[1], query.along[2], 0));
-        return .{
-            .line = .{ .from = .{ from[0], from[1], from[2] }, .along = .{ along[0], along[1], along[2] } },
-            .half = @splat(query.grow),
-        };
-    }
-
-    /// A box of the world, `margin` metres bigger every way, in its own space.
-    fn swathAbout(self: *const Grove, box: physics.Box, margin: f32) Swath {
-        var middle: [3]f32 = undefined;
-        var half: [3]f32 = undefined;
-        for (&middle, &half, box.min, box.max) |*at, *across, low, high| {
-            at.* = low + (high - low) * 0.5;
-            across.* = (high - low) * 0.5 + margin;
-        }
-        var swath = self.swathOf(.{ .from = middle });
-        swath.half = self.halfOf(zm.conjugate(self.rotation), half);
-        return swath;
-    }
-
-    /// Half of what a box takes up once it is turned.
-    fn halfOf(_: *const Grove, turn: [4]f32, half: [3]f32) [3]f32 {
-        const across = @abs(zm.rotate(turn, zm.f32x4(half[0], 0, 0, 0))) + @abs(zm.rotate(turn, zm.f32x4(0, half[1], 0, 0))) + @abs(zm.rotate(turn, zm.f32x4(0, 0, half[2], 0)));
-        return .{ across[0], across[1], across[2] };
-    }
 };
 
 /// What stands on one square of the map, in the grove's own space.
@@ -178,7 +151,10 @@ const Block = struct {
     /// Where its body stands.
     anchor: [3]f32 = .{ 0, 0, 0 },
     digest: u64 = 0,
-    /// The ticks something last asked for the square, and last came near what
+    /// What its body is made of, and takes up.
+    stood: u64 = 0,
+    stood_in: growth.Bounds = .{},
+    /// The steps at which something last asked for the square, and last came near what
     /// stands on it.
     used: u64 = 0,
     needed: u64 = 0,
@@ -202,19 +178,14 @@ const Stray = struct {
     }
 };
 
-/// Where something may be, in a grove's own space: a box about every point of a
-/// line.
-const Swath = struct {
-    line: physics.Sweep,
-    half: [3]f32,
+/// A square on the way of a question, and how far along.
+const Met = struct {
+    number: u32,
+    share: f32,
 
-    fn meets(self: Swath, bounds: growth.Bounds) bool {
-        var grown = bounds;
-        for (&grown.min, &grown.max, self.half) |*low, *high, aside| {
-            low.* -= aside;
-            high.* += aside;
-        }
-        return self.line.meets(grown.min, grown.max);
+    fn lessThan(_: void, one: Met, other: Met) bool {
+        if (one.share != other.share) return one.share < other.share;
+        return one.number < other.number;
     }
 };
 
@@ -276,6 +247,14 @@ const Squares = struct {
         return (self.row - 1) * self.across + self.column;
     }
 
+    /// The share of the line at which it comes to the square with that number, null when it
+    /// passes beside it.
+    fn enters(self: *const Squares, number: u32) ?f32 {
+        const line = physics.Sweep{ .from = .{ self.from[0], self.from[1], 0 }, .along = .{ self.along[0], self.along[1], 0 } };
+        const low = [2]f32{ @as(f32, @floatFromInt(number % self.across)) - self.half[0], @as(f32, @floatFromInt(number / self.across)) - self.half[1] };
+        return line.enters(.{ low[0], low[1], 0 }, .{ low[0] + 1 + 2 * self.half[0], low[1] + 1 + 2 * self.half[1], 0 });
+    }
+
     fn spanOf(self: *const Squares, low: f32, high: f32) struct { first: u32, end: u32 } {
         const count: f32 = @floatFromInt(self.across);
         if (!(high >= 0) or !(low < count)) return .{ .first = 0, .end = 0 };
@@ -291,8 +270,7 @@ const Soil = struct {
     masks: ?*const ground_rules.Masks,
     signature: u64,
     stretch: [3]f32,
-    position: [3]f32,
-    rotation: [4]f32,
+    place: ground_place.Place,
 
     const no_masks: [ground_rules.max_materials]?*const ground_rules.Mask = @splat(null);
 
@@ -325,9 +303,11 @@ const Soil = struct {
             .masks = masks,
             .signature = 0,
             .stretch = height_map.stretchOf(.{ scaled[0], scaled[1], scaled[2] }),
-            .position = .{ transform.position[0], transform.position[1], transform.position[2] },
-            // As the body of the terrain's own ground is turned, whatever its length.
-            .rotation = if (zm.length4(transform.rotation)[0] > 1e-6) zm.normalize4(transform.rotation) else .{ 0, 0, 0, 1 },
+            .place = .{
+                .position = .{ transform.position[0], transform.position[1], transform.position[2] },
+                // As the body of the terrain's own ground is turned, whatever its length.
+                .rotation = if (zm.length4(transform.rotation)[0] > 1e-6) zm.normalize4(transform.rotation) else .{ 0, 0, 0, 1 },
+            },
         };
         var hasher = std.hash.Wyhash.init(0x501D);
         hasher.update(std.mem.asBytes(&self.stretch));
@@ -378,62 +358,48 @@ fn outOfMemory() void {
 
 // ─── The doors ─────────────────────────────────────────────────────────────
 
-/// From the tick, once the maps and the volumes set into them are what they are on
-/// it. Answers whether anything that grows is solid: `reach` and `beforeStep` are
-/// to be called then.
+/// From the tick, once the maps and the volumes set into them are what they are on it, and
+/// while stopped once a frame: a grove for every terrain that grows something solid, where
+/// the terrain is. Answers whether there is any: `beforeStep` and `ask` are to be called
+/// then.
 pub fn tick(session: *Session) bool {
-    const state = stateOf(session);
-    const simulation = simulationOf(session) orelse return false;
-    match(session, simulation) catch outOfMemory();
-    if (state.groves.count() == 0) return false;
-    state.ticks += 1;
-    if (state.ticks % tidied_every == 0) tidy(session, simulation) catch outOfMemory();
-    return true;
-}
-
-/// While stopped, once a frame: the same question, for a console's ray.
-pub fn look(session: *Session) bool {
     const simulation = simulationOf(session) orelse return false;
     match(session, simulation) catch outOfMemory();
     return stateOf(session).groves.count() > 0;
 }
 
-/// Terrains were moved in the middle of a tick, and the physics world was made
-/// again.
-pub fn moved(session: *Session) void {
-    const simulation = simulationOf(session) orelse return;
-    match(session, simulation) catch outOfMemory();
-}
-
-/// What grows along `query`, before it looks there.
-pub fn reach(session: *Session, query: physics.Sweep) void {
-    const state = stateOf(session);
-    if (state.groves.count() == 0) return;
-    const simulation = simulationOf(session) orelse return;
-    for (state.groves.values()) |*grove| {
-        const swath = grove.swathOf(query);
-        renew(session, simulation, grove) catch return outOfMemory();
-        need(session, simulation, grove, &.{swath}) catch return outOfMemory();
+/// Show `question` what grows on its way, the nearest first.
+pub fn ask(session: *Session, question: *physics.Question) void {
+    for (stateOf(session).groves.values()) |*grove| {
+        if (!question.wants(grove.entity, true)) continue;
+        show(session, grove, question) catch outOfMemory();
+        trim(session, grove);
     }
-    // The first tick begins without them.
-    if (session.play_state == .stopped and state.standing > 0) session.procgen.ground.looked = true;
 }
 
-/// What grows where something may move in the next `dt` seconds.
+/// What grows where something may move in the next `dt` seconds stands.
 pub fn beforeStep(session: *Session, dt: f32) void {
     const state = stateOf(session);
     if (state.groves.count() == 0) return;
     const simulation = simulationOf(session) orelse return;
+    state.steps += 1;
+    standAll(session, simulation, dt) catch outOfMemory();
+}
+
+fn standAll(session: *Session, simulation: *physics.PhysicsWorld, dt: f32) Error!void {
+    const state = stateOf(session);
     const allocator = session.allocator;
     state.boxes.clearRetainingCapacity();
-    simulation.movingBoxes(allocator, dt, &state.boxes) catch return outOfMemory();
+    try simulation.movingBoxes(allocator, dt, &state.boxes);
     for (state.groves.values()) |*grove| {
-        renew(session, simulation, grove) catch return outOfMemory();
+        try follow(session, grove);
+        if (grove.outdated) try restand(session, simulation, grove);
         state.swaths.clearRetainingCapacity();
-        state.swaths.ensureTotalCapacity(allocator, state.boxes.items.len) catch return outOfMemory();
-        for (state.boxes.items) |box| state.swaths.appendAssumeCapacity(grove.swathAbout(box, moving_margin));
-        need(session, simulation, grove, state.swaths.items) catch return outOfMemory();
+        try state.swaths.ensureTotalCapacity(allocator, state.boxes.items.len);
+        for (state.boxes.items) |box| state.swaths.appendAssumeCapacity(grove.place.swathAbout(box, moving_margin));
+        try need(session, simulation, grove, state.swaths.items);
     }
+    if (state.steps % tidied_every == 0) try tidy(session, simulation);
 }
 
 /// Every body went with the physics world they were in. The shapes stay.
@@ -446,9 +412,10 @@ pub fn fell(session: *Session) void {
             block.used = 0;
             block.needed = 0;
         }
+        grove.outdated = false;
     }
     state.standing = 0;
-    state.ticks = 0;
+    state.steps = 0;
 }
 
 /// The physics world goes for good: the shapes with it.
@@ -478,7 +445,7 @@ fn match(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
         try state.groves.put(allocator, entity, .{ .entity = entity });
         added = true;
     }
-    if (added) state.groves.sort(ByEntity{ .entities = state.groves.keys() });
+    if (added) inEntityOrder(state);
     for (state.groves.values()) |*grove| {
         const soil = Soil.of(session, grove.entity) orelse continue;
         if (soil.signature != grove.signature) {
@@ -490,16 +457,30 @@ fn match(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
             grove.overhang = soil.overhang();
             grove.across = scatter.cellsAcross(soil.ground.scale);
         }
-        if (!std.meta.eql(grove.position, soil.position) or !std.meta.eql(grove.rotation, soil.rotation)) {
-            grove.position = soil.position;
-            grove.rotation = soil.rotation;
-            var blocks = grove.blocks.iterator();
-            while (blocks.next()) |entry| {
-                if (entry.value_ptr.stands) simulation.moveStaticMesh(bodyKey(grove.entity, entry.key_ptr.*), grove.placeOf(entry.value_ptr.anchor), grove.rotation);
+        if (!std.meta.eql(grove.place, soil.place)) {
+            const numbers = try standingOf(allocator, grove);
+            defer allocator.free(numbers);
+            grove.place = soil.place;
+            for (numbers) |number| {
+                const at = grove.place.toWorld(grove.blocks.getPtr(number).?.anchor);
+                simulation.moveStaticMesh(bodyKey(grove.entity, number), at, grove.place.rotation);
             }
         }
-        try renew(session, simulation, grove);
     }
+}
+
+fn inEntityOrder(state: *State) void {
+    state.groves.sort(ByEntity{ .entities = state.groves.keys() });
+}
+
+/// The squares of a grove that stand, lowest first; the caller's.
+fn standingOf(allocator: Allocator, grove: *const Grove) Error![]u32 {
+    var numbers: std.ArrayList(u32) = .empty;
+    errdefer numbers.deinit(allocator);
+    var blocks = grove.blocks.iterator();
+    while (blocks.next()) |entry| if (entry.value_ptr.stands) try numbers.append(allocator, entry.key_ptr.*);
+    std.mem.sort(u32, numbers.items, {}, std.sort.asc(u32));
+    return numbers.toOwnedSlice(allocator);
 }
 
 const ByEntity = struct {
@@ -510,9 +491,9 @@ const ByEntity = struct {
     }
 };
 
-/// The squares whose ground was changed since the last look: what stands there is
-/// what grows there now, and the rest is made again when something asks.
-fn renew(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove) Error!void {
+/// Take note of the squares whose ground was changed since the last look: they are made
+/// again when something asks for them, or before the next step when they stand.
+fn follow(session: *Session, grove: *Grove) Error!void {
     const allocator = session.allocator;
     var changed: std.ArrayList(window_ground.Square) = .empty;
     defer changed.deinit(allocator);
@@ -520,11 +501,10 @@ fn renew(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove) Er
     errdefer {
         var blocks = grove.blocks.valueIterator();
         while (blocks.next()) |block| block.stale = true;
+        grove.outdated = true;
     }
     try grove.watch.follow(allocator, &session.procgen.registry, grove.entity, grove.scale, &changed);
     if (changed.items.len == 0 or grove.blocks.count() == 0) return;
-    var again: std.ArrayList(u32) = .empty;
-    defer again.deinit(allocator);
     for (changed.items) |square| {
         var swath = Swath{ .line = .{ .from = .{ 0, 0, 0 } }, .half = .{ 0, 0, 0 } };
         for (0..2) |side| {
@@ -535,33 +515,50 @@ fn renew(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove) Er
         var squares: Squares = .of(grove, swath);
         // More than it would look at: every one there is.
         if (squares.wide) {
-            var blocks = grove.blocks.iterator();
-            while (blocks.next()) |entry| try outdate(allocator, &again, entry.key_ptr.*, entry.value_ptr);
+            var blocks = grove.blocks.valueIterator();
+            while (blocks.next()) |block| block.stale = true;
+            grove.outdated = true;
             break;
         }
-        while (squares.next()) |number| if (grove.blocks.getPtr(number)) |block| try outdate(allocator, &again, number, block);
+        while (squares.next()) |number| if (grove.blocks.getPtr(number)) |block| {
+            block.stale = true;
+            if (block.stands) grove.outdated = true;
+        };
     }
-    if (again.items.len == 0) return;
-    std.mem.sort(u32, again.items, {}, std.sort.asc(u32));
-    try make(session, simulation, grove, again.items);
-    stand(session, simulation, grove, again.items);
 }
 
-/// Mark a square as made from other ground, and list it if it stands.
-fn outdate(allocator: Allocator, again: *std.ArrayList(u32), number: u32, block: *Block) Error!void {
-    if (block.stands and !block.stale) try again.append(allocator, number);
-    block.stale = true;
+/// What stands is what grows there now, in the order of the squares.
+fn restand(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove) Error!void {
+    const allocator = session.allocator;
+    var again: std.ArrayList(u32) = .empty;
+    defer again.deinit(allocator);
+    var stale: std.ArrayList(u32) = .empty;
+    defer stale.deinit(allocator);
+    var blocks = grove.blocks.iterator();
+    while (blocks.next()) |entry| {
+        const block = entry.value_ptr;
+        if (!block.stands or (!block.stale and block.stood == block.digest)) continue;
+        try again.append(allocator, entry.key_ptr.*);
+        if (block.stale) try stale.append(allocator, entry.key_ptr.*);
+    }
+    if (stale.items.len > 0) try make(session, grove, inOrder(stale.items));
+    grove.outdated = false;
+    for (inOrder(again.items)) |number| {
+        const block = grove.blocks.getPtr(number).?;
+        if (block.stale) grove.outdated = true;
+        if (block.stale or block.stood == block.digest) continue;
+        wake(simulation, grove, block);
+        takeDown(session, simulation, grove, number, block);
+        stand(session, simulation, grove, &.{number});
+    }
 }
 
 /// Take down every square of a grove, lowest first: the physics world hands the
 /// numbers of bodies that went out again, so the order they go in counts too.
 fn clear(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove) Error!void {
-    var numbers: std.ArrayList(u32) = .empty;
-    defer numbers.deinit(session.allocator);
-    var blocks = grove.blocks.iterator();
-    while (blocks.next()) |entry| if (entry.value_ptr.stands) try numbers.append(session.allocator, entry.key_ptr.*);
-    std.mem.sort(u32, numbers.items, {}, std.sort.asc(u32));
-    for (numbers.items) |number| {
+    const numbers = try standingOf(session.allocator, grove);
+    defer session.allocator.free(numbers);
+    for (numbers) |number| {
         const block = grove.blocks.getPtr(number).?;
         wake(simulation, grove, block);
         takeDown(session, simulation, grove, number, block);
@@ -574,17 +571,10 @@ fn takeDown(session: *Session, simulation: *physics.PhysicsWorld, grove: *const 
     stateOf(session).standing -= 1;
 }
 
-/// Wake what may have leant on a square that went, or is about to be another.
+/// Wake what may have leant on the body of a square that is about to go.
 fn wake(simulation: *physics.PhysicsWorld, grove: *const Grove, block: *const Block) void {
-    var middle: [3]f32 = undefined;
-    var half: [3]f32 = undefined;
-    for (&middle, &half, block.bounds.min, block.bounds.max) |*at, *across, low, high| {
-        at.* = low + (high - low) * 0.5;
-        across.* = (high - low) * 0.5 + 0.1;
-    }
-    const at = grove.placeOf(middle);
-    const turned = grove.halfOf(grove.rotation, half);
-    simulation.wakeIn(.{ at[0] - turned[0], at[1] - turned[1], at[2] - turned[2] }, .{ at[0] + turned[0], at[1] + turned[1], at[2] + turned[2] });
+    const at = grove.place.boxToWorld(block.stood_in.min, block.stood_in.max, 0.1);
+    simulation.wakeIn(at.min, at.max);
 }
 
 /// Let go of what nothing asked for in a while.
@@ -599,7 +589,7 @@ fn tidy(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
         while (blocks.next()) |entry| {
             const block = entry.value_ptr;
             const left = if (block.stands) block.needed + stands_for else block.used + kept_for;
-            if (left < state.ticks) try idle.append(allocator, entry.key_ptr.*);
+            if (left < state.steps) try idle.append(allocator, entry.key_ptr.*);
         }
         std.mem.sort(u32, idle.items, {}, std.sort.asc(u32));
         for (idle.items) |number| {
@@ -614,6 +604,36 @@ fn tidy(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
     }
 }
 
+/// Let go of squares that do not stand once there are too many, what was asked for the
+/// longest ago first. `tidy` does so by the steps, and a menu, a console or a long loop asks
+/// without any.
+fn trim(session: *Session, grove: *Grove) void {
+    const state = stateOf(session);
+    if (grove.blocks.count() <= state.most_kept) return;
+    const Old = struct {
+        number: u32,
+        used: u64,
+
+        fn lessThan(_: void, one: @This(), other: @This()) bool {
+            if (one.used != other.used) return one.used < other.used;
+            return one.number < other.number;
+        }
+    };
+    var old: std.ArrayList(Old) = .empty;
+    defer old.deinit(session.allocator);
+    var blocks = grove.blocks.iterator();
+    while (blocks.next()) |entry| {
+        if (entry.value_ptr.stands) continue;
+        old.append(session.allocator, .{ .number = entry.key_ptr.*, .used = entry.value_ptr.used }) catch return;
+    }
+    std.mem.sortUnstable(Old, old.items, {}, Old.lessThan);
+    const gone = @min(old.items.len, grove.blocks.count() - state.most_kept * 3 / 4);
+    for (old.items[0..gone]) |one| {
+        const removed = grove.blocks.fetchRemove(one.number) orelse continue;
+        if (removed.value.mesh) |mesh| mesh.release();
+    }
+}
+
 // ─── What stands ───────────────────────────────────────────────────────────
 
 /// Have everything that grows in `swaths` stand.
@@ -625,7 +645,7 @@ fn need(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove, swa
     defer rising.deinit(allocator);
     try find(session, grove, swaths, &absent, &rising);
     if (absent.items.len > 0) {
-        try make(session, simulation, grove, inOrder(absent.items));
+        try make(session, grove, inOrder(absent.items));
         absent.clearRetainingCapacity();
         rising.clearRetainingCapacity();
         try find(session, grove, swaths, &absent, &rising);
@@ -652,24 +672,65 @@ fn find(session: *Session, grove: *Grove, swaths: []const Swath, absent: *std.Ar
     const allocator = session.allocator;
     for (swaths) |swath| {
         var squares: Squares = .of(grove, swath);
-        if (squares.wide and !state.warned_wide) {
-            state.warned_wide = true;
-            log.warn("entity {d}: what is over {d} m wide passes through what grows and meets the ground alone", .{ grove.entity, @sqrt(most_asked) * scatter.cell_size });
-        }
+        if (squares.wide) warnWide(state, grove);
         while (squares.next()) |number| {
             const block = grove.blocks.getPtr(number) orelse {
                 try absent.append(allocator, number);
                 continue;
             };
-            block.used = state.ticks;
+            block.used = state.steps;
             if (block.stale) {
                 try absent.append(allocator, number);
                 continue;
             }
-            if (block.mesh == null or !swath.meets(block.bounds)) continue;
-            block.needed = state.ticks;
+            if (block.mesh == null or !swath.meets(block.bounds.min, block.bounds.max)) continue;
+            block.needed = state.steps;
             if (!block.stands) try rising.append(allocator, number);
         }
+    }
+}
+
+fn warnWide(state: *State, grove: *const Grove) void {
+    if (!state.warned_wide) log.warn("entity {d}: what is over {d} m wide passes through what grows and meets the ground alone", .{ grove.entity, @sqrt(most_asked) * scatter.cell_size });
+    state.warned_wide = true;
+}
+
+/// Put `question` to what grows on its way: the squares it comes to first are made first,
+/// and none past what it finds.
+fn show(session: *Session, grove: *Grove, question: *physics.Question) Error!void {
+    const state = stateOf(session);
+    const allocator = session.allocator;
+    const swath = if (question.turnedBox() != null) grove.place.swathIn(question) else grove.place.swathOf(question.sweep);
+    var squares: Squares = .of(grove, swath);
+    if (squares.wide) return warnWide(state, grove);
+    try follow(session, grove);
+    state.met.clearRetainingCapacity();
+    while (squares.next()) |number| {
+        const share = squares.enters(number) orelse continue;
+        try state.met.append(allocator, .{ .number = number, .share = share });
+    }
+    std.mem.sort(Met, state.met.items, {}, Met.lessThan);
+    var absent: std.ArrayList(u32) = .empty;
+    defer absent.deinit(allocator);
+    var first: usize = 0;
+    while (first < state.met.items.len and !question.past(state.met.items[first].share)) {
+        absent.clearRetainingCapacity();
+        var end = first;
+        while (end < state.met.items.len and absent.items.len < made_at_once) : (end += 1) {
+            const block = grove.blocks.getPtr(state.met.items[end].number);
+            if (block == null or block.?.stale) try absent.append(allocator, state.met.items[end].number);
+        }
+        if (absent.items.len > 0) try make(session, grove, inOrder(absent.items));
+        for (state.met.items[first..end]) |met| {
+            if (question.past(met.share)) return;
+            const block = grove.blocks.getPtr(met.number) orelse continue;
+            block.used = state.steps;
+            const mesh = block.mesh orelse continue;
+            if (!swath.meets(block.bounds.min, block.bounds.max)) continue;
+            question.show(.{ .entity = grove.entity, .mesh = mesh, .position = grove.place.toWorld(block.anchor), .rotation = grove.place.rotation });
+            if (!question.wants(grove.entity, true)) return;
+        }
+        first = end;
     }
 }
 
@@ -681,18 +742,20 @@ fn stand(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove, nu
         const block = grove.blocks.getPtr(number) orelse continue;
         const mesh = block.mesh orelse continue;
         if (block.stands) continue;
-        const placed = if (state.standing < most_standing) simulation.setGroundMesh(bodyKey(grove.entity, number), grove.entity, mesh, grove.placeOf(block.anchor), grove.rotation) else error.TooManyBodies;
+        const placed = if (state.standing < most_standing) simulation.setGroundMesh(bodyKey(grove.entity, number), grove.entity, mesh, grove.place.toWorld(block.anchor), grove.place.rotation) else error.TooManyBodies;
         placed catch |err| {
             if (!state.warned_full) log.warn("entity {d}: not all that grows near what moves is solid ({s})", .{ grove.entity, @errorName(err) });
             state.warned_full = true;
             continue;
         };
         block.stands = true;
+        block.stood = block.digest;
+        block.stood_in = block.bounds;
         state.standing += 1;
     }
 }
 
-/// Take down `count` squares nothing needs on this tick, the longest unneeded first.
+/// Take down `count` squares nothing needs in this step, the longest unneeded first.
 fn makeRoom(session: *Session, simulation: *physics.PhysicsWorld, count: usize) void {
     const state = stateOf(session);
     const Idle = struct {
@@ -711,7 +774,7 @@ fn makeRoom(session: *Session, simulation: *physics.PhysicsWorld, count: usize) 
     for (state.groves.values(), 0..) |*grove, index| {
         var blocks = grove.blocks.iterator();
         while (blocks.next()) |entry| {
-            if (!entry.value_ptr.stands or entry.value_ptr.needed >= state.ticks) continue;
+            if (!entry.value_ptr.stands or entry.value_ptr.needed >= state.steps) continue;
             idle.append(session.allocator, .{ .grove = index, .number = entry.key_ptr.*, .needed = entry.value_ptr.needed }) catch return outOfMemory();
         }
     }
@@ -722,11 +785,121 @@ fn makeRoom(session: *Session, simulation: *physics.PhysicsWorld, count: usize) 
     }
 }
 
+// ─── Going back ────────────────────────────────────────────────────────────
+
+/// **Which squares stand, for whoever may go back to it** (`voxel_ground_ops.Marks`).
+pub const Marks = struct {
+    steps: u64 = 0,
+    groves: std.ArrayList(Marked) = .empty,
+    standing: std.ArrayList(Standing) = .empty,
+
+    const Marked = struct {
+        entity: Entity,
+        signature: u64,
+        scale: height_map.Scale,
+        stretch: [3]f32,
+        place: ground_place.Place,
+        overhang: f32,
+        across: u32,
+        /// How many of `standing` are its own.
+        squares: usize,
+    };
+    const Standing = struct { number: u32, anchor: [3]f32, stood: u64, stood_in: growth.Bounds, needed: u64 };
+
+    /// What stands, between two steps.
+    pub fn of(session: *Session) Error!Marks {
+        const state = stateOf(session);
+        const allocator = session.allocator;
+        var self = Marks{ .steps = state.steps };
+        errdefer self.deinit(allocator);
+        for (state.groves.values()) |*grove| {
+            const numbers = try standingOf(allocator, grove);
+            defer allocator.free(numbers);
+            try self.standing.ensureUnusedCapacity(allocator, numbers.len);
+            for (numbers) |number| {
+                const block = grove.blocks.getPtr(number).?;
+                self.standing.appendAssumeCapacity(.{ .number = number, .anchor = block.anchor, .stood = block.stood, .stood_in = block.stood_in, .needed = block.needed });
+            }
+            try self.groves.append(allocator, .{
+                .entity = grove.entity,
+                .signature = grove.signature,
+                .scale = grove.scale,
+                .stretch = grove.stretch,
+                .place = grove.place,
+                .overhang = grove.overhang,
+                .across = grove.across,
+                .squares = numbers.len,
+            });
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *Marks, allocator: Allocator) void {
+        self.groves.deinit(allocator);
+        self.standing.deinit(allocator);
+    }
+
+    /// What stood. The bodies are back in the physics world already.
+    pub fn putBack(self: *const Marks, session: *Session) Error!void {
+        const state = stateOf(session);
+        const allocator = session.allocator;
+        fell(session);
+        state.steps = self.steps;
+        var index = state.groves.count();
+        while (index > 0) {
+            index -= 1;
+            const grove = &state.groves.values()[index];
+            if (self.has(grove.entity)) continue;
+            grove.deinit(allocator);
+            state.groves.orderedRemoveAt(index);
+        }
+        var standing = self.standing.items;
+        for (self.groves.items) |marked| {
+            defer standing = standing[marked.squares..];
+            try putOneBack(session, &marked, standing[0..marked.squares]);
+        }
+        inEntityOrder(state);
+    }
+
+    fn has(self: *const Marks, entity: Entity) bool {
+        for (self.groves.items) |marked| if (marked.entity == entity) return true;
+        return false;
+    }
+
+    fn putOneBack(session: *Session, marked: *const Marked, standing: []const Standing) Error!void {
+        const state = stateOf(session);
+        const allocator = session.allocator;
+        const slot = try state.groves.getOrPut(allocator, marked.entity);
+        const grove = slot.value_ptr;
+        if (!slot.found_existing) grove.* = .{ .entity = marked.entity };
+        // Its squares are of other rules, or of another map.
+        if (grove.signature != marked.signature) grove.empty(allocator);
+        grove.signature = marked.signature;
+        grove.scale = marked.scale;
+        grove.stretch = marked.stretch;
+        grove.place = marked.place;
+        grove.overhang = marked.overhang;
+        grove.across = marked.across;
+        // Some may have been made anew since.
+        grove.outdated = true;
+        try grove.blocks.ensureUnusedCapacity(allocator, @intCast(standing.len));
+        for (standing) |square| {
+            const block = grove.blocks.getOrPutAssumeCapacity(square.number);
+            if (!block.found_existing) block.value_ptr.* = .{ .anchor = square.anchor, .used = state.steps, .stale = true };
+            block.value_ptr.stands = true;
+            block.value_ptr.stood = square.stood;
+            block.value_ptr.stood_in = square.stood_in;
+            block.value_ptr.needed = square.needed;
+        }
+        state.standing += standing.len;
+    }
+};
+
 // ─── Making a square ───────────────────────────────────────────────────────
 
 /// Make the squares `numbers`, each once and lowest first, as they are now: on the
-/// pool, a partition a square. One that comes out as it was keeps its body.
-fn make(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove, numbers: []const u32) Error!void {
+/// pool, a partition a square. What stands is that from the next step on (`restand`).
+fn make(session: *Session, grove: *Grove, numbers: []const u32) Error!void {
     const state = stateOf(session);
     const allocator = session.allocator;
     const soil = Soil.of(session, grove.entity) orelse return;
@@ -763,13 +936,10 @@ fn make(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove, num
         }
         const slot = grove.blocks.getOrPutAssumeCapacity(number);
         const block = slot.value_ptr;
-        if (!slot.found_existing) block.* = .{ .used = state.ticks };
+        if (!slot.found_existing) block.* = .{ .used = state.steps };
         block.stale = false;
         if (result.kept) continue;
-        if (block.stands) {
-            wake(simulation, grove, block);
-            takeDown(session, simulation, grove, number, block);
-        }
+        if (block.stands) grove.outdated = true;
         if (block.mesh) |mesh| mesh.release();
         block.mesh = result.mesh;
         block.bounds = result.bounds;

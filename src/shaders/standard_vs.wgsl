@@ -2,6 +2,11 @@
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
+    return lit_vertex(in);
+}
+
+/// A vertex where its instance puts it, for `vs_main` and whoever adds to it.
+fn lit_vertex(in: VertexIn) -> VertexOut {
     // Reconstruct model matrix from instance columns
     let model = mat4x4<f32>(
         in.model_c0,

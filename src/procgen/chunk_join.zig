@@ -33,12 +33,14 @@
 //! them whatever the level: the same points, edge for edge, as the landscape
 //! ends on around the window.
 //!
-//! **Two covers of one land** (`Cover`). What is drawn waits for the clock;
-//! what a game stands on may not, so its ground is the leaves its camera wants,
-//! joined to each other whether they are drawn yet or not. Once all are built
-//! the two are the same chunks and the same joins.
+//! **What a game stands on is none of this** (`solidOf`). What is drawn is what a
+//! camera wants and what the clock let be built. What carries a body is the finest
+//! chunks joined to each other, each made from the density and the edits alone, in a
+//! world that is not `seamless` too. Right before a camera the two are the same mesh, but
+//! for the flat ground of a cave (`chunk_thin.zig`).
 const std = @import("std");
 const mesher = @import("chunk_mesher.zig");
+const chunk_thin = @import("chunk_thin.zig");
 const chunk_world = @import("chunk_world.zig");
 const field_mod = @import("field.zig");
 
@@ -228,37 +230,6 @@ pub const Cover = struct {
         }
     };
 
-    /// The coarser chunks a join of `chunk` reads and that are not built, added to
-    /// `out`: the ones its number is made from (`placeOf`).
-    pub fn unbuilt(self: Cover, allocator: Allocator, chunk: *const Chunk, out: *std.ArrayList(ChunkKey)) Error!void {
-        const around = self.aroundOf(chunk);
-        if (isBesideCoarser(&around)) try self.unbuiltNear(allocator, chunk.key, chunk.key, out);
-    }
-
-    fn unbuiltNear(self: Cover, allocator: Allocator, key: ChunkKey, reader: ChunkKey, out: *std.ArrayList(ChunkKey)) Error!void {
-        const coarser = self.coarserNear(key, reader);
-        for (&coarser, 0..) |*beside, side| {
-            if (beside.* != .coarser or isAgain(&coarser, side)) continue;
-            if (beside.coarser.chunk == null) try out.append(allocator, beside.coarser.key);
-            try self.unbuiltNear(allocator, beside.coarser.key, reader, out);
-        }
-    }
-
-    /// The most the triangles of the chunk at `key` reach past its box: a cell
-    /// of the coarsest chunk that can be beside it.
-    pub fn reachOf(world: *const ChunkWorld, key: ChunkKey) f32 {
-        const spec = &world.field.spec;
-        if (!spec.seamless) return world.cellSize(key.level);
-        // A chunk splits within `lod_distance` of its sides and one beside it
-        // did not, so the two are at most a diagonal nearer to the camera.
-        const lod = @max(spec.lod_distance, 0.5);
-        var wider = (lod + 1.7320508) / lod;
-        var steps: u8 = 1;
-        // Counted, not a logarithm, which is another in its last bit on another machine.
-        while (wider >= 2 and steps < spec.detail) : (wider *= 0.5) steps += 1;
-        return world.cellSize(@min(key.level + steps, spec.detail));
-    }
-
     fn has(self: Cover, key: ChunkKey) bool {
         return self.tree.get(key.pack()) == .leaf;
     }
@@ -291,17 +262,8 @@ pub const Cover = struct {
     /// levels and up.
     fn neighbourOf(self: Cover, key: ChunkKey, side: usize, from: u8) Neighbour {
         const detail = self.world.field.spec.detail;
-        const across = @as(i32, 1) << @intCast(detail - key.level);
-        const at = [3]i32{
-            @as(i32, key.x) + @as(i32, @intCast(side / 9)) - 1,
-            @as(i32, key.y) + @as(i32, @intCast(side / 3 % 3)) - 1,
-            @as(i32, key.z) + @as(i32, @intCast(side % 3)) - 1,
-        };
-        if (self.world.field.spec.window) |window| {
-            const columns: i32 = @intCast(window.columns(key.level));
-            if (at[0] < 0 or at[0] >= columns or at[2] < 0 or at[2] >= columns) return .map;
-        }
-        for (at) |coordinate| if (coordinate < 0 or coordinate >= across) return .none;
+        const at = besideOf(key, side);
+        if (pastEnd(self.world, key.level, at)) |end| return end;
         var over = ChunkKey{ .level = key.level, .x = @intCast(at[0]), .y = @intCast(at[1]), .z = @intCast(at[2]) };
         if (from == key.level) if (self.tree.get(over.pack())) |node| switch (node) {
             .leaf => return .same,
@@ -315,6 +277,26 @@ pub const Cover = struct {
         return .none;
     }
 };
+
+/// Where the chunk on one side of `key` is among those of its level.
+fn besideOf(key: ChunkKey, side: usize) [3]i32 {
+    return .{
+        @as(i32, key.x) + @as(i32, @intCast(side / 9)) - 1,
+        @as(i32, key.y) + @as(i32, @intCast(side / 3 % 3)) - 1,
+        @as(i32, key.z) + @as(i32, @intCast(side % 3)) - 1,
+    };
+}
+
+/// What is there when it is past the end of the land; null inside it.
+fn pastEnd(world: *const ChunkWorld, level: u8, at: [3]i32) ?Neighbour {
+    if (world.field.spec.window) |window| {
+        const columns: i32 = @intCast(window.columns(level));
+        if (at[0] < 0 or at[0] >= columns or at[2] < 0 or at[2] >= columns) return .map;
+    }
+    const across = @as(i32, 1) << @intCast(world.field.spec.detail - level);
+    for (at) |coordinate| if (coordinate < 0 or coordinate >= across) return .none;
+    return null;
+}
 
 fn isBesideCoarser(around: *const Around) bool {
     for (around) |*neighbour| {
@@ -402,7 +384,7 @@ pub const Seams = struct {
         return .{ .world = world, .tree = &self.drawn_tree };
     }
 
-    /// What a game stands on: the leaves the last camera wanted, built or not.
+    /// The leaves the last camera wanted, built or not.
     pub fn wanted(self: *Seams, world: *const ChunkWorld) Error!Cover {
         if (self.wanted_list != world.lists) {
             self.wanted_tree.clearRetainingCapacity();
@@ -1230,8 +1212,8 @@ const Joiner = struct {
     /// drawn from anywhere.
     fn lipWidth(self: *const Joiner, window: *const Window) u32 {
         const level = self.chunk.key.level;
-        const chunk = self.world.chunkSize(level) / window.step;
-        const furthest = self.world.field.spec.lod_distance * chunk * @as(f32, if (level < window.across) 2 else 8);
+        const parent = self.world.splitReach(2 * self.world.chunkSize(level), 2 * self.world.cellSize(level));
+        const furthest = parent / window.step * @as(f32, if (level < window.across) 1 else 4);
         return @intFromFloat(std.math.clamp(@ceil(2 * furthest / height_tiles.reach_quads), 1, @as(f32, @floatFromInt(terrain_window.most_lip))));
     }
 
@@ -1257,7 +1239,7 @@ fn keptOf(chunk: *const Chunk, at: [3]u32) ?mesher.Vertex {
 
 /// The mesh of `chunk` joined to what is `around` it in `cover`, or null when
 /// that leaves it nothing. Pure over the chunks it reads, on any thread; every
-/// one of them is built (`Cover.unbuilt`).
+/// one of them is built.
 pub fn join(cover: Cover, chunk: *const Chunk, around: *const Around) Error!?ChunkMesh {
     const world = cover.world;
     const allocator = world.chunkAllocator();
@@ -1308,6 +1290,33 @@ pub fn join(cover: Cover, chunk: *const Chunk, around: *const Around) Error!?Chu
     mesh.lip = @intCast(joiner.lip.items.len * 3);
     mesh.fringe = @intCast(joiner.fringe.items.len * 3);
     return mesh;
+}
+
+/// **The ground of the finest chunk at `key`, for what stands on it**: all of it
+/// (`wholeOf`), and where the cells are as small as a cave's, few triangles where it is
+/// flat (`chunk_thin.zig`). Null where there is none. Pure over what
+/// `ChunkWorld.groundOf` is, on any thread; the caller's.
+pub fn solidOf(world: *const ChunkWorld, key: ChunkKey) Error!?ChunkMesh {
+    var mesh = try wholeOf(world, key) orelse return null;
+    errdefer mesh.deinit();
+    try chunk_thin.thin(&mesh, world.cellSize(0));
+    return mesh;
+}
+
+/// The surface of the finest chunk at `key` joined to chunks as fine on every side,
+/// whatever level any of them is drawn at and whether the world is `seamless` or not. All
+/// such chunks are one surface, with no edge between two of them and nothing twice.
+pub fn wholeOf(world: *const ChunkWorld, key: ChunkKey) Error!?ChunkMesh {
+    var ground = try world.groundOf(key) orelse return null;
+    defer ground.deinit();
+    const chunk = Chunk{ .key = key, .mesh = ground.mesh, .rim = ground.rim, .version = 0 };
+    var around: Around = @splat(.same);
+    for (&around, 0..) |*neighbour, side| {
+        if (side != mesher.own_side) neighbour.* = pastEnd(world, key.level, besideOf(key, side)) orelse .same;
+    }
+    // With nothing coarser around it, no other chunk is looked at.
+    const alone: Tree = .empty;
+    return join(.{ .world = world, .tree = &alone }, &chunk, &around);
 }
 
 test {

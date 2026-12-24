@@ -118,7 +118,7 @@ const Editor = struct {
         switch (self.agent.host) {
             .claude => |host| host.pending.cancelAll(),
             .codex => |host| host.pending.cancelAll(),
-            .gemini => {},
+            .gemini, .antigravity => {},
         }
         self.server.stop();
         self.pane.deinit();
@@ -212,7 +212,7 @@ const ApproveCall = struct {
             switch (editor.agent.host) {
                 .claude => |host| host.pending.cancelAll(),
                 .codex => |host| host.pending.cancelAll(),
-                .gemini => {},
+                .gemini, .antigravity => {},
             }
             thread.join();
         }

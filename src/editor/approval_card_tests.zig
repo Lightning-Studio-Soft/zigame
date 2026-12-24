@@ -15,7 +15,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const Harness = harness_mod.Harness;
@@ -134,8 +133,9 @@ fn longCommand() [400]u8 {
     return command;
 }
 
-test "an approval card shows the whole of a 400-character command, for Claude Code and Codex" {
-    for ([_]agent_mod.Provider{ .claude, .codex }) |provider| {
+test "an approval card shows the whole of a 400-character command, whichever CLI asks" {
+    for (agent_mod.api.offered_providers) |provider| {
+        if (!agent_mod.capabilitiesOf(provider).exact_calls) continue;
         var harness = try harness_mod.openShared(allocator, 560, 900);
         defer harness.deinit();
         const fixture = try Fixture.create(provider);
@@ -270,7 +270,7 @@ fn isFocused(harness: *Harness, fixture: *Fixture, text: []const u8) !bool {
 
 fn shoot(harness: *Harness, name: []const u8) !void {
     const folder = std.c.getenv("ZIGAME_APPROVAL_SHOTS") orelse return;
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}-{d}x{d}@{d:.2}.png", .{ std.mem.span(folder), name, harness.width, harness.height, harness.scale });
@@ -311,6 +311,7 @@ test "a long approval card scrolls inside itself to its last line, and says how 
     for (views) |view| {
         var harness = try harness_mod.openShared(allocator, view.width, view.height);
         defer harness.deinit();
+        harness.drawn = std.c.getenv("ZIGAME_APPROVAL_SHOTS") != null;
         harness.scale = view.scale;
         const fixture = try Fixture.create(.claude);
         defer fixture.destroy();
@@ -439,6 +440,7 @@ test "a short approval card is its title, its command on one line, and what Alwa
     for (views) |view| {
         var harness = try harness_mod.openShared(allocator, view.width, view.height);
         defer harness.deinit();
+        harness.drawn = std.c.getenv("ZIGAME_APPROVAL_SHOTS") != null;
         harness.scale = view.scale;
         const fixture = try Fixture.create(.claude);
         defer fixture.destroy();
@@ -459,6 +461,7 @@ test "every kind of approval card keeps the pane's layout clean" {
     for (views) |view| {
         var harness = try harness_mod.openShared(allocator, view.width, view.height);
         defer harness.deinit();
+        harness.drawn = std.c.getenv("ZIGAME_APPROVAL_SHOTS") != null;
         harness.scale = view.scale;
         {
             const fixture = try Fixture.create(.claude);

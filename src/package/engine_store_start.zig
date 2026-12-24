@@ -20,11 +20,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const root = @import("root");
+const process_tree = @import("../agent/process_tree.zig");
 const store_mod = @import("engine_store.zig");
 const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.engine);
+const child_run = @import("../util/child_run.zig");
 
 /// Set for a program `startEngine` starts: the id of the process that must
 /// not start another.
@@ -34,6 +36,13 @@ pub const launch_env = "ZIGAME_ENGINE_LAUNCH";
 pub const this_engine_env = "ZIGAME_THIS_ENGINE";
 /// The flag for one command.
 pub const this_engine_flag = "--this-engine";
+
+/// `path` as it is typed in a command that a person is told: in quotes when
+/// there is a space in it. In `arena`, or `path` itself.
+pub fn typed(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOfScalar(u8, path, ' ') == null) return path;
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{path});
+}
 
 /// Whether this program is a release: the release workflow builds with
 /// `-Drelease=true`. Any other build is a development build, which opens
@@ -154,7 +163,7 @@ pub fn note(here: Here, ours: []const u8, buffer: []u8) ?[]const u8 {
 /// same version.
 pub fn standInNote(arena: Allocator, named: []const u8, runs_on: []const u8) Allocator.Error!?[]const u8 {
     if (std.mem.eql(u8, named, runs_on)) return null;
-    return try std.fmt.allocPrint(arena, "This project names zigame {s}, whose program for this system does not start on every PC. {s} is the same version, built for all of them.", .{ named, runs_on });
+    return try std.fmt.allocPrint(arena, "This project names zigame {s}, whose program for this system does not start on every computer. {s} is the same version, built for all of them.", .{ named, runs_on });
 }
 
 /// Whether another zigame started this process to open a project: the mark
@@ -204,7 +213,8 @@ pub const Start = struct {
         /// This process becomes the engine: signals, the terminal and the
         /// exit code need no passing on.
         replace,
-        /// This process waits, and ends with the engine's exit code.
+        /// This process waits, and ends with the engine's exit code. The
+        /// engine ends with it (`spawnTied`).
         wait,
     };
 };
@@ -233,7 +243,7 @@ pub fn startEngine(start: Start) StartError!u8 {
         },
         .wait => {
             if (builtin.os.tag == .windows) _ = windows_console.SetConsoleCtrlHandler(windows_console.leaveToEngine, 1);
-            var child = std.process.spawn(start.io, .{
+            var tied = spawnTied(start.io, .{
                 .argv = argv,
                 .environ_map = &environ,
                 .create_no_window = start.hide_console,
@@ -241,7 +251,8 @@ pub fn startEngine(start: Start) StartError!u8 {
                 log.warn("{s} could not be started: {s}", .{ start.program, @errorName(err) });
                 return error.NotStarted;
             };
-            const term = child.wait(start.io) catch |err| {
+            defer tied.tree.release();
+            const term = tied.child.wait(start.io) catch |err| {
                 log.warn("{s}: {s}", .{ start.program, @errorName(err) });
                 return error.NotStarted;
             };
@@ -253,6 +264,23 @@ pub fn startEngine(start: Start) StartError!u8 {
             };
         },
     }
+}
+
+/// The engine this process waits for, on Windows in a job object of its own.
+pub const Tied = struct {
+    child: std.process.Child,
+    tree: process_tree.ProcessTree,
+};
+
+/// Start an engine that ends when this process does, killed or crashed: where
+/// this process becomes the engine there is only the one to end. What the
+/// engine starts itself, such as a browser or an updater, lives on after both,
+/// as it does there. One that cannot be tied runs all the same.
+pub fn spawnTied(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Tied {
+    var suspended = options;
+    suspended.start_suspended = process_tree.start_suspended;
+    const child = try child_run.start(io, suspended);
+    return .{ .child = child, .tree = .adoptAlone(&child, "the older zigame") };
 }
 
 /// Ctrl+C reaches every program of a console. The engine decides what it

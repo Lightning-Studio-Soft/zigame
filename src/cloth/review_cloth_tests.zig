@@ -16,6 +16,7 @@ const cloth = @import("cloth.zig");
 const ops = @import("../ops/ops.zig");
 const project_mod = @import("../project/project.zig");
 const state_snapshot = @import("../net/state_snapshot.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const garment = cloth.garment;
 const solver = cloth.solver;
@@ -253,7 +254,7 @@ test "review_cloth_c8_huge_mesh_garment_is_refused" {
 test "review_cloth_c9_out_of_memory_mid_tick_leaves_nothing_dangling" {
     var fail_at: usize = 0;
     while (fail_at < 20_000) : (fail_at += 1) {
-        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         const alloc = failing.allocator();
         var world = World.init(alloc);
         defer world.deinit();
@@ -421,8 +422,9 @@ test "review_cloth_c6_pause_keeps_the_cloth_where_it_is" {
 
 // C7: rollback neither refused nor carried a cloth: a taken-back frame kept
 // the discarded timeline's cloth, and the restored hidden `cloth.Handle`
-// brought back raw pointers to freed instances.
-test "review_cloth_c7_rollback_refuses_a_scene_with_cloth" {
+// brought back raw pointers to freed instances. A garment is each machine's
+// own now: nothing of it is saved, and no handle outlives what it names.
+test "review_cloth_c7_rollback_leaves_every_garment_on_its_own_machine" {
     if (@import("builtin").target.cpu.arch.isWasm()) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -430,13 +432,38 @@ test "review_cloth_c7_rollback_refuses_a_scene_with_cloth" {
     const session = try openSession(&tmp, alloc);
     defer session.deinit();
 
-    _ = try addSheet(&session.world, "Cape", .{ 0, 1, 0, 0 }, .{ .cols = 4, .rows = 4 });
+    const cape = try addSheet(&session.world, "Cape", .{ 0, 1, 0, 0 }, .{ .cols = 4, .rows = 4 });
+    const flag = try addSheet(&session.world, "Flag", .{ 3, 1, 0, 0 }, .{ .cols = 4, .rows = 4 });
     try session.ops().setPlayState(.playing);
     session.tick(dt);
-    var sentence: [160]u8 = undefined;
-    const refusal = state_snapshot.physicsRefusal(session, &sentence) orelse return error.ExpectedARefusal;
-    try std.testing.expect(std.mem.indexOf(u8, refusal, "Cloth") != null);
-    try std.testing.expectError(error.PhysicsInTheScene, state_snapshot.StateSnapshot.capture(alloc, session));
+    var sentence: [state_snapshot.refusal_len]u8 = undefined;
+    try std.testing.expect(state_snapshot.physicsRefusal(session, &sentence) == null);
+    try state_snapshot.begin(session);
+    const save = try state_snapshot.StateSnapshot.capture(alloc, session);
+    defer save.destroy(session);
+
+    // A guess in which the flag is lost and the garments move on.
+    session.world.destroyEntity(flag);
+    for (0..4) |_| session.tick(dt);
+    try std.testing.expect(session.cloths.instanceOf(flag) == null);
+    const where = session.cloths.instanceOf(cape).?.sim.positions[5];
+    try save.restore(session);
+    try std.testing.expectEqual(save.digest, session.stateDigest());
+    for (session.world.entitiesWith(cloth.Handle)) |entity| {
+        const handle = session.world.getComponent(entity, cloth.Handle).?;
+        try std.testing.expectEqual(session.cloths.instanceOf(entity), @as(?*cloth.Instance, handle.instance));
+    }
+
+    // Ticks that are run again leave the cape where it hangs.
+    session.resimulating = true;
+    for (0..4) |_| session.tick(dt);
+    session.resimulating = false;
+    try std.testing.expectEqual(where, session.cloths.instanceOf(cape).?.sim.positions[5]);
+    session.tick(dt);
+    try std.testing.expect(session.cloths.instanceOf(flag) != null);
+    try std.testing.expect(!std.meta.eql(where, session.cloths.instanceOf(cape).?.sim.positions[5]));
+    state_snapshot.end(session);
+    try std.testing.expect(!session.cloths.for_show);
 }
 
 test "a body's collider follows the character's animation layers" {
@@ -505,4 +532,28 @@ test "a garment that hangs on a character's skeleton follows its animation layer
     }
     try std.testing.expectApproxEqAbs(@as(f32, 0.1), reach[0], 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 0), reach[1], 1e-3);
+}
+
+/// How far along Z the middle of a hung sheet is after a second of `weather`.
+fn hungInWind(weather: ?components.Weather, share: f32) !f32 {
+    const alloc = std.testing.allocator;
+    var world = World.init(alloc);
+    defer world.deinit();
+    var cloths = system.Cloths.init(alloc, std.testing.io);
+    defer cloths.deinit();
+    const sheet = try addSheet(&world, "Flag", .{ 0, 2, 0, 0 }, .{ .cols = 8, .rows = 8, .drag = 0.1, .weather_wind = share });
+    if (weather) |one| try world.setComponent(try world.createNamedEntity("Weather"), components.Weather, one);
+    for (0..60) |_| try cloths.tick(&world, null, dt);
+    var sum: f32 = 0;
+    const positions = cloths.instanceOf(sheet).?.sim.positions;
+    for (positions) |position| sum += position[2];
+    return sum / @as(f32, @floatFromInt(positions.len));
+}
+
+test "the weather's wind blows a sheet, and one with no share of it hangs as before" {
+    // Along Z, at right angles to the sheet.
+    const windy = components.Weather{ .kind = .overcast, .wind = 12, .wind_direction = .{ 0, 0, 1, 0 } };
+    const still = try hungInWind(null, 1);
+    try std.testing.expect(try hungInWind(windy, 1) > still + 0.05);
+    try std.testing.expectEqual(still, try hungInWind(windy, 0));
 }

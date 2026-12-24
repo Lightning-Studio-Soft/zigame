@@ -21,7 +21,10 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const event_bus = @import("event_bus.zig");
 const variables = @import("variables.zig");
 const label_mod = @import("label.zig");
+const math = @import("../math/vec.zig");
 const screen_mod = @import("screen.zig");
+const input_context = @import("input_context.zig");
+const volume_mod = @import("volume.zig");
 const log = @import("../util/log.zig").scoped(.reactions);
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -37,6 +40,8 @@ pub const Bus = event_bus.Bus;
 /// The JSON key (and field name) every reaction table uses. The runner finds
 /// tables by this name, so a component opts in by spelling it.
 pub const table_name = "reactions";
+/// The row field that says what a row does.
+pub const action_field = "do";
 
 /// Longest custom event name a row filters on.
 pub const max_event_len: usize = 23;
@@ -116,7 +121,31 @@ pub const Action = enum(u8) {
     join_game = 21,
     /// Leave the live multiplayer match and return to local play.
     leave_game = 22,
+    /// Turn a context of the input map on (docs/PROJECT_FORMAT.md ->
+    /// "Contexts"): `target` is its name, `value` the player, 1 when empty and
+    /// neither entity of the event is a player's (`PlayerSlot`).
+    enter_context = 23,
+    /// Turn it off again.
+    leave_context = 24,
+    /// The light of the controller a rumble would shake: `value` is a colour,
+    /// `#ff3300`, or one that is over in a moment, `#ff3300, 0.3`; empty is
+    /// back to the player's own. `target` is unused (docs/PROJECT_FORMAT.md ->
+    /// "The light").
+    pad_light = 25,
+    /// Play a cue (docs/NETWORKING.md -> "Cues"): `target` is its name, or the
+    /// path of a sound or a prefab; `value` whom it is about: empty, this
+    /// row's entity, or `other`, whoever the event is about besides. In a
+    /// match every machine that should see it plays it.
+    cue = 26,
 };
+
+/// Whether a row that does this names a component in its `target`.
+pub fn namesComponent(action: Action) bool {
+    return switch (action) {
+        .set_field, .enable, .disable => true,
+        else => false,
+    };
+}
 
 /// Longest host/port address a `host_game` / `join_game` reaction carries.
 pub const max_net_target: usize = 63;
@@ -248,9 +277,9 @@ pub const Row = struct {
 const row_fields = [_]FieldDescriptor{
     .{ .name = "on", .display_name = "On", .field_type = .enum_field, .tooltip = "Which event runs this row: enter, exit, stay, hit, timer, death, collect, variable or custom." },
     .{ .name = "event", .display_name = "Event", .field_type = .string, .len_field = "event_len", .tooltip = "For custom, the event name to match; for variable, which variable. Empty matches any." },
-    .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, quit_game, rumble, start_level, complete_level or leave_level." },
-    .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
-    .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
+    .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, quit_game, rumble, start_level, complete_level, leave_level or cue." },
+    .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .names = .reaction_target, .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
+    .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .names = .reaction_value, .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
 };
 
 /// The row table every behaviour component declares. `Timer`, `Lifetime`,
@@ -347,6 +376,13 @@ pub const Sound = struct {
     call: *const fn (ctx: *anyopaque, clip: []const u8, volume: f32) void,
 };
 
+/// **A cue**, the way the Session plays one (`cue_ops.playRow`): by name, about
+/// an entity of the game or about nobody.
+pub const CueHook = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, name: []const u8, entity: ?Entity) void,
+};
+
 /// **A controller rumble**, the way the Session exposes one (`ops.rumble`):
 /// the row's entity — with the world it lives in, which is a SCREEN's for a
 /// Button's row — and its `value` text, which the host parses
@@ -432,6 +468,10 @@ pub const Context = struct {
     sound: ?Sound = null,
     /// Optional: shake the controller (a `rumble` row).
     rumble: ?RumbleHook = null,
+    /// Optional: its light (a `pad_light` row).
+    pad_light: ?RumbleHook = null,
+    /// Optional: play a cue (a `cue` row).
+    cue: ?CueHook = null,
     /// Optional: a `Music` track started (the trace's `audio_play` row).
     music_started: ?MusicStarted = null,
     /// Optional: which input actions are down (`Shooter`, `Switch`).
@@ -440,6 +480,8 @@ pub const Context = struct {
     watch: ?event_bus.Watch = null,
     /// Optional: what `@key` in a `Label` means.
     strings: ?Strings = null,
+    /// Optional: the button `{action:jump}` in a `Label` shows.
+    prompts: ?@import("label.zig").Prompts = null,
     /// Optional: drive a `CharacterBody` (`PlayerController`). A hook rather
     /// than an import because the simulation belongs to the physics layer and
     /// the components tier must not depend on it; a session with no physics
@@ -478,6 +520,125 @@ pub const Context = struct {
     /// in order. The host performs them after the frame.
     level_requests: [max_level_requests]LevelRequest = @splat(.{}),
     level_request_count: u8 = 0,
+    /// Optional: a state-sync match, where what a client's player does starts
+    /// as an action (docs/NETWORKING.md -> "Predicted actions"). Null: it just
+    /// happens, here.
+    actions: ?Actions = null,
+    /// Optional: a state-sync host whose project judges a player's blow where
+    /// that player saw the others (docs/NETWORKING.md -> "Fair hits"). Null:
+    /// everyone is met where they are.
+    judges: ?Judges = null,
+
+    /// What strikes, and where.
+    pub const Blow = struct {
+        /// The shot or the blade itself, which never meets itself.
+        entity: Entity,
+        /// Whose it is: who fired the shot; the blade's own entity.
+        striker: Entity,
+        box: volume_mod.Box,
+        /// The `Tag` it is for, "" for anyone.
+        tag: []const u8,
+        /// Where it comes from: what stands between is cover.
+        from: math.Vec,
+        /// A shot in flight, rather than a blade.
+        flies: bool,
+    };
+
+    pub const Judges = struct {
+        ctx: *anyopaque,
+        /// Fill `out` with who stands in the blow's box as its player saw it;
+        /// null when it is no player's, or there is nothing to look back to.
+        meet: *const fn (ctx: *anyopaque, blow: *const Blow, out: []Entity) ?usize,
+    };
+
+    /// **Whom a blow meets**: who stands in its box, where its player saw them
+    /// when the host looks back for it, else where they are. How many.
+    pub fn meet(self: *const Context, blow: *const Blow, out: []Entity) usize {
+        if (self.judges) |judges| {
+            if (judges.meet(judges.ctx, blow, out)) |count| return count;
+        }
+        return volume_mod.gather(self.world, blow.box, blow.tag, blow.entity, out);
+    }
+
+    pub const Actions = struct {
+        /// What a rule of the host's does for a client's player from their
+        /// keys and their place, and that player's own machine asks for.
+        pub const What = enum {
+            /// A `Shooter`'s shot.
+            shot,
+            /// A `Switch` pulled, once each time its key goes down.
+            pull,
+            /// A `Switch` stepped on.
+            step,
+            /// A `Collectible` taken.
+            take,
+        };
+
+        ctx: *anyopaque,
+        /// This machine is the host: its rules decide. A client's work what is
+        /// its own; what its player touches of the host's is asked for.
+        decides: bool,
+        /// Whether a client's world has `component` of `entity` only for what
+        /// the snapshots say of it: a lever's `state`, a nest's `count`.
+        shows: *const fn (ctx: *anyopaque, entity: Entity, component: []const u8) bool,
+        /// Whether what `entity`'s player does starts as an action.
+        asks: *const fn (ctx: *anyopaque, entity: Entity) bool,
+        /// Start one of `entity`'s player's; `data` is what else its handler
+        /// needs, as JSON.
+        start: *const fn (ctx: *anyopaque, name: []const u8, entity: Entity, target: Entity, data: []const u8) void,
+        /// Whether a rule here is to do `what` with `thing` now for `entity`'s
+        /// player: not when an action of theirs did the same already, or is
+        /// about to (`net/done_once.zig`).
+        is_to_do: *const fn (ctx: *anyopaque, what: What, entity: Entity, thing: Entity) bool,
+        /// It did, and `made` came of it.
+        did: *const fn (ctx: *anyopaque, what: What, entity: Entity, thing: Entity, made: ?Entity) void,
+        /// Whether the picture of a shot ends at `entity`, whose `Health` is
+        /// the host's to know.
+        lands: *const fn (ctx: *anyopaque, entity: Entity) bool,
+    };
+
+    /// Whether what `entity`'s player does starts as an action.
+    pub fn asks(self: *const Context, entity: Entity) bool {
+        const hook = self.actions orelse return false;
+        return hook.asks(hook.ctx, entity);
+    }
+
+    /// Start an action of `entity`'s player about `target`, where `asks` says
+    /// that is how it goes: `name` is an engine handler's
+    /// (`ops/action_handlers.zig`), `data` what else it needs, as JSON (160
+    /// bytes at most).
+    pub fn act(self: *const Context, name: []const u8, entity: Entity, target: Entity, data: []const u8) void {
+        const hook = self.actions orelse return;
+        hook.start(hook.ctx, name, entity, target, data);
+    }
+
+    /// **Whether a rule of this machine's is to do `what` with `thing` now**
+    /// for `entity`'s player. Always, but where a client's action may have
+    /// done it, or be about to.
+    pub fn isToDo(self: *const Context, what: Actions.What, entity: Entity, thing: Entity) bool {
+        const hook = self.actions orelse return true;
+        return hook.is_to_do(hook.ctx, what, entity, thing);
+    }
+
+    /// It did, and `made` came of it: what an action for the same finds.
+    pub fn did(self: *const Context, what: Actions.What, entity: Entity, thing: Entity, made: ?Entity) void {
+        const hook = self.actions orelse return;
+        hook.did(hook.ctx, what, entity, thing, made);
+    }
+
+    /// Whether another machine decides what happens in this world.
+    pub fn onlyShows(self: *const Context) bool {
+        const hook = self.actions orelse return false;
+        return !hook.decides;
+    }
+
+    /// Whether another machine works `entity`'s `component`, and it is here
+    /// for what is seen of it: this one fires no shot with it, makes no copy,
+    /// turns no lever, takes no coin, strikes nobody and moves nothing.
+    pub fn showsOnly(self: *const Context, entity: Entity, component: []const u8) bool {
+        const hook = self.actions orelse return false;
+        return hook.shows(hook.ctx, entity, component);
+    }
 
     pub const SpawnPrefab = struct {
         ctx: *anyopaque,
@@ -565,9 +726,13 @@ pub const Context = struct {
 
     /// Whether an input action is down for `entity`'s `PlayerSlot` (slot 1 when absent).
     pub fn actionDownFor(self: *const Context, entity: Entity, action: []const u8) bool {
+        return self.actionDownOf(slotOf(self.world, entity), action);
+    }
+
+    /// Whether an input action is down for player `slot`.
+    pub fn actionDownOf(self: *const Context, slot: u8, action: []const u8) bool {
         const hook = self.input orelse return false;
         if (action.len == 0) return false;
-        const slot = slotOf(self.world, entity);
         if (hook.down_slot) |reader| return reader(hook.ctx, slot, action);
         return hook.down(hook.ctx, action);
     }
@@ -663,15 +828,80 @@ pub fn run(ctx: *Context) void {
     // Not a `for` loop: an action may emit into the NEXT frame's queue, and a
     // reaction may destroy entities, but the queue itself only grows through
     // `emitNextFrame`, so walking by index is stable.
-    while (index < ctx.bus.queue.items.len) : (index += 1) {
-        const event = ctx.bus.queue.items[index];
-        if (ctx.watch) |watch| watch.call(watch.ctx, &event);
+    while (index < ctx.bus.queue.items.len) : (index += 1) answer(ctx, ctx.bus.queue.items[index]);
+}
+
+/// Tell the watcher of one event and run its rows. What the rows make of a
+/// guess is a guess too.
+fn answer(ctx: *Context, event: Event) void {
+    const before = ctx.bus.predicting;
+    ctx.bus.predicting = before or event.predicted;
+    defer ctx.bus.predicting = before;
+    if (ctx.watch) |watch| watch.call(watch.ctx, &event);
+    if (!event.answered) runFor(ctx, &event);
+}
+
+/// **Drain only what was emitted since the queue was `from` long**, and take
+/// it off again: what an action's handler said, answered while the handler
+/// still runs (`ops/action_handlers.zig`).
+pub fn runSince(ctx: *Context, from: usize) void {
+    var index = from;
+    while (index < ctx.bus.queue.items.len) : (index += 1) answer(ctx, ctx.bus.queue.items[index]);
+    ctx.bus.queue.items.len = @min(from, ctx.bus.queue.items.len);
+}
+
+/// The most events whose rows run with the action that said them.
+pub const max_said: usize = 32;
+
+/// **The rows of what an action's handler said for the next frame**, from
+/// `from` on in that queue, and of what those say in turn. They run in the
+/// action, on every machine that runs it: what they do is a part of it, and
+/// is taken back with it (`ops/action_undo.zig`). The next frame only tells of
+/// these events: the trace, and the scripts that listen.
+pub fn answerSaid(ctx: *Context, from: usize) void {
+    const before = ctx.bus.predicting;
+    defer ctx.bus.predicting = before;
+    const queued = ctx.bus.queue.items.len;
+    var index = from;
+    while (index < ctx.bus.next.items.len) : (index += 1) {
+        const past = index - from >= max_said;
+        // Rows that answer each other for ever go on a frame at a time where
+        // this machine decides, and stop where it only shows.
+        if (past and !ctx.onlyShows()) return;
+        const said = &ctx.bus.next.items[index];
+        said.answered = true;
+        if (past) continue;
+        const event = said.*;
+        ctx.bus.predicting = before or event.predicted;
         runFor(ctx, &event);
+        // A row's own change of a variable is heard in the drain it runs in.
+        // This is none: in the next one, with the rest.
+        for (ctx.bus.queue.items[queued..]) |change| ctx.bus.emitNextFrame(change);
+        ctx.bus.queue.items.len = queued;
     }
+}
+
+/// Whether a row only plays something: it changes nothing a player could be
+/// told differently about.
+pub fn isForShow(do: Action) bool {
+    return switch (do) {
+        .play_sound, .rumble, .cue => true,
+        else => false,
+    };
+}
+
+/// **Only what an event looks and sounds like**: the rows of `isForShow`, for
+/// a thing whose rules another machine runs.
+pub fn showFor(ctx: *Context, event: *const Event) void {
+    runRows(ctx, event, true);
 }
 
 /// Run the rows of one event (public so a test can drive one event alone).
 pub fn runFor(ctx: *Context, event: *const Event) void {
+    runRows(ctx, event, false);
+}
+
+fn runRows(ctx: *Context, event: *const Event, for_show: bool) void {
     if (event.source == sparse_set.null_entity) return;
     if (!ctx.world.isAlive(event.source)) return;
     for (ctx.registry.allMetas()) |*meta| {
@@ -693,6 +923,7 @@ pub fn runFor(ctx: *Context, event: *const Event) void {
             if (row_index >= field_access.rowCount(ptr, table)) break;
             var row: Row = .{};
             @memcpy(std.mem.asBytes(&row), field_access.rowPtr(ptr, table, row_index)[0..@sizeOf(Row)]);
+            if (for_show and !isForShow(row.do)) continue;
             if (row.matches(event)) perform(ctx, event, &row);
         }
     }
@@ -755,13 +986,39 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
         .toggle_screen => ctx.requestScreen(.toggle, screenTargetOf(ctx, event, row)),
         .quit_game => ctx.quit_requested = true,
         .rumble => if (ctx.rumble) |hook| hook.call(hook.ctx, ctx.world, event.source, row.getValue()),
+        .pad_light => if (ctx.pad_light) |hook| hook.call(hook.ctx, ctx.world, event.source, row.getValue()),
+        .cue => if (ctx.cue) |hook| {
+            const about = if (std.mem.eql(u8, row.getValue(), "other") and event.other != sparse_set.null_entity) event.other else event.source;
+            // A screen's widget stands nowhere in the game.
+            hook.call(hook.ctx, row.getTarget(), if (ctx.game == null) about else null);
+        },
         .start_level => ctx.requestLevel(LevelRequest.init(.start, row.getTarget())),
         .complete_level => ctx.requestLevel(LevelRequest.init(.complete, "")),
         .leave_level => ctx.requestLevel(LevelRequest.init(.leave, "")),
         .host_game => ctx.net_request = NetRequest.init(.host, row.getTarget(), row.getValue()),
         .join_game => ctx.net_request = NetRequest.init(.join, row.getTarget(), row.getValue()),
         .leave_game => ctx.net_request = NetRequest.init(.leave, "", ""),
+        .enter_context, .leave_context => switchContext(ctx, event, row, row.do == .enter_context),
     }
+}
+
+/// An `enter_context` or `leave_context` row: the player the row names, else
+/// the one who came (the car's trigger knows who got in), else whose entity
+/// the row is on.
+fn switchContext(ctx: *Context, event: *const Event, row: *const Row, on: bool) void {
+    const world = ctx.gameWorld();
+    // A screen's widget is in its own world: its ids mean nothing in the game's.
+    const in_game = ctx.game == null;
+    const player: u8 = if (parseNumber(row.getValue())) |number| wanted: {
+        if (!(number >= 1 and number <= input_context.max_players)) {
+            log.warn("{s} {s}: \"{s}\" is not a player, 1 to {d}", .{ @tagName(row.do), row.getTarget(), row.getValue(), input_context.max_players });
+            return;
+        }
+        break :wanted @intFromFloat(number);
+    } else if (!in_game) 1 else (if (event.other != sparse_set.null_entity) input_context.slotOf(world, event.other) else null) orelse
+        input_context.slotOf(world, event.source) orelse 1;
+    const done = input_context.set(world, player, row.getTarget(), on, if (in_game) event.source else null) catch false;
+    if (!done) log.warn("{s} {s}: no room for it on player {d}'s InputContext, or no entity to put one on", .{ @tagName(row.do), row.getTarget(), player });
 }
 
 /// The screen a row means: its `target`, or - for a row ON a screen with no

@@ -130,6 +130,13 @@ test "the agent imports a kit, fetches a model, credits it and reads the licence
     try expect(contains(listed.text, "\"source\":\"https://example.org/Fox.glb\""));
     try expect(contains(listed.text, "\"license\":\"CC0-1.0\""));
 
+    // Which of them may be used, and where: a script puts a name together.
+    try expect(!contains(listed.text, "may_be_used"));
+    try ops_mod.Project.writeFile(&session.project, "scripts/load.lua", "\nload(\"assets/models/\" .. name)\n");
+    const wide = try reply(ctx, "list_assets", "{\"detail\":true}");
+    try expect(contains(wide.text, "\"unused\":2,\"may_be_used\":1,"));
+    try expect(contains(wide.text, "\"may_be_used\":true,\"used_in\":\"scripts/load.lua:2\""));
+
     // import_asset answers the size a centimetre model loads at, and its scale.
     const fox_path = try std.fs.path.join(allocator, &.{ buffer[0..length], "downloads", "fox-again.glb" });
     defer allocator.free(fox_path);
@@ -170,4 +177,33 @@ test "adversarial-b3: untrusted import_assets refuses a symlink inside the proje
     const args = try std.fmt.allocPrint(arena, "{{\"paths\":[{f}]}}", .{std.json.fmt(link_inside, .{})});
     const answer = try reply(ctx, "import_assets", args);
     try expect(answer.failed and contains(answer.text, "without trusting"));
+}
+
+test "remove_file: the agent reads who uses a file, or that it went and Undo brings it back" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+    defer allocator.free(root);
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "Fox Hop", .{ .git = true });
+    defer project.deinit();
+    if (!project.exists(".git/refs/heads")) return error.SkipZigTest;
+    try project.writeFile("assets/fox.png", "png");
+    try project.writeFile("scripts/game.lua", "local fox = \"assets/fox.png\"\n");
+    const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const ctx: tools.Context = .{ .arena = arena_state.allocator(), .io = std.testing.io, .ops = session.ops(), .project_dir = root };
+
+    const used = try reply(ctx, "remove_file", "{\"path\": \"assets/fox.png\"}");
+    try expect(used.failed);
+    try std.testing.expectEqualStrings("Nothing was removed: assets/fox.png is used by scripts/game.lua:1. Change that first.", used.text);
+    const gone = try reply(ctx, "remove_file", "{\"path\": \"scripts/game.lua\"}");
+    try expect(!gone.failed);
+    try std.testing.expectEqualStrings("Removed scripts/game.lua (29 bytes). Nothing used it. Undo brings it back.", gone.text);
+    // With the script gone, nothing uses the picture.
+    try expect(!(try reply(ctx, "remove_file", "{\"path\": \"assets/fox.png\"}")).failed);
 }

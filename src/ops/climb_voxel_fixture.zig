@@ -21,6 +21,7 @@ const chunk_join = @import("../procgen/chunk_join.zig");
 const chunk_world = @import("../procgen/chunk_world.zig");
 const edits_mod = @import("../procgen/edits.zig");
 const planet = @import("../procgen/planet.zig");
+const ground_chunks = @import("ground_chunks.zig");
 const math = @import("../math/vec.zig");
 
 const Session = ops_mod.Session;
@@ -288,17 +289,15 @@ pub const SolidRock = struct {
     /// Where the volume stands.
     at: Vec = @splat(0),
     /// The triangles of each chunk near the climber, kept while they are the same.
-    chunks: std.AutoArrayHashMapUnmanaged(u64, Piece) = .empty,
+    chunks: std.AutoArrayHashMapUnmanaged(u64, []Triangle) = .empty,
     /// All of them, and which of them are in each cell of the grid:
     /// `starts[cell]..starts[cell + 1]` of `members`.
     triangles: std.ArrayList(Triangle) = .empty,
     starts: []u32 = &.{},
     members: std.ArrayList(u32) = .empty,
-    /// The list of leaves and the builds they were taken from.
-    lists: u64 = std.math.maxInt(u64),
-    revision: u64 = std.math.maxInt(u64),
+    /// How often the ground had been dug when they were taken.
+    changes: u64 = std.math.maxInt(u64),
 
-    const Piece = struct { version: u32, signature: u64, triangles: []Triangle };
     const Triangle = struct { corners: [3]Vec, normal: Vec, middle: Vec, radius: f32 };
 
     /// Where the climber comes.
@@ -309,61 +308,47 @@ pub const SolidRock = struct {
     const sure: f32 = 0.06;
 
     fn deinit(self: *SolidRock) void {
-        for (self.chunks.values()) |piece| self.allocator.free(piece.triangles);
+        for (self.chunks.values()) |triangles| self.allocator.free(triangles);
         self.chunks.deinit(self.allocator);
         self.triangles.deinit(self.allocator);
         self.allocator.free(self.starts);
         self.members.deinit(self.allocator);
     }
 
-    /// Take the ground as `world` has it solid now.
-    fn follow(self: *SolidRock, world: *planet.ChunkWorld) !void {
-        if (world.lists == self.lists and world.revision == self.revision) return;
-        var region = edits_mod.Box{ .min = undefined, .max = undefined };
+    /// Take the ground as `world` has it solid now: its finest chunks there.
+    fn follow(self: *SolidRock, world: *const planet.ChunkWorld) !void {
+        if (world.changes.count == self.changes) return;
         const at: [4]f32 = self.at;
+        var min: [3]f32 = undefined;
+        var max: [3]f32 = undefined;
         for (0..3) |axis| {
-            region.min[axis] = low[axis] - at[axis];
-            region.max[axis] = region.min[axis] + cell * @as(f32, @floatFromInt(cells[axis]));
+            min[axis] = low[axis] - at[axis];
+            max[axis] = min[axis] + cell * @as(f32, @floatFromInt(cells[axis]));
         }
-        var keys: std.ArrayList(planet.ChunkKey) = .empty;
-        defer keys.deinit(self.allocator);
-        for (world.wantedChunks()) |key| {
-            var reach = world.chunkBox(key);
-            const more = chunk_join.Cover.reachOf(world, key);
-            for (0..3) |axis| {
-                reach.min[axis] -= more;
-                reach.max[axis] += more;
-            }
-            if (reach.intersects(region)) try keys.append(self.allocator, key);
-        }
-        try world.ensureJoined(keys.items);
-        const cover = try world.seams.wanted(world);
-        var before = self.chunks;
-        self.chunks = .empty;
-        defer {
-            for (before.values()) |piece| self.allocator.free(piece.triangles);
-            before.deinit(self.allocator);
-        }
+        var held: [chunk_world.Changes.kept]edits_mod.Box = undefined;
+        const changed = world.changes.since(self.changes, &held);
+        const lay: ground_chunks.Lay = .of(world);
+        var near = lay.about(min, max);
         self.triangles.clearRetainingCapacity();
-        for (keys.items) |key| {
-            const chunk = world.chunkAt(key) orelse continue;
-            const place = cover.placeOf(chunk);
-            if (place.signature == 0) continue;
-            const kept = if (before.getPtr(key.pack())) |piece| piece.version == chunk.version and piece.signature == place.signature else false;
-            const triangles = if (kept)
-                before.fetchSwapRemove(key.pack()).?.value.triangles
-            else blk: {
-                var mesh = (try chunk_join.join(cover, chunk, &place.around)) orelse continue;
-                defer mesh.deinit();
-                break :blk try self.trianglesOf(&mesh);
-            };
-            errdefer self.allocator.free(triangles);
-            try self.chunks.put(self.allocator, key.pack(), .{ .version = chunk.version, .signature = place.signature, .triangles = triangles });
-            try self.triangles.appendSlice(self.allocator, triangles);
+        while (near.next()) |key| {
+            const slot = try self.chunks.getOrPut(self.allocator, key.pack());
+            if (!slot.found_existing) slot.value_ptr.* = &.{};
+            const again = for (changed) |place| {
+                if (ground_chunks.Span.about(world, place.min, place.max, @splat(world.editReach(0))).has(key)) break true;
+            } else !slot.found_existing;
+            if (again) {
+                self.allocator.free(slot.value_ptr.*);
+                slot.value_ptr.* = &.{};
+                if (try chunk_join.solidOf(world, key)) |solid| {
+                    var mesh = solid;
+                    defer mesh.deinit();
+                    slot.value_ptr.* = try self.trianglesOf(&mesh);
+                }
+            }
+            try self.triangles.appendSlice(self.allocator, slot.value_ptr.*);
         }
         try self.sort();
-        self.lists = world.lists;
-        self.revision = world.revision;
+        self.changes = world.changes.count;
     }
 
     fn trianglesOf(self: *SolidRock, mesh: *const planet.ChunkMesh) ![]Triangle {

@@ -603,6 +603,7 @@ fn printUpdatePublished(out: *Writer, published: *const package.update.Emitted) 
     } else {
         try out.writeAll("  NOT SIGNED: a game with a public key configured will ignore this manifest\n");
     }
+    if (published.warning()) |text| try out.print("note: {s}\n", .{text});
 }
 
 /// `zigame build <dir> --new-update-key`: a new Ed25519 key pair, its secret
@@ -748,6 +749,7 @@ fn describeBuildError(init: std.process.Init, err: anyerror, dir: []const u8, re
         error.InvalidManifest => try explainManifest(init, dir, out),
         error.EmptyName => try out.writeAll("zigame: that name has no characters a file system accepts; pass --name\n"),
         error.ReservedName => try out.writeAll("zigame: that name is one Windows reserves for a device (CON, NUL, COM1 ...); pass --name\n"),
+        error.NameOfGameDir => try out.print("zigame: {s}; pass --name, or give the project another name\n", .{package.bundle.name_of_game_dir_words}),
         error.OutputNotEmpty => try out.writeAll("zigame: the output folder already holds something that is not a zigame bundle; it was left alone (pick another --out)\n"),
         error.OutputContainsProject => try out.writeAll("zigame: the output folder would contain the project itself; pick another --out\n"),
         error.TooDeep => try out.writeAll("zigame: the project tree is too deeply nested to copy (a directory symlink loop?)\n"),

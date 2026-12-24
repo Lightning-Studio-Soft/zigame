@@ -209,6 +209,49 @@ test "play_look ends a moment on the frame its until happens, and says when it n
     try expectEqual(@as(?bool, false), result.rows[2].until_met);
     // Never again: the second moment steps all it was given, and the drive goes on.
     try expectEqual(@as(usize, 3), result.rows.len);
+    try expectEqual(@as(?bool, false), result.rows[1].until_met);
+    try expectEqual(@as(u32, 15), result.rows[1].stepped);
+    try expectEqual(@as(u32, 0), countOf(result.rows[1], "whistle"));
+}
+
+test "play_look counts an event of the engine's once, whether or not a script listens to it" {
+    // The trace has a row where it happens and one where it reaches the scripts.
+    for ([_][]const u8{ "", "  if n == 1 then zigame.on(\"timer\", function() end) end" }) |body| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        try fixture.script(body);
+        _ = try fixture.session.ops().spawn(.{ .name = "Bell", .components_json = "{\"Timer\":{\"duration\":0.1,\"mode\":\"repeat\"}}" });
+        const moments = [_]api.PlayMoment{.{ .frames = 45, .look = &.{} }};
+        const result = try fixture.look(.{ .moments = &moments, .out = "shots/run" });
+        defer result.deinit();
+        try expectEqualStrings("", result.problem);
+        errdefer printRow(result.rows[0]);
+        // Every sixth frame, from the sixth on.
+        try expectEqual(@as(u32, 7), countOf(result.rows[0], "timer"));
+    }
+}
+
+test "play_look tells an event with a longer name than an event keeps once, by its whole name" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const sent = "everybody_has_reached_the_last_checkpoint";
+    try fixture.script("  if n == 3 then zigame.emit(\"" ++ sent ++ "\") end");
+    // A row's event has no call: only what the event kept of the name is ever told.
+    const rung = "the_bell_of_the_old_tower_has_been_rung";
+    _ = try fixture.session.ops().spawn(.{ .name = "Bell", .components_json = "{\"Timer\":{\"duration\":0.5,\"mode\":\"once\",\"reactions\":[{\"on\":\"timer\",\"do\":\"emit_event\",\"target\":\"" ++ rung ++ "\"}]}}" });
+    const moments = [_]api.PlayMoment{
+        .{ .frames = 6, .look = &.{} },
+        .{ .frames = 60, .until = rung, .look = &.{} },
+    };
+    const result = try fixture.look(.{ .moments = &moments, .out = "shots/run" });
+    defer result.deinit();
+    try expectEqualStrings("", result.problem);
+    errdefer for (result.rows) |row| printRow(row);
+    try expectEqual(@as(u32, 1), countOf(result.rows[0], sent));
+    var told: u32 = 0;
+    for (result.rows[0].events) |event| told += @intFromBool(std.mem.startsWith(u8, event.what, sent[0..20]));
+    try expectEqual(@as(u32, 1), told);
+    try expectEqual(@as(?bool, true), result.rows[1].until_met);
 }
 
 test "play_look sees a variable a script writes on the frame it is written, and once" {
@@ -390,6 +433,21 @@ test "play_look refuses what cannot run before it touches the game" {
         try expect(result.failed == null);
         try expectEqual(before, harness_ops.stateDigest(fixture.session));
     }
+    // The pictures of a sheet are all in memory until it is put together. 256 MB each, these are.
+    const huge: api.PlayLookRequest = .{ .moments = seventeen[0..3], .width = 8192, .height = 8192, .sheet = true, .out = "../x" };
+    const too_much = try ops.playLook(allocator, huge);
+    defer too_much.deinit();
+    try expect(std.mem.indexOf(u8, too_much.problem, "768 MB") != null);
+    try expect(std.mem.indexOf(u8, too_much.problem, "ask for 6688x6688 or smaller, for fewer pictures, or for no sheet") != null);
+    try expect(3 * 6688 * 6688 * 4 <= api.max_look_sheet_bytes);
+    // As files they are written one by one, so there it is the next thing that is wrong.
+    var as_files = huge;
+    as_files.sheet = false;
+    const files = try ops.playLook(allocator, as_files);
+    defer files.deinit();
+    try expect(std.mem.indexOf(u8, files.problem, "escapes") != null);
+    // Every picture a call may take, on a screen of today.
+    try expect(api.max_look_pictures * 3840 * 2160 * 4 <= api.max_look_sheet_bytes);
     try expectEqual(@as(u32, 0), fixture.draws.drawn);
 
     // With no renderer it plays, as long as no picture is asked for.

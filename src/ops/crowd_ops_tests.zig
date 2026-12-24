@@ -5,6 +5,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const scene_ops = @import("scene_ops.zig");
 const crowd = @import("../crowd/crowd.zig");
 const components = @import("../components/mod.zig");
 const world_snapshot = @import("../ecs/world_snapshot.zig");
@@ -344,4 +345,55 @@ test "the crowd's save carries a playing siege into a second Session: the same d
     try expectEqual(first.session.stateDigest(), second.session.stateDigest());
     try expect(first.session.stateDigest() != at_save);
     try expectEqual(@as(u32, 500), try aliveIn(second.session));
+}
+
+/// The numbers of a crowd of twenty.
+const twenty = "\"capacity\":100,\"spawn_at_start\":20,\"region_size\":40";
+
+test "a crowd that a script takes away and makes again in one step is drawn" {
+    var fixture = try Fixture.initWith("{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"Swarm\",\"parent\":null,\"components\":{\"Transform\":{},\"Crowd\":{" ++ twenty ++ "}}}]}");
+    defer fixture.deinit();
+    const session = fixture.session;
+    try fixture.ops().setPlayState(.playing);
+    try fixture.ops().step(5);
+    const swarm = session.findEntityByName("Swarm") orelse return error.TestUnexpectedResult;
+    try expect(try drawnBy(session, swarm) == session.crowds.instanceOf(swarm).?);
+
+    var buffer: [64]u8 = undefined;
+    _ = try fixture.run(
+        \\zigame.world.destroy(zigame.world.find("Swarm"))
+        \\local again = zigame.world.spawn("Swarm")
+        \\again:add("Transform")
+        \\again:add("Crowd", { capacity = 100, spawn_at_start = 20, region_size = 40 })
+    , &buffer);
+    // The number that was just given back is the first to be given out.
+    try expectEqual(@as(?api.Entity, swarm), session.findEntityByName("Swarm"));
+    try fixture.ops().step(1);
+    try expect(try drawnBy(session, swarm) == session.crowds.instanceOf(swarm).?);
+}
+
+test "a level's crowd is drawn when the level's file is read again" {
+    var fixture = try Fixture.initWith(
+        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Camera","parent":null,"components":{"Transform":{"position":[0,30,40]},"Camera":{"active":true}}}]}
+    );
+    defer fixture.deinit();
+    const session = fixture.session;
+    const level = "scenes/level.json";
+    try session.project.writeFile(level, "{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"Swarm\",\"parent\":null,\"components\":{\"Transform\":{},\"Crowd\":{" ++ twenty ++ "}}}]}");
+    _ = try scene_ops.loadAdditive(session, level);
+    session.tick(Session.fixed_dt);
+    const swarm = session.findEntityByName("Swarm") orelse return error.TestUnexpectedResult;
+    try expect(try drawnBy(session, swarm) == session.crowds.instanceOf(swarm).?);
+
+    // What the watcher does when the file changes: every thing it still has keeps its number.
+    scene_ops.reloadAdditive(session, level);
+    try expectEqual(@as(?api.Entity, swarm), session.findEntityByName("Swarm"));
+    session.tick(Session.fixed_dt);
+    try expect(try drawnBy(session, swarm) == session.crowds.instanceOf(swarm).?);
+}
+
+/// The crowd the renderer finds on `entity`.
+fn drawnBy(session: *Session, entity: api.Entity) !*crowd.Instance {
+    const handle = session.world.getComponent(entity, crowd.Handle) orelse return error.NotDrawn;
+    return handle.instance;
 }

@@ -1,6 +1,6 @@
 -- tests/play.lua -- the whole game, from the title and back: Play, a level won,
 -- the next one opened, game over and Retry, the pause menu's Quit to menu,
--- the options kept. Run them with
+-- the options kept, the keys and buttons changed. Run them with
 --   zigame test .
 -- or ask the agent to (`run_tests`). A play test starts with no progress and
 -- what it earns is never kept, so these pass whatever the person has played.
@@ -34,6 +34,51 @@ local function pick(t, count)
   end
   t.press("ui_accept")
   t.step(2)
+end
+
+-- Walk the focus of `screen` with `way` until it is on the widget called `name`.
+local function walk(t, screen, name, way)
+  for _ = 1, 40 do
+    if t.screen(screen).focus == name then return end
+    t.press(way or "ui_down")
+    t.step(1)
+  end
+  t.expect(false, "the focus never came to " .. name .. ", it is on " .. t.screen(screen).focus)
+end
+
+-- The page where a player changes their keys and buttons, from the title.
+local function controls(t)
+  title(t)
+  pick(t, 2) -- Levels, Options
+  walk(t, "options", "ControlsButton")
+  t.press("ui_accept")
+  t.step(2)
+  t.expect(t.screen("controls") ~= nil, "Controls opens the page")
+end
+
+-- From that page into the first level, to feel what was changed.
+local function play_changed(t)
+  t.press("ui_back")
+  t.step(2)
+  t.press("ui_back")
+  t.step(2)
+  walk(t, "title", "PlayButton", "ui_up")
+  t.press("ui_accept")
+  t.step(30)
+end
+
+-- `input` jumps and does not run, and `other` runs and does not jump.
+local function traded(t, input, other)
+  local start = t.entity("Player")
+  t.press(input, 0.2)
+  local now = t.entity("Player")
+  t.expect(now.y > start.y + 0.5, input .. " jumps, from " .. start.y .. " to " .. now.y)
+  t.expect_near(now.x, start.x, 0.05, input .. " does not run")
+  t.step(90)
+  t.press(other, 0.5)
+  now = t.entity("Player")
+  t.expect(now.x > start.x + 1, other .. " runs right, from " .. start.x .. " to " .. now.x)
+  t.expect_near(now.y, start.y, 0.05, other .. " does not jump")
 end
 
 -- Level 1 is a run to the right: three coins on the way, the flag at 12 m.
@@ -134,6 +179,37 @@ test("the options keep the music volume the player chose", function(t)
   local volume = t.progress().volume.music
   t.expect_near(volume, 0.8, 0.001, "two steps down")
   t.expect(t.screen("options").focus == "Music.value", "left changes the volume, not the focus")
+end)
+
+test("a player gives Jump the key that runs right, is asked, and the two trade", function(t)
+  controls(t)
+  walk(t, "controls", "Settings.row5.first") -- Left, Right, Up, Down, Jump
+  t.press("ui_accept")
+  t.step(2)
+  t.key("D")
+  t.step(2)
+  t.expect(t.screen("controls").focus == "Settings.answer1", "D already runs right: the page asks, Swap first, got " .. t.screen("controls").focus)
+  t.press("ui_accept")
+  t.step(2)
+  t.expect(t.screen("controls").focus == "Settings.row5.first", "and goes on where it was")
+  play_changed(t)
+  traded(t, "D", "Space")
+end)
+
+test("the same on a controller, whose A button and d-pad trade", function(t)
+  controls(t)
+  t.press("rightshoulder") -- the page with its buttons
+  t.step(2)
+  walk(t, "controls", "Settings.row5.first", "dpdown")
+  t.press("south")
+  t.step(2)
+  t.press("dpright")
+  t.step(2)
+  t.expect(t.screen("controls").focus == "Settings.answer1", "the d-pad already runs right, got " .. t.screen("controls").focus)
+  t.press("south")
+  t.step(2)
+  play_changed(t)
+  traded(t, "dpright", "south")
 end)
 
 test("the same input always ends in the same state", function(t)

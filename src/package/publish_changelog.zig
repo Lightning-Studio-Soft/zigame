@@ -72,6 +72,8 @@ pub fn captions(allocator: std.mem.Allocator, newest_first: []const Entry) error
             }
         }
         const reading = history.read(entry.subject);
+        // A copy kept of a file that went is no change to the game.
+        if (reading.isKept()) continue;
         switch (reading.direction) {
             .not_a_checkpoint => {},
             .reverts => undone += 1,

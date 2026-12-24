@@ -41,6 +41,7 @@ pub fn main(init: std.process.Init) !u8 {
                     try out.print("{s} {s} {s}\n", .{ if (change.kind == .breaks) "BREAKS" else "adds  ", change.name, change.what });
                 }
                 try out.print("since {s}: {d} added, {d} broken\n", .{ release.version, changes.len - breaks, breaks });
+                for (compare.advice(changes)) |sentence| try out.writeAll(sentence);
                 broken += breaks;
             }
             if (broken != 0) return 1;

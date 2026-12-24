@@ -10,6 +10,13 @@
 //! and a file; this is for a rollback every frame. `restore` goes through
 //! `World.clear` first, which bumps `write_revision`, so a consumer caching on
 //! the revision sees the restore as the write it is.
+//!
+//! **Who is still the same** is kept beside the bytes, as when each entity was
+//! born. Whatever follows an entity by its id (a sound, a body, its last place on
+//! the screen) goes on with it over a restore. Only an id that another entity had
+//! since the capture counts as born at the restore (`World.bornAfter`), or the one
+//! that comes back would go on from where the other stood, with its sound. Not all
+//! of them: every rollback would start every sound over.
 const std = @import("std");
 const world_mod = @import("world.zig");
 const sparse_set = @import("sparse_set.zig");
@@ -17,6 +24,7 @@ const sparse_set = @import("sparse_set.zig");
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
 const Entity = sparse_set.Entity;
+const ErasedStore = @import("erased_store.zig").ErasedStore;
 const Name = world_mod.Name;
 const Parent = world_mod.Parent;
 const Children = world_mod.Children;
@@ -36,6 +44,10 @@ pub const RestoreError = error{
 
 pub const WorldSnapshot = struct {
     bytes: []u8,
+    /// When each entity was born, by ascending id. Not among `bytes`: it says
+    /// something in the world it was taken of alone, and two captures of one state
+    /// are the same bytes. A snapshot without it brings everything back as new.
+    births: []const u64 = &.{},
 
     /// Capture `world`.
     pub fn capture(allocator: Allocator, world: *const World) error{OutOfMemory}!WorldSnapshot {
@@ -72,21 +84,55 @@ pub const WorldSnapshot = struct {
             for (entities) |entity| try writer.int(u32, entity);
             try writer.bytes(store.dense_data.items[0 .. entities.len * store.elem_size]);
         }
-        return .{ .bytes = try out.toOwnedSlice(allocator) };
+        const births = try allocator.alloc(u64, world.entityCount());
+        errdefer allocator.free(births);
+        var alive = world.entityIterator();
+        for (births) |*born| born.* = world.entity_table.birth(alive.next().?);
+        return .{ .bytes = try out.toOwnedSlice(allocator), .births = births };
     }
 
     pub fn deinit(self: *WorldSnapshot, allocator: Allocator) void {
         allocator.free(self.bytes);
+        allocator.free(self.births);
         self.* = undefined;
     }
 
     /// Bytes the capture holds.
     pub fn len(self: *const WorldSnapshot) usize {
-        return self.bytes.len;
+        return self.bytes.len + std.mem.sliceAsBytes(self.births).len;
     }
 
-    /// Put the world back exactly as captured. On a malformed capture the
-    /// world is left cleared, never half-restored.
+    /// Get the memory `restore` will ask for, so that it cannot run out of it
+    /// half way. The world stays as it is, also when there is none to be had.
+    /// A rollback does without: it goes back over a world that had room for
+    /// the same things a few frames ago.
+    pub fn makeRoom(self: *const WorldSnapshot, world: *World) RestoreError!void {
+        var reader = Reader{ .bytes = self.bytes };
+        if (try reader.int(u32) != magic) return error.Malformed;
+        if (try reader.int(u16) != version) return error.Malformed;
+        _ = try reader.int(u32);
+        const free_len = try reader.int(u32);
+        var free: sparse_set.EntityAllocator.FreeRoom = .{};
+        for (0..free_len) |_| free.push(try reader.int(u32));
+        try free.make(&world.entities);
+        const alive_len = try reader.int(u32);
+        const alive_count = try reader.int(u32);
+        try world.entity_table.makeRoom(world.allocator, try reader.take(alive_len), alive_count);
+        try reader.roomFor(Name, &world.names);
+        try reader.roomFor(Parent, &world.parents);
+        try reader.roomFor(Children, &world.children);
+        const roots = try reader.int(u32);
+        _ = try reader.list(roots, @sizeOf(Entity));
+        try world.root_order.ensureTotalCapacity(world.allocator, @max(roots, alive_count));
+        for (0..try reader.int(u32)) |_| {
+            const store = try reader.store(world);
+            try store.target.makeRoom(store.members);
+        }
+    }
+
+    /// Put the world back exactly as captured. On a malformed capture, or with
+    /// no memory for it (`makeRoom`), the world is left cleared, never
+    /// half-restored.
     pub fn restore(self: *const WorldSnapshot, world: *World) RestoreError!void {
         self.restoreInner(world) catch |err| {
             world.clear();
@@ -110,6 +156,7 @@ pub const WorldSnapshot = struct {
         const alive_len = try reader.int(u32);
         const alive_count = try reader.int(u32);
         try world.entity_table.restoreAliveBytes(world.allocator, try reader.take(alive_len), alive_count);
+        self.noteBirths(world);
         try reader.sparse(Name, &world.names);
         try reader.sparse(Parent, &world.parents);
         try reader.sparse(Children, &world.children);
@@ -121,25 +168,21 @@ pub const WorldSnapshot = struct {
         const store_count = try reader.int(u32);
         index = 0;
         while (index < store_count) : (index += 1) {
-            const type_id = try reader.int(u64);
-            const elem_size = try reader.int(u32);
-            const alignment = try reader.int(u32);
-            const count = try reader.int(u32);
-            const store = world.ensureStore(type_id, elem_size, alignment) catch |err| switch (err) {
-                error.AlignmentTooLarge => return error.AlignmentTooLarge,
-                error.OutOfMemory => return error.OutOfMemory,
-                else => return error.Malformed,
-            };
-            if (store.elem_size != elem_size) return error.Malformed;
-            var entities: std.ArrayList(Entity) = .empty;
-            defer entities.deinit(world.allocator);
-            try entities.ensureTotalCapacity(world.allocator, count);
-            var entity_index: u32 = 0;
-            while (entity_index < count) : (entity_index += 1) entities.appendAssumeCapacity(try reader.int(u32));
-            const data = try reader.take(@as(usize, count) * elem_size);
-            try store.setAll(entities.items, data);
+            const store = try reader.store(world);
+            try store.target.setAll(store.members, store.data);
         }
         if (reader.pos != self.bytes.len) return error.Malformed;
+    }
+
+    /// Have whoever is back on an id that was handed out since the capture count
+    /// as born now: the table still says when that was.
+    fn noteBirths(self: *const WorldSnapshot, world: *World) void {
+        var alive = world.entityIterator();
+        var place: usize = 0;
+        while (alive.next()) |entity| : (place += 1) {
+            if (place < self.births.len and self.births[place] == world.entity_table.birth(entity)) continue;
+            world.entity_table.setBirth(entity, world.write_revision);
+        }
     }
 };
 
@@ -186,6 +229,11 @@ const Reader = struct {
         return slice;
     }
 
+    /// `count` things of `size` bytes.
+    fn list(self: *Reader, count: u32, size: usize) error{Malformed}![]const u8 {
+        return self.take(std.math.mul(usize, count, size) catch return error.Malformed);
+    }
+
     fn sparse(self: *Reader, comptime T: type, set: *sparse_set.SparseSet(T)) RestoreError!void {
         const count = try self.int(u32);
         var index: u32 = 0;
@@ -197,6 +245,45 @@ const Reader = struct {
             set.insert(entity, value) catch return error.OutOfMemory;
         }
     }
+
+    /// Step over what `sparse` reads into `set`, making room for it there.
+    fn roomFor(self: *Reader, comptime T: type, set: *sparse_set.SparseSet(T)) RestoreError!void {
+        const count = try self.int(u32);
+        const entry_size = @sizeOf(Entity) + @sizeOf(T);
+        const entries = try self.list(count, entry_size);
+        try set.dense_entities.ensureTotalCapacity(set.allocator, count);
+        try set.dense_data.ensureTotalCapacity(set.allocator, count);
+        for (0..count) |index| {
+            const entity = std.mem.readInt(u32, entries[index * entry_size ..][0..4], .little);
+            try set.sparse.reserve(set.allocator, entity);
+        }
+    }
+
+    /// The next store of the capture, and the one it goes into.
+    fn store(self: *Reader, world: *World) RestoreError!Store {
+        const type_id = try self.int(u64);
+        const elem_size = try self.int(u32);
+        const alignment = try self.int(u32);
+        const count = try self.int(u32);
+        const target = world.ensureStore(type_id, elem_size, alignment) catch |err| switch (err) {
+            error.AlignmentTooLarge => return error.AlignmentTooLarge,
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.Malformed,
+        };
+        if (target.elem_size != elem_size) return error.Malformed;
+        return .{
+            .target = target,
+            .members = std.mem.bytesAsSlice(Entity, try self.list(count, @sizeOf(Entity))),
+            .data = try self.list(count, elem_size),
+        };
+    }
+
+    const Store = struct {
+        target: *ErasedStore,
+        /// As they lie in the capture, wherever that is in memory.
+        members: []align(1) const Entity,
+        data: []const u8,
+    };
 };
 
 test {

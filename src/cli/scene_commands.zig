@@ -7,8 +7,10 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
+const engine_handover = @import("engine_handover.zig");
 const headless = @import("../gpu/headless.zig");
 const rows_input = @import("rows_input.zig");
+const replay_engine = @import("../ops/replay_engine.zig");
 const video_capture = @import("../ops/video_capture.zig");
 
 const Session = ops_mod.Session;
@@ -37,6 +39,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
     session.setRenderer(renderer.renderer());
 
     const path = invocation.out orelse try session.defaultScreenshotPath(arena);
+    var seen: api.DebugViewSeen = .{};
     const request = api.ScreenshotRequest{
         .path = path,
         // `--out` is the person's own path: anywhere, any name.
@@ -48,6 +51,8 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
         // `--debug`: the only debug-draw door a CLI process has — a fresh
         // session has nothing turned on to follow.
         .debug_draw = invocation.debug_draw,
+        .view = invocation.debug_view,
+        .seen = &seen,
     };
     session.ops().screenshot(request) catch |err| switch (err) {
         // A bookmark nobody saved is the person's typo, not a crash: say which
@@ -60,6 +65,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
     };
     const shown = if (std.fs.path.isAbsolute(path)) path else try session.project.resolve(arena, path);
     try out.print("{s}\n", .{shown});
+    if (invocation.debug_view != .none) try seen.writeText(out);
     return exit_ok;
 }
 
@@ -117,6 +123,11 @@ pub fn runCapture(init: std.process.Init, invocation: Invocation, out: *Writer) 
         .video = !invocation.no_video,
         .progress = if (invocation.progress) printer.progress() else null,
     };
+    // Before the pictures: the last line is the answer.
+    if (invocation.replay) |path| {
+        const note = try replay_engine.drawnHere(session, arena, invocation.dir.?, path, engine_handover.asksForThisEngine(invocation, init.environ_map));
+        if (note.len > 0) try out.print("note: {s}\n", .{note});
+    }
     const result = session.ops().capture(arena, request) catch |err| switch (err) {
         error.NotFound => {
             if (invocation.replay) |path| {

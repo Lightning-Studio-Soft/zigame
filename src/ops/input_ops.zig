@@ -9,6 +9,8 @@ const ops_mod = @import("ops.zig");
 const screen_ops = @import("screen_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const join_ops = @import("join_ops.zig");
+const player_ops = @import("player_ops.zig");
+const pad_ops = @import("pad_ops.zig");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const World = world_mod.World;
@@ -21,6 +23,8 @@ const inject_mod = harness.input;
 const input_frame_mod = @import("../net/input_frame.zig");
 const input_map = @import("../runtime/input_map.zig");
 const action_map_mod = @import("../runtime/action_map.zig");
+const action_extras = @import("../runtime/action_extras.zig");
+const action_context = @import("../runtime/action_context.zig");
 const haptics_mod = @import("../runtime/haptics.zig");
 const local_players = @import("../runtime/local_players.zig");
 const Entity = api.Entity;
@@ -162,7 +166,9 @@ pub fn submitInjection(self: *Session, request: inject_mod.Request) inject_mod.E
 /// **What one slot is pressing right now, as a frame** (docs/NETWORKING.md
 /// → "Input frames"): the slot's raw keys as the host fed them plus its
 /// queued injections, through the project's map, read out as actions.
-/// Touches nothing: the snapshot is copied and the injector only read.
+/// The snapshot is copied and the injector only read; a map whose actions
+/// remember (a hold, a combo) goes on from the last frame captured, so take
+/// one a tick.
 pub fn captureInputFrame(self: *Session, slot: u8) input_frame_mod.InputFrame {
     var frame: [1]input_frame_mod.InputFrame = .{.{}};
     captureInputPages(self, slot, &frame);
@@ -178,9 +184,191 @@ pub fn captureInputPages(self: *Session, slot: u8, out: []input_frame_mod.InputF
     lendRows(self);
     var scratch = live.*;
     self.input_rows.copyInto(scratch_set, &scratch);
-    if (playerInjector(self, slot)) |injector| injector.apply(&scratch);
-    self.input_map.apply(&scratch);
+    const injector = playerInjector(self, slot);
+    if (injector) |found| found.apply(&scratch);
+    // The contexts are the ones of the player this machine is in the match.
+    applyMap(self, slot, controller_ops.matchPlayer(self) orelse slot, &scratch);
+    if (injector) |found| found.applyActions(&scratch);
+    holdBack(self, &scratch);
+    if (self.input_source == .network) noteActions(self, slot, &scratch);
     input_frame_mod.capturePages(&self.input_map, &scratch, out);
+}
+
+/// **What a person presses in a menu of their own is not sent to the match**:
+/// `latchGameActions` for the frame that goes out, where the snapshot is new
+/// every time and who is still held down is kept here. The key that chose
+/// *Resume* is no jump until it is let go.
+fn holdBack(self: *Session, snapshot: *scripting.InputSnapshot) void {
+    const menu = screen_ops.ownMenu(self);
+    if (!menu and std.mem.allEqual(u64, &self.held_back, 0)) return;
+    var place: usize = 0;
+    for (self.input_map.slice()) |*action| {
+        const name = action.getName();
+        if (name.len == 0) continue;
+        const taken = menu and !reachesMenus(self, action);
+        if (action.kind == .axis) {
+            if (taken) snapshot.setAxis(name, 0) catch {};
+            continue;
+        }
+        defer place += 1;
+        if (place / 64 >= self.held_back.len) continue;
+        const held = &self.held_back[place / 64];
+        const bit = @as(u64, 1) << @intCast(place % 64);
+        if (!snapshot.actionDown(name)) held.* &= ~bit else if (taken) held.* |= bit;
+        if (held.* & bit != 0) snapshot.setAction(name, false) catch {};
+    }
+}
+
+/// **What this machine's keys, buttons and sticks say right now**, kept while
+/// a rollback plays old ticks again (`net/driver.zig`): a save has what they
+/// said then, and the tick after it is this moment's. The menus read them, the
+/// match's players their frames.
+pub const Devices = struct {
+    snapshot: scripting.InputSnapshot,
+    more_keys: []snapshot_input.KeyState,
+    more_axes: []snapshot_input.AxisState,
+};
+
+/// Take them down; `putDevicesBack` frees them.
+pub fn keepDevices(self: *Session) ?Devices {
+    const live = playerInput(self, 1) orelse return null;
+    return .{
+        .snapshot = live.*,
+        .more_keys = self.allocator.dupe(snapshot_input.KeyState, live.more.keys[0..live.more_keys]) catch &.{},
+        .more_axes = self.allocator.dupe(snapshot_input.AxisState, live.more.axes[0..live.more_axes]) catch &.{},
+    };
+}
+
+/// The devices as `keepDevices` found them; the actions are left alone.
+pub fn putDevicesBack(self: *Session, kept: *const Devices) void {
+    defer self.allocator.free(kept.more_keys);
+    defer self.allocator.free(kept.more_axes);
+    const live = playerInput(self, 1) orelse return;
+    live.keys = kept.snapshot.keys;
+    live.key_count = kept.snapshot.key_count;
+    live.axes = kept.snapshot.axes;
+    live.axis_count = kept.snapshot.axis_count;
+    live.more_keys = @min(kept.more_keys.len, live.more.keys.len);
+    live.more_axes = @min(kept.more_axes.len, live.more.axes.len);
+    @memcpy(live.more.keys[0..live.more_keys], kept.more_keys[0..live.more_keys]);
+    @memcpy(live.more.axes[0..live.more_axes], kept.more_axes[0..live.more_axes]);
+}
+
+/// **The buttons become the game's actions**: the map over the snapshot of
+/// player slot `slot`, once a stepped frame. A map with a hold, a combo, a
+/// chord or a context goes through that slot's memory, with the contexts
+/// player `player` is in, and so does one a player just changed, until they
+/// let go of what they held; every other is `ActionMap.apply`.
+pub fn applyMap(self: *Session, slot: u8, player: u8, snapshot: *scripting.InputSnapshot) void {
+    const before = player_ops.turnHand(self, slot, snapshot);
+    // The one who plays here: in a network match, this machine's first.
+    const map = player_ops.mapOf(self, slot);
+    if (slot == 0 or slot > self.action_memory.len) return map.apply(snapshot);
+    const memory = &self.action_memory[slot - 1];
+    if (before) |had| memory.turn(self.allocator, had, map, snapshot, self.input_rows.remembers or memory.holds);
+    if (!self.input_rows.remembers and !memory.holds) return map.apply(snapshot);
+    const contexts = &self.input_map.contexts;
+    const asked = if (contexts.count == 0) 0 else components.input_context_mod.asked(&self.world, contexts, player);
+    memory.apply(self.allocator, map, snapshot, asked, self.screens.capturesInput());
+}
+
+/// The contexts that are on for player `player` right now, a menu's among
+/// them while a screen has the input.
+pub fn contextsOn(self: *const Session, player: u8) action_context.Set {
+    return contextsBehind(self, player, self.screens.capturesInput());
+}
+
+fn contextsBehind(self: *const Session, player: u8, menu: bool) action_context.Set {
+    const contexts = &self.input_map.contexts;
+    if (contexts.count == 0) return 0;
+    return contexts.settle(components.input_context_mod.asked(&self.world, contexts, player), menu);
+}
+
+/// `zigame.input.contexts` and `in_context`: the `index`th context. In a
+/// network match a person's own menu is nothing a script hears of here: it
+/// would do one thing on this machine and another on theirs.
+pub fn scriptContext(ctx: *anyopaque, player: u8, index: usize) ?scripting.ScriptRuntime.ContextState {
+    const self = from(ctx);
+    const rows = self.input_map.contexts.slice();
+    if (index >= rows.len) return null;
+    return .{ .name = rows[index].name.slice(), .on = contextsBehind(self, player, screen_ops.hasActions(self)) & action_context.bit(index) != 0 };
+}
+
+/// `zigame.input.enter_context` and `leave_context`.
+pub fn scriptSetContext(ctx: *anyopaque, entity: ?Entity, player: u8, name: []const u8, on: bool) bool {
+    const self = from(ctx);
+    return components.input_context_mod.set(&self.world, player, name, on, entity) catch false;
+}
+
+/// **One player slot's input for the frame about to be stepped**: what was
+/// injected into it, then its keys, buttons and sticks as the game's own
+/// actions, under their own names, in the SAME snapshot. A host, a test and a
+/// replay all take this one path (docs/PROJECT_FORMAT.md -> "Input map").
+pub fn applyLocalInput(self: *Session, slot: u8) void {
+    const snapshot = playerInput(self, slot) orelse return;
+    const injector = playerInjector(self, slot) orelse return;
+    injector.apply(snapshot);
+    const captures = self.screens.capturesInput();
+    // A recording of a person's play has the actions themselves: what is
+    // bound to what today has no say in it. What lay over an axis then lies
+    // over it now.
+    if (self.replayed_actions) {
+        injector.applyRecorded(snapshot);
+        self.input_map.applyHandAxes(snapshot, self.controllers.handAt(slot), captures);
+        if (captures) coverGameAxes(self, snapshot);
+        return;
+    }
+    applyMap(self, slot, slot, snapshot);
+    injector.applyActions(snapshot);
+    // A hand of a split keyboard in this seat lends its actions their
+    // plain names (`p2_light` is `light` too; runtime/join.zig).
+    self.input_map.applyHand(snapshot, self.controllers.handAt(slot), captures);
+    // …and a screen with the input takes the game's own actions away,
+    // so a script reading `zigame.input.action_down("fire")` sees what
+    // a `Shooter` sees: nothing (docs/UI.md -> "Screens"). The raw keys
+    // are left alone; it is the game's VOCABULARY that is muted.
+    //   A digital action the menu took is LATCHED, not just muted for
+    //   the frame: it reads as up until it is let go, so the A that
+    //   pressed Resume is not a jump the frame the menu goes away
+    //   (docs/UI.md -> "Pausing and capturing").
+    if (captures) latchGameActions(self, snapshot);
+    noteActions(self, slot, snapshot);
+}
+
+/// Into the recording of a person's play: every action of the slot that is
+/// not what it was (docs/TESTING.md -> "Replays").
+fn noteActions(self: *Session, slot: u8, snapshot: *const scripting.InputSnapshot) void {
+    const recording = self.recorder orelse return;
+    if (!recording.header.actions) return;
+    if (!recording.settings_noted) player_ops.noteSettings(self, recording);
+    for (self.input_map.slice()) |*action| {
+        noteAction(self, recording, slot, action.getName(), action.kind, snapshot);
+        // A hand of a split keyboard lends its plain names, which may be
+        // nobody's own.
+        const hand = self.input_map.handOf(action.getName()) orelse continue;
+        const plain = action.getName()[self.input_map.handPrefix(hand).len..];
+        if (self.input_map.find(plain) == null) noteAction(self, recording, slot, plain, action.kind, snapshot);
+    }
+}
+
+fn noteAction(self: *Session, recording: *harness.Replay, slot: u8, name: []const u8, kind: action_map_mod.Kind, snapshot: *const scripting.InputSnapshot) void {
+    if (name.len == 0) return;
+    const value: f32 = switch (kind) {
+        .digital => if (snapshot.actionDown(name)) 1 else 0,
+        .axis => snapshot.ownAxis(name),
+    };
+    recording.recordAction(self.frame, slot, name, kind == .axis, value) catch {
+        log.warn("the recording ran out of memory; it is incomplete from frame {d}", .{self.frame});
+        self.recorder = null;
+    };
+}
+
+/// What every player's actions remember, gone: the next frame begins again
+/// (Play, Stop, a scene load, another map).
+pub fn forgetActions(self: *Session) void {
+    for (&self.action_memory) |*memory| memory.forget();
+    self.held_back = @splat(0);
+    player_ops.forgetHands(self);
 }
 
 /// **The next tick's input, one frame per slot from 1** — and from now on
@@ -233,8 +421,14 @@ pub fn applyNetworkInputs(self: *Session) void {
         const snapshot = playerInput(self, slot) orelse continue;
         const room = netPages(self);
         input_frame_mod.applyPages(netStore(self)[(slot - 1) * room ..][0..room], &self.input_map, snapshot);
-        if (self.screens.capturesInput()) latchGameActions(self, snapshot);
+        if (screen_ops.hasActions(self)) latchGameActions(self, snapshot);
     }
+}
+
+/// Whether an action is still the game's to read while a screen has the
+/// input: a menu's own six and `pause`, and those of a `menus` context.
+fn reachesMenus(self: *const Session, action: *const action_map_mod.Action) bool {
+    return screen_ops.isUiAction(action.getName()) or self.input_map.contexts.isForMenus(action.contexts);
 }
 
 /// A screen with the input takes the game's own actions away from one
@@ -243,11 +437,18 @@ pub fn applyNetworkInputs(self: *Session) void {
 pub fn latchGameActions(self: *Session, snapshot: *scripting.InputSnapshot) void {
     for (self.input_map.slice()) |*action| {
         const name = action.getName();
-        if (name.len == 0 or screen_ops.isUiAction(name)) continue;
-        switch (action.kind) {
-            .digital => snapshot.latchAction(name),
-            .axis => snapshot.setAxis(name, 0) catch {},
-        }
+        if (action.kind != .digital or name.len == 0 or reachesMenus(self, action)) continue;
+        snapshot.latchAction(name);
+    }
+    coverGameAxes(self, snapshot);
+}
+
+/// The axes of `latchGameActions`: a script reads 0, and what a component asks
+/// for once the menu is gone is still there (`actionValueSlot`).
+fn coverGameAxes(self: *Session, snapshot: *scripting.InputSnapshot) void {
+    for (self.input_map.slice()) |*action| {
+        if (action.kind != .axis or reachesMenus(self, action)) continue;
+        snapshot.coverAxis(action.getName(), 0);
     }
 }
 
@@ -263,15 +464,17 @@ pub fn actionIsDown(ctx: *anyopaque, action: []const u8) bool {
 pub fn actionIsDownSlot(ctx: *anyopaque, slot: u8, action: []const u8) bool {
     const self = from(ctx);
     const snapshot = playerInput(self, slot) orelse return false;
+    const found = self.input_map.find(action) orelse return false;
     // A menu with the input has it: the same `fire` that shoots does
     // nothing while the pause screen is up (docs/UI.md).
-    if (self.screens.capturesInput() and !screen_ops.isUiAction(action)) return false;
-    const found = self.input_map.find(action) orelse return false;
-    // A digital action reads the snapshot's own table, which is where a
-    // press a menu took stays latched until it is let go: a behaviour
-    // (the `PlayerController`'s jump) and a script see the same thing.
-    if (found.kind == .digital) return snapshot.actionDown(found.getName());
-    return self.input_map.down(snapshot, action);
+    if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return false;
+    // What the map wrote this frame, never the buttons behind it: a press a
+    // menu took stays latched until it is let go, a hold is not down before
+    // its time, and a player on another machine has no buttons here at all.
+    return switch (found.kind) {
+        .digital => snapshot.actionDown(found.getName()),
+        .axis => snapshot.ownAxis(found.getName()) != 0,
+    };
 }
 
 /// Whether the project's input map has `action`.
@@ -285,14 +488,19 @@ pub fn actionValue(ctx: *anyopaque, action: []const u8) f32 {
     return actionValueSlot(ctx, 1, action);
 }
 
-/// How far `action` is pushed for player slot `slot` (1-based).
+/// How far `action` is pushed for player slot `slot` (1-based). **An axis is
+/// its own buttons'**, as 1.0.0 read it and old recordings have it: in the tick
+/// a menu goes, a direction still held already moves the player (a script
+/// reads 0 once more), and what a keyboard's hand lends is the scripts'.
 pub fn actionValueSlot(ctx: *anyopaque, slot: u8, action: []const u8) f32 {
     const self = from(ctx);
     const snapshot = playerInput(self, slot) orelse return 0;
-    if (self.screens.capturesInput() and !screen_ops.isUiAction(action)) return 0;
     const found = self.input_map.find(action) orelse return 0;
-    if (found.kind == .digital) return if (snapshot.actionDown(found.getName())) 1 else 0;
-    return self.input_map.value(snapshot, action);
+    if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return 0;
+    return switch (found.kind) {
+        .digital => if (snapshot.actionDown(found.getName())) 1 else 0,
+        .axis => snapshot.ownAxis(found.getName()),
+    };
 }
 
 /// Re-read `project.json`'s input map into the live session. Called by
@@ -310,7 +518,7 @@ pub fn reloadInputMap(self: *Session) void {
 pub fn reactionRumble(ctx: *anyopaque, world: *const World, entity: Entity, value: []const u8) void {
     const self = from(ctx);
     const rumble = haptics_mod.parseText(value) catch {
-        log.warn("reaction: rumble \"{s}\" is not up to three numbers (low, high, seconds)", .{value});
+        log.warn("reaction: rumble \"{s}\": {s}", .{ value, haptics_mod.not_a_value });
         return;
     };
     if (rumble.problem()) |problem| {
@@ -331,7 +539,7 @@ pub fn reactionRumble(ctx: *anyopaque, world: *const World, entity: Entity, valu
 
 /// With more than one player at this machine, whose controllers `entity`'s
 /// rows shake: the player who drives it. Null is player 1.
-fn playerOf(self: *Session, entity: Entity) ?u8 {
+pub fn playerOf(self: *Session, entity: Entity) ?u8 {
     if (controller_ops.localPlayers(self) == 1) return null;
     if (self.world.getComponent(entity, components.Fighter)) |fighter| return fighter.player;
     if (self.world.getComponent(entity, components.PlayerSlot)) |slot| return slot.slot;
@@ -360,18 +568,26 @@ pub fn requestRumble(self: *Session, rumble: haptics_mod.Rumble, entity: ?Entity
 /// in the game's world (a screen widget's row).
 fn requestRumbleAs(self: *Session, rumble: haptics_mod.Rumble, entity: ?Entity, name: []const u8, source: haptics_mod.Source) api.RumbleResult {
     const muted = !self.input_map.haptics;
-    var detail: [haptics_mod.max_detail_len]u8 = undefined;
-    self.event_log.record(.rumble, entity, name, haptics_mod.writeDetail(&detail, rumble, source, muted));
     var result = api.RumbleResult{ .connected = 0, .delivered = 0, .muted = muted, .frame = self.event_log.frame };
+    var request = rumble;
+    const beats = pad_ops.beatsOf(self, &request) orelse {
+        // No such pattern: not a request, and not a row.
+        var said: [pad_ops.max_said]u8 = undefined;
+        log.warn("{s}: {s}", .{ if (name.len == 0) "rumble" else name, pad_ops.unknownPattern(self, rumble.pattern.slice(), &said) orelse "" });
+        return result;
+    };
+    var detail: [haptics_mod.max_detail_len]u8 = undefined;
+    self.event_log.record(.rumble, entity, name, haptics_mod.writeDetail(&detail, request, source, muted));
     const device = self.haptics orelse return result;
     if (muted) {
         result.connected = @intCast(@min(device.count(), std.math.maxInt(u8)));
         return result;
     }
-    const delivery = self.controllers.rumble(device, rumble, controller_ops.matchPlayer(self));
+    if (pad_ops.askedBefore(self, &request)) return result;
+    const delivery = pad_ops.send(self, device, request, beats);
     result.connected = delivery.connected;
     result.delivered = delivery.delivered;
-    if (delivery.delivered > 0 and !rumble.isStop()) self.rumble_active = true;
+    if (delivery.delivered > 0 and !request.isStop()) self.rumble_active = true;
     return result;
 }
 
@@ -379,6 +595,7 @@ fn requestRumbleAs(self: *Session, rumble: haptics_mod.Rumble, entity: ?Entity, 
 /// come through here (`resetHarness`), so a long rumble cannot outlive the
 /// game that asked for it.
 pub fn silenceRumble(self: *Session) void {
+    pad_ops.letGo(self);
     if (!self.rumble_active) return;
     self.rumble_active = false;
     const device = self.haptics orelse return;
@@ -388,6 +605,7 @@ pub fn silenceRumble(self: *Session) void {
 /// Install (or remove) the host's controllers for rumble. The caller owns
 /// the device and must clear this (`setHaptics(null)`) before freeing it.
 pub fn setHaptics(self: *Session, device: ?haptics_mod.Device) void {
+    if (device == null) pad_ops.letGo(self);
     self.haptics = device;
 }
 
@@ -403,6 +621,16 @@ pub fn heldDirections(self: *Session) [4]bool {
 const row_sets: usize = inject_mod.max_players + 1;
 const scratch_set: usize = inject_mod.max_players;
 
+/// What the maps of the people here want of their controllers, read with the
+/// maps.
+pub const PadNeeds = struct {
+    /// An action says how its trigger feels.
+    feels: bool = false,
+    /// Somebody's actions follow how the controller turns, and whose.
+    moves: bool = false,
+    moving: [local_players.max_players]bool = @splat(false),
+};
+
 /// **What each player's snapshot borrows past its own tables**, for a map of
 /// more than an ordinary game's actions (`ActionMap.snapshotRows`). Sized when
 /// the map changes, at the next `lendRows`, never per frame; empty, and
@@ -411,6 +639,11 @@ pub const InputRows = struct {
     /// What the map asks for, read again (`known = false`) when it changes.
     wanted: action_map_mod.SnapshotRows = .{},
     known: bool = false,
+    /// Whether its actions depend on more than what is held now
+    /// (`ActionMap.remembers`), read with `wanted`.
+    remembers: bool = false,
+    /// What the maps here want of the controllers (`pad_ops.settle`).
+    pads: PadNeeds = .{},
     /// What `keys`, `axes` and `actions` hold, per set.
     shape: action_map_mod.SnapshotRows = .{},
     keys: []snapshot_input.KeyState = &.{},
@@ -454,7 +687,7 @@ pub const InputRows = struct {
     /// A copy of every player's rows (rollback keeps one per saved tick), not
     /// the network frames (set again before every tick).
     pub fn clone(self: *const InputRows, allocator: Allocator) error{OutOfMemory}!InputRows {
-        var copy: InputRows = .{ .wanted = self.wanted, .known = self.known, .shape = self.shape };
+        var copy: InputRows = .{ .wanted = self.wanted, .known = self.known, .remembers = self.remembers, .pads = self.pads, .shape = self.shape };
         errdefer copy.deinit(allocator);
         copy.keys = try allocator.dupe(snapshot_input.KeyState, self.keys);
         copy.axes = try allocator.dupe(snapshot_input.AxisState, self.axes);
@@ -464,7 +697,7 @@ pub const InputRows = struct {
 
     /// Size the sets to `wanted`, keeping what each set's first rows hold.
     fn resize(self: *InputRows, allocator: Allocator) error{OutOfMemory}!void {
-        var next: InputRows = .{ .wanted = self.wanted, .known = self.known, .shape = self.wanted };
+        var next: InputRows = .{ .wanted = self.wanted, .known = self.known, .remembers = self.remembers, .pads = self.pads, .shape = self.wanted };
         errdefer next.deinit(allocator);
         next.keys = try allocator.alloc(snapshot_input.KeyState, row_sets * next.shape.keys);
         next.axes = try allocator.alloc(snapshot_input.AxisState, row_sets * next.shape.axes);
@@ -492,7 +725,22 @@ pub const InputRows = struct {
 pub fn lendRows(self: *Session) void {
     const rows = &self.input_rows;
     if (!rows.known) {
+        player_ops.refreshMaps(self);
         rows.wanted = self.input_map.snapshotRows(self.allocator) catch rows.shape;
+        rows.remembers = self.input_map.remembers();
+        rows.pads = .{ .feels = self.input_map.hasFeels() };
+        for (&rows.pads.moving, 1..) |*moving, player| {
+            moving.* = player_ops.mapOf(self, @intCast(player)).hasMotion();
+            rows.pads.moves = rows.pads.moves or moving.*;
+        }
+        // A player's own keys are the same actions with other names behind
+        // them: room for whoever names the most.
+        for (1..local_players.max_players + 1) |player| {
+            const map = player_ops.mapOf(self, @intCast(player));
+            if (map == &self.input_map) continue;
+            rows.wanted.keys = @max(rows.wanted.keys, (map.snapshotRows(self.allocator) catch continue).keys);
+            rows.remembers = rows.remembers or map.remembers();
+        }
         rows.known = true;
     }
     if (!rows.wanted.any() and !rows.shape.any()) return;
@@ -523,6 +771,7 @@ pub fn installInputMap(self: *Session, map: action_map_mod.ActionMap) void {
     self.input_map.deinit();
     self.input_map = map;
     self.input_rows.known = false;
+    forgetActions(self);
 }
 
 /// **What the players here are holding, across a scene load**, where every
@@ -579,11 +828,53 @@ pub fn opGetInputMap(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Inpu
             .invert = action.invert,
             .scale = action.scale,
             .description = try allocator.dupe(u8, action.getDescription()),
-            .value = if (scriptInput(self)) |snapshot| action.value(snapshot) else 0,
+            .value = if (scriptInput(self)) |snapshot| valueNow(self, action, snapshot) else 0,
+            .extras = try action_extras.taken(allocator, &self.input_map, action),
         };
         filled = index + 1;
     }
     return out;
+}
+
+/// What an action reads for the `/input` sheet: its buttons as they are held,
+/// stepped or not, and for one that remembers what the last step made of them.
+fn valueNow(self: *const Session, action: *const action_map_mod.Action, snapshot: *const scripting.InputSnapshot) f32 {
+    if (!self.input_rows.remembers) return action.value(snapshot);
+    return switch (action.kind) {
+        .digital => if (snapshot.actionDown(action.getName())) 1 else 0,
+        .axis => snapshot.axis(action.getName()),
+    };
+}
+
+/// `get_input_map`'s contexts: every one the project names, and which are on.
+pub fn opGetInputContexts(ctx: *anyopaque, allocator: Allocator) api.Error![]api.InputContextInfo {
+    const self = from(ctx);
+    const rows = self.input_map.contexts.slice();
+    const now = contextsOn(self, controller_ops.matchPlayer(self) orelse 1);
+    var out = try allocator.alloc(api.InputContextInfo, rows.len);
+    var filled: usize = 0;
+    errdefer {
+        for (out[0..filled]) |row| allocator.free(row.name);
+        allocator.free(out);
+    }
+    for (rows, 0..) |*row, index| {
+        out[index] = .{
+            .name = try allocator.dupe(u8, row.name.slice()),
+            .priority = row.priority,
+            .on = row.on,
+            .alone = row.alone,
+            .menus = row.menus,
+            .now = now & action_context.bit(index) != 0,
+        };
+        filled = index + 1;
+    }
+    return out;
+}
+
+/// Release what `get_input_map` returned of the contexts.
+pub fn freeInputContexts(allocator: Allocator, list: []const api.InputContextInfo) void {
+    for (list) |row| allocator.free(row.name);
+    if (list.len != 0) allocator.free(list);
 }
 
 fn bindingNames(
@@ -640,6 +931,7 @@ fn freeInputAction(allocator: Allocator, row: api.InputAction) void {
         for (list) |name| allocator.free(name);
         allocator.free(list);
     }
+    action_extras.free(allocator, row.extras);
 }
 
 /// Release what `get_input_map` returned.
@@ -656,7 +948,7 @@ pub fn opSetInputMap(ctx: *anyopaque, request: api.SetInputMapRequest) api.Error
     // `{haptics}`, `{local_players}` or the join screen's alone is a whole request.
     const switch_only = request.action.len == 0 and (request.haptics != null or request.local_players != null or
         request.join_screen != null or request.join_minimum != null or request.keyboard_hands != null or
-        request.hand_names != null or request.join_actions != null);
+        request.hand_names != null or request.join_actions != null or request.controls != null or request.context != null or request.pads.any());
     if (!switch_only and (request.action.len == 0 or request.action.len > action_map_mod.max_name_len)) {
         return fail("set_input_map: bad action name", request.action, error.InvalidField);
     }
@@ -705,6 +997,19 @@ pub fn opSetInputMap(ctx: *anyopaque, request: api.SetInputMapRequest) api.Error
         self.input_map.local_players = players;
         self.input_map.local_players_invalid = false;
     }
+    // First of all: the action below may belong to it.
+    if (request.context) |change| {
+        const refused = if (switch_only and request.remove) removeContext(&self.input_map, change.name) else changeContext(&self.input_map, change);
+        if (refused) |why| {
+            // Nothing of a refused request stays in the live map.
+            reloadInputMap(self);
+            return fail("set_input_map", why, error.InvalidField);
+        }
+    }
+    if (request.pads.any()) if (self.input_map.pads.change(&request.pads)) |why| {
+        reloadInputMap(self);
+        return fail("set_input_map", why, error.InvalidField);
+    };
     if (switch_only) {
         // Nothing to rebind: the switch alone is written below.
     } else if (request.remove) {
@@ -728,6 +1033,21 @@ pub fn opSetInputMap(ctx: *anyopaque, request: api.SetInputMapRequest) api.Error
             .scale = request.scale,
             .description = request.description,
         });
+        const trouble = action_extras.apply(&self.input_map, action, request.extras);
+        if (trouble.any()) {
+            reloadInputMap(self);
+            return fail("set_input_map", action_extras.describe(trouble), error.InvalidField);
+        }
+        action.trouble = .{};
+    }
+    // After the action above, which may be one of them.
+    if (request.controls) |names| if (action_map_mod.setControls(&self.input_map, names)) |unknown| {
+        reloadInputMap(self);
+        return fail("set_input_map: controls names what is no action (add it first)", unknown, error.NotFound);
+    };
+    if (action_map_mod.sharedName(&self.input_map)) |name| {
+        reloadInputMap(self);
+        return fail("set_input_map: an action and a setting of input in use are both called that, and project.json holds one of them; rename the action", name, error.InvalidField);
     }
     const json = inputMapJson(self, self.allocator) catch return error.OutOfMemory;
     defer self.allocator.free(json);
@@ -738,11 +1058,46 @@ pub fn opSetInputMap(ctx: *anyopaque, request: api.SetInputMapRequest) api.Error
     // disk rather than what we hoped we wrote.
     reloadInputMap(self);
     controller_ops.projectPlayers(self, players_before);
-    if (switch_only) {
+    if (switch_only and request.context != null) {
+        log.info("input: context {s} {s}", .{ request.context.?.name, if (request.remove) "removed" else "set" });
+    } else if (switch_only and request.controls != null) {
+        log.info("input: {d} action(s) are the player's controls", .{if (self.input_map.controls.given) request.controls.?.len else self.input_map.count});
+    } else if (switch_only) {
         log.info("input: rumble {s}, {d} local player(s), join screen {s}", .{ if (self.input_map.haptics) "on" else "off", self.input_map.local_players, if (self.input_map.join_screen) "on" else "off" });
     } else {
         log.info("input: {s} {s}", .{ request.action, if (request.remove) "removed" else "rebound" });
     }
+}
+
+/// Declare a context or change what the request names of it; the reason when
+/// it cannot be.
+fn changeContext(map: *action_map_mod.ActionMap, change: api.InputContextChange) ?[]const u8 {
+    if (change.priority) |priority| {
+        if (@abs(priority) > action_context.max_priority) return std.fmt.comptimePrint("a context's priority is -{d} to {d}", .{ action_context.max_priority, action_context.max_priority });
+    }
+    const row = map.contexts.ensure(change.name) orelse
+        return std.fmt.comptimePrint("a context is a name of one word (driving, on_foot), and a project has up to {d}", .{action_context.max_contexts});
+    if (change.priority) |priority| row.priority = priority;
+    inline for (.{ "on", "alone", "menus" }) |field| {
+        if (@field(change, field)) |flag| @field(row, field) = flag;
+    }
+    return null;
+}
+
+/// Delete a context no action belongs to any more; the reason when it stays.
+fn removeContext(map: *action_map_mod.ActionMap, name: []const u8) ?[]const u8 {
+    const index = map.contexts.find(name) orelse return "input.contexts has none called that";
+    for (map.slice()) |*action| {
+        // An action of no context is always on, which is not what the ones
+        // of a deleted context were.
+        if (action.contexts & action_context.bit(index) != 0) return "actions still belong to it: give them other contexts, or remove them, first";
+    }
+    for (0..map.count) |place| {
+        const action = map.at(place);
+        action.contexts = action_context.without(action.contexts, index);
+    }
+    map.contexts.remove(index);
+    return null;
 }
 
 /// The live map as the JSON `project.json` stores under `input`.
@@ -800,6 +1155,9 @@ fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap)
         for (map.join_actions[0..@min(map.join_action_count, action_map_mod.max_join_actions)]) |*name| try jws.write(name.slice());
         try jws.endArray();
     }
+    try map.pads.write(jws);
+    try action_extras.writeContexts(jws, &map.contexts);
+    try action_extras.writeControls(jws, map);
     for (map.slice()) |*action| {
         try jws.objectField(action.getName());
         try jws.beginObject();
@@ -811,6 +1169,8 @@ fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap)
         try writeBindingList(jws, action, "buttons", .button, 1);
         try writeBindingList(jws, action, "negative_buttons", .button, -1);
         try writeAxisList(jws, action);
+        // These two as they always were, all their digits: a file from before
+        // changes no byte it did not mean to.
         try jws.objectField("dead_zone");
         try jws.write(action.dead_zone);
         if (action.invert) {
@@ -821,6 +1181,7 @@ fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap)
             try jws.objectField("scale");
             try jws.write(action.scale);
         }
+        try action_extras.write(jws, map, action);
         if (action.description_len != 0) {
             try jws.objectField("description");
             try jws.write(action.getDescription());
@@ -876,10 +1237,27 @@ fn writeAxisList(jws: *std.json.Stringify, action: *const action_map_mod.Action)
 /// row and a script are (`haptics.Rumble.problem`); a refusal is not a row.
 pub fn opRumble(ctx: *anyopaque, request: api.RumbleRequest) api.Error!api.RumbleResult {
     const self = from(ctx);
-    const rumble = haptics_mod.Rumble{ .low = request.low, .high = request.high, .seconds = request.seconds, .pad = request.pad, .player = request.player };
+    var said: [pad_ops.max_said]u8 = undefined;
+    var rumble = haptics_mod.Rumble{
+        .low = request.low,
+        .high = request.high,
+        .seconds = request.seconds,
+        .pad = request.pad,
+        .player = request.player,
+        .left = request.left,
+        .right = request.right,
+        .strength = request.strength,
+        .pattern = switch (pad_ops.patternOf(self, request.pattern, &said)) {
+            .name => |name| name,
+            .wrong => |wrong| return fail("rumble", wrong, error.InvalidField),
+        },
+    };
     if (rumble.problem()) |problem| return fail("rumble", problem.describe(), error.InvalidField);
     const result = requestRumble(self, rumble, null, .op);
-    log.info("rumble {d}/{d} for {d} s: {d} of {d} controller(s){s}", .{
+    _ = pad_ops.beatsOf(self, &rumble);
+    log.info("rumble {s}{s}{d}/{d} for {d} s: {d} of {d} controller(s){s}", .{
+        rumble.pattern.slice(),
+        if (rumble.pattern.len == 0) "" else " ",
         rumble.low,
         rumble.high,
         rumble.seconds,
@@ -892,4 +1270,5 @@ pub fn opRumble(ctx: *anyopaque, request: api.RumbleRequest) api.Error!api.Rumbl
 
 test {
     _ = @import("many_actions_tests.zig");
+    _ = @import("action_play_tests.zig");
 }

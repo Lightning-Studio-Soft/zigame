@@ -24,19 +24,31 @@ const std = @import("std");
 const zlua = @import("zlua");
 const core = @import("../core.zig");
 const bindings = @import("bindings.zig");
+const action_calls = @import("action_calls.zig");
+const cue_calls = @import("cue_calls.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const errors_mod = @import("errors.zig");
 const input_mod = @import("input.zig");
 const limits = @import("limits.zig");
 const block_pool = @import("block_pool.zig");
 const lua_patch = @import("lua_patch.zig");
+const costs_mod = @import("costs.zig");
+const line_finder = @import("line_finder.zig");
 const physics_mod = @import("../physics/physics.zig");
 const audio_mod = @import("../audio/audio.zig");
 const haptics = @import("../runtime/haptics.zig");
+const pad_light = @import("../runtime/pad_light.zig");
+const trigger_feel = @import("../runtime/trigger_feel.zig");
 const local_players = @import("../runtime/local_players.zig");
+const control_listen = @import("../runtime/control_listen.zig");
+const control_rows = @import("../runtime/control_rows.zig");
+const player_options = @import("../runtime/player_options.zig");
+const player_settings = @import("../runtime/player_settings.zig");
+const subtitles = @import("../runtime/subtitles.zig");
 const procgen_edits = @import("../procgen/edits.zig");
 const HeightMap = @import("../terrain/height_map.zig").HeightMap;
 const bench = @import("../harness/bench.zig");
+const WritingCalls = @import("writing_calls.zig").WritingCalls;
 
 pub const Lua = zlua.Lua;
 pub const World = core.ecs.World;
@@ -54,6 +66,9 @@ pub const script_fields = @import("script_fields.zig");
 const ScriptComponent = core.components.ScriptComponent;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.script);
+const old_lua = @import("old_lua.zig");
+const save_loaded = @import("save_loaded.zig");
+const old_name = @import("../ecs/old_name.zig");
 
 /// Sandbox and budget settings. The defaults are what a project gets unless the
 /// host overrides them.
@@ -116,9 +131,14 @@ pub const Instance = struct {
     seen: bool = true,
     /// **Nanoseconds its calls took this frame** — `on_update`, its timers,
     /// its listeners, its coroutines, and on the frame it was loaded its
-    /// chunk and `on_start`. Zeroed at the start of every `update`, read by
+    /// chunk and `on_start`. Begins at `between_ns` in every `update`, read by
     /// `slowest` (docs/SCRIPTING.md → "What a script costs").
     frame_ns: u64 = 0,
+    /// The same of what the engine called in it since the last `update` (`ask`:
+    /// an action of a player), which is told with the next frame's.
+    between_ns: u64 = 0,
+    /// Its file's place in `ScriptRuntime.costs`. Null: in no row.
+    cost_place: ?u32 = null,
 };
 
 /// The instance whose calls took longest in the last `update`.
@@ -160,6 +180,9 @@ pub const Listener = struct {
     name: []u8,
     fn_ref: i32,
     cancelled: bool = false,
+    /// It asked for what this machine's player did before the host has
+    /// answered as well (`{ predicted = true }`).
+    predicted: bool = false,
 };
 
 /// An emitted event waiting for the next frame.
@@ -167,7 +190,14 @@ pub const QueuedEvent = struct {
     name: []u8,
     /// Registry ref of the payload, or `zlua.no_ref` when there was none.
     payload_ref: i32,
+    /// Only for the listeners that asked (`Listener.predicted`).
+    predicted: bool = false,
 };
+
+/// The longest name `zigame.require` takes, and the longest path it makes of one:
+/// `scripts/<name>.lua`.
+pub const max_module_name = 120;
+pub const max_module_path = "scripts/".len + max_module_name + ".lua".len;
 
 /// The scripting runtime for one World. Heap-allocated: the Lua state keeps a
 /// pointer to it (the memory limiter is a field, and every binding reads the
@@ -189,6 +219,9 @@ pub const ScriptRuntime = struct {
     timers: std.ArrayList(Timer) = .empty,
     coroutines: std.ArrayList(Coroutine) = .empty,
     listeners: std.ArrayList(Listener) = .empty,
+    /// The save that was just loaded, for the scripts that start with the next
+    /// frame (`saveLoaded`).
+    loaded: ?save_loaded.Loaded = null,
     /// Emitted this frame, delivered at the start of the next one.
     pending: std.ArrayList(QueuedEvent) = .empty,
     /// The batch being delivered (swapped with `pending`).
@@ -238,11 +271,24 @@ pub const ScriptRuntime = struct {
     /// `zigame.input.rumble` (docs/SCRIPTING.md -> "Input"); null in a runtime
     /// with no session, where the call does nothing at all.
     rumble_hook: ?RumbleHook = null,
+    /// `zigame.input.feel` and `light`; null in a runtime with no session,
+    /// where they do nothing.
+    pad_hook: ?PadHook = null,
     controllers_hook: ?ControllersHook = null,
+    /// `zigame.input.enter_context` and the others (docs/SCRIPTING.md ->
+    /// "Input"); null in a runtime with no session, which has no contexts.
+    contexts_hook: ?ContextsHook = null,
+    /// `zigame.player.*` (docs/CONTROLS.md -> "From a script"); null in a
+    /// runtime with no session, where every option is the game's own and there
+    /// are no controls.
+    player_hook: ?PlayerHook = null,
     /// `zigame.audio.play` / `play_at` (docs/AUDIO.md -> "The Lua surface");
     /// null in a runtime with no session, where the sound still plays but
     /// nothing records it.
     sound_hook: ?SoundHook = null,
+    /// `zigame.subtitles.*` and the words of a sound a script plays
+    /// (docs/AUDIO.md -> "Subtitles"); null in a runtime with no session.
+    subtitle_hook: ?SubtitleHook = null,
     /// `zigame.planet.*` (docs/PROCGEN.md -> "From a script"); null in a
     /// runtime with no session, where a dig answers 0 and `density` nil.
     planet_hook: ?PlanetHook = null,
@@ -300,6 +346,15 @@ pub const ScriptRuntime = struct {
     /// break because a machine has no sound card.
     audio: ?*AudioEngine = null,
 
+    /// What `zigame.net.act` starts its action with; null: nothing runs
+    /// actions here (`action_calls.zig`).
+    action_hook: ?action_calls.Hook = null,
+    /// What `zigame.cue` plays with; null: nothing plays cues here
+    /// (`cue_calls.zig`).
+    cue_hook: ?cue_calls.Hook = null,
+    /// A script held more than an action's memory covers, said once.
+    action_memory_full: bool = false,
+
     /// The instance whose code is running (error attribution, `zigame.after`).
     current: ?*Instance = null,
     /// Instructions counted by the hook since the current call started.
@@ -308,6 +363,9 @@ pub const ScriptRuntime = struct {
     /// watch): every binding that changes the game raises instead
     /// (`bindings.refuseReadOnly`).
     read_only: bool = false,
+    /// Where the calls that change the game are noted while a chunk that may
+    /// be taken back runs (`ops/run_lua_ops.zig`); null for everything else.
+    writing_calls: ?*WritingCalls = null,
     /// Why the last `exportPersistStatesJson` refused (`zigame.save.write`
     /// answers it as its second value).
     state_refusal: StateRefusal = .none,
@@ -319,12 +377,31 @@ pub const ScriptRuntime = struct {
     /// What each instance's calls are timed with (`Instance.frame_ns`): null
     /// is the real clock; a Session hands over its own (`setPerfClock`).
     clock: ?bench.Clock = null,
+    /// What each script file cost, all its entities together.
+    costs: costs_mod.Costs = .{},
+    /// The lines the scripts' time went to, over the last frames someone
+    /// asked about (`lookForLines`); null until someone does.
+    finder: ?*line_finder.LineFinder = null,
+    /// Frames it still looks at. At 0 a script is watched for its instruction
+    /// count and nothing else.
+    finder_frames: u32 = 0,
+    /// The one script file it looks at (its place in `costs`), until that has
+    /// taken `finder_ns` more. Null: it looks for a number of frames.
+    finder_place: ?u32 = null,
+    finder_ns: u64 = 0,
+    /// A call of this frame had its lines watched and took several times as
+    /// long as it does: the frame is no measure of the game.
+    was_watched: bool = false,
+    /// The same of what the engine called since the last `update` (`ask`).
+    watched_between: bool = false,
     /// Ids handed to timers, coroutines and listeners.
     next_id: u32 = 1,
     /// The components scripts named last, so `entity:set("Transform", …)` in
     /// a loop finds its component without two hash lookups a call
     /// (`bindings.MetaCache`).
     meta_cache: bindings.MetaCache = .{},
+    /// The old names its scripts said, each logged once (`old_lua.zig`).
+    old_names: old_name.Heard = .{},
 
     /// Registry ref of the shared read-only base environment.
     base_ref: i32 = zlua.no_ref,
@@ -343,7 +420,7 @@ pub const ScriptRuntime = struct {
     /// Registry ref of the cached `zigame.require` module table (cleared on Stop).
     modules_ref: i32 = zlua.no_ref,
     /// Active `zigame.require` stack for cycle detection (zero allocation).
-    require_stack: [16][128]u8 = @splat(@splat(0)),
+    require_stack: [16][max_module_path]u8 = @splat(@splat(0)),
     require_lens: [16]u8 = @splat(0),
     require_depth: usize = 0,
 
@@ -353,8 +430,25 @@ pub const ScriptRuntime = struct {
         call: *const fn (ctx: *anyopaque, entity: Entity) ?u32,
     };
 
+    /// How a match stands, as `zigame.net.state()` says it.
+    pub const NetState = enum {
+        offline,
+        /// Asked to join; the host has not answered yet.
+        joining,
+        /// In, or hosting, and the match has not started.
+        waiting,
+        playing,
+        /// The host turned this copy away.
+        refused,
+        /// Over: the other side left, or the match could not go on.
+        stopped,
+    };
+
     /// Snapshot of live network session state returned to Lua (`zigame.net.*`).
     pub const NetInfo = struct {
+        state: NetState = .offline,
+        /// The match's last words, for a player to read; "" for none.
+        note: []const u8 = "",
         networked: bool = false,
         is_host: bool = false,
         started: bool = false,
@@ -504,6 +598,19 @@ pub const ScriptRuntime = struct {
         ctx: *anyopaque,
         /// `entity` is the calling script's own (null outside an instance).
         call: *const fn (ctx: *anyopaque, entity: ?Entity, rumble: haptics.Rumble) void,
+        /// What to say of a pattern neither the project nor the engine has,
+        /// written into `buffer`; null for one there is.
+        unknown: ?*const fn (ctx: *anyopaque, pattern: []const u8, buffer: []u8) ?[]const u8 = null,
+    };
+
+    /// What a controller is told besides a rumble (`ops/pad_ops.zig`). Player
+    /// 0 is whoever plays at this machine. Nothing is answered about a
+    /// controller, for the reason `RumbleHook` gives.
+    pub const PadHook = struct {
+        ctx: *anyopaque,
+        /// Null when it is done, else why it cannot be.
+        feel: *const fn (ctx: *anyopaque, player: u8, action: []const u8, feel: ?trigger_feel.Feel) ?[]const u8,
+        light: *const fn (ctx: *anyopaque, entity: ?Entity, player: u8, ask: pad_light.Ask) void,
     };
 
     /// Which controller drives which player at this machine
@@ -526,13 +633,55 @@ pub const ScriptRuntime = struct {
         joining: *const fn (ctx: *anyopaque) bool = never,
         /// Put the join screen up; false with one player or in a match.
         join: *const fn (ctx: *anyopaque) bool = never,
+        /// Player `player` leaves: what drove them is nobody's. False when
+        /// nobody was there.
+        leave: *const fn (ctx: *anyopaque, player: u8) bool = nobodyLeaves,
 
         fn noSeat(_: *anyopaque, _: u8) ?local_players.Holder {
             return null;
         }
+        fn nobodyLeaves(_: *anyopaque, _: u8) bool {
+            return false;
+        }
         fn never(_: *anyopaque) bool {
             return false;
         }
+    };
+
+    /// The input map's contexts (`ops/input_ops.zig`), which are the game's own
+    /// state and live in its world (`components/input_context.zig`).
+    pub const ContextsHook = struct {
+        ctx: *anyopaque,
+        /// The `index`th context the project names, and whether it is on for
+        /// `player`; null past the last.
+        at: *const fn (ctx: *anyopaque, player: u8, index: usize) ?ContextState,
+        /// Turn one on or off for `player`; false when there is nowhere to
+        /// keep it. `entity` is the calling script's own.
+        set: *const fn (ctx: *anyopaque, entity: ?Entity, player: u8, name: []const u8, on: bool) bool,
+    };
+
+    /// One context and whether it is on.
+    pub const ContextState = struct { name: []const u8, on: bool };
+
+    /// A player's own controls and options (`ops/player_ops.zig`). What a
+    /// script is told of an option is in a recording, and in a match every
+    /// machine must compute the same, so there it is the game's own value.
+    pub const PlayerHook = struct {
+        ctx: *anyopaque,
+        option: *const fn (ctx: *anyopaque, player: u8, option: player_options.Option) f32,
+        setOption: *const fn (ctx: *anyopaque, player: u8, option: player_options.Option, value: f32) void,
+        /// The rows of the controls page after `asked`, in `arena`; null when
+        /// it was refused, with why in `said`.
+        controls: *const fn (ctx: *anyopaque, arena: Allocator, asked: *const control_rows.Asked, said: *[]const u8) ?[]const control_rows.View,
+        /// Back to the game as it is.
+        reset: *const fn (ctx: *anyopaque, player: u8, controls: bool, options: bool) void,
+        /// What is in their hands: `keyboard`, a controller's maker or `touch`.
+        device: *const fn (ctx: *anyopaque, player: u8) []const u8,
+        /// One frame of waiting for what they press next on `on`.
+        listen: *const fn (ctx: *anyopaque, player: u8, on: player_settings.Device) control_listen.Answer,
+        /// Say a line to a player who has the menus read aloud, at once or
+        /// after what is being said (`ops/read_aloud_ops.zig`).
+        readAloud: *const fn (ctx: *anyopaque, line: []const u8, now: bool) void,
     };
 
     /// Told about every one-shot a script plays, so the host can write the
@@ -545,13 +694,23 @@ pub const ScriptRuntime = struct {
         call: *const fn (ctx: *anyopaque, entity: ?Entity, clip: []const u8, bus: []const u8) void,
     };
 
+    /// Words on the screen (`ops/subtitle_ops.zig`). Nothing is answered about
+    /// them: a player may have turned them off.
+    pub const SubtitleHook = struct {
+        ctx: *anyopaque,
+        /// A script played `clip`, at a place or everywhere.
+        heard: *const fn (ctx: *anyopaque, clip: []const u8, at: ?[3]f32) void,
+        say: *const fn (ctx: *anyopaque, line: subtitles.Said) void,
+        clear: *const fn (ctx: *anyopaque) void,
+    };
+
     /// What `zigame.planet.*` reaches: the Session's procedural worlds
     /// (`ops/procgen_ops.zig`). An edit is live only — the running game's,
     /// never a file.
     pub const PlanetHook = struct {
         ctx: *anyopaque,
-        /// A dig, fill or smooth of a sphere at a world point; answers the
-        /// chunks remeshed, or null when no world holds the point.
+        /// A dig, fill or smooth of a sphere at a world point; answers how many of the
+        /// finest chunks it reaches, or null when no world holds the point.
         edit: *const fn (ctx: *anyopaque, op: procgen_edits.Op, center: [3]f32, radius: f32) ?u32,
         /// The density at a world point (negative inside rock), or null.
         density: *const fn (ctx: *anyopaque, point: [3]f32) ?f32,
@@ -563,8 +722,7 @@ pub const ScriptRuntime = struct {
         /// The structures placed by rule: fills `out` with each site's world
         /// position and piece count, answers how many there are in all.
         structures: ?*const fn (ctx: *anyopaque, out: []StructureSite) usize = null,
-        /// A dig, fill or smooth of an axis-aligned box at a world point; answers
-        /// the chunks remeshed, or null when no world holds the point.
+        /// The same of an axis-aligned box.
         editBox: ?*const fn (ctx: *anyopaque, op: procgen_edits.Op, center: [3]f32, half_extents: [3]f32) ?u32 = null,
         /// The biome index (`0..7`) at a world point, or null.
         biome: ?*const fn (ctx: *anyopaque, point: [3]f32) ?u8 = null,
@@ -649,6 +807,8 @@ pub const ScriptRuntime = struct {
         self.scan.deinit(self.allocator);
         self.freeErrorStrings(self.failures.items);
         self.failures.deinit(self.allocator);
+        self.costs.deinit(self.allocator);
+        self.forgetLines();
         self.fields.deinit();
         self.lua.deinit();
         self.blocks.deinit();
@@ -680,12 +840,125 @@ pub const ScriptRuntime = struct {
     /// is recorded (see `takeErrors`) and the offending instance is skipped.
     pub fn update(self: *ScriptRuntime, dt: f32) void {
         self.world_paused = false;
-        for (self.instances.items) |instance| instance.frame_ns = 0;
+        self.beginCounting();
         self.syncInstances();
         self.deliverEvents();
         self.runFrame(dt, .all);
+        self.addCosts();
         self.input.endFrame();
         for (&self.player_input) |*slot| slot.endFrame();
+    }
+
+    /// A frame's calls are counted from here, with what the engine called in
+    /// the scripts since the last one.
+    fn beginCounting(self: *ScriptRuntime) void {
+        self.was_watched = self.watched_between;
+        self.watched_between = false;
+        for (self.instances.items) |instance| {
+            instance.frame_ns = instance.between_ns;
+            instance.between_ns = 0;
+        }
+    }
+
+    /// This frame's calls, by file (`costs`). One whose lines were watched
+    /// is in no count.
+    fn addCosts(self: *ScriptRuntime) void {
+        if (self.finder_frames != 0) self.lookedOn();
+        if (self.was_watched) return;
+        self.costs.beginFrame();
+        for (self.instances.items) |instance| {
+            if (instance.frame_ns == 0) continue;
+            self.costs.add(instance.cost_place orelse continue, instance.entity, instance.frame_ns);
+        }
+        self.costs.endFrame();
+    }
+
+    /// The finder has looked at one frame more.
+    fn lookedOn(self: *ScriptRuntime) void {
+        self.finder_frames -= 1;
+        const place = self.finder_place orelse return;
+        for (self.instances.items) |instance| {
+            if (instance.cost_place == place) self.finder_ns -|= instance.frame_ns;
+        }
+        // It has done what it does in a usual frame: its line is known.
+        if (!self.was_watched or self.finder_ns != 0) return;
+        self.finder.?.known.set(place);
+        self.finder_frames = 0;
+    }
+
+    /// **Look for the lines the scripts' time goes to** over the next
+    /// `frames` frames; `foundLines` has the answer after them. `places`: the
+    /// files it looks at, by their place in `costs`; null is all of them.
+    /// Those frames run each of them several times slower, and change nothing
+    /// it does. A look that is going on is left to end.
+    pub fn lookForLines(self: *ScriptRuntime, frames: u32, places: ?[]const u32) error{OutOfMemory}!void {
+        if (self.finder_frames != 0) return;
+        const finder = self.finder orelse try self.allocator.create(line_finder.LineFinder);
+        finder.* = .{ .clock = self.timingClock() };
+        if (places) |wanted| {
+            finder.wanted = .empty;
+            for (wanted) |place| finder.wanted.?.set(place);
+        }
+        self.finder = finder;
+        self.finder_frames = frames;
+        self.finder_place = null;
+    }
+
+    /// **The same for the script file `path` alone**, from its next call on
+    /// until those took `usual_ns`: what it takes in a frame, so that one in
+    /// which it does next to nothing is not the answer. No other script is
+    /// slowed, and what is known of their lines stays known. False: they are
+    /// known already, or no script has that file.
+    pub fn lookForLinesOf(self: *ScriptRuntime, path: []const u8, usual_ns: u64) error{OutOfMemory}!bool {
+        const place = self.costs.find(path) orelse return false;
+        if (self.finder) |finder| if (finder.known.isSet(place)) return false;
+        if (self.finder_frames != 0) return true;
+        if (self.finder == null) {
+            const finder = try self.allocator.create(line_finder.LineFinder);
+            finder.* = .{ .clock = self.timingClock() };
+            self.finder = finder;
+        }
+        self.finder.?.clock = self.timingClock();
+        self.finder.?.wanted = .empty;
+        self.finder.?.wanted.?.set(place);
+        self.finder_frames = most_frames_waited;
+        self.finder_place = place;
+        self.finder_ns = @max(usual_ns, 1);
+        return true;
+    }
+
+    /// Frames a look for one script's lines goes on for without them: ten
+    /// seconds, in which nothing is slower while that script does nothing.
+    const most_frames_waited = 600;
+
+    /// What was found so far. Null: nobody looked, the look at all of them is
+    /// still going on, or a script has changed since.
+    pub fn foundLines(self: *const ScriptRuntime) ?*const line_finder.LineFinder {
+        return if (self.finder_frames == 0 or self.finder_place != null) self.finder else null;
+    }
+
+    fn forgetLines(self: *ScriptRuntime) void {
+        if (self.finder) |finder| self.allocator.destroy(finder);
+        self.finder = null;
+        self.finder_frames = 0;
+    }
+
+    /// The finder while it looks at the calls of `instance`.
+    fn lookingAt(self: *const ScriptRuntime, instance: ?*const Instance) ?*line_finder.LineFinder {
+        const running = instance orelse return null;
+        if (self.finder_frames == 0) return null;
+        const finder = self.finder orelse return null;
+        if (finder.wanted) |*wanted| if (!wanted.isSet(running.cost_place orelse return null)) return null;
+        return finder;
+    }
+
+    /// A call of `instance` begins: with its lines watched, when they are
+    /// looked for. Null: they are not.
+    fn beginLooking(self: *ScriptRuntime, instance: *const Instance) ?*line_finder.LineFinder {
+        const finder = self.lookingAt(instance) orelse return null;
+        self.was_watched = true;
+        finder.start(instance.cost_place orelse costs_mod.max_files);
+        return finder;
     }
 
     /// **A frame a screen froze the world for** (a screen that `pauses_world`,
@@ -701,10 +974,11 @@ pub const ScriptRuntime = struct {
     /// rolled here: the session rolls it on a frozen frame.
     pub fn updatePaused(self: *ScriptRuntime, dt: f32) void {
         self.world_paused = true;
-        for (self.instances.items) |instance| instance.frame_ns = 0;
+        self.beginCounting();
         self.syncInstances();
         self.deliverEvents();
         self.runFrame(dt, .runs_while_paused);
+        self.addCosts();
     }
 
     /// Which scripts a frame runs.
@@ -757,10 +1031,14 @@ pub const ScriptRuntime = struct {
         self.dropAllCoroutines();
         self.dropAllListeners();
         self.dropQueuedEvents();
+        self.dropLoaded();
         self.input.clear();
         for (&self.player_input) |*slot| slot.clear();
         self.clearModuleCache();
         self.require_depth = 0;
+        // What a script cost is this run's.
+        self.costs.reset();
+        self.forgetLines();
         self.current = null;
     }
 
@@ -915,6 +1193,8 @@ pub const ScriptRuntime = struct {
             _ = self.instances.orderedRemove(index);
             self.teardownInstance(instance);
         }
+        // Whoever came with a loaded save has started now, and heard of it.
+        self.dropLoaded();
     }
 
     fn createInstance(self: *ScriptRuntime, entity: Entity, path: []const u8) ?*Instance {
@@ -923,7 +1203,7 @@ pub const ScriptRuntime = struct {
             self.allocator.destroy(instance);
             return null;
         };
-        instance.* = .{ .entity = entity, .path = path_copy };
+        instance.* = .{ .entity = entity, .path = path_copy, .cost_place = self.costs.placeOf(self.allocator, path) };
         self.instances.append(self.allocator, instance) catch {
             self.allocator.free(path_copy);
             self.allocator.destroy(instance);
@@ -934,6 +1214,7 @@ pub const ScriptRuntime = struct {
         if (!instance.failed) {
             self.callback(instance, "on_start", .start, null);
             instance.started = true;
+            self.tellLoaded(instance);
         }
         return instance;
     }
@@ -948,7 +1229,7 @@ pub const ScriptRuntime = struct {
             self.allocator.destroy(instance);
             return null;
         };
-        instance.* = .{ .entity = entity, .path = path_copy };
+        instance.* = .{ .entity = entity, .path = path_copy, .cost_place = self.costs.placeOf(self.allocator, path) };
         self.instances.append(self.allocator, instance) catch {
             self.allocator.free(path_copy);
             self.allocator.destroy(instance);
@@ -965,6 +1246,12 @@ pub const ScriptRuntime = struct {
     /// does not have it, so its entity never existed on this timeline.
     pub fn dropInstance(self: *ScriptRuntime, instance: *Instance) void {
         self.removeInstance(instance);
+    }
+
+    /// **The script of `entity` is over without an `on_destroy`**: another
+    /// machine runs it from here on, or it was never there.
+    pub fn letGo(self: *ScriptRuntime, entity: Entity) void {
+        if (self.find(entity)) |instance| self.removeInstance(instance);
     }
 
     /// Cancel every timer, listener, coroutine and queued event (a snapshot
@@ -1013,6 +1300,7 @@ pub const ScriptRuntime = struct {
     /// instance's timers, coroutines and listeners are cancelled first, because
     /// they hold functions from the previous version of the file.
     pub fn reloadPath(self: *ScriptRuntime, path: []const u8) void {
+        self.forgetLines();
         // Invalidate any cached `zigame.require` module so edits to shared helpers take effect.
         self.clearModuleCache();
         for (self.instances.items) |instance| {
@@ -1097,7 +1385,7 @@ pub const ScriptRuntime = struct {
         lua.pushFunction(zlua.wrap(bindings.messageHandler));
         const handler = base + 1;
         self.pushRef(instance.env_ref);
-        if (lua.getField(-1, name) != .function) return;
+        if (!old_lua.pushOldCallback(self, instance.path, name) and lua.getField(-1, name) != .function) return;
         lua.remove(-2);
         self.pushRef(instance.self_ref);
         var args: i32 = 1;
@@ -1114,7 +1402,8 @@ pub const ScriptRuntime = struct {
     /// over-budget call leaves the hook on every instruction (`instructionHook`).
     pub fn resetBudget(self: *ScriptRuntime, state: *Lua) void {
         self.instructions = 0;
-        state.setHook(zlua.wrap(instructionHook), .{ .count = true }, @intCast(self.options.hook_interval));
+        const look = self.lookingAt(self.current) != null;
+        state.setHook(zlua.wrap(instructionHook), .{ .count = true, .line = look, .call = look, .ret = look }, @intCast(self.options.hook_interval));
     }
 
     /// Run a prepared call (function + args already pushed, `handler` below
@@ -1127,6 +1416,8 @@ pub const ScriptRuntime = struct {
         self.resetBudget(self.lua);
         self.limiter.strict = true;
         defer self.limiter.strict = false;
+        const watching = self.beginLooking(instance);
+        defer if (watching) |finder| finder.stop();
         const clock = self.timingClock();
         const started = clock.now();
         defer instance.frame_ns += elapsedSince(clock, started);
@@ -1134,6 +1425,53 @@ pub const ScriptRuntime = struct {
             self.captureError(instance, phase);
             instance.failed = true;
         };
+    }
+
+    /// **`invoke` for a call that answers**: its results are left on the
+    /// stack. False when it raised: that is recorded and the instance goes on,
+    /// because what it was called with may be another machine's (an action of
+    /// its player), and nobody else's script stops for that. Inside another
+    /// script's call it spends that call's budget, so a loop of these ends.
+    pub fn ask(self: *ScriptRuntime, instance: *Instance, phase: Phase, args: i32, results: i32, handler: i32) bool {
+        const previous = self.current;
+        self.current = instance;
+        defer self.current = previous;
+        // Between two frames, and no script is asking.
+        const by_engine = previous == null;
+        if (by_engine) self.resetBudget(self.lua);
+        const strict = self.limiter.strict;
+        self.limiter.strict = true;
+        defer self.limiter.strict = strict;
+        const watching = if (by_engine) self.beginLooking(instance) else null;
+        defer if (watching) |finder| finder.stop();
+        if (watching != null) self.watched_between = true;
+        const clock = self.timingClock();
+        const started = clock.now();
+        defer {
+            const took = elapsedSince(clock, started);
+            if (by_engine) instance.between_ns += took else if (previous != instance) instance.frame_ns += took;
+        }
+        self.lua.protectedCall(.{ .args = args, .results = results, .msg_handler = handler }) catch {
+            self.captureError(instance, phase);
+            return false;
+        };
+        return true;
+    }
+
+    /// Unsay the events emitted since `pending` held `from` of them.
+    pub fn dropPendingFrom(self: *ScriptRuntime, from: usize) void {
+        while (self.pending.items.len > from) {
+            const event = self.pending.pop().?;
+            self.dropRef(event.payload_ref);
+            self.allocator.free(event.name);
+        }
+    }
+
+    /// Cancel every timer, coroutine and listener of the ids from `first` to
+    /// before `past`: what one call started.
+    pub fn cancelStarted(self: *ScriptRuntime, first: u32, past: u32) void {
+        var id = first;
+        while (id < past) : (id += 1) _ = self.cancelHandle(id);
     }
 
     // ─── Timers ─────────────────────────────────────────────────────────
@@ -1275,6 +1613,8 @@ pub const ScriptRuntime = struct {
         self.resetBudget(thread);
         self.limiter.strict = true;
         defer self.limiter.strict = false;
+        const watching = self.beginLooking(owner);
+        defer if (watching) |finder| finder.stop();
         const clock = self.timingClock();
         const started = clock.now();
         defer owner.frame_ns += elapsedSince(clock, started);
@@ -1303,10 +1643,17 @@ pub const ScriptRuntime = struct {
     }
 
     /// `queueEvent` for what the trace has a row of its own about.
-    fn queueUntraced(self: *ScriptRuntime, name: []const u8, payload_ref: i32) !void {
+    pub fn queueUntraced(self: *ScriptRuntime, name: []const u8, payload_ref: i32) !void {
         const name_copy = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(name_copy);
         try self.pending.append(self.allocator, .{ .name = name_copy, .payload_ref = payload_ref });
+    }
+
+    fn hearsGuess(self: *const ScriptRuntime, name: []const u8) bool {
+        for (self.listeners.items) |listener| {
+            if (listener.predicted and !listener.cancelled and std.mem.eql(u8, listener.name, name)) return true;
+        }
+        return false;
     }
 
     /// Queue one physics contact as a `"collision"` event, so a script that did
@@ -1402,14 +1749,17 @@ pub const ScriptRuntime = struct {
     /// onto one event, and a script never has to know which components exist.
     ///
     /// The payload is `{ source, other, value, event }`: entity handles for the
-    /// two parties, the event's number, and its name.
+    /// two parties, the event's number, and its name; `predicted` with it for
+    /// one only those that asked hear (`game_events.Event.predicted`).
     ///
     /// A game variable is heard as `variable`, whoever wrote it, with its name in `event`. One
     /// a pickup or a reaction row wrote is also heard under its own name, as it always was; one a
     /// script wrote is not, because a script may well emit an event of its own called `wave`
-    /// beside writing the variable `wave`, and its listener must run once.
+    /// beside writing the variable `wave`, and its listener must run once. A game of 1.0.0 hears
+    /// the first of the two only (`Bus.hears_written`).
     pub fn queueGameEvent(self: *ScriptRuntime, event: *const game_events.Event) void {
-        if (event.kind == .variable) {
+        const hears = if (self.bus) |bus| bus.hears_written else true;
+        if (event.kind == .variable and hears) {
             const kind_name = event.kind.eventName();
             // Untraced: the change has a `variable_changed` row.
             self.queueGameEventAs(kind_name, event, queueUntraced);
@@ -1422,7 +1772,7 @@ pub const ScriptRuntime = struct {
         // Nobody listening, nothing to build. A `Trigger` with something inside
         // it emits `stay` every frame, and a payload table per frame for an
         // event no script asked for is a waste the common case should not pay.
-        if (!self.hasListener(topic)) return;
+        if (!(if (event.predicted) self.hearsGuess(topic) else self.hasListener(topic))) return;
         // Engine-side, outside any script's pcall: it spends the reserve above
         // the script memory cap, exactly like `queueCollision`.
         const base = self.lua.getTop();
@@ -1431,7 +1781,9 @@ pub const ScriptRuntime = struct {
         queue(self, topic, payload_ref) catch {
             self.dropRef(payload_ref);
             self.lua.setTop(base);
+            return;
         };
+        self.pending.items[self.pending.items.len - 1].predicted = event.predicted;
     }
 
     /// Deliver an `"animation_event"` (`{ entity, name, state }`, and `layer`
@@ -1550,6 +1902,7 @@ pub const ScriptRuntime = struct {
             while (index < count) : (index += 1) {
                 const listener = self.listeners.items[index];
                 if (listener.cancelled or listener.owner.failed) continue;
+                if (event.predicted and !listener.predicted) continue;
                 if (!std.mem.eql(u8, listener.name, event.name)) continue;
                 self.fireListener(listener, event);
             }
@@ -1568,6 +1921,37 @@ pub const ScriptRuntime = struct {
         self.pushRef(listener.fn_ref);
         if (event.payload_ref == zlua.no_ref) lua.pushNil() else self.pushRef(event.payload_ref);
         self.invoke(listener.owner, .event, 1, handler);
+    }
+
+    /// **A saved game is back** (`ops/save_ops.zig`): whoever asked with
+    /// `zigame.save.on_load` hears what `text`, the save, said, now that every
+    /// `self.state` holds it. `moved` is the ids the load changed.
+    pub fn saveLoaded(self: *ScriptRuntime, text: []const u8, moved: []const core.save.format.EntityMapping) void {
+        self.dropLoaded();
+        self.loaded = save_loaded.Loaded.init(self.allocator, text, moved) catch {
+            log.err("out of memory telling the scripts about a loaded save", .{});
+            return;
+        };
+        self.tellLoaded(null);
+    }
+
+    /// Tell the listeners of `only`, or of every script, about the save.
+    fn tellLoaded(self: *ScriptRuntime, only: ?*const Instance) void {
+        if (self.loaded == null) return;
+        const count = self.listeners.items.len;
+        for (0..count) |index| {
+            const listener = self.listeners.items[index];
+            if (listener.cancelled or listener.owner.failed) continue;
+            if (only) |instance| if (listener.owner != instance) continue;
+            if (!std.mem.eql(u8, listener.name, save_loaded.event)) continue;
+            const table = self.loaded.?.table(self) orelse return;
+            self.fireListener(listener, .{ .name = listener.name, .payload_ref = table });
+        }
+    }
+
+    fn dropLoaded(self: *ScriptRuntime) void {
+        if (self.loaded) |*loaded| loaded.deinit(self);
+        self.loaded = null;
     }
 
     // ─── Bookkeeping ────────────────────────────────────────────────────
@@ -1638,12 +2022,19 @@ pub const ScriptRuntime = struct {
         self.coroutines.clearRetainingCapacity();
     }
 
-    fn dropQueuedEvents(self: *ScriptRuntime) void {
-        for (self.pending.items) |event| {
+    /// Forget the events queued after the first `kept`: a chunk that failed
+    /// emitted them (`ops/lua_take_back.zig`).
+    pub fn dropEventsFrom(self: *ScriptRuntime, kept: usize) void {
+        if (kept >= self.pending.items.len) return;
+        for (self.pending.items[kept..]) |event| {
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);
         }
-        self.pending.clearRetainingCapacity();
+        self.pending.shrinkRetainingCapacity(kept);
+    }
+
+    fn dropQueuedEvents(self: *ScriptRuntime) void {
+        self.dropEventsFrom(0);
         for (self.delivering.items) |event| {
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);
@@ -1816,8 +2207,12 @@ fn clearLuaTable(lua: *Lua, table_idx: i32) void {
     }
 }
 
-fn pushJsonValue(lua: *Lua, value: std.json.Value, depth: u32) void {
-    if (depth >= 16) {
+/// How deep a saved `self.state` comes back; a deeper table comes back nil.
+pub const state_load_depth = 16;
+
+/// `value` on top of `lua`'s stack, as the table or the value it is in Lua.
+pub fn pushJsonValue(lua: *Lua, value: std.json.Value, depth: u32) void {
+    if (depth >= state_load_depth) {
         lua.pushNil();
         return;
     }
@@ -1857,12 +2252,14 @@ const state_max_depth: u32 = 16;
 /// save file's own cap (`save.format.max_bytes`) end it.
 const state_max_steps: usize = 1 << 22;
 
-/// Why `exportPersistStatesJson` refused the scripts' state, for
-/// `zigame.save.write` to hand back (docs/SCRIPTING.md -> "Saving the game").
+/// Why `exportPersistStatesJson` refused the scripts' state, or the slot was
+/// not written over, for `zigame.save.write` to hand back
+/// (docs/SCRIPTING.md -> "Saving the game").
 pub const StateRefusal = enum {
     none,
     cycle,
     too_large,
+    newer_save,
 
     pub fn describe(self: StateRefusal) ?[]const u8 {
         return switch (self) {
@@ -1872,6 +2269,7 @@ pub const StateRefusal = enum {
                 "self.state is larger than a save holds ({d} MiB)",
                 .{core.save.format.max_bytes / (1024 * 1024)},
             ),
+            .newer_save => "a newer version wrote the save in this slot, and it is left as it is",
         };
     }
 };
@@ -2004,11 +2402,15 @@ fn writeLuaValueJson(writer: *StateWriter, idx: i32, depth: u32) LuaJsonError!vo
 /// held the frame loop. Now a caught error buys only the
 /// next instruction, and the first one outside every `pcall` ends the call.
 fn instructionHook(lua: *Lua, event: zlua.Event, info: *zlua.DebugInfo) void {
-    _ = event;
-    _ = info;
     const self = ScriptRuntime.fromState(lua);
+    if (event != .count) return noteLine(self, lua, event, info);
     // The count THIS thread's hook runs at (a coroutine keeps its own).
     const step: u64 = @intCast(@max(1, lua.getHookCount()));
+    // A coroutine that a script makes while its lines are looked at takes the
+    // hook of that moment with it, and nobody else ever sets it back: it went
+    // on noting every line, ten times slower, until it ended. Only here:
+    // setting a hook starts its count again, and here it has just started.
+    if (lua.getHookMask().line and self.lookingAt(self.current) == null) lua.setHook(zlua.wrap(instructionHook), .{ .count = true }, lua.getHookCount());
     self.instructions += step;
     self.instructions_total += step;
     if (self.instructions <= self.options.instruction_limit) return;
@@ -2021,6 +2423,22 @@ fn instructionHook(lua: *Lua, event: zlua.Event, info: *zlua.DebugInfo) void {
         0,
     ) catch "script exceeded its instruction budget in one tick";
     lua.raiseErrorStr("%s", .{text.ptr});
+}
+
+/// A line, a call or a return, for the line finder: only it asks for them.
+fn noteLine(self: *ScriptRuntime, lua: *Lua, event: zlua.Event, info: *zlua.DebugInfo) void {
+    const finder = self.lookingAt(self.current) orelse return;
+    switch (event) {
+        .line => {
+            const line = info.current_line orelse return;
+            lua.getInfo(.{ .S = true }, info);
+            finder.line(info.source, @intCast(@max(line, 0)));
+        },
+        .call => finder.call(),
+        .ret => finder.ret(),
+        // It takes its caller's place: that one never comes back.
+        .tail_call, .count => {},
+    }
 }
 
 /// Nanoseconds on `clock` since `started`; 0 if the clock stepped back.

@@ -84,6 +84,8 @@ pub const engine_store = @import("engine_store.zig");
 pub const update_engine_swap = @import("update_engine_swap.zig");
 /// The release side: the key and the signed `zigame-update.json`.
 pub const update_engine_publish = @import("update_engine_publish.zig");
+/// The release side of the list of every release, `zigame-engines.json`.
+pub const engine_list_publish = @import("engine_list_publish.zig");
 /// An MSI install's update: the helper that runs Windows Installer.
 pub const update_engine_msi = @import("update_engine_msi.zig");
 /// The edges of an editor session, and `zigame update apply|rollback`.
@@ -120,6 +122,7 @@ test {
     _ = @import("update_engine_safety_tests.zig");
     _ = @import("update_engine_swap_tests.zig");
     _ = @import("update_engine_publish_tests.zig");
+    _ = @import("engine_list_publish.zig");
     _ = @import("update_engine_msi_tests.zig");
     _ = @import("update_engine_run_tests.zig");
     _ = @import("update_engine_handover.zig");

@@ -47,6 +47,12 @@ test "TerrainVolume defaults: a 96 x 32 x 96 box, 8 m of relief, 4 levels" {
     try expectEqual(@as(usize, 15), volume_mod.fields.len);
 }
 
+test "how the levels of a world meet is draw-only, and nothing else of it is" {
+    for ([_][]const @import("../ecs/component_meta.zig").FieldDescriptor{ components.planet_meta.fields, components.terrain_volume_meta.fields }) |fields| {
+        for (fields) |field| try expectEqual(std.mem.eql(u8, field.name, "seamless"), field.presentation);
+    }
+}
+
 test "both are registered after the built-ins that came before them" {
     var registry = ComponentRegistry.init(std.testing.allocator);
     defer registry.deinit();

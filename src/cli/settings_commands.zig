@@ -1,6 +1,6 @@
 //! The `zigame` subcommands for the project's settings: window, physics, rendering, code signing,
 //! perf, network, metadata, camera bookmarks, tag colours, environment, art style, snap, audio,
-//! theme, strings, the input map. Split out of `commands.zig`, whose `execute` dispatches here;
+//! theme, strings (the input map's are in `input_commands.zig`). Split out of `commands.zig`, whose `execute` dispatches here;
 //! each command opens a `Session`, calls an op or two, prints the result and exits.
 const std = @import("std");
 const args_mod = @import("args.zig");
@@ -8,20 +8,16 @@ const api = @import("../ops/api.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const editor_settings = @import("../project/editor_settings.zig");
+const perf_settings = @import("../project/perf_settings.zig");
 const package = @import("../package/package.zig");
-const sdl_keys = @import("../runtime/sdl_keys.zig");
 
 const Invocation = args_mod.Invocation;
 const Writer = std.Io.Writer;
 const exit_ok = commands.exit_ok;
 const exit_failure = commands.exit_failure;
-const exit_usage = commands.exit_usage;
 const openLoaded = command_session.openLoaded;
 const openScene = command_session.openScene;
 const describeOpsError = command_session.describeOpsError;
-const splitList = command_session.splitList;
-const writeNames = command_session.writeNames;
-const writeJsonNames = command_session.writeJsonNames;
 
 /// `zigame window <dir> ls|set <json-object>` — the next standalone game's window.
 pub fn runWindowSettings(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
@@ -160,7 +156,7 @@ fn printPlatformSigning(out: *Writer, label: []const u8, platform: package.signi
     });
 }
 
-/// `zigame perf <dir> ls|set` — the frame budget (`get_perf_settings`,
+/// `zigame perf <dir> ls|set` — the budgets (`get_perf_settings`,
 /// `set_perf_settings`).
 pub fn runPerfSettings(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
@@ -172,13 +168,16 @@ pub fn runPerfSettings(init: std.process.Init, invocation: Invocation, out: *Wri
         },
         .set => {
             session.ops().setPerfSettings(invocation.rest()[0]) catch |err| return describeOpsError(err, out);
-            try out.print("Frame budget saved to project.json: {d:.1} ms.\n", .{session.perf.budget_ms});
+            const saved: perf_settings.Settings = session.project.manifest().perf orelse .{};
+            try out.writeAll("Budgets saved to project.json: ");
+            try saved.writeText(out);
+            try out.writeAll(".\n");
         },
     }
     return exit_ok;
 }
 
-/// `zigame network <dir> ls|set` — the lockstep tick rate (`get_net_settings`,
+/// `zigame network <dir> ls|set` — the network settings (`get_net_settings`,
 /// `set_net_settings`).
 pub fn runNetworkSettings(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
@@ -328,6 +327,34 @@ pub fn runEnvironment(init: std.process.Init, invocation: Invocation, out: *Writ
     const scene_path = session.project.defaultScenePath();
     session.ops().saveScene(scene_path) catch |err| return describeOpsError(err, out);
     try out.print("Environment updated (saved {s}).\n", .{scene_path});
+    return exit_ok;
+}
+
+/// `zigame weather <dir> ls | set <kind|json-object> [--in <seconds>]`: the
+/// `weather` of the same two ops (docs/RENDERING.md → "Weather"). A change is
+/// saved into the default scene.
+pub fn runWeather(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openScene(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    const arena = init.arena.allocator();
+    if (invocation.weather_action.? == .ls) {
+        const json = session.ops().getEnvironment(arena) catch |err| return describeOpsError(err, out);
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
+        try out.print("{f}\n", .{std.json.fmt(parsed.object.get("weather") orelse .null, .{})});
+        return exit_ok;
+    }
+    const wanted = @import("../ops/weather_part.zig").wanted(arena, invocation.rest()[0], invocation.in_seconds) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidJson => return describeOpsError(error.InvalidJson, out),
+    };
+    const request = try std.fmt.allocPrint(arena, "{{\"weather\":{f}}}", .{std.json.fmt(wanted, .{})});
+    session.ops().setEnvironment(request) catch |err| return describeOpsError(err, out);
+    const scene_path = session.project.defaultScenePath();
+    session.ops().saveScene(scene_path) catch |err| return describeOpsError(err, out);
+    try out.print("Weather updated (saved {s}).\n", .{scene_path});
+    if (@import("../components/environment.zig").owner(&session.world) == null) {
+        try out.writeAll("The scene has no Environment, and nothing of a weather is drawn without one: `zigame environment <dir> preset noon` gives it a sky.\n");
+    }
     return exit_ok;
 }
 
@@ -533,181 +560,6 @@ pub fn runStrings(init: std.process.Init, invocation: Invocation, out: *Writer) 
         .rm => {
             ops.setString(.{ .key = rest[0], .remove = true }) catch |err| return describeOpsError(err, out);
             try out.print("{s} removed (saved strings.json)\n", .{rest[0]});
-        },
-    }
-    return exit_ok;
-}
-
-/// `zigame input`.
-pub fn runInput(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
-    const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
-    defer session.deinit();
-    const arena = init.arena.allocator();
-    const ops = session.ops();
-    const rest = invocation.rest();
-
-    switch (invocation.input_action.?) {
-        .ls => {
-            const rows = ops.getInputMap(arena) catch |err| return describeOpsError(err, out);
-            if (invocation.json) {
-                try out.writeAll("[");
-                for (rows, 0..) |row, index| {
-                    if (index > 0) try out.writeAll(",");
-                    try out.print("{{\"action\":{f},\"kind\":\"{s}\",", .{ std.json.fmt(row.name, .{}), @tagName(row.kind) });
-                    try writeJsonNames(out, "keys", row.keys);
-                    try writeJsonNames(out, "negative_keys", row.negative_keys);
-                    try writeJsonNames(out, "mouse", row.mouse);
-                    try writeJsonNames(out, "buttons", row.buttons);
-                    try writeJsonNames(out, "negative_buttons", row.negative_buttons);
-                    try writeJsonNames(out, "axes", row.axes);
-                    try out.print("\"dead_zone\":{d},\"invert\":{},\"scale\":{d},\"description\":{f}}}", .{
-                        row.dead_zone,
-                        row.invert,
-                        row.scale,
-                        std.json.fmt(row.description, .{}),
-                    });
-                }
-                try out.writeAll("]\n");
-                return exit_ok;
-            }
-            for (rows) |row| {
-                try out.print("{s:<14}{s:<8}", .{ row.name, @tagName(row.kind) });
-                try writeNames(out, "", row.keys);
-                try writeNames(out, "-", row.negative_keys);
-                try writeNames(out, "mouse:", row.mouse);
-                try writeNames(out, "pad:", row.buttons);
-                try writeNames(out, "pad:-", row.negative_buttons);
-                try writeNames(out, "axis:", row.axes);
-                if (row.description.len > 0) try out.print("  ({s})", .{row.description});
-                try out.writeAll("\n");
-            }
-            try out.print("{d} action(s) in project.json\n", .{rows.len});
-            try out.print("rumble {s}\n", .{if (session.input_map.haptics) "on" else "off (input.haptics)"});
-        },
-        .set => {
-            var request = api.SetInputMapRequest{ .action = rest[0] };
-            request.kind = invocation.input_kind;
-            request.keys = try splitList(arena, invocation.keys);
-            request.negative_keys = try splitList(arena, invocation.negative_keys);
-            request.mouse = try splitList(arena, invocation.mouse_buttons);
-            request.buttons = try splitList(arena, invocation.pad_buttons);
-            request.negative_buttons = try splitList(arena, invocation.negative_pad_buttons);
-            request.axes = try splitList(arena, invocation.pad_axes);
-            request.dead_zone = invocation.dead_zone;
-            if (invocation.invert) request.invert = true;
-            if (invocation.scale_given) request.scale = invocation.scale;
-            ops.setInputMap(request) catch |err| return describeOpsError(err, out);
-            try out.print("{s} rebound (saved project.json)\n", .{rest[0]});
-        },
-        .rm => {
-            ops.setInputMap(.{ .action = rest[0], .remove = true }) catch |err| return describeOpsError(err, out);
-            try out.print("{s} removed (saved project.json)\n", .{rest[0]});
-        },
-        .haptics => {
-            const word = rest[0];
-            const on = if (std.ascii.eqlIgnoreCase(word, "on") or std.ascii.eqlIgnoreCase(word, "true"))
-                true
-            else if (std.ascii.eqlIgnoreCase(word, "off") or std.ascii.eqlIgnoreCase(word, "false"))
-                false
-            else {
-                try out.print("zigame: input haptics takes on or off (got \"{s}\")\n", .{word});
-                return exit_usage;
-            };
-            ops.setInputMap(.{ .action = "", .haptics = on }) catch |err| return describeOpsError(err, out);
-            try out.print("rumble is {s} for this project (saved project.json)\n", .{if (on) "on" else "off"});
-        },
-        .players => {
-            const players = std.fmt.parseInt(u8, rest[0], 10) catch {
-                try out.print("zigame: input players takes a number from 1 to 8 (got \"{s}\")\n", .{rest[0]});
-                return exit_usage;
-            };
-            ops.setInputMap(.{ .action = "", .local_players = players }) catch |err| return describeOpsError(err, out);
-            try out.print("{d} {s} at this machine (saved project.json)\n", .{ players, if (players == 1) "person plays" else "people play" });
-        },
-        .join => {
-            const word = rest[0];
-            var request = api.SetInputMapRequest{ .action = "" };
-            if (std.ascii.eqlIgnoreCase(word, "on") or std.ascii.eqlIgnoreCase(word, "true")) {
-                request.join_screen = true;
-            } else if (std.ascii.eqlIgnoreCase(word, "off") or std.ascii.eqlIgnoreCase(word, "false")) {
-                request.join_screen = false;
-            } else {
-                const seats = std.fmt.parseInt(u8, word, 10) catch 0;
-                if (seats < 1 or seats > 8) {
-                    try out.print("zigame: input join takes on, off or how many seats it waits for, 1 to 8 (got \"{s}\")\n", .{word});
-                    return exit_usage;
-                }
-                request.join_screen = true;
-                request.join_minimum = seats;
-            }
-            ops.setInputMap(request) catch |err| return describeOpsError(err, out);
-            if (request.join_screen.?) {
-                try out.print("the join screen is on, waiting for {d} seat(s) before Start plays (saved project.json)\n", .{request.join_minimum orelse session.input_map.join_minimum});
-            } else {
-                try out.writeAll("the join screen is off: the controllers are dealt (saved project.json)\n");
-            }
-        },
-        .hands => {
-            const off = rest.len == 1 and std.ascii.eqlIgnoreCase(rest[0], "off");
-            var prefixes: [4][]const u8 = undefined;
-            var labels: [4][]const u8 = undefined;
-            var labelled: usize = 0;
-            const count = if (off) 0 else rest.len;
-            for (rest[0..count], 0..) |word, index| {
-                const split = std.mem.indexOfScalar(u8, word, '=');
-                prefixes[index] = if (split) |at| word[0..at] else word;
-                labels[index] = if (split) |at| word[at + 1 ..] else "";
-                if (split != null) labelled = index + 1;
-            }
-            ops.setInputMap(.{ .action = "", .keyboard_hands = prefixes[0..count], .hand_names = labels[0..labelled] }) catch |err| return describeOpsError(err, out);
-            if (off) {
-                try out.writeAll("the keyboard is whole: one person's (saved project.json)\n");
-            } else {
-                try out.print("the keyboard is {d} hands, each taking its own seat on the join screen (saved project.json)\n", .{count});
-                for (0..session.input_map.hand_count) |hand| {
-                    const key = session.input_map.handJoinKey(hand) orelse "no key: name a join action it binds (input join_actions)";
-                    try out.print("  {s:<8}{s:<14}joins with {s}\n", .{ session.input_map.handPrefix(hand), session.input_map.handName(hand), key });
-                }
-            }
-        },
-        .join_actions => {
-            const reset = rest.len == 1 and std.ascii.eqlIgnoreCase(rest[0], "default");
-            ops.setInputMap(.{ .action = "", .join_actions = if (reset) &.{} else rest }) catch |err| return describeOpsError(err, out);
-            try out.writeAll("these take a seat on the join screen:");
-            for (0..session.input_map.joinActionCount()) |index| try out.print(" {s}", .{session.input_map.joinAction(index)});
-            try out.writeAll(" (saved project.json)\n");
-        },
-        .controllers => {
-            _ = sdl_keys.discoverGamepads(init.io, 400);
-            session.setHaptics(sdl_keys.hapticsDevice());
-            defer {
-                session.setHaptics(null);
-                sdl_keys.closeGamepads();
-            }
-            const result = ops.controllers(arena, .{}) catch |err| return describeOpsError(err, out);
-            if (invocation.json) {
-                try out.print("{f}\n", .{std.json.fmt(result, .{})});
-                return exit_ok;
-            }
-            if (result.keyboard == 1) {
-                try out.print("{d} local player(s); the keyboard and mouse are player 1\n", .{result.local_players});
-            } else if (result.keyboard == 0) {
-                try out.print("{d} local player(s); the keyboard drives nobody, the mouse player 1\n", .{result.local_players});
-            } else {
-                try out.print("{d} local player(s); the keyboard is player {d}, the mouse player 1\n", .{ result.local_players, result.keyboard });
-            }
-            if (result.local_players >= 2) {
-                try out.print("join screen: {s}, waiting for {d} seat(s)\n", .{ if (result.join_screen) "on" else "off", result.join_minimum });
-            }
-            for (result.controllers) |row| {
-                try out.print("{d}  {s:<32}", .{ row.number, row.name });
-                if (row.player == 0) try out.writeAll("nobody\n") else try out.print("player {d}\n", .{row.player});
-            }
-            if (result.controllers.len == 0) try out.writeAll("no controllers are plugged in\n");
-            for (result.hands) |hand| {
-                try out.print("{s:<3}{s:<32}", .{ hand.prefix, hand.name });
-                if (hand.player == 0) try out.writeAll("no seat yet\n") else try out.print("player {d}\n", .{hand.player});
-            }
         },
     }
     return exit_ok;

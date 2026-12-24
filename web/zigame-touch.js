@@ -10,7 +10,11 @@
 //
 //   {"enabled":true, "stick":{"kind":"axes","side":"left"} | {"kind":"dpad"} |
 //                            {"kind":"keys","keys":[l,r,u,d]} | null,
-//    "buttons":[{"action","label","pad"|"trigger"|"key"}], "top":[…], "theme":{accent,surface,text}}
+//    "buttons":[{"action","label","pad"|"trigger"|"key"}], "top":[…], "theme":{accent,surface,text},
+//    "size":1.3, "opacity":0.6, "mirrored":true}      (the player's own, each when they changed it)
+//
+// The player's own controls and options (docs/CONTROLS.md) can change while the game runs:
+// `zigame_web_touch_revision()` moves then, and the controls are drawn again from a fresh layout.
 //
 // The controls appear only on a touch screen — at once where the primary pointer is coarse
 // (`(pointer: coarse)`: phones, tablets), else at the first `touchstart` — never on a desktop
@@ -98,6 +102,22 @@ export function buttonPlaces(count) {
   return places;
 }
 
+/** What the stick reaches to from its edge of the screen, in layout units (its ring, `styleSheet`). */
+const stickWidth = 166;
+
+/**
+ * The controls' unit in CSS, `size` times the usual: as large as asked for, and no larger than
+ * leaves the stick and the buttons side by side on a phone held upright. At the usual size that is
+ * 420 units across, whatever the buttons.
+ */
+export function touchUnit(layout) {
+  const size = Number(layout?.size) || 1;
+  const reach = Math.max(0, ...buttonPlaces((layout?.buttons ?? []).length).map((place) => place.right + place.size / 2));
+  const across = size > 1 ? Math.min(420, Math.ceil((layout?.stick ? stickWidth : 0) + reach + 14)) : 420;
+  const usual = "clamp(0.8px, 0.26vmin, 1.3px)";
+  return `min(${size === 1 ? usual : `calc(${usual} * ${size})`}, calc(100vw / ${across}))`;
+}
+
 /**
  * The controls' state with no DOM: the stick and every button held, as the pad report the
  * module takes (`zigame_web_gamepad`) and the keys it sends (`key(index, down)`, the key table's
@@ -153,6 +173,16 @@ export class TouchPad {
   /** After a frame: a tap is forgotten once the game has stepped with it. */
   afterFrame(steps) {
     if (steps > 0) this.tapped.clear();
+  }
+
+  /** Another layout in the old one's place (`releaseAll` first: the buttons are other ones). */
+  change(layout) {
+    this.layout = layout;
+  }
+
+  /** Whether a finger is on any of it, or was since the game last stepped. */
+  get touched() {
+    return this.held.size > 0 || this.tapped.size > 0 || this.keysDown.size > 0 || this.stick[0] !== 0 || this.stick[1] !== 0;
   }
 
   /** Whether `button` reads as down this frame (held, or tapped since the last step). */
@@ -212,7 +242,7 @@ export function rgba(hex, alpha, fallback = "#808080") {
 }
 
 const unit = (value) => `calc(var(--zigame-touch-unit) * ${Number(value.toFixed(2))})`;
-const fromRight = (value) => `calc(env(safe-area-inset-right, 0px) + ${unit(value)})`;
+const fromSide = (side, value) => `calc(env(safe-area-inset-${side}, 0px) + ${unit(value)})`;
 const fromBottom = (value) => `calc(env(safe-area-inset-bottom, 0px) + ${unit(value)})`;
 
 /** The controls' style sheet, coloured by the game's theme. */
@@ -223,7 +253,7 @@ function styleSheet(theme) {
   return `
 .zigame-touch { position: fixed; inset: 0; z-index: 1; pointer-events: none; user-select: none; -webkit-user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
-  --zigame-touch-unit: min(clamp(0.8px, 0.26vmin, 1.3px), calc(100vw / 420)); font-family: "zigame-sans", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  --zigame-touch-unit: ${touchUnit(null)}; font-family: "zigame-sans", system-ui, -apple-system, "Segoe UI", sans-serif; }
 .zigame-touch[hidden] { display: none; }
 .zigame-touch > * { pointer-events: auto; touch-action: none; position: absolute; box-sizing: border-box; }
 .zigame-touch-stick { left: env(safe-area-inset-left, 0px); bottom: env(safe-area-inset-bottom, 0px); width: ${unit(196)}; height: ${unit(196)}; }
@@ -236,7 +266,10 @@ function styleSheet(theme) {
   background: ${rgba(surface, 0.5)}; border: ${unit(2)} solid ${rgba(text, 0.42)}; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55); }
 .zigame-touch-button.zigame-touch-primary { background: ${rgba(accent, 0.5)}; border-color: ${rgba(text, 0.55)}; }
 .zigame-touch-button.zigame-touch-down { background: ${rgba(accent, 0.88)}; border-color: ${rgba(text, 0.9)}; transform: scale(0.93); }
-.zigame-touch-top { display: flex; gap: ${unit(8)}; top: calc(env(safe-area-inset-top, 0px) + ${unit(10)}); right: ${fromRight(10)}; pointer-events: none; }
+.zigame-touch-top { display: flex; gap: ${unit(8)}; top: calc(env(safe-area-inset-top, 0px) + ${unit(10)}); right: ${fromSide("right", 10)}; pointer-events: none; }
+.zigame-touch-mirrored > .zigame-touch-stick { left: auto; right: env(safe-area-inset-right, 0px); }
+.zigame-touch-mirrored .zigame-touch-base { left: auto; right: ${unit(30)}; }
+.zigame-touch-mirrored > .zigame-touch-top { right: auto; left: ${fromSide("left", 10)}; }
 .zigame-touch-top > .zigame-touch-button { position: static; pointer-events: auto; touch-action: none; border-radius: ${unit(18)};
   height: ${unit(38)}; min-width: ${unit(56)}; padding: 0 ${unit(14)}; font-size: ${unit(14)}; white-space: nowrap; }
 `;
@@ -256,12 +289,15 @@ function labelSize(label, size) {
  * device), fed to the module as a virtual pad each frame. `layout` is `readTouchLayout`'s; a
  * layout that is null or `{"enabled":false}` makes nothing. `gesture()` is called on a touch's
  * end, which lets the sound start (the canvas's own listeners never see a touch on a control).
+ * The module is told that this screen is touched, and when a finger is on the controls
+ * (`zigame_web_finger`): its prompts then show what is on the glass.
  *
  * Returns `{ pad, shown(), element(), show(), hide(), beforeFrame(), afterFrame(steps),
  * releaseAll(), detach() }`: call `beforeFrame` before each `zigame_web_frame`, and `afterFrame`
  * with the steps the frame made.
  */
-export function connectTouch({ exports, layout, document: page, window: view = globalThis, gesture = () => {} }) {
+export function connectTouch({ exports, layout: first, document: page, window: view = globalThis, gesture = () => {} }) {
+  let layout = first;
   if (!layout || layout.enabled === false || !page?.body) return null;
   const pad = new TouchPad(layout, { key: (index, down) => exports.zigame_web_key(index, down ? 1 : 0) });
   const listeners = [];
@@ -270,6 +306,16 @@ export function connectTouch({ exports, layout, document: page, window: view = g
     on.addEventListener(type, handler, options);
     listeners.push(() => on.removeEventListener(type, handler, options));
   };
+  // What the module was told last: nothing, no finger on the controls, or one.
+  let told = null;
+  const tellFinger = (down) => {
+    if (down === told || typeof exports.zigame_web_finger !== "function") return;
+    told = down;
+    exports.zigame_web_finger(1, down ? 1 : 0);
+  };
+  const revisionNow = () => (typeof exports.zigame_web_touch_revision === "function" ? exports.zigame_web_touch_revision() >>> 0 : 0);
+  let revision = revisionNow();
+
   const active = { passive: false };
   let root = null;
   let knob = null;
@@ -297,8 +343,12 @@ export function connectTouch({ exports, layout, document: page, window: view = g
       page.head?.appendChild(style) ?? page.body.appendChild(style);
     }
     root = page.createElement("div");
-    root.className = "zigame-touch";
+    root.className = `zigame-touch${layout.mirrored ? " zigame-touch-mirrored" : ""}`;
     root.setAttribute("aria-label", "Touch controls");
+    if (Number(layout.size) > 0 && layout.size !== 1) root.style.setProperty("--zigame-touch-unit", touchUnit(layout));
+    if (Number(layout.opacity) >= 0 && layout.opacity !== 1) root.style.opacity = String(layout.opacity);
+    // The buttons keep to one side, the stick to the other.
+    const side = layout.mirrored ? "left" : "right";
 
     if (layout.stick) {
       const zone = page.createElement("div");
@@ -354,7 +404,7 @@ export function connectTouch({ exports, layout, document: page, window: view = g
       if (place) {
         Object.assign(element.style, {
           width: unit(place.size), height: unit(place.size), fontSize: unit(labelSize(button.label, place.size)),
-          right: fromRight(place.right - place.size / 2), bottom: fromBottom(place.bottom - place.size / 2),
+          [side]: fromSide(side, place.right - place.size / 2), bottom: fromBottom(place.bottom - place.size / 2),
         });
       }
       const fingers = new Set();
@@ -396,6 +446,27 @@ export function connectTouch({ exports, layout, document: page, window: view = g
   const show = () => {
     if (!root) build();
     root.hidden = false;
+    if (told === null) tellFinger(false);
+  };
+  // The player changed their controls or their options: the same controls anew, from what the
+  // module says now. Nothing is drawn again for a change that is not about them.
+  let drawn = JSON.stringify(layout);
+  const followPlayer = () => {
+    const now = revisionNow();
+    if (now === revision) return;
+    revision = now;
+    const next = readTouchLayout(exports);
+    if (!next || next.enabled === false || JSON.stringify(next) === drawn) return;
+    drawn = JSON.stringify(next);
+    releaseAll();
+    layout = next;
+    pad.change(next);
+    if (!root) return;
+    const hidden = root.hidden;
+    elements.clear();
+    root.remove();
+    build();
+    root.hidden = hidden;
   };
   const hide = () => {
     if (!root || root.hidden) return;
@@ -425,6 +496,8 @@ export function connectTouch({ exports, layout, document: page, window: view = g
     hide,
     releaseAll,
     beforeFrame() {
+      followPlayer();
+      if (root) tellFinger(pad.touched);
       const report = pad.report();
       if (!report) return;
       exports.zigame_web_gamepad(touchPad, report.buttons, report.leftx, report.lefty, report.rightx, report.righty, report.lefttrigger, report.righttrigger);

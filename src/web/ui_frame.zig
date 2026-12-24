@@ -10,8 +10,12 @@
 //! Labels first, widgets over them: a screen's dimmer covers the HUD, as natively.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const player_ops = @import("../ops/player_ops.zig");
+const color_vision = @import("../runtime/color_vision.zig");
 const hud = @import("../gpu/hud.zig");
 const ui_layout = @import("../ui/layout.zig");
+const button_picture = @import("../ui/button_picture.zig");
+const button_run = @import("../ui/button_run.zig");
 
 const Session = ops_mod.Session;
 
@@ -30,6 +34,7 @@ const Label = struct {
     outline_color: [4]f32,
     shadow: f32,
     shadow_color: [4]f32,
+    keep_inside: bool,
 };
 
 /// One widget, in the target's physical pixels (`ui_layout.Node`, minus the
@@ -64,13 +69,90 @@ const Widget = struct {
     image_inset: f32,
 };
 
+/// The buttons drawn between letters this frame (docs/CONTROLS.md → "Button
+/// prompts"), each under the characters a line has for it
+/// (`ui/button_run.zig`): what they are made of, in letters' heights, so the
+/// page has no table of its own.
+const Pictures = struct {
+    map: std.StringArrayHashMapUnmanaged(button_run.Picture) = .empty,
+
+    /// Remember every picture in `line`, which must outlive the document.
+    fn add(self: *Pictures, arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}!void {
+        if (!button_run.has(line)) return;
+        var runs = button_run.iterate(line);
+        while (true) {
+            const from = runs.at;
+            switch (runs.next() orelse return) {
+                .words => {},
+                .picture => |picture| try self.map.put(arena, line[from..runs.at], picture),
+            }
+        }
+    }
+
+    pub fn jsonStringify(self: Pictures, jws: anytype) !void {
+        try jws.beginObject();
+        for (self.map.keys(), self.map.values()) |characters, picture| {
+            const drawing = button_picture.of(picture.shape, picture.mark);
+            try jws.objectField(characters);
+            try jws.beginObject();
+            inline for (.{ .width, .letters, .room }) |field| {
+                try jws.objectField(@tagName(field));
+                try jws.write(@field(drawing, @tagName(field)));
+            }
+            try jws.objectField("height");
+            try jws.write(button_picture.height);
+            try jws.objectField("margin");
+            try jws.write(button_picture.margin);
+            try jws.objectField("legend");
+            try jws.write(picture.legend);
+            try jws.objectField("ops");
+            try jws.beginArray();
+            for (drawing.slice()) |op| try writePart(jws, op);
+            try jws.endArray();
+            try jws.endObject();
+        }
+        try jws.endObject();
+    }
+
+    /// `[kind, tone, numbers…]`: a box its corners and their roundness above
+    /// and below, a shape its points, a line whether it is closed, how thick it
+    /// is and its points, letters their middle.
+    fn writePart(jws: anytype, op: button_picture.Op) !void {
+        try jws.beginArray();
+        try jws.write(@tagName(op));
+        try jws.write(@tagName(op.tone()));
+        switch (op) {
+            .box => |box| for ([_]f32{ box.from[0], box.from[1], box.to[0], box.to[1], box.upper, box.lower }) |number| try jws.write(number),
+            .shape => |shape| for (shape.points.slice()) |point| for (point) |number| try jws.write(number),
+            .line => |line| {
+                try jws.write(line.closed);
+                try jws.write(line.thickness);
+                for (line.points.slice()) |point| for (point) |number| try jws.write(number);
+            },
+            .letters => |letters| for (letters.at) |number| try jws.write(number),
+        }
+        try jws.endArray();
+    }
+};
+
 /// The document.
 const Frame = struct {
     width: u32,
     height: u32,
     labels: []const Label,
     widgets: []const Widget,
+    /// Left out while no text has one.
+    pictures: ?Pictures = null,
+    /// What the player wants every colour changed by (docs/CONTROLS.md →
+    /// "Colours"), the canvas' and these: the three rows of
+    /// `color_vision.Matrix`, over linear light. Left out while they want none.
+    colors: ?[12]f32 = null,
 };
+
+fn changeOf(session: *Session) ?[12]f32 {
+    const matrix: color_vision.Matrix = player_ops.colorChange(session) orelse return null;
+    return matrix[0] ++ matrix[1] ++ matrix[2];
+}
 
 fn rectOf(rect: ui_layout.Rect) [4]f32 {
     return lanes(.{ rect.x, rect.y, rect.w, rect.h });
@@ -145,6 +227,7 @@ pub fn write(
         .outline_color = lanes(item.outline_color),
         .shadow = finite(item.shadow),
         .shadow_color = lanes(item.shadow_color),
+        .keep_inside = item.keep_inside,
     };
     const widgets = try scratch.alloc(Widget, nodes.items.len);
     defer scratch.free(widgets);
@@ -176,7 +259,17 @@ pub fn write(
         .image_slice = finite(node.image_slice),
         .image_inset = finite(node.image_inset),
     };
-    std.json.Stringify.value(Frame{ .width = width, .height = height, .labels = labels, .widgets = widgets }, .{}, &out.writer) catch return error.OutOfMemory;
+    var pictures: Pictures = .{};
+    for (labels) |label| try pictures.add(arena, label.text);
+    for (widgets) |widget| try pictures.add(arena, widget.text);
+    std.json.Stringify.value(Frame{
+        .width = width,
+        .height = height,
+        .labels = labels,
+        .widgets = widgets,
+        .pictures = if (pictures.map.count() == 0) null else pictures,
+        .colors = changeOf(session),
+    }, .{ .emit_null_optional_fields = false }, &out.writer) catch return error.OutOfMemory;
 }
 
 test {

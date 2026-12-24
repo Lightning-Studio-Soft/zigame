@@ -22,7 +22,6 @@ const window_place = @import("../procgen/window_place.zig");
 const height_terrain_ops = @import("height_terrain_ops.zig");
 const components = @import("../components/mod.zig");
 const height_map = @import("../terrain/height_map.zig");
-const opening_mod = @import("../terrain/opening.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const log = @import("../util/log.zig").scoped(.procgen);
 
@@ -32,7 +31,6 @@ const Allocator = std.mem.Allocator;
 const Terrain = components.Terrain;
 const TerrainVolume = components.TerrainVolume;
 const Window = terrain_window.Window;
-const Opening = opening_mod.Opening;
 const Why = window_place.Why;
 
 /// Plain rock: what a volume without a graph is made of in a landscape.
@@ -46,11 +44,9 @@ pub const State = struct {
     /// The volumes that ask to be, lowest first, and the squares given to those
     /// before in this look over them.
     asking: std.ArrayList(Entity) = .empty,
-    taken: std.ArrayList(Taken) = .empty,
+    taken: window_place.Squares = .{},
     /// Looks over the volumes since the start: what a test counts.
     looks: u64 = 0,
-
-    const Taken = struct { terrain: Entity, opening: Opening };
 
     pub fn deinit(self: *State, allocator: Allocator) void {
         self.told.deinit(allocator);
@@ -95,7 +91,7 @@ pub fn begin(session: *Session) []const Entity {
     const state = &session.procgen.windows;
     const allocator = session.allocator;
     state.asking.clearRetainingCapacity();
-    state.taken.clearRetainingCapacity();
+    state.taken.list.clearRetainingCapacity();
     state.looks += 1;
     for (session.world.entitiesWith(TerrainVolume)) |entity| {
         const volume = session.world.getComponent(entity, TerrainVolume) orelse continue;
@@ -109,20 +105,13 @@ pub fn begin(session: *Session) []const Entity {
 /// Set the volume of `entity` into its landscape. `spec` is what it is by itself.
 pub fn settle(session: *Session, entity: Entity, spec: planet.Spec) Answer {
     const state = &session.procgen.windows;
-    const allocator = session.allocator;
     const found = switch (placeOf(session, entity, spec)) {
         .waits => return .waits,
         .refused => |why| return refuse(session, entity, why),
         .found => |found| found,
     };
-    var beside: usize = 0;
-    for (state.taken.items) |taken| {
-        if (taken.terrain != found.terrain) continue;
-        if (taken.opening.overlaps(found.place.opening)) return refuse(session, entity, .overlaps);
-        beside += 1;
-    }
-    if (beside == opening_mod.most_openings) return refuse(session, entity, .many);
-    state.taken.append(allocator, .{ .terrain = found.terrain, .opening = found.place.opening }) catch return refuse(session, entity, .memory);
+    const refused = state.taken.take(session.allocator, found.terrain, found.place.opening, entity) catch Why.memory;
+    if (refused) |why| return refuse(session, entity, why);
     _ = state.told.remove(entity);
     if (session.procgen.registry.get(entity)) |instance| if (instance.window) |window| {
         if (window.place.same(found.place)) return .{ .set = .{ .window = window, .terrain = found.terrain, .made = false } };
@@ -165,18 +154,13 @@ fn placeOf(session: *Session, entity: Entity, spec: planet.Spec) Where {
     const terrain = world.getComponent(terrain_entity, Terrain).?;
     const ground = hierarchy.worldTransform(world, terrain_entity);
     if (window_place.refusal(volume, ground)) |why| return .{ .refused = why };
-    const wide = ground.scale[0];
-
-    const scale = height_map.Scale.of(terrain.size, terrain.height);
-    const step = scale.step(handle.map) * wide;
-    const corner = [2]f32{ -scale.size * 0.5 * wide - offset[0], -scale.size * 0.5 * wide - offset[2] };
-    const opening = Opening.over(handle.map.quads(), .{ -corner[0] / step, -corner[1] / step }, .{ spec.size[0] / step, spec.size[2] / step }) orelse return .{ .refused = .small_map };
+    const lie = window_place.Lie.of(offset, ground, terrain, handle.map.quads(), spec.size) orelse return .{ .refused = .small_map };
     return .{ .found = .{ .terrain = terrain_entity, .map = handle.map, .place = .{
         .map = handle.id,
-        .opening = opening,
-        .corner = corner,
-        .step = step,
-        .unit = scale.unit() * ground.scale[1],
+        .opening = lie.opening,
+        .corner = lie.corner,
+        .step = lie.step,
+        .unit = height_map.Scale.of(terrain.size, terrain.height).unit() * ground.scale[1],
         .lift = -offset[1],
         .height = spec.size[1],
         .resolution = spec.resolution,

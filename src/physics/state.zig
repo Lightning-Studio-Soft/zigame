@@ -15,8 +15,9 @@ const types = @import("types.zig");
 pub const magic = "ZGPS";
 /// Bumped when the layout after the header changes (3: each character's wall
 /// contact, `wallInfo`; 4: the height of its capsule, and each vehicle's driver
-/// direction and, in 2D, wheels).
-pub const version: u16 = 4;
+/// direction and, in 2D, wheels; 5: in 3D the ids of the ground's chunks, in 2D
+/// the forces waiting for the next step).
+pub const version: u16 = 5;
 
 /// A state for another world (engine, body set) or bytes that do not parse.
 pub const Error = error{ StateMismatch, StateCorrupt };

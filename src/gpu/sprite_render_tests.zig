@@ -294,6 +294,39 @@ test "a 4x4 tilemap of two tile kinds renders the checker" {
     try std.testing.expect(row1_left[0] > 150 and row1_left[2] > 150 and row1_left[1] < 80);
 }
 
+test "a tileset wider than a texture may be draws its own tiles: they are counted in the picture's pixels" {
+    // 2048 tiles of 8 pixels are 16384, twice what a texture holds: the GPU
+    // refused it, and the frame came out white.
+    const device = try gpuOrSkip();
+    var project = try AssetDir.init();
+    defer project.deinit();
+    const green = [4]u8{ 20, 220, 20, 255 };
+    const magenta = [4]u8{ 220, 20, 220, 255 };
+    const tileset = try tilesetPng(allocator, 2048, 8, green, magenta);
+    defer allocator.free(tileset);
+    try project.write("assets/wide.png", tileset);
+    // Tiles of the second half too, which a sheet counted in halved pixels has not.
+    try project.write("assets/level.tiles.txt", "0,1\n2046,2047\n");
+
+    var world = World.init(allocator);
+    defer world.deinit();
+    const entity = try world.createNamedEntity("Level");
+    try world.setComponent(entity, Transform, Transform.ident);
+    var tile_map = components.Tilemap{ .tile_size = math.vec2(8, 8), .columns = 2048, .cell_size = math.vec2(1, 1), .width = 2, .height = 2, .filter = .nearest };
+    tile_map.setTileset("assets/wide.png");
+    tile_map.setMap("assets/level.tiles.txt");
+    try world.setComponent(entity, components.Tilemap, tile_map);
+    const camera = orthoCamera(math.vec3(1, 1, 0), 1.0);
+    const pixels = try renderWorld(device, project.root(), &world, camera);
+    defer allocator.free(pixels);
+    for ([_]f32{ 0.5, 1.5 }) |y| {
+        const even = rgbAt(pixels, &camera, math.vec3(0.5, y, 0));
+        const odd = rgbAt(pixels, &camera, math.vec3(1.5, y, 0));
+        try std.testing.expect(even[1] > 150 and even[0] < 80);
+        try std.testing.expect(odd[0] > 150 and odd[2] > 150 and odd[1] < 80);
+    }
+}
+
 test "layer ordering: the higher layer wins on overlap regardless of creation order" {
     const device = try gpuOrSkip();
 

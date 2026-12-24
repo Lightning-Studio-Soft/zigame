@@ -52,6 +52,16 @@ pub const Sky = enum(u8) {
     atmosphere = 3,
 };
 
+/// How an `atmosphere` sky is worked out.
+pub const AtmosphereModel = enum(u8) {
+    /// Light scattered once, and lighting from three of its colours.
+    simple = 0,
+    /// Light scattered again and again, the haze in front of far hills, a sun
+    /// that sets, a moon with phases and stars (docs/RENDERING.md → "The full
+    /// sky").
+    full = 1,
+};
+
 /// How distance fades what is far away.
 pub const Fog = enum(u8) {
     /// No fog.
@@ -89,6 +99,13 @@ pub const ShadowQuality = enum(u8) {
         };
     }
 };
+
+/// `Environment.shadow_memory` where a scene has no Environment: two cascades of
+/// 4096², or four of 2048² and most lamps.
+pub const default_shadow_memory: u32 = 128;
+
+/// Whether the sun was up in the step before, as far as anybody looked.
+pub const SunWas = enum(u8) { unknown, up, down };
 
 /// The defaults are a clear daytime sky — the `noon` preset's colours, so
 /// adding the component and picking noon agree: what `Environment{}` looks like
@@ -128,11 +145,22 @@ pub const Environment = struct {
     /// Exponential fog: how fast it thins going up (0 = the same everywhere).
     fog_height_falloff: f32 = 0,
     shadow_quality: ShadowQuality = .high,
+    /// Megabytes the second pictures of kept shadow maps may take (docs/RENDERING.md
+    /// → "Kept shadow maps"); 0 is none of them.
+    shadow_memory: u32 = default_shadow_memory,
+    /// How many point and spot lights have a shadow at once, the most important
+    /// first; 0 is eight of each.
+    shadow_lights: u32 = 0,
+    /// How far contact shadows reach, in metres; 0 is none.
+    contact_shadows: f32 = 0,
     /// Atmosphere: the hour (0…24) that places the sun — 6 rises in +X, 12 is
     /// overhead at the top of the world, 18 sets in −X.
     time_of_day: f32 = 12,
     /// Atmosphere: seconds a whole day takes while playing; 0 holds the clock.
     day_length: f32 = 0,
+    /// Runtime only (never in a file or a digest): what `environment/daylight.zig`
+    /// last saw of the sun, so that `dawn` and `dusk` are told once each.
+    sun_was: SunWas = .unknown,
     /// Atmosphere: degrees the sun's path leans from straight overhead, toward +Z.
     sun_tilt: f32 = 25,
     /// Atmosphere: how bright the sunlight the air scatters is.
@@ -142,6 +170,47 @@ pub const Environment = struct {
     atmosphere_height: f32 = 0,
     /// Atmosphere: above 1 thickens the air, below thins it.
     atmosphere_density: f32 = 1,
+    /// **Air that light shines through** (docs/RENDERING.md): fog in depth, lit
+    /// by the sun with its shadows, by every lamp and by the sky. What
+    /// `FogVolume`s add to. Beside `fog`, not instead of it.
+    air: bool = false,
+    /// Fog per metre at and below `air_height`.
+    air_density: f32 = 0.02,
+    /// What the fog scatters: white keeps the light's own colour.
+    air_color: Vec = .{ 1, 1, 1, 1 },
+    /// Metres up to which the fog is even; above, it thins.
+    air_height: f32 = 0,
+    /// How fast it thins above `air_height`, per metre (0 = never).
+    air_height_falloff: f32 = 0.05,
+    /// How much of the light goes on ahead: 0 all around, near 1 a bright halo
+    /// when looking toward the light, below 0 back at it.
+    air_anisotropy: f32 = 0.5,
+    /// How far ahead shadows and lamps shine through it, metres; the sun and
+    /// the sky alone light what lies beyond.
+    air_distance: f32 = 100,
+    /// Multiplies the sky's light in the fog.
+    air_ambient: f32 = 1,
+    /// Multiplies the sun's and the lamps' light in the fog.
+    air_light: f32 = 1,
+    /// How ragged it is: 0 is even, 1 opens clear gaps.
+    air_noise: f32 = 0,
+    /// Metres across one patch of the noise.
+    air_noise_size: f32 = 12,
+    /// Metres a second the noise drifts.
+    air_wind: Vec = .{ 0, 0, 0, 0 },
+    /// Atmosphere: how the sky is worked out.
+    atmosphere_model: AtmosphereModel = .simple,
+    /// Full sky: how strong the haze in front of far things is.
+    aerial_perspective: f32 = 1,
+    /// Full sky: degrees across the sun and the moon (0.53 from an earth).
+    sun_size: f32 = 0.53,
+    /// Full sky: how much of a day the moon stands behind the sun. 0 is a new
+    /// moon, 0.5 a full one that rises as the sun sets, 0.25 a half.
+    moon_phase: f32 = 0.5,
+    /// Full sky: multiplies the moon's light and its face.
+    moon_intensity: f32 = 1,
+    /// Full sky: how bright the stars are; 0 shows none.
+    stars: f32 = 1,
 
     /// The HDRI path.
     pub fn getHdri(self: *const Environment) []const u8 {
@@ -176,18 +245,39 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "fog_height", .display_name = "Fog Height", .field_type = .float, .min = -100000.0, .max = 100000.0, .speed = 0.1, .tooltip = "Exponential fog: the height in metres at which it has Fog Density." },
     .{ .name = "fog_height_falloff", .display_name = "Fog Height Falloff", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .tooltip = "Exponential fog: how fast it thins going up, per metre. 0 is the same at every height." },
     .{ .name = "shadow_quality", .display_name = "Shadow Quality", .field_type = .enum_field, .tooltip = "The sun's shadow: low (1024², one tap), medium (2048², 3x3 filter) or high (4096², 3x3 filter)." },
+    .{ .name = "shadow_memory", .display_name = "Shadow Memory", .field_type = .int, .min = 0.0, .max = 4096.0, .speed = 1, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "How many megabytes of graphics memory shadows may use to draw faster while something moves among many things that stand still. The picture is the same with less. 0 uses none." },
+    .{ .name = "shadow_lights", .display_name = "Shadow Lights", .field_type = .int, .min = 0.0, .max = 64.0, .speed = 1, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "How many lamps and spot lights can have a shadow at once, up to 64. The ones that matter most in the picture come first. 0 is eight of each." },
+    .{ .name = "contact_shadows", .display_name = "Contact Shadows", .field_type = .float, .min = 0.0, .max = 5.0, .speed = 0.01, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Small shadows where things touch, such as under a cup on a table: how many metres they reach. 0.3 suits a room, 0 is off." },
     .{ .name = "time_of_day", .display_name = "Time of Day", .field_type = .float, .min = 0.0, .max = 24.0, .speed = 0.05, .tooltip = "Atmosphere: the hour that places the sun. 6 rises in +X, 12 is overhead at the top of the world, 18 sets." },
     .{ .name = "day_length", .display_name = "Day Length", .field_type = .float, .min = 0.0, .max = 86400.0, .speed = 1.0, .tooltip = "Atmosphere: seconds a whole day takes while playing. 0 holds the clock." },
     .{ .name = "sun_tilt", .display_name = "Sun Tilt", .field_type = .float, .min = -89.0, .max = 89.0, .speed = 0.5, .tooltip = "Atmosphere: degrees the sun's path leans from straight overhead, toward +Z." },
     .{ .name = "sun_intensity", .display_name = "Sun Intensity", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.5, .tooltip = "Atmosphere: how bright the sunlight the air scatters is." },
     .{ .name = "atmosphere_height", .display_name = "Atmosphere Height", .field_type = .float, .min = 0.0, .max = 1000000.0, .speed = 1.0, .tooltip = "Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet)." },
     .{ .name = "atmosphere_density", .display_name = "Atmosphere Density", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.05, .tooltip = "Atmosphere: above 1 thickens the air, below thins it." },
+    .{ .name = "air", .display_name = "Air", .field_type = .bool, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Fog in depth that light shines through: shafts of sun, cones under lamps. FogVolumes add to it." },
+    .{ .name = "air_density", .display_name = "Air Density", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.001, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Fog per metre at and below Air Height. 0.02 is haze, 0.1 thick fog." },
+    .{ .name = "air_color", .display_name = "Air Color", .field_type = .color, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "What the fog scatters. White keeps the colour of the light in it." },
+    .{ .name = "air_height", .display_name = "Air Height", .field_type = .float, .min = -100000.0, .max = 100000.0, .speed = 0.1, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "The height in metres up to which the fog is even; above, it thins." },
+    .{ .name = "air_height_falloff", .display_name = "Air Height Falloff", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.005, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "How fast the fog thins above Air Height, per metre. 0 never thins, and hides the sky." },
+    .{ .name = "air_anisotropy", .display_name = "Air Anisotropy", .field_type = .float, .min = -0.9, .max = 0.9, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "How much light goes on ahead: 0 all around, 0.8 a bright halo toward the light." },
+    .{ .name = "air_distance", .display_name = "Air Distance", .field_type = .float, .min = 1.0, .max = 2000.0, .speed = 1.0, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "How far ahead shadows and lamps shine through the fog, in metres. Nearer is finer." },
+    .{ .name = "air_ambient", .display_name = "Air Ambient", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Multiplies the sky's light in the fog." },
+    .{ .name = "air_light", .display_name = "Air Light", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Multiplies the sun's and the lamps' light in the fog." },
+    .{ .name = "air_noise", .display_name = "Air Noise", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "How ragged the fog is: 0 even, 1 with clear gaps." },
+    .{ .name = "air_noise_size", .display_name = "Air Noise Size", .field_type = .float, .min = 0.1, .max = 10000.0, .speed = 0.1, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Metres across one patch of the noise." },
+    .{ .name = "air_wind", .display_name = "Air Wind", .field_type = .vec3, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Metres a second the noise drifts." },
+    .{ .name = "atmosphere_model", .display_name = "Atmosphere Model", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Full sky", .tooltip = "Atmosphere: simple, or full: true dusk and dawn, haze before far hills, a moon and stars." },
+    .{ .name = "aerial_perspective", .display_name = "Aerial Perspective", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Full sky", .tooltip = "Full sky: how strong the haze in front of far things is." },
+    .{ .name = "sun_size", .display_name = "Sun Size", .field_type = .float, .min = 0.05, .max = 20.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Full sky", .tooltip = "Full sky: degrees across the sun and the moon. 0.53 is the real one." },
+    .{ .name = "moon_phase", .display_name = "Moon Phase", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Full sky", .tooltip = "Full sky: 0 new, 0.25 half, 0.5 full (rises as the sun sets), 0.75 half." },
+    .{ .name = "moon_intensity", .display_name = "Moon Intensity", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Full sky", .tooltip = "Full sky: multiplies the moonlight and the moon's face." },
+    .{ .name = "stars", .display_name = "Stars", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Full sky", .tooltip = "Full sky: how bright the stars are. 0 shows none." },
 };
 
 pub const meta = component_meta.describe(Environment, .{
     .name = "Environment",
     .category = "Rendering",
-    .description = "The scene's sky (colour, gradient or HDRI), the light and reflections it throws, fog, and the sun's shadow quality. One per scene.",
+    .description = "The scene's sky (colour, gradient, HDRI or atmosphere; atmosphere_model full has a true sunset), its light and reflections, fog, air that light shines through (god rays), and sun shadows. One per scene.",
 }, &fields);
 
 // ─── Finding it ─────────────────────────────────────────────────────────────

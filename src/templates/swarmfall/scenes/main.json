@@ -1144,7 +1144,7 @@
           ]
         },
         "Screens": {
-          "pause_screen": "",
+          "pause_screen": "pause",
           "pause_action": "pause",
           "screens": [
             {
@@ -1160,6 +1160,11 @@
             {
               "name": "game_over",
               "path": "ui/game_over.json",
+              "show_on_start": false
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
               "show_on_start": false
             }
           ]

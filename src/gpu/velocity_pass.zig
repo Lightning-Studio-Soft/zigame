@@ -1,14 +1,16 @@
 //! Motion vectors (docs/RENDERING.md → "Screen-space effects" → "Motion
-//! vectors"): every opaque, unskinned mesh of the frame drawn a second time
-//! with this frame's and the last frame's model matrix, each through its own
-//! unjittered camera, into an `RGBA16Float` target of screen-space motion.
-//! Motion blur reads it (and TAA's reprojection); where no mesh wrote (`.a` 0:
-//! the sky, sprites, particles, translucent and skinned meshes) the effects
-//! take the camera's motion from the depth buffer instead.
+//! vectors"): what moved BY ITSELF since the last frame — a body, a skinned
+//! limb, a morph, a wave, cloth, a mesh particle, a crowd's unit, a sprite, the
+//! outline around any of them — drawn once more into a target of screen-space motion.
+//! Motion blur reads it, and so does whatever keeps a history (TAA, the
+//! upscaler). Everything else stood still, so it moves with the camera, which
+//! the effects work out from the depth buffer: a still scene draws no motion
+//! vectors at all, however heavy it is.
 //!
-//! It keeps its own depth buffer so it never has to reproduce the main pass's
-//! depth bit for bit; it costs one more pass over the opaque geometry, paid
-//! only on frames that ask for motion blur or TAA.
+//! It has no depth buffer of its own. A pixel is kept only where the main
+//! pass's depth is this surface's (`velocity.wgsl`), which also leaves out a
+//! cutout's holes and a fade's screen door without asking the material. Sprites
+//! leave none, and are drawn by their pictures (`sprite_motion.zig`).
 const std = @import("std");
 const wgpu = @import("wgpu");
 const submit = @import("submit.zig");
@@ -16,17 +18,25 @@ const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const gpu_types = @import("gpu_types.zig");
+const constants = @import("constants.zig");
 const forward = @import("forward_pipeline.zig");
+const crowd_draw_mod = @import("crowd_draw.zig");
+const crowd_motion_mod = @import("crowd_motion.zig");
+const sprite_motion = @import("sprite_motion.zig");
+const gltf = @import("../assets/gltf.zig");
 const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
 
 const Mat = math.Mat;
 
-/// The velocity target's format: two signed channels of uv motion plus a
-/// "a mesh wrote here" flag, with headroom a fast pan needs.
-pub const format = wgpu.WGPUTextureFormat_RGBA16Float;
+/// The target's format: signed uv motion, this frame minus the last.
+pub const format = wgpu.WGPUTextureFormat_RG16Float;
 
-/// One instance's previous model matrix, as the velocity pipeline's third
-/// vertex buffer reads it (the same memory order as `InstanceData`'s model).
+/// What the target holds where nothing moved by itself (`NO_OWN_MOTION` in
+/// `post_effects.wgsl`): further than any motion goes.
+pub const no_own_motion: f64 = 16;
+
+/// One instance's previous model matrix (the same memory order as
+/// `InstanceData`'s model).
 pub const PreviousModel = extern struct {
     columns: [16]f32,
 
@@ -40,226 +50,590 @@ pub const PreviousModel = extern struct {
 };
 
 const Uniforms = extern struct {
-    view_proj: [16]f32,
-    previous_view_proj: [16]f32,
+    raster: [16]f32,
+    now: [16]f32,
+    before: [16]f32,
+    clocks: [4]f32,
+    eye: [4]f32,
+    eye_before: [4]f32,
+
+    comptime {
+        std.debug.assert(@sizeOf(Uniforms) == 240);
+    }
+};
+
+/// One mesh that moved, as the pass reads it: where it is, where it was, and
+/// an outline hull's numbers (`outline.wgsl`'s `flags`).
+const Moved = extern struct {
+    model: [16]f32,
+    before: [16]f32,
+    outline: [4]f32 = @splat(0),
+
+    comptime {
+        std.debug.assert(@sizeOf(Moved) == 144);
+    }
+};
+
+/// The vertex stages, each with a pipeline of its own, made on first use.
+const Stage = enum {
+    mesh,
+    /// What the wind leans, from the buffers the GPU laid it out in.
+    leant,
+    skin,
+    hull,
+    skin_hull,
+    crowd,
+    crowd_vat,
+    crowd_vat_lod,
+    card,
+
+    fn entry(self: Stage) []const u8 {
+        return switch (self) {
+            .mesh, .leant => "vs_velocity",
+            .skin => "vs_velocity_skin",
+            .hull => "vs_velocity_hull",
+            .skin_hull => "vs_velocity_skin_hull",
+            .crowd => "vs_velocity_crowd",
+            .crowd_vat => "vs_velocity_crowd_vat",
+            .crowd_vat_lod => "vs_velocity_crowd_vat_lod",
+            .card => "vs_velocity_card",
+        };
+    }
+
+    fn isSkinned(self: Stage) bool {
+        return self == .skin or self == .skin_hull;
+    }
+
+    fn isHull(self: Stage) bool {
+        return self == .hull or self == .skin_hull;
+    }
+
+    fn isCrowd(self: Stage) bool {
+        return switch (self) {
+            .crowd, .crowd_vat, .crowd_vat_lod, .card => true,
+            else => false,
+        };
+    }
+};
+
+const stage_count = @typeInfo(Stage).@"enum".field_names.len;
+
+/// One draw of the pass: a command of the main pass, and its instances in the
+/// list of what moved.
+const Item = struct {
+    draw: *const forward.DrawCommand,
+    stage: Stage,
+    first: u32 = 0,
+    count: u32 = 0,
+};
+
+/// One instance that moved of a draw whose instances the GPU lays out
+/// (`kept_gather.zig`), so that no list on the CPU has them.
+pub const Mover = struct {
+    /// Its draw's place in `Frame.draws`.
+    draw: u32,
+    /// Its model now, and on the last frame.
+    now: PreviousModel,
+    before: PreviousModel,
+};
+
+/// Where the joints are: the layout both bind groups have, this frame's
+/// joints and the last frame's (this frame's again when there was none).
+pub const Joints = struct {
+    layout: wgpu.WGPUBindGroupLayout,
+    now: wgpu.WGPUBindGroup,
+    before: wgpu.WGPUBindGroup,
+};
+
+/// What one frame's motion is worked out from.
+pub const Frame = struct {
+    draws: []const forward.DrawCommand,
+    /// The outline hulls (docs/RENDERING.md → "Outlines").
+    outlines: []const forward.DrawCommand = &.{},
+    instances: []const gpu_types.InstanceData,
+    /// One an instance, in step with `instances`.
+    previous: []const PreviousModel,
+    /// The buffer `instances` are in. Of a draw from another one, which the GPU
+    /// laid out, `movers` has all that moved, in the order of the draws.
+    instance_buffer: wgpu.WGPUBuffer,
+    movers: []const Mover = &.{},
+    /// The main pass's depth.
+    depth: wgpu.WGPUTextureView,
+    /// The camera the main pass drew with (the frame's jitter in it).
+    raster: Mat,
+    /// This frame's camera and the last one's, without jitter.
+    view_proj: Mat,
+    previous_view_proj: Mat,
+    /// The two frames' clocks (`renderWithSettings`' `time`).
+    time: f32 = 0,
+    previous_time: f32 = 0,
+    joints: Joints,
+    /// The crowds, whose places on the last frame the GPU keeps, or null.
+    crowds: ?*crowd_draw_mod.CrowdDraw = null,
+    /// Whether the last frame can be measured from (the crowds' places).
+    continues: bool = true,
+    /// The sprites whose motion the picture behind them does not have, or null.
+    sprites: ?sprite_motion.Draws = null,
+    /// Where the camera is and where it was: a sprite may face it.
+    eye: math.Vec = math.vec3_zero,
+    previous_eye: math.Vec = math.vec3_zero,
+    width: u32,
+    height: u32,
 };
 
 pub const VelocityPass = struct {
+    allocator: std.mem.Allocator,
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
-    pipeline: wgpu.WGPURenderPipeline,
     layout: wgpu.WGPUBindGroupLayout,
-    bind_group: wgpu.WGPUBindGroup,
     uniform_buffer: wgpu.WGPUBuffer,
+    pipelines: [stage_count]?wgpu.WGPURenderPipeline = @splat(null),
+    crowd_motion: crowd_motion_mod.CrowdMotion,
+    sprites: sprite_motion.Stage = .{},
+    /// Whether the last frame drew any vector at all: `view` has them until the next.
+    drew: bool = false,
+    /// What moved this frame, and the draws over it.
+    moved: std.ArrayList(Moved) = .empty,
+    items: std.ArrayList(Item) = .empty,
+    moved_buffer: ?wgpu.WGPUBuffer = null,
+    moved_capacity: usize = 0,
     width: u32 = 0,
     height: u32 = 0,
-    velocity_texture: ?wgpu.WGPUTexture = null,
-    velocity_view: ?wgpu.WGPUTextureView = null,
-    depth_texture: ?wgpu.WGPUTexture = null,
-    depth_view: ?wgpu.WGPUTextureView = null,
+    texture: ?wgpu.WGPUTexture = null,
+    view: ?wgpu.WGPUTextureView = null,
 
-    pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) VelocityPass {
-        const layout_entries = [_]wgpu.WGPUBindGroupLayoutEntry{blk: {
-            var entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
-            entry.binding = 0;
-            entry.visibility = wgpu.WGPUShaderStage_Vertex;
-            entry.buffer = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(Uniforms) };
-            break :blk entry;
-        }};
-        const layout = pipeline_share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("velocity_bgl"), .entryCount = layout_entries.len, .entries = &layout_entries });
-        const uniform_buffer = wgpu.wgpuDeviceCreateBuffer(device, &.{ .nextInChain = null, .label = label("velocity_uniforms"), .usage = wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms), .mappedAtCreation = @intFromBool(false) });
-        const group_entries = [_]wgpu.WGPUBindGroupEntry{.{ .nextInChain = null, .binding = 0, .buffer = uniform_buffer, .offset = 0, .size = @sizeOf(Uniforms), .sampler = null, .textureView = null }};
-        const bind_group = wgpu.wgpuDeviceCreateBindGroup(device, &.{ .nextInChain = null, .label = label("velocity_bg"), .layout = layout, .entryCount = group_entries.len, .entries = &group_entries });
+    pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) VelocityPass {
+        var entries: [2]wgpu.WGPUBindGroupLayoutEntry = @splat(std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry));
+        entries[0].binding = 0;
+        entries[0].visibility = wgpu.WGPUShaderStage_Vertex;
+        entries[0].buffer = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(Uniforms) };
+        entries[1].binding = 1;
+        entries[1].visibility = wgpu.WGPUShaderStage_Fragment;
+        entries[1].texture = .{ .nextInChain = null, .sampleType = wgpu.WGPUTextureSampleType_Depth, .viewDimension = wgpu.WGPUTextureViewDimension_2D, .multisampled = @intFromBool(false) };
         return .{
+            .allocator = allocator,
             .device = device,
             .queue = queue,
-            .pipeline = createPipeline(device, layout),
-            .layout = layout,
-            .bind_group = bind_group,
-            .uniform_buffer = uniform_buffer,
+            .layout = pipeline_share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("velocity_bgl"), .entryCount = entries.len, .entries = &entries }),
+            .uniform_buffer = createBuffer(device, "velocity_uniforms", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(Uniforms)),
+            .crowd_motion = .init(device, queue),
         };
     }
 
     pub fn deinit(self: *VelocityPass) void {
-        self.releaseTargets();
-        wgpu.wgpuBindGroupRelease(self.bind_group);
+        self.releaseTarget();
+        for (self.pipelines) |pipeline| {
+            if (pipeline) |made| pipeline_share.releaseRenderPipeline(made);
+        }
+        self.crowd_motion.deinit();
+        self.sprites.deinit();
+        if (self.moved_buffer) |buffer| wgpu.wgpuBufferRelease(buffer);
+        self.moved.deinit(self.allocator);
+        self.items.deinit(self.allocator);
         wgpu.wgpuBufferRelease(self.uniform_buffer);
         pipeline_share.releaseBindGroupLayout(self.layout);
-        pipeline_share.releaseRenderPipeline(self.pipeline);
+    }
+
+    /// Give the last frame's vectors back: the next frame has none to look back at.
+    pub fn dropSurfaces(self: *VelocityPass) void {
+        self.releaseTarget();
+        self.drew = false;
     }
 
     /// ⚠ Destroy AND release (docs/RENDERING.md → "Traps").
-    fn releaseTargets(self: *VelocityPass) void {
-        if (self.velocity_view) |view| wgpu.wgpuTextureViewRelease(view);
-        if (self.velocity_texture) |texture| {
+    fn releaseTarget(self: *VelocityPass) void {
+        if (self.view) |view| wgpu.wgpuTextureViewRelease(view);
+        if (self.texture) |texture| {
             wgpu.wgpuTextureDestroy(texture);
             wgpu.wgpuTextureRelease(texture);
         }
-        if (self.depth_view) |view| wgpu.wgpuTextureViewRelease(view);
-        if (self.depth_texture) |texture| {
-            wgpu.wgpuTextureDestroy(texture);
-            wgpu.wgpuTextureRelease(texture);
-        }
-        self.velocity_view = null;
-        self.velocity_texture = null;
-        self.depth_view = null;
-        self.depth_texture = null;
+        self.view = null;
+        self.texture = null;
     }
 
     fn ensureSize(self: *VelocityPass, width: u32, height: u32) void {
-        if (self.velocity_texture != null and width == self.width and height == self.height) return;
-        self.releaseTargets();
+        if (self.texture != null and width == self.width and height == self.height) return;
+        self.releaseTarget();
         self.width = width;
         self.height = height;
-        self.velocity_texture = createTexture(self.device, width, height, format, "velocity");
-        self.velocity_view = wgpu.wgpuTextureCreateView(self.velocity_texture.?, null);
-        self.depth_texture = createTexture(self.device, width, height, wgpu.WGPUTextureFormat_Depth32Float, "velocity_depth");
-        self.depth_view = wgpu.wgpuTextureCreateView(self.depth_texture.?, null);
+        self.texture = wgpu.wgpuDeviceCreateTexture(self.device, &.{
+            .nextInChain = null,
+            .label = label("velocity"),
+            // Copied from by the tests that read the vectors back.
+            .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopySrc,
+            .dimension = wgpu.WGPUTextureDimension_2D,
+            .size = .{ .width = width, .height = height, .depthOrArrayLayers = 1 },
+            .format = format,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+            .viewFormatCount = 0,
+            .viewFormats = null,
+        });
+        self.view = wgpu.wgpuTextureCreateView(self.texture.?, null);
     }
 
-    /// Draw every opaque, unskinned command of `draws` into the velocity
-    /// target and return its view. `previous_buffer` holds one
-    /// `PreviousModel` per instance of `instance_buffer`, at the same index.
-    pub fn render(
-        self: *VelocityPass,
-        draws: []const forward.DrawCommand,
-        instance_buffer: wgpu.WGPUBuffer,
-        previous_buffer: wgpu.WGPUBuffer,
-        view_proj: Mat,
-        previous_view_proj: Mat,
-        width: u32,
-        height: u32,
-    ) wgpu.WGPUTextureView {
-        self.ensureSize(width, height);
-        const uniforms = Uniforms{ .view_proj = math.matToColMajor(view_proj), .previous_view_proj = math.matToColMajor(previous_view_proj) };
+    /// Draw what moved by itself and return the motion's view, or null when
+    /// nothing did: then every pixel moves with the camera.
+    pub fn render(self: *VelocityPass, frame: Frame) !?wgpu.WGPUTextureView {
+        const has_crowds = if (frame.crowds) |crowds| self.crowd_motion.prepare(crowds, frame.continues) else false;
+        try self.collect(&frame);
+        self.drew = self.items.items.len > 0 or frame.sprites != null;
+        if (!self.drew) return null;
+        self.ensureSize(frame.width, frame.height);
+        self.uploadMoved();
+        if (frame.sprites) |*sprites| {
+            self.sprites.ensurePipeline(self.device, common_source, self.layout, sprites.materials, format);
+            self.sprites.upload(self.device, self.queue, sprites);
+        }
+        const uniforms = Uniforms{
+            .raster = math.matToColMajor(frame.raster),
+            .now = math.matToColMajor(frame.view_proj),
+            .before = math.matToColMajor(frame.previous_view_proj),
+            .clocks = .{ frame.time, frame.previous_time, @floatFromInt(frame.width), @floatFromInt(frame.height) },
+            .eye = frame.eye,
+            .eye_before = frame.previous_eye,
+        };
         wgpu.wgpuQueueWriteBuffer(self.queue, self.uniform_buffer, 0, std.mem.asBytes(&uniforms), @sizeOf(Uniforms));
+        // Made per frame: the depth buffer is another object's, and wgpu can
+        // hand a new view back at a released one's address.
+        const entries = [_]wgpu.WGPUBindGroupEntry{
+            .{ .nextInChain = null, .binding = 0, .buffer = self.uniform_buffer, .offset = 0, .size = @sizeOf(Uniforms), .sampler = null, .textureView = null },
+            .{ .nextInChain = null, .binding = 1, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = frame.depth },
+        };
+        const group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{ .nextInChain = null, .label = label("velocity_bg"), .layout = self.layout, .entryCount = entries.len, .entries = &entries });
+        defer wgpu.wgpuBindGroupRelease(group);
 
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("velocity") });
+        if (has_crowds) self.crowd_motion.record(encoder, frame.crowds.?);
         const color = wgpu.WGPURenderPassColorAttachment{
-            .view = self.velocity_view.?,
+            .view = self.view.?,
             .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
             .resolveTarget = null,
             .loadOp = wgpu.WGPULoadOp_Clear,
             .storeOp = wgpu.WGPUStoreOp_Store,
-            .clearValue = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
-        };
-        const depth = wgpu.WGPURenderPassDepthStencilAttachment{
-            .view = self.depth_view.?,
-            .depthLoadOp = wgpu.WGPULoadOp_Clear,
-            .depthStoreOp = wgpu.WGPUStoreOp_Discard,
-            .depthClearValue = 1.0,
-            .depthReadOnly = @intFromBool(false),
-            .stencilLoadOp = wgpu.WGPULoadOp_Undefined,
-            .stencilStoreOp = wgpu.WGPUStoreOp_Undefined,
-            .stencilClearValue = 0,
-            .stencilReadOnly = @intFromBool(true),
+            .clearValue = .{ .r = no_own_motion, .g = no_own_motion, .b = 0, .a = 0 },
         };
         const pass = passes.beginRender(encoder, &.{
             .nextInChain = null,
             .label = label("velocity"),
             .colorAttachmentCount = 1,
             .colorAttachments = &color,
-            .depthStencilAttachment = &depth,
+            .depthStencilAttachment = null,
             .occlusionQuerySet = null,
             .timestampWrites = null,
         });
-        wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipeline);
-        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.bind_group, 0, null);
-        for (draws) |draw| {
-            // Not seen by the camera (kept for its shadow): no motion to draw.
-            // A GPU-driven crowd has no instances in the instance buffer, and
-            // no history (docs/SCALE.md → "Drawing"): the effects take its
-            // pixels' motion from the depth buffer, the camera's alone.
-            if (draw.translucent or draw.skin_vertex_buffer != null or draw.shadow_only or draw.indirect != null) continue;
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(gpu_types.InstanceData), @as(u64, draw.instance_count) * @sizeOf(gpu_types.InstanceData));
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, previous_buffer, @as(u64, draw.instance_offset) * @sizeOf(PreviousModel), @as(u64, draw.instance_count) * @sizeOf(PreviousModel));
-            if (draw.index_buffer) |index_buffer| {
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-            } else {
-                wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
+        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, null);
+        var bound: ?Stage = null;
+        for (self.items.items) |item| {
+            if (bound != item.stage) {
+                wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipelineFor(item.stage, frame.joints.layout, if (frame.crowds) |crowds| crowds.render_layout else null));
+                bound = item.stage;
+            }
+            switch (item.stage) {
+                .leant => drawLeant(pass, item.draw),
+                .crowd, .crowd_vat, .crowd_vat_lod, .card => drawCrowd(pass, item.draw),
+                else => self.drawMoved(pass, item, &frame.joints),
             }
         }
+        if (frame.sprites) |*sprites| self.sprites.record(pass, sprites);
         passes.endRender(pass);
         submit.submitEncoder(self.queue, encoder, "velocity");
-        return self.velocity_view.?;
+        return self.view.?;
+    }
+
+    /// What moved by itself: every instance whose matrix changed, every
+    /// instance of a mesh that changed shape or has a skeleton, every crowd.
+    fn collect(self: *VelocityPass, frame: *const Frame) !void {
+        self.moved.clearRetainingCapacity();
+        self.items.clearRetainingCapacity();
+        var laid_out: usize = 0;
+        for (frame.draws, 0..) |*draw, index| {
+            while (laid_out < frame.movers.len and frame.movers[laid_out].draw == index) : (laid_out += 1) {
+                const mover = &frame.movers[laid_out];
+                try self.add(draw, .mesh, .{ .model = mover.now.columns, .before = mover.before.columns });
+            }
+            // Not seen by the camera (kept for its shadow), or with no
+            // surface of its own to follow (blended over what is behind).
+            if (draw.translucent or draw.shadow_only) continue;
+            const indirect = draw.indirect orelse {
+                if (draw.instance_buffer == frame.instance_buffer) {
+                    try self.collectMeshes(frame, draw, false);
+                } else if (draw.previous_buffer != null) try self.items.append(self.allocator, .{ .draw = draw, .stage = .leant });
+                continue;
+            };
+            const motion = indirect.motion orelse continue;
+            try self.items.append(self.allocator, .{ .draw = draw, .stage = switch (motion.shape) {
+                .mesh => .crowd,
+                .animated => .crowd_vat,
+                .animated_lod => .crowd_vat_lod,
+                .card => .card,
+            } });
+        }
+        std.debug.assert(laid_out == frame.movers.len);
+        for (frame.outlines) |*draw| try self.collectMeshes(frame, draw, true);
+    }
+
+    fn collectMeshes(self: *VelocityPass, frame: *const Frame, draw: *const forward.DrawCommand, hull: bool) !void {
+        const skinned = draw.skin_vertex_buffer != null;
+        const deforms = draw.previous_vertex_buffer != null or (skinned and draw.previous_joint_offset != null);
+        const stage: Stage = if (hull) (if (skinned) .skin_hull else .hull) else if (skinned) .skin else .mesh;
+        const end = draw.instance_offset + draw.instance_count;
+        for (frame.instances[draw.instance_offset..end], frame.previous[draw.instance_offset..end]) |*instance, *previous| {
+            const model: *const [16]f32 = @ptrCast(&instance.model_c0);
+            if (!deforms and std.mem.eql(u8, std.mem.asBytes(model), std.mem.asBytes(&previous.columns))) continue;
+            try self.add(draw, stage, .{ .model = model.*, .before = previous.columns, .outline = if (hull) instance.flags else @splat(0) });
+        }
+    }
+
+    /// One mesh that moved: where it is and where it was. Those of one draw that
+    /// come one after another are drawn together.
+    fn add(self: *VelocityPass, draw: *const forward.DrawCommand, stage: Stage, moved: Moved) !void {
+        const first: u32 = @intCast(self.moved.items.len);
+        try self.moved.append(self.allocator, moved);
+        if (self.items.getLastOrNull()) |last| if (last.draw == draw and last.stage == stage) {
+            self.items.items[self.items.items.len - 1].count += 1;
+            return;
+        };
+        try self.items.append(self.allocator, .{ .draw = draw, .stage = stage, .first = first, .count = 1 });
+    }
+
+    fn uploadMoved(self: *VelocityPass) void {
+        const count = self.moved.items.len;
+        if (count == 0) return;
+        if (self.moved_buffer == null or count > self.moved_capacity) {
+            var capacity = @max(self.moved_capacity, 64);
+            while (capacity < count) capacity *= 2;
+            if (self.moved_buffer) |buffer| wgpu.wgpuBufferRelease(buffer);
+            self.moved_buffer = createBuffer(self.device, "velocity_moved", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst, capacity * @sizeOf(Moved));
+            self.moved_capacity = capacity;
+        }
+        const bytes = std.mem.sliceAsBytes(self.moved.items);
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.moved_buffer.?, 0, bytes.ptr, bytes.len);
+    }
+
+    fn drawMoved(self: *const VelocityPass, pass: wgpu.WGPURenderPassEncoder, item: Item, joints: *const Joints) void {
+        const draw = item.draw;
+        const vertex_bytes = @as(u64, draw.vertex_count) * @sizeOf(Vertex);
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, vertex_bytes);
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.previous_vertex_buffer orelse draw.vertex_buffer, 0, vertex_bytes);
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, self.moved_buffer.?, @as(u64, item.first) * @sizeOf(Moved), @as(u64, item.count) * @sizeOf(Moved));
+        var slot: u32 = 3;
+        if (item.stage.isSkinned()) {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, slot, draw.skin_vertex_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
+            slot += 1;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, joints.now, 1, &draw.joint_offset);
+            // No last pose: this one, so only its matrix moved it.
+            const before = draw.previous_joint_offset orelse draw.joint_offset;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, if (draw.previous_joint_offset != null) joints.before else joints.now, 1, &before);
+        }
+        if (item.stage.isHull()) {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, slot, draw.outline_normal_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf([3]f32));
+            // Without painted colours any buffer will do: nothing reads it.
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, slot + 1, draw.color_buffer orelse draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * 4);
+        }
+        if (draw.index_buffer) |index_buffer| {
+            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, item.count, 0, 0, 0);
+        } else {
+            wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, item.count, 0, 0);
+        }
+    }
+
+    fn drawLeant(pass: wgpu.WGPURenderPassEncoder, draw: *const forward.DrawCommand) void {
+        const vertex_bytes = @as(u64, draw.vertex_count) * @sizeOf(Vertex);
+        for (0..2) |slot| wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, @intCast(slot), draw.vertex_buffer, 0, vertex_bytes);
+        inline for (.{ draw.instance_buffer, draw.previous_buffer.? }, .{ gpu_types.InstanceData, PreviousModel }, 2..) |buffer, Row, slot| {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, slot, buffer, @as(u64, draw.instance_offset) * @sizeOf(Row), @as(u64, draw.instance_count) * @sizeOf(Row));
+        }
+        forward.encodeSeen(pass, draw);
+    }
+
+    fn drawCrowd(pass: wgpu.WGPURenderPassEncoder, draw: *const forward.DrawCommand) void {
+        const indirect = draw.indirect.?;
+        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.main_group, 0, null);
+        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, indirect.motion.?.places, 0, null);
+        if (!indirect.indexed) {
+            wgpu.wgpuRenderPassEncoderDrawIndirect(pass, indirect.args, indirect.main_offset);
+            return;
+        }
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+        wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, draw.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+        wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.main_offset);
+    }
+
+    /// Every pipeline a frame can ask for, made now; a frame makes only the
+    /// ones it draws with. The layouts are the joints', the crowds' and a
+    /// material's.
+    pub fn warmUp(self: *VelocityPass, joints: wgpu.WGPUBindGroupLayout, crowds: wgpu.WGPUBindGroupLayout, materials: wgpu.WGPUBindGroupLayout) void {
+        self.crowd_motion.ensurePipeline();
+        for (std.enums.values(Stage)) |stage| _ = self.pipelineFor(stage, joints, crowds);
+        self.sprites.ensurePipeline(self.device, common_source, self.layout, materials, format);
+    }
+
+    fn pipelineFor(self: *VelocityPass, stage: Stage, joints: wgpu.WGPUBindGroupLayout, crowds: ?wgpu.WGPUBindGroupLayout) wgpu.WGPURenderPipeline {
+        const slot = &self.pipelines[@backingInt(stage)];
+        if (slot.* == null) slot.* = createPipeline(self.device, stage, switch (stage) {
+            .mesh, .leant, .hull => &.{self.layout},
+            .skin, .skin_hull => &.{ self.layout, joints, joints },
+            else => &.{ self.layout, crowds.?, self.crowd_motion.draw_layout.? },
+        });
+        return slot.*.?;
     }
 };
+
+/// **This frame's clip space to the last frame's, for a point that stood
+/// still**: the camera's own motion. Worked out in doubles, since the two
+/// matrices nearly cancel; a camera that did not move moves nothing at all.
+pub fn reprojection(view_proj: Mat, previous_view_proj: Mat) Mat {
+    if (std.mem.eql(u8, std.mem.asBytes(&view_proj), std.mem.asBytes(&previous_view_proj))) return math.identity();
+    const back = inverse(doubled(view_proj)) orelse return math.identity();
+    const before = doubled(previous_view_proj);
+    var result: Mat = undefined;
+    for (0..4) |row| {
+        var lanes: [4]f32 = undefined;
+        for (0..4) |column| {
+            var sum: f64 = 0;
+            for (0..4) |along| sum += back[row][along] * before[along][column];
+            lanes[column] = @floatCast(sum);
+        }
+        result[row] = lanes;
+    }
+    return result;
+}
+
+fn doubled(matrix: Mat) [4][4]f64 {
+    var out: [4][4]f64 = undefined;
+    for (matrix, 0..) |row, index| out[index] = @as(@Vector(4, f64), row);
+    return out;
+}
+
+/// The inverse of a 4 × 4 matrix in doubles (Gauss-Jordan with row swaps), or
+/// null when it has none.
+fn inverse(matrix: [4][4]f64) ?[4][4]f64 {
+    var left = matrix;
+    var right: [4][4]f64 = @splat(@splat(0));
+    for (0..4) |row| right[row][row] = 1;
+    for (0..4) |column| {
+        var pivot = column;
+        for (column + 1..4) |row| {
+            if (@abs(left[row][column]) > @abs(left[pivot][column])) pivot = row;
+        }
+        if (!(@abs(left[pivot][column]) > 0)) return null;
+        if (pivot != column) {
+            std.mem.swap([4]f64, &left[column], &left[pivot]);
+            std.mem.swap([4]f64, &right[column], &right[pivot]);
+        }
+        const share = 1.0 / left[column][column];
+        for (0..4) |index| {
+            left[column][index] *= share;
+            right[column][index] *= share;
+        }
+        for (0..4) |row| {
+            if (row == column) continue;
+            const times = left[row][column];
+            for (0..4) |index| {
+                left[row][index] -= times * left[column][index];
+                right[row][index] -= times * right[column][index];
+            }
+        }
+    }
+    return right;
+}
 
 fn label(text: []const u8) wgpu.WGPUStringView {
     return .{ .data = text.ptr, .length = text.len };
 }
 
-fn createTexture(device: wgpu.WGPUDevice, width: u32, height: u32, texture_format: wgpu.WGPUTextureFormat, name: []const u8) wgpu.WGPUTexture {
-    return wgpu.wgpuDeviceCreateTexture(device, &.{
-        .nextInChain = null,
-        .label = label(name),
-        .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding,
-        .dimension = wgpu.WGPUTextureDimension_2D,
-        .size = .{ .width = width, .height = height, .depthOrArrayLayers = 1 },
-        .format = texture_format,
-        .mipLevelCount = 1,
-        .sampleCount = 1,
-        .viewFormatCount = 0,
-        .viewFormats = null,
-    });
+fn createBuffer(device: wgpu.WGPUDevice, name: []const u8, usage: wgpu.WGPUBufferUsage, size: u64) wgpu.WGPUBuffer {
+    return wgpu.wgpuDeviceCreateBuffer(device, &.{ .nextInChain = null, .label = label(name), .usage = usage, .size = size, .mappedAtCreation = @intFromBool(false) });
 }
 
-fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout) wgpu.WGPURenderPipeline {
-    var wgsl = wgpu.WGPUShaderSourceWGSL{ .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL }, .code = label(@embedFile("../shaders/velocity.wgsl")) };
-    const shader = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label("velocity") });
+const common_source = @embedFile("../shaders/velocity.wgsl");
+/// The mesh stages' module.
+const mesh_source = common_source ++ @embedFile("../shaders/velocity_mesh.wgsl");
+/// The crowd stages' module.
+const crowd_source = common_source ++ @embedFile("../shaders/crowd_common.wgsl") ++ @embedFile("../shaders/crowd_placed.wgsl") ++ @embedFile("../shaders/velocity_crowd.wgsl");
+
+fn attribute(vertex_format: wgpu.WGPUVertexFormat, offset: u64, location: u32) wgpu.WGPUVertexAttribute {
+    return .{ .nextInChain = null, .format = vertex_format, .offset = offset, .shaderLocation = location };
+}
+
+fn vertexLayout(stride: u64, step: wgpu.WGPUVertexStepMode, attributes: []const wgpu.WGPUVertexAttribute) wgpu.WGPUVertexBufferLayout {
+    return .{ .nextInChain = null, .arrayStride = stride, .stepMode = step, .attributeCount = attributes.len, .attributes = attributes.ptr };
+}
+
+const float3 = wgpu.WGPUVertexFormat_Float32x3;
+const float4 = wgpu.WGPUVertexFormat_Float32x4;
+const position_attributes = [_]wgpu.WGPUVertexAttribute{attribute(float3, 0, 0)};
+const before_attributes = [_]wgpu.WGPUVertexAttribute{attribute(float3, 0, 1)};
+const moved_attributes = [_]wgpu.WGPUVertexAttribute{
+    attribute(float4, 0, 2),    attribute(float4, 16, 3), attribute(float4, 32, 4), attribute(float4, 48, 5),
+    attribute(float4, 64, 6),   attribute(float4, 80, 7), attribute(float4, 96, 8), attribute(float4, 112, 9),
+    attribute(float4, 128, 10),
+};
+/// The two halves of `moved_attributes`, each from a buffer of its own.
+const leant_attributes = [_]wgpu.WGPUVertexAttribute{ attribute(float4, 0, 2), attribute(float4, 16, 3), attribute(float4, 32, 4), attribute(float4, 48, 5) };
+const leant_before_attributes = [_]wgpu.WGPUVertexAttribute{ attribute(float4, 0, 6), attribute(float4, 16, 7), attribute(float4, 32, 8), attribute(float4, 48, 9) };
+comptime {
+    std.debug.assert(@offsetOf(gpu_types.InstanceData, "model_c0") == 0);
+}
+const skin_attributes = [_]wgpu.WGPUVertexAttribute{
+    attribute(wgpu.WGPUVertexFormat_Uint16x4, @offsetOf(gltf.SkinVertex, "joints"), 11),
+    attribute(float4, @offsetOf(gltf.SkinVertex, "weights"), 12),
+};
+const normal_attributes = [_]wgpu.WGPUVertexAttribute{attribute(float3, 0, 13)};
+const color_attributes = [_]wgpu.WGPUVertexAttribute{attribute(wgpu.WGPUVertexFormat_Unorm8x4, 0, 14)};
+
+fn createPipeline(device: wgpu.WGPUDevice, stage: Stage, layouts: []const wgpu.WGPUBindGroupLayout) wgpu.WGPURenderPipeline {
+    var wgsl = wgpu.WGPUShaderSourceWGSL{ .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL }, .code = label(if (stage.isCrowd()) crowd_source else mesh_source) };
+    const shader = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(if (stage.isCrowd()) "velocity_crowd" else "velocity") });
     defer pipeline_share.releaseShaderModule(shader);
-    const layouts = [_]wgpu.WGPUBindGroupLayout{layout};
-    const pipeline_layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label("velocity_pl"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label("velocity_pl"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = layouts.ptr });
     defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
-    const vertex_attributes = [_]wgpu.WGPUVertexAttribute{
-        .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
-    };
-    const instance_attributes = [_]wgpu.WGPUVertexAttribute{
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 0, .shaderLocation = 1 },
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 16, .shaderLocation = 2 },
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 32, .shaderLocation = 3 },
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 48, .shaderLocation = 4 },
-        // flags: the occluder fade drops the same pixels here as in the main pass.
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 128, .shaderLocation = 9 },
-    };
-    const previous_attributes = [_]wgpu.WGPUVertexAttribute{
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 0, .shaderLocation = 5 },
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 16, .shaderLocation = 6 },
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 32, .shaderLocation = 7 },
-        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 48, .shaderLocation = 8 },
-    };
-    const buffers = [_]wgpu.WGPUVertexBufferLayout{
-        .{ .arrayStride = @sizeOf(Vertex), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = vertex_attributes.len, .attributes = &vertex_attributes },
-        .{ .arrayStride = @sizeOf(gpu_types.InstanceData), .stepMode = wgpu.WGPUVertexStepMode_Instance, .attributeCount = instance_attributes.len, .attributes = &instance_attributes },
-        .{ .arrayStride = @sizeOf(PreviousModel), .stepMode = wgpu.WGPUVertexStepMode_Instance, .attributeCount = previous_attributes.len, .attributes = &previous_attributes },
-    };
-    const depth_stencil = wgpu.WGPUDepthStencilState{
-        .nextInChain = null,
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
-        .depthWriteEnabled = @intFromBool(true),
-        .depthCompare = wgpu.WGPUCompareFunction_Less,
-        .stencilFront = .{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep },
-        .stencilBack = .{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep },
-        .stencilReadMask = 0xFF,
-        .stencilWriteMask = 0xFF,
-        .depthBias = 0,
-        .depthBiasSlopeScale = 0,
-        .depthBiasClamp = 0,
-    };
+    const per_vertex = wgpu.WGPUVertexStepMode_Vertex;
+    var buffers: [6]wgpu.WGPUVertexBufferLayout = undefined;
+    var count: usize = 0;
+    if (stage != .card) {
+        buffers[0] = vertexLayout(@sizeOf(Vertex), per_vertex, &position_attributes);
+        count = 1;
+    }
+    if (stage == .leant) {
+        buffers[1] = vertexLayout(@sizeOf(Vertex), per_vertex, &before_attributes);
+        buffers[2] = vertexLayout(@sizeOf(gpu_types.InstanceData), wgpu.WGPUVertexStepMode_Instance, &leant_attributes);
+        buffers[3] = vertexLayout(@sizeOf(PreviousModel), wgpu.WGPUVertexStepMode_Instance, &leant_before_attributes);
+        count = 4;
+    } else if (!stage.isCrowd()) {
+        buffers[1] = vertexLayout(@sizeOf(Vertex), per_vertex, &before_attributes);
+        buffers[2] = vertexLayout(@sizeOf(Moved), wgpu.WGPUVertexStepMode_Instance, &moved_attributes);
+        count = 3;
+        if (stage.isSkinned()) {
+            buffers[count] = vertexLayout(@sizeOf(gltf.SkinVertex), per_vertex, &skin_attributes);
+            count += 1;
+        }
+        if (stage.isHull()) {
+            buffers[count] = vertexLayout(@sizeOf([3]f32), per_vertex, &normal_attributes);
+            buffers[count + 1] = vertexLayout(4, per_vertex, &color_attributes);
+            count += 2;
+        }
+    }
     const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
     return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("velocity"),
         .layout = pipeline_layout,
-        .vertex = .{ .nextInChain = null, .module = shader, .entryPoint = label("vs_velocity"), .constantCount = 0, .constants = null, .bufferCount = buffers.len, .buffers = &buffers },
+        .vertex = .{ .nextInChain = null, .module = shader, .entryPoint = label(stage.entry()), .constantCount = 0, .constants = null, .bufferCount = count, .buffers = &buffers },
         // No culling: a double-sided material's back faces are drawn in the
-        // main pass, and a closed mesh's hide behind its front faces anyway.
+        // main pass, and the depth leaves out every face it did not draw.
         .primitive = .{ .nextInChain = null, .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_None, .unclippedDepth = @intFromBool(false) },
-        .depthStencil = &depth_stencil,
+        .depthStencil = null,
         .multisample = .{ .nextInChain = null, .count = 1, .mask = 0xFFFFFFFF, .alphaToCoverageEnabled = @intFromBool(false) },
         .fragment = &.{ .nextInChain = null, .module = shader, .entryPoint = label("fs_velocity"), .constantCount = 0, .constants = null, .targetCount = 1, .targets = &target },
     });
+}
+
+test {
+    _ = @import("velocity_pass_tests.zig");
+    _ = @import("velocity_render_tests.zig");
+    _ = @import("motion_ray_render_tests.zig");
 }

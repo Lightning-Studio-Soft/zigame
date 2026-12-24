@@ -102,6 +102,23 @@ test "the instructions file names the project and the three verification habits"
     try expect(std.mem.indexOf(u8, text, "Undo") != null);
 }
 
+test "the instructions send every question to how_to first, about zigame itself too, and answer a person in plain words" {
+    // Asked "can I sell my game" or "where are the settings", the agent
+    // answered from memory: the line spoke of how a thing is built, no more.
+    const text = try agent_session.renderSystemPrompt(testing.allocator, "My Game");
+    defer testing.allocator.free(text);
+    var lines = std.mem.splitSequence(u8, text, "\n- ");
+    const line = while (lines.next()) |each| {
+        if (std.mem.indexOf(u8, each, "`how_to`") != null) break each;
+    } else return error.HowToMissing;
+    for ([_][]const u8{ "what can zigame do", "never from memory", "plain words", "where to click" }) |needle| {
+        if (std.mem.indexOf(u8, line, needle) == null) {
+            std.debug.print("the standing instructions do not say \"{s}\" of how_to: {s}\n", .{ needle, line });
+            return error.QuestionRuleMissing;
+        }
+    }
+}
+
 /// Bytes the standing instructions may take: they ride EVERY turn, a "make it
 /// blue" as much as "make me a game", so growth is a cost every turn pays.
 const system_prompt_budget_bytes: usize = 3 * 1024;
@@ -303,6 +320,8 @@ test "isAuthError recognises the CLI's sign-in failures and nothing else" {
     // chips offered "Fix the error" (a paid turn failing the same way) instead
     // of Sign in, because neither "authentication" nor "oauth token" matched.
     try expect(agent_session.isAuthError("Failed to authenticate: OAuth session expired and could not be refreshed"));
+    // The editor's own words for a Gemini CLI that has no key.
+    try expect(agent_session.isAuthError(@import("../agent/gemini.zig").sign_in_text));
     try expect(!agent_session.isAuthError("interrupted"));
     try expect(!agent_session.isAuthError("Reached max turns (12)"));
     try expect(!agent_session.isAuthError(""));
@@ -379,6 +398,9 @@ test "agent.provider is read out of raw project.json, which Manifest does not mo
     try expect(agent_session.providerFromManifestJson(
         \\{"name":"G","agent":{"provider":"gemini","allow":["Read"]}}
     ).? == .gemini);
+    try expect(agent_session.providerFromManifestJson(
+        \\{"name":"G","agent":{"provider":"antigravity"}}
+    ).? == .antigravity);
     // Absent, unknown or malformed: no opinion, so discovery decides.
     try expect(agent_session.providerFromManifestJson("{\"name\":\"G\"}") == null);
     try expect(agent_session.providerFromManifestJson(
@@ -476,50 +498,76 @@ test "without a preference Claude wins, and without Claude whichever CLI exists"
     }
 }
 
-test "Gemini runs when it is chosen, and is the last pick when nothing is" {
+test "Google's two CLIs run when they are chosen, and are the last pick when nothing is" {
+    inline for (.{ agent.Provider.gemini, agent.Provider.antigravity }) |google| {
+        const name = @tagName(google);
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        var project = try Project.createWithOptions(testing.allocator, sandbox.path(), "empty", "Google", .{ .git = false });
+        defer project.deinit();
+
+        // Untested, so neither comes ahead of
+        // a tested CLI by itself.
+        {
+            const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{ google, .codex }));
+            defer session.destroy();
+            try expect(session.provider == .codex);
+        }
+        {
+            const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{google}));
+            defer session.destroy();
+            try expect(session.provider == google);
+            try expect(session.available());
+        }
+        // The person's, the project's or the last session's choice is obeyed.
+        {
+            const session = try AgentSession.createWithAll(testing.allocator, &project, .{ .provider = google }, fakeDiscoveries(&.{ google, .claude }));
+            defer session.destroy();
+            try expect(session.provider == google);
+        }
+        try project.writeFile("project.json", "{\"name\":\"Google\",\"engine\":\"0.1.0\",\"default_scene\":\"scenes/main.json\",\"agent\":{\"provider\":\"" ++ name ++ "\"}}");
+        {
+            const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{ google, .codex }));
+            defer session.destroy();
+            try expect(session.provider == google);
+        }
+        const state = try agent_session.encodeState(testing.allocator, .{ .session_id = name ++ "-1", .provider = name });
+        defer testing.allocator.free(state);
+        try project.writeFile(agent_session.state_file, state);
+        {
+            const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{ google, .claude }));
+            defer session.destroy();
+            try expect(session.provider == google);
+            var saved = session.loadState();
+            defer saved.deinit();
+            try expectEqualStrings(name ++ "-1", saved.session_id.?);
+        }
+    }
+}
+
+test "a project that names an agent this zigame does not know opens with one it does, and keeps its files as they were" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try Project.createWithOptions(testing.allocator, sandbox.path(), "empty", "Gemini", .{ .git = false });
+    var project = try Project.createWithOptions(testing.allocator, sandbox.path(), "empty", "Later", .{ .git = false });
     defer project.deinit();
-
-    // Untested, so it never comes ahead of
-    // a tested CLI by itself.
-    {
-        const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{ .gemini, .codex }));
-        defer session.destroy();
-        try expect(session.provider == .codex);
-    }
-    {
-        const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{.gemini}));
-        defer session.destroy();
-        try expect(session.provider == .gemini);
-        try expect(session.available());
-    }
-    // The person's, the project's or the last session's choice is obeyed.
-    {
-        const session = try AgentSession.createWithAll(testing.allocator, &project, .{ .provider = .gemini }, fakeDiscoveries(&.{ .gemini, .claude }));
-        defer session.destroy();
-        try expect(session.provider == .gemini);
-    }
-    try project.writeFile("project.json",
-        \\{"name":"Gemini","engine":"0.1.0","default_scene":"scenes/main.json","agent":{"provider":"gemini"}}
-    );
-    {
-        const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{ .gemini, .codex }));
-        defer session.destroy();
-        try expect(session.provider == .gemini);
-    }
-    const state = try agent_session.encodeState(testing.allocator, .{ .session_id = "gemini-1", .provider = "gemini" });
+    const manifest =
+        \\{"name":"Later","engine":"0.1.0","default_scene":"scenes/main.json","agent":{"provider":"an-agent-of-tomorrow"}}
+    ;
+    try project.writeFile("project.json", manifest);
+    const state = try agent_session.encodeState(testing.allocator, .{ .session_id = "not-ours", .provider = "an-agent-of-tomorrow" });
     defer testing.allocator.free(state);
     try project.writeFile(agent_session.state_file, state);
-    {
-        const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{ .gemini, .claude }));
+    inline for (comptime std.enums.values(agent.Provider)) |installed| {
+        const session = try AgentSession.createWithAll(testing.allocator, &project, .{}, fakeDiscoveries(&.{installed}));
         defer session.destroy();
-        try expect(session.provider == .gemini);
-        var saved = session.loadState();
-        defer saved.deinit();
-        try expectEqualStrings("gemini-1", saved.session_id.?);
+        try expectEqual(installed, session.provider);
+        try expect(session.available());
+        // The other agent's conversation is nobody's here.
+        try expect(session.session_id == null);
     }
+    const kept = try project.readFile(testing.allocator, "project.json", 1 << 20);
+    defer testing.allocator.free(kept);
+    try expectEqualStrings(manifest, kept);
 }
 
 test "project.json's agent.provider is used when nothing overrides it" {

@@ -22,13 +22,16 @@ const post_pipeline_mod = @import("post_pipeline.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const gltf_material = @import("../assets/gltf_material.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const world_surface = @import("world_surface.zig");
 const height_ground = @import("height_ground.zig");
 const LayerTextures = layered_pipeline.LayerTextures;
 const LayerParams = layered_pipeline.LayerParams;
 const velocity_pass_mod = @import("velocity_pass.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
+const wet_ground = @import("../environment/wet_ground.zig");
 const shader_check = @import("../project/shader_check.zig");
+const custom_module = @import("custom_module.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const InstanceData = gpu_types.InstanceData;
@@ -39,7 +42,6 @@ const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 const deinit = WorldRenderer.deinit;
-const firstLine = world_camera.firstLine;
 const finite = world_camera.finite;
 
 /// PBR material for a `MeshRenderer.material` name: a named preset, `#rrggbb`,
@@ -142,7 +144,7 @@ fn parseHexColor(hex: []const u8) ?Vec {
 
 /// What `MeshRenderer.material` resolved to: an override for every drawn
 /// primitive, or nothing (`material` empty: glTF primitives keep their own).
-const MaterialChoice = struct {
+pub const MaterialChoice = struct {
     material: ?InstanceData.Material = null,
     texture: ?*const Texture = null,
     /// The sampler `texture`'s import sidecar asked for.
@@ -195,6 +197,9 @@ pub const ResolvedMaterial = struct {
     /// layers"). Nothing for a toon, unlit or custom material, whose shading
     /// is not metal and roughness.
     layers: SurfaceLayers = .{},
+    /// What it is beyond its maps (docs/RENDERING.md → "Depth in a surface"):
+    /// nothing for a surface that is drawn by another shader.
+    surface: world_surface.Look = .{},
     /// A height-mapped terrain's materials (`gpu/height_ground.zig`), set by
     /// the terrain's own collector alone.
     ground: ?*const height_ground.Ground = null,
@@ -204,6 +209,13 @@ pub const ResolvedMaterial = struct {
     /// which is what keeps its shadow.
     pub fn isTranslucent(self: *const ResolvedMaterial) bool {
         return self.params.isTranslucent();
+    }
+
+    /// Whether any of its maps, or its layers', lies by the mesh's second UV
+    /// layout.
+    pub fn readsSecondUv(self: *const ResolvedMaterial) bool {
+        const worn = self.layers.numbers.worn();
+        return self.params.second_uv != 0 or (!worn.eql(.empty) and self.layers.readsSecondUv(worn, self.maps.second_uv));
     }
 
     /// Settle what the shader is told about the maps from the maps there are:
@@ -222,9 +234,18 @@ pub const ResolvedMaterial = struct {
     /// reads every map by the first UV layout, and an occlusion only from the
     /// red of the metallic-roughness map.
     fn settleCustom(self: *ResolvedMaterial) void {
+        self.flatten();
         if (self.occlusion_map) self.params.occlusion = 0;
         self.occlusion_map = false;
         self.params.second_uv = 0;
+    }
+
+    /// Without its depth, for a shader that has none.
+    fn flatten(self: *ResolvedMaterial) void {
+        if (self.surface.parts().eql(.empty)) return;
+        self.surface = .{};
+        self.maps.ramp = null;
+        self.maps.face_shadow = null;
     }
 };
 
@@ -235,17 +256,52 @@ pub const ResolvedMaterial = struct {
 /// it, a failure remembered (one log line) until the file changes.
 pub const CustomEntry = struct {
     path: []u8,
-    unskinned: ?forward.CustomPipelines = null,
-    skinned: ?forward.CustomPipelines = null,
+    unskinned: ?Variant = null,
+    skinned: ?Variant = null,
     /// The file could not be read, broke the contract or did not compile:
     /// every draw naming it is magenta until `invalidateAsset` names it.
     failed: bool = false,
 
+    pub const Variant = struct {
+        pipelines: forward.CustomPipelines,
+        /// Until the compiler has said that it takes the shader: nothing is
+        /// drawn with the pipelines before.
+        asked: ?Asked,
+
+        fn deinit(self: *Variant, allocator: std.mem.Allocator) void {
+            self.pipelines.deinit();
+            if (self.asked) |asked| asked.deinit(allocator);
+        }
+    };
+
+    /// What the compiler was given, and where it answers.
+    const Asked = struct {
+        source: []u8,
+        answer: *forward.ShaderAnswer,
+
+        fn deinit(self: Asked, allocator: std.mem.Allocator) void {
+            allocator.free(self.source);
+            self.answer.release();
+        }
+    };
+
+    fn variant(self: *CustomEntry, skinned: bool) *?Variant {
+        return if (skinned) &self.skinned else &self.unskinned;
+    }
+
     pub fn deinit(self: *CustomEntry, allocator: std.mem.Allocator) void {
-        if (self.unskinned) |*built| built.deinit();
-        if (self.skinned) |*built| built.deinit();
+        if (self.unskinned) |*made| made.deinit(allocator);
+        if (self.skinned) |*made| made.deinit(allocator);
         allocator.free(self.path);
     }
+};
+
+/// What a draw that names a custom shader is drawn with.
+pub const CustomLook = union(enum) {
+    ready: *const forward.CustomPipelines,
+    /// The browser has not said yet whether it compiles.
+    waiting,
+    failed,
 };
 
 /// The active camera's colour grading LUT on the GPU, by path
@@ -371,17 +427,48 @@ pub fn resolveMaterialMaps(
         file_normal_scale = 1;
     }
     if (material.getOcclusionTexture().len > 0) {
-        maps.occlusion = self.assets.materialTexture(material.getOcclusionTexture(), .numbers);
+        // The red of the roughness's own picture, or a picture of one number.
+        const packed_in = std.mem.eql(u8, material.getOcclusionTexture(), material.getMetallicRoughnessTexture());
+        maps.occlusion = self.assets.materialTexture(material.getOcclusionTexture(), if (packed_in) .numbers else .single);
         maps.second_uv.remove(.occlusion);
         file_occlusion = 1;
     }
     params.normal_scale = file_normal_scale * std.math.clamp(material.normal_scale, 0.0, 2.0);
     params.occlusion = file_occlusion * std.math.clamp(material.occlusion_strength, 0.0, 1.0);
+    params.turned_away = wet_ground.turnedAway(material.weather);
 
     var resolved = ResolvedMaterial{ .params = params, .maps = maps, .double_sided = material.double_sided, .filter = filter };
     if (!params.unlit) resolved.layers = base_layers.under(material);
     resolved.settleMaps();
+    world_surface.resolve(self, material, &resolved);
     return resolved;
+}
+
+/// What a primitive of a model is drawn in: what its file says it wears
+/// (`gltf.Primitive.wear`), under what the scene names.
+pub fn modelMaterial(
+    self: *WorldRenderer,
+    asset: *const asset_cache.MeshAsset,
+    wear: gltf.Wear,
+    choice: MaterialChoice,
+    overrides: ?*const components.MaterialComponent,
+) ResolvedMaterial {
+    const source = asset.materialOf(wear);
+    var maps = asset.mapsOf(wear);
+    if (choice.texture) |texture| maps.base_color = texture;
+    // A material the scene names is what the mesh is made of now.
+    if (choice.material != null) {
+        maps.metallic_roughness = null;
+        maps.emissive = null;
+    }
+    const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
+    const file_layers: SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
+    var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
+    // The file's own two-sided sheets stay two-sided (a collar's inside).
+    if (choice.material == null) {
+        if (source) |file| material.double_sided = material.double_sided or file.double_sided;
+    }
+    return material;
 }
 
 // ─── Phase 22: toon, face shading, hit flash, custom materials, outlines ───
@@ -402,27 +489,37 @@ pub fn stylizeMaterial(
     skinned: bool,
 ) void {
     if (flash) |hit| {
-        material.params.emissive = material.params.emissive + hit.radiance();
+        material.params.emissive = material.params.emissive + hit.radiance() * math.splat(self.viewer.flash);
     }
     if (overrides) |authored| {
         if (authored.getShader().len > 0) {
-            material.layers = .{};
-            if (self.customFor(authored.getShader(), skinned)) |pipelines| {
-                material.custom = pipelines;
-                material.settleCustom();
-            } else {
-                // The failure: unlit magenta, the colour no scene means.
-                material.params = failed_shader_material;
-                material.maps = .{};
-                material.occlusion_map = false;
+            switch (self.customFor(authored.getShader(), skinned)) {
+                .ready => |pipelines| {
+                    material.layers = .{};
+                    material.custom = pipelines;
+                    material.settleCustom();
+                },
+                // A moment without its shader, not a flash of magenta over
+                // every good one at the start of a game. Nor with a depth it
+                // never has again: that is a pipeline of its own.
+                .waiting => material.flatten(),
+                .failed => {
+                    material.layers = .{};
+                    material.flatten();
+                    // The failure: unlit magenta, the colour no scene means.
+                    material.params = failed_shader_material;
+                    material.maps = .{};
+                    material.occlusion_map = false;
+                },
             }
             return;
         }
     }
     const toon = if (overrides) |authored| authored.isToon() else false;
     const face_active = if (face) |shading| shading.active() else false;
-    if (!toon and !face_active) return;
+    if (!toon and !face_active) return world_surface.putWear(self, overrides, material);
     material.layers = .{};
+    material.flatten();
     var style = gpu_types.StyleParams.none;
     const defaults = components.MaterialComponent{};
     const source: *const components.MaterialComponent = overrides orelse &defaults;
@@ -469,6 +566,11 @@ pub fn stylizeMaterial(
 /// The index of `style` in this frame's buffer, adding it once; 0 (PBR)
 /// when the buffer's reserved room is used up (logged once).
 pub fn internStyle(self: *WorldRenderer, style: gpu_types.StyleParams) u32 {
+    // A kept draw holds its own entry: any number but the plain surface's does.
+    if (self.kept.recorder) |into| {
+        into.style = style;
+        return 1;
+    }
     const digest = std.hash.Wyhash.hash(0x5713e, std.mem.asBytes(&style));
     if (self.style_lookup.get(digest)) |index| {
         if (std.mem.eql(u8, std.mem.asBytes(&self.styles.items[index]), std.mem.asBytes(&style))) return index;
@@ -511,70 +613,119 @@ pub fn headMatrix(self: *WorldRenderer, world: *const World, shading: *const com
 }
 
 /// The pipelines of the custom material at `path` for `skinned` draws,
-/// built on first use (docs/RENDERING.md → "Custom materials"); null when
+/// built on first use (docs/RENDERING.md → "Custom materials"); `.failed` when
 /// the file cannot be read, breaks the contract or does not compile — one
 /// log line naming the file (and the line), and magenta until it changes.
-pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const forward.CustomPipelines {
+pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLook {
     var buffer: [asset_path.max_path_len]u8 = undefined;
-    const key = asset_path.normalize(&buffer, path) orelse return null;
-    const slot = self.custom_pipelines.getOrPut(self.allocator, key) catch return null;
+    const key = asset_path.normalize(&buffer, path) orelse return .failed;
+    const slot = self.custom_pipelines.getOrPut(self.allocator, key) catch return .failed;
     if (!slot.found_existing) {
         const owned_key = self.allocator.dupe(u8, key) catch {
             _ = self.custom_pipelines.remove(key);
-            return null;
+            return .failed;
         };
         const entry = self.allocator.create(CustomEntry) catch {
             self.allocator.free(owned_key);
             _ = self.custom_pipelines.remove(key);
-            return null;
+            return .failed;
         };
         entry.* = .{ .path = owned_key };
         slot.key_ptr.* = owned_key;
         slot.value_ptr.* = entry;
     }
     const entry = slot.value_ptr.*;
-    if (entry.failed) return null;
-    const built: *?forward.CustomPipelines = if (skinned) &entry.skinned else &entry.unskinned;
-    if (built.*) |*pipelines| return pipelines;
-    const source = self.assets.readText(self.allocator, entry.path, shader_check.max_bytes) orelse {
-        entry.failed = true;
-        self.custom_failures += 1;
-        log.err("{s}: custom material shader could not be read; drawing magenta", .{entry.path});
-        return null;
-    };
-    defer self.allocator.free(source);
-    if (shader_check.check(source)) |finding| {
-        entry.failed = true;
-        self.custom_failures += 1;
-        log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, finding.line, finding.message });
-        return null;
-    }
-    var message: [1024]u8 = undefined;
-    const result = self.pipeline.buildCustomPipelines(self.allocator, source, skinned, self.instance, &message) catch {
-        entry.failed = true;
-        self.custom_failures += 1;
-        log.err("{s}: out of memory building the custom material; drawing magenta", .{entry.path});
-        return null;
-    };
-    switch (result) {
-        .built => |pipelines| {
-            built.* = pipelines;
-            return &built.*.?;
-        },
-        .failed => |text| {
+    if (entry.failed) return .failed;
+    const variant = entry.variant(skinned);
+    if (variant.* == null) {
+        if (!buildCustom(self, entry, skinned)) {
             entry.failed = true;
             self.custom_failures += 1;
-            const where = forward.customErrorLine(text, skinned);
-            var one_line_buffer: [512]u8 = undefined;
-            const one_line = firstLine(text, &one_line_buffer);
-            if (where) |line| {
-                log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, line, one_line });
-            } else {
-                log.err("{s}: {s}; drawing magenta", .{ entry.path, one_line });
-            }
-            return null;
-        },
+            return .failed;
+        }
+        // wgpu-native has answered by now, a browser never has.
+        if (!takeAnswer(self, entry, skinned)) self.shaders_waiting = true;
+        if (entry.failed) return .failed;
     }
+    const made = &variant.*.?;
+    return if (made.asked == null) .{ .ready = &made.pipelines } else .waiting;
+}
+
+/// Give one variant of `entry` to the compiler. False, and one log line, when
+/// it does not come to that.
+fn buildCustom(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
+    const source = self.assets.readText(self.allocator, entry.path, shader_check.max_bytes) orelse {
+        log.err("{s}: custom material shader could not be read; drawing magenta", .{entry.path});
+        return false;
+    };
+    if (shader_check.check(source)) |finding| {
+        defer self.allocator.free(source);
+        log.err("{s}:{d}: {f}; drawing magenta", .{ entry.path, finding.line, finding });
+        return false;
+    }
+    const build = self.pipeline.buildCustomPipelines(self.allocator, source, skinned, self.instance) catch {
+        self.allocator.free(source);
+        log.err("{s}: out of memory building the custom material; drawing magenta", .{entry.path});
+        return false;
+    };
+    entry.variant(skinned).* = .{ .pipelines = build.pipelines, .asked = .{ .source = source, .answer = build.answer } };
+    return true;
+}
+
+/// Hear what the compiler says of one variant of `entry`; false while it has
+/// said nothing. What it refuses is dropped, and told once a file.
+fn takeAnswer(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
+    const variant = entry.variant(skinned);
+    const made = if (variant.*) |*made| made else return true;
+    const asked = made.asked orelse return true;
+    if (self.shaders_unheard or !asked.answer.isIn()) return false;
+    const message = asked.answer.problem() orelse {
+        asked.deinit(self.allocator);
+        made.asked = null;
+        return true;
+    };
+    if (!entry.failed) {
+        entry.failed = true;
+        self.custom_failures += 1;
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const told = custom_module.tell(arena_state.allocator(), asked.source, skinned, message) catch custom_module.Told{ .line = null, .words = "it does not compile" };
+        if (told.line) |line| {
+            log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, line, told.words });
+        } else {
+            log.err("{s}: {s}; drawing magenta", .{ entry.path, told.words });
+        }
+    }
+    made.deinit(self.allocator);
+    variant.* = null;
+    return true;
+}
+
+/// **Hear what a browser has said since the last frame** of the shaders it was
+/// given: what waited is drawn with its shader from this frame on, or magenta.
+pub fn takeShaderAnswers(self: *WorldRenderer) void {
+    if (!self.shaders_waiting) return;
+    self.shaders_waiting = false;
+    var is_heard = false;
+    var entries = self.custom_pipelines.valueIterator();
+    while (entries.next()) |entry| {
+        for ([_]bool{ false, true }) |skinned| {
+            const made = if (entry.*.variant(skinned).*) |*made| made else continue;
+            if (made.asked == null) continue;
+            if (takeAnswer(self, entry.*, skinned)) is_heard = true else self.shaders_waiting = true;
+        }
+    }
+    // Kept draws and the probes' pictures have it the way it was until now.
+    if (is_heard) {
+        self.forgetKept();
+        self.probes_owed = true;
+    }
+    // A probe's picture is six of the scene, and a browser may answer for one shader a
+    // frame: the probes wait for the last answer and take one for all of them.
+    if (self.shaders_waiting or !self.probes_owed) return;
+    self.probes_owed = false;
+    var probes = self.probes.valueIterator();
+    while (probes.next()) |capture| capture.captured_key = null;
 }
 
 /// The outline hull of one drawn mesh (docs/RENDERING.md → "Outlines"):
@@ -613,6 +764,8 @@ pub fn pushOutline(
         .instance_count = 1,
         .skin_vertex_buffer = skin_vertex_buffer,
         .joint_offset = joint_offset,
+        .previous_vertex_buffer = mesh.previous_vertex_buffer,
+        .previous_joint_offset = if (skin_vertex_buffer != null) self.motion.pose_before else null,
         .color_buffer = mesh.color_buffer,
         .outline_normal_buffer = hull_normals,
     });

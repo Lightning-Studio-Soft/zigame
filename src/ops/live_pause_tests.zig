@@ -265,6 +265,32 @@ test "a pause screen answers at the person's speed under slow motion" {
     try expectEqual(@as(f32, 0.25), game.session.stepScale());
 }
 
+test "a player who wants more time gets fewer steps a second, with the pause screen at its own speed" {
+    var game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    try game.play();
+    const half = try session.ops().playerSettings(allocator, .{ .option = "game.speed", .value = "0.5" });
+    defer half.deinit();
+    try std.testing.expectEqualStrings("", half.refused);
+    var steps: u32 = 0;
+    for (0..60) |_| steps += session.advance(1.0 / 60.0);
+    try expectEqual(@as(u32, 30), steps);
+    // It is a share of the game's own slow motion, which stays the game's.
+    try session.ops().setTimeControls(.{ .scale = 0.5 });
+    steps = 0;
+    for (0..60) |_| steps += session.advance(1.0 / 60.0);
+    try expectEqual(@as(u32, 15), steps);
+    try expectEqual(@as(f32, 0.5), session.time_scale);
+    try game.pause();
+    steps = 0;
+    for (0..60) |_| steps += session.advance(1.0 / 60.0);
+    try expectEqual(@as(u32, 60), steps);
+    // Stopped, the editor's own clock is nobody's option.
+    try session.ops().setPlayState(.stopped);
+    try expectEqual(@as(f32, 1), session.stepScale());
+}
+
 test "a replay of a pause whose menu script runs reproduces every digest" {
     var game = try Game.open();
     defer game.close();
@@ -342,4 +368,56 @@ test "a play test steps through a pause and sees the menu's script run" {
         std.debug.print("play test failed: {s}\n", .{result.cases[0].message});
         return error.PlayTestFailed;
     }
+}
+
+test "Stop takes down the pause screen a play left up, and the next Play runs" {
+    var game = try Game.open();
+    defer game.close();
+    try game.script("World", "scripts/world.lua", counter("world"), false);
+    // As a script does it, in the third frame.
+    try game.script("Pauser", "scripts/pauser.lua",
+        \\local frames = 0
+        \\function on_update(self)
+        \\  frames = frames + 1
+        \\  if frames == 3 then
+        \\    zigame.ui.show("pause")
+        \\    zigame.input.set_cursor_locked(true)
+        \\    zigame.input.set_cursor_visible(false)
+        \\  end
+        \\end
+    , false);
+    try game.play();
+    game.frames(10);
+    try expect(game.session.screens.pausesWorld());
+    try expect(game.session.cursor_locked);
+    try game.session.ops().setPlayState(.stopped);
+    try expectEqual(@as(usize, 0), game.session.screens.shown().len);
+    try expect(!game.session.cursor_locked);
+    try expect(game.session.cursor_visible);
+
+    try game.play();
+    game.frames(2);
+    try expectEqual(@as(f64, 2), game.variable("world_frames"));
+}
+
+test "a screen that was up at Play is up after Stop, as its file has it" {
+    var game = try Game.open();
+    defer game.close();
+    // Shown to work on it, and taken down by the game.
+    try game.session.ops().showScreen(.{ .name = "title" });
+    try game.play();
+    game.frames(2);
+    try game.session.ops().hideScreen(.{ .name = "title" });
+    try game.pause();
+    game.frames(2);
+    try game.session.ops().setPlayState(.stopped);
+    try expectEqual(@as(usize, 1), game.session.screens.shown().len);
+    try expect(game.session.screens.isShown("title"));
+
+    // Taken down while the game is stopped, it stays down.
+    try game.session.ops().hideScreen(.{ .name = "title" });
+    try game.play();
+    game.frames(2);
+    try game.session.ops().setPlayState(.stopped);
+    try expectEqual(@as(usize, 0), game.session.screens.shown().len);
 }

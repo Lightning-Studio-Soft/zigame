@@ -102,6 +102,7 @@ pub const Look = struct {
         rock.ground = self.ground;
         rock.custom = null;
         rock.layers = .{};
+        rock.surface = .{};
         rock.params.uv_scale = .{ 1, 1 };
         rock.params.uv_offset = .{ 0, 0 };
         rock.params.second_uv = slot;

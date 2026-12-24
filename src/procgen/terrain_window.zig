@@ -5,7 +5,7 @@
 //! something is dug, filled or carved.
 //!
 //! **One lattice for both.** The finest cells are a sample's step or a half, a
-//! quarter, an eighth of it, and the chunks are cut so that a whole number of
+//! quarter … a sixteenth of it, and the chunks are cut so that a whole number of
 //! them fills the window. So every sample is a corner of the lattice, a face of
 //! the window is a face of chunks, and what crosses it is the line between the
 //! map's samples, which `chunk_join.zig` ends the volume's ground on.

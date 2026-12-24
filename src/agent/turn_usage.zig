@@ -100,6 +100,14 @@ pub const gemini_fields: UsageFields = .{
     .output = &.{ "outputTokens", "thoughtTokens" },
 };
 
+/// The same block of an Antigravity one (1.6.3, recorded): `inputTokens` is the
+/// UNcached part, and `outputTokens` includes the thinking.
+pub const antigravity_fields: UsageFields = .{
+    .input = &.{ "inputTokens", "cachedReadTokens", "cachedWriteTokens" },
+    .cached = &.{"cachedReadTokens"},
+    .output = &.{"outputTokens"},
+};
+
 /// The token counts in `object` (a provider's usage block), or null when it
 /// names none of `fields` — a provider that reports nothing gets nothing
 /// invented for it.
@@ -122,6 +130,18 @@ pub fn readUsage(object: std.json.ObjectMap, fields: UsageFields) ?api.Usage {
         }
     }
     return if (found) usage else null;
+}
+
+/// What two prompts of one turn used together, or null when neither was
+/// counted.
+pub fn together(first: ?api.Usage, second: ?api.Usage) ?api.Usage {
+    const one = first orelse return second;
+    const other = second orelse return one;
+    return .{
+        .input_tokens = one.input_tokens +| other.input_tokens,
+        .cached_input_tokens = one.cached_input_tokens +| other.cached_input_tokens,
+        .output_tokens = one.output_tokens +| other.output_tokens,
+    };
 }
 
 /// Claude Code's `model_usage_since_last_result` (2.1.337, 2026-12-10): per

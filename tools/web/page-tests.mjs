@@ -32,7 +32,7 @@ import {
   connectAudio, audioProcessorName, audioLeadSeconds, anyButtonDown,
 } from "../../web/zigame.js";
 import { createWebGpuBridge, layoutHash } from "../../web/zigame-webgpu.js";
-import { loadFaces, builtinFaces } from "../../web/zigame-ui.js";
+import { loadFaces, builtinFaces, labelCorner, paintUi } from "../../web/zigame-ui.js";
 import { structs as layoutStructs, constants as layoutConstants } from "../../web/wgpu-layout.js";
 // Looked up by name, so a runtime that lacks one fails its own test, not every test's import.
 import * as pageRuntime from "../../web/zigame.js";
@@ -582,6 +582,45 @@ await test("input: a key goes down and up by KeyboardEvent.code; an unknown key 
   input.detach();
 });
 
+await test("input: a prompt is told what is printed on this person's keys, by the browser's list and by each press", async () => {
+  const target = new EventTarget();
+  const fake = recordingExports(["KeyW", "KeyQ", "KeyM", "KeyE", "Enter", "BracketLeft"]);
+  fake.exports.zigame_web_key_print = (index, character) => fake.calls.push(["print", index, String.fromCodePoint(character)]);
+  const told = () => fake.calls.splice(0).filter((call) => call[0] === "print").map((call) => call.slice(1));
+  // A French keyboard; a key the game has no name for is passed over.
+  const french = new Map([["KeyW", "z"], ["KeyQ", "a"], ["IntlBackslash", "<"]]);
+  connectInput({ exports: fake.exports, keys: fake.keys, target, canvas: null, keyboard: { getLayoutMap: async () => french } });
+  await new Promise((done) => setTimeout(done));
+  assert.deepEqual(told(), [[0, "Z"], [1, "A"]]);
+  // What the list left out is told once, by its first press.
+  target.dispatchEvent(keyEvent("keydown", "KeyM", { key: "," }));
+  target.dispatchEvent(keyEvent("keyup", "KeyM", { key: "," }));
+  target.dispatchEvent(keyEvent("keydown", "KeyM", { key: "," }));
+  target.dispatchEvent(keyEvent("keydown", "KeyW", { key: "z" }));
+  assert.deepEqual(told(), [[2, ","]]);
+  // With Shift, Ctrl or AltGr it types something else; a name and a dead key say nothing.
+  target.dispatchEvent(keyEvent("keydown", "KeyE", { key: "€", getModifierState: (name) => name === "AltGraph" }));
+  target.dispatchEvent(keyEvent("keydown", "KeyM", { key: "?", shiftKey: true }));
+  target.dispatchEvent(keyEvent("keydown", "KeyQ", { key: "q", ctrlKey: true }));
+  target.dispatchEvent(keyEvent("keydown", "Enter", { key: "Enter" }));
+  target.dispatchEvent(keyEvent("keydown", "BracketLeft", { key: "Dead" }));
+  assert.deepEqual(told(), []);
+  // Its capital is two letters: the small one is what the key has.
+  target.dispatchEvent(keyEvent("keydown", "BracketLeft", { key: "ß" }));
+  assert.deepEqual(told(), [[5, "ß"]]);
+});
+
+await test("input: a browser with no list of its keys, one that refuses it and an older game all play", async () => {
+  for (const keyboard of [null, {}, { getLayoutMap: () => Promise.reject(new Error("not in this frame")) }, { getLayoutMap: () => { throw new Error("no"); } }]) {
+    const target = new EventTarget();
+    const fake = recordingExports(["KeyW"]);
+    connectInput({ exports: fake.exports, keys: fake.keys, target, canvas: null, keyboard });
+    await new Promise((done) => setTimeout(done));
+    target.dispatchEvent(keyEvent("keydown", "KeyW", { key: "z" }));
+    assert.deepEqual(fake.calls, [["key", 0, 1]]);
+  }
+});
+
 await test("input: a browser shortcut still reaches the game but keeps its default", () => {
   const target = new EventTarget();
   const fake = recordingExports(["KeyR"]);
@@ -639,6 +678,231 @@ await test("input: a Standard-mapping pad is reported as bits, sticks and trigge
   assert.deepEqual(fake.calls[0], ["gamepad", 1, (1 << 0) | (1 << 15), 0.5, -0.25, 0, 1, 0, 0.25]);
   assert.equal(fake.calls.length, 2);
   assert.equal(warnings.length, 1);
+});
+
+await test("input: a controller is told by its maker, from any browser's way of naming it", () => {
+  const { gamepadMaker } = pageRuntime;
+  const maker = (id) => gamepadMaker({ id });
+  // Chromium, Firefox and Safari, in this order.
+  assert.equal(maker("Xbox 360 Controller (XInput STANDARD GAMEPAD)"), 1);
+  assert.equal(maker("Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)"), 1);
+  assert.equal(maker("DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)"), 2);
+  assert.equal(maker("Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)"), 2);
+  assert.equal(maker("Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)"), 3);
+  assert.equal(maker("Steam Deck Controller (STANDARD GAMEPAD Vendor: 28de Product: 1205)"), 4);
+  assert.equal(maker("054c-0ce6-DualSense Wireless Controller"), 2);
+  assert.equal(maker("45e-28e-Xbox 360 Wired Controller"), 1);
+  assert.equal(maker("57e-2009-Pro Controller"), 3);
+  assert.equal(maker("DUALSHOCK 4 Wireless Controller Extended Gamepad"), 2);
+  assert.equal(maker("Joy-Con (L/R) Extended Gamepad"), 3);
+  // Somebody else's, whose number happens to be written in the name of nothing we know.
+  assert.equal(maker("USB Gamepad (Vendor: 0810 Product: 0001)"), 0);
+  assert.equal(maker(""), 0);
+  assert.equal(gamepadMaker({}), 0);
+});
+
+await test("input: the game hears what each controller is once, and again when another takes its place", () => {
+  const fake = recordingExports([]);
+  fake.exports.zigame_web_gamepad_about = (...args) => fake.calls.push(["about", ...args]);
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null });
+  const buttons = Array.from({ length: 18 }, (_, index) => ({ pressed: index === 17, value: 0 }));
+  const pad = (id, vibrationActuator) => ({ index: 1, connected: true, mapping: "standard", id, buttons, axes: [0, 0, 0, 0], vibrationActuator });
+  const shaking = { playEffect: async () => "complete", effects: ["dual-rumble", "trigger-rumble"] };
+  const told = () => fake.calls.splice(0).map((call) => call.slice(0, 4));
+  input.pollGamepads(() => [pad("DualSense (Vendor: 054c Product: 0ce6)", { playEffect: async () => "complete" })]);
+  // Before its first report; the button after the standard ones goes as the next bit.
+  assert.deepEqual(told(), [["about", 1, 2, 1], ["gamepad", 1, 1 << 17, 0]]);
+  input.pollGamepads(() => [pad("DualSense (Vendor: 054c Product: 0ce6)", { playEffect: async () => "complete" })]);
+  assert.deepEqual(told(), [["gamepad", 1, 1 << 17, 0]]);
+  input.pollGamepads(() => [pad("Xbox Wireless Controller (Vendor: 045e Product: 0b13)", shaking)]);
+  assert.deepEqual(told(), [["about", 1, 1, 3], ["gamepad", 1, 1 << 17, 0]]);
+  // A browser without the effect, and one with no motors to reach.
+  input.pollGamepads(() => [pad("Xbox Wireless Controller (Vendor: 045e Product: 0b13)", undefined)]);
+  assert.deepEqual(told(), [["about", 1, 1, 0], ["gamepad", 1, 1 << 17, 0]]);
+});
+
+await test("input: a rumble of the game's shakes the controller it is for, once, and a refusal is nobody's error", async () => {
+  const fake = recordingExports([]);
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  let waiting = null;
+  fake.exports.memory = memory;
+  fake.exports.zigame_web_gamepad_about = () => {};
+  fake.exports.zigame_web_rumble = (pad) => {
+    if (pad !== 0 || !waiting) return 0;
+    new Float32Array(memory.buffer, 64, 5).set(waiting);
+    waiting = null;
+    return 64;
+  };
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null });
+  const played = [];
+  const actuator = (effects, answer = async () => "complete") => ({ effects, playEffect: (kind, how) => (played.push([kind, how]), answer()), reset: async () => played.push(["reset"]) });
+  const pad = (index, vibrationActuator) => ({ index, connected: true, mapping: "standard", id: "pad", buttons: [], axes: [0, 0, 0, 0], vibrationActuator });
+  const poll = (first) => {
+    input.pollGamepads(() => [pad(0, first), pad(1, actuator(["dual-rumble"]))]);
+    return played.splice(0);
+  };
+  waiting = [1, 0.5, 0.25, 0, 0.5];
+  assert.deepEqual(poll(actuator(["dual-rumble"])), [["dual-rumble", { startDelay: 0, duration: 500, strongMagnitude: 1, weakMagnitude: 0.5 }]]);
+  assert.deepEqual(poll(actuator(["dual-rumble"])), []);
+  // Where the triggers have motors of their own, they go along.
+  waiting = [1, 0.5, 0.25, 0, 0.5];
+  assert.deepEqual(poll(actuator(["dual-rumble", "trigger-rumble"])), [["trigger-rumble", { startDelay: 0, duration: 500, strongMagnitude: 1, weakMagnitude: 0.5, leftTrigger: 0.25, rightTrigger: 0 }]]);
+  // A page may ask for five seconds at a time.
+  waiting = [1, 1, 0, 0, 9];
+  assert.equal(poll(actuator(["dual-rumble"]))[0][1].duration, 5000);
+  // All at nothing stops it.
+  waiting = [0, 0, 0, 0, 0];
+  assert.deepEqual(poll(actuator(["dual-rumble"])), [["reset"]]);
+  // One that has gone, a hidden page: a promise that is refused, or a throw.
+  waiting = [1, 1, 0, 0, 1];
+  assert.equal(poll(actuator(["dual-rumble"], async () => { throw new Error("hidden"); })).length, 1);
+  waiting = [1, 1, 0, 0, 1];
+  assert.equal(poll(actuator(["dual-rumble"], () => { throw new Error("gone"); })).length, 1);
+  await new Promise((done) => setTimeout(done));
+});
+
+await test("read aloud: the page says the game's lines in order, cuts one short for the next, and is quiet when told", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const waiting = [];
+  let length = 0;
+  const exports = {
+    memory,
+    zigame_web_spoken: () => {
+      if (waiting.length === 0) return 0;
+      const bytes = new TextEncoder().encode(waiting.shift());
+      new Uint8Array(memory.buffer, 128, bytes.length).set(bytes);
+      length = bytes.length;
+      return 128;
+    },
+    zigame_web_spoken_len: () => length,
+  };
+  const { readAloud } = pageRuntime;
+  const heard = [];
+  const own = { name: "Anna", lang: "de-DE", localService: true, default: false };
+  const far = { name: "A voice behind a server", lang: "de-DE", localService: false, default: true };
+  let voices = [{ name: "Alex", lang: "en-US", localService: true, default: false }, own, far];
+  const speech = {
+    speaking: false,
+    getVoices: () => voices,
+    speak: (line) => {
+      heard.push([line.text, line.voice.name]);
+      speech.speaking = true;
+    },
+    cancel: () => heard.push("quiet"),
+  };
+  class Utterance { constructor(text) { this.text = text; } }
+  const voice = readAloud({ exports, speech, Utterance, language: "de-AT" });
+  voice.frame();
+  // Nothing was said, so nothing is cut short: another page's words may be up.
+  voice.stop();
+  assert.deepEqual(heard, []);
+  // Never the one that sends the words away, though the browser would take it.
+  waiting.push("!Pause. Weiter", "+Spieler 2 ist da");
+  voice.frame();
+  voice.frame();
+  assert.deepEqual(heard.splice(0), [["Pause. Weiter", "Anna"]]);
+  // The browser would keep every line it is given: what comes after waits here, and the oldest give way.
+  for (const number of [1, 2, 3, 4, 5, 6]) {
+    waiting.push(`+${number}`);
+    voice.frame();
+  }
+  assert.deepEqual(heard, []);
+  for (let frame = 0; frame < 8; frame += 1) {
+    speech.speaking = false;
+    voice.frame();
+  }
+  assert.deepEqual(heard.splice(0), [["3", "Anna"], ["4", "Anna"], ["5", "Anna"], ["6", "Anna"]]);
+  speech.speaking = true;
+  waiting.push("+später");
+  voice.frame();
+  // What cuts them all short waits for nobody, though a browser may still be ending the last one.
+  waiting.push("!Größe");
+  voice.frame();
+  assert.deepEqual(heard.splice(0), ["quiet", ["Größe", "Anna"]]);
+  waiting.push("+danach");
+  voice.frame();
+  waiting.push("!");
+  voice.frame();
+  speech.speaking = false;
+  voice.frame();
+  assert.deepEqual(heard.splice(0), ["quiet"]);
+  // The one the person chose, where it is of this machine.
+  voices = [{ ...own, name: "Petra", default: true }, own, far];
+  waiting.push("!Ende");
+  voice.frame();
+  voice.stop();
+  assert.deepEqual(heard.splice(0), [["Ende", "Petra"], "quiet"]);
+
+  // A title screen is up before anybody pressed a key, and before the browser knows its voices.
+  const activation = { hasBeenActive: false };
+  voices = [];
+  const early = readAloud({ exports, speech, Utterance, activation, language: "" });
+  waiting.push("!Sky Climb. Play", "+a", "+b", "+c", "+d");
+  early.frame();
+  activation.hasBeenActive = true;
+  early.frame();
+  assert.deepEqual(heard, []);
+  voices = [far];
+  early.frame();
+  assert.deepEqual(heard, [], "only a server's voice is no voice");
+  voices = [far, own];
+  for (let frame = 0; frame < 5; frame += 1) {
+    speech.speaking = false;
+    early.frame();
+  }
+  assert.deepEqual(heard.splice(0), [["a", "Anna"], ["b", "Anna"], ["c", "Anna"], ["d", "Anna"]]);
+
+  // A browser without a voice, and a game built before there was one.
+  waiting.push("!Hello", "+there", "!");
+  const silent = readAloud({ exports, speech: undefined, Utterance: undefined });
+  silent.frame();
+  silent.stop();
+  assert.equal(waiting.length, 0);
+  readAloud({ exports: {}, speech, Utterance }).frame();
+  assert.deepEqual(heard, []);
+});
+
+await test("colours: a player's change is one filter over all the game shows, made when it is wanted and gone when it is not", () => {
+  const made = [];
+  const element = (tag) => {
+    const node = { tag, attributes: {}, children: [], style: {}, removed: false };
+    node.setAttribute = (name, value) => { node.attributes[name] = String(value); };
+    node.appendChild = (child) => { node.children.push(child); return child; };
+    node.remove = () => { node.removed = true; };
+    made.push(node);
+    return node;
+  };
+  const beside = [];
+  const game = { style: {}, insertAdjacentElement: (where, node) => beside.push([where, node.tag]) };
+  const screens = { style: {} };
+  const { colorFilter } = pageRuntime;
+  // The controls on the glass: none at first, and made anew when the player changes them.
+  let glass = null;
+  const colors = colorFilter({ page: { createElementNS: (space, tag) => (assert.equal(space, "http://www.w3.org/2000/svg"), element(tag)) }, canvas: game, pieces: () => [game, screens, glass] });
+  colors.show(undefined);
+  assert.equal(made.length, 0, "nobody asked for it");
+  colors.show([1, 0, 0, 0, 0.5, 0.25, 0.25, 0.1, 0, 0, 1, 0]);
+  assert.deepEqual(beside, [["afterend", "svg"]]);
+  const [svg, filter, matrix] = made;
+  assert.equal(filter.attributes["color-interpolation-filters"], "linearRGB");
+  assert.equal(matrix.attributes.values, "1 0 0 0 0 0.5 0.25 0.25 0 0.1 0 0 1 0 0 0 0 0 1 0");
+  const wanted = `url("#${filter.attributes.id}")`;
+  assert.deepEqual([game.style.filter, screens.style.filter], [wanted, wanted]);
+  assert.notEqual(svg.style.display, "none");
+  // Another strength is the same filter with other numbers; what is no matrix is none.
+  colors.show([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0]);
+  assert.equal(made.length, 3);
+  assert.match(matrix.attributes.values, / 0\.5 0 0 0 0 0 1 0$/);
+  // Buttons that come up later have it from the next frame.
+  const buttons = { style: {} };
+  glass = buttons;
+  colors.show([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0]);
+  assert.equal(buttons.style.filter, wanted);
+  colors.show([1, 2, 3]);
+  assert.deepEqual([game.style.filter, screens.style.filter, buttons.style.filter], ["", "", ""]);
+  colors.show([0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+  colors.remove();
+  assert.deepEqual([game.style.filter, screens.style.filter, svg.removed], ["", "", true]);
 });
 
 await test("loop: one frame per animation frame with dt capped at 250 ms; a quit and a trap stop it", () => {
@@ -708,6 +972,23 @@ await test("files: a project served loose is fetched through its files.json list
   }
 });
 
+// ---- where a HUD label's line goes -------------------------------------------------------------------
+await test("labels: a line that keeps itself inside slides in from every edge, its outline too, as the native overlay's does", () => {
+  // The cases of src/gpu/hud_tests.zig (an outline of 3 reaches 5 pixels past the words).
+  const place = (x, y, keep, width = 200) => labelCorner({ x, y, align_x: 0.5, align_y: 1, outline: 3, shadow: 0, keep_inside: keep }, width, 40, { width: 1280, height: 720 });
+  for (const [x, y, off, on] of [
+    [640, 360, [540, 320], [540, 320]],
+    [0, 360, [-100, 320], [5, 320]],
+    [1280, 360, [1180, 320], [1075, 320]],
+    [640, 0, [540, -40], [540, 5]],
+    [640, 720, [540, 680], [540, 675]],
+  ]) {
+    assert.deepEqual(place(x, y, false), off);
+    assert.deepEqual(place(x, y, true), on);
+  }
+  assert.deepEqual(place(640, 720, true, 2000), [5, 675]);
+});
+
 // ---- the faces the screens are painted with ----------------------------------------------------------
 await test("faces: every face is made from its bytes (the design system's fetched), and a missing one settles with a warning", async () => {
   // A url() face's load() never settled on a second visit in Firefox 156 — no request was made —
@@ -745,6 +1026,98 @@ await test("faces: every face is made from its bytes (the design system's fetche
   } finally {
     Object.assign(globalThis, saved);
   }
+});
+
+// ---- the screens' painter (web/zigame-ui.js) with a canvas that writes down what it is asked ----
+
+/** Every letter is half as wide as it is tall; a font is `<weight> <size>px <family>`. */
+function writtenCanvas() {
+  const calls = [];
+  const saved = [];
+  const state = { font: "400 10px x", fillStyle: "", strokeStyle: "", lineWidth: 1, lineJoin: "miter", textBaseline: "" };
+  const sizeOf = () => Number(/(\d+)px/.exec(context.font)[1]);
+  const context = {
+    ...state,
+    canvas: { width: 800, height: 600 },
+    calls,
+    measureText: (text) => ({ width: ([...text].length * sizeOf()) / 2, fontBoundingBoxAscent: sizeOf(), fontBoundingBoxDescent: sizeOf() / 4 }),
+    save: () => saved.push(Object.fromEntries(Object.keys(state).map((key) => [key, context[key]]))),
+    restore: () => Object.assign(context, saved.pop()),
+  };
+  for (const name of ["clearRect", "beginPath", "closePath", "moveTo", "lineTo", "rect", "roundRect", "clip", "drawImage"]) context[name] = (...at) => calls.push([name, ...at]);
+  for (const name of ["fill", "stroke", "fillText", "strokeText"]) context[name] = (...at) => calls.push([name, ...at, name.startsWith("fill") ? context.fillStyle : context.strokeStyle]);
+  return context;
+}
+
+const spaceKey = "\uE0A0Space\uE0BF";
+/** A key as ui_frame.zig writes one: a body, what is inside it, its letters. */
+const keyPicture = {
+  width: 1.2, letters: 0.6, room: 0.4, height: 1.2, margin: 0.1, legend: "Space",
+  ops: [["box", "ink", 0, 0, 1.2, 1.2, 0.2, 0.2], ["box", "paper", 0.1, 0.1, 1.1, 1, 0.15, 0.15], ["letters", "ink", 0.6, 0.55]],
+};
+const hudLabel = (text, extra = {}) => ({
+  text, x: 100, y: 50, align_x: 0, align_y: 0, size: 20, bold: false, font: "sans", color: [1, 1, 1, 1],
+  outline: 0, outline_color: [0, 0, 0, 1], shadow: 0, shadow_color: [0, 0, 0, 0], ...extra,
+});
+const textWidget = (text, rect) => ({
+  kind: "text", text, rect, text_size: 20, font: "sans", bold: false, wrap: true, align_x: 0, text_color: [1, 1, 1, 1],
+  outline: 0, outline_color: [0, 0, 0, 0], shadow: 0, glow: 0, glow_color: [0, 0, 0, 0], glow_strength: 0,
+});
+const textCalls = (context) => context.calls.filter(([name]) => name === "fillText").map(([, text, x]) => [text, x]);
+
+await test("ui: a line with no button in it is painted in one piece, whether others have one or not", () => {
+  const calls = [undefined, { [spaceKey]: keyPicture }].map((pictures) => {
+    const context = writtenCanvas();
+    paintUi(context, { labels: [hudLabel("Coins: 3", { shadow: 2, shadow_color: [0, 0, 0, 1], outline: 3 })], widgets: [textWidget("one two three", [0, 0, 60, 200])], pictures });
+    return context.calls;
+  });
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[0].filter(([name]) => name === "fillText").map(([, text, x]) => [text, x]), [["Coins: 3", 102], ["Coins: 3", 100], ["one", 0], ["two", 0], ["three", 0]]);
+});
+
+await test("ui: a button is drawn between the words, as wide as what is on it, and the words go on behind it", () => {
+  const context = writtenCanvas();
+  paintUi(context, { labels: [hudLabel(`Press ${spaceKey} to jump`)], widgets: [], pictures: { [spaceKey]: keyPicture } });
+  // Its letters are 50 px at the line's size, 30 px at theirs: 1.5 units, and 0.4 of room; 0.7 wider than the smallest key.
+  const wide = (1.2 + 0.7) * 20;
+  const left = 100 + 60 + 2;
+  const boxes = context.calls.filter(([name]) => name === "roundRect");
+  assert.equal(boxes.length, 2);
+  assert.ok(Math.abs(boxes[0][1] - left) < 1e-6 && Math.abs(boxes[0][3] - wide) < 1e-6, `the body is at ${boxes[0]}`);
+  const [before, onKey, after] = textCalls(context);
+  assert.deepEqual(before, ["Press ", 100]);
+  assert.equal(onKey[0], "Space");
+  assert.ok(Math.abs(onKey[1] + 15 - (left + wide / 2)) < 1, `the letters are in the middle: ${onKey[1]}`);
+  assert.equal(after[0], " to jump");
+  assert.ok(Math.abs(after[1] - (160 + wide + 4)) < 1e-6, `the words go on at ${after[1]}`);
+  // The body has the words' colour, what is inside it the opposite.
+  const fills = context.calls.filter(([name]) => name === "fill").map(([, color]) => color);
+  assert.deepEqual(fills, ["rgba(255,255,255,1)", "rgba(18,18,22,1)"]);
+});
+
+await test("ui: a shadow and an outline go round the button, never round what is printed on it", () => {
+  const context = writtenCanvas();
+  paintUi(context, {
+    labels: [hudLabel(`${spaceKey} go`, { shadow: 4, shadow_color: [0, 0, 1, 1], outline: 3, outline_color: [1, 0, 0, 1] })],
+    widgets: [], pictures: { [spaceKey]: keyPicture },
+  });
+  const painted = context.calls.filter(([name]) => ["fill", "stroke", "fillText", "strokeText"].includes(name)).map((call) => [call[0], call.length > 2 ? call[1] : "", call.at(-1)]);
+  assert.deepEqual(painted, [
+    ["fill", "", "rgba(0,0,255,1)"], ["fillText", " go", "rgba(0,0,255,1)"],
+    ["fill", "", "rgba(255,0,0,1)"], ["stroke", "", "rgba(255,0,0,1)"], ["strokeText", " go", "rgba(255,0,0,1)"], ["fillText", " go", "rgba(255,255,255,1)"],
+    ["fill", "", "rgba(255,255,255,1)"], ["fill", "", "rgba(18,18,22,1)"], ["fillText", "Space", "rgba(255,255,255,1)"], ["fillText", " go", "rgba(255,255,255,1)"],
+  ]);
+});
+
+await test("ui: a wrapped text never breaks inside a button, and characters it has no picture for stay letters", () => {
+  const shift = "\uE0A0Left Shift\uE0BF";
+  const pictures = { [shift]: { ...keyPicture, legend: "Left Shift" } };
+  const context = writtenCanvas();
+  paintUi(context, { labels: [], widgets: [textWidget(`Hold ${shift} to run`, [0, 0, 90, 300])], pictures });
+  assert.deepEqual(textCalls(context).map(([text]) => text), ["Hold", "Left Shift", "to run"]);
+  const unknown = writtenCanvas();
+  paintUi(unknown, { labels: [hudLabel("a \uE0A3B\uE0BF b")], widgets: [], pictures });
+  assert.deepEqual(textCalls(unknown), [["a \uE0A3B\uE0BF b", 100]]);
 });
 
 // ---- the WebGPU bridge's canvas surface ------------------------------------------------------------

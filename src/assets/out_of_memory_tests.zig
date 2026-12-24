@@ -17,45 +17,12 @@ const tilemap = @import("tilemap.zig");
 const usage = @import("usage.zig");
 const project_mod = @import("../project/project.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 
 const rigged_simple_bytes = @embedFile("fixtures/RiggedSimple.glb");
-
-/// `testing.allocator` with every in-place resize refused.
-///
-/// An `ArenaAllocator` (what a glTF `Model` lives in) grows by resizing its
-/// current buffer when the backing allocator lets it, and the debug allocator
-/// lets it or not depending on what happens to sit next to the buffer — so
-/// the same parse made 3 allocations and 26 resizes on one run and 4 and 12
-/// on the next, and `checkAllAllocationFailures` (which needs the count to be
-/// the same every run) answered `NondeterministicMemoryUsage`. Refusing every
-/// resize makes the arena take a fresh buffer each time it grows: the same
-/// allocations, in the same order, on every run.
-const NoResize = struct {
-    fn allocator() Allocator {
-        return .{ .ptr = undefined, .vtable = &vtable };
-    }
-
-    const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
-
-    fn alloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-        return testing.allocator.rawAlloc(len, alignment, ret_addr);
-    }
-
-    fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
-        return false;
-    }
-
-    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
-        return null;
-    }
-
-    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-        testing.allocator.rawFree(memory, alignment, ret_addr);
-    }
-};
 
 fn parseAndImport(allocator: Allocator, bytes: []const u8, options: gltf.ImportOptions) !void {
     var model = try gltf.parse(allocator, bytes, null, null);
@@ -68,9 +35,9 @@ test "a glTF parse and its import settings give back every byte when memory runs
     defer testing.allocator.free(cube);
     const two = try fixtures.twoNodeGltf(testing.allocator);
     defer testing.allocator.free(two);
-    try testing.checkAllAllocationFailures(NoResize.allocator(), parseAndImport, .{ cube, gltf.ImportOptions{ .scale = 0.5, .z_up = true } });
-    try testing.checkAllAllocationFailures(NoResize.allocator(), parseAndImport, .{ two, gltf.ImportOptions{ .merge = true } });
-    try testing.checkAllAllocationFailures(NoResize.allocator(), parseAndImport, .{ @as([]const u8, rigged_simple_bytes), gltf.ImportOptions{ .merge = true, .scale = 2 } });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, parseAndImport, .{ cube, gltf.ImportOptions{ .scale = 0.5, .z_up = true } });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, parseAndImport, .{ two, gltf.ImportOptions{ .merge = true } });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, parseAndImport, .{ @as([]const u8, rigged_simple_bytes), gltf.ImportOptions{ .merge = true, .scale = 2 } });
 }
 
 fn inspectBytes(allocator: Allocator, kind: import.Kind, name: []const u8, bytes: []const u8) !void {
@@ -82,8 +49,8 @@ test "inspecting a model and a picture gives back every byte when memory runs ou
     defer testing.allocator.free(cube);
     const checker = try fixtures.checkerPng(testing.allocator, 2, 4, .{ 255, 255, 255, 255 }, .{ 0, 0, 0, 255 });
     defer testing.allocator.free(checker);
-    try testing.checkAllAllocationFailures(NoResize.allocator(), inspectBytes, .{ import.Kind.model, @as([]const u8, "crate.glb"), @as([]const u8, cube) });
-    try testing.checkAllAllocationFailures(NoResize.allocator(), inspectBytes, .{ import.Kind.texture, @as([]const u8, "checker.png"), @as([]const u8, checker) });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, inspectBytes, .{ import.Kind.model, @as([]const u8, "crate.glb"), @as([]const u8, cube) });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, inspectBytes, .{ import.Kind.texture, @as([]const u8, "checker.png"), @as([]const u8, checker) });
 }
 
 fn parseSidecar(allocator: Allocator, json: []const u8) !void {
@@ -105,13 +72,13 @@ fn parseTilemap(allocator: Allocator, text: []const u8) !void {
 }
 
 test "a sidecar, a material file and a tile map parse without leaking when memory runs out" {
-    try testing.checkAllAllocationFailures(NoResize.allocator(), parseSidecar, .{@as([]const u8,
+    try testing.checkAllAllocationFailures(steady_memory.allocator, parseSidecar, .{@as([]const u8,
         \\{"scale": 0.01, "up_axis": "z", "merge": true, "sprite_sheet": {"columns": 4, "rows": 2}, "loop_end": 3}
     )});
-    try testing.checkAllAllocationFailures(NoResize.allocator(), parseMaterial, .{@as([]const u8,
+    try testing.checkAllAllocationFailures(steady_memory.allocator, parseMaterial, .{@as([]const u8,
         \\{"base_color": [0.44, 0.28, 0.16, 1], "roughness": 0.85, "base_color_texture": "assets/wood.png"}
     )});
-    try testing.checkAllAllocationFailures(NoResize.allocator(), parseTilemap, .{@as([]const u8, "0,1,2\n3,-1,5\n")});
+    try testing.checkAllAllocationFailures(steady_memory.allocator, parseTilemap, .{@as([]const u8, "0,1,2\n3,-1,5\n")});
 }
 
 /// A project on disk with a scene, a material, a script and two assets, for
@@ -139,7 +106,9 @@ const Sandbox = struct {
         try host.project.writeFile("assets/models/crate.glb", cube);
         try host.project.writeFile("assets/materials/wood.json", "{\"base_color_texture\": \"assets/textures/wood.png\"}");
         try host.project.writeFile("assets/textures/wood.png", "stand-in");
-        try host.project.writeFile("scripts/pickup.lua", "zigame.audio.play(\"assets/sounds/coin.wav\")\n");
+        try host.project.writeFile("scripts/pickup.lua", "zigame.audio.play(\"assets/sounds/coin.wav\")\nlocal purse = zigame.require(\"purse\")\n");
+        try host.project.writeFile("art/fox.blend", "BLENDER");
+        try host.project.writeFile("art/fox.blend.export.json", "{\"to\": \"assets/models/red fox.glb\"}");
         try host.project.writeFile("scenes/level.json",
             \\{"zigame_scene":1,"entities":[{"id":1,"name":"Crate","components":{"MeshRenderer":{"mesh":"assets/models/crate.glb","material":"assets/materials/wood.json"}}}]}
         );
@@ -159,19 +128,28 @@ const Sandbox = struct {
     }
 };
 
-fn buildIndex(allocator: Allocator, project: *const project_mod.Project) !void {
-    var index = try usage.ReferenceIndex.build(allocator, project);
-    defer index.deinit();
+fn findUses(allocator: Allocator, project: *const project_mod.Project) !void {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const open = [_]usage.Open{.{
+        .path = "scenes/level.json",
+        .text = "{\"entities\":[{\"name\":\"Hat\",\"components\":{\"Sprite\":{\"texture\":\"assets/hat.png\"}}}]}",
+        .saved_too = true,
+    }};
+    const paths = [_][]const u8{ "assets/nobody.png", "assets/models/crate.glb", "assets/sounds/coin.wav", "assets/hat.png", "scripts/purse.lua", "assets/models/red fox.glb" };
+    const uses = try usage.usesOf(arena.allocator(), project, &open, &paths);
     // The answer, not just the absence of a leak: a scan that ran out of
     // memory half way must not come back as "nobody uses the crate".
-    if (index.get("assets/models/crate.glb") != 1) return error.WrongCount;
-    if (index.get("assets/sounds/coin.wav") != 1) return error.WrongCount;
+    if (uses[0].times != 0) return error.WrongCount;
+    for (uses[1..]) |*use| if (use.times != 1) return error.WrongCount;
+    const hat = try usage.useOf(arena.allocator(), project, &open, "assets/hat.png");
+    try testing.expectEqualStrings("scenes/level.json (Hat)", (try hat.lines(arena.allocator()))[0]);
 }
 
 test "the where-used scan never answers a count it did not finish counting" {
     var host = try Sandbox.init();
     defer host.deinit();
-    try testing.checkAllAllocationFailures(NoResize.allocator(), buildIndex, .{&host.project});
+    try testing.checkAllAllocationFailures(steady_memory.allocator, findUses, .{&host.project});
 }
 
 fn findCrate(allocator: Allocator, project: *const project_mod.Project, bytes: []const u8) !void {
@@ -203,9 +181,9 @@ test "finding a duplicate and bringing a model's files along report running out 
     defer host.deinit();
     const crate = try fixtures.cubeGlb(testing.allocator);
     defer testing.allocator.free(crate);
-    try testing.checkAllAllocationFailures(NoResize.allocator(), findCrate, .{ &host.project, @as([]const u8, crate) });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, findCrate, .{ &host.project, @as([]const u8, crate) });
 
     const source = try std.fs.path.join(testing.allocator, &.{ host.outside, "tri.gltf" });
     defer testing.allocator.free(source);
-    try testing.checkAllAllocationFailures(NoResize.allocator(), bringDependencies, .{ &host.project, @as([]const u8, source) });
+    try testing.checkAllAllocationFailures(steady_memory.allocator, bringDependencies, .{ &host.project, @as([]const u8, source) });
 }

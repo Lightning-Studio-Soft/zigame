@@ -113,6 +113,7 @@ test "a label placed at infinity or holding broken UTF-8 still makes a document 
     var label = components.Label{ .size = 32 };
     label.setText("caf\xc3");
     label.offset = .{ std.math.inf(f32), -std.math.inf(f32), 0, 0 };
+    label.keep_inside = true;
     try host.session.world.setComponent(entity, components.Label, label);
 
     var out: std.Io.Writer.Allocating = .init(allocator);
@@ -124,7 +125,10 @@ test "a label placed at infinity or holding broken UTF-8 still makes a document 
     for (parsed.value.object.get("labels").?.array.items) |item| {
         const text = item.object.get("text").?;
         try std.testing.expect(text == .string);
-        if (std.mem.startsWith(u8, text.string, "caf")) found = true;
+        if (!std.mem.startsWith(u8, text.string, "caf")) continue;
+        found = true;
+        // The page holds the line in the picture itself (`labelCorner`).
+        try std.testing.expect(item.object.get("keep_inside").?.bool);
     }
     try std.testing.expect(found);
 }
@@ -155,4 +159,83 @@ test "a theme style's glow reaches the page with the widget it lights" {
         return;
     }
     return error.TestUnexpectedResult;
+}
+
+test "the colours a player wants changed reach the page as one matrix, and a frame with none says nothing of it" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = try topDown(&tmp, &buffer);
+    defer allocator.free(root);
+    var host = try game_host.Host.start(allocator, .{ .project_dir = root, .width = 800, .height = 600 });
+    defer host.deinit();
+    _ = host.frame(1000.0 / 60.0);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try ui_frame.write(allocator, host.session, 800, 600, &out);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\"colors\"") == null);
+
+    const player_ops = @import("../ops/player_ops.zig");
+    const color_vision = @import("../runtime/color_vision.zig");
+    player_ops.setOption(host.session, 1, .colors, @floatFromInt(@backingInt(color_vision.Mode.deutan)));
+    _ = host.frame(1000.0 / 60.0);
+    try ui_frame.write(allocator, host.session, 800, 600, &out);
+    const Changed = struct { colors: [12]f32 };
+    const parsed = try std.json.parseFromSlice(Changed, allocator, out.written(), .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    const matrix = color_vision.correction(.deutan, 1);
+    for (parsed.value.colors, 0..) |number, place| try std.testing.expectApproxEqAbs(matrix[place / 4][place % 4], number, 1e-6);
+}
+
+test "a button between the words reaches the page as what it is drawn from, and a frame with none says nothing of it" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = try topDown(&tmp, &buffer);
+    defer allocator.free(root);
+    var host = try game_host.Host.start(allocator, .{ .project_dir = root, .width = 800, .height = 600 });
+    defer host.deinit();
+
+    // The game's own hint is the one line with buttons in it.
+    const components = @import("../components/mod.zig");
+    const world = &host.session.world;
+    const hint = @import("../ui/mod.zig").bindings.findByName(world, "Hint") orelse return error.TestUnexpectedResult;
+    world.getComponentMut(hint, components.Label).?.setText("Collect the three pickups!");
+    _ = host.frame(1000.0 / 60.0);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try ui_frame.write(allocator, host.session, 800, 600, &out);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\"pictures\"") == null);
+
+    world.getComponentMut(hint, components.Label).?.setText("Walk with {action:Horizontal}");
+    _ = host.frame(1000.0 / 60.0);
+    out.clearRetainingCapacity();
+    try ui_frame.write(allocator, host.session, 800, 600, &out);
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, out.written(), .{});
+    defer parsed.deinit();
+
+    // Each picture under the very characters the line has for it.
+    const line = for (parsed.value.object.get("labels").?.array.items) |item| {
+        const text = item.object.get("text").?.string;
+        if (std.mem.startsWith(u8, text, "Walk with ")) break text["Walk with ".len..];
+    } else return error.TestUnexpectedResult;
+    const pictures = parsed.value.object.get("pictures").?.object;
+    try std.testing.expectEqual(@as(usize, 2), pictures.count());
+    var at: usize = 0;
+    for ([_][]const u8{ "A", "D" }) |legend| {
+        const picture = for (pictures.keys(), pictures.values()) |characters, one| {
+            if (std.mem.startsWith(u8, line[at..], characters)) {
+                at += characters.len;
+                break one.object;
+            }
+        } else return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings(legend, picture.get("legend").?.string);
+        const parts = picture.get("ops").?.array.items;
+        try std.testing.expect(parts.len >= 3);
+        for (parts) |part| {
+            const kind = part.array.items[0].string;
+            try std.testing.expect(std.mem.eql(u8, kind, "box") or std.mem.eql(u8, kind, "shape") or std.mem.eql(u8, kind, "line") or std.mem.eql(u8, kind, "letters"));
+        }
+    }
+    try std.testing.expectEqual(line.len, at);
 }

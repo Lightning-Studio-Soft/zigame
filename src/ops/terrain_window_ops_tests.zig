@@ -253,12 +253,16 @@ test "terrain_window: nothing falls along the line, at its corners or in the squ
     try expect(lowest > 0.02);
 }
 
-test "terrain_window: a tunnel through the ridge is walked in at one mouth and out at the other, over both lines" {
+/// In at one mouth of a tunnel and out at the other, with the camera `away` metres
+/// from it along the ridge.
+fn walkThrough(away: f32) !void {
     var fixture = try Fixture.init(try ridge(0), cave_settings);
     defer fixture.deinit();
     const session = fixture.session;
     const centre = fixture.inWorld(middle);
     const axis = try fixture.dig(centre[0] - 24, centre[0] + 24, centre[1]);
+    const camera = session.findEntityByName("Camera").?;
+    session.world.getComponentMut(camera, Transform).?.position[2] += away;
     const edge = fixture.edges();
     // From five metres outside the square to five metres past it.
     const walker = try fixture.walker(edge[0] - 5, centre[1]);
@@ -290,11 +294,19 @@ test "terrain_window: a tunnel through the ridge is walked in at one mouth and o
         }
         before = after;
     }
-    errdefer std.debug.print("it came to {any}, {d} ticks in the dark, and the steepest tick outside was {d} m\n", .{ fixture.at(walker), dark, jump });
+    errdefer std.debug.print("with the camera {d} m off it came to {any}, {d} ticks in the dark, and the steepest tick outside was {d} m\n", .{ away, fixture.at(walker), dark, jump });
     try expect(fixture.at(walker)[0] > edge[2] + 5);
     // Twenty metres of roof at four metres a second.
     try expect(dark > 240);
     try expect(jump < 0.03);
+}
+
+test "terrain_window: a tunnel through the ridge is walked in at one mouth and out at the other, over both lines" {
+    try walkThrough(0);
+}
+
+test "terrain_window: the tunnel is walked by someone no camera is near" {
+    try walkThrough(150);
 }
 
 test "terrain_window: level ground stays level over the line and over the chunks' borders, for a character and a ball" {
@@ -383,8 +395,7 @@ test "terrain_window: a script and a crowd find the ground there is: down in a p
     _ = try procgen_ops.edit(session, .{ .entity = fixture.cave, .op = .fill, .center = .{ mound[0], fixture.groundAt(mound[0], mound[1]), mound[1] }, .radius = 3 });
     session.flushProcgen(null);
     try session.ops().setPlayState(.playing);
-    // Until all of it stands: a ray between two ticks meets what does.
-    try session.ops().step(120);
+    try session.ops().step(1);
     // Beside the window, on ground nobody touched, over the tunnel, in the pit and
     // on its wall, on the mound.
     const edge = fixture.edges();
@@ -415,6 +426,69 @@ test "terrain_window: a script and a crowd find the ground there is: down in a p
     }
 }
 
+test "terrain_window: an agent's Lua finds the ground between two ticks, from the first one on, and the game goes on as if nobody asked" {
+    var first: ?u64 = null;
+    for ([_]bool{ false, true }) |asked| {
+        var fixture = try Fixture.init(try ridge(0.4), cave_settings);
+        defer fixture.deinit();
+        const session = fixture.session;
+        const centre = fixture.inWorld(middle);
+        const place = [2]f32{ centre[0] + 20, centre[1] + 14 };
+        const ball = try fixture.ball(centre[0] - 9, centre[1] - 6, 3, 0.4);
+        try session.ops().setPlayState(.playing);
+        var hasher = std.hash.Wyhash.init(1);
+        for (0..60) |tick| {
+            if (tick == 30) try session.ops().setPlayState(.paused);
+            try session.ops().step(1);
+            hasher.update(std.mem.asBytes(&fixture.at(ball)));
+            if (!asked) continue;
+            var source: [320]u8 = undefined;
+            var result = try session.agentOps().runLua(allocator, .{ .source = try std.fmt.bufPrint(&source,
+                \\local hit = zigame.physics.raycast({{x = {d}, y = 60, z = {d}}}, {{x = 0, y = -1, z = 0}}, 120)
+                \\return hit and hit.point.y or -1000
+            , .{ place[0], place[1] }) });
+            defer result.deinit();
+            errdefer std.debug.print("after tick {d} the ray answered {s} {s}\n", .{ tick, result.value_json, result.err });
+            try std.testing.expectApproxEqAbs(fixture.groundAt(place[0], place[1]), try std.fmt.parseFloat(f32, result.value_json), 0.02);
+        }
+        const seen = hasher.final();
+        if (first) |before| try expectEqual(before, seen) else first = seen;
+    }
+}
+
+test "terrain_window: beside its square a cave answers for no ground, and the next world there is does" {
+    var fixture = try Fixture.init(try ridge(1), cave_settings);
+    defer fixture.deinit();
+    const session = fixture.session;
+    const at = fixture.inWorld(middle);
+    const edge = fixture.edges();
+    // Over its square, from however high, and from in the rock at its corner.
+    for ([_][3]f32{ .{ at[0] + 9, 30, at[1] + 4 }, .{ at[0] + 9, 900, at[1] + 4 }, .{ edge[0] + 0.5, -3, edge[1] + 0.5 } }) |point| {
+        errdefer std.debug.print("in the square, at {any}\n", .{point});
+        const ground = procgen_ops.scriptGround(session, point) orelse return error.TestUnexpectedResult;
+        try std.testing.expectApproxEqAbs(fixture.groundAt(point[0], point[2]), ground[1], 0.02);
+        try expect(procgen_ops.scriptNormal(session, point) != null);
+        try expect(procgen_ops.scriptBiome(session, point) != null);
+    }
+    // Beside it the landscape is no world of its kind: right there, far off, and off the map.
+    const beside = [_][3]f32{ .{ edge[0] - 0.5, 30, at[1] }, .{ edge[2] + 30, 10, edge[3] + 30 }, .{ 3000, 20, 3000 } };
+    for (beside) |point| {
+        errdefer std.debug.print("beside the square, at {any}\n", .{point});
+        try expect(procgen_ops.scriptGround(session, point) == null);
+        try expect(procgen_ops.scriptNormal(session, point) == null);
+        try expect(procgen_ops.scriptBiome(session, point) == null);
+        try expect(procgen_ops.scriptUp(session, point) == null);
+    }
+    // One that stands by itself, deep down: from high over it the cave's middle is nearer.
+    const deep = [2]f32{ edge[2] + 60, at[1] };
+    var text: [256]u8 = undefined;
+    _ = try session.ops().spawn(.{ .name = "Deep", .components_json = try std.fmt.bufPrint(&text, "{{\"Transform\":{{\"position\":[{d},-90,{d}]}},\"TerrainVolume\":{{\"size\":[40,30,40],\"max_height\":4,\"resolution\":8,\"detail\":3}}}}", .{ deep[0], deep[1] }) });
+    const ground = procgen_ops.scriptGround(session, .{ deep[0], 300, deep[1] }) orelse return error.TestUnexpectedResult;
+    errdefer std.debug.print("its ground is at {any}\n", .{ground});
+    try std.testing.expectApproxEqAbs(@as(f32, -90), ground[1], 4.5);
+    for (beside) |point| try expect(procgen_ops.scriptGround(session, point) == null);
+}
+
 test "terrain_window: a crowd asks for the ground of its whole field and the volumes are looked over once" {
     var fixture = try Fixture.init(try ridge(1), cave_settings);
     defer fixture.deinit();
@@ -443,8 +517,7 @@ test "terrain_window: a moved origin takes the landscape and its cave along, and
     const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
     session.world.getComponentMut(camera, Transform).?.position[0] = 120;
     try session.ops().setPlayState(.playing);
-    // Until every chunk the camera wants stands.
-    try session.ops().step(180);
+    try session.ops().step(2);
     const instance = fixture.instance();
     const serial = instance.serial;
     const window = instance.window.?;
@@ -467,6 +540,30 @@ test "terrain_window: a moved origin takes the landscape and its cave along, and
     for (places, before) |place, height| {
         try std.testing.expectApproxEqAbs(height - down, (fixture.down(place[0] - 128, place[1]) orelse return error.TestUnexpectedResult).y, 0.01);
     }
+}
+
+test "terrain_window: a cave that moves while the game plays is said once a game, with the time the map's collision took" {
+    var fixture = try Fixture.init(try ridge(0.4), cave_settings);
+    defer fixture.deinit();
+    const session = fixture.session;
+    const maps = &session.procgen.height_maps;
+    try session.ops().setPlayState(.playing);
+    // One that is in the scene is nothing to say, nor is a dig in it.
+    try session.ops().step(2);
+    _ = try procgen_ops.edit(session, .{ .entity = fixture.cave, .op = .dig, .center = fixture.at(fixture.cave), .radius = 3 });
+    try session.ops().step(2);
+    try expect(maps.stood_still_ms == null);
+    session.world.getComponentMut(fixture.cave, Transform).?.position[0] += 32;
+    try session.ops().step(1);
+    const told = maps.stood_still_ms orelse return error.TestUnexpectedResult;
+    try expect(told > 0);
+    session.world.getComponentMut(fixture.cave, Transform).?.position[0] -= 48;
+    try session.ops().step(1);
+    try expectEqual(told, maps.stood_still_ms.?);
+    // The next game says it again.
+    try session.ops().setPlayState(.stopped);
+    _ = session.pump();
+    try expect(maps.stood_still_ms == null);
 }
 
 test "terrain_window: a volume that cannot be set in stands by itself, and the map stays whole" {

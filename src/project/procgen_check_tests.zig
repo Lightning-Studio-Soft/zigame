@@ -177,3 +177,74 @@ test "a volume to be set into a landscape says why it stands by itself, and is q
     try std.testing.expect(!mentions(diagnostics, .warn, "\"Set in\""));
     try std.testing.expect(!mentions(diagnostics, .warn, "\"By itself\""));
 }
+
+/// Level ground of 257 x 257 samples and a map far too small for an opening.
+const wide_map = File{ .path = "assets/wide.r16", .text = &@as([257 * 257 * 2]u8, @splat(0)) };
+const small_map = File{ .path = "assets/small.r16", .text = &@as([9 * 9 * 2]u8, @splat(0)) };
+
+test "of volumes set into one square of a landscape all but the first say who has it" {
+    // Each takes 96 m, the length of its tunnel in whole steps of 16 samples, both ways.
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Land", "components": {"Transform": {}, "Terrain": {"size": 256, "height": 40, "heightmap": "wide.r16"}}},
+        \\{"id": 4, "name": "West mine", "components": {"Transform": {"position": [0, 6, 22]}, "TerrainVolume": {"size": [80, 30, 16], "cuts_terrain": true}}},
+        \\{"id": 3, "name": "East mine", "components": {"Transform": {"position": [0, 6, -22]}, "TerrainVolume": {"size": [80, 30, 16], "cuts_terrain": true}}},
+        \\{"id": 5, "name": "Pit", "components": {"Transform": {"position": [104, 0, 104]}, "TerrainVolume": {"size": [20, 30, 20], "cuts_terrain": true}}}
+    , &.{wide_map});
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"West mine\" (id 4): TerrainVolume.cuts_terrain, but \"East mine\" (id 3) has a part of its square of the terrain, 96 m a side"));
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"East mine\" (id 3): "));
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"Pit\""));
+}
+
+test "a volume on a map smaller than an opening says so" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Yard", "components": {"Transform": {}, "Terrain": {"size": 200, "height": 40, "heightmap": "small.r16"}}},
+        \\{"id": 2, "name": "Cellar", "components": {"Transform": {"position": [10, 0, 10]}, "TerrainVolume": {"size": [20, 16, 20], "cuts_terrain": true}}}
+    , &.{small_map});
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(!hasErrors(diagnostics));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Cellar\" (id 2): TerrainVolume.cuts_terrain, but the height map is smaller than an opening"));
+}
+
+test "a landscape takes 64 volumes, and each one past them says so" {
+    var scene: std.Io.Writer.Allocating = .init(allocator);
+    defer scene.deinit();
+    try scene.writer.writeAll(
+        \\{"id": 1, "name": "Land", "components": {"Transform": {}, "Terrain": {"size": 256, "height": 40, "heightmap": "wide.r16"}}}
+    );
+    // Each in the middle of 16 m by 16 m of its own.
+    for (0..70) |number| {
+        const column: i32 = @intCast(number % 16);
+        const row: i32 = @intCast(number / 16);
+        try scene.writer.print(
+            \\, {{"id": {d}, "name": "Den {d}", "components": {{"Transform": {{"position": [{d}, 0, {d}]}}, "TerrainVolume": {{"size": [10, 8, 10], "cuts_terrain": true}}}}}}
+        , .{ number + 2, number + 1, column * 16 - 120, row * 16 - 120 });
+    }
+    const diagnostics = try checkScene(scene.written(), &.{wide_map});
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    for (0..70) |number| {
+        var buffer: [128]u8 = undefined;
+        const refused = try std.fmt.bufPrint(&buffer, "\"Den {d}\" (id {d}): TerrainVolume.cuts_terrain, but 64 volumes are set into this terrain already", .{ number + 1, number + 2 });
+        errdefer std.debug.print("{s}\n", .{refused});
+        try std.testing.expectEqual(number >= 64, mentions(diagnostics, .warn, refused));
+    }
+}
+
+test "a volume that reaches over the edge of its terrain onto the next one is told that it ends there" {
+    const lands =
+        \\{"id": 1, "name": "West", "components": {"Transform": {"position": [-128, 0, 0]}, "Terrain": {"size": 256, "height": 40, "heightmap": "wide.r16"}}},
+        \\{"id": 2, "name": "East", "components": {"Transform": {"position": [128, 0, 0]}, "Terrain": {"size": 256, "height": 40, "heightmap": "wide.r16"}}},
+    ;
+    // Over the border; up to it from either side; and over the edge where nothing is.
+    const diagnostics = try checkScene(lands ++
+        \\{"id": 3, "name": "Tunnel", "components": {"Transform": {"position": [10, 6, 0]}, "TerrainVolume": {"size": [80, 16, 12], "cuts_terrain": true}}},
+        \\{"id": 4, "name": "Left of it", "components": {"Transform": {"position": [-20, 6, 80]}, "TerrainVolume": {"size": [40, 16, 12], "cuts_terrain": true}}},
+        \\{"id": 5, "name": "Right of it", "components": {"Transform": {"position": [20, 6, 80]}, "TerrainVolume": {"size": [40, 16, 12], "cuts_terrain": true}}},
+        \\{"id": 6, "name": "World's end", "components": {"Transform": {"position": [240, 6, 0]}, "TerrainVolume": {"size": [60, 16, 12], "cuts_terrain": true}}}
+    , &.{wide_map});
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Tunnel\" (id 3): TerrainVolume reaches over the edge of \"East\" (id 2) onto \"West\" (id 1)"));
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"Left of it\""));
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"Right of it\""));
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"World's end\""));
+}

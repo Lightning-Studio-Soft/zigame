@@ -9,21 +9,69 @@
 #
 # params:
 #   preset: "fox" | "cat" | "kit" = "fox" -- a description to start from
-#   kind: "quadruped" | "biped" -- the body plan; default the preset's
-#   name: string -- the object's name in the file; default the preset's (Fox, Cat, Kit)
-#   scale: number = 1.0 -- metres per unit of the description
-#   shape: object -- proportions (lengths in description units) laid over the preset's, key by key
-#   palette: object{fur, white, dark, inner, eye, glint, nose, scarf, iris} -- colours (#rrggbb) laid over the
-#       preset's, region by region (iris is the coloured ring anime_eyes draws)
-#   features: object{scarf, tail_tip, socks, mask, ear_tips, scarf_size, scarf_at, anime_eyes} -- what it wears and
-#       grows, laid over the preset's (the switches are true or false; scarf_size and scarf_at are numbers;
-#       anime_eyes makes the eyes bigger with a coloured iris, a pupil and two highlights)
-#   triangle_budget: integer = 12000 -- the most triangles to keep
-#   face_budget: integer = 1500 -- the triangles kept back for the face's pieces
-#   voxel: number = 0.005 -- the remesh voxel size (units of the description)
-#   blend: number = 2.0 -- how softly the parts fuse, in voxels
-#   clips: array = ["idle", "run", "jump"] -- the clips to make
-#   fps: integer = 30 -- the clips' frame rate
+#   kind: "quadruped" | "biped" = fox quadruped, cat quadruped, kit biped -- the body plan; not the preset's own
+#       asks for the shape keys the preset lacks
+#   name: string = fox Fox, cat Cat, kit Kit -- the object's name in the file
+#   scale: number(>0) = 1.0 -- metres per unit of the description
+#   shape: object -- proportions laid over the preset's, key by key (metres at scale 1)
+#   shape.head_radius: number(>0) = fox 0.115, cat 0.12, kit 0.15 -- the head
+#   shape.head_length: number(>0) = fox 1.0, cat 0.95, kit 0.95 -- front to back, a share of head_radius
+#   shape.snout_length: number(0..) = fox 0.12, cat 0.035, kit 0.085 -- the muzzle
+#   shape.snout_radius: number(>0) = fox 0.055, cat 0.05, kit 0.058 -- its thickness
+#   shape.snout_drop: number = fox 0.025, cat 0.03, kit 0.02 -- how far its tip hangs
+#   shape.nose_radius: number(>0) = fox 0.02, cat 0.014, kit 0.022 -- the nose
+#   shape.cheek_tuft: number(0..) = fox 0.06, cat 0.03, kit 0.06 -- cheek fur, 0 for none
+#   shape.ear_length: number(>0) = fox 0.19, cat 0.1, kit 0.2 -- the ears
+#   shape.ear_width: number(>0) = fox 0.052, cat 0.052, kit 0.06 -- at the base
+#   shape.ear_spread: number(0..) = fox 0.055, cat 0.07, kit 0.075 -- from the middle
+#   shape.ear_flat: number(>0) = fox 0.42, cat 0.45, kit 0.42 -- how thick, a share of ear_width
+#   shape.ear_splay: number = fox 0.28, cat 0.35, kit 0.3 -- lean out, per unit up
+#   shape.eye_width: number(>0) = fox 0.027, cat 0.031, kit 0.034 -- the eyes
+#   shape.eye_height: number(>0) = fox 0.037, cat 0.036, kit 0.047 -- the eyes
+#   shape.eye_yaw: number(-90..90) = fox 30, cat 27, kit 27 -- how far apart, degrees
+#   shape.eye_pitch: number(-90..90) = fox 11, cat 8, kit 9 -- how high, degrees
+#   shape.eye_tilt: number(-180..180) = fox 8, cat 6, kit 7 -- their slant, degrees
+#   shape.neck_length: number(0..) = fox 0.09, cat 0.07, kit 0.035 -- the neck
+#   shape.chest_radius: number(>0) = fox 0.104, cat 0.095, kit 0.074 -- the chest
+#   shape.leg_radius: number(>0) = fox 0.033, cat 0.031, kit 0.036 -- the legs
+#   shape.tail_length: number(>0) = fox 0.42, cat 0.42, kit 0.38 -- the tail
+#   shape.tail_radius: number(>0) = fox 0.095, cat 0.032, kit 0.09 -- its thickest
+#   shape.tail_lift: number = fox 0.32, cat 0.45, kit 0.5 -- carried how high, a share of its length
+#   shape.tail_brush: number(0..) = 0.05 -- a tail thicker than this is a brush
+#   shape.body_length: number(>0) = fox 0.2, cat 0.22 -- chest to hips
+#   shape.body_height: number(>0) = fox 0.235, cat 0.225 -- ground to mid body
+#   shape.hip_radius: number(>0) = fox 0.094, cat 0.092 -- the hips
+#   shape.head_height: number(>0) = fox 0.42, cat 0.4 -- ground to mid head
+#   shape.chest_tuft: number(0..) = fox 0.05, cat 0.0 -- chest fur, 0 for none
+#   shape.paw_radius: number(>0) = fox 0.036, cat 0.035 -- the paws
+#   shape.leg_spread: number(0..) = fox 0.058, cat 0.056 -- from the middle
+#   shape.leg_length: number(>0) = kit 0.15 -- hip to ankle
+#   shape.hip_width: number(0..) = kit 0.05 -- from the middle to a leg
+#   shape.pelvis_radius: number(>0) = kit 0.085 -- the hips
+#   shape.torso_length: number(>0) = kit 0.13 -- hips to chest
+#   shape.foot_radius: number(>0) = kit 0.034 -- the feet
+#   shape.foot_length: number(>0) = kit 0.055 -- half a foot
+#   shape.shoulder_width: number(0..) = kit 0.07 -- from the middle to an arm
+#   shape.arm_length: number(>0) = kit 0.15 -- shoulder to wrist
+#   shape.arm_radius: number(>0) = kit 0.025 -- the arms
+#   shape.hand_radius: number(>0) = kit 0.03 -- the hands
+#   palette: object{fur, white, dark, inner, eye, glint, nose, scarf, iris} of colour -- colours laid over the
+#       preset's (iris: the ring anime_eyes draws)
+#   features: object -- what it wears, laid over the preset's
+#   features.scarf: boolean = true -- round its neck
+#   features.scarf_size: number(>0) = 0.022 -- its thickness
+#   features.scarf_at: number(0..1) = 0.38 -- 0 at the chest, 1 at the head
+#   features.tail_tip: boolean = fox true, cat false, kit true -- light
+#   features.socks: boolean = true -- dark feet
+#   features.mask: boolean = true -- a light muzzle and cheeks
+#   features.ear_tips: boolean = fox true, cat false, kit true -- dark
+#   features.anime_eyes: boolean = false -- bigger, with an iris, a pupil and two highlights
+#   triangle_budget: integer(>0) = 12000 -- the most triangles to keep
+#   face_budget: integer(0..) -- kept back for the face; default 1500, 3200 with anime_eyes
+#   voxel: number(>0) = 0.005 -- the remesh's voxel, at scale 1
+#   blend: number(0..) = 2.0 -- how softly the parts fuse, in voxels
+#   clips: array of "idle" | "walk" | "run" | "jump" = ["idle", "run", "jump"] -- the clips to make
+#   fps: integer(1..240) = 30 -- the clips' frame rate
 #   rig_name: string -- the armature's name; default the creature's name plus "Rig"
 #
 import math
@@ -35,18 +83,6 @@ from mathutils import Matrix, Vector
 lib = zigame.lib
 np = lib.np
 p = zigame.params
-
-
-def srgb(value):
-    """'#rrggbb' or [r, g, b] in sRGB -> linear [r, g, b] (what Blender keeps)."""
-    if isinstance(value, str):
-        text = value.lstrip("#")
-        value = [int(text[index:index + 2], 16) / 255.0 for index in (0, 2, 4)]
-    out = []
-    for channel in list(value)[:3]:
-        channel = float(channel)
-        out.append(channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4)
-    return out
 
 
 # --- descriptions -----------------------------------------------------------
@@ -119,7 +155,7 @@ CLIPS = ("idle", "walk", "run", "jump")
 def merged(preset_name):
     base = PRESETS.get(preset_name)
     if base is None:
-        raise ValueError("no creature preset %r (known: %s)" % (preset_name, ", ".join(sorted(PRESETS))))
+        raise lib.Refused("no creature preset %r (known: %s)" % (preset_name, ", ".join(sorted(PRESETS))))
     out = {"kind": p.get("kind", base["kind"]), "name": p.get("name", base["name"])}
     for key in ("shape", "palette", "features"):
         table = dict(base[key])
@@ -131,12 +167,15 @@ def merged(preset_name):
 description = merged(p.get("preset", "fox"))
 kind = description["kind"]
 if kind not in ("quadruped", "biped"):
-    raise ValueError("creature kind %r: give quadruped or biped" % kind)
+    raise lib.Refused("creature kind %r: give quadruped or biped" % kind)
+missing = sorted({key for base in PRESETS.values() if base["kind"] == kind for key in base["shape"]} - set(description["shape"]))
+if missing:
+    raise lib.Refused("a %s needs these of its shape too: %s" % (kind, ", ".join(missing)))
 unit = float(p.get("scale", 1.0))
 RATIOS = ("head_length", "ear_flat", "ear_splay", "tail_lift", "eye_yaw", "eye_pitch", "eye_tilt")
 shape = {key: (float(value) if key in RATIOS else float(value) * unit) for key, value in description["shape"].items()}
 features = description["features"]
-palette = {key: srgb(value) for key, value in description["palette"].items()}
+palette = lib.palette_of(description["palette"], None)
 name = description["name"]
 voxel = float(p.get("voxel", 0.005)) * unit
 budget = int(p.get("triangle_budget", 12000))
@@ -144,7 +183,7 @@ fps = int(p.get("fps", 30))
 clips = list(p.get("clips") or ["idle", "run", "jump"])
 for clip in clips:
     if clip not in CLIPS:
-        raise ValueError("no clip %r (known: %s)" % (clip, ", ".join(CLIPS)))
+        raise lib.Refused("no clip %r (known: %s)" % (clip, ", ".join(CLIPS)))
 
 
 def mirror(point):
@@ -512,7 +551,7 @@ def add_face(body, s, marks):
     look = Vector((math.sin(yaw) * math.cos(pitch), -math.cos(yaw) * math.cos(pitch), math.sin(pitch)))
     location, normal = lib.surface_hit(body, head + look * radius * 3.0, -look)
     if location is None:
-        raise ValueError("the eyes found no head to stand on")
+        raise lib.Refused("the eyes found no head to stand on at eye_yaw %g and eye_pitch %g (shape)" % (s["eye_yaw"], s["eye_pitch"]))
     width = s["eye_width"] * (1.12 if anime else 1.0)
     height = s["eye_height"] * (1.3 if anime else 1.0)
     depth = width * 0.55
@@ -869,10 +908,7 @@ for clip in clips:
 lib.clear_pose(rig)
 bpy.context.view_layer.update()
 
-silhouette = lib.silhouette([body], os.path.join(zigame.job, "silhouette"), "three_quarter")
-camera = bpy.data.objects.get("zigame_camera")
-if camera is not None:
-    bpy.data.objects.remove(camera, do_unlink=True)
+silhouette = lib.silhouette([body], view="three_quarter")
 low, high = lib.world_bounds(body)
 ears = [part.name for part in parts if part.name.startswith("ear.")]
 zigame.result({

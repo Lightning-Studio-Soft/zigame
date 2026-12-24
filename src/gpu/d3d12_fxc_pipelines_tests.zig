@@ -21,14 +21,24 @@ const passes = @import("passes.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const decal_surface = @import("decal_surface.zig");
+const gpu_types = @import("gpu_types.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
+const shadow_contact = @import("shadow_contact.zig");
 const velocity_pass = @import("velocity_pass.zig");
+const mesh_velocity = @import("mesh_velocity.zig");
+const small_particles = @import("small_particles.zig");
+const layer_change = @import("layer_change.zig");
+const upscaler = @import("upscaler.zig");
+const temporal_upscaler = @import("temporal_upscaler.zig");
 const window_corners = @import("window_corners.zig");
 const overlay_surface = @import("overlay_surface.zig");
 const surface_present = @import("surface_present.zig");
 const surface_format = @import("surface_format.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const sdf_compute = @import("../procgen/gpu/sdf_compute.zig");
 const mesh_compute = @import("../procgen/gpu/mesh_compute.zig");
 const World = @import("../ecs/world.zig").World;
@@ -36,6 +46,8 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const crowd = @import("../crowd/crowd.zig");
+const kept_tests = @import("kept_draws_render_tests.zig");
+const view_tests = @import("frame_views_tests.zig");
 
 const allocator = std.testing.allocator;
 const max_polls: u32 = 100_000;
@@ -246,10 +258,15 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
 
     // Every lit variant a draw can ask for, the second UV layout and the
     // occlusion map included (`warmUp` leaves those two to the first model
-    // that needs one). One at a time, so each failure names its variant.
-    for (0..256) |bits| {
-        const variant: forward.LitVariant = @bitCast(@as(u8, @intCast(bits)));
-        if (variant.translucent and !variant.holes) continue;
+    // that needs one) and those of a scene with a `Weather`, which no blended
+    // draw asks for. One at a time, so each failure names its variant.
+    // Three ways to be weathered, in the highest bits.
+    for (0..3 << 8) |bits| {
+        const variant: forward.LitVariant = @bitCast(@as(u10, @intCast(bits)));
+        const weathered = variant.weather != .none;
+        if (variant.translucent and (!variant.holes or weathered)) continue;
+        // The maps' own switches change nothing the weather's code reads.
+        if (weathered and variant.uv1 != variant.occlusion_map) continue;
         checker.open();
         renderer.pipeline.ensureLit(variant);
         checker.close("lit pipeline {any}", .{variant});
@@ -272,21 +289,43 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         }
     }
 
-    // A custom material, plain and skinned.
-    for ([_]bool{ false, true }) |skinned| {
-        var message: [512]u8 = undefined;
+    // Depth, detail and the rest a surface can have beyond its maps, each part
+    // and all of them, the same way.
+    var part_sets: [surface_pipeline.part_count + 1]surface_pipeline.PartSet = @splat(.full);
+    for (std.enums.values(surface_pipeline.Part), part_sets[1..]) |part, *set| set.* = .initOne(part);
+    for (part_sets) |parts| {
+        for ([_]bool{ false, true }) |hdr| {
+            var draw = layeredDraw(.empty);
+            draw.surface = parts;
+            checker.open();
+            surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{draw}, hdr);
+            checker.close("surface pipeline {any}, hdr {}", .{ parts.bits.mask, hdr });
+        }
+    }
+
+    // Every layer together and every part, out in a weather.
+    for ([_]forward.Weathering{ .plain, .full, .full }, [_]bool{ true, false, true }) |weathered, hdr| {
+        renderer.pipeline.weathered = weathered;
         checker.open();
-        const build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, gpu.instance, &message);
-        checker.close("custom material, skinned {}", .{skinned});
-        switch (build) {
-            .built => |built| {
-                var pipelines = built;
-                pipelines.deinit();
-            },
-            .failed => |text| {
-                checker.failures += 1;
-                std.debug.print("FXC: custom material, skinned {}: {s}\n", .{ skinned, text });
-            },
+        layered_pipeline.LayeredPipelines.prepare(&renderer.pipeline, &.{layeredDraw(.full)}, hdr);
+        checker.close("layered pipeline in a weather ({t}), hdr {}", .{ weathered, hdr });
+        var draw = layeredDraw(.empty);
+        draw.surface = .full;
+        checker.open();
+        surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{draw}, hdr);
+        checker.close("surface pipeline in a weather ({t}), hdr {}", .{ weathered, hdr });
+    }
+
+    // A custom material, plain and skinned, with a weather and without.
+    for ([_]forward.Weathering{ .plain, .full, .full, .none, .none }, [_]bool{ false, false, true, false, true }) |weathered, skinned| {
+        renderer.pipeline.weathered = weathered;
+        checker.open();
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, gpu.instance);
+        defer build.deinit();
+        checker.close("custom material, skinned {}, weather {t}", .{ skinned, weathered });
+        if (build.answer.problem()) |text| {
+            checker.failures += 1;
+            std.debug.print("FXC: custom material, skinned {}, weather {t}: {s}\n", .{ skinned, weathered, text });
         }
     }
 
@@ -294,9 +333,12 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     checker.open();
     var effects = post_effects.PostEffects.init(gpu.device, gpu.queue);
     defer effects.deinit();
+    for ([_]bool{ false, true }) |follows_all| _ = effects.movingPasses(follows_all);
     var reflections = post_reflections.Reflections.init(gpu.device, gpu.queue);
     defer reflections.deinit();
-    var velocity = velocity_pass.VelocityPass.init(gpu.device, gpu.queue);
+    for ([_]bool{ false, true }) |small_things| _ = reflections.tracePipeline(small_things);
+    _ = reflections.settlingPipeline();
+    var velocity = velocity_pass.VelocityPass.init(std.testing.allocator, gpu.device, gpu.queue);
     defer velocity.deinit();
     var corners = window_corners.Corners.init(gpu.device, gpu.queue, surface_format.offscreen_format);
     defer corners.deinit();
@@ -306,9 +348,39 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     defer copy.deinit();
     var decode = surface_present.Presenter.init(gpu.device, gpu.queue, .{ .surface_format = surface_format.bgra8_unorm_srgb, .route = .present_pass, .decode_srgb = true });
     defer decode.deinit();
+    var contact = shadow_contact.ContactPass.init(gpu.device, gpu.queue, surface_format.offscreen_format, renderer.pipeline.scene_bind_group_layout);
+    defer contact.deinit();
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
+
+    // What the reflections and the decals ask of the surfaces under them: of a
+    // plain one, of each part alone and of all of them.
+    var under = decal_surface.DecalSurface.init(gpu.device, gpu.queue);
+    defer under.deinit();
+    const smooth = [_]gpu_types.InstanceData{std.mem.zeroes(gpu_types.InstanceData)};
+    for (0..part_sets.len + 1) |index| {
+        var draw = layeredDraw(.empty);
+        draw.surface = if (index == 0) .empty else part_sets[index - 1];
+        draw.instance_count = 1;
+        checker.open();
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        _ = under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
+        checker.close("what the surface with parts {any} is", .{draw.surface.bits.mask});
+    }
+    {
+        renderer.pipeline.weathered = .full;
+        defer renderer.pipeline.weathered = .none;
+        var draw = layeredDraw(.empty);
+        draw.surface = .full;
+        draw.instance_count = 1;
+        checker.open();
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        checker.close("what the surface with every part is in a weather", .{});
+    }
+    checker.open();
+    renderer.decal_pipeline.makeAll(&renderer.pipeline.builder);
+    checker.close("decals, lit and unlit", .{});
 
     // The procedural-terrain compute pipelines.
     checker.open();
@@ -336,6 +408,75 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     const pixels = try headless.renderToPixels(allocator, &renderer, gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close("a frame with an outline, a crowd and GPU particles", .{});
+
+    // The views of what a picture costs, over one of everything there is to draw.
+    checker.open();
+    const drawn = view_tests.drawThroughEveryPipeline(&renderer);
+    checker.close("the views of what a picture costs", .{});
+    try drawn;
+
+    // The motion vectors, whose pipelines a frame makes one by one as things
+    // move in new ways (the crowd's layout is the frame's above), and where
+    // what has no surface changed.
+    checker.open();
+    velocity.warmUp(renderer.pipeline.joint_bind_group_layout, renderer.crowd_draw.render_layout.?, renderer.pipeline.material_bind_group_layout);
+    var meshes = mesh_velocity.MeshVelocity.init(gpu.device, gpu.queue);
+    defer meshes.deinit();
+    var layers = layer_change.LayerChange.init(gpu.device, gpu.queue);
+    defer layers.deinit();
+    checker.close("the motion vectors and the layers' change", .{});
+
+    checker.open();
+    var scaler = upscaler.Upscaler.init(gpu.device, gpu.queue, surface_format.offscreen_format);
+    defer scaler.deinit();
+    scaler.warmUp();
+    var temporal = temporal_upscaler.TemporalUpscaler.init(gpu.device, gpu.queue, surface_format.offscreen_format);
+    defer temporal.deinit();
+    var small = small_particles.SmallParticles.init(gpu.device, gpu.queue);
+    defer small.deinit();
+    small.warmUp(&renderer.particle_pipeline);
+    checker.close("a scene of another size than the screen", .{});
+
+    // What lays out the draws that are kept, and leaves out the hidden ones.
+    checker.open();
+    try kept_tests.drawThroughEveryPipeline(&renderer);
+    checker.close("frames of kept draws, some of them hidden", .{});
+
+    // What falls, each way it is shown: with the scene, over a picture smoothed
+    // over time, over one that was enlarged and over one that was rebuilt; as
+    // light and as what the screen shows. And the ground it lies on.
+    const sky = try world.createNamedEntity("Weather");
+    try world.setComponent(sky, components.Environment, .{ .sky = .atmosphere });
+    try world.setComponent(sky, components.Clouds, .{});
+    const roof = try world.createNamedEntity("Roof");
+    try world.setComponent(roof, Transform, Transform.ident.translate(math.vec3(0, 3, 0)));
+    var tiles = components.MeshRenderer{};
+    tiles.setMesh("cube");
+    tiles.setMaterial("white");
+    try world.setComponent(roof, components.MeshRenderer, tiles);
+    var window = try world_renderer.ColorTarget.create(gpu.device, 96, 64);
+    defer window.deinit();
+    for ([_]struct { []const u8, rendering_settings.Settings }{
+        .{ "with the scene", .{} },
+        .{ "with the scene, as light", .{ .post_process = .{ .bloom = 0.4 } } },
+        .{ "over a smoothed picture", .{ .post_process = .{ .taa = true } } },
+        .{ "over a smoothed picture, as light", .{ .post_process = .{ .taa = true, .bloom = 0.4 } } },
+        .{ "over an enlarged picture", .{ .resolution = .{ .scale = 0.5, .upscaler = .spatial } } },
+        .{ "over an enlarged picture, as light", .{ .resolution = .{ .scale = 0.5, .upscaler = .spatial }, .post_process = .{ .bloom = 0.4 } } },
+        .{ "over a rebuilt picture", .{ .resolution = .{ .scale = 0.5, .upscaler = .temporal } } },
+        .{ "over a rebuilt picture, as light", .{ .resolution = .{ .scale = 0.5, .upscaler = .temporal }, .post_process = .{ .bloom = 0.4 } } },
+    }) |way| for ([_]struct { []const u8, [4]f32 }{
+        .{ "rain and lightning", .{ 1, 0, 0, 1 } },
+        .{ "snow", .{ 0, 1, 0, 0 } },
+        .{ "sand", .{ 0, 0, 1, 0 } },
+    }) |what| {
+        try world.setComponent(sky, components.Weather, .{ .kind = .storm, .begun = true, .heading = .storm, .change = 1, .wetness = 1, .now_sky = .{ 1, 0.3, 0.6, 0 }, .now_fall = what[1], .now_wind = .{ 4, 0, 0, 0 } });
+        var settings = way[1];
+        settings.weather_quality = .high;
+        checker.open();
+        for (0..3) |frame| try renderer.renderWithSettings(&world, camera.camera(), &window, 0.3 + @as(f32, @floatFromInt(frame)) / 60.0, settings);
+        checker.close("{s} {s}", .{ what[0], way[0] });
+    };
 
     std.debug.print("FXC: {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(@as(usize, 0), checker.failures);

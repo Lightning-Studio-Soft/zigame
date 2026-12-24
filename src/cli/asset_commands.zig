@@ -5,6 +5,7 @@
 const std = @import("std");
 const args_mod = @import("args.zig");
 const api = @import("../ops/api.zig");
+const asset_path = @import("../assets/asset_path.zig");
 const ops_mod = @import("../ops/ops.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
@@ -219,11 +220,13 @@ fn runAssetList(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         try out.writeAll("[");
         for (list, 0..) |summary, index| {
             if (index > 0) try out.writeByte(',');
-            try out.print("{{\"path\":{f},\"kind\":\"{s}\",\"bytes\":{d},\"used_by\":{d},\"settings\":{},\"made\":{},\"license\":{f},\"author\":{f},\"source\":{f}}}", .{
+            try out.print("{{\"path\":{f},\"kind\":\"{s}\",\"bytes\":{d},\"used_by\":{d},\"may_be_used\":{},\"used_in\":{f},\"settings\":{},\"made\":{},\"license\":{f},\"author\":{f},\"source\":{f}}}", .{
                 std.json.fmt(summary.path, .{}),
                 @tagName(summary.kind),
                 summary.bytes,
                 summary.used_by,
+                summary.may_be_used,
+                std.json.fmt(summary.used_in, .{}),
                 summary.has_settings,
                 summary.made,
                 std.json.fmt(summary.license, .{}),
@@ -239,20 +242,24 @@ fn runAssetList(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         return exit_ok;
     }
     var unused: u32 = 0;
+    var perhaps: u32 = 0;
     for (list) |summary| {
         if (summary.used_by == 0) unused += 1;
-        try out.print("  {s:<8} {d:>9}  used by {d}{s}{s}  {s}{s}{s}\n", .{
-            @tagName(summary.kind),
-            summary.bytes,
-            summary.used_by,
+        if (summary.may_be_used) perhaps += 1;
+        try out.print("  {s:<8} {d:>9}  ", .{ @tagName(summary.kind), summary.bytes });
+        if (summary.may_be_used) try out.writeAll("may be used") else try out.print("used by {d}", .{summary.used_by});
+        try out.print("{s}{s}  {s}{s}{s}{s}{s}\n", .{
             if (summary.has_settings) " +settings" else "",
             if (summary.made) " +made" else "",
             summary.path,
             if (summary.license.len > 0) "  " else "",
             summary.license,
+            if (summary.used_in.len > 0) "  in " else "",
+            summary.used_in,
         });
     }
     try out.print("{d} asset(s), {d} unused\n", .{ list.len, unused });
+    if (perhaps > 0) try out.print("{d} may be used: a name that is put together fits them, or a text has theirs\n", .{perhaps});
     return exit_ok;
 }
 
@@ -260,17 +267,46 @@ fn runAssetRemove(init: std.process.Init, invocation: Invocation, out: *Writer) 
     const session = (try openSession(init, invocation.dir.?, out)) orelse return exit_failure;
     defer session.deinit();
     const path = invocation.rest()[0];
+    const arena = init.arena.allocator();
     session.ops().removeAsset(.{ .path = path, .force = invocation.force }) catch |err| switch (err) {
         // The one refusal worth a sentence rather than an error name: it is
         // the whole reason the command has a `--force`.
         error.InvalidField => {
-            try out.print("zigame: {s} is still used (see `zigame asset {s} ls`); pass --force to delete it anyway\n", .{ path, invocation.dir.? });
-            return exit_failure;
+            var buffer: [asset_path.max_path_len]u8 = undefined;
+            const canonical = asset_path.normalize(&buffer, path) orelse return describeOpsError(err, out);
+            const list = session.ops().listAssets(arena) catch |list_err| return describeOpsError(list_err, out);
+            for (list) |summary| if (std.mem.eql(u8, summary.path, canonical)) {
+                try out.print("zigame: {s} {s} used (see {s}); pass --force to delete it anyway\n", .{ path, if (summary.may_be_used) "may be" else "is still", summary.used_in });
+                return exit_failure;
+            };
+            return describeOpsError(err, out);
         },
         else => return describeOpsError(err, out),
     };
     try out.print("deleted {s}\n", .{path});
     return exit_ok;
+}
+
+/// `zigame remove-file <dir> <path>` (docs/PROJECT_FORMAT.md → "Removing a
+/// file"): exit 1 with its users when something names it, one `edit:` checkpoint
+/// when it is gone.
+pub fn runRemoveFile(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    const arena = init.arena.allocator();
+    var removed = session.ops().removeFile(arena, .{ .path = invocation.rest()[0] }) catch |err| return describeOpsError(err, out);
+    defer removed.deinit();
+    const gone = removed.refused.len == 0;
+    const commit = if (!gone) "" else if (session.ops().checkpoint(arena, .{
+        .summary = try std.fmt.allocPrint(arena, "Removed {s}", .{removed.path}),
+        .kind = .direct_edit,
+    })) |done| done.commit else |err| return describeOpsError(err, out);
+    if (invocation.json) {
+        var json: std.json.Stringify = .{ .writer = out };
+        try json.write(.{ .removed = gone, .path = removed.path, .refused = removed.refused, .users = removed.users, .with = removed.with, .bytes = removed.bytes, .commit = commit });
+    } else try removed.say(out);
+    try out.writeByte('\n');
+    return if (gone) exit_ok else exit_failure;
 }
 
 /// `zigame asset <dir> render assets/x.glb[#Node]` (docs/ASSETS.md → "The

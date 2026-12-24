@@ -15,6 +15,7 @@ const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
+const letters = @import("../util/letters.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const RowsDescriptor = component_meta.RowsDescriptor;
@@ -90,10 +91,10 @@ pub const Variable = struct {
 };
 
 fn writeInto(buffer: []u8, length: *u8, value: []const u8) void {
-    const copy_len = @min(value.len, buffer.len - 1);
-    @memcpy(buffer[0..copy_len], value[0..copy_len]);
-    @memset(buffer[copy_len..], 0);
-    length.* = @intCast(copy_len);
+    const kept = letters.whole(value, buffer.len - 1);
+    @memcpy(buffer[0..kept.len], kept);
+    @memset(buffer[kept.len..], 0);
+    length.* = @intCast(kept.len);
 }
 
 /// A score of 10 reads `10`, never `1e1` and never `10.0`; 0.5 reads `0.5`.
@@ -247,7 +248,7 @@ pub fn setText(world: *World, name: []const u8, value: []const u8) ?Change {
     const entity = owner(world) orelse return null;
     const vars = world.getComponentMut(entity, Variables) orelse return null;
     const row = vars.find(name) orelse return null;
-    const different = row.kind != .text or !std.mem.eql(u8, row.getText(), value[0..@min(value.len, max_text_len)]);
+    const different = row.kind != .text or !std.mem.eql(u8, row.getText(), letters.whole(value, max_text_len));
     row.kind = .text;
     row.setText(value);
     return .{ .entity = entity, .number = 0, .different = different };
@@ -279,7 +280,7 @@ pub const Substitution = enum { substituted, unknown, malformed };
 ///   how a typo survives a playtest — `zigame check` names it as well;
 /// - `{{` is a literal `{`, so a label can still show a brace;
 /// - an unclosed `{` is left alone;
-/// - text past `out`'s capacity is cut, never wrapped.
+/// - text past `out`'s capacity is cut between two letters, never wrapped.
 pub fn resolve(world: *const World, template: []const u8, out: []u8) []const u8 {
     const vars = tableConst(world);
     var writer: std.Io.Writer = .fixed(out);
@@ -310,7 +311,42 @@ pub fn resolve(world: *const World, template: []const u8, out: []u8) []const u8 
         }
         index = close + 1;
     }
-    return writer.buffered();
+    return letters.whole(writer.buffered(), out.len);
+}
+
+/// **The host's own names in a line** (`{action:jump}`): `template` with every
+/// `{name}` that `lookup` answers replaced, in `out`. `{{` and every other name
+/// stay as they are, for `resolve`. An answer is whole or not there at all.
+pub fn substitute(
+    template: []const u8,
+    ctx: *anyopaque,
+    lookup: *const fn (ctx: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8,
+    out: []u8,
+) []const u8 {
+    var writer: std.Io.Writer = .fixed(out);
+    var from: usize = 0;
+    var index: usize = 0;
+    while (index < template.len) {
+        if (template[index] != '{') {
+            index += 1;
+            continue;
+        }
+        if (index + 1 < template.len and template[index + 1] == '{') {
+            index += 2;
+            continue;
+        }
+        const close = std.mem.indexOfScalarPos(u8, template, index + 1, '}') orelse break;
+        var buffer: [256]u8 = undefined;
+        if (lookup(ctx, template[index + 1 .. close], &buffer)) |answer| {
+            writer.writeAll(template[from..index]) catch return letters.whole(writer.buffered(), out.len);
+            if (answer.len > out.len - writer.buffered().len) return writer.buffered();
+            writer.writeAll(answer) catch return writer.buffered();
+            from = close + 1;
+        }
+        index = close + 1;
+    }
+    writer.writeAll(template[from..]) catch {};
+    return letters.whole(writer.buffered(), out.len);
 }
 
 /// True when the text holds at least one `{name}` binding (`{{` does not count).
