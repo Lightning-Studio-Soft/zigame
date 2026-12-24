@@ -849,7 +849,7 @@
 170426851	editor.play_quit_tests
 162993008	util.thread_pool_tests
 162696100	mcp.crowd_tool_tests
-162320200	cli.new_commands_tests
+162320200	cli.args_new_commands_tests
 159857401	mcp.driver_tools_tests
 159337100	cli.engine_handover_tests
 159238900	project.formats_tests

@@ -541,7 +541,7 @@
 307669583	ops.screen_layers_tests
 307087584	environment.ibl_tests
 305985418	physics.buoyancy_tests
-302648165	cli.new_commands_tests
+302648165	cli.args_new_commands_tests
 302043999	physics.review_phys_tests
 299243336	package.update_engine_tests
 296094415	agent.accounts_tests
