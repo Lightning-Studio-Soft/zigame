@@ -55,6 +55,12 @@ pub const Kind = enum {
     /// The `air` of an `Environment` and its full sky: which lights and clouds
     /// of fog there are, and the tables of a new sky.
     air,
+    /// What moved and which light changed, found out for the rays of an
+    /// Environment's `bounced_light`.
+    bounced_light,
+    /// What was read from the disk, handed to the graphics card: the larger
+    /// levels of the textures, and models.
+    loading,
 
     /// The system it runs with.
     pub fn system(self: Kind) bench.System {
@@ -64,7 +70,7 @@ pub const Kind = enum {
             .texts, .saving => .animation,
             .cloth => .particles,
             .spinners => .audio,
-            .drawn_particles, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes, .air => .render,
+            .drawn_particles, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes, .air, .bounced_light, .loading => .render,
         };
     }
 };

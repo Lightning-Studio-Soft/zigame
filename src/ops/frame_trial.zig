@@ -19,11 +19,13 @@ const Session = ops_mod.Session;
 const World = @import("../ecs/world.zig").World;
 const MeshRenderer = components.MeshRenderer;
 const Material = components.MaterialComponent;
+const SurfaceWear = components.SurfaceWear;
 
-/// Rounds of one picture with everything and one without each suspect. Other
-/// programs use the GPU too, and they only ever make a picture take longer: of
-/// each, the quickest counts. The rounds go on until the two quickest of each
-/// agree, so a quiet card is asked a few times and a busy one more often.
+/// Rounds of one picture without each suspect, and more than one with everything
+/// (`betweenWhole`). Other programs use the GPU too, and they only ever make a
+/// picture take longer: of each, the quickest counts. The rounds go on until the
+/// two quickest of each agree, so a quiet card is asked a few times and a busy
+/// one more often.
 const fewest_rounds = 3;
 const most_rounds = 64;
 
@@ -40,19 +42,26 @@ pub const plain_color = "#808080";
 
 /// What is taken away.
 pub const Kind = enum {
-    /// Lights are put out.
+    /// Lights are put out. Only what is lit is counted.
     light,
-    /// Models are hidden. The shadows they cast are left out of the count:
-    /// those are the lights'.
+    /// Models are hidden. What is told by another name is left out of the
+    /// count, though it goes with them: the shadows they cast are the lights',
+    /// and what lies on them is the decals'.
     model,
     /// Models wear a plain grey.
     material,
-    /// Models wear their own material without its pictures.
+    /// Models wear their own material without its pictures. What gives it its
+    /// depth stays: that is told by itself.
     texture,
+    /// Models and grounds wear their own material without the depth in it.
+    depth,
+    /// Models and grounds have nothing of a `SurfaceWear` on them.
+    wear,
 };
 
 pub const Suspect = struct {
     kind: Kind,
+    /// Empty: there is nothing to take away, and no picture is drawn for it.
     members: []const u32,
     /// What the GPU's frame is quicker by without them. 0: no more than the
     /// frame's own ups and downs.
@@ -76,11 +85,15 @@ pub fn measure(scratch: Allocator, stage: *const Stage, suspects: []Suspect) any
     // The first of them with everything, then one without each suspect.
     const taken = try scratch.alloc(Taken, suspects.len + 1);
     @memset(taken, .{});
+    const between = betweenWhole(suspects);
     const began = clock.now();
     for (0..most_rounds) |round| {
         if (round >= fewest_rounds and (allAgree(taken) or clock.now() - began > time_limit_ns)) break;
-        taken[0].add(try draw(stage));
+        var tried: usize = 0;
         for (removals, taken[1..]) |*removal, *without| {
+            if (removal.members.len == 0) continue;
+            if (tried % between == 0) taken[0].add(try draw(stage));
+            tried += 1;
             defer removal.putBack();
             try removal.takeAway();
             without.add(try draw(stage));
@@ -93,8 +106,19 @@ pub fn measure(scratch: Allocator, stage: *const Stage, suspects: []Suspect) any
     }
 }
 
+/// How many pictures without a suspect are drawn between two with everything.
+/// All of them are held against that one picture: on a card so slow that it is
+/// drawn three times, each time while another program ran, everything in it
+/// looks dear. So it is drawn the most often: against n others, about √n times
+/// as often as any one of them.
+fn betweenWhole(suspects: []const Suspect) usize {
+    var tried: usize = 0;
+    for (suspects) |*suspect| tried += @intFromBool(suspect.members.len != 0);
+    return @max(std.math.sqrt(tried), 1);
+}
+
 fn allAgree(taken: []const Taken) bool {
-    for (taken) |*one| if (!one.all.agree() or !one.without_shadows.agree()) return false;
+    for (taken) |*one| if (!one.lit.agree() or !one.own.agree()) return false;
     return true;
 }
 
@@ -117,29 +141,35 @@ const Quickest = struct {
     }
 
     fn agree(self: *const Quickest) bool {
+        if (std.math.isInf(self.first)) return true;
         return self.apart() <= @max(self.first * agreement, agreement_ns);
     }
 };
 
-/// The pictures drawn one way: whole, and without what their shadows took.
+/// The pictures drawn one way.
 const Taken = struct {
-    all: Quickest = .{},
-    without_shadows: Quickest = .{},
+    lit: Quickest = .{},
+    own: Quickest = .{},
 
     fn add(self: *Taken, cost: Cost) void {
-        self.all.add(cost.all_ns);
-        self.without_shadows.add(cost.all_ns - cost.shadows_ns);
+        self.lit.add(cost.lit_ns);
+        self.own.add(cost.own_ns);
     }
 
     fn of(self: *const Taken, kind: Kind) *const Quickest {
-        return if (kind == .light) &self.all else &self.without_shadows;
+        return if (kind == .light) &self.lit else &self.own;
     }
 };
 
-/// What one picture took the GPU.
+/// What one picture took the GPU, in the passes that a suspect has a part in: the
+/// ups and downs of the others are not laid on it. Nor is the light that bounces
+/// in it: it is learned over many pictures, more of it after whatever was taken
+/// away.
 const Cost = struct {
-    all_ns: f64 = 0,
-    shadows_ns: f64 = 0,
+    /// Those with light in them, and the shadows.
+    lit_ns: f64 = 0,
+    /// Those that are told by no name but a model's.
+    own_ns: f64 = 0,
 };
 
 /// The moment twice, and the second one's cost: what was just changed is
@@ -150,14 +180,18 @@ fn draw(stage: *const Stage) anyerror!Cost {
     const began = clock.now();
     const stats = try stage.renderer.renderFrame(stage.session, stage.width, stage.height);
     const waited = @as(f64, @floatFromInt(clock.now() - began)) - @as(f64, @floatFromInt(stats.encode_ns orelse 0));
-    const frame = stats.gpu orelse return .{ .all_ns = waited };
+    const unsplit = Cost{ .lit_ns = waited, .own_ns = waited };
+    const frame = stats.gpu orelse return unsplit;
     var cost = Cost{};
+    var all_ns: f64 = 0;
     for (frame.slice()) |*pass| {
+        if (words.followsRays(pass.name.slice())) continue;
         const ns: f64 = @floatFromInt(pass.ns);
-        cost.all_ns += ns;
-        if (words.workOf(pass.name.slice()) == .shadows) cost.shadows_ns += ns;
+        all_ns += ns;
+        if (words.isLit(pass.name.slice())) cost.lit_ns += ns;
+        if (!words.hasOwnName(pass.name.slice())) cost.own_ns += ns;
     }
-    return if (cost.all_ns == 0) .{ .all_ns = waited } else cost;
+    return if (all_ns == 0) unsplit else cost;
 }
 
 /// One suspect taken away and put back, as often as it is drawn without: what
@@ -170,8 +204,10 @@ const Removal = struct {
     models: []?MeshRenderer = &.{},
     /// Null in it: the entity had no Material of its own.
     materials: []?Material = &.{},
-    /// For those that wear a material file: what is in it, without its
-    /// pictures.
+    /// And no SurfaceWear.
+    wears: []?SurfaceWear = &.{},
+    /// For those that wear a material file: what is in it, without what is
+    /// taken away.
     file: []const u8 = "",
     from_file: ?Material = null,
 
@@ -185,6 +221,13 @@ const Removal = struct {
             }
             return self;
         }
+        if (suspect.kind == .wear) {
+            self.wears = try scratch.alloc(?SurfaceWear, suspect.members.len);
+            for (suspect.members, self.wears) |entity, *wear| {
+                wear.* = if (world.getComponent(entity, SurfaceWear)) |worn| worn.* else null;
+            }
+            return self;
+        }
         self.models = try scratch.alloc(?MeshRenderer, suspect.members.len);
         for (suspect.members, self.models) |entity, *model| {
             model.* = if (world.getComponent(entity, MeshRenderer)) |renderer| renderer.* else null;
@@ -194,14 +237,17 @@ const Removal = struct {
         for (suspect.members, self.materials) |entity, *material| {
             material.* = if (world.getComponent(entity, Material)) |worn| worn.* else null;
         }
-        if (suspect.kind != .texture) return self;
+        if (suspect.kind == .material) return self;
         // Drawn alike, they all wear the one file.
-        self.file = for (self.models, self.materials) |*model, *material| {
-            if (material.* != null or model.* == null) continue;
-            if (material_file.isMaterialFile(model.*.?.getMaterial())) break model.*.?.getMaterial();
+        self.file = for (suspect.members, self.materials) |entity, *material| {
+            if (material.* != null) continue;
+            const named = materialOf(world, entity);
+            if (material_file.isMaterialFile(named)) break try scratch.dupe(u8, named);
         } else return self;
         self.from_file = readMaterial(scratch, session, self.file);
-        if (self.from_file) |*worn| withoutPictures(worn);
+        if (self.from_file) |*worn| if (suspect.kind == .depth) {
+            worn.depth = 0;
+        } else withoutPictures(worn);
         return self;
     }
 
@@ -209,19 +255,28 @@ const Removal = struct {
     fn takeAway(self: *const Removal) error{OutOfMemory}!void {
         const world = &self.session.world;
         for (self.members) |entity| {
-            if (self.kind == .light) {
-                if (world.getComponentMut(entity, components.LightComponent)) |light| light.intensity = 0;
-                continue;
-            }
-            const renderer = world.getComponentMut(entity, MeshRenderer) orelse continue;
             switch (self.kind) {
-                .light => unreachable,
-                .model => renderer.visible = false,
+                .light => if (world.getComponentMut(entity, components.LightComponent)) |light| {
+                    light.intensity = 0;
+                },
+                .model => if (world.getComponentMut(entity, MeshRenderer)) |renderer| {
+                    renderer.visible = false;
+                },
                 .material => {
+                    const renderer = world.getComponentMut(entity, MeshRenderer) orelse continue;
                     renderer.setMaterial(plain_color);
                     if (world.getComponentMut(entity, Material)) |worn| worn.* = .{};
                 },
+                .depth => if (world.getComponentMut(entity, Material)) |worn| {
+                    worn.depth = 0;
+                } else if (self.from_file) |worn| {
+                    if (std.mem.eql(u8, materialOf(world, entity), self.file)) world.setComponent(entity, Material, worn) catch return error.OutOfMemory;
+                },
+                // One of its own that is 0 throughout keeps it clean, also of
+                // what everything under its parent wears.
+                .wear => world.setComponent(entity, SurfaceWear, .{}) catch return error.OutOfMemory,
                 .texture => {
+                    const renderer = world.getComponentMut(entity, MeshRenderer) orelse continue;
                     if (world.getComponentMut(entity, Material)) |worn| {
                         withoutPictures(worn);
                     } else if (self.from_file) |worn| {
@@ -249,15 +304,29 @@ const Removal = struct {
                 if (world.getComponentMut(entity, Material)) |worn| worn.* = own;
             } else world.removeComponent(entity, Material);
         }
+        for (self.members[0..self.wears.len], self.wears) |entity, wear| {
+            if (wear) |own| {
+                if (world.getComponentMut(entity, SurfaceWear)) |worn| worn.* = own;
+            } else world.removeComponent(entity, SurfaceWear);
+        }
     }
 };
 
+/// The material `entity` names: its mesh's, or its ground's.
+fn materialOf(world: *const World, entity: Entity) []const u8 {
+    if (world.getComponent(entity, MeshRenderer)) |renderer| return renderer.getMaterial();
+    if (world.getComponent(entity, components.Terrain)) |ground| return ground.getMaterial();
+    return "";
+}
+
+/// The heights stay: with none there is no depth, and that is told by itself.
 fn withoutPictures(material: *Material) void {
     material.setBaseColorTexture("");
     material.setMetallicRoughnessTexture("");
-    material.setNormalTexture("");
+    if (material.depth <= 0 or material.height_texture_len != 0) material.setNormalTexture("");
     material.setOcclusionTexture("");
     material.setEmissiveTexture("");
+    material.setDetailNormalTexture("");
 }
 
 /// A material file as the renderer reads it, or null: it wears a plain one then.

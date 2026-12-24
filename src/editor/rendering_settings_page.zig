@@ -33,6 +33,12 @@ pub const Page = struct {
     tonemap: model.Tonemap = .aces,
     fxaa: bool = false,
     values: [numbers.len][64]u8 = @splat(@splat(0)),
+    /// The textures as they are saved, their defaults where nothing is. The
+    /// draft names them only when it says something else, so applying an effect
+    /// leaves them to the project and to who changed them meanwhile.
+    saved_textures: model.Textures = .{},
+    texture_budget: [16]u8 = @splat(0),
+    texture_streaming: bool = true,
     problem: []const u8 = "",
     problem_buffer: [120]u8 = @splat(0),
     read_ok: bool = false,
@@ -52,6 +58,7 @@ pub const Page = struct {
         };
         defer parsed.deinit();
         self.read(parsed.value);
+        self.saved_textures = parsed.value.textures orelse .{};
         self.read_ok = true;
     }
 
@@ -69,10 +76,36 @@ pub const Page = struct {
             self.values[index] = @splat(0);
             _ = std.fmt.bufPrint(&self.values[index], "{d}", .{value}) catch "";
         }
+        const textures = settings.textures orelse model.Textures{};
+        self.texture_streaming = textures.streaming;
+        self.texture_budget = @splat(0);
+        _ = std.fmt.bufPrint(&self.texture_budget, "{d}", .{textures.budget_mb}) catch "";
     }
 
     fn draft(self: *Page) error{InvalidDraft}!model.Settings {
-        if (!self.has_defaults) return .{};
+        const effects = if (self.has_defaults) try self.draftEffects() else null;
+        const textures = try self.draftTextures();
+        return .{ .post_process = effects, .textures = if (std.meta.eql(textures, self.saved_textures)) null else textures };
+    }
+
+    fn draftTextures(self: *Page) error{InvalidDraft}!model.Textures {
+        const typed = std.mem.trim(u8, std.mem.sliceTo(&self.texture_budget, 0), " \t");
+        // One too long to hold is out of range like any other.
+        const megabytes = std.fmt.parseInt(u32, typed, 10) catch |err| switch (err) {
+            error.Overflow => 0,
+            error.InvalidCharacter => return self.refuse(.texture_budget, "enter a whole number.", .{}),
+        };
+        const textures: model.Textures = .{ .budget_mb = megabytes, .streaming = self.texture_streaming };
+        textures.validate() catch return self.refuse(.texture_budget, "use 1 to {d}.", .{model.Textures.most_mb});
+        return textures;
+    }
+
+    fn refuse(self: *Page, setting: Setting, comptime why: []const u8, args: anytype) error{InvalidDraft} {
+        self.problem = std.fmt.bufPrint(&self.problem_buffer, "{s}: " ++ why, .{setting.info().name} ++ args) catch "Enter a valid number.";
+        return error.InvalidDraft;
+    }
+
+    fn draftEffects(self: *Page) error{InvalidDraft}!model.PostProcess {
         var post = self.base;
         post.enabled = self.enabled;
         post.tonemap = self.tonemap;
@@ -92,7 +125,7 @@ pub const Page = struct {
             self.problem = "Check effect values before applying.";
             return error.InvalidDraft;
         };
-        return .{ .post_process = post };
+        return post;
     }
 
     fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
@@ -155,6 +188,16 @@ pub const Page = struct {
                 self.number(&card, .film_grain, 10);
                 self.number(&card, .grain_seed, 11);
             }
+            {
+                var card = rows.card(@src(), 4, "Textures");
+                defer card.end();
+                {
+                    var line = card.row(@src(), .texture_budget, .{});
+                    defer line.end();
+                    _ = rows.fieldCell(@src(), 0xe00 + numbers.len, "rendering.texture_budget", &self.texture_budget, .{ .width = rows.number_width });
+                }
+                _ = card.toggle(@src(), .texture_streaming, "rendering.texture_streaming", &self.texture_streaming);
+            }
         }
         const footer = rows.footer(@src(), self.problem, "rendering.problem");
         defer footer.end();
@@ -175,3 +218,28 @@ pub const Page = struct {
         if (!std.mem.eql(u8, &before, &self.values[index])) self.has_defaults = true;
     }
 };
+
+test "what is typed for the textures' memory is a whole number of megabytes, or is said not to be" {
+    var page: Page = .{};
+    page.read(.{});
+    const typed = &page.texture_budget;
+    try std.testing.expectEqualStrings("2048", std.mem.sliceTo(typed, 0));
+    // As it is saved, it is not said again: the project keeps its own word.
+    try std.testing.expectEqual(null, (try page.draft()).textures);
+    for ([_][2][]const u8{
+        .{ "", "Texture memory (MB): enter a whole number." },
+        .{ "1.5", "Texture memory (MB): enter a whole number." },
+        .{ "lots", "Texture memory (MB): enter a whole number." },
+        .{ "0", "Texture memory (MB): use 1 to 1048576." },
+        .{ "1048577", "Texture memory (MB): use 1 to 1048576." },
+        .{ "99999999999", "Texture memory (MB): use 1 to 1048576." },
+    }) |case| {
+        typed.* = @splat(0);
+        @memcpy(typed[0..case[0].len], case[0]);
+        try std.testing.expectError(error.InvalidDraft, page.draft());
+        try std.testing.expectEqualStrings(case[1], page.problem);
+    }
+    typed.* = @splat(0);
+    @memcpy(typed[0..6], " 1024 ");
+    try std.testing.expectEqual(model.Textures{ .budget_mb = 1024 }, (try page.draft()).textures.?);
+}

@@ -40,7 +40,6 @@ const harness = @import("../harness/harness.zig");
 const event_bus = @import("../components/event_bus.zig");
 const action_ops = @import("../ops/action_ops.zig");
 const physics = @import("../physics/physics.zig");
-const components = @import("../components/mod.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const log = @import("../util/log.zig").scoped(.net);
 const procgen_ops = @import("../ops/procgen_ops.zig");
@@ -95,8 +94,8 @@ pub const StateSnapshot = struct {
     /// The state digest at capture (the frame's start), so a driver compares
     /// timelines without walking the world again.
     digest: u64,
-    /// How long every procedural world's edit log was: a dig on a frame
-    /// that is taken back is forgotten with it (docs/PROCGEN.md).
+    /// Every procedural world, and how long its edit log was: a dig on a frame that
+    /// is taken back is forgotten with it, and none from before (docs/PROCGEN.md).
     edit_marks: procgen_ops.EditMarks = .{},
     /// Every crowd's rows and clock (`Crowds.serialize`), or null when the
     /// scene has none.
@@ -126,7 +125,7 @@ pub const StateSnapshot = struct {
         var refusal_buffer: [refusal_len]u8 = undefined;
         if (physicsRefusal(session, &refusal_buffer) != null) return error.PhysicsInTheScene;
         if (session.pending_scene_count != 0) return error.SceneChangePending;
-        const simulation = simulationOf(session);
+        const simulation = session.physics;
         if (simulation != null and !simulation.?.canGoBack()) try begin(session);
         const self = try allocator.create(StateSnapshot);
         errdefer allocator.destroy(self);
@@ -143,13 +142,14 @@ pub const StateSnapshot = struct {
             .inputs = undefined,
             .lua = null,
             .digest = session.stateDigest(),
-            .edit_marks = procgen_ops.editMarks(session),
             .level = undefined,
             .words = undefined,
             .next_actions = session.actions.next,
             .cues_played = session.cues.played,
         };
         errdefer self.world.deinit(allocator);
+        self.edit_marks = try procgen_ops.editMarks(session, allocator);
+        errdefer self.edit_marks.deinit(session, allocator);
         self.level = try .of(allocator, session);
         errdefer self.level.deinit(allocator);
         self.words = try .of(allocator, session);
@@ -192,6 +192,7 @@ pub const StateSnapshot = struct {
     pub fn destroy(self: *StateSnapshot, session: *Session) void {
         const allocator = self.allocator;
         self.world.deinit(allocator);
+        self.edit_marks.deinit(session, allocator);
         self.level.deinit(allocator);
         self.words.deinit(allocator);
         if (self.lua) |*lua| {
@@ -234,7 +235,7 @@ pub const StateSnapshot = struct {
         if (self.simulation) |*saved| {
             const whole = if (session.physics) |simulation| simulation.goBack(&saved.world, &session.world) else false;
             if (session.kit) |*kit| if (saved.kit) |moment| kit.goBack(moment, whole);
-            try procgen_ops.rewindGround(session, &saved.ground);
+            try procgen_ops.rewindGround(session, &saved.ground, whole);
         }
         session.cloths.wentBack(&session.world);
         procgen_ops.originWentBack(session, origin);
@@ -285,19 +286,13 @@ pub const StateSnapshot = struct {
 /// eye from here on.
 pub fn begin(session: *Session) error{OutOfMemory}!void {
     session.cloths.for_show = true;
-    const simulation = simulationOf(session) orelse return;
+    const simulation = session.physics orelse return;
     simulation.startRewinding() catch |err| {
         if (err != error.OutOfMemory) log.err("net: the physics engine did not start again ({s})", .{@errorName(err)});
         return error.OutOfMemory;
     };
     session.procgen.bodies_stale = true;
     if (session.kit) |*kit| try kit.ropes.standIn(simulation.memory().?);
-}
-
-/// The simulation a save carries, or null: a scene on streamed ground has no
-/// bodies (`physicsRefusal`), and that ground is not the same everywhere.
-fn simulationOf(session: *Session) ?*physics.PhysicsWorld {
-    return if (streamedGround(session) == null) session.physics else null;
 }
 
 /// The match is over, and its saves are gone: a rule may read cloth again, and
@@ -318,29 +313,9 @@ pub const refusal_len = 240;
 /// `buffer`.
 pub fn physicsRefusal(session: *Session, buffer: []u8) ?[]const u8 {
     const simulation = session.physics orelse return null;
-    if (simulation.outgrown()) {
-        const megabytes = comptime std.math.divCeil(usize, physics.rewind_capacity, 1024 * 1024) catch unreachable;
-        return std.fmt.bufPrint(buffer, "the physics simulation outgrew the {d} MB a rollback match copies every tick: fewer bodies, or host with the state_sync model", .{megabytes}) catch buffer[0..0];
-    }
-    const world = &session.world;
-    if (world.entitiesWith(components.RigidBody).len + world.entitiesWith(components.CharacterBody).len == 0) return null;
-    const ground = streamedGround(session) orelse return null;
-    return std.fmt.bufPrint(buffer, "bodies stand on a {s}, whose ground each machine builds around its own camera: turn its collision off, or host with the state_sync model", .{ground}) catch buffer[0..0];
-}
-
-/// The component whose ground is built around each machine's own camera and
-/// is solid, if the scene has one.
-fn streamedGround(session: *const Session) ?[]const u8 {
-    const simulation = session.physics orelse return null;
-    if (simulation.engine() == .two_d) return null;
-    const world = &session.world;
-    inline for (.{ components.Planet, components.TerrainVolume }, .{ "Planet", "TerrainVolume" }) |Ground, name| {
-        for (world.entitiesWith(Ground)) |entity| {
-            const ground = world.getComponent(entity, Ground) orelse continue;
-            if (ground.collision) return name;
-        }
-    }
-    return null;
+    if (!simulation.outgrown()) return null;
+    const megabytes = comptime std.math.divCeil(usize, physics.rewind_capacity, 1024 * 1024) catch unreachable;
+    return std.fmt.bufPrint(buffer, "the physics simulation outgrew the {d} MB a rollback match copies every tick: fewer bodies, or host with the state_sync model", .{megabytes}) catch buffer[0..0];
 }
 
 /// The world digest of the live session, as the netcode compares them.
@@ -350,6 +325,7 @@ pub fn liveDigest(session: *Session) u64 {
 
 test {
     _ = @import("state_snapshot_tests.zig");
+    _ = @import("rollback_ground_tests.zig");
     _ = @import("rollback_level_tests.zig");
     _ = @import("rollback_tour_tests.zig");
 }

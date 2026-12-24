@@ -1,6 +1,6 @@
-//! What lights and marks the surfaces: decals projected onto the opaque depth,
-//! reflection probes captured and bound, 2D lights and `SpriteLighting`, and the
-//! scene's lights (docs/RENDERING.md -> "Decals", "Reflection probes"). Methods of `WorldRenderer`, re-declared there.
+//! What lights the surfaces: reflection probes captured and bound, 2D lights and
+//! `SpriteLighting`, and the scene's lights (docs/RENDERING.md -> "Reflection
+//! probes"). Methods of `WorldRenderer`, re-declared there.
 
 const std = @import("std");
 const wgpu = @import("wgpu");
@@ -14,9 +14,7 @@ const DirectionalLight = @import("../scene/light/directional.zig").DirectionalLi
 const PointLight = @import("../scene/light/point.zig").PointLight;
 const SpotLight = @import("../scene/light/spot.zig").SpotLight;
 const asset_cache = @import("../assets/cache.zig");
-const texture_mod = @import("../assets/texture.zig");
 const sprite_pipeline_mod = @import("sprite_pipeline.zig");
-const decal_pipeline_mod = @import("decal_pipeline.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
@@ -36,70 +34,6 @@ const WorldRenderer = world_renderer.WorldRenderer;
 const EntityCamera = world_camera.EntityCamera;
 const finite = world_camera.finite;
 
-/// One entry of the frame's decal list, before it is sorted into runs.
-const DecalEntry = struct {
-    instance: decal_pipeline_mod.DecalInstance,
-    order: i32,
-    bind_group: wgpu.WGPUBindGroup,
-    blend: decal_pipeline_mod.Blend,
-
-    fn lessThan(_: void, left: DecalEntry, right: DecalEntry) bool {
-        return left.order < right.order;
-    }
-};
-
-/// Every `Decal` the camera can see becomes one instance — its box is the
-/// entity's world matrix times `Decal.size` — sorted by `order` (stable,
-/// so equals keep the world's order) and grouped into runs that share a
-/// picture and a blend mode (docs/RENDERING.md → "Decals").
-pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World) !void {
-    const began = self.work.begin(world.entitiesWith(components.Decal).len != 0);
-    defer self.work.end(.decals, began);
-    self.decal_instances.clearRetainingCapacity();
-    self.decal_draws.clearRetainingCapacity();
-    const unit = culling.Box{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } };
-    var entries: std.ArrayList(DecalEntry) = .empty;
-    for (world.entitiesWith(components.Decal)) |entity| {
-        const decal = world.getComponent(entity, components.Decal) orelse continue;
-        const box = math.mul(math.scaling(decal.size[0], decal.size[1], decal.size[2]), self.world_matrices.worldOf(entity));
-        if (self.cull_view) |view| {
-            const reach = culling.transformBox(unit, box);
-            if (!view.intersects(reach) or self.occludedBox(reach)) {
-                self.cull_stats.decals +|= 1;
-                continue;
-            }
-        }
-        const path = decal.getTexture();
-        const texture = if (path.len > 0) self.assets.texture(path) else null;
-        const filter: texture_mod.Filter = if (texture != null) self.assets.filterFor(path) else .linear;
-        try entries.append(arena, .{
-            .instance = decal_pipeline_mod.DecalInstance.init(box, zm.inverse(box), decal.color, std.math.clamp(decal.normal_fade, 0.0, 1.0)),
-            .order = decal.order,
-            .bind_group = self.assets.materialGroup(.{ .base_color = texture }, filter),
-            .blend = switch (decal.blend) {
-                .alpha => .alpha,
-                .multiply => .multiply,
-            },
-        });
-    }
-    std.mem.sort(DecalEntry, entries.items, {}, DecalEntry.lessThan);
-    try self.decal_instances.ensureTotalCapacity(self.allocator, entries.items.len);
-    for (entries.items) |entry| {
-        const last = if (self.decal_draws.items.len > 0) &self.decal_draws.items[self.decal_draws.items.len - 1] else null;
-        if (last != null and last.?.material_bind_group == entry.bind_group and last.?.blend == entry.blend) {
-            last.?.instance_count += 1;
-        } else {
-            try self.decal_draws.append(self.allocator, .{
-                .instance_offset = @intCast(self.decal_instances.items.len),
-                .instance_count = 1,
-                .material_bind_group = entry.bind_group,
-                .blend = entry.blend,
-            });
-        }
-        self.decal_instances.appendAssumeCapacity(entry.instance);
-    }
-}
-
 /// Take every probe capture this frame needs (docs/RENDERING.md →
 /// "Reflection probes"): a probe seen for the first time, one that moved,
 /// changed resolution or intensity, and a `realtime` one every frame.
@@ -109,8 +43,14 @@ pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
 /// The error set is spelled out: this calls `renderWithSettings`, which
 /// calls this, and two inferred error sets cannot depend on each other.
 pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, settings: rendering_settings.Settings) error{OutOfMemory}!void {
+    const environment = components.environment_mod.active(world);
+    const bounces = if (environment) |component| component.bounced_light != .off else false;
+    self.still_probes_shown = self.readback and bounces;
+    // They go with the light they were taken in.
+    if (self.bounced.still == null and self.bounced.film == null and self.still_probes.count() > 0) reflection_probes.dropCaptures(&self.still_probes, self.allocator);
+    const captures = if (self.still_probes_shown) &self.still_probes else &self.probes;
     const entities = world.entitiesWith(components.ReflectionProbe);
-    if (entities.len == 0 and self.probes.count() == 0) return;
+    if (entities.len == 0 and captures.count() == 0) return;
     const probing = self.work.beginWhole(entities.len != 0);
     defer self.work.endWhole(.probes, probing);
     self.frame_index +%= 1;
@@ -121,17 +61,19 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
     var yaw_sin: f32 = 0;
     // Under the full sky a probe is taken again each degree the sun moves.
     var sky_step: u32 = 0;
-    if (components.environment_mod.active(world)) |environment| {
-        if (environment.sky == .atmosphere and environment.atmosphere_model == .full) sky_step = sky_model.probeStep(environment);
+    var from_photo = false;
+    if (environment) |component| {
+        from_photo = component.sky == .hdri;
+        if (component.sky == .atmosphere and component.atmosphere_model == .full) sky_step = sky_model.probeStep(component);
         const sh: [9][3]f32 = @splat(.{ 0, 0, 0 });
-        const packed_env = env_uniforms.pack(environment, &sh, environment_maps_mod.max_lod, self.environment_maps.hdri_ready);
+        const packed_env = env_uniforms.pack(component, &sh, environment_maps_mod.max_lod, self.environment_maps.hdri_ready);
         yaw_cos = packed_env.rotation[0];
         yaw_sin = packed_env.rotation[1];
     }
     for (entities) |entity| {
         const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
         const resolution = std.math.clamp(probe.resolution, 16, 512);
-        var slot = try self.probes.getOrPut(self.allocator, entity);
+        var slot = try captures.getOrPut(self.allocator, entity);
         if (slot.found_existing and slot.value_ptr.resolution != resolution) {
             slot.value_ptr.deinit();
             slot.found_existing = false;
@@ -151,23 +93,36 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         }
         key[16] = @bitCast(yaw_cos);
         key[17] = sky_step;
-        const stale = if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
-        if (!stale and !probe.realtime) {
+        // Something it was taken without is there now. A picture that is read
+        // back waits for it.
+        const richer = capture.without != .nothing and (self.readback or @backingInt(comingTo(self, from_photo)) < @backingInt(capture.without));
+        const stale = richer or if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
+        const relit = !stale and self.bounced.relights(capture.light, model[3], bounces);
+        if (!stale and !relit and !probe.realtime) {
             // The sun came back while a capture was on its way: its faces are
             // of another moment, and the next capture begins with its first.
             capture.next_face = 0;
             continue;
         }
+        // Its first waits for what is being made: until then it is the sky.
+        const builder = &self.pipeline.builder;
+        if (capture.captured_key == null and builder.busy()) continue;
         const eye = math.vec3(model[3][0], model[3][1], model[3][2]);
         const lost = gpu_errors.droppedSubmits();
-        // A sky that moved on is no reason to wait for: a window takes one
-        // face a frame, and shows the old capture until the last is there.
-        // Not when the sun jumped: that light is of another time of day.
-        const only_sky = if (capture.captured_key) |last| std.mem.eql(u32, last[0..17], key[0..17]) else false;
-        const one_face = only_sky and !self.sun_jumped and !probe.realtime and !self.readback and self.assets.loading == .background;
+        // A sky that moved on is no reason to wait for, nor is a texture that
+        // came, nor light that came to rest: a window takes one face a frame, and
+        // shows the old capture until the last is there. Not when the sun jumped:
+        // that light is of another time of day.
+        const only_light = if (capture.captured_key) |last| std.mem.eql(u32, last[0..17], key[0..17]) else false;
+        const one_face = only_light and !self.sun_jumped and !probe.realtime and !self.readback and self.assets.loading == .background;
         const first = if (one_face) capture.next_face else 0;
         const last_face = if (one_face) first else reflection_probes.faces.len - 1;
-        if (first == 0) capture.coming_key = key;
+        if (first == 0) {
+            capture.coming_key = key;
+            capture.coming_light = self.bounced.lightAt(model[3], bounces);
+            capture.coming_lacked = builder.lacked;
+            capture.coming_without = comingTo(self, from_photo);
+        }
         for (first..last_face + 1) |index| {
             const face = reflection_probes.faces[index];
             const face_camera = EntityCamera{
@@ -194,9 +149,18 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
             }
             capture.next_face = (last_face + 1) % reflection_probes.faces.len;
             if (capture.next_face != 0) continue;
+            capture.sees = if (probe.realtime) self.texture_view else null;
             self.probe_prefilter.run(capture, yaw_cos, yaw_sin);
-            // Not when a GPU error dropped one of its pictures: it is taken again.
-            if (gpu_errors.droppedSubmits() == lost) capture.captured_key = capture.coming_key;
+            // One that something is missing from is taken again, and one of whose
+            // pictures a GPU error dropped.
+            if (builder.lacked == capture.coming_lacked and gpu_errors.droppedSubmits() == lost) {
+                capture.captured_key = capture.coming_key;
+                capture.light = capture.coming_light;
+                // Its first face may have been drawn without what came for the
+                // last, and what they draw is asked for as it is drawn.
+                const now = comingTo(self, from_photo);
+                capture.without = if (self.readback) .nothing else if (@backingInt(now) > @backingInt(capture.coming_without)) now else capture.coming_without;
+            }
             capture.captures +|= 1;
             self.probe_captures_total +|= 1;
         }
@@ -205,7 +169,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
     var stale_entities: [16]Entity = undefined;
     while (true) {
         var count: usize = 0;
-        var iterator = self.probes.iterator();
+        var iterator = captures.iterator();
         while (iterator.next()) |entry| {
             if (entry.value_ptr.seen == seen_mark) continue;
             stale_entities[count] = entry.key_ptr.*;
@@ -214,7 +178,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         }
         if (count == 0) break;
         for (stale_entities[0..count]) |entity| {
-            if (self.probes.fetchRemove(entity)) |removed| {
+            if (captures.fetchRemove(entity)) |removed| {
                 var capture = removed.value;
                 capture.deinit();
             }
@@ -222,13 +186,26 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
     }
 }
 
+/// The captures this picture shows. Where light bounces, a still has its own:
+/// they show the light around its camera, and a window's camera is elsewhere.
+pub fn shownCaptures(self: *const WorldRenderer) *const reflection_probes.Captures {
+    return if (self.still_probes_shown) &self.still_probes else &self.probes;
+}
+
+/// What a capture taken now is without: the sky's photo is built beside the
+/// frames too.
+fn comingTo(self: *const WorldRenderer, from_photo: bool) asset_cache.Coming {
+    return if (from_photo and self.environment_maps.isPending()) .files else self.assets.coming();
+}
+
 /// Write every captured probe's `EnvUniforms` for this frame and make
 /// sure its group 0 names the scene's current buffers and maps.
 pub fn prepareProbeGroups(self: *WorldRenderer, scene: ?*const env_uniforms.EnvUniforms) !void {
-    if (self.probes.count() == 0) return;
+    const captures = self.shownCaptures();
+    if (captures.count() == 0) return;
     // Without an Environment the scene binds no BRDF table; a probe needs one.
     const brdf = if (scene != null) self.pipeline.env_views[2] else try self.environment_maps.brdfLutView();
-    var iterator = self.probes.valueIterator();
+    var iterator = captures.valueIterator();
     while (iterator.next()) |capture| {
         if (capture.captured_key == null) continue;
         const uniforms = reflection_probes.probeUniforms(scene, capture.intensity, environment_maps_mod.max_lod);
@@ -242,22 +219,31 @@ pub fn prepareProbeGroups(self: *WorldRenderer, scene: ?*const env_uniforms.EnvU
     }
 }
 
-/// The group 0 of the smallest captured probe whose box holds `model`'s
-/// origin, or null (the scene's) — and always null while capturing, so a
-/// probe never sees its own reflection.
+/// The group 0 of the probe `model` stands in (`probeAt`), or null (the scene's).
 pub fn probeGroupFor(self: *const WorldRenderer, model: Mat) ?wgpu.WGPUBindGroup {
+    return if (probeAt(self, model)) |probe| probe.group else null;
+}
+
+/// A captured probe and its group 0.
+pub const Probe = struct { entity: Entity, group: wgpu.WGPUBindGroup };
+
+/// The smallest captured probe whose box holds `model`'s origin — and none
+/// while capturing, so a probe never sees its own reflection.
+pub fn probeAt(self: *const WorldRenderer, model: Mat) ?Probe {
     if (self.capturing) return null;
-    const capture = self.probes.getPtr(self.probeFor(model) orelse return null) orelse return null;
-    return capture.scene_group;
+    const entity = self.probeFor(model) orelse return null;
+    const capture = self.shownCaptures().getPtr(entity) orelse return null;
+    return if (capture.scene_group) |group| .{ .entity = entity, .group = group } else null;
 }
 
 /// The smallest captured probe whose box holds `model`'s origin.
 pub fn probeFor(self: *const WorldRenderer, model: Mat) ?Entity {
-    if (self.probes.count() == 0) return null;
+    const captures = self.shownCaptures();
+    if (captures.count() == 0) return null;
     const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
     var best: ?Entity = null;
     var volume: f32 = undefined;
-    var iterator = self.probes.iterator();
+    var iterator = captures.iterator();
     while (iterator.next()) |entry| {
         const capture = entry.value_ptr;
         if (capture.captured_key == null or !capture.contains(origin)) continue;

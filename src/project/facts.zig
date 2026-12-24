@@ -94,7 +94,7 @@ fn rows(comptime keys: features.Keys) []const Fact {
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
             // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
             .answer = "Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.",
-            .also = "free price prices priced pay paid paying buy bought cost costs much cheap expensive subscription subscribe trial open source mit tokens credits card ads who made makes maker creator company behind",
+            .also = "free price prices priced pay paid paying buy bought cost costs much cheap expensive subscription subscribe trial open source mit licence tokens credits card ads who made makes maker creator company behind",
         },
         .{
             .key = "sell",

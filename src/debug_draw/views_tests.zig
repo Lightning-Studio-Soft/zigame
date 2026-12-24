@@ -150,6 +150,20 @@ test "views: textures says which is finer than the picture shows, or too small f
         views.advice.too_coarse,
         picture(.textures, &.{ .{ 0.1, 600 }, .{ 9, 400 } }),
     );
+    // The budget comes first, though much of it is only soft by that.
+    var short = picture(.textures, &.{ .{ 0.1, 100 }, .{ 0.7, 400 }, .{ 1.5, 300 }, .{ 9, 200 } });
+    try expectSays("Textures at least four times finer than the picture shows cover 20% of what is drawn.", views.advice.too_fine, short);
+    short.no_room = true;
+    try expectSays("The textures' budget has no room for all this picture shows: 50% of what is drawn is soft or blurred.", views.advice.no_room, short);
+    // Not all of it: a picture that is small in its file is blue with any budget.
+    try testing.expectStringStartsWith(views.advice.no_room, "Some of what is blue ");
+    // Where nothing on the screen lacks for it, it is no matter.
+    short = picture(.textures, &.{ .{ 1.5, 700 }, .{ 9, 300 } });
+    short.no_room = true;
+    try expectSays("Textures at least four times finer than the picture shows cover 30% of what is drawn.", views.advice.too_fine, short);
+    short = picture(.textures, &.{ .{ 0.7, 20 }, .{ 1.5, 980 } });
+    short.no_room = true;
+    try expectSays("The textures' budget has no room for all this picture shows: 2% of what is drawn is soft or blurred.", "", short);
     // A little of either is told, and nothing has to be done.
     try expectSays("Textures too small for where they are seen from cover 2% of what is drawn: it is blurred there.", "", picture(.textures, &.{ .{ 0.1, 20 }, .{ 1, 980 } }));
 }
@@ -185,20 +199,22 @@ test "views: a share is told so that a little is not nothing" {
 }
 
 test "views: each says what it shows in a sentence, and knows every advice its pictures can lead to" {
-    try testing.expectEqual(0, View.none.advices().len);
+    try testing.expectEqual(0, View.none.advices(false).len);
     for (View.all) |view| {
         try testing.expect(std.mem.startsWith(u8, view.shows(), "Shows ") and std.mem.endsWith(u8, view.shows(), "."));
-        try testing.expect(view.advices().len > 0);
-        for (view.steps()) |step| {
-            const next = picture(view, &.{.{ step.from, 1000 }}).next();
+        for (view.steps()) |step| for ([_]bool{ false, true }) |no_room| {
+            try testing.expect(view.advices(no_room).len > 0);
+            var seen = picture(view, &.{.{ step.from, 1000 }});
+            seen.no_room = no_room;
+            const next = seen.next();
             if (next.len == 0) continue;
-            for (view.advices()) |advice| {
+            for (view.advices(no_room)) |advice| {
                 if (std.mem.eql(u8, advice, next)) break;
             } else {
                 std.debug.print("the {t} view's page does not have: {s}\n", .{ view, next });
                 return error.NotOnThePage;
             }
-        }
+        };
     }
 }
 

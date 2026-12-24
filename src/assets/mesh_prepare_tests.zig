@@ -174,7 +174,7 @@ test "mesh_prepare: running out of memory anywhere gives everything back" {
 test "mesh_prepare: a primitive has the per-vertex arrays this file knows" {
     // A new field on `Primitive` fails here: when it holds one entry per
     // vertex, add it to `eachStream`, `shorten` and `wearStreams`.
-    const known = [_][]const u8{ "name", "mesh", "transform", "material", "skin", "skin_vertices", "colors", "node", "morph", "levels", "uvs1", "second_uv", "variants", "pose_bounds" };
+    const known = [_][]const u8{ "name", "mesh", "transform", "material", "skin", "skin_vertices", "colors", "node", "morph", "levels", "uvs1", "second_uv", "variants", "uv_density", "pose_bounds" };
     const actual = std.meta.fieldNames(gltf.Primitive);
     for (actual) |name| {
         for (known) |one| {

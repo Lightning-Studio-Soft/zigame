@@ -168,6 +168,32 @@ fn expectWhole(fixture: *Fixture, scale: f32) !void {
     try perf_fixture.expectPageLook(&dump, scale, .{ .all_shown = false });
 }
 
+test "what the textures view advises goes by whether their budget has room for what is seen" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        // Nothing draws the world here, so what the session was told stands.
+        const fixture = Fixture.open(scale, false) catch |err| return if (err == error.NoGpu) error.SkipZigTest else err;
+        defer fixture.deinit();
+        try fixture.clickTag(preview_pane.Tool.perf.tagName().?);
+        try fixture.clickTag(perf_overlay.Page.views.tagName());
+        try fixture.clickTag(views_page.buttonTag(.textures));
+        for ([_]bool{ false, true }) |no_room| {
+            errdefer std.debug.print("@{d}: without room {}\n", .{ scale, no_room });
+            fixture.session.noteRender(.{ .textures = .{ .streaming = true, .streamed = 1, .short_bytes = if (no_room) 4096 else 0 } });
+            try fixture.hoverPicture();
+            try fixture.settle(8);
+            var dump = try fixture.capture();
+            defer dump.deinit();
+            for ([_][]const u8{ views.advice.too_fine, views.advice.too_coarse, views.advice.no_room }, [_]bool{ true, !no_room, no_room }) |advice, wanted| {
+                const words = try std.mem.replaceOwned(u8, allocator, advice, "`", "");
+                defer allocator.free(words);
+                errdefer std.debug.print("{s}\n", .{words});
+                try expectEqual(wanted, perf_fixture.isSeen(&dump, words));
+            }
+            try perf_fixture.expectPageLook(&dump, scale, .{ .paragraphs = &.{ views_page.shows_tag, views_page.advice_tag } });
+        }
+    }
+}
+
 test "the Views page measures clean at 1.0 and 1.75, whatever it shows" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         const fixture = try openShell(scale);

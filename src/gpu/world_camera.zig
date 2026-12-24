@@ -163,13 +163,18 @@ pub fn activePostParams(world: *const World, time: f32) ?post_pipeline_mod.Param
 /// A camera component overrides the whole project fallback, even when disabled.
 /// Without a camera component (or an active camera), use the saved defaults.
 pub fn activePostParamsWithSettings(world: *const World, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
-    var params = postParams(world, time, settings) orelse return null;
+    return postParamsOf(world, activeCameraEntity(world), time, settings);
+}
+
+/// The same when `camera` is the active one.
+pub fn postParamsOf(world: *const World, camera: ?Entity, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
+    var params = postParams(world, camera, time, settings) orelse return null;
     params.impact_share = std.math.clamp(finite(world.viewer.flash, 1), 0, 1);
     return params;
 }
 
-fn postParams(world: *const World, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
-    if (activeCameraEntity(world)) |entity| {
+fn postParams(world: *const World, camera: ?Entity, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
+    if (camera) |entity| {
         if (world.getComponent(entity, components.PostProcess)) |post| return cameraPostParams(post, time);
     }
     const defaults = settings.post_process orelse return null;

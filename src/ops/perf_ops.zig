@@ -253,6 +253,7 @@ pub fn getPerf(session: *const Session, allocator: Allocator) api.Error!api.Perf
         .crowd_cards = session.render_stats.crowd_cards,
         .crowd_culled = session.render_stats.crowd_culled,
         .crowd_occluded = session.render_stats.crowd_occluded,
+        .textures = session.render_stats.textures,
     };
 }
 

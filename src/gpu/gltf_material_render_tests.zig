@@ -12,6 +12,7 @@ const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -38,6 +39,7 @@ pub const Stage = struct {
     backdrop: bool = false,
     /// `MeshRenderer.variant`.
     variant: []const u8 = "",
+    settings: rendering_settings.Settings = .{},
     models: u32 = 0,
 
     pub fn init(self: *Stage) !void {
@@ -92,7 +94,7 @@ pub const Stage = struct {
             try world.setComponent(wall, Material, .{ .base_color = color, .unlit = true });
         };
         const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 0, 3), math.vec3(0, 0, 0));
-        return .{ .pixels = try headless.renderToPixels(allocator, &self.renderer, self.device.instance, &world, camera.camera(), size, size, 0, null) };
+        return .{ .pixels = try headless.renderToPixelsWithSettings(allocator, &self.renderer, self.device.instance, &world, camera.camera(), size, size, 0, null, self.settings) };
     }
 };
 

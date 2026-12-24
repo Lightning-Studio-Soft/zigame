@@ -446,17 +446,18 @@ injectors do not count their presses down a second time: an injected `press` of 
 is still three real ticks long. A controller feels a rumble once, for as long as it was asked for.
 
 **The simulation goes back too**, in 3D and in 2D: bodies, contacts, joints, characters,
-vehicles, ropes, and the noise or height-map ground that stands in it, all of it to the bit
-(docs/PHYSICS.md → "Going back a few ticks"). At the match's first tick every machine makes its
+vehicles, ropes, and the ground that stands in it, all of it to the bit
+(docs/PHYSICS.md → "Going back a few ticks"). Ground that can be dug is in it as well: a dig that a
+wrong guess made is filled again, the rocks on it are back, and what slept there sleeps, wherever
+each machine's camera looks. At the match's first tick every machine makes its
 simulation new, its bodies at rest where their `Transform`s say, whatever the game did before. A
 scene in which no body has stood yet copies nothing. Every template and example plays a rollback
 match as it is: a simulated minute each at 60 ms ± 20 with 5 % loss, about 340 rollbacks and 1,370
 ticks run again a peer, in sync.
 
-Two things cannot be put back, and are refused with a sentence, in `net_simulate`'s answer or as an
-error in the log and in `net_status`'s `note` when a live match comes to one: bodies on a `Planet`
-or a `TerrainVolume` with `collision` (each machine builds that ground around its own camera), and
-a simulation larger than 64 MB. State sync runs both.
+One thing cannot be put back: a simulation larger than 64 MB. It is refused with a sentence, in
+`net_simulate`'s answer or as an error in the log and in `net_status`'s `note` when a live match
+comes to it. State sync runs it.
 
 **A `Cloth` stays where its machine has it**: it is for the eye. No save has it, no digest counts
 it, and a tick that is run again does not move it. So a rule may push a garment about, and a rule
@@ -1631,9 +1632,10 @@ A menu that a person opens needs none of this: it stops nobody else.
 
 A `Planet`'s world is its seed plus an ordered edit log (docs/PROCGEN.md), so it rides the
 same models: in lockstep and rollback a script's `zigame.planet.dig` happens on every peer on
-the same tick from the same inputs, and a rollback save records every world's edit-log length
-and a restore forgets the edits since (`procgen_ops.editMarks` / `rewindEdits`), so a dig on a
-mispredicted frame is taken back with it — Seedworld holds in sync under `net_simulate` at
+the same tick from the same inputs, and a rollback save holds every world and how long its edit
+log was. A restore puts those worlds back, whatever the guess had put in their place, and forgets
+the edits since (`procgen_ops.editMarks` / `rewindEdits`), so a dig on a mispredicted frame is
+taken back with it and none from before is lost — Seedworld holds in sync under `net_simulate` at
 100 ms with 2 % loss in both models, and two `zigame net` processes on loopback print the same
 digest every 300 ticks. For what the input model cannot carry — a person's or the agent's edit
 on one machine, a late joiner, a server-authoritative game — `procgen/edit_sync.zig` is the
@@ -1822,8 +1824,6 @@ image):
 - WebRTC data channels for a page (unordered, so a lost datagram does not hold up the next);
   `wss://` on the native listener itself (today a TLS proxy in front of it); a page hosting a
   match (a browser cannot listen);
-- a rollback match on ground that streams around the camera (a `Planet` or a `TerrainVolume` that
-  bodies stand on): it is refused, state sync runs it;
 - a `FloatingOrigin` in state sync: the host and each client move their own and tell nobody, so
   far from zero a client sees the host's things whole cells from where they are. Turn its `enabled`
   off there. In lockstep and rollback it moves in the same tick on every machine;

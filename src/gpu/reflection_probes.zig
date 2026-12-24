@@ -23,6 +23,9 @@ const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
+const Entity = @import("../ecs/world.zig").Entity;
+const asset_cache = @import("../assets/cache.zig");
+const texture_need = @import("../assets/texture_need.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const ibl = @import("../environment/ibl.zig");
 
@@ -30,6 +33,18 @@ const ibl = @import("../environment/ibl.zig");
 pub const level_count: u32 = ibl.level_count;
 /// The panorama's format, the sky's (`environment_maps.map_format`).
 pub const panorama_format = wgpu.WGPUTextureFormat_RGBA16Float;
+/// How well the bounced light somewhere was known at some time.
+pub const Light = struct {
+    /// Light bounced at all.
+    bounced: bool = false,
+    /// How often it had come to rest by then (`BouncedLight.settled`).
+    settled: u32 = 0,
+    /// The camera was near, and the light probes around it had learned.
+    near: bool = false,
+    /// It was the light of a picture that is measured, which has its own.
+    measured: bool = false,
+};
+
 /// The captured faces' format: what every LDR render writes.
 pub const face_format = wgpu.WGPUTextureFormat_RGBA8Unorm;
 /// GGX samples per panorama texel above mip 0.
@@ -174,6 +189,16 @@ pub const Prefilter = struct {
     }
 };
 
+/// The captures of a world's probes, by the probe's entity.
+pub const Captures = std.AutoHashMapUnmanaged(Entity, Capture);
+
+/// Give back every one of `captures`.
+pub fn dropCaptures(captures: *Captures, allocator: std.mem.Allocator) void {
+    var each = captures.valueIterator();
+    while (each.next()) |capture| capture.deinit();
+    captures.clearAndFree(allocator);
+}
+
 /// One probe's GPU state: its cube, its panorama, its `EnvUniforms` and the
 /// group-0 variant a draw inside its box binds.
 pub const Capture = struct {
@@ -199,10 +224,22 @@ pub const Capture = struct {
     /// What the capture shows (the probe's world matrix and resolution, bit
     /// for bit); a change recaptures.
     captured_key: ?[18]u32 = null,
-    /// The capture on its way, one face a frame: the next face to draw, and
-    /// what it will show.
+    /// The bounced light it was captured in.
+    light: Light = .{},
+    /// What was still on its way when it was taken: it is taken again once that
+    /// is there.
+    without: asset_cache.Coming = .nothing,
+    /// How its pictures were last taken, for one that takes them every frame:
+    /// which levels of their textures they need (`world_textures.askRow`).
+    sees: ?texture_need.View = null,
+    /// The capture on its way, one face a frame: the next face to draw, what it
+    /// will show and in which light, how much had been missing from a picture
+    /// (`Builder.lacked`) when it began, and what was on its way then.
     next_face: usize = 0,
     coming_key: [18]u32 = @splat(0),
+    coming_light: Light = .{},
+    coming_lacked: u64 = 0,
+    coming_without: asset_cache.Coming = .nothing,
     /// Captures taken, ever — what a test reads.
     captures: u32 = 0,
     /// The box a draw must stand in: its inverse (world → box, a unit cube
@@ -327,6 +364,8 @@ pub fn probeUniforms(scene: ?*const env_uniforms.EnvUniforms, intensity: f32, ma
     if (scene) |uniforms| {
         var out = uniforms.*;
         out.rotation[2] = intensity;
+        // What it shows is what is there, not the open sky.
+        out.probe_flags[0] = 1;
         // Its picture has the clouds already.
         out.clouds_under = @splat(0);
         return out;

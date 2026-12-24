@@ -231,12 +231,12 @@ test "behaviour ground_made_anew: ground whose seed a script changes looks and h
 
         // In the stopped game an edit makes the ground anew, whatever is turned on.
         try ops.setPlayState(.stopped);
-        _ = session.pump();
+        session.flushProcgen(null);
         const stopped = try render(&renderer, &session.world);
         defer allocator.free(stopped);
         try reference_picture.expectSame(before.pixels, stopped);
         try ops.setComponent(.{ .entity = ground, .component = "TerrainVolume", .fields_json = "{\"seed\":9}" });
-        _ = session.pump();
+        session.flushProcgen(null);
         const edited = try render(&renderer, &session.world);
         defer allocator.free(edited);
         try ops.setPlayState(.playing);

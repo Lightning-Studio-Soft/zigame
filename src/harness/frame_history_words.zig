@@ -274,6 +274,7 @@ pub fn hitchNext(arena: Allocator, hitch: *const Hitch, around: Around) Text {
             return print(arena, "{s}pread what {s} did in that frame over several, or do it before it is needed.", .{ first, hitch.script_path.slice() });
         }
         if (unsure) return "Ask for a run (`zigame perf`, `get_perf` with `frames`): it plays such a frame again, and only the game's own is slow there too.";
+        if (hitch.part == .loading and !hitch.on_gpu) return words.loading_ahead;
         if (around.in_run) return print(arena, "Open that frame: the same run with `frame` {d} says what each system took of it.", .{hitch.number});
         return "Ask for a run of it (`frames` or `replay`): it says what each system and each pass of the picture did.";
     }

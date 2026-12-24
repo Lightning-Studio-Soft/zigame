@@ -131,7 +131,8 @@ fn scrollMenuTo(harness: *harness_mod.Harness, body: *Body, wanted: []const u8, 
     // showcase phases' components). Keep wheeling until the entry stops
     // moving — the menu is at its end — once it is on screen.
     var last_y: ?f32 = null;
-    for (0..80) |_| {
+    // A turn of the wheel can be less than one entry, so how many turns there are goes by the list.
+    for (0..entries * 4) |_| {
         try harness.open();
         body.draw();
         const found = dvui.tagGet(wanted);

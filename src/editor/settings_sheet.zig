@@ -631,6 +631,7 @@ test {
     _ = @import("sheet_fit_tests.zig");
     _ = @import("sheet_blur_scan_tests.zig");
     _ = snap_page_mod;
+    _ = @import("rendering_settings_page.zig");
     // Project details: what a game keeps from an older zigame.
     _ = kept_group;
     _ = @import("signing_settings_page.zig");

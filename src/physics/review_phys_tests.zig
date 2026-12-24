@@ -222,8 +222,9 @@ test "review_phys_p3: a NaN or infinite sphere radius never builds a Jolt sphere
     const origin = [3]f32{ 0, 0, 0 };
     const dir = [3]f32{ 1, 0, 0 };
     var hit = jolt_glue.QueryHit{};
-    const glue_cast_nan = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, nan, &dir, 5, null, null, &hit);
-    const glue_cast_inf = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, 0.5, &dir, inf, null, null, &hit);
+    var left: f32 = 0;
+    const glue_cast_nan = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, nan, &dir, 5, null, null, &hit, &left);
+    const glue_cast_inf = jolt_glue.JPC_ZG_Query_SphereCast(system, &origin, 0.5, &dir, inf, null, null, &hit, &left);
     var ids: [8]u32 = undefined;
     const glue_overlap_nan = jolt_glue.JPC_ZG_Query_OverlapSphere(system, &origin, nan, null, null, &ids, ids.len);
     const glue_overlap_inf = jolt_glue.JPC_ZG_Query_OverlapSphere(system, &origin, inf, null, null, &ids, ids.len);

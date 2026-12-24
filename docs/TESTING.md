@@ -1002,8 +1002,12 @@ of the budget or more, its next step is there too, for a slower computer than th
 - **What the processor makes for a picture beside its models** has a time of its own as well
   (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
   of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
-  and the pictures a `ReflectionProbe` takes. The report says whose the most of it is and which field to set. What
-  is left is told as "the rest of the picture", its models and its lights, and which of them was not measured.
+  the pictures a `ReflectionProbe` takes, what the rays of `bounced_light` have to know of what moved, and the
+  textures and models that are brought in from the disk. The report says whose the most of it is and which field
+  to set. What is left is told as "the rest of the picture", its models and its lights, and which of them was not
+  measured.
+- **Textures that come and go** are told with the reason: "the scene asks for 800 MB of textures and their budget
+  is 512 MB, so they come and go", and the next step names `rendering.textures.budget_mb` with what it is now.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
   light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
   Shadow maps are kept from frame to frame (docs/RENDERING.md → "Kept shadow maps"): a light whose map
@@ -1012,6 +1016,9 @@ of the budget or more, its next step is there too, for a slower computer than th
   With `Environment.shadow_lights` many lamps' shadows are one pass, `lamp_shadows`, told by itself.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
   `Terrain`, a `Water`, a `Cloth`, a `Crowd`, and what grows without being an entity.
+- **The `Decal`s** share the pass that draws them by the pixels their boxes cover, a lit one's counted four
+  times, which is an estimate and says `about`. What a lit one or one with `only_parent` has drawn a second
+  time, to know what it lies on, is a pass and a sentence of its own, with how many triangles that is.
 - **How many pixels the scene has.** With a `rendering.resolution` it has a size of its own (docs/RENDERING.md →
   "Render scale"): `GPU 3.5 ms a frame (2560 x 1440, the scene at 1280 x 720)`. What a model or a pass shades is held
   against that one, what goes by the window against the window's, and the passes that make the whole picture out
@@ -1029,12 +1036,23 @@ of the budget or more, its next step is there too, for a slower computer than th
   made and its files read. So the first pictures are in no mean, and nor is one that took 1.75 times
   as long as the middle one and 4 ms longer (`harness/steady.zig`): it is told as a stutter ("The
   last ten minutes").
-- **With and without:** a model, a material, a texture or a lamp's light has no pass of its own. The
-  report draws the slowest moment with it and without it, in turns, and compares the quickest of each
-  (`ops/frame_trial.zig`): another program on the graphics card only ever makes a picture slower. It
-  goes on until the two quickest of each agree within 2%, for two seconds at most, so a busy card is
-  asked more often and not answered worse. A difference smaller than two such pictures are apart
-  counts for nothing. The world is as it was afterwards.
+- **With and without:** a model, a material, a texture, the `depth` in a surface, a `SurfaceWear` or a lamp's
+  light has no pass of its own. The report draws the slowest moment with it and without it, in turns, and
+  compares the quickest of each (`ops/frame_trial.zig`): another program on the graphics card only ever makes a
+  picture slower. It goes on until the two quickest of each agree within 2%, for two seconds at most, so a busy
+  card is asked more often and not answered worse. The picture with everything is drawn the most often, between
+  the others: all of them are held against it. A difference smaller than two such pictures are apart
+  counts for nothing. What is told by another name is not counted for a model, though it changes with it: the
+  shadows it casts are the lights', and the decals on it, what is drawn again under them, particles and
+  effects have a time of their own. Nor is a light held to what takes as long in the dark: what lies under the
+  decals, how things move, an effect. The rays of `bounced_light` are left out of every picture: it learns the
+  most right after something was taken away. The world is as it was afterwards.
+- **The depth in a surface and what wears it** are each tried by themselves: where both are dear, each is told
+  by itself, and a texture is taken off with the depth left in, so its time holds none of the depth's. A
+  `Terrain` is in every picture; what is tried of it is these two. As a game plays nothing is taken away: there
+  the next step for a surface that has either is to ask for a run, which says how much of its time that is.
+- **Measuring changes nothing of what it measures:** a timed frame draws the same picture as any other, keeps as
+  many of its draws and asks for the same levels of its textures (`gpu/measured_kept_tests.zig`).
 - What was not measured either way is a share (of the pixels and the triangles) and says `about`. What the
   graphics card drew beside everything that has a row is told as that, and given to nobody.
 - **Where it is not known who takes the time, the report says so.** It says what was measured, that the cause was
@@ -1076,8 +1094,10 @@ read, the hooks are off, and no test picture is drawn. What is made for a pictur
 editor and in the game's window, and only where the scene has any of it: two looks at the clock for
 each kind, and for each model that is posed.
 
-**The proof** is three games slowed on purpose, for one reason each: a script, a light and a
-texture. `ops/frame_report_ops_tests.zig` has them on a graphics card whose times are exact, and
+**The proof** is games slowed on purpose, for one reason each: a script, a light, a texture, the depth in
+a surface, what wears it, decals, and what is drawn a second time under them.
+`ops/frame_report_ops_tests.zig` and `ops/culprit_surface_tests.zig` have them on a graphics card whose
+times are exact, with textures there is no room for as well, and
 `gpu/frame_report_scene_tests.zig` on the real one. The report names the culprit first each time. And
 every template, asked once right after its start, keeps its budget (`frame_report_template_tests.zig`,
 in both folders).
@@ -1219,12 +1239,13 @@ By file:
 | | |
 | --- | --- |
 | a texture or a model | its size on the graphics card by its file, whether it is compressed, and how large it is in the picture: one drawn 200 pixels tall needs no 4096. A run says how tall it was at most, by up to 60 of its pictures; a player who gets nearer than the run did needs more |
+| a streamed texture | the mip levels that are on the graphics card, not what its file has: `1024 x 1024 of its 4096 x 4096 pixels`. And why it is not whole: the textures' budget keeps it small, it is blurred for want of room there, or more of it is on its way (docs/ASSETS.md → "Streamed textures") |
 | what is made for an entity | a terrain, a planet, water, cloth, particles or a crowd is as large as a setting says, and the setting is named |
 | a sound | what it takes unpacked, how long it is and which AudioSource plays it |
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects, the light that bounces and what it bounces off; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1233,7 +1254,8 @@ meant to fill up (a map that is built, the last minute of a race): the report ca
 to do if it should have stopped, and which longer run finds that out. A run of under four seconds tells
 what grew and claims no more. Of the game that is open, a look is made when somebody asks: what grew since
 the first is told, and three looks some seconds apart tell what goes on. A Stop or a
-scene load begins again, so a level that was loaded is not called growing.
+scene load begins again, so a level that was loaded is not called growing. Neither is a texture whose mip
+levels come in one after the other: it has an end.
 
 **In the editor** the performance panel's **Memory** page has the same report. It looks once when it is
 opened and once for each press of **Look again**; **Compare from now** forgets the looks before.
@@ -1737,11 +1759,28 @@ against `perf_ops.memoryUsage`, five categories that do include what the heap ca
 
 | Category | What | Where it comes from |
 | --- | --- | --- |
-| GPU textures | every texture the renderer's asset cache holds, mips included (RGBA8, a third more for a chain) | `WorldRenderer.gpuMemory`, re-summed only when the cache changed, reported with each render through `noteRender` |
+| GPU textures | every texture the renderer's asset cache holds, with the mip levels of it that are there | `WorldRenderer.gpuMemory`, re-summed only when the cache changed, reported with each render through `noteRender` |
 | meshes | every vertex and index buffer: the primitives built and every model's | the same |
 | ECS | every component store, the names, the hierarchy, liveness and root order, **by capacity** | `World.storageBytes` |
 | Lua heap | the one Lua state every script shares | the sandbox limiter's `used` |
 | audio | decoded clips, each ONCE however many sources play it; a stream counts nothing | `AudioEngine.memoryBytes` |
+
+**How the textures stand** is `textures` in `get_perf` and in `bench`'s JSON, as of the last render
+(null in a host that draws nothing; docs/ASSETS.md → "Streamed textures"):
+
+| Field | What |
+| --- | --- |
+| `blocks` | `bc`: a material's pictures are compressed; `none` in a browser and on a card without them |
+| `streaming` | whether levels come and go; false holds every texture whole |
+| `budget_bytes`, `held_bytes` | what textures may take, and what they do |
+| `streamed`, `wanted_bytes` | the textures whose levels come and go, and what those levels take that the draws ask for, behind the camera too |
+| `fixed_bytes` | what of the budget is not for those: the other textures, and a sixteenth (64 MB at most) that stays free. With `wanted_bytes` over the budget, levels go where others come |
+| `blurred`, `short_bytes` | textures on the screen with fewer levels than it asks for right now, and what of those levels there is no room for |
+| `loading`, `loading_bytes` | larger levels on their way |
+| `raised`, `lowered` | how often a texture got larger levels and gave some back, since the start |
+
+`blurred` that stays over 0 with `short_bytes` at 0 is a slow disk; with `short_bytes` over 0 the
+budget is too small for what is on the screen.
 
 Every stepped frame's sample carries the split; the monitor applies the frame budget's rule
 to it with a latch of its own — 45 of the last 60 frames over the memory budget is ONE
@@ -2941,7 +2980,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 
 | target | reads | then checks |
 | --- | --- | --- |
-| `png` | `image/png.zig` — textures, sprite sheets, icons, screenshots | the sprite-grid detector runs; a small image re-encodes to the same pixels |
+| `png` | `image/png.zig` — textures, sprite sheets, icons, screenshots | the picture is the size its first bytes say; the sprite-grid detector runs; a small image re-encodes to the same pixels |
 | `height_map` | `image/png_gray.zig` and a raw file's size — a `Terrain`'s height map, at the 8193 a side it may have | every sample is read back; the map, its tiles' lowest and highest, heights and normals anywhere on it are finite |
 | `jpeg` | `image/jpeg.zig` — textures from a camera or an asset site, and the ones inside a glTF; the frame, tables and scans are edited as well as the bits | the picture is the size its header says; the EXIF orientation is read from any bytes |
 | `hdr` | `image/hdr.zig` — an `Environment`'s HDRI sky | decoded whole and at the importer's 64-texel width |
@@ -2978,7 +3017,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `draco` | `assets/compressed/draco.zig` — a mesh packed by Draco (docs/ASSETS.md → "Compressed models") | every triangle names a vertex that is there, every vertex has a value of every attribute |
 | `meshopt` | `assets/compressed/meshopt.zig` — vertices, triangles and index sequences, with the filters; five bytes in front say what glTF's JSON would | no read or write outside what was given |
 | `ktx2` | `assets/compressed/ktx2.zig` — ETC1S and UASTC textures, with and without Zstd | the picture has `width × height` pixels |
-| `webp` | `assets/compressed/webp.zig` — lossy, lossless and alpha | the picture has `width × height` pixels |
+| `webp` | `assets/compressed/webp.zig` — lossy, lossless and alpha | the picture has `width × height` pixels, and is as large as its canvas |
 | `packed_model` | `assets/compressed/convert.zig` — a whole glTF or GLB (no external files) rewritten as a plain `.glb` | a refusal says why; what it makes holds nothing packed, and the engine's reader takes or refuses it |
 | `garment` | `cloth/garment.zig` — a `Cloth` with `preset: mesh` from a glTF or GLB (no external files), built pinned by `pin_mode` and tethered | every render mapping, triangle, edge, bend quad and tether names a particle that exists; at most `max_particles`; rest positions and masses finite; three steps leave every position and velocity finite (docs/CLOTH.md → "Limits") |
 | `crowd_state` | `crowd/system.zig` `Crowds.restore` -> `Simulation.restore` -> `Units.read` — the binary crowds blob a save carries (base64) and a peer's state snapshot holds | a refused blob leaves every crowd as it was; an accepted one steps once, saves, restores into a fresh copy: the same bytes |

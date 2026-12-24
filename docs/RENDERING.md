@@ -72,7 +72,7 @@ release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderP
 `releaseRenderPipeline`, …); a caller owns one reference, as from wgpu.
 
 - **Only `headless.sharedDevice` opts in**, so tests share; a window or `zigame screenshot`
-  makes plain objects, as before.
+  makes plain objects, as before, and several threads can at once.
 - **Same means every field**, labels included, with each module or layout in it one the
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
 - **Errors are not kept:** a description wgpu refuses is made again outside the share's
@@ -696,6 +696,38 @@ what it draws (`standalone_surface_tests.zig` holds both). A later scene that br
 them compiled in its first frame, together: a stutter that a game with weather in a later scene avoids with a `Weather`
 of kind clear in its first one.
 
+**Surfaces with depth, detail or wear, lit decals, and what a decal or a reflection asks of a
+surface** have pipelines of their own, too many to make them all: one for each mix of parts and each
+kind of mesh. Where the driver has none of them kept, one takes up to half a second. The first frame
+that showed a wear took 624 ms on an Apple M5, the first with depth 555 ms, the first lit decal
+479 ms (1.2, 1.1 and 0.5 s of processor time on a Radeon 8060S). In a live window no frame waits for
+one:
+
+- **What a scene is drawn through is made before its first frame** (`WorldRenderer.warmScene`,
+  `gpu/world_warmup.zig`): for all it holds, shown or not, for the prefabs its spawners and the
+  fields of its scripts name, and for every camera and probe in it. The game window waits for that
+  with every scene it loads, the editor with the first of a project. Nothing is loaded for it but
+  material files, a few lines each: on the spot where the scene is waited for, beside the frames
+  where it is not. A model that is not there yet is left out, since its file says how it is drawn,
+  and the scene is gone over once more when all it shows is loaded. Where it has as many draws as
+  the GPU lays out, or as many triangles as hiding is tried with ("Kept draws"), what does that is
+  made too: a game that begins facing a wall turns to all of it without a stop. What draws the kept
+  shadow maps is made for every scene.
+- **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
+  bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
+  if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.
+- **A picture that is read back waits** for everything it needs: a screenshot, a thumbnail, a
+  capture, a replay's, a test's. None of them depends on how fast a driver is. A reflection probe
+  takes its picture again when something was missing from it ("Reflection probes").
+
+`first_use_render_tests.zig` counts the render pipelines the frame's own thread asks for once a scene
+is warm, and in a scene of many things the compute pipelines too: none. Still made by the frame that
+first draws them: the layers of a material ("Surface layers"), a terrain's shape and its ground
+materials, a shader of a game's own, a model's second UV layout or occlusion picture, a material's
+own occlusion picture in a scene the editor opens later, and the passes of the screen's effects, for
+the first camera that has one. The browser game has no threads and makes everything as it first draws
+it; its `createRenderPipelineAsync` is not used.
+
 ## Kept draws
 
 **A frame pays for what changed, not for what is there.** A mesh that stands still is drawn with
@@ -712,11 +744,14 @@ MB for the whole program), and it doesn't grow while the scene stays the same.
 | what | known by |
 | --- | --- |
 | `MeshRenderer`, `Material`, `Lod`, `Outline`, `FaceShading` or `Morph` written, added or removed | `World.changesSince` (docs/ARCHITECTURE.md → "The ECS and the Component Registry") |
-| the entity moved, or one it hangs from | `WorldMatrices.movedSince`; only the row's instance and box are made again |
+| `SurfaceWear`, its own or that of one it hangs from | `World.changesSince`, and `entityChangesSince` for who hangs from whom |
+| the entity moved, or one it hangs from | `WorldMatrices.movedSince`; only the row's instance and box are made again, and all of it where its maps or its wear go with it |
+| the world's origin moved, with maps or wear laid out in the world | the `FloatingOrigin`; every row is made again |
 | it began or stopped being animated, or flashing | `changesSince`, and only when the answer is another: those components are written every tick |
 | the camera's distance, for a `Lod` and for detail levels | looked at every frame |
 | the reflection probe it stands in | the probes' boxes |
 | a model, picture or material file that loaded or was edited, another project | the asset cache's `generation`; every row is made again |
+| a texture got or gave back mip levels (docs/ASSETS.md → "Streamed textures") | its own count; no row is made again, the batches that show it get their bind group of now |
 
 **What is collected for every frame, as ever:** a mesh that changes by itself (posed or morphed,
 flashing, fading for the camera or from one detail level to the next, one with an active `FaceShading`
@@ -1094,27 +1129,73 @@ inside its box — a scorch mark on the floor, a poster on a wall, a puddle acro
 | `texture` | empty | a PNG or JPEG under `assets/`; empty projects a plain rectangle of `color` |
 | `color` | white | multiplies the texture; its alpha scales the opacity |
 | `size` | 1, 1, 1 | the box in metres before `Transform.scale`: X the picture's width, Z its height (the texture's top row at −Z), Y how deep it reaches |
-| `blend` | `alpha` | `alpha` paints over the surface, unlit (signs, paint); `multiply` darkens the lit surface by the picture, keeping its light and shadow (dirt, scorch marks) |
+| `blend` | `alpha` | `alpha` paints over the surface (signs, paint); `multiply` darkens the lit surface by the picture, keeping its light and shadow (dirt, scorch marks) |
 | `normal_fade` | 0.5 | 0 projects onto every surface in the box; 1 fades surfaces turned away from the projection axis (the sides of a crate under a floor decal) |
-| `order` | 0 | higher lands on top where two overlap |
+| `order` | 0 | higher lands on top where two overlap. At the same number those with `lit` off land before those with it on, and these by the path of their picture: which is on top stays as it is whoever else is there |
+| `lit` | `false` | the light falls on it as on what it lies on, and a `Material` beside it gives it its maps. Off, it is as bright by night as by day |
+| `only_parent` | `false` | it lies on its parent and on what hangs under that, never on what comes into its box: a number on a moving car. Under a parent with no mesh, on the nearest over that which has one, or has one under it: a badge on a hand's empty socket lies on the character. Without a parent, on its own entity. `zigame check` says where there is no mesh at all |
+| `fade_distance` | 0 | metres from the camera at which it is gone, faded over the last fifth of them; 0 never fades |
 
 The picture is projected **down the box's local −Y**, like a sticker dropped onto what is
-below it; turn the entity to put one on a wall.
+below it; turn the entity to put one on a wall. `MeshRenderer.receive_decals` off keeps every decal
+off a mesh, whatever draws it: a footprint stays on the ground and off the boot that walks through it.
 
-**How it is drawn** (`gpu/decal_pipeline.zig`, `shaders/decals.wgsl`): a pass after the
-opaque one and before any translucent draw. Each decal's box — a procedural unit cube through
-its world matrix times `size` — is drawn with its **back faces only**, so every pixel of its
+### A decal with a surface of its own
+
+With `lit`, the `Material` beside a `Decal` says what it is made of, as it does for a mesh: base
+colour (times `texture` and `color`), normal map, roughness and metal, occlusion, glow, and
+`uv_scale` and `uv_offset`, by which one sheet holds many pictures (0.25 of a scale shows one of
+sixteen).
+
+- **`alpha` covers.** Where the picture is opaque the surface has the decal's colour, roughness and
+  metal: road paint, a poster, a plate. Its bumps lie on top of the surface's own, so a line painted
+  over cobbles has the cobbles in it.
+- **`multiply` tints.** The surface keeps its colour, times the picture's, and a normal map bends the
+  light on it: cracks, dents, bullet holes, tracks. A roughness map makes it duller or smoother, so a
+  black patch with 0.05 is oil. Without one it is as rough as the surface.
+- **With `unlit` on its `Material`** no light falls on it: its colour and its glow are by night what
+  they are by day, one sign of a sheet as well as a whole picture.
+- **On a surface with depth** ("Depth in a surface") every decal, lit or not, lies on the stones and
+  in the joints, where the eye sees them, and not on the mesh over them.
+- **It is what a sheet of its material would be.** Lying flat on a floor, one is 0.01 to 0.48 of 255
+  from the same material on a mesh there, on average, and 4 at most, under a sun, a lamp, a sky, a
+  reflection probe and in shadow (`gpu/decal_lit_render_tests.zig`).
+- **What it has not**: a mirror image of the screen ("Screen-space reflections"), "Contact shadows", the
+  shadows a surface's heights throw on themselves, a depth of its own, the fields of "Close and far",
+  layers, wear, a `Material`'s alpha cutoff. A `multiply` one does not glow. On a toon surface it is lit as
+  everywhere else.
+
+### How it is drawn
+
+`gpu/world_decals.zig`, `gpu/decal_pipeline.zig`, `shaders/decals.wgsl` and `decals_lit.wgsl`: a pass
+after the opaque one and before any translucent draw. Each decal's box — a procedural unit cube
+through its world matrix times `size` — is drawn with its **back faces only**, so every pixel of its
 footprint runs once whether the camera is outside the box or inside it. There is no depth
 attachment: each pixel reads the opaque pass's depth (the depth texture bound in group 2,
 rebound by `depth_generation` when it is replaced), rebuilds the world position through the
 inverse view-projection, takes it into the box's frame and, inside, samples the picture at
-`(x, z)`. The surface normal comes from the derivatives of that rebuilt position, read with
-every texture sample before any branch (the uniformity rule that `pbr.wgsl` also keeps for
-Tint). Decals are sorted by `order` (stable) and every run sharing a picture and a blend mode
-is one instanced draw; one out of view is culled (`frameStats().culled.decals`). The HDR
-path has its own two pipelines, and fog fades a decal the way it fades a sprite. Snow that lies hides
-a decal as it hides the ground, by the map from above ("Wet and snowed-on ground"), also one on a surface
-that takes no snow itself.
+`(x, z)`. The mesh's normal comes from that position and its neighbours', read before any branch
+(the uniformity rule that `pbr.wgsl` also keeps for Tint). Decals are sorted by `order`, then the
+unlit ones as the world has them and the lit ones by what they are made of (`rankLooks`), and every
+run sharing its pictures and its blend mode is one instanced
+draw; one out of view is culled (`frameStats().culled.decals`), and one past its `fade_distance`
+counts there under `distance`. The HDR path has pipelines of its own, and fog fades a decal the way
+it fades a sprite. Snow that lies hides a decal as it hides the ground, by the map from above ("Wet and
+snowed-on ground"), also one on a surface that takes no snow itself. Rain makes a lit one darker and
+smoother too, but never stands on it; its material's `weather` says how much of both it takes.
+
+**What the depth does not say.** A lit decal has to know the bumps and the roughness of what is under
+it, one for its parent whose the surface is, and any on a surface with depth how far under the mesh
+that lies. So the meshes under those decals, and no others, are drawn a second time after the main
+pass (`gpu/decal_surface.zig`), against its depth and through the same shaders, into 8 bytes a pixel:
+normal, roughness, whose, how far. Which meshes that is `gpu/decal_cover.zig` answers from where
+their boxes are on the screen, for the kept ones eight at a time. They are drawn from instances of
+their own, so a decal that comes, moves or goes changes nothing about a mesh of the picture and makes
+none again ("Kept draws"). A frame whose decals need none of it has neither the pass nor its
+texture, and draws as before.
+
+A lit decal's maps are held as far as it shows them (docs/ASSETS.md → "Streamed textures") and
+compressed like a mesh's; an unlit one's picture is loaded whole.
 
 Measured (`gpu/decal_render_tests.zig`, an overhead view of a lit white floor reading 219):
 a red `alpha` decal reads **255, 0, 0** inside its box and leaves the floor outside byte for
@@ -1122,16 +1203,21 @@ byte; a `multiply` decal of 0.25 grey takes the floor from **219 to 117** (0.534
 linear light is 0.533 of the encoded value); a box hovering over the floor changes **0
 bytes**; a floor decal over a crate paints the crate's side blue (**0, 0, 255**) with
 `normal_fade` 0 and leaves it white (**201**) with `normal_fade` 1 while the top stays blue.
-Before this landed the floor read 219 under all of them. A scene without a `Decal` records
-no pass. `zigame check` names a missing texture, one that is not a `.png` or `.jpg`, and a decal without a `Transform`.
+A scene without a `Decal` records no pass. `zigame check` names a missing texture, one that is not a
+`.png` or `.jpg`, and a decal without a `Transform`.
 
-**Cost:** one pass with one instanced draw per run; per pixel of a box's footprint, one depth
-load, one matrix multiply and one texture sample. **Left:** decals are unlit in `alpha` mode
-(no normal map, no roughness, no light of their own — `multiply` is the one that keeps the
-light under it); they land on every opaque surface in the box (no layer mask, so a decal on
-the floor also marks a character walking through it); they never land on translucent
-surfaces, sprites or particles (none of those write depth); and `multiply` multiplies the
-tone-mapped colour on the LDR path, which is close to, not equal to, darkening the albedo.
+**Cost:** 5,000 decals of 0.4 to 0.9 m strewn over a floor, 1.7 million pixels of them at 1920x1080,
+take a Radeon 8060S 0.2 ms where they are unlit and 0.7 ms where they are lit, the meshes drawn again
+under them included; at 3840x2160 0.5 and 2.4 ms. The processor spends about 0.4 microseconds a frame
+on an unlit one and 1.2 on a lit one, in view or not (2 and 6 ms for those 5,000), and next to nothing
+on one past its `fade_distance`.
+
+**Left:** a crowd's units and a mesh with a shader of the game's own say no more than their depth, so
+a lit decal takes them for smooth and dull, and one for its parent never lies on them; at most 1,022
+entities in view have decals of their own with `only_parent`; a reflection probe's pictures have no
+`only_parent` decals, and in them no mesh refuses one; decals never land on translucent surfaces,
+sprites or particles (none of those write depth); and `multiply` multiplies the tone-mapped colour on
+the LDR path, which is close to, not equal to, darkening the albedo.
 
 ## Terrain and water
 
@@ -1232,6 +1318,10 @@ at most 600,000 triangles, copying at most 5 tiles a frame.
 
 A terrain's scale may stretch it; a negative one (a mirror) is not supported on a height map.
 
+**Where a volume is set into it** (docs/PROCGEN.md → "A volume set into a height map") the map is left
+open: a tile that meets the opening has indices of its own, without the quads that lie in it
+(`terrain/opening.zig`), and every other tile shares one index buffer as before.
+
 **A cliff close up.** The ground is shaded by the normals at its samples, blended across each
 quad. Where it turns from flat to steep within one sample, at the foot or the crest of a cliff, the
 line where the sun leaves the wall falls inside one quad, and the quads along the cliff draw it as a
@@ -1250,10 +1340,11 @@ teeth at that distance.
 
 **Ground and growth.** Up to eight materials by slope, height and mask are a `TerrainMaterials`
 beside the terrain ("Ground materials"), and grass, rocks and trees by rule a `TerrainScatter`
-("What grows on the ground"). Caves are a `TerrainVolume`'s.
+("What grows on the ground"). Caves, and ground that can be dug, are a `TerrainVolume` set into the
+map with `cuts_terrain`.
 
 **Left:** the noise terrain wears one material (ground materials are a height map's) and stays one
-mesh of at most 256²; growth is primitives, not models, and nothing grown is solid; a ground
+mesh of at most 256²; growth is primitives, not models; a ground
 material's maps other than its colour and its normal map are not read; water has no refraction,
 depth fade or foam, and floats nothing by itself (`Buoyancy`, a box of water beside it, does:
 docs/PHYSICS.md). It mirrors the sky or a probe, and what is on screen where the camera asks for
@@ -1290,8 +1381,9 @@ into a third (`gpu/height_ground.zig`); again when a picture or a mask changes. 
 
 **No repeat across kilometres.** A picture is read twice, each read turned and shifted by a variant
 that wanders slowly over the ground (a value noise two and a half repeats across), and the two are
-blended as it runs from one variant to the next. A second, larger scale only moves the repeat
-further out; a turn per grid cell needs four reads to hide the cells' edges. In
+blended as it runs from one variant to the next. The lean of its normal map is turned with it, so a
+bump is lit from the side the light is on whichever way its picture lies. A second, larger scale
+only moves the repeat further out; a turn per grid cell needs four reads to hide the cells' edges. In
 `height_ground_tests.zig` a picture repeated every 4 m is 0.99 alike to itself one to three repeats
 along when a terrain wears it plainly, and 0.04 as a ground material.
 
@@ -1301,6 +1393,12 @@ nowhere. The Session hands them to the renderer and to growth through the hidden
 `ground_rules.Masks` on the entity; `terrain/ground_rules.zig` says on the CPU what the shader says
 on the GPU, for growth that keeps to one material. A terrain without the component, or with no
 rows, draws as before, byte for byte.
+
+**The rock of a volume set into the map** (docs/PROCGEN.md → "A volume set into a height map") is
+one more material of the same ground, read along the three axes so that a wall and a roof are not
+smeared (`ground_rock`). It takes a slot the rows leave free, or the row's with the same `material`;
+with all eight rows in use it is the last row that lies on the steepest ground (`slope_max` 90). A
+terrain with no rows keeps its own material, and a ground is made for its volumes' rock alone.
 
 `zigame check` names a mask or a row's picture that is not there, either component on an entity
 with no `Terrain` or on a terrain with no height map, growth kept to a material slot the terrain
@@ -1320,6 +1418,7 @@ has not, and a `mesh` that is no primitive (`project/render_check.zig`).
 | `seed` | another seed, other places |
 | `draw_distance`, `cast_shadows` | metres from the eye it is drawn to, and its shadow |
 | `weather_wind` | how much of the `Weather`'s wind it leans with, 1 all of it and 0 none |
+| `solid`, `trunk_width` | what of it stops a body: `none`, `whole` or `trunk`, a post so many metres across (docs/PHYSICS.md → "What grows, solid") |
 
 **The same places on every machine.** A rule's candidates are a grid over the whole map at its
 pitch (one over the root of the density, or the spacing if wider), each moved within its square so
@@ -1334,7 +1433,9 @@ seen longest ago, and of any not seen for 600 frames (`gpu/height_scatter.zig`).
 instanced draw: whole out to two thirds of its distance, then fewer and fewer by a rank each place
 drew, none past it, so the edge of the growth is a thinning and never a line. A frame draws at most
 1,048,576 things and grows at most 48 cells while the eye moves; a still picture grows all it sees.
-Nothing grown is simulated or solid: a tree a body must stop at is an entity of its own.
+In a volume set into the map nothing stands where the ground was dug, buried or carved, and a dig has
+only the cells it reached grown again (`procgen/window_ground.zig`).
+Nothing grown is simulated: a tree that falls, or a rock that is pushed, is an entity of its own.
 
 **Kept on the GPU** (`gpu/kept_growth.zig`). What the things of a cell are drawn with is worked out once,
 when the cell first comes into view, and written there: 176 bytes each, 762,600 of them at most (134 MB;
@@ -1421,8 +1522,9 @@ meet:
 - **`Material`** (`components/material.zig`, optional, sits next to the `MeshRenderer`) is
   the dial box: `metallic`, `roughness`, `emissive` + `emissive_strength`, `normal_scale`,
   `occlusion_strength`, `alpha` + `alpha_mode` + `alpha_cutoff`, `uv_scale` + `uv_offset`,
-  `double_sided`, `unlit`, `weather` ("Wet and snowed-on ground"), and five texture paths (base colour, metallic-roughness, normal,
-  occlusion, emissive). A
+  `double_sided`, `unlit`, `weather` ("Wet and snowed-on ground"), and five texture paths (base colour,
+  metallic-roughness, normal, occlusion, emissive), then what is beyond the maps: layers ("Surface
+  layers"), depth ("Depth in a surface") and what keeps it right from any distance ("Close and far"). A
   scene with no `Material` renders exactly as before this feature landed — and so does one
   that adds a bare `Material{}` (see below).
 - **A material FILE** — `assets/materials/<name>.json`, named from
@@ -1642,6 +1744,153 @@ glass. So:
 
 The grain of a brushed surface is found from each triangle's UVs, not read from the file's
 `TANGENT`: on a coarse ball the stretched highlight shows its triangles at the rim.
+
+## Depth in a surface
+
+Stones that stand up and joints that sink, on a mesh as flat as before: the eye's ray goes on past
+the mesh into a height map, and every other map is read where it lands (parallax occlusion mapping).
+`gpu/world_surface.zig` says what a `Material` asks for, `gpu/surface_pipeline.zig` draws it,
+`shaders/surface_layout.wgsl` and `shaders/pbr_surface.wgsl` are the shader: where the maps lie, and
+what they show.
+
+| `Material` field | What it does |
+| --- | --- |
+| `depth` | metres the height map's black lies under the mesh; its white is the mesh itself. 0, the default, is flat. A cobbled street 0.03 to 0.06, bricks 0.01 to 0.02, a hole in a wall 0.3 |
+| `height_texture` | the heights, in the picture's red channel. Empty: made from the `normal_texture` |
+| `depth_shadow` | how dark the shadows are that the heights throw on each other: 1 whole, 0 none, and then no light looks for them |
+| `depth_cut` | draws nothing where the ray leaves the mesh's own UV layout before it lands, so an edge has the outline of its stones. For a mesh whose texture ends where it does (a slab, a wall, a sign), not for a ball or a box seen from every side |
+
+- **Heights from a normal map.** A texture set often has a normal map and no heights. Its slopes are
+  added up to the surface that fits them best (Frankot and Chellappa 1988; `image/relief.zig`), once,
+  when the picture is loaded, and kept with the other cooked pictures. The picture has to repeat, as
+  a tiling one does; a step with no slope in the normal map (one texel wide, or painted flat) has
+  none in the heights either. A model whose maps are inside its file has no picture to name, so it
+  needs a `height_texture`.
+- **Everything else follows**: the light leans by the normal map or, with none, by the heights; the
+  shadow of a thing beside it bends over the stones, for the shadow maps are asked where the light's
+  ray passes the mesh; a mirror-smooth floor mirrors by what lies under the pixel ("Screen-space
+  reflections"). Lights that cast shadows are followed up through the heights, softer the farther off
+  the height in the way is.
+- **It is a picture, not a shape.** The depth buffer, collision, the outline of the mesh, its
+  motion ("Motion vectors") and the fine shadow of what touches it ("Contact shadows") stay the mesh's:
+  a thing on the floor stands on the white of the height map. A decal lies on the stones and in the
+  joints ("Decals").
+  Past an angle of about 5 degrees a ray goes no farther to the side, so a wall seen edge on does not
+  smear.
+- **Far off it is the plain picture**, faded in from where the whole depth is three quarters of a
+  pixel to where it is nearly two.
+- **Not on every surface**: a toon surface, one with a layer ("Surface layers") or a shader of the
+  game's own, a terrain with ground materials, a crowd unit and a sprite stay flat.
+- **Not all of it at once in Windows' software renderer**, which draws where a computer has no graphics
+  driver: it was seen never to end a frame of a surface with depth, `scattered` patches, `far_scale` and a
+  `SurfaceWear` together, so there such a surface is drawn as with a `depth` of 0
+  (`surface_pipeline.isDrawnFlat`). Every other card draws all of it.
+
+A surface without depth pays nothing: the shader is a module of its own behind `pbr.wgsl`, made with
+its pipelines and its buffer by the first frame that draws one, and each part of it is an `override`.
+A renderer keeps 48 kinds of such surface, each set of parts on each kind of mesh; one past them is
+drawn without, and the log says so once. The heights are bound where a toon surface has its ramp, so the shader stays at the 16 textures a
+browser gives it; the numbers are in a storage buffer in group 3, and the instance says which entry
+is its own where a toon one says its style. The height map takes half a byte a pixel (BC4).
+
+What it costs is what it covers. A cobbled floor that fills a picture of 3840x2160 takes the main pass
+of a Radeon 8060S about a millisecond. With 5 cm of depth it takes 2.2 times as long, seen from 3 m
+over it, and 2.5 times seen along it from 45 cm. A card's clock changes with its load, so the two were
+drawn in turns, frame by frame.
+
+## Close and far
+
+One set of maps looks right from one distance: up close it is a blur, and from a hill its tile shows
+as a grid. A `Material` can ask for four things against that, each by itself or together, on the same
+shader as depth (`gpu/world_surface.zig`, `shaders/surface_layout.wgsl`):
+
+| `Material` field | What it does |
+| --- | --- |
+| `detail_normal_texture`, `detail_scale`, `detail_strength` | grain for up close: a second normal map, `detail_scale` (8) times in one repeat of the others |
+| `far_scale` | no tile shows from afar: where a repeat is less than a fifth of the picture high, the maps are laid this many times larger, and again each time it is. 4 is a good start; 0, the default, never |
+| `tiling` | `scattered` lays the maps in patches, each shifted its own way, so that the eye finds no tile. For stone, soil, grass, cobbles, plaster; bricks and planks would not meet across two patches |
+| `mapping` | `world`: laid out in metres from three sides (triplanar), so a mesh needs no UVs, a box may have any shape and two walls side by side match. `object`: the same, but it goes where the thing goes; what bends slides under it, so a character's maps lie on its own layout. `uv_scale` is then how many repeats a metre holds |
+
+- **`far_scale` is for what has no size of its own**: rock, sand, soil, grass, snow. Cobbles and
+  bricks grow with it, and a stone of a metre is no cobble: give those `scattered`.
+- **It goes by distance and lens**, not by pixels: nothing changes as the eye turns or stands still,
+  or when the frame is drawn smaller and scaled up. Between two sizes the maps fade over, so
+  walking towards a hill shows no step.
+- **Grain does not vanish, it dulls.** From afar the bumps of a detail map are smaller than a pixel;
+  a smaller level of a normal map only keeps how they lean on average, which is hardly at all, and a
+  gritty stone would shine like glass. So each level of a detail map keeps in its blue how far the
+  slopes under a texel are from their mean, and the shader adds that to the roughness (Toksvig 2005,
+  Olano and Baker 2010; `assets/detail_map.zig`). A gritty floor whose glints add up to 0.032 of the
+  sun up close mirrors 0.031 of it from where a pixel holds a whole bump; the same floor without its
+  grit 0.003.
+- **Patches** are a grid of triangles, half a repeat each; a pixel lies between three corners, and
+  each brings its own piece of the maps, the nearest one nearly alone (Heitz and Neyret 2018,
+  Mikkelsen 2022). They are shifted and not turned: a normal map stays right, and so does wood grain.
+- **In metres** the side a wall shows is laid out as someone before it sees it, u to the right and v
+  down; on a floor and a ceiling v goes to +z. Where a surface faces between two axes both are read.
+  Maps on a mesh's second UV layout (a baked occlusion) stay where the mesh has them. With `world` they
+  also stay where they are when a `FloatingOrigin` moves the world's origin (docs/PROCGEN.md), and so do
+  the patches of a wear.
+- **With depth** every part follows: the heights lie in the same patches, at the same size.
+- **On the same surfaces as depth**: see there.
+
+What it costs, in times what the plain floor takes, measured as depth was ("Depth in a surface") and
+the same from both places:
+
+| detail | `far_scale` | `scattered` | in metres | all four |
+| --- | --- | --- | --- | --- |
+| 1.1 | 1.1 | 1.5 | 1.2 | 2.2 |
+
+## Wear
+
+What time and weather leave on a thing, whatever it is made of. A `SurfaceWear` beside a `MeshRenderer`
+(or a `Terrain`) says how much there is of each, 0 to 1; where it lies follows from which way the
+surface faces, how high its stones stand, how it is bent, and noise. Nobody paints a mask, and a script
+that raises `wetness` over a minute lets it rain (`components/surface_wear.zig`,
+`gpu/world_surface.zig`, `shaders/surface_wear.wgsl`).
+
+| `SurfaceWear` field | What it leaves, and where |
+| --- | --- |
+| `edge_wear` | bare material, in `edge_color` and with `edge_metallic` 1 bare metal, where the surface sticks out: up to 0.6 on edges alone, at 1 everywhere |
+| `dirt` | grime in hollows and joints first, and in runs down a wall. Rust is dirt with a `dirt_color` of about 0.16, 0.05, 0.02 |
+| `moss` | patches where water stays, never on what faces down |
+| `dust` | a veil on what faces up, thicker the more there is |
+| `wetness` | darkens what soaks it up and smooths all of it; from 0.4 on, water stands in puddles on what is level, in the lowest places first |
+| `snow` | on what faces up, the low places first, until it covers all of it |
+
+- **Each lies over the ones above it in the table**, so snow covers a puddle and a puddle covers dirt.
+  Moss grows where snow comes last, so a surface with some of both shows both. Snow and moss hide what
+  is behind glass; the others are as see-through as it is.
+- **The number is the share.** A tenth of dirt, moss or snow covers a tenth of a level floor, nine tenths of
+  it cover nine tenths. Where heights or hollows say where it goes first those fill up before the rest
+  gets any, and a wall gets less moss. From afar, where a pixel is wider than the patches, it has what
+  is on them on average, so nothing changes as one walks away.
+- **How high a stone stands** comes from the `height_texture`, or from heights made of the
+  `normal_texture` ("Depth in a surface"), whether or not the surface has a `depth`. A model whose maps
+  are inside its file is read by how its normal map bends, which is coarser; with no such map, what is
+  bent is the mesh itself: a barrel's rim is rubbed bare, but not the edge of a box with hard edges,
+  which is bent nowhere.
+- **`patch_size`** is how wide the patches are, in metres of the world: they lie across two walls that
+  meet. `moves` keeps them on a thing that moves, and on its skin where bones or a morph bend it: they
+  lie where they would if it stood as it was made.
+- **For a whole place.** On an entity without a mesh it is for every mesh under it that has none of its
+  own, so a street gets its snow from one. A mesh keeps clean with one that is 0 throughout.
+- **Where somebody painted it.** A `mask_texture`, laid once over the mesh however its maps repeat, or
+  the mesh's own vertex colours with `vertex_mask`: red is dirt and dust, green moss and snow, blue
+  water, alpha bare edges. White changes nothing, black takes it away. Until the mask is loaded there
+  is no wear.
+- **Everything follows it**: with `depth` the wear lies on the stones and in the joints, and a puddle
+  mirrors the screen on a floor that is dull when it is dry ("Screen-space reflections").
+- **Only on what `pbr.wgsl` lights**: not on a toon or an unlit surface, one with a layer ("Surface
+  layers") or a shader of the game's own, a terrain with ground materials, cloth, water, a crowd unit,
+  a sprite, a `Planet` or a `TerrainVolume`. One that is set into a terrain has the terrain's wear on its
+  ground, and none where it was dug. A `Breakable`'s pieces come clean: they take the intact thing's
+  material by its name, and neither its wear nor a `Material` beside its mesh.
+
+The mask is bound in a group of its own (3), so a worn surface reads 14 of the 16 textures a browser
+gives it. A surface without wear pays nothing, and what a worn one costs is what it covers. Measured as
+depth was ("Depth in a surface"), a floor with one of them takes 2.9 times as long as the plain one, with
+all six 3.3 times, and with all six over 5 cm of depth 4 times.
 
 ## Transparency
 
@@ -2116,9 +2365,12 @@ each joint closes by `grip` degrees. **Planted** (`plant`, on by default): a lim
 arrives within a centimetre holds that world point whatever the body does, until the
 point it wants is `step` away or out of reach; then it **steps** there over `step_time`,
 lifted `step_height` off the surface in an arc, and plants again; a free limb farther
-than 2 cm from its next point steps there too rather than jump. **The body follows** what
-the limbs cannot reach: `body` (the hips when empty) moves toward the average of how far
-each goal lies past its chain's length, within `body_reach`, at `body_speed`. **Clearance**
+than 2 cm from its next point steps there too rather than jump. A `find` limb whose ray
+meets nothing any more, with nothing left under its hold either (the rock was dug away, or
+moved off), lets go, and the clip takes it back over `fade`; one told a point (`reach`,
+Lua's `plant`) holds it whatever is there. **The body follows** what the limbs cannot
+reach: `body` (the hips when empty) moves toward the average of how far each goal lies past
+its chain's length, within `body_reach`, at `body_speed`. **Clearance**
 (`animation/limb_ik_clear.zig`, whenever the hooks give a ray): a limb never passes through
 what it reaches. Before a limb takes a point, its chain is bent there (the limb alone, the
 body where it is) and each bone is cast against the world, joint to joint: its centre line
@@ -2177,17 +2429,30 @@ lip, and went farther onto it only with its shoulder 47 cm or more over the edge
 Jolt the numbers are the same, and a second run gives the same solve and the same state
 digest; on a device, each planted hand, seen from its own side, is drawn on its hold or the
 ledge at five moments of the climb, and the mantle from the side, along the wall, at eight.
+**On voxel rock** (`ops/climb_voxel_gate_tests.zig`, `gpu/climb_voxel_render_tests.zig`): the
+same route on a `TerrainVolume` of 6.6 cm cells whose edit log piles up a wall of boulders, a
+knob for each hold and a ledge that is nowhere level, while a camera swings around the climber
+at 2.5 to 6 m and the rock around it changes its level of detail 309 times. In 854 frames no
+limb came late; over 2,322 planted samples none had no surface under it, the farthest contact
+was 0.14 mm off, the largest drift 0.145 mm a frame, palms and soles lay flat within 0.02°, and
+no arm or leg was more than 16.1 mm in the triangles that were solid on that tick (the same
+17.5 mm limit); the second run gave the same solve and digest, and on a device every contact is
+within 4 mm of the rock that is drawn. Three things make a voxel wall climbable: `seamless` on
+the volume, holds larger than a cell (the mesher rounds what is smaller, and the corner between
+a knob and the face behind it by half a cell), and a `step_height` above the rock's unevenness
+(16 cm here: a foot goes over the ledge's edge heel last).
 Measured too (`limb_ik_tests.zig`, `look_at_tests.zig`, `limb_ik_tick_tests.zig`,
 `limb_ik_clear_tests.zig`, `ops/limb_ik_ops_tests.zig`): an arm puts its palm's centre on
 a wall point to a millimetre, flat to within half a degree, both bones their length to
 0.1 mm; a three-bone spine brings the head to a point; a point behind turns the head 45°
 and no more, and neck, head and eyes share a glance with the eyes ending on it; a planted hand
 holds its point to 0.1 mm while the body slides a centimetre a tick, and steps once pulled
-30 cm; a hand finds a 40° overhang and lies flat on it; a hand told onto a ledge's top from
-below holds its lip, its arm in front of the wall, and steps onto the top once the body is
-over the edge, and back to the lip when the body drops again, never sliding; a step from the
-wall onto the top is pushed out of the rock on its way; through a Session, a script's
-hand lies on a Jolt box within 2 mm and holds while the body drops 5 mm a tick.
+30 cm; a hand finds a 40° overhang and lies flat on it; a hand whose rock moved a metre off
+lets go on that tick; a hand told onto a ledge's top from below holds its lip, its arm in
+front of the wall, and steps onto the top once the body is over the edge, and back to the
+lip when the body drops again, never sliding; a step from the wall onto the top is pushed
+out of the rock on its way; through a Session, a script's hand lies on a Jolt box within
+2 mm and holds while the body drops 5 mm a tick.
 
 **Morph targets** (`Morph`, `animation/morph.zig`). The weights a morphed primitive wears
 this frame (`morph.weightsFor`) start from the file's `mesh.weights`; each layer of the
@@ -2244,8 +2509,8 @@ downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 2
 
 **Left:** a state machine's blend-tree axes from its parameters (a state plays a tree as its `BlendTree` sets it), sub-machines and a transition that waits for a fade to end; a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
 floor only as far as the leg's slack); for limb IK, a climbing controller (which hold
-next: the route is a script's), the fingers, head and spine kept clear of the rock (the arms and legs are), a smooth
-motion presentation of the planted contacts, and the climb on voxel rock (`TerrainVolume`); root motion's rotation (a
+next: the route is a script's), the fingers, head, spine and heels kept clear of the rock (the arms and legs are), and a
+smooth motion presentation of the planted contacts; root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
 entity each frame: fine for faces and props, a ceiling for a crowd of morphing characters)
@@ -2874,7 +3139,7 @@ render(world, camera, target)
   EnvironmentMaps.pump()                     upload an HDRI build that landed (editor, `zigame run`)
   EnvironmentMaps.prepare(environment)       CPU IBL build, cached by the sky's description;
                                              a new HDRI queued on the sky's worker there
-  uploadEnvironment(pack(environment))       768 bytes, group 0 binding 8, every frame
+  uploadEnvironment(pack(environment))       976 bytes, group 0 binding 8, every frame
   main pass: the opaque meshes, the sky triangle where none was drawn, then what is
                                              translucent
   sprites, particles: fog in the fragment shader
@@ -3062,7 +3327,8 @@ drawn. It needs `air` on; with `air_density` 0 only the volumes hold fog.
 **How it is drawn** (`gpu/air.zig`, `shaders/air.wgsl`, `shaders/air_sum.wgsl`). The view is cut
 into cells, thin near the camera and thick far away. Between the shadow passes and the main pass,
 `air_light` works out for every cell how much fog is in it and what light reaches it (the sun
-through its cascades, every clustered light through its shadow map, the sky's ambient), and
+through its cascades, every clustered light through its shadow map, and the light from all around:
+the sky's, or with "Bounced light" on what its probes know there, `probe_mean`), and
 `air_sum` adds the cells up from the camera outward into an atlas: for each slice, the light the
 air sends and the share of what is behind that shows. Every shader that draws into the scene
 looks its own point up there (`air_over` in `environment.wgsl`), so glass, particles, sprites,
@@ -3257,7 +3523,8 @@ does nothing for it. `env_weathered` in `pbr.wgsl` changes a surface's numbers b
   hides the material's colour, metal and layers, and the decals on it. It is flat: no raised snow, no footprints.
 - **Under a roof it is dry and bare**, with a soft edge of a hand's breadth: the same map from above. From 33 to 39
   metres from the camera that fades: farther away everything counts as out in the open.
-- **Whose:** plain, toon and layered materials, terrain with its ground materials, and custom shaders, which get
+- **Whose:** plain, toon and layered materials, those with depth, a second scale or `SurfaceWear` (what the
+  sky leaves lies over the wear), lit decals, terrain with its ground materials, and custom shaders, which get
   it after their own `surface` and need know nothing of it. Skinned bodies and crowds get wet and gather no
   water and no snow. Not what blends (glass, water), and not what is `unlit`. Ground materials are not among
   what mirrors the screen.
@@ -3395,10 +3662,10 @@ failed.
 
 A glossy surface mirrors the sky, or the probe holding it ("Reflection probes", next), and
 what is on screen where the camera asks for it ("Screen-space reflections"). With neither, a
-metal crate indoors mirrors the sky: the sky's reflection is not occluded by what stands
-between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds or weather,
-only the full sky hazes the ground itself, and the atmosphere is
-single scattering only in the `simple` model. HDRIs are Radiance `.hdr` only (no `.exr`); one is a
+metal crate indoors mirrors the sky, and every surface has the light of all of it: nothing that stands
+between keeps it away until `bounced_light` is on ("Bounced light"; `ssao` only darkens corners). Only the
+atmosphere sky has a sun disc; no sky has clouds or weather, only the full sky hazes the ground itself, and
+the atmosphere is single scattering only in the `simple` model. HDRIs are Radiance `.hdr` only (no `.exr`); one is a
 first-class asset — kind `hdri`, `assets/skies/` — and dropping it on the picture (or
 `zigame asset <dir> add sky.hdr --at 0,0,0`, `import_asset` with `at`) makes it the
 scene's sky in one checkpoint (docs/ASSETS.md). `tools/zig build fixtures -- <dir>`
@@ -3445,9 +3712,12 @@ the view-frame counter held) — so nothing on the render path may assume one re
 cube per texel), undoing the gamma and the ACES curve the faces were written with. All on the
 GPU, no readback — so it runs in the browser build as it does natively. A probe is captured
 the first time it is drawn and again only when its world matrix, its resolution or the sky's
-yaw change, or a GPU error dropped part of the last capture (`probe_captures_total` counts);
-`realtime` recaptures every frame. The box a draw must stand in is tested at the entity's
-position; the smallest box holding it wins.
+yaw change, when a model, a texture or the sky's photo that was still being loaded is there (and
+once more when the textures' larger levels are, if there is room for all of them), when a GPU
+error dropped part of the last capture, or when bounced light went on or off or has settled after
+a change ("What a surface asks", below; `probe_captures_total` counts); `realtime` recaptures every
+frame. The box a draw must stand in is tested at the entity's position; the smallest box holding it
+wins.
 
 Measured (`gpu/probe_render_tests.zig`): a mirror ball (metal, roughness 0) at the centre of a
 6 m room of unlit walls — red +X, green −X, white ceiling, blue behind the camera — reads
@@ -3462,13 +3732,312 @@ drops the capture. A scene without a probe renders as before (the five recorded
 scenes did not move).
 
 **Cost:** a capture is six renders at `resolution`² plus six prefilter passes (≈ 0.2 M GGX
-samples at 128) — only on a frame that captures; per frame a probe costs one 336-byte uniform
+samples at 128) — only on a frame that captures; per frame a probe costs one 800-byte uniform
 write, and a draw inside it one extra `setBindGroup`. **Left:** no blending — an object
 switches probes (or back to the sky) as its position crosses a box, and a big surface (a floor)
 takes the one probe its entity's position is in; no parallax (box-projected) correction, so a
 reflection is exact only near the probe's centre; the diffuse (ambient) light is not captured —
 only the reflection; the capture reads the tone-mapped picture, so light brighter than the
 curve can say is clipped (at 64); and moving objects are captured only by a `realtime` probe.
+
+## Bounced light
+
+Light that reaches a surface by way of another one: a room lit through its window, a white wall
+that turns red beside a red one, a cave that gets darker the deeper it goes. It is one field of the
+`Environment`, `bounced_light`: `off` (the default), `low`, `medium` or `high`. Nothing has to be
+placed or baked, and the light follows what moves, opens and goes on.
+
+Without it every surface has the light of the whole sky, indoors as well ("Image-based lighting"
+above). With it a surface has the sky's light only where it sees the sky, and beside it what the
+sun, the lamps, the sky and glowing materials light up around it, over as many bounces as it
+takes. That is why a room gets darker when it goes on: the light it had was never there. Light
+it through windows and with lamps, as a real one.
+
+| | `low` | `medium` | `high` |
+| --- | --- | --- | --- |
+| Metres between the probes around the camera | 1 | 0.75 | 0.5 |
+| How far they reach from it, to the sides | 58 m | 110 m | 90 m |
+| … and up and down | 26 m | 51 m | 42 m |
+| Rays a frame while the light changes | 32,768 | 65,536 | 131,072 |
+| GPU memory, without the scene for the rays | 19 MB | 45 MB | 80 MB |
+
+`medium` is the one to begin with. `low` is for a slow graphics card and for open landscapes, `high`
+for rooms with much in them. It stands on the `Environment` because it takes the place of the
+light that component's sky throws: a scene has one of the two.
+
+- **Metal and glossy things** reflect the sky only where the sky comes in. Indoors they show the
+  room's light instead, without a sharp picture: a `ReflectionProbe` or "Screen-space reflections"
+  adds that, and a surface inside a probe's box takes the probe's as before.
+- **Everything lit has it**: PBR, toon and layered materials, surfaces with depth or wear, lit decals,
+  terrain, voxel ground, crowds, skinned characters, custom shaders that use the engine's lighting.
+  Sprites and particles don't.
+- **Fog that is lit has it** (`air`): in a closed room it is as dark as the walls. Past `air_distance`
+  it has the sky's light.
+- **What throws light on** is listed under "The scene rays are traced through". A lamp's
+  `cast_shadows` and a mesh's `cast_shadows` count here as they do in the shadow maps.
+- **A lamp in its glass:** shadows begin 10 cm from a lamp, so a bulb around it is in nobody's way.
+  Turn `cast_shadows` off on a larger glass, or the lamp lights only that. A thing of up to half a
+  metre that glows, with a lamp in it or within 10 cm of it, throws no light of its own: that is
+  the lamp's.
+- **Thin walls hold.** The light on one side of a wall 10 cm thick doesn't show on the other. Close a
+  room and it is dark in there. At `low`, with its probes a metre apart, daylight may still show as a
+  bright line where a wall that thin meets the roof: build them thicker, or take `medium`. Along
+  the edges of walls 5 cm thick it does at every quality.
+- **Under clouds** the sun's light that bounces is as much weaker as it is on average over the land;
+  the shadow of one cloud isn't followed. Lightning lights whatever sees the sky. Wet ground and
+  ground with snow on it throw light back as they do dry.
+- **Past the last probe** surfaces have the sky's light, as without it, and the two blend over the
+  last step. A camera far above everything gets its probes where it looks, and one near the ground
+  gets more of them below it than above, unless it looks up.
+- **It is drawn, not simulated**: a digest, a replay and the game's rules never see it.
+
+### How the probes learn
+
+`gpu/light_probes.zig` and `shaders/light_probe_update.wgsl`; the renderer's side is
+`gpu/bounced_light.zig`. A probe is a point that knows, for every direction, the light that arrives
+there, how much of it is open sky, and how near things are. Probes stand in grids around the
+camera, four or five of them, each with twice the step of the one inside it. A grid moves with the
+camera by whole steps, so a probe that is still in it stays where it is and keeps what it knows.
+After Majercik and others, "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields"
+(2019) and "Scaling Probe-Based Real-Time Dynamic Global Illumination for Production" (2021).
+
+```
+bounced_light.learn, once a picture, before anything is drawn
+  Collector.collect            what came, went, moved or changed since the last frame
+  TraceScene.commit            the trees and records rays walk through
+  LightProbes.place            the grids around the camera
+  react                        which probes the changes concern
+  LightProbes.update           a round for those that know least, by turns, within the frame's rays
+    trace_probes               each ray's end is lit by the sun and the lamps with a ray that asks
+                               whether they reach it, and by the probes as they were
+    judge_probes               where a probe stands, and whether its light is another one now
+    blend_light, blend_reach   the round goes into what it knew
+    blend_guides               where its light came from, for half of the next round's rays
+```
+
+- **Every round is one more bounce**, because a ray's end is lit by what the probes knew before.
+- **Only probes near a surface learn** (`gpu/trace_visit.zig` finds them), and one that has learned
+  for 112 rounds rests until something changes near it. A scene at rest traces no rays and can't
+  flicker.
+- **What changed decides who learns, the rays decide how much.** The processor knows a lamp went
+  on, never how much that matters somewhere. So `disturb` only wakes the probes around it, and
+  `judge_probes` has one forget when a round disagrees with what it knew by far more than such
+  rounds do as a rule, or when many of them are off to the same side: nearly all it knew when the
+  light is another one, a part of it when it is a little off. That is what lets light settle within
+  half a second after a door opens or closes and stay calm beside a torch or a fan. One round alone
+  counts for that only in the 40 after a probe was woken: a single one that is far off where nothing
+  has changed is chance.
+- **A sun and the sky are everywhere**, so when one of them changes every probe learns: once the sun
+  has turned by a quarter of a degree since they last heard of it, however slowly, its light or the
+  sky's is off by a fiftieth, or it begins or stops to throw shadows. While they race on, as where a
+  day takes a minute, what a probe learned counts only for as long as the light was much the same
+  (`most_behind`), and the probes around what the camera sees have four turns for one of the others.
+  A light that is no number, as a script can make one by mistake, is left out until it is one again.
+- **Light that is gone leaves white rooms too.** There a round is darker than the one before by no
+  more than the walls take, a tenth, which is less than chance. So a probe also keeps which way its
+  rounds have been off lately (`lean`), and follows small steps once most of them go one way, or as
+  soon as what changed has stood still for four rounds (`PROBE_QUIET`). From then on it lets go of
+  all it learned before that (`ProbePair.rounds`), whether or not a ray found a difference. It
+  compares red, green, blue and where its light comes from each on its own: a red lamp that turns
+  green is as bright as it was (`gpu/light_follow_tests.zig`).
+- **A cut doesn't show how light gets around.** Where the camera leaps out of the finest grid or all
+  its probes are new (another place, a respawn, another level), whoever is new or has lately heard
+  of a change learns eight rounds in that one picture, as soon as the meshes and the ground around
+  are there. In the finest grid it is sixteen: in a dark hut under a bright sky it shows when a probe
+  has had too few rays to know the walls. The first picture of a level waits up to a tenth of a
+  second for its meshes. The same scene read again after an edit is no cut: what didn't change keeps
+  its light. It is another level when more than half of what stood still is new, gone or somewhere
+  else (`TraceScene.isAnother`): its things may have the numbers of the last one's. Nor is a
+  `FloatingOrigin` that moved a cut: the grids, the trees and the lamps go along with the world
+  (`shiftOrigin`), and nobody learns anew.
+- **What moves throws light and shadow, but it is no wall.** A distance a ray measured to something
+  that moved lately (`TRACE_MOVES`) is not kept, or the light around it would tremble. Once it has
+  stood for ten frames it counts, and the probes near it look again. A probe that something passes
+  over keeps what it knew.
+- **A probe inside something is moved out of it** through the side it is nearest to, by less than a
+  step, or it is off and nobody asks it. Down counts for more than it is: a car or a chair has only the
+  probes in the floor under it to say what light gets there. One close to a surface moves off it, to
+  the middle of a narrow place at most.
+
+### What a surface asks
+
+`shaders/light_probes.wgsl`'s `probe_light`, the one function every lit shader calls. It takes the
+eight probes around the point, each by how near it is and by how likely it sees the point (Donnelly
+and Lauritzen 2006), and blends two grids where one ends.
+
+- **A wall is a plane, not a distance.** A probe keeps how near things are, one over the distance:
+  over a flat wall that changes evenly with the direction. Beside it stands how far the rays were off
+  the plane through the texel and its neighbours. So a wall seen at a slant is as sure as one seen
+  straight on, and only an edge is not: walls are tight and edges soft.
+- **The surface's own normal** says where it asks and what it sees; the normal map's only picks the light.
+- **It asks half a pixel nearer to the eye** (`probe_nearer`). With several samples to a pixel its
+  middle may lie past the edge of what it shows: at the end of a ceiling in the wall, or outdoors.
+- **Where no probe sees the point it lies in a gap**: under a ball on the floor, a car, a chair. It
+  gets the light of the probes it is least hidden from: half of it a tenth of a step behind what is
+  in the way, a fifth however far in it is. The darkest of them are believed first, since the bright
+  ones are the likeliest to stand behind a wall. Probes a little behind the surface have a say too
+  where none in front does, as at the lower side of a ball.
+- **A probe inside something says nothing**, not that it is dark. Where all eight are, as under what
+  is larger than a step, the next grid is asked, whose probes are farther apart
+  (`gpu/bounced_light_tests.zig` holds a ball, a car and a chair against the path tracer).
+- **Light from behind** (`diffuse_transmission`) is asked for on the other side, `probe_behind`; inside
+  something solid no probe sees, and there the front's light does for both.
+- **One texture holds it all**, and it stands where the ambient's table does (`env_brdf_lut`, binding
+  11), with that table in its corner: a lit shader has no texture slot left. From the top: the table,
+  where each probe stands and the mean of its light; the light, 7 × 7 texels a probe; the same of a
+  narrow cone, for what shines; the distances, 15 × 15 texels for two probes.
+- ⚠ **Off costs nothing.** `PROBE_LIT` is a pipeline constant: with the field off the pipelines are
+  those of a scene that never had it, not one instruction longer, and the picture is the same byte
+  for byte (`gpu/bounced_light_tests.zig`).
+- ⚠ `probe_light` runs for every lit pixel. What it costs is above all how many numbers it holds at
+  once, because that decides how many pixels a graphics card shades side by side: hence one sum over
+  all grids, and `probe_ambient` works the reflection out afterwards. Measure a change to it
+  ("Cost" below); a shorter one can be slower.
+- **A reflection probe's own picture** is taken with bounced light on, and what is drawn with it keeps
+  its reflection (`probe_flags.x`). It is taken again when the light has settled after a change, a
+  lamp's or an opened door's, and when the camera comes near for the first time, one probe a frame.
+  Beside what never stops, as a torch that flickers, light doesn't settle: only the second of these
+  happens there, and `realtime` is for a mirror that must show more.
+
+### Stills and live pictures
+
+A picture that is read back (`zigame screenshot`, a test, a thumbnail) has probes
+of its own. They forget everything, learn from nothing until they rest, and then the picture is
+drawn: it is the same every time, whatever was on the screen before. That takes about a second. It
+also takes its own captures for the `ReflectionProbe`s, because they show the light around its
+camera, so it leaves a window as it was. A window's probes learn while it is drawn, a few rays a frame.
+
+The pictures of a recording (`zigame capture --replay`, the editor's Record) have probes of their own
+that go on from one picture to the next, as fast as a window's would. So their light doesn't flicker,
+which stills one after another do: a camera a millimetre farther on settles on light a little
+different. Only the first picture and one after a cut wait until all is learned. The run is the same
+every time, and so is its light (`Session.film`). A window goes on afterwards with the light it had.
+
+So have the pictures that are drawn to be measured (`zigame perf`, `bench`; docs/TESTING.md → "Why is it
+slow?"), which learn as a window's do. A lamp the report puts out to find out what it costs stays lit in
+the window beside it.
+
+### Cost
+
+`zigame perf <dir>` tells it as one cost, `bounced_light`, and
+`zigame bench <dir> --render 1920x1080` lists the passes. `probe_rays` and `probe_blend` are what the
+learning takes, nothing while the scene rests. What the surfaces ask is part of `main`: every lit
+pixel looks at eight probes, at sixteen where two grids meet. That is much the same everywhere, so
+it is 10 to 20 % of a frame whose pixels have lamps, shadows and pictures to work out, more at 4K,
+and more than all the rest where they have next to nothing, as in a field of plain cubes under one
+sun. On the processor what moves counts, not what is there: ten thousand things that stand still
+cost next to nothing, and most of what five hundred moving ones cost goes to finding out which
+probes they light.
+
+`gpu/light_gate_tests.zig` holds five scenes (`tests/light/`: a furnished room, a courtyard, a cave, a
+street at noon and at dusk) against the path tracer's pictures of them. Open them in the editor to
+see what it does.
+
+### What is left
+
+A crowd and mesh particles take bounced light but throw none. Nor does cloth, and it is in nobody's
+way: a curtain that has to darken a room needs a board behind it. Glass is not in the way of light and
+doesn't colour it. Of the depth in a surface and what wears it rays know nothing: snow throws no more
+light on than the ground under it. Fog throws no light on, doesn't dim what the rays bring back, and
+farther away than `air_distance` has the sky's light even in a tunnel. A lamp much smaller than a
+grid's step that lights a corner behind furniture lights it softer than it should. Under what stands
+lower over the floor than a grid's step, as a sofa, the shade is a guess: soft, and a little lighter
+than it is where the thing touches the floor. A room shut but for a gap of a few centimetres is darker
+than it should be: no probe stands where that light comes in. A mirror indoors is as blurred as the
+probes know the room.
+
+## The scene rays are traced through
+
+Bounced light and the path tracer ask what a ray meets. Neither needs a graphics card that traces
+rays: compute shaders walk trees of boxes, on every GPU the engine runs on and in the browser.
+`gpu/d3d12_fxc_pipelines_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
+it over a second; `node tools/web/check.mjs` draws a scene with them in Chrome.
+
+| File | What |
+| --- | --- |
+| `gpu/trace_bvh.zig` | the tree: four boxes to a node, 64 bytes, built on the CPU |
+| `gpu/trace_mesh.zig` | a mesh in the order of its tree: 64 bytes a triangle, and the nodes |
+| `gpu/trace_scene.zig` | meshes, the instances of them that stand in the world, the lights |
+| `gpu/trace_pool.zig`, `gpu/trace_tiles.zig` | the one buffer all meshes share, and a small copy of every material's pictures |
+| `gpu/trace_collect.zig` | what a `World` has in it, told to a `TraceScene` |
+| `shaders/trace_scene.wgsl` | the walk, and what a surface is where a ray met it |
+
+**Two levels.** Every mesh has a tree of its own, built once and off the frame where the build has
+threads; until it is ready rays pass where it stands, or still meet what it takes the place of, as
+ground does that gets finer around a camera. Two more trees lead to the instances: one of what
+stands still, made again only when enough has come or gone, and a small one of what moved lately.
+That one is stretched around its things every frame they move, and made again when they are others,
+when it has got loose, or after sixteen frames. Moving a mesh writes its record and that small tree,
+never a triangle.
+
+**A pass that traces** gives its bind group 1 to the scene (`TraceScene.layout`, `bindGroup`),
+includes `shaders/trace_scene.wgsl` and calls `trace_closest`, `trace_seen` (what a camera sees),
+`trace_blocked` (what a shadow asks) and `trace_surface`: position, normal, colour, metal, roughness
+and glow, vertex colours and pictures included. Rays in hardware would replace `trace_walk` in that
+file and the trees behind `trace_scene.zig`, and nothing that uses them.
+
+**What is in it:** the built-in shapes, glTF models, `Terrain` from noise and from height maps, voxel
+ground, planets and what is scattered on them, opaque water, skinned characters, and cloth. A volume
+set into a landscape is its ground for rays as well: the map is open there, and what nobody dug has
+the landscape's materials.
+Light that bounces needs less detail than a picture does, so it gets a model's coarser detail level
+where that strays little, ground in wider steps farther off, a character as a rounded box around
+each joint, and no cloth. **What isn't:** see-through surfaces, sprites, particles, decals, the depth in a
+surface, its detail map and what wears it, crowds, what a `TerrainScatter` grows, the waves of water, pictures
+on a second UV set, and what a custom shader does to its surface (the `Material`'s own values stand in for it).
+
+⚠ A world is listened to, never rebuilt: a frame looks at what was written or moved since the last one
+(`World.changesSince`, `WorldMatrices.movedSince`) and at nothing else, however much there is. What
+moved, came, went or got another mesh is there in the same frame; another material once the collector
+gets to it, a thousand things a frame. `trace_collect.zig`'s `listen` is the one place that decides
+whether something has to be looked at again, so a new way of drawing a mesh joins there.
+
+Everything fits WebGPU's default limits: two storage buffers, one uniform buffer, one texture. A
+world has room for 120 MB of triangles, about 1.6 million. What finds none is left out, the log says
+so once, and it comes in when something else goes.
+
+## Path tracing
+
+`zigame screenshot <dir> --path-traced [<samples>]` (the `screenshot` tool's `path_traced`) makes the
+picture as light itself would: from every pixel paths are followed back from surface to surface,
+each lit by the sun, the lamps, the spots, the sky and what glows, with soft shadows, until they find
+the sky or fade out. 256 samples a pixel take seconds; more take the grain out of dark corners. It is
+for a still: a picture for a store page, or to see how far the live light is from the right one.
+
+It is also what the engine's quick lighting is held against. Surfaces answer light as `pbr.wgsl`'s do,
+so its picture and the drawn one differ only in how light gets around, but for what the list below
+names. Two things keep it honest
+(`gpu/path_tracer_tests.zig`): inside a closed box that glows the light has to be `glow / (1 -
+colour)` everywhere, and a floor under a glowing panel has to be as bright as the integral worked
+out by hand.
+
+- It draws over the opaque part of the frame, at every pixel of the picture whatever the project's
+  "Render scale" is. Glass, sprites, particles, decals, the HUD and post-processing come after it, as over
+  any other picture.
+- The sky behind it and the fog and haze before it are the drawn picture's own (`shaders/path_shown.wgsl`).
+  On its way from one surface to another light goes through none.
+- An unlit surface, a crowd and what a `TerrainScatter` grows keep their drawn look. No ray meets the last
+  two, so the ground under those trees is in the sun. A toon material looks like the plain one it is
+  made from, and so does one with a custom shader. Of a material's layers (clear coat, sheen, brushed
+  metal, a thin film, a coloured highlight, light through leaves) nothing shows, nor of the depth in a
+  surface, its detail map and what wears it: car paint, velvet, trees, deep stones and snow look better
+  drawn.
+- `ambient_intensity` scales the sky's light on matte surfaces, `reflection_intensity` on glossy
+  ones, as in the drawn picture. With no `Environment` an even sky of the flat ambient's strength
+  stands in.
+- After a matte bounce a surface is at least 0.3 rough and the sky a little blurred: bright specks
+  from light no picture could show with so few samples stay out of it.
+- The graphics card gets it in pieces of about 50 ms (`gpu/path_pieces.zig`): it draws nothing else
+  while it makes one, and after two seconds a driver takes it for hung. If it stops answering all the
+  same, the picture ends with an error that says so, unless wgpu-native ends the process first ("GPU
+  errors").
+- In the editor the agent's picture is made between the window's frames, for about a third of the time
+  and for more of it while the window is hidden (`ops/path_trace_background.zig`, `gpu/path_job.zig`):
+  the game goes on and other calls are answered. It shows the moment it was asked for, but for what is
+  drawn over it as it is when it is done: the HUD, the screens, the debug layers, crowds, GPU particles, and
+  cloth, which can be there twice if it moved meanwhile. A second one waits its turn. What
+  would keep the agent waiting for minutes, more than 600 million paths (289 a pixel at 1920x1080) or a
+  picture larger than 3840x2160, is left to the command line: the answer spells the command out.
 
 ## Shadows
 
@@ -3623,11 +4192,11 @@ through the depth, closer together where they start. Between two steps on either
 times more, at most twice for a light: 24 reads of the depth in the open, 32 at most. Every pixel takes the same
 steps, so there are no dots in a shadow or at its edge, with or without TAA; far from what throws it, the edge
 of a thing thinner than a step can be a little stepped. Where a light is hidden, and only there, it works out what
-each light brings through the shadow maps, and multiplies the picture with one less the hidden lights' part of the
-whole; a surface's own colour is in both, so it need not be known. A light with `cast_shadows` off throws
-none, and where a pixel is half as wide as the reach nothing is drawn. Fog and the air lie over it as over the
-surface. Places are counted from the camera and not from zero (`Rays` in `environment/air.zig`), so the shadows
-are the same kilometres out.
+each light brings through the shadow maps, and the light from around as the surface has it (the sky's, or what
+bounces), and multiplies the picture with one less the hidden lights' part of the whole; a surface's own colour is
+in both, so it need not be known. A light with `cast_shadows` off throws none, and where a pixel is half as wide
+as the reach nothing is drawn. Fog and the air lie over it as over the surface. Places are counted from the camera
+and not from zero (`Rays` in `environment/air.zig`), so the shadows are the same kilometres out.
 
 Such a shadow is as dark as the one of a shadow map it goes over into. Without a `PostProcess` the picture is
 tone mapped as it is drawn, so there the light is worked out of the colour, lessened and tone mapped again.
@@ -3640,6 +4209,11 @@ behind a pole, a fence or a cable that stands farther than that before a wall, a
 between them can still be filled; something thicker throws a contact shadow that is too short.
 It does not know a material, so a highlight, a glow or an unlit surface is darkened with the rest, and so is
 one with `receive_shadows` off. Reflection probes have none.
+
+**On a surface with depth** ("Depth in a surface") it sees the flat mesh: a cup on cobbles has its fine shadow
+as on a plain floor, and what the stones throw on each other is the heights' own (`depth_shadow`). A light that
+both of them take from a point is taken twice there. **A decal lies over them** ("Decals"): on a poster that covers
+the floor a cup has the shadow of the shadow maps and no finer one, under a `multiply` one it keeps both.
 
 ### Cascades
 
@@ -3790,7 +4364,8 @@ changing a pixel:
 - **A copy per call.** WGSL has no calls at run time: the filter is written once and read in a
   loop over the one or two cascades a pixel needs, and so is the atlas over the one or two sizes of a
   light's maps. Toon and plain surfaces share one loop over the lights (`shade_lights`) with one shadow
-  lookup in it: a toon pipeline shades both kinds.
+  lookup in it: a toon pipeline shades both kinds. A surface's heights (`height_at`) are read in a loop
+  wherever several are wanted at once.
 - **A branch at every read.** An `if` on a uniform, in a function that every read of a picture goes
   through, stays a branch at each of them, and the reads wait for one another. Where both sides are
   short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
@@ -3822,11 +4397,12 @@ without running them: without, it is 1,960 instructions, 38 reads and 72 registe
 says whether one of its instances is toon (`DrawCommand.toon`; an instanced draw of both kinds
 takes the pipeline that shades both), a crowd goes by its own material, and a custom material
 never has it. A model's second UV layout and an occlusion picture of its own are switches of the
-same kind (`override LIT_UV1`, `override LIT_OCCLUSION_MAP`), their pipelines built when the
-first model that has one is drawn. An occlusion picture is one more read; a second layout under it
-32 more instructions; a wall of either filling a 3840x2160 picture took as long as without, within
-the 0.1 ms five rounds agree to. `override LIT_WEATHER` is one more: wet and snowed-on ground, only in a scene
-with a `Weather`. At 3840x2160 on the Radeon 8060S the main pass went:
+same kind (`override LIT_UV1`, `override LIT_OCCLUSION_MAP`), their pipelines built with a scene
+whose materials name an occlusion picture, or when one of the two is first drawn (→ "Spikes"). An
+occlusion picture is one more read; a second layout under it 32 more instructions; a wall of either
+filling a 3840x2160 picture took as long as without, within the 0.1 ms five rounds agree to.
+`override LIT_WEATHER` is one more: wet and snowed-on ground, only in a scene with a `Weather`. At
+3840x2160 on the Radeon 8060S the main pass went:
 
 | Game | All PBR draws with toon code | Without |
 |---|---|---|
@@ -3931,7 +4507,8 @@ fallback preserves existing projects' behavior. `/settings` → **Rendering** an
 which validate the whole patched manifest before one atomic save and work while playing or
 paused; see docs/PROJECT_FORMAT.md for patch/reset semantics and validation. The Rendering page
 drafts its values and records a direct edit only on Apply, starting from the saved values so
-fields it has no row for survive.
+fields it has no row for survive. `rendering.textures` beside it is how much graphics memory
+textures may take (docs/ASSETS.md → "Streamed textures").
 
 Hosts call `WorldRenderer.renderWithSettings` with the requested session's settings
 on each frame. `activePostParamsWithSettings` resolves priority and reuses the same
@@ -4286,8 +4863,8 @@ Of the screen-space effects: SSAO darkens every light, not only the ambient term
 after lighting); depth of field has no near field (a blurred foreground does not spread over
 an in-focus background); TAA's neighbourhood clamp drops detail thinner than a pixel. Run
 together the effects are memory-bound (the cost table above) — a two-channel velocity target is the obvious saving. The browser build runs the
-same shaders, but `node tools/web/check.mjs` only exercises the default frame, so of the
-effects only the reflections have been compared there ("Screen-space reflections", below).
+same shaders, but `node tools/web/check.mjs` only exercises the default frame and bounced light, so
+of the effects only the reflections have been compared there ("Screen-space reflections", below).
 
 ## Render scale
 
@@ -4332,10 +4909,14 @@ of the four depths around it is in front, so a line on a surface does not break 
 
 **Textures stay sharp.** A smaller picture would pick a coarser mip level, and the enlarged frame
 would look out of focus. `scene.mip_bias` is log2 of the scale (0 at 1 and above), and every read of
-a mipped texture in the scene's shaders takes it (`textureSampleBias`; the height ground scales its
-gradients by `scene.gradient_scale`). A custom material that reads a texture of its own passes
-`scene.mip_bias` too. Models pick their level of detail by the larger of the two heights, so a scale
-that changes while the game runs never swaps a mesh.
+a mipped texture in the scene's shaders takes it (`textureSampleBias`). What reads with gradients of
+its own scales them by `scene.gradient_scale`: the height ground, a surface with depth, detail, wear
+or a second layout of its textures (`pbr_surface.wgsl`), and a lit decal
+(`gpu/render_scale_surface_render_tests.zig` holds each of them to the noise of a picture that is drawn
+whole). Textures are streamed by the same level (docs/ASSETS.md → "Streamed textures"). A custom
+material that reads a texture of its own passes `scene.mip_bias` too. Models pick their level of
+detail by the larger of the two heights, so a scale that changes while the game runs never swaps a
+mesh.
 
 **One frame, enlarged** (`spatial`, `shaders/upscale.wgsl`) is a cubic through the 12 nearest pixels
 (Keys, 1981), turned along the edge it lies on: the four pixels in the middle say which way the
@@ -4892,7 +5473,11 @@ and returns linear radiance and alpha. `Surface` carries `world_position`, `norm
 (the engine's own PBR of that surface, with the metal, roughness and occlusion `in` holds; call it
 once and unconditionally: it samples the maps, and Direct3D 12 can refuse it inside a `switch`),
 `direct_light(in)` (every light's radiance × N·L × its shadow) and `ambient_light(in)` — and so is
-everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). It may
+everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). Where light
+bounces ("Bounced light"), `pbr_lighting`, `ambient_light` and `ambient_image_based` give what arrives
+at the pixel; `sh_irradiance` and `env_specular_sample` go on giving the sky, indoors as well. A shader
+written for 1.0.0 compiles unchanged: no function it could call was renamed or takes anything else.
+`probe_…`, `PROBE_…` and `Probe…` are the engine's names since. A shader may
 ask for the shadow of a place far from what it draws, so in a scene that has one no caster is left out
 of a map for throwing its shadow where nobody looks ("Culling"). The
 engine's module is concatenated AHEAD of the file (the scene bindings, the lights, `pbr.wgsl`, the
@@ -4943,10 +5528,10 @@ surface turns away so that you see what you are looking at.
 | View | The colour of a pixel | What to do where it is dear |
 | --- | --- | --- |
 | `overdraw` | how many times it is drawn: meshes, sprites and particles over one another | fewer or smaller particles, fewer see-through layers |
-| `lights` | how many lights reach it | a shorter `range`, or fewer lights there |
+| `lights` | how many lights reach that part of the picture | a shorter `range`, or fewer lights there |
 | `detail` | the detail level its model is drawn at; red is a model of 5,000 triangles or more that has none | its detail levels on ("Level of detail"), or a `Lod` |
 | `shadows` | the triangles that its mesh, with all its copies, adds to the shadow maps this frame draws: what stands still is kept in them ("Kept shadow maps") and adds none | `cast_shadows` off, or fewer lights that cast a shadow |
-| `textures` | the texels of its base colour picture under one pixel, along one side | that picture at half its size; where it is dark blue, a larger one |
+| `textures` | the texels of its base colour picture under one pixel, along one side | that picture at half its size; where it is dark blue, a larger one, or more room for all of them |
 | `hidden` | grey is drawn; an orange box is a thing that an `Occluder` hides | with few boxes: an `Occluder` on the walls and floors that stand in front of much |
 
 ```bash
@@ -4992,10 +5577,15 @@ from every view; `frame_views_tests.zig` draws one of each kind.
   a light has the renderer's own sun.
 - `detail` and `shadows` are of the levels the game draws, in a screenshot too, where the game's picture
   has every mesh whole.
-- `textures` reads the base colour picture as it was loaded, without its mipmaps.
+- `textures` reads the base colour picture as it is on the graphics card: where only its smaller levels
+  are there, for the moment or for want of room (docs/ASSETS.md → "Streamed textures"), the largest of
+  those. The smaller ones that a pixel far off is read from do not count. It lies as the surface lays it:
+  in metres with `mapping`, larger far off with `far_scale` ("Close and far").
 
 **What is not:** outlines, decals, screen effects, 2D lights and the game's screens; the layers of a
-terrain's ground; a material's other maps. A custom material is counted by its mesh. `hidden` is about
+terrain's ground; a material's other maps. A custom material is counted by its mesh. The holes of a
+cut-out are where its mesh's own layout has them, also with `mapping` or `far_scale` on it; `textures`
+alone lays them as the surface does. `hidden` is about
 what an `Occluder` hides: what the graphics card leaves out by itself, a crowd's units among it, has no box,
 and of a crowd it is told in words how many.
 
@@ -5367,8 +5957,19 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   block output"): an `if` in its place compiles. And each call that goes over the lights costs
   it time: a custom shader with six took 50 s. `gpu/d3d12_fxc_pipelines_tests.zig` builds every
   lit, layered and custom variant, the passes a frame builds on first use, one frame with an
-  outline, a crowd and GPU particles and a few of kept draws with some hidden, on a Direct3D 12
-  device that compiles with FXC (Windows only; WARP will do).
+  outline, a crowd and GPU particles, each view of what a picture costs over one of everything
+  there is to draw, and a few frames of kept draws with some hidden, on a Direct3D 12 device that
+  compiles with FXC (Windows only; WARP will do).
+- ⚠ **FXC can also get a shader wrong without a word.** With a ray and a `return` for each kind of
+  light in `trace_lit`, path-traced pictures were black on Direct3D 12 or never done, and right with
+  its newer compiler and everywhere else. One ray and one way out mended it. Only a picture tells:
+  after a change to `shaders/trace_scene.wgsl` or `path_tracer.wgsl` run `path_tracer_tests` on
+  Windows with `ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12`.
+- ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
+  structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
+  refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right
+  everywhere else. Take it lane by lane (`pair.number.x + 1`). `gpu/shader_write_scan_tests.zig`
+  fails on such a line on any machine.
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

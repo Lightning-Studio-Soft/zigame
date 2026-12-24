@@ -4,8 +4,8 @@
 //! A chunk of the agent's Lua that fails leaves the game as it was. The places
 //! and the speeds it changed are `JoltWorld.restoreState`'s to put back, onto
 //! the bodies that were there. Two calls change which bodies those are:
-//! `break_now` gives the pieces bodies and takes the broken thing's, and a dig
-//! does the same with the ground. A body once destroyed cannot be made again as
+//! `break_now` gives the pieces bodies and takes the broken thing's, and a dig in
+//! a stopped game does the same with the ground. A body once destroyed cannot be made again as
 //! it was: its joints are gone with it, and so is what the solver knew of the
 //! things resting on it.
 //!

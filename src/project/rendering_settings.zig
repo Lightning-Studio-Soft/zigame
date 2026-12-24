@@ -1,5 +1,6 @@
-//! Saved rendering defaults; camera PostProcess components take precedence.
-//! Pure data and validation, independent of the renderer and GPU backend.
+//! Saved rendering defaults: post-processing, where a camera's PostProcess
+//! component takes precedence, and how much memory textures may take. Pure data
+//! and validation, independent of the renderer and GPU backend.
 const std = @import("std");
 
 pub const Error = error{InvalidRenderingSettings};
@@ -87,6 +88,22 @@ pub const PostProcess = struct {
     }
 };
 
+/// How the project's textures are held (docs/ASSETS.md → "Streamed textures").
+/// Presentation only: nothing a tick reads depends on it.
+pub const Textures = struct {
+    /// Megabytes of graphics memory they may take. While all of them fit, each
+    /// is whole; over it, each has the levels the screen shows.
+    budget_mb: u32 = 2048,
+    /// Off, every texture is whole, whatever that takes.
+    streaming: bool = true,
+
+    pub const most_mb = 1024 * 1024;
+
+    pub fn validate(self: Textures) Error!void {
+        if (self.budget_mb == 0 or self.budget_mb > most_mb) return error.InvalidRenderingSettings;
+    }
+};
+
 /// How large the scene is drawn against the screen it is shown on
 /// (docs/RENDERING.md -> "Render scale"). The HUD, the screens and the text
 /// are always drawn at the screen's own size.
@@ -160,10 +177,13 @@ pub const Settings = struct {
     /// How many drops and flakes fall around the camera, and how fine the map
     /// is that knows the roofs (`environment/downfall.zig`), the same way.
     weather_quality: ?WeatherQuality = null,
+    /// Null is `Textures` as it starts.
+    textures: ?Textures = null,
 
     pub fn validate(self: Settings) Error!void {
         if (self.post_process) |post| try post.validate();
         if (self.resolution) |resolution| try resolution.validate();
+        if (self.textures) |textures| try textures.validate();
     }
 
     /// The same for a photo (`zigame capture`): worth every pixel, it is never
@@ -174,12 +194,35 @@ pub const Settings = struct {
         return settings;
     }
 
-    /// Normalized saved defaults, including an explicit null when unset.
+    /// What holds, saved or not: the answer to a person or an agent who asks.
+    pub fn resolved(self: Settings) Settings {
+        var settings = self;
+        if (settings.textures == null) settings.textures = .{};
+        return settings;
+    }
+
+    /// Normalized saved defaults: an explicit null for post-processing that is
+    /// unset, any other part only when it is set. The editor's page writes its
+    /// draft back with this, as a patch: a part it has no rows for must not be
+    /// in it, neither with values nor as a null, which would remove it.
     pub fn json(self: Settings, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
         var writer: std.Io.Writer.Allocating = .init(allocator);
         defer writer.deinit();
-        std.json.Stringify.value(self, .{ .whitespace = .indent_2 }, &writer.writer) catch return error.OutOfMemory;
+        var stream: std.json.Stringify = .{ .writer = &writer.writer, .options = .{ .whitespace = .indent_2 } };
+        self.writeParts(&stream) catch return error.OutOfMemory;
         return writer.toOwnedSlice();
+    }
+
+    fn writeParts(self: Settings, stream: *std.json.Stringify) std.json.Stringify.Error!void {
+        try stream.beginObject();
+        inline for (@typeInfo(Settings).@"struct".field_names) |name| {
+            const always = comptime std.mem.eql(u8, name, "post_process");
+            if (always or @field(self, name) != null) {
+                try stream.objectField(name);
+                try stream.write(@field(self, name));
+            }
+        }
+        try stream.endObject();
     }
 };
 
@@ -205,6 +248,8 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
             onlyFieldsOf(PostProcess, entry.value_ptr.*)
         else if (std.mem.eql(u8, entry.key_ptr.*, "resolution"))
             onlyFieldsOf(Resolution, entry.value_ptr.*)
+        else if (std.mem.eql(u8, entry.key_ptr.*, "textures"))
+            onlyFieldsOf(Textures, entry.value_ptr.*)
         else
             false;
         if (!known) return error.InvalidRenderingSettings;

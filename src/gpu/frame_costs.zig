@@ -24,7 +24,9 @@ const culling = @import("culling.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const forward = @import("forward_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
+const world_decals = @import("world_decals.zig");
 const world_instances = @import("world_instances.zig");
+const world_surface = @import("world_surface.zig");
 const world_sprites = @import("world_sprites.zig");
 const frame_others = @import("frame_others.zig");
 
@@ -35,9 +37,10 @@ const WorldRenderer = world_renderer.WorldRenderer;
 const Primitive = world_renderer.Primitive;
 
 /// What this renderer and its device have made so far: the frame it goes up
-/// in took longer for it (docs/TESTING.md → "The last ten minutes").
+/// in took longer for it (docs/TESTING.md → "The last ten minutes"). A pipeline
+/// made beside the frames held up the one that waited for it, or none.
 pub fn madeBy(renderer: *const WorldRenderer) frame_history.Made {
-    return .{ .pipelines = pipeline_share.pipelinesMade(), .assets = renderer.assets.loads, .asset = renderer.assets.newest };
+    return .{ .pipelines = pipeline_share.pipelinesMade() + renderer.pipeline.builder.waited_for, .assets = renderer.assets.loads, .asset = renderer.assets.newest };
 }
 
 /// What of the picture was drawn from where: the camera of the frame before.
@@ -55,6 +58,11 @@ const Seen = struct {
     texture: []const u8,
     triangles: u64 = 0,
     see_through: bool = false,
+    /// There is depth in its surface, and something wears it.
+    deep: bool = false,
+    worn: bool = false,
+    /// Its look is in a material file.
+    of_file: bool = false,
     in_view: bool = false,
     /// How tall its box is in the picture, and the pixels it is drawn with.
     height_px: f32 = 0,
@@ -121,6 +129,8 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     // Asking what is in view counts it again.
     const counted = self.cull_stats;
     defer self.cull_stats = counted;
+    // And what wears a thing is asked again: its parent's can be gone since.
+    self.surfaces.shared.clearRetainingCapacity();
     const camera = view.camera;
     const width: f32 = @floatFromInt(@max(view.width, 1));
     const height: f32 = @floatFromInt(@max(view.height, 1));
@@ -150,7 +160,7 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     const others = try frame_others.collect(&walk, of_models);
     var most_casting = others.casting;
     var all_casting: u64 = 0;
-    picture.caster = others.caster;
+    if (others.casting != 0) picture.caster = others.caster;
     const drawn = try arena.alloc(report.Drawn, walk.groups.count() + others.drawn.len);
     for (walk.groups.values(), drawn[0..walk.groups.count()]) |*group, *out| {
         if (group.drawn.who.copies == 1) group.drawn.who.name = group.name;
@@ -168,6 +178,8 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     picture.drawn = drawn;
     picture.shadows_kept = self.shadow_maps.choosing;
     picture.lights = try lights(arena, world);
+    picture.decals = try decals(&walk);
+    picture.under_decals = world_decals.trianglesUnder(self);
     if (picture.shadows_kept) for (picture.lights) |*light| {
         light.shadow_kept = castsAny(world, light.members);
         light.shadow_shared = light.shadow_kept and light.kind != .sun and self.shadow_maps.atlas_active;
@@ -217,6 +229,7 @@ fn addModel(walk: *Walk, entity: Entity) !void {
             .mesh = slot.key_ptr.mesh,
             .material = slot.key_ptr.material,
             .texture = try walk.arena.dupe(u8, seen.texture),
+            .of_file = seen.of_file,
             .see_through = seen.see_through,
             .detail_off = !renderer.detail_levels,
             .ms = 0,
@@ -228,6 +241,9 @@ fn addModel(walk: *Walk, entity: Entity) !void {
         group.copies_casting += 1;
     }
     group.drawn.detail_off = group.drawn.detail_off and !renderer.detail_levels;
+    group.drawn.of_file = group.drawn.of_file and seen.of_file;
+    group.drawn.deep = group.drawn.deep or seen.deep;
+    group.drawn.worn = group.drawn.worn or seen.worn;
     group.drawn.who.copies += 1;
     if (!seen.in_view) return;
     group.drawn.triangles += seen.triangles;
@@ -241,12 +257,15 @@ fn look(walk: *Walk, entity: Entity, renderer: *const components.MeshRenderer) !
     const model = self.world_matrices.worldOf(entity);
     const lod = walk.world.getComponent(entity, components.Lod);
     const mesh_name = if (lod) |levels| levels.choose(renderer.getMesh(), math.length3(model[3] - walk.eye)[0]) orelse return null else renderer.getMesh();
-    const overrides = walk.world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(renderer.getMaterial());
+    const own = walk.world.getComponent(entity, components.MaterialComponent);
+    const overrides = own orelse self.materialFileFor(renderer.getMaterial());
     const choice = self.materialChoice(renderer.getMaterial());
     var seen = Seen{
         .mesh = mesh_name,
         .material = renderer.getMaterial(),
         .texture = pictureOf(renderer.getMaterial(), overrides),
+        .worn = world_surface.wearOf(self, walk.world, entity) != null,
+        .of_file = own == null and overrides != null,
     };
     if (seen.material.len == 0 and overrides != null) seen.material = "its Material";
     var box: ?culling.Box = null;
@@ -255,6 +274,7 @@ fn look(walk: *Walk, entity: Entity, renderer: *const components.MeshRenderer) !
         seen.triangles = world_instances.meshTriangles(mesh.*);
         const material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
         seen.see_through = material.isTranslucent();
+        seen.deep = material.surface.depth > 0;
         const bounds = self.mesh_bounds[@backingInt(primitive)];
         if (bounds) |local| box = culling.transformBox(local, model);
         seen.in_view = self.visibilityOf(bounds, model, false) == .drawn;
@@ -275,7 +295,10 @@ fn look(walk: *Walk, entity: Entity, renderer: *const components.MeshRenderer) !
             const world_box = culling.transformBox(bounds, placed);
             box = if (box) |sofar| joined(sofar, world_box) else world_box;
         }
-        if (overrides) |material| seen.see_through = material.alpha < 1 and material.alpha_mode == .blend;
+        if (overrides) |material| {
+            seen.see_through = material.alpha < 1 and material.alpha_mode == .blend;
+            seen.deep = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter).surface.depth > 0;
+        }
     } else return null;
     if (seen.triangles == 0) return null;
     if (box) |bounds| if (seen.in_view) {
@@ -338,11 +361,38 @@ pub fn roomOf(walk: *const Walk, box: culling.Box) Room {
     };
 }
 
+/// The `Decal`s of each name in the picture, the first of the world first.
+fn decals(walk: *const Walk) ![]report.Decals {
+    const world = walk.world;
+    var rows: std.StringArrayHashMapUnmanaged(report.Decals) = .empty;
+    for (world.entitiesWith(components.Decal)) |entity| {
+        const decal = world.getComponent(entity, components.Decal) orelse continue;
+        const box = world_decals.boxInView(walk.self, entity, decal, walk.eye) orelse continue;
+        const name = world.getName(entity) orelse "one without a name";
+        const slot = try rows.getOrPut(walk.arena, report.stemOf(name));
+        const row = slot.value_ptr;
+        if (!slot.found_existing) {
+            const kept = try walk.arena.dupe(u8, name);
+            slot.key_ptr.* = report.stemOf(kept);
+            row.* = .{ .who = .{ .entity = entity, .name = kept, .copies = 0 } };
+        }
+        row.who.copies += 1;
+        row.lit += @intFromBool(decal.lit);
+        row.only_parent += @intFromBool(decal.only_parent);
+        row.pixels += @intFromFloat(roomOf(walk, box).area_px);
+    }
+    for (rows.keys(), rows.values()) |stem, *row| if (row.who.copies > 1) {
+        row.who.name = stem;
+    };
+    return rows.values();
+}
+
 /// Note who wears each picture of `entity`.
 fn wear(walk: *Walk, entity: Entity, renderer: *const components.MeshRenderer, seen: *const Seen, name: []const u8) !void {
     try wearOne(walk, entity, seen.texture, seen.height_px, name);
+    if (seen.worn) if (world_surface.wearOf(walk.self, walk.world, entity)) |on_it| try wearOne(walk, entity, on_it.getMaskTexture(), seen.height_px, name);
     const worn = walk.world.getComponent(entity, components.MaterialComponent) orelse walk.self.materialFileFor(renderer.getMaterial()) orelse return;
-    inline for (.{ "metallic_roughness_texture", "normal_texture", "occlusion_texture", "emissive_texture", "ramp_texture" }) |field| {
+    inline for (.{ "metallic_roughness_texture", "normal_texture", "occlusion_texture", "emissive_texture", "ramp_texture", "height_texture", "detail_normal_texture" }) |field| {
         const path = @field(worn, field)[0..@field(worn, field ++ "_len")];
         if (!std.mem.eql(u8, path, seen.texture)) try wearOne(walk, entity, path, seen.height_px, name);
     }
@@ -413,7 +463,7 @@ fn textures(walk: *Walk) ![]report.Texture {
         var entries = map.iterator();
         while (entries.next()) |entry| {
             const texture = entry.value_ptr.* orelse continue;
-            try addTexture(walk, &out, entry.key_ptr.*, texture.width, texture.height, texture.byteCount(), texture.mip_levels > 1);
+            try addTexture(walk, &out, entry.key_ptr.*, texture, texture.byteCount());
         }
     }
     var models = assets.meshes.iterator();
@@ -426,13 +476,13 @@ fn textures(walk: *Walk) ![]report.Texture {
             if (largest == null or texture.byteCount() > largest.?.byteCount()) largest = texture;
         };
         const found = largest orelse continue;
-        try addTexture(walk, &out, entry.key_ptr.*, found.width, found.height, bytes, found.mip_levels > 1);
+        try addTexture(walk, &out, entry.key_ptr.*, found, bytes);
     }
     std.mem.sort(report.Texture, out.values(), {}, larger);
     return out.values();
 }
 
-fn addTexture(walk: *Walk, out: *std.StringArrayHashMapUnmanaged(report.Texture), path: []const u8, width: u32, height: u32, bytes: u64, mipmaps: bool) !void {
+fn addTexture(walk: *Walk, out: *std.StringArrayHashMapUnmanaged(report.Texture), path: []const u8, texture: *const Texture, bytes: u64) !void {
     const slot = try out.getOrPut(walk.arena, path);
     // One file worn as colour and as numbers is two pictures of one name.
     if (slot.found_existing) {
@@ -444,10 +494,11 @@ fn addTexture(walk: *Walk, out: *std.StringArrayHashMapUnmanaged(report.Texture)
     slot.value_ptr.* = .{
         .path = slot.key_ptr.*,
         .who = if (worn) |found| found.who else .{},
-        .width = width,
-        .height = height,
+        .width = texture.width,
+        .height = texture.height,
+        .here = if (texture.top == 0) null else .{ @max(texture.width >> @intCast(texture.top), 1), @max(texture.height >> @intCast(texture.top), 1) },
         .bytes = bytes,
-        .mipmaps = mipmaps,
+        .mipmaps = texture.mip_levels > 1,
         .drawn_px = if (worn) |found| @intFromFloat(@ceil(std.math.clamp(found.tallest_px, 0, 100_000))) else 0,
     };
 }

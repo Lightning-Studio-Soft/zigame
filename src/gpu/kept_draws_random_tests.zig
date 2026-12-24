@@ -17,6 +17,7 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const fixtures = @import("../assets/fixtures.zig");
+const png_fixture = @import("../image/png_fixture.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
@@ -75,12 +76,36 @@ const Edit = enum {
     post,
 };
 
+/// What lies on a surface and over it, what it is laid out by, and pictures too
+/// large for all of them to be there: in runs of their own, so that the others
+/// find what they always found.
+const Surface = enum {
+    soil,
+    wash,
+    dig,
+    lay_out,
+    paint,
+    takes,
+    decal,
+    own_decal,
+    undecal,
+    move_decal,
+    change_decal,
+    origin,
+};
+
 /// After these every draw is made again, which hides what one was not told of:
 /// they are done a quarter as often.
 const starts_over = std.EnumSet(Edit).initMany(&.{ .edit_picture, .edit_material, .edit_model, .restore, .other_world });
 
 const meshes = [_][]const u8{ "cube", "cube", "cube", "sphere", "plane", "cone", "torus", "assets/two.gltf", "assets/two.gltf#Left", "assets/statue.glb", "assets/walker.glb", "assets/morph.glb", "assets/looks.glb", "", "assets/none.glb" };
 const materials = [_][]const u8{ "", "blue", "#8040c0", "metal", "gold", "assets/tiles.png", "assets/leaf.png", "assets/materials/clay.json", "assets/none.png" };
+/// 256 pixels a side. All of these can be there at once, but not with those of
+/// what stands far away, which nobody comes near to.
+const large = [_][]const u8{ "assets/large_0.png", "assets/large_1.png", "assets/large_2.png", "assets/large_3.png" };
+const far_away = [_][]const u8{ "assets/far_0.png", "assets/far_1.png", "assets/far_2.png" };
+const large_side = 256;
+const large_megabytes = 2;
 
 /// What a project may ask of the size the scene is drawn at (docs/RENDERING.md →
 /// "Render scale"); the first is one that asks nothing, as in 1.0.
@@ -139,9 +164,57 @@ const Yard = struct {
     /// Which things there are, once some may be gone.
     fn count(self: *Yard, world: *const World) !void {
         self.things.clearRetainingCapacity();
-        try self.things.appendSlice(allocator, world.entitiesWith(components.MeshRenderer));
+        for (world.entitiesWith(components.MeshRenderer)) |entity| if (world.getName(entity) == null) try self.things.append(allocator, entity);
+    }
+
+    /// What has a name, which no edit finds: three things that nobody comes near
+    /// to, each with a large picture of its own; and with `wall` one that hides
+    /// the left half of the yard from `before_the_wall`, whatever is in it, and
+    /// something that stands right behind it.
+    fn addLasting(self: *Yard, world: *World, wall: bool) !void {
+        for (far_away, 0..) |picture, index| {
+            try stand(world, "Far away", picture, Transform.ident.withScale(6).translate(.{ @as(f32, @floatFromInt(index)) * 20 - 20, 2, -70, 0 }));
+        }
+        if (wall) {
+            try stand(world, "Wall", "white", .{ .position = .{ -3.75, 2, 6.5, 0 }, .scale = .{ 8.5, 6, 0.3, 0 } });
+            try stand(world, "Behind the wall", large[0], .{ .position = .{ -2.5, 1, 5, 0 } });
+        }
+        const now = try WorldSnapshot.capture(allocator, world);
+        self.before.?.deinit(allocator);
+        self.before = now;
     }
 };
+
+const before_the_wall = [2]math.Vec{ .{ 0, 1.2, 11, 1 }, .{ 0, 1, 0, 1 } };
+
+fn stand(world: *World, name: []const u8, material: []const u8, place: Transform) !void {
+    const entity = try world.createNamedEntity(name);
+    try world.setComponent(entity, Transform, place);
+    var renderer = components.MeshRenderer{};
+    renderer.setMesh("cube");
+    renderer.setMaterial(material);
+    try world.setComponent(entity, components.MeshRenderer, renderer);
+}
+
+fn writeLarge(pair: *Pair) !void {
+    const texels = try allocator.alloc(u8, large_side * large_side * 4);
+    defer allocator.free(texels);
+    for (large ++ far_away, 0..) |path, seed| {
+        var prng = std.Random.DefaultPrng.init(seed + 1);
+        const random = prng.random();
+        // Blotches of eight pixels and of one: every level is another picture.
+        for (0..large_side) |row| for (0..large_side) |column| {
+            const blotch: u8 = @truncate(((row / 8) *% 2654435761 +% (column / 8) *% 40503 +% seed *% 97) >> 5);
+            const value = blotch / 2 + random.uintLessThan(u8, 90);
+            texels[(row * large_side + column) * 4 ..][0..4].* = .{ value, value / 2 + 60, 255 - value, 255 };
+        };
+        const bytes = try png_fixture.encodeStored(allocator, large_side, large_side, texels);
+        defer allocator.free(bytes);
+        try pair.write(path, bytes);
+        var buffer: [64]u8 = undefined;
+        try pair.write(try std.fmt.bufPrint(&buffer, "{s}.import.json", .{path}), "{\"compress\": false}");
+    }
+}
 
 fn oneOf(random: std.Random, names: []const []const u8) []const u8 {
     return names[random.uintLessThan(usize, names.len)];
@@ -174,6 +247,27 @@ fn anyMaterial(random: std.Random, kind: usize) components.MaterialComponent {
         else => {},
     }
     return material;
+}
+
+/// How large a picture lies on a thing: from many times over to a tenth of it.
+fn scaleOf(random: std.Random) math.Vec {
+    const scale = [_]f32{ 0.1, 0.25, 0.5, 1, 3 };
+    return @splat(scale[random.uintLessThan(usize, scale.len)]);
+}
+
+fn anyDecal(random: std.Random, own: bool) components.Decal {
+    var decal = components.Decal{
+        .color = .{ random.float(f32), random.float(f32), random.float(f32), 0.5 + random.float(f32) / 2 },
+        .size = .{ 0.5 + random.float(f32) * 4, 0.5 + random.float(f32) * 3, 0.5 + random.float(f32) * 4, 0 },
+        .blend = if (random.uintLessThan(u8, 4) == 0) .multiply else .alpha,
+        .normal_fade = random.float(f32),
+        .order = random.intRangeAtMost(i32, -1, 1),
+        .lit = random.boolean(),
+        .only_parent = own,
+        .fade_distance = if (random.uintLessThan(u8, 4) == 0) 4 + random.float(f32) * 10 else 0,
+    };
+    decal.setTexture(if (random.boolean()) "assets/tiles.png" else oneOf(random, &large));
+    return decal;
 }
 
 const Run = struct {
@@ -240,6 +334,78 @@ const Run = struct {
             }) break;
         }
         return entity;
+    }
+
+    fn change(self: *Run, what: Surface) !void {
+        const random = self.random;
+        const yard = &self.yard;
+        const world = &self.pair.world;
+        if (yard.things.items.len == 0) return;
+        const entity = yard.things.items[random.uintLessThan(usize, yard.things.items.len)];
+        const decals = world.entitiesWith(components.Decal);
+        const some: ?Entity = if (decals.len > 0) decals[random.uintLessThan(usize, decals.len)] else null;
+        switch (what) {
+            .soil => {
+                var wear = components.SurfaceWear{ .patch_size = 0.2 + random.float(f32), .moves = random.boolean() };
+                for (0..2) |_| switch (random.uintLessThan(u8, 6)) {
+                    0 => wear.dirt = random.float(f32),
+                    1 => wear.dust = random.float(f32),
+                    2 => wear.moss = random.float(f32),
+                    3 => wear.snow = random.float(f32),
+                    4 => wear.wetness = random.float(f32),
+                    else => wear.edge_wear = random.float(f32),
+                };
+                if (random.uintLessThan(u8, 3) == 0) wear.setMaskTexture(oneOf(random, &large));
+                try world.setComponent(entity, components.SurfaceWear, wear);
+            },
+            .wash => {
+                const worn = world.entitiesWith(components.SurfaceWear);
+                if (worn.len > 0) world.removeComponent(worn[random.uintLessThan(usize, worn.len)], components.SurfaceWear);
+            },
+            .dig => {
+                var deep = anyMaterial(random, 8);
+                deep.depth = 0.02 + random.float(f32) * 0.3;
+                deep.depth_cut = random.uintLessThan(u8, 4) == 0;
+                deep.setHeightTexture(oneOf(random, &large));
+                if (random.boolean()) deep.setBaseColorTexture(oneOf(random, &large));
+                try world.setComponent(entity, components.MaterialComponent, deep);
+            },
+            .lay_out => {
+                var laid = anyMaterial(random, 8);
+                laid.mapping = if (random.boolean()) .world else .object;
+                laid.uv_scale = scaleOf(random);
+                laid.setBaseColorTexture(oneOf(random, &large));
+                try world.setComponent(entity, components.MaterialComponent, laid);
+            },
+            .paint => {
+                var painted = anyMaterial(random, random.uintLessThan(usize, 10));
+                painted.uv_scale = scaleOf(random);
+                painted.setBaseColorTexture(oneOf(random, &large));
+                if (random.uintLessThan(u8, 3) == 0) painted.setNormalTexture(oneOf(random, &large));
+                try world.setComponent(entity, components.MaterialComponent, painted);
+            },
+            .takes => self.shown(entity).receive_decals = !self.shown(entity).receive_decals,
+            .decal, .own_decal => {
+                const mark = try world.createNamedEntity("Mark");
+                var laid = Transform.ident.withRotation(math.normalize3(math.vec3(random.float(f32) - 0.5, 1, random.float(f32) - 0.5)), random.float(f32) * std.math.tau);
+                if (what == .decal) laid = laid.translate(somewhere(random));
+                try world.setComponent(mark, Transform, laid);
+                if (what == .own_decal) try world.setParent(mark, entity);
+                try world.setComponent(mark, components.Decal, anyDecal(random, what == .own_decal));
+            },
+            .undecal => if (some) |mark| world.destroyEntity(mark),
+            .move_decal => if (some) |mark| {
+                self.place(mark).position += math.vec3(random.float(f32) - 0.5, random.float(f32) * 0.4 - 0.2, random.float(f32) - 0.5);
+            },
+            .change_decal => if (some) |mark| {
+                const own = world.getComponent(mark, components.Decal).?.only_parent;
+                world.getComponentMut(mark, components.Decal).?.* = anyDecal(random, own);
+            },
+            .origin => {
+                const cells = [_]i32{ 0, 3, -2, 40 };
+                try world.setComponent(yard.eye, components.FloatingOrigin, .{ .cell = 1, .origin_x = cells[random.uintLessThan(usize, 4)], .origin_y = cells[random.uintLessThan(usize, 3)], .origin_z = cells[random.uintLessThan(usize, 4)] });
+            },
+        }
     }
 
     /// The environment of the world that is shown, one made now if it has none.
@@ -385,6 +551,9 @@ const Run = struct {
 
     /// A picture somebody asks for between two of the window's frames.
     fn ask(self: *Run) !void {
+        self.pair.hasty = false;
+        self.pair.asked = true;
+        defer self.pair.asked = false;
         for (&self.pair.renderers) |*renderer| renderer.readback = true;
         defer for (&self.pair.renderers) |*renderer| {
             renderer.readback = false;
@@ -393,16 +562,28 @@ const Run = struct {
     }
 };
 
-/// `patient`: as a program keeps them (`Keeping.patient`).
-fn play(way: Way, seed: u64, patient: bool) !void {
+const Options = struct {
+    /// As a program keeps them (`Keeping.patient`).
+    patient: bool = false,
+    /// With all that `Surface` is about.
+    surfaces: bool = false,
+};
+
+fn play(way: Way, seed: u64, options: Options) !void {
     const pair = try Pair.create(way);
     defer pair.destroy();
-    pair.kept().kept.patient = patient;
+    // Both, for where the other keeps its draws too.
+    for (&pair.renderers) |*renderer| renderer.kept.patient = options.patient;
     try kept_tests.writeFiles(pair);
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
     var run = Run{ .pair = pair, .yard = try .init(&pair.world, random, 24), .other = World.init(allocator), .other_yard = undefined, .random = random };
     defer run.yard.deinit();
+    if (options.surfaces) {
+        try writeLarge(pair);
+        pair.stream(large_megabytes);
+        try run.yard.addLasting(&pair.world, way == .hiding);
+    }
     defer run.other.deinit();
     run.other_yard = try .init(&run.other, random, 6);
     defer run.other_yard.deinit();
@@ -422,16 +603,38 @@ fn play(way: Way, seed: u64, patient: bool) !void {
         }
         // Many before the first frame: some of everything is there from the start.
         for (0..if (step == 0) 40 else random.uintLessThan(usize, 8)) |_| {
+            if (options.surfaces and random.boolean()) {
+                const what = random.enumValue(Surface);
+                try done.print(allocator, " {t}", .{what});
+                try run.change(what);
+                continue;
+            }
             const what = random.enumValue(Edit);
             if (starts_over.contains(what) and random.uintLessThan(u8, 4) > 0) continue;
             try done.print(allocator, " {t}", .{what});
             try run.edit(what);
         }
         pair.time += 1.0 / 60.0;
-        errdefer std.debug.print("\n[kept draws] seed 0x{x}, frame {d}, after:{s}\n", .{ seed, step, done.items });
+        // Two frames in ten from where something is hidden, whatever was done:
+        // two, since a wall that was hidden itself hides nothing in the next.
+        const walled = options.surfaces and way == .hiding and step % 10 >= 6 and step % 10 < 8;
+        const seen_from = pair.view;
+        const culled = pair.kept().culling_enabled;
+        if (walled) {
+            pair.view = .lookingAt(before_the_wall[0], before_the_wall[1]);
+            for (&pair.renderers) |*renderer| renderer.culling_enabled = true;
+        }
+        // Without a `resolution` a window's frame goes into the ones after it.
+        const hasty = options.surfaces and random.uintLessThan(u8, 3) == 0 and pair.world.entitiesWith(components.ReflectionProbe).len == 0 and pair.world.entitiesWith(components.PostProcess).len == 0;
+        errdefer std.debug.print("\n[kept draws] seed 0x{x}, frame {d}{s}{s}, after:{s}\n", .{ seed, step, if (hasty) " (a window's)" else "", if (walled) " before the wall" else "", done.items });
         if (how.uintLessThan(u8, 5) == 0) try run.ask();
+        pair.hasty = hasty;
         _ = try pair.frame("something else is done");
         if (way == .hiding) most_hidden = @max(most_hidden, pair.hidden().instances);
+        if (walled) {
+            pair.view = seen_from;
+            for (&pair.renderers) |*renderer| renderer.culling_enabled = culled;
+        }
         if (run.visit > 0) {
             run.visit -= 1;
             if (run.visit == 0) run.swapWorlds();
@@ -440,25 +643,48 @@ fn play(way: Way, seed: u64, patient: bool) !void {
     if (way == .hiding) try std.testing.expect(most_hidden > 0);
 }
 
-// The seeds are chosen for what they catch: with any one of the things a draw is
-// made from not heard of, at least one of these fails.
+// The seeds of the first five are chosen for what they catch: with any one of the
+// things a draw is made from not heard of, at least one of these fails. What the
+// five after them play has a test for each rule: `surface_changes` in
+// `kept_draws_render_tests.zig`, `kept_textures_render_tests.zig` and
+// `kept_decals_render_tests.zig`.
 
 test "kept draws: whatever is done at random, the picture is the one collected anew" {
-    try play(.here, 1, false);
+    try play(.here, 1, .{});
 }
 
 test "kept draws: and so when the GPU lays them out" {
-    try play(.gpu, 2, false);
+    try play(.gpu, 2, .{});
 }
 
 test "kept draws: and so when what others hide is left out" {
-    try play(.hiding, 6, false);
+    try play(.hiding, 6, .{});
 }
 
 test "kept draws: and so when only what changed of a shadow map is drawn" {
-    try play(.shadows, 3, false);
+    try play(.shadows, 3, .{});
 }
 
 test "kept draws: and so as a program keeps them, which draws a world twice first" {
-    try play(.gpu, 8, true);
+    try play(.gpu, 8, .{ .patient = true });
+}
+
+test "kept draws: whatever is done to surfaces, decals and large pictures, the picture is the one collected anew" {
+    try play(.here, 1, .{ .surfaces = true });
+}
+
+test "kept draws: and so when the GPU lays such surfaces out" {
+    try play(.gpu, 2, .{ .surfaces = true });
+}
+
+test "kept draws: and so when what others hide of them is left out" {
+    try play(.hiding, 137, .{ .surfaces = true });
+}
+
+test "kept draws: and so when only what they changed of a shadow map is drawn" {
+    try play(.shadows, 5, .{ .surfaces = true });
+}
+
+test "kept draws: and so as a program keeps them" {
+    try play(.gpu, 4, .{ .surfaces = true, .patient = true });
 }

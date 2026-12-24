@@ -186,7 +186,7 @@ pub const max_deflate_ratio: usize = 1032;
 
 pub const DecodeError = error{
     NotPng,
-    /// Truncated or mis-sized chunk, or IHDR/IEND missing.
+    /// Truncated or mis-sized chunk, IHDR/IEND missing, or a second IHDR.
     BadChunk,
     BadCrc,
     /// The IHDR's dimensions need more memory than `max_pixel_bytes` (or than
@@ -208,7 +208,10 @@ pub const Chunk = struct {
     data: []const u8,
 };
 
-/// Iterate the chunks of a PNG file image, verifying each CRC.
+/// Iterate the chunks of a PNG file image, verifying each CRC, and that the
+/// header is the first of them and no other is one. A file with a second would
+/// be of two sizes: the one whoever read its start made room for, and the one
+/// that came.
 pub const ChunkIterator = struct {
     bytes: []const u8,
     pos: usize,
@@ -228,6 +231,8 @@ pub const ChunkIterator = struct {
         // never `pos + 12 + len`: on wasm32 that sum wraps for a length near
         // 4 GiB and the check passed (`png_wasm32_tests.zig`).
         if (!span.fits(usize, self.pos, 12, self.bytes.len) or !span.fits(usize, self.pos + 12, len, self.bytes.len)) return error.BadChunk;
+        const is_header = std.mem.eql(u8, kind, "IHDR");
+        if (is_header != (self.pos == signature.len) or (is_header and len != header_length)) return error.BadChunk;
         const data = self.bytes[self.pos + 8 ..][0..len];
         const expected = std.mem.readInt(u32, self.bytes[self.pos + 8 + len ..][0..4], .big);
         var crc = std.hash.Crc32.init();
@@ -240,38 +245,54 @@ pub const ChunkIterator = struct {
     }
 };
 
+/// What a file's header chunk says of its picture.
+pub const Header = struct {
+    width: u32,
+    height: u32,
+    bit_depth: u8,
+    color_type: u8,
+    interlace: u8,
+};
+
+const header_length = 13;
+
+/// The start of a file that holds its header.
+pub const header_bytes = signature.len + 12 + header_length;
+
+/// What the first `header_bytes` of a file say. `decode` goes by the same.
+pub fn readHeader(start: []const u8) DecodeError!Header {
+    var chunks = try ChunkIterator.init(start);
+    const chunk = try chunks.next() orelse return error.BadChunk;
+    const header = Header{
+        .width = std.mem.readInt(u32, chunk.data[0..4], .big),
+        .height = std.mem.readInt(u32, chunk.data[4..8], .big),
+        .bit_depth = chunk.data[8],
+        .color_type = chunk.data[9],
+        .interlace = chunk.data[12],
+    };
+    return if (header.width == 0 or header.height == 0) error.BadChunk else header;
+}
+
 /// Decode a PNG file image into RGBA8. Caller owns the result (`Image.deinit`).
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) DecodeError!Image {
+    const header = try readHeader(bytes);
+    const width = header.width;
+    const height = header.height;
     var chunks = try ChunkIterator.init(bytes);
-    var width: u32 = 0;
-    var height: u32 = 0;
-    var bit_depth: u8 = 0;
-    var color_type: u8 = 0;
-    var interlace: u8 = 0;
-    var seen_ihdr = false;
     var seen_iend = false;
     var idat: std.ArrayList(u8) = .empty;
     defer idat.deinit(allocator);
 
     while (try chunks.next()) |chunk| {
-        if (std.mem.eql(u8, &chunk.kind, "IHDR")) {
-            if (chunk.data.len != 13) return error.BadChunk;
-            width = std.mem.readInt(u32, chunk.data[0..4], .big);
-            height = std.mem.readInt(u32, chunk.data[4..8], .big);
-            bit_depth = chunk.data[8];
-            color_type = chunk.data[9];
-            interlace = chunk.data[12];
-            seen_ihdr = true;
-        } else if (std.mem.eql(u8, &chunk.kind, "IDAT")) {
+        if (std.mem.eql(u8, &chunk.kind, "IDAT")) {
             try idat.appendSlice(allocator, chunk.data);
         } else if (std.mem.eql(u8, &chunk.kind, "IEND")) {
             seen_iend = true;
         }
     }
-    if (!seen_ihdr or !seen_iend) return error.BadChunk;
-    if (width == 0 or height == 0) return error.BadChunk;
-    if (bit_depth != 8 or interlace != 0) return error.Unsupported;
-    const channels: usize = switch (color_type) {
+    if (!seen_iend) return error.BadChunk;
+    if (header.bit_depth != 8 or header.interlace != 0) return error.Unsupported;
+    const channels: usize = switch (header.color_type) {
         0 => 1,
         2 => 3,
         4 => 2,

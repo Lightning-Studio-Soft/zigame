@@ -33,7 +33,9 @@ test "a scene's mesh, material and texture slots all count as users" {
         \\{"entities": [
         \\  {"id": 1, "name": "Crate", "components": {
         \\     "MeshRenderer": {"mesh": "assets/models/crate.glb#Body", "material": "assets/textures/crate.png"},
-        \\     "Material": {"normal_texture": "assets/textures/crate_n.png"}}},
+        \\     "Material": {"normal_texture": "assets/textures/crate_n.png", "height_texture": "assets/textures/crate_h.png",
+        \\                  "detail_normal_texture": "assets/textures/grain_n.png"},
+        \\     "SurfaceWear": {"dirt": 0.5, "mask_texture": "assets/textures/where.png"}}},
         \\  {"id": 2, "name": "Coin", "components": {
         \\     "AudioSource": {"clip": "assets/sounds/coin.wav"}}}
         \\]}
@@ -46,6 +48,10 @@ test "a scene's mesh, material and texture slots all count as users" {
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/models/crate.glb"));
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/textures/crate.png"));
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/textures/crate_n.png"));
+    for ([_][]const u8{ "crate_h.png", "grain_n.png", "where.png" }) |picture| {
+        var path: [64]u8 = undefined;
+        try std.testing.expectEqual(@as(u32, 1), index.get(try std.fmt.bufPrint(&path, "assets/textures/{s}", .{picture})));
+    }
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/sounds/coin.wav"));
     // Any spelling of the same path answers the same.
     try std.testing.expectEqual(@as(u32, 1), index.get("models/crate.glb"));

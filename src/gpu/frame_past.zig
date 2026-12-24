@@ -103,6 +103,8 @@ pub fn choose(renderer: *WorldRenderer, asked_for: bool) bool {
     }
     if (!asked_for) {
         startAfresh(&renderer.past_aside);
+        // A worn mesh's group names the shape it had at rest.
+        if (renderer.past_aside.morph_buffers.count() > 0) renderer.pipeline.surfaced.forgetGroups();
         renderer.past_aside.dropShapes(renderer.allocator);
         renderer.crowd_draw.dropPlaces(1);
     }

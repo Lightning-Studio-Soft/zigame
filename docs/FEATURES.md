@@ -134,14 +134,14 @@ Two fighters, rounds, combos and special moves, each move a line in a file, agai
 
 ### Mountains and valleys from a height map
 
-Ground up to 8 × 8 km from a grey height picture or from noise, with rock on the steep parts, and grass, stones and trees that grow by rule. *New in 1.1.* [Read more](RENDERING.md#height-maps)
+Ground up to 8 × 8 km from a grey height picture or from noise, with rock on the steep parts, and grass, stones and trees that grow by rule. Trees and stones can stand in the way of whoever runs there. *New in 1.1.* [Read more](RENDERING.md#height-maps)
 
 - **Where:** Ask for it. A height map of your own is a 16-bit PNG or raw file in the project.
 - **Say:** “Make a valley with a river bed, grass on the flat ground and rock on the steep.”
 
 ### Planets and worlds from a seed
 
-A round planet, or a piece of ground, grown from a number: walk all around it, dig into it, and find what the seed hid there; a script can heap ground up as well. Large, but not endless. [Read more](PROCGEN.md#the-components)
+A round planet, or a piece of ground, grown from a number: walk all around it, dig into it, and find what the seed hid there; a script can heap ground up as well. A piece of it can be set into a landscape, for a cave in a hill. Large, but not endless. [Read more](PROCGEN.md#the-components)
 
 - **Where:** Open the example game seedworld to walk on one, and ask the agent for your own.
 - **Say:** “Make a small planet with a ruin to find on it.”
@@ -186,7 +186,7 @@ A photo or a drawing becomes a 3D model with its colours, made by Tripo, an outs
 zigame makes its own jumps, coins, hits and explosions, and music by mood. Sounds come from where they happen, and each kind has its volume. [Read more](AUDIO.md#the-sound-designer--sounds)
 
 - **Where:** `/sounds`: pick a sound or a mood, move the sliders, Play to hear it, Save to keep it. Settings → Audio has the volumes.
-- **Say:** “Make calm music for the menu, and a sound for every coin.”
+- **Say:** “Make calm music for the menu, and a sound for every jump and every coin.”
 
 ### An art style for your game
 
@@ -216,11 +216,32 @@ What a thing is made of: its colour, its shine, a picture on it, glass, car pain
 - **Where:** Click the object, press I and change its Material (Add component, Rendering, Material). Its picture looks blurry? Set Filter to nearest under Import settings there.
 - **Say:** “Make the bottle green glass and its lid brushed steel.”
 
+### Bricks and stones that stand out
+
+A flat wall or street gets real depth from a height map or a normal map: bricks stand out, joints sink in, and they shade each other. Up close it has grain, from afar nobody sees its pattern repeat, and its size can be given in metres. *New in 1.1.* [Read more](RENDERING.md#depth-in-a-surface)
+
+- **Where:** Ask for it. By hand: click the object, press I and raise Depth in its Material, to 0.03 for cobbles. Close and far, below it, has the grain, the pattern and the metres.
+- **Say:** “Make the cobbles of the street stand out, and hide that their pattern repeats.”
+
+### Dirt, rust, moss, snow and puddles on things
+
+One object or a whole street gets dirty, rusty, mossy, dusty, wet or snowy, a little or all over. Snow lies on top, water stands in the low places, edges are rubbed bare, and nobody has to paint where. It can change while the game plays. *New in 1.1.* [Read more](RENDERING.md#wear)
+
+- **Where:** Ask for it. By hand: Add component, Rendering, SurfaceWear, on one object or on the one that holds a whole place; its numbers are in the drawer.
+- **Say:** “Let the street get wet in the rain, until puddles stand on the cobbles.”
+
+### Posters, cracks and stains, lit like the rest
+
+A sign, road paint, a bullet hole or oil lies across bricks, steps or two crates at once, with bumps and shine of its own. A number on a car goes where the car goes, and stays off the road. *New in 1.1.* [Read more](RENDERING.md#decals)
+
+- **Where:** Ask for it. By hand: Add component, Rendering, Decal, choose its Texture and turn on Lit. It lies on what is below it: turn it to put it on a wall.
+- **Say:** “Put a torn poster on the brick wall, and oil stains on the garage floor.”
+
 ### Sun, sky, fog, lamps and shadows
 
 A sky of one colour, of several, from a real photo, or one that goes from dawn to a night with moon and stars by itself, with the light it throws, fog, lamps and shadows. [Read more](RENDERING.md#environment)
 
-- **Where:** `/set_environment` noon, sunset or night changes the hour at once; ask for anything finer. There is no ray tracing.
+- **Where:** `/set_environment` noon, sunset or night changes the hour at once; ask for anything finer.
 - **Say:** “Make it a foggy evening with warm light in the windows.”
 
 ### Light shafts, mist and haze
@@ -257,6 +278,13 @@ Up to 64 lamps and spots throw a shadow at once, the ones that matter most in th
 
 - **Where:** Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one.
 - **Say:** “Give every torch in the crypt its own shadow.”
+
+### Light that bounces off walls and floors
+
+Light goes on from what it falls on: a window lights the whole room, a red wall tints the white one beside it, a cave is dark deep inside. It follows doors that open and lamps that go out. Nothing to place, nothing to bake, and no ray tracing card needed. *New in 1.1.* [Read more](RENDERING.md#bounced-light)
+
+- **Where:** Ask for it. By hand: Bounced Light in the scene's Environment, medium to begin with. A new scene has it off. With it on, a room without a window or a lamp is dark, as a real one is.
+- **Say:** “Let the daylight from the window light the whole room.”
 
 ### Glow, colour and film effects over the picture
 
@@ -323,7 +351,7 @@ Record yourself playing and get a video with the game's sound (MP4 or AVI, not G
 
 The game alone, without the editor around it, in a picture of up to 4K. [Read more](RENDERING.md#capture)
 
-- **Where:** F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`.
+- **Where:** F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`. One whose light follows its true paths takes longer, in a terminal: `zigame screenshot <project> --path-traced`.
 - **Say:** “Take three good pictures of the game for its page.”
 
 ### The agent plays the game to check its work
@@ -360,6 +388,13 @@ The scene is drawn with fewer pixels and rebuilt from the pictures before it to 
 
 - **Where:** Ask for it, or write rendering.resolution into project.json. A Setting on the options screen lets each player choose.
 - **Say:** “It runs at 40 frames a second. Draw it smaller, keep it sharp and hold 60.”
+
+### Room for large textures
+
+The textures of your models and materials are loaded as large as you see them: in full close by, smaller far off, and they sharpen as you come to them. Together they get 2 GB of the graphics card's memory at most, or what you say. *New in 1.1.* [Read more](ASSETS.md#streamed-textures)
+
+- **Where:** It is on by itself; Settings → Rendering has the limit. Press F3, then Memory, to see how large each texture is, and why not larger.
+- **Say:** “Which textures are the largest, and which are larger than they need to be?”
 
 ## Players and network
 
@@ -710,7 +745,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Online matches that are fair; and 6 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; Light that bounces off walls and floors; and 12 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

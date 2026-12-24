@@ -95,6 +95,9 @@ pub fn choose(self: *WorldRenderer, world: *const World, outdoors: bool, setting
     if (weathered == self.pipeline.weathered) return;
     self.pipeline.weathered = weathered;
     self.pipeline.layered.forgetWeather(weathered);
+    self.pipeline.surfaced.forgetWeather(weathered);
+    if (self.reflections) |*there| there.surfaces.forgetWeather(weathered);
+    if (self.past_aside.reflections) |*there| there.surfaces.forgetWeather(weathered);
     self.forgetKept();
     self.dropCustomPipelines();
     // A host that warmed up compiles them all now, together, as the scene

@@ -356,19 +356,29 @@ fn tryOut(scratch: Allocator, stage: *const frame_trial.Stage, facts: *report.Fa
     // a graphics card changes its clock from one trial to the next.
     std.mem.sort(report.Drawn, picture.drawn, {}, drawnDearer);
     var place: [most_looks_tried]*report.Drawn = undefined;
-    const dearest = dearestOf(picture.drawn, &place, wasTimed);
-    const looks = try scratch.alloc([3]frame_trial.Suspect, dearest.len);
-    for (looks, dearest) |*suspect, model| suspect.* = .{
-        .{ .kind = .model, .members = model.members },
-        .{ .kind = .material, .members = model.members },
-        .{ .kind = .texture, .members = if (hasOwnTexture(model)) model.members else &.{} },
+    const dearest = dearestOf(picture.drawn, &place, hasLooks);
+    const looks = try scratch.alloc([5]frame_trial.Suspect, dearest.len);
+    for (looks, dearest) |*suspect, drawn| suspect.* = .{
+        .{ .kind = .model, .members = if (canGo(drawn)) drawn.members else &.{} },
+        .{ .kind = .material, .members = if (canGo(drawn)) drawn.members else &.{} },
+        .{ .kind = .texture, .members = if (canGo(drawn) and hasOwnTexture(drawn)) drawn.members else &.{} },
+        .{ .kind = .depth, .members = if (drawn.deep) drawn.members else &.{} },
+        .{ .kind = .wear, .members = if (drawn.worn) drawn.members else &.{} },
     };
     try frame_trial.measure(scratch, stage, @ptrCast(looks));
-    for (looks, dearest) |*timed, model| {
-        const whole, const material, const texture = timed.*;
+    for (looks, dearest) |*timed, drawn| {
+        const whole, const material, const texture, const depth, const wear = timed.*;
+        if (!canGo(drawn)) {
+            // Its time is a share, so nothing of its looks can be more.
+            drawn.depth_ms = @min(depth.ms, drawn.ms);
+            drawn.wear_ms = @min(wear.ms, drawn.ms);
+            continue;
+        }
         if (whole.ms <= 0) continue;
-        model.material_ms = model.ms * @min(material.ms / whole.ms, 1);
-        if (hasOwnTexture(model)) model.texture_ms = model.ms * @min(texture.ms / whole.ms, 1);
+        drawn.material_ms = drawn.ms * @min(material.ms / whole.ms, 1);
+        drawn.texture_ms = drawn.ms * @min(texture.ms / whole.ms, 1);
+        drawn.depth_ms = drawn.ms * @min(depth.ms / whole.ms, 1);
+        drawn.wear_ms = drawn.ms * @min(wear.ms / whole.ms, 1);
     }
 }
 
@@ -385,11 +395,13 @@ fn dearestOf(sorted: []report.Drawn, room: []*report.Drawn, comptime wanted: fn 
 }
 
 fn canGo(drawn: *const report.Drawn) bool {
-    return drawn.members.len != 0;
+    return drawn.sort == .model and drawn.members.len != 0;
 }
 
-fn wasTimed(drawn: *const report.Drawn) bool {
-    return drawn.how == .without and drawn.ms > 0;
+/// A model that was timed, or a ground whose surface is more than its maps.
+fn hasLooks(drawn: *const report.Drawn) bool {
+    if (drawn.ms <= 0) return false;
+    return drawn.how == .without or (!canGo(drawn) and drawn.members.len != 0);
 }
 
 /// Whether it wears a picture that can be taken off: one inside a model file
@@ -479,6 +491,8 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
         .lights = picture.lights,
         .drawn = picture.drawn,
         .textures = picture.textures,
+        .decals = picture.decals,
+        .under_decals = picture.under_decals,
     };
     if (session.project.manifest().rendering) |settings| {
         if (settings.resolution) |resolution| facts.scene.holds_rate = resolution.frame_rate > 0;
@@ -492,6 +506,7 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
         facts.gpu_ms = session.gpu_timings.recentMs();
         facts.passes = try passFacts(arena, &session.gpu_timings, source);
         timeLights(session, picture, facts.passes, source);
+        timeDecals(facts.passes, picture.decals);
     }
     shareModels(&facts, picture.drawn);
     facts.emitters = try emitterFacts(arena, session, facts.passes);
@@ -563,6 +578,7 @@ fn partFacts(arena: Allocator, session: *Session, picture: *const report.Picture
             .name = try arena.dupe(u8, part.name.slice()),
             .ms = ms,
             .named = try whoIsWorkedOn(arena, session, picture, part.kind),
+            .textures = if (part.kind == .loading) session.render_stats.textures else null,
         });
     };
     return out.items;
@@ -614,6 +630,42 @@ fn timeLights(session: *const Session, picture: *const report.Picture, passes: [
         if (light.shadow_pictures != 0) light.ms += finding_ms * @as(f64, @floatFromInt(light.shadow_pictures)) / @as(f64, @floatFromInt(pictures));
         light.shadow_ms = light.ms;
     }
+}
+
+/// What a pixel of a lit Decal is taken to cost, against one of a plain one:
+/// all the light that falls there is worked out again. It only shares the
+/// pass out between Decals of different names.
+const lit_weight = 4;
+
+/// Give the Decals of each name their share of the pass that draws them all,
+/// by the pixels their boxes cover.
+fn timeDecals(passes: []const report.Pass, all: []report.Decals) void {
+    var pass_ms: f64 = 0;
+    var shaded: f64 = 0;
+    for (passes) |*pass| if (words.workOf(pass.name) == .decals) {
+        pass_ms += pass.ms;
+        shaded += @floatFromInt(pass.fragments);
+    };
+    var covered: f64 = 0;
+    var weighed: f64 = 0;
+    for (all) |*decals| {
+        covered += @floatFromInt(decals.pixels);
+        weighed += weightOf(decals);
+    }
+    if (weighed <= 0) return;
+    for (all) |*decals| {
+        decals.ms = pass_ms * weightOf(decals) / weighed;
+        // Alone, the whole pass is theirs.
+        decals.how = if (all.len == 1) .timed else .share;
+        // The card's own count, where it has one: a box covers less than the
+        // rectangle around it.
+        if (shaded > 0) decals.pixels = @trunc(shaded * @as(f64, @floatFromInt(decals.pixels)) / covered);
+    }
+}
+
+fn weightOf(decals: *const report.Decals) f64 {
+    const lit = @as(f64, @floatFromInt(decals.lit)) / @as(f64, @floatFromInt(@max(decals.who.copies, 1)));
+    return @as(f64, @floatFromInt(decals.pixels)) * (1 + (lit_weight - 1) * lit);
 }
 
 /// How much a thing covers is worked out from the box around it. Pixels are
@@ -788,8 +840,9 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
             const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
             if (probe.realtime) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
-        .air => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
-        .native, .texts, .saving => {},
+        .air, .bounced_light => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
+        // What comes in is told by how much of it there is.
+        .native, .texts, .saving, .loading => {},
     }
     return tally.sorted();
 }
@@ -830,5 +883,6 @@ test {
     _ = frame_trial;
     _ = @import("frame_report_ops_tests.zig");
     _ = @import("culprit_tests.zig");
+    _ = @import("culprit_surface_tests.zig");
     _ = @import("frame_report_template_tests.zig");
 }

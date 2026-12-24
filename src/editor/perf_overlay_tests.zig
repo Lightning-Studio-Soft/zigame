@@ -13,6 +13,7 @@ const perf_fixture = @import("perf_test_fixture.zig");
 const perf_overlay = @import("perf_overlay.zig");
 const preview_pane = @import("preview_pane.zig");
 const ui_dump = @import("ui_dump.zig");
+const png_fixture = @import("../image/png_fixture.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const harness = @import("../harness/harness.zig");
 
@@ -290,6 +291,17 @@ test "the memory lines: the total against the budget, red over it, and where the
     const fixture = try openFixture(1);
     defer fixture.deinit();
     try playSlow(fixture, 30);
+    // From here the preview draws, and the tower wears a picture: what is held
+    // is its renderer's word, not zero beside zero.
+    const texels: [32 * 32 * 4]u8 = @splat(160);
+    const picture = try png_fixture.encodeStored(allocator, 32, 32, &texels);
+    defer allocator.free(picture);
+    try fixture.session.project.writeFile("assets/wall.png", picture);
+    try fixture.session.ops().setComponent(.{ .entity = fixture.tower, .component = "MeshRenderer", .fields_json = "{\"mesh\":\"cube\",\"material\":\"assets/wall.png\"}" });
+    fixture.run.scene.live_preview = true;
+    try fixture.settle(20);
+    try expect(fixture.session.render_stats.texture_bytes > 0);
+    try expect(fixture.session.render_stats.mesh_bytes > 0);
 
     // No budget: the total and a plain "no budget".
     var model = perf_overlay.modelOf(fixture.session);
@@ -307,10 +319,19 @@ test "the memory lines: the total against the budget, red over it, and where the
     try expectEqual(fixture.session.render_stats.texture_bytes, model.memory.of(.gpu_textures));
     try expectEqual(@as(u64, fixture.session.world.storageBytes()), model.memory.of(.ecs));
     try expectEqual(fixture.session.render_stats.mesh_bytes, model.memory.of(.meshes));
+    // How the textures stand is that renderer's word too (`get_perf`'s
+    // `textures`), within what the project gives them.
+    const mb = 1024 * 1024;
+    const textures = fixture.session.render_stats.textures orelse return error.NoTextureUse;
+    try expectEqual(@as(u64, 2048 * mb), textures.budget_bytes);
+    try expectEqual(fixture.session.render_stats.texture_bytes, textures.held_bytes);
+    try fixture.session.ops().setRenderingSettings("{\"textures\":{\"budget_mb\":1536}}");
+    try fixture.settle(2);
+    try expectEqual(@as(u64, 1536 * mb), fixture.session.render_stats.textures.?.budget_bytes);
 
     // A budget smaller than what is held: over it, and the line says so.
     try fixture.session.ops().setPerfSettings("{\"memory_budget_mb\":16}");
-    fixture.session.noteRender(.{ .texture_bytes = 64 * 1024 * 1024 });
+    fixture.session.noteRender(.{ .texture_bytes = 64 * mb });
     model = perf_overlay.modelOf(fixture.session);
     try expect(model.overMemory());
     lines = perf_overlay.formatCounts(&buffers, &model);

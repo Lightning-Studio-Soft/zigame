@@ -19,6 +19,8 @@ const wgpu = @import("wgpu");
 const standalone = @import("standalone.zig");
 const headless = @import("../gpu/headless.zig");
 const compute = @import("../gpu/compute.zig");
+const components = @import("../components/mod.zig");
+const pipeline_share = @import("../gpu/pipeline_share.zig");
 const forward = @import("../gpu/forward_pipeline.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const surface_format = @import("../gpu/surface_format.zig");
@@ -316,4 +318,57 @@ test "the game window builds the pipelines the renderer otherwise builds on firs
     try expect(bare.pipeline.lit.get(.{ .toon = false }) == null);
     try expect(bare.pipeline.lit.get(.{ .toon = true, .holes = false }) == null);
     try expect(bare.post.fxaa_pipeline == null);
+}
+
+/// A level with a crate under snow, and a dirty one that nobody sees yet.
+fn level(double_sided: bool) ![]u8 {
+    return std.fmt.allocPrint(allocator,
+        \\{{ "zigame_scene": 1, "entities": [
+        \\  {{ "id": 0, "name": "Camera", "parent": null, "components": {{
+        \\    "Transform": {{ "position": [0, 0, 4] }}, "Camera": {{ "active": true }} }} }},
+        \\  {{ "id": 1, "name": "Crate", "parent": null, "components": {{
+        \\    "Transform": {{ "position": [-1, 0, 0] }},
+        \\    "MeshRenderer": {{ "mesh": "cube", "material": "#888888" }},
+        \\    "Material": {{ "double_sided": {} }},
+        \\    "SurfaceWear": {{ "snow": 0.5 }} }} }},
+        \\  {{ "id": 2, "name": "Hidden", "parent": null, "components": {{
+        \\    "Transform": {{ "position": [1, 0, 0] }},
+        \\    "MeshRenderer": {{ "mesh": "cube", "material": "#888888", "visible": false }},
+        \\    "Material": {{ "double_sided": {}, "tiling": "scattered" }},
+        \\    "SurfaceWear": {{ "dirt": 0.5 }} }} }} ] }}
+    , .{ double_sided, double_sided });
+}
+
+test "the game window makes what a scene is drawn through before that scene's first frame, and the next scene's before its own" {
+    const device = try headless.sharedDevice();
+    var game = try Game.init();
+    defer game.deinit();
+    const plan = surface_format.choose(&.{ surface_format.rgba8_unorm, surface_format.bgra8_unorm }, &surface_format.world_direct);
+    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, game.root, &game.session.world, .{});
+    defer graphics.deinit();
+    // As `runWindowed` has it.
+    graphics.renderer.setAssetLoading(standalone.window_asset_loading);
+    var surface = try standIn(device.device, plan.surface_format);
+    defer surface.deinit();
+    try expect(standalone.drawFrame(game.session, &graphics, surface));
+
+    const made = &graphics.renderer.pipeline;
+    for ([_]bool{ false, true }) |double_sided| {
+        const text = try level(double_sided);
+        defer allocator.free(text);
+        try game.session.project.writeFile("scenes/cellar.json", text);
+        try game.session.ops().loadScene("scenes/cellar.json");
+        const before = made.surfaced.built;
+        try expect(standalone.drawFrame(game.session, &graphics, surface));
+        // The snow is there in the first frame of all.
+        try std.testing.expectEqual(0, made.builder.lacked);
+        try expect(made.surfaced.built >= before + 2);
+
+        const world = &game.session.world;
+        for (world.entitiesWith(components.MeshRenderer)) |entity| world.getComponentMut(entity, components.MeshRenderer).?.visible = true;
+        const asked = pipeline_share.asked;
+        try expect(standalone.drawFrame(game.session, &graphics, surface));
+        try std.testing.expectEqual(asked, pipeline_share.asked);
+        try std.testing.expectEqual(0, made.builder.lacked);
+    }
 }

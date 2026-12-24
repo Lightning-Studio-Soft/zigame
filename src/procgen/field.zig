@@ -20,6 +20,7 @@ const std = @import("std");
 const graph_mod = @import("graph.zig");
 const edits_mod = @import("edits.zig");
 
+const Window = @import("terrain_window.zig").Window;
 const Graph = graph_mod.Graph;
 const Frame = graph_mod.Frame;
 pub const Edit = edits_mod.Edit;
@@ -48,6 +49,11 @@ pub const Spec = struct {
     detail: u8 = 4,
     /// A chunk splits while the camera is closer than this many chunk sizes.
     lod_distance: f32 = 1.5,
+    /// Chunks of different levels are drawn as one surface (`chunk_join.zig`).
+    seamless: bool = false,
+    /// A volume set into a height map: its ground is the map's under it, and its
+    /// chunks are cut as the map's samples lie. Borrowed.
+    window: ?*const Window = null,
 
     /// The spec with every number inside its range.
     pub fn clamped(self: Spec) Spec {
@@ -58,10 +64,27 @@ pub const Spec = struct {
         out.resolution = std.math.clamp(out.resolution, 8, 32);
         out.detail = @min(out.detail, max_detail);
         out.lod_distance = std.math.clamp(out.lod_distance, 0.5, 8);
+        if (out.window) |window| {
+            out.resolution = window.resolution;
+            out.detail = window.detail;
+            out.seamless = true;
+        }
         return out;
     }
 
-    /// Hash of the spec: with the graph's and the log's, a chunk's identity.
+    /// Half the side of the cube a volume's octree covers.
+    fn volumeHalf(self: Spec) f32 {
+        return @max(self.size[0], @max(self.size[1], self.size[2])) * 0.5 * 1.0625;
+    }
+
+    /// The finest cell of a volume that stands by itself.
+    pub fn volumeCell(self: Spec) f32 {
+        const given = self.clamped();
+        return given.volumeHalf() * 2 / @as(f32, @floatFromInt(given.resolution << @intCast(given.detail)));
+    }
+
+    /// Hash of the spec: with the graph's and the log's, which land this is, on every
+    /// machine. How its levels meet is no part of it: that is how a machine draws it.
     pub fn digest(self: Spec) u64 {
         var hasher: std.hash.Wyhash = .init(0x5EED_0000_0000_5EED);
         hasher.update(&.{ @backingInt(self.kind), self.detail });
@@ -71,6 +94,7 @@ pub const Spec = struct {
         hasher.update(std.mem.asBytes(&self.max_height));
         hasher.update(std.mem.asBytes(&self.resolution));
         hasher.update(std.mem.asBytes(&self.lod_distance));
+        if (self.window) |window| hasher.update(std.mem.asBytes(&window.digest));
         return hasher.final();
     }
 };
@@ -83,6 +107,25 @@ pub const max_detail: u8 = 8;
 pub const Shell = struct {
     inner: f32,
     outer: f32,
+};
+
+/// How a chunk reads the density, beyond where.
+pub const Reading = struct {
+    /// How far from a point a `smooth` reads its neighbours, metres.
+    step: f32,
+    /// How far outside the shell a sample may answer a bound instead of the
+    /// graph (`Field.baseWithin`), metres.
+    margin: f32,
+    /// A dig or a fill further than this from a point leaves its density alone.
+    /// It could change the number and never the side, but which edits a chunk
+    /// looks at is up to the chunk: with a limit inside what each of them looks
+    /// at, a point has one density whoever asks.
+    limit: f32 = std.math.inf(f32),
+
+    /// A chunk of cells of `cell` metres.
+    pub fn of(cell: f32) Reading {
+        return .{ .step = cell, .margin = cell * band_cells };
+    }
 };
 
 /// How many metres of air one unit of cave noise past the threshold is.
@@ -120,8 +163,10 @@ pub const Field = struct {
         }
     }
 
-    /// The surface height at `frame`, metres, within ±`max_height`.
+    /// The surface height at `frame`, metres, within ±`max_height`; in a height
+    /// map, the map's.
     pub fn heightAt(self: *const Field, frame: Frame) f32 {
+        if (self.spec.window) |window| return window.heightAt(frame.p[0], frame.p[2]);
         const normalised = std.math.clamp(self.graph.surfaceAt(frame, self.spec.seed), -1, 1);
         return normalised * self.spec.max_height;
     }
@@ -138,6 +183,15 @@ pub const Field = struct {
     /// mesher passes several cells), so the mesh is the same and the graph
     /// runs only in the band where the surface can be. 0 evaluates always.
     pub fn baseWithin(self: *const Field, p: [3]f32, margin: f32) f32 {
+        return self.baseOver(p, margin, null);
+    }
+
+    /// `baseWithin`, a volume's surface height at the point's `x` and `z` kept
+    /// in `column` (NaN until it is first needed): the samples of a lattice
+    /// column all stand over one ground point, so the graph runs once for them
+    /// and not once a sample. A planet's samples share no direction, and
+    /// ignore it.
+    fn baseOver(self: *const Field, p: [3]f32, margin: f32, column: ?*f32) f32 {
         const where = self.shell();
         var surface: f32 = undefined;
         var value: f32 = undefined;
@@ -153,25 +207,34 @@ pub const Field = struct {
                 surface = distance - (self.spec.radius + height);
                 value = surface;
             },
-            .volume => {
+            // A map's height is a read, so it is asked for everywhere: a sample
+            // is the map's ground exactly where nothing changed it.
+            .volume => if (self.spec.window != null) {
+                surface = p[1] - self.columnHeight(p, column);
+                value = surface;
+            } else {
                 if (margin > 0) {
                     if (p[1] > where.outer + margin) return @max(p[1] - where.outer, boxDistance(p, self.spec.size));
                     if (p[1] < where.inner - margin) return @max(p[1] - where.inner, boxDistance(p, self.spec.size));
                 }
-                const height = self.heightAt(self.frameAt(p));
+                const height = self.columnHeight(p, column);
                 surface = p[1] - height;
                 value = @max(surface, boxDistance(p, self.spec.size));
             },
         }
-        if (surface < 0) {
+        // Deeper than any cave is rock, whatever the cave noise says there.
+        const depth = -surface;
+        if (surface < 0 and depth < self.graph.caveDepth()) {
             if (self.graph.caveAt(p, self.spec.seed)) |cave| {
-                const depth = -surface;
                 if (depth < cave.max_depth) {
                     const fade_span = @max(cave.surface_fade, 1e-3);
                     const fade_in = @min(depth / fade_span, 1);
                     const fade_out = @min((cave.max_depth - depth) / fade_span, 1);
                     const carve = (cave.value - cave.threshold) / @max(1 - cave.threshold, 1e-3);
-                    const air = carve * cave_air_scale * fade_in * fade_out;
+                    // In a map only what a cave carves is changed ground: the rock
+                    // beside it is as deep as it was, not less so up to the grass.
+                    const fades = self.spec.window == null or carve > 0;
+                    const air = carve * cave_air_scale * (if (fades) fade_in * fade_out else 1);
                     value = @max(value, air);
                 }
             }
@@ -179,12 +242,37 @@ pub const Field = struct {
         return value;
     }
 
+    /// A volume's surface height over the ground point under `p`, from `column`
+    /// when it has been asked for before.
+    fn columnHeight(self: *const Field, p: [3]f32, column: ?*f32) f32 {
+        const kept = column orelse return self.heightAt(self.frameAt(p));
+        if (std.math.isNan(kept.*)) kept.* = self.heightAt(self.frameAt(p));
+        return kept.*;
+    }
+
     /// The density with every edit of `edits` applied in order. `step` is
     /// the distance a `smooth` reads its neighbours at (a chunk's cell).
     pub fn density(self: *const Field, p: [3]f32, edits: []const Edit, step: f32) f32 {
-        var value = self.baseWithin(p, step * band_cells);
+        return self.densityOver(p, edits, .of(step), null);
+    }
+
+    /// `density` read as `reading` says, with the surface height of the
+    /// sample's lattice column kept in `column` (`baseOver`).
+    pub fn densityOver(self: *const Field, p: [3]f32, edits: []const Edit, reading: Reading, column: ?*f32) f32 {
+        const window = self.spec.window orelse return self.changedOver(p, edits, reading, column);
+        const open = window.openness(p);
+        const ground = p[1] - self.columnHeight(p, column);
+        if (open == 0) return ground;
+        const changed = self.changedOver(p, edits, reading, column);
+        return if (open == 1) changed else ground + (changed - ground) * open;
+    }
+
+    fn changedOver(self: *const Field, p: [3]f32, edits: []const Edit, reading: Reading, column: ?*f32) f32 {
+        const step = reading.step;
+        var value = self.baseOver(p, reading.margin, column);
         for (edits, 0..) |edit, index| {
             const shape = edit.shapeDistance(p);
+            if (shape > reading.limit) continue;
             switch (edit.op) {
                 .dig => value = @max(value, -shape),
                 .fill => value = @min(value, shape),
@@ -199,7 +287,7 @@ pub const Field = struct {
                     var mean: f32 = 0;
                     const offsets = [6][3]f32{ .{ step, 0, 0 }, .{ -step, 0, 0 }, .{ 0, step, 0 }, .{ 0, -step, 0 }, .{ 0, 0, step }, .{ 0, 0, -step } };
                     for (offsets) |offset| {
-                        mean += self.densityNoSmooth(.{ p[0] + offset[0], p[1] + offset[1], p[2] + offset[2] }, prior);
+                        mean += self.densityNoSmooth(.{ p[0] + offset[0], p[1] + offset[1], p[2] + offset[2] }, prior, reading.limit);
                     }
                     mean *= 1.0 / 6.0;
                     value += (mean - value) * weight;
@@ -211,10 +299,11 @@ pub const Field = struct {
 
     /// The density with the digs and fills of `edits` (a smooth's neighbour
     /// reads: bounded, never recursive).
-    fn densityNoSmooth(self: *const Field, p: [3]f32, edits: []const Edit) f32 {
+    fn densityNoSmooth(self: *const Field, p: [3]f32, edits: []const Edit, limit: f32) f32 {
         var value = self.baseWithin(p, 0);
         for (edits) |edit| {
             const shape = edit.shapeDistance(p);
+            if (shape > limit) continue;
             switch (edit.op) {
                 .dig => value = @max(value, -shape),
                 .fill => value = @min(value, shape),
@@ -230,6 +319,13 @@ pub const Field = struct {
         const height = self.heightAt(frame);
         const normalised = if (self.spec.max_height > 0) height / self.spec.max_height else 0;
         return self.graph.biomeAt(frame, self.spec.seed, normalised);
+    }
+
+    /// Whether a planet or a volume has ground over or under `p` at all.
+    pub fn covers(self: *const Field, p: [3]f32) bool {
+        if (self.spec.kind == .planet) return true;
+        if (self.spec.window) |window| return window.covers(p[0], p[2]);
+        return @abs(p[0]) <= self.spec.size[0] * 0.5 and @abs(p[2]) <= self.spec.size[2] * 0.5;
     }
 
     /// The point on the unedited surface in direction `dir` (a planet), or
@@ -250,6 +346,8 @@ pub const Field = struct {
     /// Where the surface can be: a planet's radii, a volume's heights —
     /// caves included below, the highest peak above.
     pub fn shell(self: *const Field) Shell {
+        // Over a map a hole can go as deep as there are chunks.
+        if (self.spec.window) |window| return .{ .inner = window.base[1], .outer = window.top };
         const cave_depth = self.graph.caveDepth();
         return switch (self.spec.kind) {
             .planet => .{ .inner = @max(self.spec.radius - self.spec.max_height - cave_depth, 0), .outer = self.spec.radius + self.spec.max_height },
@@ -261,7 +359,7 @@ pub const Field = struct {
     pub fn rootHalf(self: *const Field) f32 {
         return switch (self.spec.kind) {
             .planet => self.shell().outer * 1.0625,
-            .volume => @max(self.spec.size[0], @max(self.spec.size[1], self.spec.size[2])) * 0.5 * 1.0625,
+            .volume => self.spec.volumeHalf(),
         };
     }
 

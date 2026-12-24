@@ -11,6 +11,7 @@ const detail_choice = @import("detail_choice.zig");
 const forward = @import("forward_pipeline.zig");
 const gpu_types = @import("gpu_types.zig");
 const kept_draws = @import("kept_draws.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
 const math = @import("../math/vec.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 
@@ -275,6 +276,41 @@ test "a style is held while a row wears it, and its place is the next style's af
     try expectEqual(4, rig.table.styles.items.items[@intFromFloat(number(&rig.table, 1) - 1)].kind[0]);
 }
 
+test "a surface is held while a row has it, and what lies on it while a surface does" {
+    var rig = Rig{};
+    defer rig.deinit();
+    // The same lies on the first two, which are not the same surface, and
+    // nothing on the third.
+    for ([_]f32{ 0.1, 0.2, 0.3 }, 0..) |depth, index| {
+        var record = draws(0, .{ 0, 0, 0 });
+        var surface = std.mem.zeroes(surface_pipeline.SurfaceParams);
+        surface.depth[0] = depth;
+        var wear = std.mem.zeroes(surface_pipeline.WearParams);
+        wear.amounts[3] = 0.7;
+        record.wears = .{ .surface = .{ .surface = surface, .wear = if (index < 2) wear else null } };
+        try rig.put(@intCast(index), &.{record});
+    }
+    const table = &rig.table;
+    try expectEqual(3, table.surfaces.places.count());
+    try expectEqual(1, table.wears.places.count());
+    for ([_]f32{ 0.1, 0.2, 0.3 }, 0..) |depth, entity| {
+        // 0 is the plain surface's.
+        const number = table.rows.items(.instance)[table.stateOf(@intCast(entity)).first].flags[3];
+        try expect(number > 0);
+        const surface = table.surfaces.items.items[@as(usize, @intFromFloat(number)) - 1];
+        try expectEqual(depth, surface.depth[0]);
+        if (entity < 2) try expectEqual(0.7, table.wears.items.items[@intFromFloat(surface.range[3])].amounts[3]);
+    }
+    rig.release(0);
+    try expectEqual(2, table.surfaces.places.count());
+    try expectEqual(1, table.wears.places.count());
+    rig.release(1);
+    try expectEqual(1, table.surfaces.places.count());
+    try expectEqual(0, table.wears.places.count());
+    rig.release(2);
+    try expectEqual(0, table.surfaces.places.count());
+}
+
 test "a row that only slides keeps what it wears by its size; one that grows is made again" {
     var rig = Rig{};
     defer rig.deinit();
@@ -288,4 +324,8 @@ test "a row that only slides keeps what it wears by its size; one that grows is 
     record.by_scale = false;
     try rig.put(0, &.{record});
     try expect(try rig.table.move(allocator, 0, zm.scaling(2, 2, 2), null));
+    // And one laid out by where it stands is made again wherever it goes.
+    record.by_place = true;
+    try rig.put(0, &.{record});
+    try expect(!try rig.table.move(allocator, 0, zm.translation(3, 4, 5), null));
 }

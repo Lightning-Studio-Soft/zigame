@@ -54,8 +54,12 @@ pub const PlanetStats = struct {
     /// Hash of the wanted chunks' meshes: the same seed, graph, edits and
     /// camera give the same number on every machine.
     digest: u64,
-    /// Static mesh bodies its chunks stand as in the physics world.
+    /// The finest chunks that stand in the physics world, a static body each:
+    /// those under what moves in a game, the one below the camera before it.
     collision_bodies: u32,
+    /// The terrain a volume with `cuts_terrain` is set into; null for one that
+    /// stands by itself.
+    terrain: ?Entity = null,
     /// Scatter instances (foliage, rocks) on the visible chunks.
     scatter_instances: u32 = 0,
     /// Structures placed by rule, and their pieces (docs/PROCGEN.md).
@@ -146,7 +150,20 @@ pub const EditPlanetResult = struct {
     saved: bool,
     edits_path: [128]u8 = @splat(0),
     edits_path_len: u8 = 0,
+    /// Why an edit that should have been saved was not; empty otherwise.
+    problem: [most_problem]u8 = @splat(0),
+    problem_len: u8 = 0,
 
+    pub const most_problem = 240;
+
+    pub fn getProblem(self: *const EditPlanetResult) []const u8 {
+        return self.problem[0..self.problem_len];
+    }
+    pub fn setProblem(self: *EditPlanetResult, text: []const u8) void {
+        const len = @min(text.len, self.problem.len);
+        @memcpy(self.problem[0..len], text[0..len]);
+        self.problem_len = @intCast(len);
+    }
     pub fn getEditsPath(self: *const EditPlanetResult) []const u8 {
         return self.edits_path[0..self.edits_path_len];
     }
@@ -280,7 +297,7 @@ pub const NetSimulateResult = struct {
     rollbacks: u64,
     /// Average outgoing bandwidth per peer.
     bytes_per_second: f64,
-    /// Why the run did not happen (a scene rollback cannot save); "" otherwise.
+    /// What of the run rollback could not save (a simulation that outgrew its memory); "" otherwise.
     refusal: []const u8,
     /// The whole report as JSON and as words (`net/sim_harness.Report`).
     report_json: []const u8,

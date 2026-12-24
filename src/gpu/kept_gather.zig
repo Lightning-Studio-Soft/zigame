@@ -316,7 +316,7 @@ pub const Gather = struct {
         return into;
     }
 
-    fn gatherFor(self: *Gather, tested: bool, moving: bool) *const compute.ComputePipeline {
+    pub fn gatherFor(self: *Gather, tested: bool, moving: bool) *const compute.ComputePipeline {
         const slot = &self.gathers[@intFromBool(tested)][@intFromBool(moving)];
         if (slot.* == null) {
             var entries: [9]wgpu.WGPUBindGroupLayoutEntry = undefined;

@@ -112,6 +112,7 @@ pub const plain = [_]Mined{
     .{ .ask = "how many lights reach each part of the picture", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
     .{ .ask = "which models have no detail levels", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
     .{ .ask = "change the player's color", .hits = &.{"Material"} },
+    .{ .ask = "change the color of an object", .hits = &.{"Material"} },
     .{ .ask = "make an object glow", .hits = &.{ "Material", "PostProcess" } },
     .{ .ask = "turret that shoots the player", .hits = &.{"Shooter"} },
     .{ .ask = "day night cycle", .hits = &.{"Environment"} },
@@ -136,6 +137,18 @@ pub const plain = [_]Mined{
     .{ .ask = "different buttons while driving a car", .hits = &.{ "Input map", "zigame.input.enter_context" } },
     .{ .ask = "pause when the controller loses its battery", .hits = &.{ "Input map", "The screen of a lost controller" } },
     .{ .ask = "aim by tilting the controller", .hits = &.{"Input map"} },
+} ++ around_corners;
+
+/// `Environment.bounced_light`, in the words of other engines and of nobody's.
+const around_corners = [_]Mined{
+    .{ .ask = "global illumination", .hits = &.{"Environment"} },
+    .{ .ask = "realistic lighting", .hits = &.{"Environment"} },
+    .{ .ask = "indirect lighting", .hits = &.{"Environment"} },
+    .{ .ask = "lightmaps", .hits = &.{"Environment"} },
+    .{ .ask = "ray tracing", .hits = &.{"Environment"} },
+    .{ .ask = "ray traced global illumination", .hits = &.{"Environment"} },
+    .{ .ask = "make light bounce", .hits = &.{"Environment"} },
+    .{ .ask = "my room is too bright", .hits = &.{"Environment"} },
 };
 
 /// The index of this test binary, once it has one.
@@ -197,6 +210,15 @@ test "how_to: a question agents took to the guides has its answer in the first t
         std.debug.print("\n", .{});
     }
     try testing.expectEqual(@as(usize, 0), missed);
+}
+
+test "how_to: who asks for a colour finds Material first" {
+    var found = try Found.init();
+    defer found.deinit();
+    for ([_][]const u8{ "change the player's color", "change the colour of a wall", "tint a mesh" }) |ask| {
+        errdefer std.debug.print("asked \"{s}\"\n", .{ask});
+        try testing.expectEqualStrings("Material", (try found.top(ask))[0].entry.name());
+    }
 }
 
 test "how_to: a sunset, light shafts and fog in a valley name the air and the full sky" {
@@ -262,7 +284,6 @@ const denied = [_]struct { ask: []const u8, says: []const u8 }{
     .{ .ask = "in app purchases", .says = "purchases inside a game are not in zigame" },
     .{ .ask = "voice chat between players", .says = "No accounts, lobbies, matchmaking, leaderboards or chat" },
     .{ .ask = "dialogue tree with choices", .says = "A conversation with choices has no tool of its own" },
-    .{ .ask = "ray traced global illumination", .says = "There is no ray tracing" },
     .{ .ask = "export to ios", .says = "No app for iPhone or Android" },
     .{ .ask = "nintendo switch build", .says = "No: a game made with zigame runs on" },
     .{ .ask = "does it have split screen", .says = "there is no split screen" },
@@ -301,6 +322,46 @@ test "how_to: what the engine does not have is said first, with the nearest it h
         std.debug.print("\"{s}\" answers: {s}\n", .{ question.ask, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len] });
     }
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "how_to: who wants light around corners is led to bounced_light, with what it is" {
+    var found = try Found.init();
+    defer found.deinit();
+    var wrong: usize = 0;
+    for (around_corners) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        const led = std.mem.indexOf(u8, text, "bounced_light") != null and std.mem.indexOf(u8, text, "without lightmaps or a ray tracing card") != null;
+        if (led and !std.mem.startsWith(u8, text, "The engine has no")) continue;
+        wrong += 1;
+        std.debug.print("\"{s}\" answers:\n{s}\n", .{ question.ask, text });
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+/// What is made with one setting of a component that does much else, as a person
+/// asks for it, and that setting.
+const settings = [_]struct { ask: []const u8, name: []const u8 }{
+    .{ .ask = "make a cave", .name = "`cuts_terrain`" },
+    .{ .ask = "dig a hole", .name = "`cuts_terrain`" },
+    .{ .ask = "a tunnel through a hill", .name = "`cuts_terrain`" },
+    .{ .ask = "cave in a landscape", .name = "`cuts_terrain`" },
+    .{ .ask = "trees you can't walk through", .name = "`solid`" },
+    .{ .ask = "tree collision", .name = "`solid`" },
+    .{ .ask = "a forest you can bump into", .name = "`solid`" },
+    .{ .ask = "solid trees", .name = "`solid`" },
+};
+
+test "how_to: ground to dig in and trees that stop a body are found in plain words, with the setting that makes them" {
+    var found = try Found.init();
+    defer found.deinit();
+    var missed: usize = 0;
+    for (settings) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        if (std.mem.indexOf(u8, text, question.name) != null) continue;
+        missed += 1;
+        std.debug.print("\"{s}\" does not lead to {s}:\n{s}\n", .{ question.ask, question.name, text });
+    }
+    try testing.expectEqual(@as(usize, 0), missed);
 }
 
 test "how_to: a thing asked for by its name is the first answer" {

@@ -45,7 +45,7 @@ fn vs_velocity(in: VelocityIn) -> VelocityOut {
     out.current = motion.view_proj * (model * local);
     out.previous = motion.previous_view_proj * (previous_model * local);
     out.clip_position = out.current;
-    let bits = u32(max(in.flags.x, 0.0) + 0.5);
+    let bits = u32(max(in.flags.x, 0.0));
     out.fade = f32((bits >> 1u) & 255u) / 255.0;
     // Bit 13: the other pixels of the screen door (a detail level coming in).
     if ((bits & 8192u) != 0u) {

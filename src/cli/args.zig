@@ -679,6 +679,8 @@ pub const Invocation = struct {
     debug_draw: ?api.DebugDraw = null,
     /// `screenshot --view overdraw`: what the picture costs, in its place.
     debug_view: api.DebugView = .none,
+    /// `screenshot --path-traced [<samples>]`: follow light's paths.
+    path_traced: ?api.PathTraced = null,
     template: Template = .sandbox3d,
     /// `new --example <name>`: a finished example instead of a template.
     example: ?Example = null,
@@ -1279,6 +1281,16 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
         }
         if (std.mem.eql(u8, arg, "--progress")) {
             invocation.progress = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--path-traced")) {
+            invocation.path_traced = .{};
+            // Behind the folder a number can only say how many.
+            const counted = invocation.positional_count > 1 and index + 1 < args.len;
+            if (counted and !std.meta.isError(std.fmt.parseInt(i64, args[index + 1], 10))) {
+                index += 1;
+                try applyOption(&invocation, "path-traced", args[index]);
+            }
             continue;
         }
         // `--keep-world` is the default; naming it is allowed so a script can
@@ -2340,6 +2352,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.debug_draw = api.DebugDraw.parse(value, null) catch return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "view")) {
         invocation.debug_view = api.DebugView.parse(value) orelse return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "path-traced")) {
+        const samples = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+        if (samples == 0 or samples > api.PathTraced.most_samples) return error.InvalidOptionValue;
+        invocation.path_traced = .{ .samples = samples };
     } else if (std.mem.eql(u8, key, "template")) {
         invocation.template = std.meta.stringToEnum(Template, value) orelse return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "example")) {
@@ -2776,7 +2792,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tripo <dir> budget [credits]", .text = "The project's cap on Tripo credits (art/tripo/budget.json; 500 until you name one): alone it prints the cap and what the jobs have spent and hold; with a number it sets it. Yours alone: no tool can raise it, and tripo_generate refuses a job past it." },
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
-    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden]", .tool = "screenshot" },
+    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]", .tool = "screenshot" },
     .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered, at the project's own render scale, into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
@@ -2892,7 +2908,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows, then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture." },
     .{ .syntax = "zigame window <dir> ls | set <json-object>", .text = "Read or save game window title, width, height, fullscreen and vsync. Set overlays only the named fields; null resets a field. Changes apply on the next run and in packaged games." },
     .{ .syntax = "zigame audio <dir> ls | set <json-object>", .text = "Read or save bus names and starting gains. Partial buses maps preserve other values; null resets a built-in or removes a custom bus. Apply requires stopped play. Runtime set_bus_volume remains temporary." },
-    .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. {\"resolution\":{\"scale\":0.67}} draws the scene smaller than the screen (0.33 to 2), with the HUD at full size, and rebuilds the picture from the frames before it; \"upscaler\":\"spatial\" uses one frame alone. \"frame_rate\":60 has the game's window choose the scale that holds it. Applies during play and pause too." },
+    .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. {\"resolution\":{\"scale\":0.67}} draws the scene smaller than the screen (0.33 to 2), with the HUD at full size, and rebuilds the picture from the frames before it; \"upscaler\":\"spatial\" uses one frame alone. \"frame_rate\":60 has the game's window choose the scale that holds it. {\"textures\":{\"budget_mb\":1536}} is the graphics memory textures may take, {\"textures\":{\"streaming\":false}} holds each one whole. Applies during play and pause too." },
     .{ .syntax = "zigame trust ls | add <dir> | rm <dir>", .text = "The folders you trust to run their own code on this computer (your own trusted.json, never a project's; the editor's trust card and Settings > Privacy keep the same list). A command that opens a folder you have not trusted and that could run something of its own (.claude/ hooks, extra .mcp.json servers, native code in src/ or .native/, tools/*.lua, packages) lists it and asks at the terminal; nobody at a terminal (a script, CI) is never asked and the folder stays untrusted: no native code built or loaded, no project tools. `add` trusts a folder as it is now (a change to what it could run asks again), `rm` forgets it, `ls` lists them. --trust on any command, or ZIGAME_TRUST=1, answers yes ahead (docs/PRIVACY.md -> \"Trusting a project\")." },
     .{ .syntax = "zigame turbo ls | check <policy> | log [run-id] | new <policy>", .text = "Turbo mode's own files: `ls` lists the policies (safe is built in; yours are turbo/<policy>.json in your own config folder, %APPDATA%\\zigame\\turbo, ~/.config/zigame/turbo) and why one does not load; `check` prints what a run under a policy may do, its limits and the never-list, exit 1 when it does not load; `log` lists the runs in your state folder (%LOCALAPPDATA%\\zigame\\turbo, ~/.local/state/zigame/turbo) with how each ended, and `log <run-id>` prints one run's log, one JSON line per answer; `new` writes turbo/<policy>.json as a copy of safe for you to edit, never over a file that is there. Turbo mode itself is turned on in the editor (Settings > Permissions, --turbo, /turbo); no agent tool reads or changes any of it." },
     .{ .syntax = "zigame lanes <dir> [ls] [--json]", .tool = "lane_ls" },
@@ -3056,7 +3072,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownCommand => "unknown command",
         error.UnknownOption => "unknown option",
         error.MissingOptionValue => "option needs a value",
-        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
+        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8, --path-traced=1..16384)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
         error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit, read or unpack",

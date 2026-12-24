@@ -14,6 +14,7 @@ const reference_picture = @import("reference_picture.zig");
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const png = @import("../image/png.zig");
 const height_map = @import("../terrain/height_map.zig");
 const crowd = @import("../crowd/crowd.zig");
 const toon_fixtures = @import("../assets/toon_fixtures.zig");
@@ -187,6 +188,12 @@ test "wet ground: every kind of surface gets wet, and snow lies on all that do n
     const body = try toon_fixtures.humanoidGlb(allocator);
     defer allocator.free(body);
     try files.dir.writeFile(std.testing.io, .{ .sub_path = "assets/body.glb", .data = body });
+    // Hollows two texels wide, two apart.
+    var texels: [16 * 16 * 4]u8 = undefined;
+    for (0..16 * 16) |index| texels[index * 4 ..][0..4].* = if (index % 4 < 2) @splat(255) else .{ 0, 0, 0, 255 };
+    const heights = try png.encodeRgba(allocator, 16, 16, &texels);
+    defer allocator.free(heights);
+    try files.dir.writeFile(std.testing.io, .{ .sub_path = "assets/heights.png", .data = heights });
     var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root_len = try files.dir.realPath(std.testing.io, &root);
 
@@ -196,7 +203,7 @@ test "wet ground: every kind of surface gets wet, and snow lies on all that do n
     defer map.deinit();
 
     var wrong: u32 = 0;
-    const Kind = enum { plain, toon, layered, custom, landscape, body, crowd, turned_away };
+    const Kind = enum { plain, toon, layered, deep, worn, painted, custom, landscape, body, crowd, turned_away };
     for (std.enums.values(Kind)) |kind| {
         var stage = try Stage.init(stage_fixture.noon);
         defer stage.deinit();
@@ -205,7 +212,7 @@ test "wet ground: every kind of surface gets wet, and snow lies on all that do n
         var crowds = crowd.Crowds.init(allocator, std.testing.io);
         defer crowds.deinit();
         switch (kind) {
-            .plain, .toon, .layered, .custom, .turned_away => {
+            .plain, .toon, .layered, .deep, .worn, .painted, .custom, .turned_away => {
                 try stage.block(.{ 0, 0, 0 }, .{ 12, 1, 8 }, "#7a5a40");
                 var material = components.MaterialComponent{ .roughness = 0.95 };
                 switch (kind) {
@@ -217,6 +224,19 @@ test "wet ground: every kind of surface gets wet, and snow lies on all that do n
                         material.base_color = .{ 0.25, 0.25, 0.25, 1 };
                     },
                     .turned_away => material.weather = 0,
+                    .deep => {
+                        material.depth = 0.1;
+                        material.mapping = .world;
+                        material.setHeightTexture("assets/heights.png");
+                    },
+                    .worn => try stage.world.setComponent(stage.world.entitiesWith(components.MeshRenderer)[0], components.SurfaceWear, .{ .dirt = 0.3 }),
+                    // Over all of the top, in the ground's own color.
+                    .painted => {
+                        const mark = try stage.world.createNamedEntity("Mark");
+                        try stage.world.setComponent(mark, Transform, Transform.ident.translate(math.vec3(0, 0.5, 0)));
+                        try stage.world.setComponent(mark, components.Decal, .{ .size = math.vec3(12, 1, 8), .lit = true });
+                        try stage.world.setComponent(mark, components.MaterialComponent, .{ .base_color = .{ 0.19, 0.1, 0.05, 1 }, .roughness = 0.95 });
+                    },
                     else => {},
                 }
                 try stage.world.setComponent(stage.world.entitiesWith(components.MeshRenderer)[0], components.MaterialComponent, material);
@@ -271,6 +291,8 @@ test "wet ground: every kind of surface gets wet, and snow lies on all that do n
             else => true,
         };
         if ((stage_fixture.apart(bare, wet) > 0.05) != gets_wet) wrong += 1;
+        // The ground beside it gets wet as well.
+        if (kind == .painted and shade(wet, middle) > shade(bare, middle) - 2) wrong += 1;
         if ((shade(white, middle) > shade(bare, middle) + 15) != gathers) wrong += 1;
         // None at all: on a body as small as this one, snow is a hundredth of a step.
         if (!gathers and stage_fixture.apart(bare, white) > 0) wrong += 1;

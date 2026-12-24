@@ -123,6 +123,8 @@ pub const MorphKey = struct {
 
 pub const MorphBuffer = struct {
     buffer: wgpu.WGPUBuffer,
+    /// Where its vertices are at rest, once something asked (`MeshBuffer.rest_positions`).
+    rest: wgpu.WGPUBuffer = null,
     /// Vertices the buffer holds.
     capacity: u32,
     /// What its vertices were last moved by, and whose they are.
@@ -134,6 +136,11 @@ pub const MorphBuffer = struct {
     /// The frame it was made on (`Motion.frame`), when its entity had this mesh on
     /// the one before, at rest then; 0 when it may have had another.
     from_rest: u64 = 0,
+
+    fn release(self: *const MorphBuffer) void {
+        wgpu.wgpuBufferRelease(self.buffer);
+        if (self.rest) |rest| wgpu.wgpuBufferRelease(rest);
+    }
 };
 
 /// `bounds` (a mesh's own, placed by `model`) with the line an `Outline` of
@@ -289,7 +296,7 @@ pub fn morphedBuffer(
     defer self.work.end(.poses, began);
     const slot = try self.morph_buffers.getOrPut(self.allocator, .{ .entity = entity, .primitive = primitive_index });
     if (!slot.found_existing or slot.value_ptr.capacity < count) {
-        if (slot.found_existing) wgpu.wgpuBufferRelease(slot.value_ptr.buffer);
+        if (slot.found_existing) releaseMorph(self, slot.value_ptr);
         const desc = wgpu.WGPUBufferDescriptor{
             .nextInChain = null,
             .label = wgpu.WGPUStringView{ .data = "morph_verts", .length = 11 },
@@ -320,6 +327,9 @@ pub fn morphedBuffer(
     const bytes = std.mem.sliceAsBytes(vertices);
     wgpu.wgpuQueueWriteBuffer(self.queue, slot.value_ptr.buffer, 0, bytes.ptr, bytes.len);
     slot.value_ptr.frame = self.frame_index;
+    if (self.surface_wear) |wear| {
+        if (wear.moves and slot.value_ptr.rest == null) slot.value_ptr.rest = try uploadRest(self, arena, primitive.mesh.vertices);
+    }
     const before: ?wgpu.WGPUBuffer = if (slot.value_ptr.from_rest == self.motion.frame)
         // Its first morphed frame comes from its rest shape, if that was seen.
         (if (self.motion.sawShape(self, key)) shared.vertex_buffer else null)
@@ -335,9 +345,35 @@ pub fn morphedBuffer(
         .color_buffer = shared.color_buffer,
         .outline_normal_buffer = shared.outline_normal_buffer,
         .uv_pair_buffer = shared.uv_pair_buffer,
+        .uv_density = shared.uv_density,
+        .uv_bounds = shared.uv_bounds,
+        .rest_box = shared.rest_box,
+
+        .rest_positions = slot.value_ptr.rest,
         .previous_vertex_buffer = before,
     };
     return &slot.value_ptr.view;
+}
+
+fn uploadRest(self: *WorldRenderer, arena: std.mem.Allocator, vertices: []const mesh_mod.Vertex) !wgpu.WGPUBuffer {
+    const positions = try arena.alloc([3]f32, vertices.len);
+    for (positions, vertices) |*position, vertex| position.* = .{ vertex.px, vertex.py, vertex.pz };
+    const bytes = std.mem.sliceAsBytes(positions);
+    const buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &.{
+        .nextInChain = null,
+        .label = wgpu.WGPUStringView{ .data = "morph_rest", .length = 10 },
+        .usage = wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst,
+        .size = bytes.len,
+        .mappedAtCreation = @intFromBool(false),
+    });
+    wgpu.wgpuQueueWriteBuffer(self.queue, buffer, 0, bytes.ptr, bytes.len);
+    return buffer;
+}
+
+/// Release a morphed copy of the frames this renderer draws.
+fn releaseMorph(self: *WorldRenderer, one: *const MorphBuffer) void {
+    if (one.rest != null) self.pipeline.surfaced.forgetGroups();
+    one.release();
 }
 
 /// Whether `entity` had the mesh it has now on the last frame that kept its
@@ -366,15 +402,16 @@ pub fn pruneMorphBuffers(self: *WorldRenderer) void {
         if (found == 0) return;
         for (stale[0..found]) |key| {
             const removed = self.morph_buffers.fetchRemove(key) orelse continue;
-            wgpu.wgpuBufferRelease(removed.value.buffer);
+            releaseMorph(self, &removed.value);
         }
     }
 }
 
 /// Release every morphed copy of a line of frames: the renderer's own, or a
-/// `frame_past.FramePast`.
+/// `frame_past.FramePast`. A surface's groups are found by the rest shapes they
+/// were made with (`SurfacePipelines.forgetGroups`): whoever draws on forgets those.
 pub fn dropMorphBuffers(line: anytype) void {
     var entries = line.morph_buffers.valueIterator();
-    while (entries.next()) |entry| wgpu.wgpuBufferRelease(entry.buffer);
+    while (entries.next()) |entry| entry.release();
     line.morph_buffers.clearRetainingCapacity();
 }

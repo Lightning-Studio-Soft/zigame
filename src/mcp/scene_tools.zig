@@ -644,7 +644,7 @@ fn writeFieldLines(ctx: Context, args: Args, out: *Stringify, requested: []const
 
 /// How long a field's clause may be, longest first: the first that fits is
 /// used. Fields asked for by name start with their whole text.
-const clause_lengths = [_]usize{ schema_summary.whole_clause, 110, 80, 55, 0 };
+const clause_lengths = [_]usize{ schema_summary.whole_clause, 110, 80, 55, 40, 0 };
 
 /// **The default answer** (2026-12-13; the Lamplighter run spent 128k
 /// characters on twelve calls): a component's name and what it is, then

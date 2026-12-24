@@ -387,6 +387,19 @@ fn keepSlots(comptime Light: type, lights: []Light, maps: []const shadow_keep.Ma
     }
 }
 
+fn drawerOf(self: *WorldRenderer) *shadow_cull.Drawer {
+    const drawer = &self.shadow_maps.drawer;
+    if (drawer.* == null) drawer.* = .init(self.device, self.queue, self.pipeline.shadow_bind_group_layout, self.pipeline.material_bind_group_layout);
+    return &drawer.*.?;
+}
+
+/// Make what draws the kept maps: the first frame of a scene would wait for it.
+pub fn warmShadowMaps(self: *WorldRenderer) void {
+    if (!self.keep_draws or !self.keep_shadow_maps) return;
+    _ = drawerOf(self);
+    if (self.kept.gather == null) self.kept.gather = .init(self.device, self.queue);
+}
+
 /// Work out what of the maps this frame draws. The frame's draws are collected;
 /// its instances are not on the GPU yet, and those of the casters that move are
 /// put behind them. The maps' second pictures may take `memory` megabytes.
@@ -402,8 +415,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
     if (maps.whole and maps.atlas_active) for (&maps.atlas.?.slots) |*slot| for (&slot.maps) |*map| map.forget();
     const table = &self.kept.table;
     try table.throwers.settle(self.allocator, table);
-    if (maps.drawer == null) maps.drawer = .init(self.device, self.queue, self.pipeline.shadow_bind_group_layout, self.pipeline.material_bind_group_layout);
-    const drawer = &maps.drawer.?;
+    const drawer = drawerOf(self);
     drawer.rest = maps.rest;
     try drawer.sync(self.allocator, arena, table);
 
@@ -721,14 +733,17 @@ pub fn contactPicture(self: *WorldRenderer, width: u32, height: u32) wgpu.WGPUTe
 }
 
 fn contactPass(self: *WorldRenderer) *shadow_contact.ContactPass {
-    if (self.contact_pass == null) self.contact_pass = .init(self.device, self.queue, self.pipeline.surface_format, self.pipeline.scene_bind_group_layout);
+    if (self.contact_pass == null) self.contact_pass = .init(self.device, self.queue, self.pipeline.surface_format);
     return &self.contact_pass.?;
 }
 
 /// The contact shadows, over the opaque picture in `target`, or without `hdr`
 /// over the one in `contactPicture`.
 pub fn drawContactShadows(self: *WorldRenderer, target: wgpu.WGPUTextureView, view: *const shadow_contact.ContactPass.View, width: u32, height: u32, hdr: bool) void {
-    contactPass(self).render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr);
+    const pass = contactPass(self);
+    const probes = self.pipeline.probes;
+    pass.ensure(self.pipeline.scene_bind_group_layout, probes);
+    pass.render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr, probes);
 }
 
 fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, moving: ?[]const culling.Box, wanted: *const Wanted) !void {

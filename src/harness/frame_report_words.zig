@@ -229,6 +229,8 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .decals => "the decals",
         .probes => "the reflection probes",
         .air => "the air and the full sky",
+        .bounced_light => "light that bounces",
+        .loading => "bringing in textures and models",
     };
 }
 
@@ -259,7 +261,7 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
         .decals => .{ "Decal", "Decals" },
         .probes => .{ "`realtime` ReflectionProbe", "`realtime` ReflectionProbes" },
         .air => .{ "Environment", "Environments" },
-        .native, .ground, .drawn_ground, .texts, .saving => null,
+        .native, .ground, .drawn_ground, .texts, .saving, .bounced_light, .loading => null,
     };
 }
 
@@ -281,12 +283,14 @@ pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
         .fights, .movers, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
-        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds => "takes",
+        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .bounced_light, .loading => "takes",
     };
     // The graphics card may have a time for the same thing.
     const of_picture = if (part.kind.system() == .render) " of the CPU" else "";
     const start = try print(arena, "{c}{s} {s} {f} ms{s} a frame", .{ std.ascii.toUpper(name[0]), name[1..], takes, ms(part.ms), of_picture });
-    if (part.named.len == 0) return print(arena, "{s}.", .{start});
+    if (part.kind == .loading) return loadingWhat(arena, start, &(part.textures orelse .{}));
+    // Whose light it is says nothing: a scene has one Environment.
+    if (part.named.len == 0 or part.kind == .bounced_light) return print(arena, "{s}.", .{start});
     const all = copiesOf(part.named);
     const noun = partNouns(part.kind) orelse return if (all == 1)
         print(arena, "{s}: that of {s}.", .{ start, part.named[0].name })
@@ -294,6 +298,22 @@ pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
         print(arena, "{s}: there are {f} grounds, and which of them takes the most was not measured.", .{ start, count(all) });
     return worksOn(arena, start, noun, part.named);
 }
+
+/// What comes in, and whether there is room for all of it.
+fn loadingWhat(arena: Allocator, start: []const u8, textures: *const perf.TextureUse) Text {
+    if (textures.isFull()) return print(arena, "{s}: the scene asks for {f} of textures and their budget is {f}, so they come and go.", .{ start, megabytes(textures.fixed_bytes + textures.wanted_bytes), megabytes(textures.budget_bytes) });
+    if (textures.loading == 0) return print(arena, "{s}.", .{start});
+    return print(arena, "{s}: {f} texture{s} {s} on the way, {f}.", .{ start, count(textures.loading), plural(textures.loading), if (textures.loading == 1) "is" else "are", megabytes(textures.loading_bytes) });
+}
+
+fn loadingNext(arena: Allocator, textures: *const perf.TextureUse) Text {
+    if (textures.isFull()) return print(arena, "Raise `rendering.textures.budget_mb` in project.json ({d} now) if the graphics card has the room, or make the textures smaller: what has no room is read again when the camera comes back to it.", .{textures.budget_bytes >> 20});
+    if (textures.budget_bytes != 0 and !textures.streaming) return "Turn `rendering.textures.streaming` on in project.json: a texture then comes in level by level, and no larger than the picture shows it.";
+    return "Make the largest textures and models smaller (`zigame perf --memory` names them): each is sent to the graphics card as the camera comes near.";
+}
+
+/// Of a frame that stood out for it: what comes from now on is of no use then.
+pub const loading_ahead = "Have what is read there in the scene from the start, or make it smaller: the larger a texture or a model is, the longer it takes to bring in.";
 
 /// "…: 412 of these, the most of X (400)."
 fn worksOn(arena: Allocator, start: []const u8, noun: [2][]const u8, named: []const report.Named) Text {
@@ -362,6 +382,11 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
             "Turn `realtime` off on the ReflectionProbes: with it, each takes six pictures of the scene for every one you see."
         else
             print(arena, "Turn `realtime` off on the ReflectionProbe of {s}: with it, it takes six pictures of the scene for every one you see.", .{who}),
+        .bounced_light => if (who.len == 0)
+            "Have fewer things move at once, or set `bounced_light` on the Environment to `low` or `off`: what moves is looked up again for every picture."
+        else
+            print(arena, "Have fewer things move at once, or set `bounced_light` on the Environment of {s} to `low` or `off`: what moves is looked up again for every picture.", .{who}),
+        .loading => loadingNext(arena, &(part.textures orelse .{})),
     };
 }
 
@@ -571,15 +596,10 @@ pub fn lightWhat(arena: Allocator, light: *const report.Light) Text {
         plural(light.shadow_pictures),
         if (many) "them" else "it",
     });
+    const again = try print(arena, "{s}: {s} drawn again every frame, {f} picture{s}", .{ start, if (many) "their shadows are" else "its shadow is", count(light.shadow_pictures), plural(light.shadow_pictures) });
+    if (light.shadow_triangles == 0) return print(arena, "{s} with nothing in {s}.", .{ again, if (light.shadow_pictures == 1) "it" else "them" });
     const caster = if (light.caster) |who| try print(arena, ", the most of {s}", .{who.name}) else "";
-    return print(arena, "{s}: {s} drawn again every frame, {f} picture{s} with {f} triangles in all{s}.", .{
-        start,
-        if (many) "their shadows are" else "its shadow is",
-        count(light.shadow_pictures),
-        plural(light.shadow_pictures),
-        count(light.shadow_triangles),
-        caster,
-    });
+    return print(arena, "{s} with {f} triangles in all{s}.", .{ again, count(light.shadow_triangles), caster });
 }
 
 pub fn lightNext(arena: Allocator, light: *const report.Light) Text {
@@ -599,6 +619,10 @@ pub fn lightNext(arena: Allocator, light: *const report.Light) Text {
         print(arena, "Let the Lights named {s} stand still, or turn `cast_shadows` off on the small things that move near them: what stands still costs nothing.", .{name})
     else
         print(arena, "Let {s} stand still, or turn `cast_shadows` off on the small things that move in its light: what stands still costs nothing.", .{name});
+    if (light.shadow_triangles == 0) return if (many)
+        print(arena, "Turn `cast_shadows` off on the Lights named {s}: nothing near them casts a shadow.", .{name})
+    else
+        print(arena, "Turn `cast_shadows` off on {s}'s Light: nothing near it casts a shadow.", .{name});
     return switch (light.kind) {
         .sun => if (light.shadow_pictures > 1)
             print(arena, "Lower `shadow_cascades` on {s}'s Light ({d} now), or turn `cast_shadows` off on the MeshRenderer of small things.", .{ name, light.shadow_pictures })
@@ -629,13 +653,26 @@ pub fn lightNote(arena: Allocator, light: *const report.Light) Text {
 
 // -------------------------------------------------------------- models
 
+/// "8192 x 8192", or how much of that is on the graphics card.
+fn sizeText(arena: Allocator, texture: *const report.Texture) Text {
+    const here = texture.here orelse return print(arena, "{d} x {d}", .{ texture.width, texture.height });
+    return print(arena, "{d} x {d} of its {d} x {d}", .{ here[0], here[1], texture.width, texture.height });
+}
+
+/// Where its look is set.
+fn lookText(arena: Allocator, drawn: *const report.Drawn) Text {
+    return if (drawn.of_file) print(arena, "in {s}", .{drawn.material}) else print(arena, "on the Material of {s}", .{drawn.who.name});
+}
+
 pub fn drawnWhat(arena: Allocator, drawn: *const report.Drawn, blamed: report.Kind, texture: ?*const report.Texture) Text {
     const many = drawn.who.copies > 1;
     const takes = if (many) "take" else "takes";
     switch (blamed) {
+        .depth => return print(arena, "The depth in the surface of {s} takes {f} ms of the GPU a frame: each pixel follows its ray through the heights, step by step.", .{ try whoText(arena, &drawn.who), ms(drawn.depth_ms) }),
+        .wear => return print(arena, "The SurfaceWear on {s} takes {f} ms of the GPU a frame: where it gathers is worked out for each pixel, however little there is of it.", .{ try whoText(arena, &drawn.who), ms(drawn.wear_ms) }),
         .texture => {
             const size = if (texture) |found|
-                try print(arena, ": {d} x {d} pixels{s}", .{ found.width, found.height, if (found.mipmaps) "" else ", read without mipmaps" })
+                try print(arena, ": {s} pixels{s}", .{ try sizeText(arena, found), if (found.mipmaps) "" else ", read without mipmaps" })
             else
                 "";
             return print(arena, "The texture {s} on {s} takes {f} ms of the GPU a frame{s}.", .{ drawn.texture, try whoText(arena, &drawn.who), ms(drawn.texture_ms), size });
@@ -652,18 +689,33 @@ pub fn drawnWhat(arena: Allocator, drawn: *const report.Drawn, blamed: report.Ki
     return print(arena, "{s}: {f} triangles of {s}.", .{ start, count(drawn.triangles), drawn.mesh });
 }
 
-pub fn drawnNext(arena: Allocator, drawn: *const report.Drawn, blamed: report.Kind, texture: ?*const report.Texture) Text {
+/// What is worked out for each pixel of a surface beside the light. Empty:
+/// nothing.
+fn surfaceText(drawn: *const report.Drawn) []const u8 {
+    if (drawn.deep) return if (drawn.worn) "the `depth` in its Material and its SurfaceWear" else "the `depth` in its Material";
+    return if (drawn.worn) "its SurfaceWear" else "";
+}
+
+/// Of a game as it plays nobody knows how much of a thing's time that is.
+fn askForRun(arena: Allocator, drawn: *const report.Drawn) Text {
+    return print(arena, "Ask for a run (`zigame perf <dir> --frames 120`, or `get_perf` with `frames`): it says how much of that is {s}.", .{surfaceText(drawn)});
+}
+
+pub fn drawnNext(arena: Allocator, drawn: *const report.Drawn, blamed: report.Kind, texture: ?*const report.Texture, of_run: bool) Text {
     const name = drawn.who.name;
     switch (blamed) {
+        .depth => return print(arena, "Lower `depth` {s}: its pixels then take fewer steps through the heights, and with `depth_shadow` 0 none for each light.", .{try lookText(arena, drawn)}),
+        .wear => return print(arena, "Take the SurfaceWear off {s} where it hardly shows, and paint what never changes into its textures.", .{name}),
         .texture => {
             if (texture) |found| if (!found.mipmaps) return print(arena, "Set `mipmaps` to true in {s}.import.json, or make the picture smaller.", .{drawn.texture});
             return print(arena, "Make {s} smaller, or wear a plain colour where it does not show.", .{drawn.texture});
         },
-        .material => if (!drawn.see_through) return print(arena, "Give {s} a plainer Material: fewer textures, no `shader`, no `transmission` or `clearcoat`.", .{name}),
+        .material => if (!drawn.see_through) return print(arena, "Give {s} a plainer Material: fewer textures, no `{s}`, no `transmission` or `clearcoat`.", .{ name, if (drawn.deep) "depth" else "shader" }),
         else => {},
     }
     if (drawn.detail_off and blamed != .material and !drawn.byPixels()) return print(arena, "Turn `detail_levels` on for the MeshRenderer of {s}, so it has fewer triangles far away.", .{name});
     if (drawn.see_through) return print(arena, "Draw fewer of {s} over each other, or set `alpha_mode` to cutout on its Material.", .{name});
+    if (drawn.byPixels() and !of_run and surfaceText(drawn).len != 0) return askForRun(arena, drawn);
     if (drawn.byPixels()) return print(arena, "It is the pixels {s} covers, not its triangles: let fewer lights reach it, or show less of it at once.", .{name});
     return print(arena, "Give {s} a model with fewer triangles, or hide it far away (a Lod with `cull_distance`).", .{name});
 }
@@ -686,8 +738,9 @@ pub fn otherDrawnWhat(arena: Allocator, drawn: *const report.Drawn) Text {
     return print(arena, "{s}: {f} triangles.", .{ start, count(drawn.triangles) });
 }
 
-pub fn otherDrawnNext(arena: Allocator, drawn: *const report.Drawn) Text {
+pub fn otherDrawnNext(arena: Allocator, drawn: *const report.Drawn, of_run: bool) Text {
     const name = drawn.who.name;
+    if (!of_run and surfaceText(drawn).len != 0) return askForRun(arena, drawn);
     return switch (drawn.sort) {
         .planet => print(arena, "Lower `lod_distance` or `resolution` on {s}: less of its ground is drawn in full detail.", .{name}),
         .terrain => print(arena, "Lower `resolution` on the Terrain of {s}, or give it a plainer material.", .{name}),
@@ -755,10 +808,70 @@ pub fn emitterNext(arena: Allocator, emitter: *const report.Emitter) Text {
     return print(arena, "Lower `rate`, `max_particles` or `size_start` on the ParticleEmitter of {s}.", .{emitter.who.name});
 }
 
+// -------------------------------------------------------------- decals
+
+/// The pass that finds out what lies under them (`gpu/decal_surface.zig`).
+pub const under_decals = "decal_surface";
+
+/// "the Decal Puddle", or "the Decals of Puddle".
+fn decalsText(arena: Allocator, who: *const report.Named) Text {
+    return if (who.copies <= 1) print(arena, "the Decal {s}", .{who.name}) else print(arena, "the Decals of {s}", .{who.name});
+}
+
+pub fn decalsWhat(arena: Allocator, decals: *const report.Decals, width: u32, height: u32) Text {
+    const many = decals.who.copies > 1;
+    const start = if (many)
+        try print(arena, "The {f} Decals of {s} take {s}{f} ms of the GPU a frame", .{ count(decals.who.copies), decals.who.name, about(decals.how), ms(decals.ms) })
+    else
+        try print(arena, "The Decal {s} takes {s}{f} ms of the GPU a frame", .{ decals.who.name, about(decals.how), ms(decals.ms) });
+    const pixels = @as(u64, width) * height;
+    const layers = @as(f64, @floatFromInt(decals.pixels)) / @as(f64, @floatFromInt(@max(pixels, 1)));
+    if (pixels == 0 or layers < 0.005) return print(arena, "{s}.", .{start});
+    const covers = if (many) "they cover" else "it covers";
+    if (layers < 1.05) return print(arena, "{s}: {s} {d:.0}% of the picture.", .{ start, covers, layers * 100 });
+    return print(arena, "{s}: {s} the picture {d:.1} times over.", .{ start, covers, layers });
+}
+
+pub fn decalsNext(arena: Allocator, decals: *const report.Decals) Text {
+    const who = try decalsText(arena, &decals.who);
+    const lit = decals.lit != 0;
+    if (decals.who.copies <= 1) return if (lit)
+        print(arena, "Turn `lit` off on {s}, or make its `size` smaller: every light is worked out again for each pixel it covers.", .{who})
+    else
+        print(arena, "Make `size` smaller on {s}: each pixel its box covers is worked out.", .{who});
+    return if (lit)
+        print(arena, "Have fewer of {s} over each other, or turn their `lit` off where it hardly shows: every light is worked out again for each pixel of each one.", .{who})
+    else
+        print(arena, "Have fewer of {s} over each other, or set their `fade_distance`, so that those far away are gone.", .{who});
+}
+
+pub fn decalsNote(arena: Allocator, decals: *const report.Decals) Text {
+    if (decals.lit == 0) return "";
+    return if (decals.lit == decals.who.copies) "lit" else print(arena, "{f} of them lit", .{count(decals.lit)});
+}
+
+/// The decals of `all` with the most that are so.
+fn mostThatAre(all: []const report.Decals, comptime so: []const u8) ?*const report.Named {
+    var most: ?*const report.Decals = null;
+    for (all) |*decals| if (@field(decals, so) > if (most) |found| @field(found, so) else 0) {
+        most = decals;
+    };
+    return if (most) |found| &found.who else null;
+}
+
+/// What a decal has to know of the surface it lies on, that is drawn a second
+/// time for: how the light falls there, whose it is, how deep it lies.
+pub fn underDecalsNext(arena: Allocator, all: []const report.Decals) Text {
+    if (mostThatAre(all, "lit")) |who| return print(arena, "Turn `lit` off on {s} where it hardly shows: whatever lies under a lit Decal is drawn a second time.", .{try decalsText(arena, who)});
+    if (mostThatAre(all, "only_parent")) |who| return print(arena, "Turn `only_parent` off on {s} where nothing else comes into the box: for it, whatever lies under a Decal is drawn a second time.", .{try decalsText(arena, who)});
+    return "Keep Decals off what has `depth` in its surface or `receive_decals` off, or give that fewer triangles: it is drawn a second time.";
+}
+
 // -------------------------------------------------------------- passes
 
-/// What a pass draws, for the ones a light, a model or an emitter answers for.
-pub const Work = enum { shadows, models, particles, other };
+/// What a pass draws, for the ones a light, a model, an emitter or a decal
+/// answers for.
+pub const Work = enum { shadows, models, particles, decals, other };
 
 /// The graphics card finding the casters of every part of a shadow map that is
 /// drawn again, for all lights at once.
@@ -772,7 +885,28 @@ pub fn workOf(pass: []const u8) Work {
     if (std.mem.endsWith(u8, pass, "_shadow") or std.mem.eql(u8, pass, lamp_shadows_pass) or std.mem.eql(u8, pass, shadow_cull_pass)) return .shadows;
     if (std.mem.eql(u8, pass, "main") or std.mem.eql(u8, pass, "translucent")) return .models;
     if (std.mem.startsWith(u8, pass, "particles")) return .particles;
+    if (std.mem.eql(u8, pass, "decals")) return .decals;
     return .other;
+}
+
+/// Whether what a pass takes is told by a name of its own: the shadows as the
+/// lights', the decals and what is drawn again under them as the decals', and
+/// each effect as itself. So it is no model's, though it can be gone with one.
+pub fn hasOwnName(pass: []const u8) bool {
+    return switch (workOf(pass)) {
+        .models => false,
+        .shadows, .particles, .decals => true,
+        .other => for (&effects) |*effect| {
+            if (effect.owns(pass)) break true;
+        } else std.mem.eql(u8, pass, under_decals) or sharedWork(pass) != null,
+    };
+}
+
+/// Whether lights are worked out in a pass, or their shadows drawn. The others
+/// take as long in the dark: what lies under the decals, how each pixel moves,
+/// and an effect on the picture that is there.
+pub fn isLit(pass: []const u8) bool {
+    return workOf(pass) != .other or !hasOwnName(pass);
 }
 
 /// What a pass draws, as a part of a sentence.
@@ -781,9 +915,11 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
         .shadows => return "the shadows",
         .models => return if (std.mem.eql(u8, pass, "main")) "the scene" else "the see-through things",
         .particles => return "the particles",
+        .decals => return "the decals",
         .other => {},
     }
     if (std.mem.eql(u8, pass, "hud")) return "the game's screens";
+    if (std.mem.eql(u8, pass, under_decals)) return "what lies under the decals";
     if (sharedWork(pass)) |shared| return switch (shared) {
         .motion => "how each pixel moves (for `taa`, `motion_blur` and `resolution`)",
         .changes => "where glass and particles changed (for `taa` and `resolution`)",
@@ -796,7 +932,7 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
     if (std.mem.eql(u8, pass, "cloud_march")) return "the clouds (`Clouds`)";
     if (std.mem.eql(u8, pass, "cloud_noise")) return "the shapes of the clouds, made once (`Clouds`)";
     if (std.mem.eql(u8, pass, "sky_tables")) return "the full sky (`atmosphere_model`)";
-    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.kept.len == 0) print(arena, "`{s}`", .{effect.name}) else print(arena, "the picture at its full size (`{s}`)", .{effect.name});
+    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.drawn.len == 0) print(arena, "`{s}`", .{effect.name}) else print(arena, "{s} (`{s}`)", .{ effect.drawn, effect.name });
     return print(arena, "`{s}`", .{pass});
 }
 
@@ -829,7 +965,13 @@ pub fn goesByWindow(pass: []const u8, passes: []const report.Pass) bool {
 /// Whether a pass is drawn over the whole picture for an effect.
 pub fn isEffect(pass: []const u8) bool {
     if (sharedWork(pass)) |shared| return shared == .changes;
-    for (&effects) |*effect| if (effect.owns(pass)) return true;
+    for (&effects) |*effect| if (effect.owns(pass)) return !effect.of_rays;
+    return false;
+}
+
+/// Whether a pass follows rays through the scene, whatever the picture shows.
+pub fn followsRays(pass: []const u8) bool {
+    for (&effects) |*effect| if (effect.of_rays and effect.owns(pass)) return true;
     return false;
 }
 
@@ -851,6 +993,12 @@ pub const Effect = struct {
     /// The scene's `Weather`.
     of_weather: bool = false,
     kept: []const u8 = "",
+    /// What its passes draw, as a part of a sentence, where the setting's name
+    /// alone says too little.
+    drawn: []const u8 = "",
+    /// They follow rays through the scene, the same number whatever the size
+    /// of the picture.
+    of_rays: bool = false,
     /// It needs to know how each pixel moved.
     needs_motion: bool = false,
     /// It goes on from the frame before: it needs to know what changed too.
@@ -900,16 +1048,18 @@ pub const effects = [_]Effect{
     .{ .name = "painterly", .title = "The painted look", .passes = &.{"painterly"}, .next = "Lower `painterly`, or set it to 0" },
     .{ .name = "edges", .title = "The edge lines", .takes = "take", .passes = &.{"edges"}, .next = "Set `edges` to 0" },
     .{ .name = "god_rays", .title = "The god rays", .takes = "take", .passes = &.{"god_rays"}, .next = "Set `god_rays` to 0" },
-    .{ .name = "resolution", .title = "Rebuilding the picture from the frames before it", .passes = &.{"temporal_"}, .of_post_process = false, .kept = project_rendering, .needs_motion = true, .keeps_past = true, .next = "Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp" },
-    .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .next = "It goes by the size of the window, whatever is in the picture" },
+    .{ .name = "resolution", .title = "Rebuilding the picture from the frames before it", .passes = &.{"temporal_"}, .of_post_process = false, .kept = project_rendering, .drawn = full_size, .needs_motion = true, .keeps_past = true, .next = "Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp" },
+    .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .drawn = full_size, .next = "It goes by the size of the window, whatever is in the picture" },
     .{ .name = "air", .title = "The air that light shines through", .passes = &.{"air_"}, .of_post_process = false, .next = "Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off" },
     .{ .name = "atmosphere_model", .title = "The full sky", .passes = &.{"sky_"}, .of_post_process = false, .next = "Set `atmosphere_model` to `simple`" },
     .{ .name = "kind", .title = "What falls out of the sky", .passes = &.{"rain"}, .of_post_process = false, .of_weather = true, .next = "Lower `weather_quality` in the project's rendering settings (each step has half as many drops), or lower `intensity`" },
     .{ .name = "coverage", .title = "The clouds in the sky", .takes = "take", .passes = &.{"cloud_"}, .of_post_process = false, .of_clouds = true, .next = "Lower `cloud_quality` in the project's rendering settings (`medium` takes about half of what `high` does), or set `coverage` and `high_clouds` to 0" },
     .{ .name = "contact_shadows", .title = "The contact shadows", .takes = "take", .passes = &.{"contact_shadows"}, .of_post_process = false, .next = "Lower `contact_shadows`, or set it to 0" },
+    .{ .name = "bounced_light", .title = "Light that bounces", .passes = &.{ "probe_rays", "probe_blend", "trace_tiles" }, .of_post_process = false, .drawn = "the light that bounces", .of_rays = true, .next = "While the light changes, `medium` follows twice as many rays as `low` and `high` four times: set `bounced_light` to `low` or `off`" },
 };
 
 const project_rendering = " in the project's `rendering`";
+const full_size = "the picture at its full size";
 
 /// `on`: whose PostProcess or Environment the setting is of.
 pub fn effectWhat(arena: Allocator, effect: *const Effect, cost_ms: f64, on: *const report.Named) Text {
@@ -950,11 +1100,13 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
         .shadows => if (std.mem.eql(u8, pass.name, lamp_shadows_pass)) "Drawing the lamps' shadows" else "Drawing the shadows",
         .models => if (std.mem.eql(u8, pass.name, "main")) "Drawing the scene" else "Drawing the see-through things",
         .particles => "Drawing the particles",
-        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (sharedWork(pass.name)) |shared| switch (shared) {
+        .decals => "Drawing the decals",
+        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (std.mem.eql(u8, pass.name, under_decals)) "Finding out what lies under the decals" else if (sharedWork(pass.name)) |shared| switch (shared) {
             .motion => if (std.mem.eql(u8, pass.name, "velocity")) "Finding out how each pixel moves" else "Finding out how each unit of a crowd moves",
             .changes => "Finding out where glass and particles changed the picture",
         } else try print(arena, "The pass `{s}`", .{pass.name}),
     };
+    if (std.mem.eql(u8, pass.name, under_decals) and facts.under_decals != 0) return print(arena, "{s} takes {f} ms of the GPU a frame: {f} triangles are drawn a second time for it.", .{ title, ms(pass.ms), count(facts.under_decals) });
     const layers = layersOf(pass, facts) orelse return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
     if (layers < 1.05) return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
     return print(arena, "{s} takes {f} ms of the GPU a frame: it shades the picture {d:.1} times over.", .{ title, ms(pass.ms), layers });

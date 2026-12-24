@@ -100,6 +100,13 @@ pub const Loader = struct {
             return job;
         }
 
+        fn pushFirst(self: *List, job: *Job) void {
+            job.next = self.head;
+            self.head = job;
+            if (self.tail == null) self.tail = job;
+            self.len += 1;
+        }
+
         /// Take `job` out of the list; false when it is not in it.
         fn remove(self: *List, job: *Job) bool {
             var previous: ?*Job = null;
@@ -187,6 +194,15 @@ pub const Loader = struct {
         job.state = .queued;
         self.queue.push(job);
         self.wake.signal(self.io);
+    }
+
+    /// Have `job` run before every other that waits, if it still does.
+    pub fn hurry(self: *Loader, job: *Job) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (job.state != .queued) return;
+        _ = self.queue.remove(job);
+        self.queue.pushFirst(job);
     }
 
     /// One finished job, oldest first, or null. The caller owns it again

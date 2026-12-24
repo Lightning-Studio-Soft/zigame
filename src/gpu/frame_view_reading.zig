@@ -76,6 +76,7 @@ pub const Shot = struct {
             .hidden = @intCast(renderer.cull_stats.occluded),
             .hidden_of_crowd = of_crowd,
             .can_hide = renderer.occlusion_active or of_crowd != 0,
+            .no_room = renderer.frameStats().textures.short_bytes != 0,
             .shadows_kept = self.view == .shadows and renderer.shadow_maps.triangles_by_mesh != null,
         };
         for (std.mem.bytesAsSlice([4]f16, bytes)) |pixel| {

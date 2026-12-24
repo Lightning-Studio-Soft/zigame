@@ -111,6 +111,21 @@ pub fn defaultScreenshotPath(ctx: Context) error{OutOfMemory}![]const u8 {
     return std.fmt.allocPrint(ctx.arena, ".zigame/screenshots/{d}.png", .{name});
 }
 
+/// Refuse a path-traced picture nobody should have to wait for here, and name the
+/// command that makes it.
+fn checkPaths(args: Args, request: api.ScreenshotRequest, samples: u32) CallError!void {
+    const most = api.PathTraced.mostInEditor(request.width, request.height);
+    // A size no picture has is refused as for any other.
+    if (samples <= most or @max(request.width, request.height) > api.max_render_side) return;
+    const limit = if (most == 0) "3840x2160 is the largest here" else try std.fmt.allocPrint(args.arena, "{d} paths a pixel are the most here at this size", .{most});
+    const camera = if (request.bookmark) |name| try std.fmt.allocPrint(args.arena, " --camera \"{s}\"", .{name}) else if (request.camera == .editor) " --camera editor" else "";
+    const size = try std.fmt.allocPrint(args.arena, "{d}x{d}", .{ request.width, request.height });
+    return args.fail(
+        "a path-traced picture of {s} with {d} paths a pixel takes too long to wait for: {s}. The command line makes it, of the project as it is saved: zigame screenshot . --size {s} --path-traced={d}{s}",
+        .{ size, samples, limit, size, @min(samples, api.PathTraced.most_samples), camera },
+    );
+}
+
 /// The `screenshot` tool.
 pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const defaults: api.ScreenshotRequest = .{ .path = "" };
@@ -137,7 +152,9 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .debug_draw = debug_draw,
         .view = view,
         .seen = &seen,
+        .path_traced = if (try args.optionalU32("path_traced", 0) == 0) null else .{ .samples = try args.optionalU32("path_traced", 0) },
     };
+    if (request.path_traced) |wanted| try checkPaths(args, request, wanted.samples);
     ctx.ops.screenshot(request) catch |err| return writeOpsError(out, err);
     // The PNG is returned inline too, so a client that cannot read files still
     // sees the frame; if the read fails the path alone is still a valid answer.
@@ -765,6 +782,8 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.write(result.texture_bytes);
         try json.objectField("gpu_mesh_bytes");
         try json.write(result.mesh_bytes);
+        try json.objectField("textures");
+        try json.write(result.textures);
     }
     try json.objectField("systems");
     try json.beginObject();
@@ -1076,6 +1095,8 @@ fn writePerfNumbers(json: *Stringify, arena: std.mem.Allocator, result: *const a
     try json.write(result.memory_budget_bytes);
     try json.objectField("memory_over_budget_frames");
     try json.write(result.memory_over_frames);
+    try json.objectField("textures");
+    try json.write(result.textures);
     // The GPU's own clock, pass by pass (null: nothing is timing it).
     try gpu_times.writeField(json, try roundedTimes(arena, result.gpu, most.passes));
     const cheaper = if (result.gpu) |*gpu| gpu.passes.len -| most.passes else 0;

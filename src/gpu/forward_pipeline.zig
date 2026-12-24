@@ -67,6 +67,8 @@ const environment_maps = @import("environment_maps.zig");
 const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
 const height_ground = @import("height_ground.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 
@@ -129,10 +131,18 @@ pub const DrawCommand = struct {
     layers: surface_layers.LayerSet = .empty,
     /// The maps of those layers, if they have any.
     layer_textures: ?*layered_pipeline.LayerTextures = null,
+    /// What its surfaces are beyond their maps: depth from a height map
+    /// (docs/RENDERING.md → "Depth in a surface"). Their numbers are each
+    /// instance's entry of `SurfacePipelines.upload`, named by `flags.w`.
+    surface: surface_pipeline.PartSet = .empty,
+    /// The mask and the vertex colours of what lies on it (docs/RENDERING.md →
+    /// "Wear").
+    wear: surface_pipeline.WearMaps = .{},
     /// A height-mapped terrain's materials (docs/RENDERING.md → "Ground
     /// materials"): drawn through `GroundPipelines` with this group 3, or
     /// null for every other surface.
     ground: ?*const height_ground.Ground = null,
+
     /// Whether the shadow passes draw this command (`MeshRenderer.cast_shadows`).
     cast_shadows: bool = true,
     /// Alpha-blended: drawn with the depth write off, after every opaque draw.
@@ -278,6 +288,8 @@ pub const CustomPipelines = struct {
     ldr: wgpu.WGPURenderPipeline,
     hdr: wgpu.WGPURenderPipeline,
     skinned: bool,
+    /// Built for frames with light probes (`ForwardPipeline.probes`).
+    probes: bool = false,
 
     pub fn deinit(self: *CustomPipelines) void {
         pipeline_share.releaseRenderPipeline(self.ldr);
@@ -339,6 +351,17 @@ pub const MeshBuffer = struct {
     /// Its detail levels, finest first: `levels[0..level_count]`.
     levels: [most_levels]MeshLevel = undefined,
     level_count: u8 = 0,
+    /// Pictures a unit of each UV layout (`assets/uv_density.zig`): what says
+    /// which levels of its textures it needs. 0: all of them.
+    uv_density: [2]f32 = .{ 0, 0 },
+    /// The least u and v of its first UV layout, then the most: where a surface
+    /// with depth ends (`Material.depth_cut`).
+    uv_bounds: [4]f32 = .{ 0, 0, 1, 1 },
+    /// Its box at rest, for a skinned mesh: that one is drawn without bounds.
+    rest_box: ?culling.Box = null,
+    /// Where a morphed copy's vertices are at rest, three numbers each, for a
+    /// wear that stays on its skin (`SurfaceWear.moves`).
+    rest_positions: wgpu.WGPUBuffer = null,
 
     pub fn deinit(self: *MeshBuffer) void {
         for (self.levels[0..self.level_count]) |level| wgpu.wgpuBufferRelease(level.index_buffer);
@@ -417,7 +440,7 @@ pub const Weathering = enum(u2) {
 };
 
 /// One lit pipeline: which draws go through it.
-pub const LitVariant = packed struct(u10) {
+pub const LitVariant = packed struct(u11) {
     /// With toon and face shading. A GPU gives every pixel the registers of
     /// the shader's worst path, so that code costs a PBR pixel a third of its
     /// time without running: a draw with no toon material goes without it
@@ -445,6 +468,9 @@ pub const LitVariant = packed struct(u10) {
     /// The occlusion is a texture of its own. Off, it is the red channel of
     /// the metallic-roughness map, which the pixel has read anyway.
     occlusion_map: bool = false,
+    /// The light from around comes from the light probes
+    /// (`ForwardPipeline.probes`). Off, no pixel carries any of their code.
+    probes: bool = false,
     /// The scene has a `Weather`, which wets this and snows on it. Off, the
     /// shader holds nothing of the weather. What blends goes without: rain on
     /// glass or on water is not seen as wet glass.
@@ -462,6 +488,8 @@ pub const LitPipelines = struct {
     /// with them, so a host that never warms up (the browser's) compiles what
     /// it always did, and never stalls on a game's first toon material.
     plain_ready: bool = false,
+    /// The same of the variants with light probes, made when those first are on.
+    probes_ready: bool = false,
     /// How many have been made. Each is a full compile in a browser's GPU
     /// process, which the first seconds of a web game wait on.
     built: u32 = 0,
@@ -512,8 +540,16 @@ pub const ForwardPipeline = struct {
     lit: LitPipelines = .{},
     /// The pipelines of surfaces with layers; empty until one is drawn.
     layered: layered_pipeline.LayeredPipelines = .{},
+    /// This frame's lit surfaces take the light from around from the light
+    /// probes, whose texture stands at binding 11 (`gpu/light_probes.zig`).
+    /// `useProbes` sets it.
+    probes: bool = false,
+    /// The pipelines of surfaces with depth; empty until one is drawn.
+    surfaced: surface_pipeline.SurfacePipelines = .{},
     /// The pipelines of terrains with ground materials; empty until one is drawn.
     ground: height_ground.GroundPipelines = .{},
+    /// Makes the pipelines of depth, wear and lit decals, beside the frame in a live window.
+    builder: pipeline_builder.Builder = .{},
     shadow_pipeline: wgpu.WGPURenderPipeline,
     /// The alpha-tested shadow variant: a fragment stage that samples the base
     /// colour and discards below the instance's cutoff. Only cutout draws use
@@ -1131,10 +1167,10 @@ pub const ForwardPipeline = struct {
         return module.*.?;
     }
 
-    /// `ensureLit` for many at once, on several threads: a compile is tens of
-    /// milliseconds where the driver has none of them cached, and each fills
-    /// its own slot.
-    fn ensureLitTogether(self: *ForwardPipeline, variants: []const LitVariant) void {
+    /// `ensureLit` for many at once, each named once, on several threads: a
+    /// compile is tens of milliseconds where the driver has none of them
+    /// cached, and each fills its own slot.
+    pub fn ensureLitTogether(self: *ForwardPipeline, variants: []const LitVariant) void {
         const Work = struct {
             pipeline: *ForwardPipeline,
             variants: []const LitVariant,
@@ -1174,7 +1210,7 @@ pub const ForwardPipeline = struct {
     pub fn ensureLitSet(self: *ForwardPipeline, toon: bool, hdr: bool) void {
         for ([_]bool{ false, true }) |translucent| {
             for ([_]bool{ false, true }) |double_sided| {
-                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered });
+                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .probes = self.probes, .weather = if (translucent) .none else self.weathered });
             }
         }
         if (hdr and self.sky_pipeline_hdr == null) {
@@ -1196,15 +1232,24 @@ pub const ForwardPipeline = struct {
             self.ensureLit(variant);
         }
         layered_pipeline.LayeredPipelines.prepare(self, draws, hdr);
+        surface_pipeline.SurfacePipelines.prepare(self, draws, hdr);
         height_ground.GroundPipelines.prepare(self, draws, hdr);
     }
 
-    /// A pipeline whose `module` holds the layers after `pbr.wgsl`
-    /// (`gpu/layered_pipeline.zig`).
+    /// What a pipeline of the main pass is made over.
+    pub fn base(self: *const ForwardPipeline) PipelineBase {
+        return .{
+            .device = self.device,
+            .scene = self.scene_bind_group_layout,
+            .material = self.material_bind_group_layout,
+            .joints = self.joint_bind_group_layout,
+            .formats = .{ self.surface_format, self.hdr_format },
+        };
+    }
+
+    /// `PipelineBase.createLayered` over this one's own.
     pub fn createLayeredPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule, v: LitVariant, stage: LayeredStage) wgpu.WGPURenderPipeline {
-        const format = if (v.hdr) self.hdr_format else self.surface_format;
-        const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
-        return create(self.device, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, module, format, v, stage);
+        return self.base().createLayered(module, v, stage);
     }
 
     /// The pipeline `draw` goes through.
@@ -1218,8 +1263,16 @@ pub const ForwardPipeline = struct {
             .double_sided = draw.double_sided,
             .uv1 = draw.uv_pair_buffer != null,
             .occlusion_map = draw.occlusion_map,
+            .probes = self.probes,
             .weather = if (draw.translucent) .none else self.weathered,
         };
+    }
+
+    /// Whether the frame about to be drawn has light probes. A host that warmed
+    /// its pipelines up has these too from the first frame with them.
+    pub fn useProbes(self: *ForwardPipeline, on: bool) void {
+        self.probes = on;
+        if (on and self.lit.plain_ready and !self.lit.probes_ready) self.warmUp();
     }
 
     /// **Every pipeline this object builds on first use, built now**: each
@@ -1228,9 +1281,10 @@ pub const ForwardPipeline = struct {
     /// before its first frame (`WorldRenderer.warmUp`), so the first skinned
     /// mesh, the first post-processed frame or the first toon material
     /// mid-game does not stall on a shader compile. The variants for a second
-    /// UV layout and for an occlusion texture of its own are not among them: the
-    /// first model that needs one compiles it, as it loads. A scene with a
-    /// `Weather` has its own in the place of the solid ones
+    /// UV layout and for an occlusion texture of its own are not among them: a
+    /// scene has those made that its materials name (`WorldRenderer.warmScene`),
+    /// and the first model that brings one compiles it, as it loads. A scene with
+    /// a `Weather` has its own in the place of the solid ones
     /// (`WorldRenderer.warmUpFor`). The web never
     /// calls it: a pipeline compiled at start-up is time a browser game waits
     /// on before it draws anything.
@@ -1245,6 +1299,7 @@ pub const ForwardPipeline = struct {
                 .hdr = bits & 8 != 0,
                 .translucent = bits & 16 != 0,
                 .double_sided = bits & 32 != 0,
+                .probes = self.probes,
                 // In a scene with a `Weather` no solid draw asks for the others.
                 .weather = if (bits & 16 != 0) .none else self.weathered,
             };
@@ -1257,6 +1312,7 @@ pub const ForwardPipeline = struct {
         // The HDR sky.
         self.ensureLitSet(true, true);
         self.lit.plain_ready = true;
+        if (self.probes) self.lit.probes_ready = true;
     }
 
     /// Make the spot shadow array real (`MAX_SPOT_SHADOWS` layers of
@@ -1731,12 +1787,15 @@ pub const ForwardPipeline = struct {
         // materials (docs/RENDERING.md → "Ground materials").
         const grounded = if (draw.custom == null) self.ground.pipelineFor(self, draw, hdr) else null;
         const layered = if (draw.custom == null and grounded == null) self.layered.pipelineFor(self, draw, hdr) else null;
+        const surfaced = if (draw.custom == null and grounded == null and layered == null) self.surfaced.pipelineFor(self, draw, hdr) else null;
         const pipeline = if (draw.custom) |custom|
             (if (hdr) custom.hdr else custom.ldr)
         else if (grounded) |with_ground|
             with_ground
         else if (layered) |with_layers|
             with_layers
+        else if (surfaced) |with_depth|
+            with_depth
         else
             self.lit.get(self.litVariant(draw, hdr)).?;
         if (current.* != pipeline) {
@@ -1757,12 +1816,12 @@ pub const ForwardPipeline = struct {
             var dynamic_offset: u32 = draw.joint_offset;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &dynamic_offset);
         }
-        if (layered != null) {
+        if (layered != null or surfaced != null) {
             // Its layout counts four groups, so an unskinned one binds the
             // joints too and never reads them.
             const unused: u32 = 0;
             if (!skinned) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &unused);
-            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, self.layered.groupFor(draw), 0, null);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, if (surfaced != null) self.surfaced.groupFor(draw) else self.layered.groupFor(draw), 0, null);
         }
         if (grounded != null) {
             const unused: u32 = 0;
@@ -1966,10 +2025,10 @@ pub const ForwardPipeline = struct {
         ShaderAnswer.push(self.device);
         const shader = createShaderModule(self.device, "custom_material", module_source);
         defer pipeline_share.releaseShaderModule(shader);
-        const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, self.weathered, "fs_custom");
-        const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, self.weathered, "fs_custom_hdr");
+        const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, self.weathered, "fs_custom", self.probes);
+        const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, self.weathered, "fs_custom_hdr", self.probes);
         answer.pop(self.device, instance);
-        return .{ .pipelines = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned }, .answer = answer };
+        return .{ .pipelines = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned, .probes = self.probes }, .answer = answer };
     }
 
     /// One depth-only pass into `view` from the light view-projection already
@@ -2093,8 +2152,10 @@ pub const ForwardPipeline = struct {
     }
 
     pub fn deinit(self: *ForwardPipeline) void {
+        self.builder.deinit();
         self.lit.deinit();
         self.layered.deinit();
+        self.surfaced.deinit();
         self.ground.deinit();
         pipeline_share.releaseRenderPipeline(self.shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.cutout_shadow_pipeline);
@@ -2159,9 +2220,9 @@ pub const ForwardPipeline = struct {
 };
 
 /// The main mesh shader: every unskinned `LitPipelines` variant.
-pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The skinned twin: the same `pbr.wgsl` behind the skinning vertex stage.
-pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The sky pass.
 pub const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
@@ -2254,10 +2315,11 @@ pub const ShaderAnswer = struct {
 
 /// Upload a primitive's `COLOR_0` (docs/RENDERING.md → "Outlines") as the
 /// outline and custom pipelines' colour slot: unorm8x4, one per vertex, same
-/// order as `uploadMeshTo`'s. Caller owns the returned buffer.
+/// order as `uploadMeshTo`'s. A worn surface reads it as a list instead: its
+/// pipeline has no slot left. Caller owns the returned buffer.
 pub fn uploadVertexColorsTo(device: wgpu.WGPUDevice, colors: []const [4]u8) wgpu.WGPUBuffer {
     const bytes: []const u8 = @as([*]const u8, @ptrCast(colors.ptr))[0 .. colors.len * 4];
-    return createBufferWithData(device, "vertex_colors", wgpu.WGPUBufferUsage_Vertex, bytes);
+    return createBufferWithData(device, "vertex_colors", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage, bytes);
 }
 
 /// Bytes of one vertex's two UV layouts.
@@ -2440,6 +2502,7 @@ fn createCustomPipeline(
     skinned: bool,
     weather: Weathering,
     fragment_entry: []const u8,
+    probes: bool,
 ) wgpu.WGPURenderPipeline {
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
@@ -2507,7 +2570,7 @@ fn createCustomPipeline(
     };
     const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
     // `custom_material.wgsl` hands `shade` style 0: never toon.
-    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned);
+    const lit_constants = litConstants(false, true) ++ probeConstant(probes) ++ weatherConstants(weather, !skinned);
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },
@@ -2653,7 +2716,20 @@ pub fn uploadMeshTo(device: wgpu.WGPUDevice, mesh: anytype) MeshBuffer {
         .vertex_count = @intCast(mesh.vertices.len),
         .index_buffer = ib,
         .index_count = idx_count,
+        .uv_bounds = uvBounds(mesh.vertices),
     };
+}
+
+/// The least u and v of `vertices`, then the most.
+fn uvBounds(vertices: anytype) [4]f32 {
+    var least: @Vector(2, f32) = @splat(std.math.inf(f32));
+    var most = -least;
+    for (vertices) |*vertex| {
+        const uv = @Vector(2, f32){ vertex.u, vertex.v };
+        least = @min(least, uv);
+        most = @max(most, uv);
+    }
+    return if (@reduce(.And, least <= most)) .{ least[0], least[1], most[0], most[1] } else .{ 0, 0, 1, 1 };
 }
 
 /// A list of triangles as an index buffer. Caller releases it.
@@ -2811,9 +2887,34 @@ fn createLitPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule
 /// layers: their bind group (3), entry point and switches.
 pub const LayeredStage = struct {
     layout: wgpu.WGPUBindGroupLayout,
+    vertex_entry: []const u8 = plain_vertex_entry,
     fragment_entry: []const u8,
     constants: []const wgpu.WGPUConstantEntry,
 };
+
+const plain_vertex_entry = "vs_main";
+
+/// What every pipeline of the main pass is made over, on whatever thread.
+pub const PipelineBase = struct {
+    device: wgpu.WGPUDevice,
+    scene: wgpu.WGPUBindGroupLayout,
+    material: wgpu.WGPUBindGroupLayout,
+    joints: wgpu.WGPUBindGroupLayout,
+    /// `[hdr]`.
+    formats: [2]wgpu.WGPUTextureFormat,
+
+    /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers
+    /// (`gpu/layered_pipeline.zig`), depth (`gpu/surface_pipeline.zig`).
+    pub fn createLayered(self: PipelineBase, module: wgpu.WGPUShaderModule, v: LitVariant, stage: LayeredStage) wgpu.WGPURenderPipeline {
+        const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
+        return create(self.device, self.scene, self.material, self.joints, module, self.formats[@intFromBool(v.hdr)], v, stage);
+    }
+};
+
+fn vertexEntry(layered: ?LayeredStage) wgpu.WGPUStringView {
+    const name = if (layered) |stage| stage.vertex_entry else plain_vertex_entry;
+    return .{ .data = name.ptr, .length = name.len };
+}
 
 /// The entry point and the switches of `v`'s fragment stage, with `layered`'s.
 const LitFragment = struct {
@@ -2846,8 +2947,14 @@ pub fn litConstants(toon: bool, holes: bool) [2]wgpu.WGPUConstantEntry {
 }
 
 /// Every switch of `pbr.wgsl` that `v` decides.
-fn variantConstants(v: LitVariant) [7]wgpu.WGPUConstantEntry {
-    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned);
+fn variantConstants(v: LitVariant) [8]wgpu.WGPUConstantEntry {
+    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ probeConstant(v.probes) ++ weatherConstants(v.weather, !v.skinned);
+}
+
+/// Whether the light from around comes from the light probes, for any pipeline
+/// whose module asks for it (`LitVariant.probes`).
+pub fn probeConstant(on: bool) [1]wgpu.WGPUConstantEntry {
+    return .{constantEntry("PROBE_LIT", on)};
 }
 
 /// The three switches of the weather on a surface (docs/RENDERING.md → "Wet and
@@ -2959,7 +3066,7 @@ fn createMainPipeline(
         .vertex = .{
             .nextInChain = null,
             .module = shader,
-            .entryPoint = wgpu.WGPUStringView{ .data = "vs_main", .length = 7 },
+            .entryPoint = vertexEntry(layered),
             .constantCount = 0,
             .constants = null,
             .bufferCount = vertex_buffer_count,
@@ -3086,7 +3193,7 @@ fn createSkinMainPipeline(
         .vertex = .{
             .nextInChain = null,
             .module = shader,
-            .entryPoint = wgpu.WGPUStringView{ .data = "vs_main", .length = 7 },
+            .entryPoint = vertexEntry(layered),
             .constantCount = 0,
             .constants = null,
             .bufferCount = vertex_buffer_count,

@@ -92,6 +92,16 @@ pub const Edit = struct {
         };
     }
 
+    /// Whether all of `box` is in the shape.
+    pub fn holds(self: Edit, box: Box) bool {
+        var far: [3]f32 = undefined;
+        for (&far, self.center, box.min, box.max) |*most, at, low, high| most.* = @max(at - low, high - at);
+        return switch (self.shape) {
+            .sphere => far[0] * far[0] + far[1] * far[1] + far[2] * far[2] < self.radius * self.radius,
+            .box => far[0] < self.half_extents[0] and far[1] < self.half_extents[1] and far[2] < self.half_extents[2],
+        };
+    }
+
     /// Why an edit is not acceptable, or null.
     pub fn problem(self: Edit) ?[]const u8 {
         for (self.center) |value| {

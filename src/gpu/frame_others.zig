@@ -34,6 +34,9 @@ const Owner = struct { whose: Whose, box: ?culling.Box = null };
 const Drawn = struct {
     triangles: u64 = 0,
     casting: u64 = 0,
+    /// There is depth in its surface, and something wears it.
+    deep: bool = false,
+    worn: bool = false,
     /// Around all of it, in the world.
     box: ?culling.Box = null,
 };
@@ -44,6 +47,7 @@ const Row = struct {
     /// The first one's whole name, which it keeps while it is the only one.
     name: []const u8,
     casting: u64 = 0,
+    members: std.ArrayList(u32) = .empty,
 };
 
 pub const Found = struct {
@@ -78,6 +82,11 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
         if (draw.cast_shadows and draw.indirect == null) drawn.casting += triangles;
         if (draw.shadow_only) continue;
         drawn.triangles += triangles;
+        // A ground of several materials has neither (`gpu/height_ground.zig`).
+        if (draw.ground == null) {
+            drawn.deep = drawn.deep or draw.surface.contains(.depth);
+            drawn.worn = drawn.worn or draw.surface.contains(.wear);
+        }
         const box = culling.transformBox(owner.box orelse continue, self.world_matrices.worldOf(owner.whose.entity));
         drawn.box = if (drawn.box) |sofar| frame_costs.joined(sofar, box) else box;
     }
@@ -87,12 +96,19 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
         const name = try arena.dupe(u8, walk.world.getName(whose.entity) orelse nameless(whose.sort));
         const stem = report.stemOf(name);
         const slot = try rows.getOrPut(arena, try std.fmt.allocPrint(arena, "{t} {s}", .{ whose.sort, stem }));
+        const file = fileOf(walk, whose);
         if (!slot.found_existing) slot.value_ptr.* = .{ .name = name, .drawn = .{
             .who = .{ .entity = whose.entity, .name = stem, .copies = 0 },
             .sort = whose.sort,
+            .material = try arena.dupe(u8, file orelse ""),
+            .of_file = file != null,
             .ms = 0,
         } };
         const row = slot.value_ptr;
+        row.drawn.of_file = row.drawn.of_file and file != null;
+        row.drawn.deep = row.drawn.deep or drawn.deep;
+        row.drawn.worn = row.drawn.worn or drawn.worn;
+        try row.members.append(arena, whose.entity);
         row.casting += drawn.casting;
         row.drawn.who.copies += 1;
         row.drawn.triangles += drawn.triangles;
@@ -102,6 +118,8 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
     var most = Found{};
     for (rows.values()) |*row| {
         if (row.drawn.who.copies == 1) row.drawn.who.name = row.name;
+        // It stays in every picture, and can be drawn without those.
+        if (row.drawn.deep or row.drawn.worn) row.drawn.members = row.members.items;
         // The ground covers a pixel once, however many hills are behind.
         row.drawn.pixels = @min(row.drawn.pixels, wholePicture(walk));
         if (row.drawn.triangles != 0) try out.append(arena, row.drawn);
@@ -151,6 +169,13 @@ fn ownersOf(walk: *const Walk) !std.AutoHashMapUnmanaged(usize, Owner) {
         .whose = .{ .sort = .cloth, .entity = cloth.key_ptr.* },
     });
     return owners;
+}
+
+/// The material file a ground wears, when its look is in there.
+fn fileOf(walk: *const Walk, whose: Whose) ?[]const u8 {
+    if (whose.sort != .terrain or walk.world.getComponent(whose.entity, components.MaterialComponent) != null) return null;
+    const terrain = walk.world.getComponent(whose.entity, components.Terrain) orelse return null;
+    return if (walk.self.materialFileFor(terrain.getMaterial()) != null) terrain.getMaterial() else null;
 }
 
 fn addressOf(mesh: *const forward.MeshBuffer) usize {

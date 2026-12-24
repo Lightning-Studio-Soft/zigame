@@ -9,6 +9,7 @@ const scenes = @import("motion_scenes.zig");
 const velocity_tests = @import("velocity_render_tests.zig");
 const picture_error = @import("picture_error.zig");
 const compare = @import("../image/compare.zig");
+const components = @import("../components/mod.zig");
 const Resolution = @import("../project/rendering_settings.zig").Resolution;
 
 const allocator = std.testing.allocator;
@@ -206,6 +207,33 @@ test "what a picture is measured from is let go when the window goes on" {
         try window.show(&scene, scene.camera());
         try std.testing.expectEqual(Held{ .own = 1, .aside = 0 }, Held.of(&window.renderer, mover));
     }
+}
+
+test "a worn mesh in a morph leaves nothing of a picture behind when the window goes on" {
+    var scene = try scenes.Scene.init(.morph, .{ .motion_blur = 1 });
+    defer scene.deinit();
+    const morphs = scene.world.entitiesWith(components.Morph);
+    // Snow that stays on its skin is laid by the shape it has at rest.
+    for (morphs) |entity| try scene.world.setComponent(entity, components.SurfaceWear, .{ .snow = 0.5, .moves = true });
+    var window = try Window.open(&scene, scenes.width, scenes.height);
+    defer window.close();
+    try window.show(&scene, scene.camera());
+    try scene.step();
+    try window.ask(&scene, scene.camera());
+    try scene.step();
+    try window.show(&scene, scene.camera());
+    // The picture's copy of it is gone: another shape may be at its address soon.
+    var named: usize = 0;
+    var groups = window.renderer.pipeline.surfaced.groups.keyIterator();
+    while (groups.next()) |group| {
+        if (group.rest == 0) continue;
+        named += 1;
+        var shapes = window.renderer.morph_buffers.valueIterator();
+        while (shapes.next()) |shape| {
+            if (@intFromPtr(shape.rest) == group.rest) break;
+        } else return error.NamesWhatIsGone;
+    }
+    try std.testing.expectEqual(morphs.len, named);
 }
 
 /// How many meshes of their own, or crowds' places, the two lines of frames have:

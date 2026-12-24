@@ -227,6 +227,44 @@ test "a surface met from behind faces the limb: the found normal turns toward th
     try testing.expect(@abs(found.surface) < 1e-3);
 }
 
+test "a hand that finds its hold lets go when the rock is gone, and keeps one its cast merely misses" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var rock = FakeRock{ .planes = &wall };
+    const point = math.vec3(0.45, 1.8, 0.4);
+    rig.leftHand().findNear(point, math.vec3(0, 0, 0.3));
+    for (0..12) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expect(rig.limb(0).planted);
+
+    // It looks where there is nothing, and the wall is still under it.
+    rig.limb(0).target = point - math.vec3(0, 0, 1.5);
+    for (0..3) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expect(!rig.limb(0).found and rig.limb(0).planted);
+    rig.limb(0).target = point;
+
+    // The wall a metre off: nothing under it, nothing where it looks.
+    const away = [_]FakeRock.Plane{.{ .point = math.vec3(0, 0, 1.4), .normal = math.vec3(0, 0, -1) }};
+    rock.planes = &away;
+    system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expect(!rig.limb(0).planted);
+    // The clip has it back after its fade of a tenth of a second.
+    for (0..8) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expectEqual(@as(f32, 0), rig.limb(0).shown);
+
+    // The wall back again, it takes hold again.
+    rock.planes = &wall;
+    for (0..12) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expect(rig.limb(0).planted);
+
+    // A hand told a point holds that point, whatever is there.
+    rig.limb(0).reachFor(point, math.vec3(0, 0, -1));
+    for (0..12) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    rock.planes = &away;
+    for (0..3) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expect(rig.limb(0).planted);
+}
+
 test "fingers close over an edge until they touch it, and to their grip with nothing there" {
     var rig: Rig = undefined;
     try rig.init();

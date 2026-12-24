@@ -138,9 +138,11 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # clicks (Enter, the question card, Allow once/Deny, Stop, a window picture), run on the
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
-zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. A game past its download budget
-                                               # (perf.download_budget_mb) is a warning. `info` lines at the end say what
-                                               # the game lacks for the people who play it (docs/CONTROLS.md -> "What a game lacks")
+zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
+                                               # is used, worn without its smaller sizes or in the wrong color space (docs/ASSETS.md ->
+                                               # "Pictures that cost more than they show"), and of a game past its download budget
+                                               # (perf.download_budget_mb). `info` lines at the end say what the game lacks for the
+                                               # people who play it (docs/CONTROLS.md -> "What a game lacks")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -449,7 +451,9 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, cloud_quality and weather_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale")
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, cloud_quality and weather_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale");
+                                               # textures: how much graphics memory textures may take, e.g.
+                                               # '{"textures": {"budget_mb": 4096}}' (docs/ASSETS.md -> "Streamed textures")
 zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
                                                # costs the most (the script and its line, the light, the texture, the effect)
                                                # and the next step, then the tables. Plays the saved scene (300 frames) or a
@@ -555,9 +559,12 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
-                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                              [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]
                                                # --view draws what the picture costs in its place, and says what that shows
-                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs");
+                                               # --path-traced follows light's paths instead of drawing: soft shadows and light
+                                               # over many bounces, in seconds a picture (256 samples a pixel by default,
+                                               # 1 to 16384; docs/RENDERING.md -> "Path tracing")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
                                                # how you SEE a collider that is missing, thin, grey (no
@@ -628,7 +635,7 @@ zig-out/bin/zigame fighter <dir> frames <assets/x.moves.json> [--move NAME] [--j
 zig-out/bin/zigame planet <dir> stats [--json]              # every Planet / TerrainVolume: chunks per level, triangles, builds and their
                                                # cost, edits, collision bodies, the digest (docs/PROCGEN.md)
 zig-out/bin/zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R]   # drop the generated chunks (in a region, or all) and build them again
-zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved
+zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved; exit 1 when it could not be
 zig-out/bin/zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit p] [--update-golden] [--no-pictures] [--no-native]   # the project's tests/*.lua play tests,
                                                # a long suite's files side by side; --scene: the scene each file starts from; --no-pictures: no GPU; --no-native: no native code
 zig-out/bin/zigame play-look <dir> "<moment>"... [--size WxH] [--sheet] [--out p] [--json]      # play a list of moments from the start and picture each (docs/TESTING.md ->

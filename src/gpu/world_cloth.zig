@@ -69,7 +69,11 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             }
         };
         if (self.isUnseen(bounds, identity, cloth_comp.cast_shadows and !material.isTranslucent() and !material.params.unlit)) {
-            if (self.cloth_meshes.getPtr(entity)) |kept| kept.seen = self.frame_index;
+            if (self.cloth_meshes.getPtr(entity)) |kept| {
+                kept.seen = self.frame_index;
+                // Its textures keep the levels it would need where it hangs.
+                self.askTextures(&kept.buffer, &material, identity, bounds, false);
+            }
             self.motion.noteUnseen(self, .{ .shape = .cloth, .entity = entity });
             continue;
         }
@@ -118,7 +122,7 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         slot.value_ptr.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, slot.value_ptr.buffer.vertex_count);
         self.noteShown(entity);
 
-        const flags = InstanceData.Flags{ .receive_shadows = cloth_comp.receive_shadows };
+        const flags = InstanceData.Flags{ .receive_shadows = cloth_comp.receive_shadows, .receiver = self.receiverOf(entity, true) };
         self.draw_scene_group = self.probeGroupFor(self.world_matrices.worldOf(entity));
         if (try self.pushDraw(&slot.value_ptr.buffer, identity, identity, material, flags, cloth_comp.cast_shadows, camera_pos, null, 0, bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(slot.value_ptr.buffer));

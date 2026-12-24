@@ -363,7 +363,8 @@ what the doors call. The browser build leaves them out; a packaged desktop game 
 copy of the zigame executable (docs/PACKAGING.md), so it carries them and never
 uses them. **A stranger's file:** every length is checked before it is
 used, and one import may unpack at most 2 GB, whatever sizes the file claims. A
-file that is cut short or lies is refused in words, with the part that is wrong.
+file that is cut short or lies is refused in words, with the part that is wrong,
+and so is one of two sizes (a WebP whose canvas is not as large as its picture).
 
 ## Lights in a model
 
@@ -797,10 +798,11 @@ The file stays as it is.
 - **What counts the picture's own pixels goes on doing so**: a tile map's `tile_size`, the
   `image_slice` of a `Panel`. A sprite sheet's cells are parts of the picture, so they stay too.
 - **You are told**: by the import, by `zigame check` for a material's picture, and by one line in
-  the log when it loads, with the size it has and the size it is drawn from.
+  the log when its file is read, with the size it has and the size it is drawn from.
 - **A long strip loses the most**: 16384x256 is drawn from 8192x128. Cut it into rows, or save it
   smaller.
-- The copy is not kept as blocks ("Compressed textures").
+- The copy is what is compressed, kept between runs and streamed ("Compressed textures"), and what
+  it takes is what "Pictures that cost more than they show" counts.
 
 ### The model keys: `scale`, `up_axis`, `merge`
 
@@ -1032,32 +1034,44 @@ pixels, the one from the hill in 5,174 (the edges of far crowns).
 ### Compressed textures
 
 A picture a material wears sits on the graphics card as 4x4 blocks the card samples directly: a
-quarter of the memory, and less to read for each pixel. Nobody asks for it.
+quarter of the memory or less, and less to read for each pixel. Nobody asks for it.
 
-- **The format is the map's** (`assets/texture_cook.zig`): BC7 for base colour, emission,
-  metallic-roughness and occlusion, BC5 for a tangent-space normal map. BC5 keeps x and y; the
-  shader rebuilds z (`texel_normal` in `scene_uniforms.wgsl`), so every level is of length 1.
+- **The format is the map's** (`assets/texture_cook.zig`): BC7 for base colour, emission and
+  metallic-roughness, BC5 for a tangent-space normal map, BC7 for one that is a detail
+  ([RENDERING.md](RENDERING.md) → "Close and far": its blue says how uneven each texel is, made with
+  its levels), BC4 for an occlusion map of its own and
+  for a surface's heights ([RENDERING.md](RENDERING.md) → "Depth in a surface"), which are one number
+  a texel and take an eighth. BC5 keeps x and y; the shader rebuilds z
+  (`texel_normal` in `scene_uniforms.wgsl`), so every level is of length 1. Named in the same file as
+  the roughness, the occlusion is that picture's red and costs nothing.
+- **Not used**: BC1, which takes half of BC7 and changes a colour at least three times as much (1.4 to
+  6.5 of 255, root mean square, in 40 pictures, against 0 to 1.2); BC2 and BC3, as large as BC7 and
+  worse; ASTC, since every desktop card has the BC formats and a browser loads whole.
 - **A surface layer's maps** (a clear coat, sheen, glass) share one texture array, which has one
   format, so an array goes into BC7 whole or stays as it is. The coat's normal map is in it with
   its z, held to a normal map's limits.
 - **The encoder is ours** (`image/block_encode.zig`): Zig, no library. A 1024 texture with its
   mip chain takes about 0.1 seconds, a noisy photograph of that size a second.
 - **A picture that would look worse stays as it is.** The blocks are measured against the
-  original: 3 of 255 on average for colours and packed numbers, 2 for normals, with hardly a
-  block (one in 500) far off. All of 127 pictures from the example games, the dense scene, a
+  original: 3 of 255 on average for colours and packed numbers, 2 for normals and an occlusion, with
+  hardly a block (one in 500) far off. An occlusion too fine for BC4 goes into BC7. All of 127
+  pictures from the example games, the dense scene, a
   character and a photographed leather passed: 0.4 on average and 1.67 at most. The worst corner of
   the worst ones, enlarged six times, could not be told from the original.
-- **Never touched**: sprites, tile maps, particles, decals, screens, fonts, the sky, light ramps,
-  lookup tables, a file with `"filter": "nearest"`, one under 128x128 pixels, and one whose
+- **Never touched**: sprites, tile maps, particles, unlit decals, screens, fonts, the sky, light
+  ramps, lookup tables, a file with `"filter": "nearest"`, one under 128x128 pixels, and one whose
   sides are not multiples of 4 (the card has no such blocks).
 - **Off** for one file with `"compress": false` in its import settings.
 - **Where it is on**: `zigame run`, a packaged game, the editor's preview and `bench`, on a
   graphics card that has the formats (every desktop one). Screenshots, thumbnails, goldens and
   render tests sample the file's own texels, and so do the browser build and a card without the
-  formats. A Debug build uses what was made and makes none.
+  formats. A Debug build uses what was made and makes none. A screenshot of a scene whose pictures
+  take more than their budget that way compresses them after all, once ("Streamed textures").
 
-A picture nobody compressed yet is drawn as it is. One thread beside the game makes the blocks
-and the texture is swapped when they are there, so nothing waits (`assets/cooker.zig`).
+A picture nobody compressed yet is drawn as it is. Up to four threads beside the game make the
+blocks, those of what is blurred on the screen first, and the texture is swapped when they are
+there, so nothing waits (`assets/cooker.zig`). A picture that keeps its texels has its levels kept
+as they are, for "Streamed textures" below.
 `bench` makes them before its first frame. The dense scene's textures go from 413.8 to 103.5 MB and
 Lamplighter's from 38.4 to 9.6 MB. A frame takes as long as before on a Radeon 8060S at 1080p: the
 gain is room.
@@ -1065,19 +1079,125 @@ gain is room.
 **A packaged game carries them ready-made** (`package/cook_assets.zig`): `zigame build`,
 `zigame publish` and `/publish` compress what the copied files name as a map (the scenes,
 prefabs, materials and scripts) and what is inside their models, so a player's machine never does.
+Once any of them names a `SurfaceWear`, that is also the heights of every normal map that has none
+beside it, for dirt lies in their hollows ([RENDERING.md](RENDERING.md) → "Wear").
 The original picture stays beside the blocks, for a card without them, so **the download grows**,
 and the build prints by how much: with the detail levels 10 MB on Lamplighter's 35 (5 on 33 once
 zipped), and on the dense scene, which is nearly all textures, 100 MB on 67 (54 on 62 zipped). A
 map whose name a script puts together from parts is not found and is drawn as it is. The browser
 build carries none and stays the size it was.
 
+### Streamed textures
+
+A game may have more textures than the graphics card has room for, so those of its materials are kept
+within 2 GB, or what `project.json` says: `"rendering": {"textures": {"budget_mb": 4096}}`
+(**Settings → Rendering**, `zigame rendering <dir> set '{"textures": {"budget_mb": 4096}}'`, the tool
+`set_rendering_settings`, and `/set_rendering_settings` in the editor's chat). While all of them
+fit, each is whole, as it always was. Past that a material's textures hold the mip levels the picture
+shows, and larger ones come as something gets near:
+
+- **What a draw needs** (`assets/texture_need.zig`): from how far ahead the nearest part of the mesh
+  is that the picture can show, and how closely the mesh packs its pictures, which is measured when
+  it is loaded (`assets/uv_density.zig`). No pixel reads a larger level than that, so the picture is
+  the one with every level in memory, byte for byte. What is behind the camera needs what it would
+  if the camera turned. A mesh that stands still says it every thirteenth frame
+  (`gpu/world_textures.zig`), and at once when it comes into the picture, when it moves or gets other
+  textures, when the camera is about to pass it, zooms or is suddenly somewhere else, and for a picture
+  that is read back. A scene drawn smaller than its window asks for what the whole one shows, and one
+  rebuilt from several frames for a level more, since that is what it reads
+  (docs/RENDERING.md → "Render scale").
+  The shadow of a picture with holes in it (a fence, leaves) is no reason for a level: past the budget
+  it is thrown by the level the picture shows, where a shadow map may be finer than that. Nor is a turn
+  on the spot: from the middle of the picture to its corner a thing grows by up to a level, and says so
+  within those thirteen frames.
+- **What there is room for** (`assets/texture_plan.zig`): when even that is too much, levels go one
+  at a time, first where a pixel of the screen loses least for the memory it frees, so what is behind
+  the camera goes before what is in front of it. When there is room left, what the picture shows gets
+  the next larger level before it asks for it, the one it will ask for soonest first, and what is
+  loaded stays in the rest. A level the picture no longer asks for still counts for 16 frames, and for
+  128 while it asks for hardly less, so nothing comes and goes with an eye that sways.
+- **How it gets there** (`gpu/texture_stream.zig`): a texture starts with its levels of up to 128
+  pixels. Two threads read the larger ones, each frame uploads what fits in two milliseconds, and a
+  level is drawn once all of it is there. A blurred texture gets its 1024 level before any other gets
+  its last one.
+- **A picture nobody compressed yet**, or whose levels could not be kept (a folder that may not be
+  written to, a full disk), is in no file to read levels from. It comes whole, gives levels
+  back when there is no room for them, and is loaded again when it needs them; a model's own
+  pictures share half of what room is left until they are compressed.
+- **A kept file that is spoiled** (each level is held to a checksum) is thrown away and made again. A
+  packaged game writes nothing into its own folder: it reads the picture itself instead.
+- **A picture that is read back waits**: a screenshot, a thumbnail or a replay's frame has every
+  level it shows before it is drawn, however slow the disk is. The window goes on with what its own
+  draws asked for: a few pictures from another camera make it forget nothing. When the graphics card is
+  gone or has no memory for a level, the picture fails with that error; a window draws what it has and
+  tries again, later each time.
+- **Whole always**: what a mesh does not say how near it is to (a sprite, a particle, an unlit decal,
+  a screen, a custom shader's textures), a toon ramp, and everything in a browser, which has no threads to read
+  with, or on a card without the block formats. A picture with no kept levels is whole too (`"filter": "nearest"`,
+  under 128x128 pixels).
+  `"streaming": false` beside the budget holds every texture whole, whatever that takes.
+- **What never gives way** can be more than a small budget by itself: the textures that are whole always,
+  and of each other one its levels of up to 128 pixels. 96 textures took 2.1 MB of a budget of 1.
+- **How it stands** is `textures` in `get_perf` and in `bench`'s JSON (docs/TESTING.md → "The perf
+  monitor"): what they take, what the picture asks for and what is short of it. File by file it is in
+  `zigame perf --memory` and on the performance panel's **Memory** page: how much of each texture is
+  there, and why no more is. Where that shows, the view `textures` colours blue (docs/RENDERING.md →
+  "Views of what a picture costs").
+
+A street of 96 materials with four maps of 4096x4096 each, drawn at 1920x1080 on a Radeon 8060S, its
+files not read before:
+
+| | `"budget_mb": 1536` | `"streaming": false` |
+| --- | --- | --- |
+| every surface has its picture | after 0.4 s | after 11 s, 10 of them in one frame |
+| every pixel is sharp | after 1.6 s | after 11 s |
+| the textures take | 0.4 GB, and 1.4 GB at most on a run down the street | 7 GB |
+| the whole game takes of graphics memory | 0.6 GB, and about 2 GB on that run | 15 GB while it loads, then 7.6 GB |
+
+On that run, 34 s at 8 m a second, no texture was ever half a level short of what the picture asked
+for. After a jump to a place not seen before, with 300 to 650 MB to bring, everything was sharp in 0.9 s
+on average and 1.4 s at most. Asking takes the processor about a millisecond a frame for 10,000 meshes
+that all move, far less for those that stand still, and nothing while every texture is whole.
+
+It is about the picture alone: no tick, script or digest can tell what is loaded.
+
+### Pictures that cost more than they show
+
+`zigame check` (and the `check` tool) looks at every picture the scenes and prefabs wear and names
+the ones that take memory for nothing or are read as what they are not
+(`project/texture_check.zig`). Each is a warning that says who wears it and what to do:
+
+- **Too large for where it is used**: it has more than 4096 texels to a metre on the thing that shows
+  it the largest, in any scene. What is half a metre from a 4K screen's camera shows 3741 of them, so
+  a 4096 map on a box 20 cm wide has thirty for each one that is seen. It names the size that looks the
+  same, and what that saves (nothing is said below 4 MB). How large a thing shows a picture comes from
+  its mesh's UVs, its size in the scene, and the material's `uv_scale`, `detail_scale` and `mapping`.
+- **Not compressed for its sides**: a graphics card keeps blocks of 4x4 texels, so a picture of
+  1023x1023 takes four times what one of 1024x1024 does.
+- **Without its smaller sizes**: `"mipmaps": false` on what a mesh wears flickers from afar, and all of
+  it stays in memory however far it is.
+- **In the wrong colour space**: an import setting `"color_space"` that contradicts how a material
+  reads the picture, and a normal map that was saved as colours (its red and green are 188 on average
+  where they should be 128, so the whole surface leans).
+- **Not there, or not readable**: a map a material names that no file is, or one no loader takes.
+
+A picture is judged once, by all that wear it: a texture on a tiny coin and on a wall is judged by the
+wall. What a script, a screen, a package or `project.json` names may be shown at any size, and so may
+what lies on terrain, cloth, a sprite or a particle: of those none is called too large. Of a file only
+its first bytes are read, whatever size it says it has. Twelve of each kind are named, and the rest are
+counted.
+
 ### Kept between runs
 
 What takes time to make is written to `.zigame/cooked/` and read from there afterwards
 (`assets/cooked.zig`). A file is named after a hash of what it was made from, so it is never out of
-date: another model is another name. The folder is git-ignored with the rest of `.zigame/`, may be
-deleted at any time, and loses its oldest files past 2 GB. The project's own files are never
-changed. A packaged game has its own, made when it was built, and never writes there.
+date: another model is another name. A texture's file has its levels one after the other, the
+smallest first, each with a checksum (`assets/level_file.zig`), so one is read without the rest; one
+that is spoiled is made again. A second small file says which one a picture became, so a picture that
+did not change is not even read. The folder is git-ignored with the rest of `.zigame/` and may be
+deleted at any time. Past 2 GB it loses what nobody read for a month, oldest first, and past 32 GB
+the oldest of the rest. The project's own files are never changed. A packaged game has its own, made
+when it was built, and never writes there.
 
 ## Materials as files
 
@@ -1288,7 +1408,7 @@ which answers "not loaded" rather than an error by design, has the same sweep in
 
 | Kind | Formats | Notes |
 | --- | --- | --- |
-| Texture | PNG, JPEG | `image/png.zig` (8-bit grey, RGB or RGBA, not interlaced) and `image/jpeg.zig`, both dependency-free; see "JPEG" below. The file's first bytes decide which, whatever its extension says (`image/picture.zig`). |
+| Texture | PNG, JPEG | `image/png.zig` (8-bit grey, RGB or RGBA, not interlaced) and `image/jpeg.zig`, both dependency-free; see "JPEG" below. The file's first bytes decide which, whatever its extension says (`image/picture.zig`). A PNG with a second header, or a JPEG with a second frame, is refused: it would be of two sizes. |
 | Model | glTF 2.0 `.gltf` + `.glb` | the subset in docs/PROJECT_FORMAT.md → "Assets"; images inside a glTF are PNG or JPEG; extensions: "glTF extensions" below. **Sparse accessors are read** (`assets/gltf.zig`, `Loader.sparse`), over a buffer view or over zeros — what Blender writes for shape keys by default (`export_try_sparse_sk`) — wherever an accessor is: positions, normals, UVs, colours, joints, weights, indices, morph deltas, inverse binds, keyframes. Each count, offset and index is checked first; an index past the accessor, or out of the spec's increasing order, refuses the file by name (`accessors[41].sparse.indices[3] is 900, past the accessor's 812 elements`) |
 | Sound | WAV, OGG Vorbis | docs/AUDIO.md ("Formats"); FLAC and MP3 are compiled out |
 | Font | TTF, OTF, TTC | through dvui's FreeType |
@@ -1412,7 +1532,7 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/assets/cooked.zig` | what was made of the project's files, kept in `.zigame/cooked/` |
 | `src/assets/texture_cook.zig` | which pictures become blocks, how good they must be |
 | `src/assets/cooker.zig` | the thread that makes them beside the game |
-| `src/image/block_encode.zig` | the BC7 and BC5 encoder |
+| `src/image/block_encode.zig` | the BC7, BC5 and BC4 encoder |
 | `src/package/cook_assets.zig` | detail levels and blocks made for a packaged game |
 | `src/assets/loader.zig` | the background loader: one to four worker threads, `submit` / `takeDone` / `claim` / `cancel` |
 | `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light, and the halving of a picture longer than a texture may be; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |

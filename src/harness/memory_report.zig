@@ -59,9 +59,32 @@ pub const Room = struct {
     }
 };
 
+/// The larger levels of a streamed picture are not here (docs/ASSETS.md →
+/// "Streamed textures"): the size of the largest that is, and why.
+pub const Part = struct {
+    width: u32,
+    height: u32,
+    why: Why,
+
+    pub const Why = enum {
+        /// More of it is on its way.
+        coming,
+        /// The budget has no room for the rest, and the picture shows none of
+        /// it.
+        budget,
+        /// The budget has no room for the rest, and the picture would show it.
+        blurred,
+        /// The graphics card takes no larger one.
+        card,
+    };
+};
+
 pub const Texture = struct {
+    /// The whole picture's, whatever of it is here.
     width: u32 = 0,
     height: u32 = 0,
+    /// Null: all of it is here.
+    part: ?Part = null,
     /// Pictures it is made of: one, or those inside a model file.
     pictures: u32 = 1,
     compressed: bool = false,
@@ -70,6 +93,11 @@ pub const Texture = struct {
     /// The largest it was drawn in any picture that was looked at, in pixels
     /// of height. 0: nobody looked.
     drawn_px: u32 = 0,
+
+    /// How much of it is here, across and down.
+    pub fn here(self: *const Texture) [2]u32 {
+        return if (self.part) |part| .{ part.width, part.height } else .{ self.width, self.height };
+    }
 };
 
 pub const Model = struct {
@@ -375,9 +403,15 @@ fn trace(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const Trace
             taken += 1;
         }
         thing.grew = difference(held.room.total(), last);
-        thing.growth = growthOf(steps[0..taken]);
+        if (!hasAnEnd(held)) thing.growth = growthOf(steps[0..taken]);
     }
     return traced;
+}
+
+/// Whether it takes a known size at most, however many looks that takes: the
+/// levels of a picture come in one after the other.
+fn hasAnEnd(held: *const Held) bool {
+    return held.about == .texture;
 }
 
 fn difference(now: u64, before: u64) i64 {

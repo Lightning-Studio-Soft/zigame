@@ -443,6 +443,12 @@ pub const PreviewScene = struct {
         return self.session.world.entityCount();
     }
 
+    /// Have made what the session's scene is drawn through
+    /// (`WorldRenderer.warmScene`), once for each scene.
+    pub fn warm(self: *PreviewScene, wait: bool) void {
+        self.renderer.warmScene(&self.session.world, &self.session.prefabs, self.session.project.manifest().rendering orelse .{}, wait);
+    }
+
     /// Render the session's world into the target, then the HUD over it. No-op
     /// until `recreateTarget` ran.
     pub fn render(self: *PreviewScene) !void {
@@ -464,6 +470,8 @@ pub const PreviewScene = struct {
         // the last step exactly.
         self.renderer.presentation = presentation;
         defer self.renderer.presentation = null;
+        // A scene opened meanwhile, or played, keeps nobody waiting.
+        self.warm(false);
         // What the picture costs, in its place, while somebody looks at that:
         // the screens over it would be in the way.
         self.renderer.views.shown = self.session.debug_view;
@@ -509,7 +517,13 @@ pub const PreviewScene = struct {
         return .{ .ctx = self, .vtable = &renderer_vtable };
     }
 
-    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory };
+    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory, .followPaths = followPathsForSession };
+
+    /// Go on with the path-traced picture the agent waits for, between two frames.
+    fn followPathsForSession(ctx: *anyopaque, nanoseconds: u64) anyerror!bool {
+        const self: *PreviewScene = @ptrCast(@alignCast(ctx));
+        return headless.followPaths(&self.renderer, nanoseconds);
+    }
 
     /// A saved camera view, through the preview's own renderer and HUD — what
     /// the agent's `screenshot` with a bookmark draws while the editor is open.

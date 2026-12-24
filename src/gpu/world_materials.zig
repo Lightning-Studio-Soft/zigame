@@ -19,9 +19,11 @@ const material_file = @import("../assets/material_file.zig");
 const texture_mod = @import("../assets/texture.zig");
 const gltf = @import("../assets/gltf.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
+const reflection_probes = @import("reflection_probes.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const gltf_material = @import("../assets/gltf_material.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const world_surface = @import("world_surface.zig");
 const height_ground = @import("height_ground.zig");
 const LayerTextures = layered_pipeline.LayerTextures;
 const LayerParams = layered_pipeline.LayerParams;
@@ -143,7 +145,7 @@ fn parseHexColor(hex: []const u8) ?Vec {
 
 /// What `MeshRenderer.material` resolved to: an override for every drawn
 /// primitive, or nothing (`material` empty: glTF primitives keep their own).
-const MaterialChoice = struct {
+pub const MaterialChoice = struct {
     material: ?InstanceData.Material = null,
     texture: ?*const Texture = null,
     /// The sampler `texture`'s import sidecar asked for.
@@ -196,6 +198,9 @@ pub const ResolvedMaterial = struct {
     /// layers"). Nothing for a toon, unlit or custom material, whose shading
     /// is not metal and roughness.
     layers: SurfaceLayers = .{},
+    /// What it is beyond its maps (docs/RENDERING.md → "Depth in a surface"):
+    /// nothing for a surface that is drawn by another shader.
+    surface: world_surface.Look = .{},
     /// A height-mapped terrain's materials (`gpu/height_ground.zig`), set by
     /// the terrain's own collector alone.
     ground: ?*const height_ground.Ground = null,
@@ -205,6 +210,13 @@ pub const ResolvedMaterial = struct {
     /// which is what keeps its shadow.
     pub fn isTranslucent(self: *const ResolvedMaterial) bool {
         return self.params.isTranslucent();
+    }
+
+    /// Whether any of its maps, or its layers', lies by the mesh's second UV
+    /// layout.
+    pub fn readsSecondUv(self: *const ResolvedMaterial) bool {
+        const worn = self.layers.numbers.worn();
+        return self.params.second_uv != 0 or (!worn.eql(.empty) and self.layers.readsSecondUv(worn, self.maps.second_uv));
     }
 
     /// Settle what the shader is told about the maps from the maps there are:
@@ -223,9 +235,18 @@ pub const ResolvedMaterial = struct {
     /// reads every map by the first UV layout, and an occlusion only from the
     /// red of the metallic-roughness map.
     fn settleCustom(self: *ResolvedMaterial) void {
+        self.flatten();
         if (self.occlusion_map) self.params.occlusion = 0;
         self.occlusion_map = false;
         self.params.second_uv = 0;
+    }
+
+    /// Without its depth, for a shader that has none.
+    fn flatten(self: *ResolvedMaterial) void {
+        if (self.surface.parts().eql(.empty)) return;
+        self.surface = .{};
+        self.maps.ramp = null;
+        self.maps.face_shadow = null;
     }
 };
 
@@ -407,7 +428,9 @@ pub fn resolveMaterialMaps(
         file_normal_scale = 1;
     }
     if (material.getOcclusionTexture().len > 0) {
-        maps.occlusion = self.assets.materialTexture(material.getOcclusionTexture(), .numbers);
+        // The red of the roughness's own picture, or a picture of one number.
+        const packed_in = std.mem.eql(u8, material.getOcclusionTexture(), material.getMetallicRoughnessTexture());
+        maps.occlusion = self.assets.materialTexture(material.getOcclusionTexture(), if (packed_in) .numbers else .single);
         maps.second_uv.remove(.occlusion);
         file_occlusion = 1;
     }
@@ -418,7 +441,35 @@ pub fn resolveMaterialMaps(
     var resolved = ResolvedMaterial{ .params = params, .maps = maps, .double_sided = material.double_sided, .filter = filter };
     if (!params.unlit) resolved.layers = base_layers.under(material);
     resolved.settleMaps();
+    world_surface.resolve(self, material, &resolved);
     return resolved;
+}
+
+/// What a primitive of a model is drawn in: what its file says it wears
+/// (`gltf.Primitive.wear`), under what the scene names.
+pub fn modelMaterial(
+    self: *WorldRenderer,
+    asset: *const asset_cache.MeshAsset,
+    wear: gltf.Wear,
+    choice: MaterialChoice,
+    overrides: ?*const components.MaterialComponent,
+) ResolvedMaterial {
+    const source = asset.materialOf(wear);
+    var maps = asset.mapsOf(wear);
+    if (choice.texture) |texture| maps.base_color = texture;
+    // A material the scene names is what the mesh is made of now.
+    if (choice.material != null) {
+        maps.metallic_roughness = null;
+        maps.emissive = null;
+    }
+    const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
+    const file_layers: SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
+    var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
+    // The file's own two-sided sheets stay two-sided (a collar's inside).
+    if (choice.material == null) {
+        if (source) |file| material.double_sided = material.double_sided or file.double_sided;
+    }
+    return material;
 }
 
 // ─── Phase 22: toon, face shading, hit flash, custom materials, outlines ───
@@ -450,10 +501,12 @@ pub fn stylizeMaterial(
                     material.settleCustom();
                 },
                 // A moment without its shader, not a flash of magenta over
-                // every good one at the start of a game.
-                .waiting => {},
+                // every good one at the start of a game. Nor with a depth it
+                // never has again: that is a pipeline of its own.
+                .waiting => material.flatten(),
                 .failed => {
                     material.layers = .{};
+                    material.flatten();
                     // The failure: unlit magenta, the colour no scene means.
                     material.params = failed_shader_material;
                     material.maps = .{};
@@ -465,8 +518,9 @@ pub fn stylizeMaterial(
     }
     const toon = if (overrides) |authored| authored.isToon() else false;
     const face_active = if (face) |shading| shading.active() else false;
-    if (!toon and !face_active) return;
+    if (!toon and !face_active) return world_surface.putWear(self, overrides, material);
     material.layers = .{};
+    material.flatten();
     var style = gpu_types.StyleParams.none;
     const defaults = components.MaterialComponent{};
     const source: *const components.MaterialComponent = overrides orelse &defaults;
@@ -584,6 +638,11 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLo
     const entry = slot.value_ptr.*;
     if (entry.failed) return .failed;
     const variant = entry.variant(skinned);
+    // Bounced light went on or off since.
+    if (variant.*) |*made| if (made.pipelines.probes != self.pipeline.probes) {
+        made.deinit(self.allocator);
+        variant.* = null;
+    };
     if (variant.* == null) {
         if (!buildCustom(self, entry, skinned)) {
             entry.failed = true;
@@ -671,8 +730,10 @@ pub fn takeShaderAnswers(self: *WorldRenderer) void {
     // frame: the probes wait for the last answer and take one for all of them.
     if (self.shaders_waiting or !self.probes_owed) return;
     self.probes_owed = false;
-    var probes = self.probes.valueIterator();
-    while (probes.next()) |capture| capture.captured_key = null;
+    for ([_]*reflection_probes.Captures{ &self.probes, &self.still_probes }) |captures| {
+        var probes = captures.valueIterator();
+        while (probes.next()) |capture| capture.captured_key = null;
+    }
 }
 
 /// The outline hull of one drawn mesh (docs/RENDERING.md → "Outlines"):

@@ -2324,7 +2324,7 @@ pub const StubOps = struct {
         };
         defer parsed.deinit();
         const value: @import("../project/rendering_settings.zig").Settings = parsed.value.rendering orelse .{};
-        return value.json(allocator);
+        return value.resolved().json(allocator);
     }
 
     fn setRenderingSettingsFn(ctx: *anyopaque, json: []const u8) api.Error!void {

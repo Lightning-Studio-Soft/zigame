@@ -30,6 +30,7 @@ pub const folders = [_]Folder{
         seed("png", "repro-chunk-length-wraps-32-bit.png"),
         seed("png", "repro-ihdr-claims-34mb.png"),
         seed("png", "repro-ihdr-claims-74mb.png"),
+        seed("png", "repro-two-headers.png"),
         seed("png", "rgb-2x2.png"),
         seed("png", "rgba-1x1.png"),
         seed("png", "rgba-5x3-average.png"),
@@ -284,6 +285,8 @@ pub const folders = [_]Folder{
         seed("webp", "lossy-alpha-plain.webp"),
         seed("webp", "lossy-eight-parts.webp"),
         seed("webp", "lossy-strong-edges.webp"),
+        seed("webp", "repro-canvas-of-another-size.webp"),
+        seed("webp", "repro-two-canvases.webp"),
     } },
     .{ .target = "packed_model", .seeds = &.{
         seed("packed_model", "draco_webp_bones.glb"),

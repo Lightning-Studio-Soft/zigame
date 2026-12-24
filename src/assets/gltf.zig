@@ -328,6 +328,9 @@ pub const Primitive = struct {
     /// The same mesh with fewer triangles, finest first. The parser makes none:
     /// `mesh_levels.attach` does, for a renderer (docs/ASSETS.md → "Detail levels").
     levels: []const mesh_simplify.Level = &.{},
+    /// How closely each of its UV layouts packs a picture (`uv_density.zig`),
+    /// for a renderer that streams them; 0 is not known.
+    uv_density: [2]f32 = .{ 0, 0 },
     /// Where one that bends (a skin, morph targets) can be, whatever pose it is
     /// in; null for one that may be anywhere. `pose_bounds.attach` works it out.
     pose_bounds: ?pose_bounds.PoseBounds = null,

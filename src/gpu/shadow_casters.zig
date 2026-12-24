@@ -57,7 +57,8 @@ pub const Casters = struct {
     /// Where the `still` layer changed.
     changes: caster_changes.Log = .{},
     /// Another number whenever another set of rows is in a layer, or a row of
-    /// it has another mesh.
+    /// it has another mesh, or is cut out by other pictures than before
+    /// (`kept_draws.Kept.renewPictures`).
     members: u64 = 0,
     frame: u32 = 0,
 

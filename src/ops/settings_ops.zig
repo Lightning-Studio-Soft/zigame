@@ -75,7 +75,7 @@ pub fn opGetRenderingSettings(ctx: *anyopaque, allocator: Allocator) api.Error![
     };
     defer parsed.deinit();
     const value: @import("../project/rendering_settings.zig").Settings = parsed.value.rendering orelse .{};
-    return value.json(allocator);
+    return value.resolved().json(allocator);
 }
 
 /// The `getMetadataSettings` op: `Session.ops()` calls it through the vtable.
@@ -132,7 +132,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     const self = from(ctx);
     const patch = @import("../project/rendering_settings.zig").manifestPatch(self.allocator, json) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "expected post_process and/or resolution, with known fields", error.InvalidField),
+        else => fail("set_rendering_settings", "expected parts of the rendering settings with known fields: post_process, resolution, textures, air_quality, cloud_quality, weather_quality", error.InvalidField),
     };
     defer self.allocator.free(patch);
     const candidate = self.project.manifestWithPatch(self.allocator, patch) catch |err| return switch (err) {
@@ -143,7 +143,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     defer self.allocator.free(candidate);
     const parsed = @import("../project/manifest.zig").parse(self.allocator, candidate) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "a value is out of range (resolution.scale is 0.33 to 2)", error.InvalidField),
+        else => fail("set_rendering_settings", "a value is out of range or not of its type (resolution.scale is 0.33 to 2)", error.InvalidField),
     };
     defer parsed.deinit();
     self.project.replaceManifest(candidate) catch |err| return switch (err) {

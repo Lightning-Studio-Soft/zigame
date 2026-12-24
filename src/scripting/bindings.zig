@@ -3922,8 +3922,9 @@ fn luaPhysicsBreakNow(lua: *Lua) i32 {
 
 /// `zigame.planet.dig(x, y, z, r)` or `dig({x=, y=, z=}, r)` — make a sphere
 /// of `r` metres (1 by default) air, in whichever Planet or TerrainVolume
-/// holds the point. Answers how many chunks were rebuilt: 0 when no world is
-/// there. Live only: the running game's edit, never a file.
+/// holds the point. Answers how many of the finest chunks it reaches, the same
+/// wherever a camera is: 0 when no world is there. Live only: the running
+/// game's edit, never a file.
 fn luaPlanetDig(lua: *Lua) i32 {
     return planetEdit(lua, .dig, "zigame.planet.dig");
 }
@@ -4038,6 +4039,7 @@ fn sampleTerrainWorld(self: *ScriptRuntime, entity: Entity, world_x: f32, world_
     const local_h, const local_n = if (terrain.getHeightmap().len > 0) mapped: {
         const hook = self.height_map_hook orelse return null;
         const map = hook.map(hook.ctx, entity) orelse return null;
+        if (hook.ground) |ask| if (ask(hook.ctx, entity, local_x, local_z)) |ground| return .{ .height = ground.height, .normal = ground.normal };
         const scale = height_map.Scale.of(terrain.size, terrain.height);
         break :mapped .{ map.heightAt(scale, local_x, local_z) orelse return null, map.normalAt(scale, local_x, local_z) orelse return null };
     } else noise: {

@@ -76,6 +76,13 @@ test "depth pyramid: only what the main pass draws opaque, with the standard ver
     var cutout = plain;
     cutout.alpha_cutoff = 0.5;
     try expect(!depth_pyramid.isOccluder(&cutout));
+    // It ends where its maps do (`Material.depth_cut`).
+    var cut = plain;
+    cut.surface = .initMany(&.{ .depth, .cut });
+    try expect(!depth_pyramid.isOccluder(&cut));
+    var deep = plain;
+    deep.surface = .initOne(.depth);
+    try expect(depth_pyramid.isOccluder(&deep));
     var shadow_only = plain;
     shadow_only.shadow_only = true;
     try expect(!depth_pyramid.isOccluder(&shadow_only));

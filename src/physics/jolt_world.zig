@@ -14,16 +14,20 @@
 //! in the vendored package) the same scene produces the same floats on every
 //! platform, which is what lets a test assert an exact resting height.
 const std = @import("std");
+const builtin = @import("builtin");
 const zphy = @import("zphysics");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const types = @import("types.zig");
+const ground_question = @import("ground_question.zig");
+const CountedHeap = @import("counted_heap.zig").CountedHeap;
 const layers = @import("layers.zig");
 const mesh_shapes = @import("mesh_shapes.zig");
 const tile_colliders = @import("tile_colliders.zig");
 const jolt_glue = @import("jolt_glue.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
+const jolt_ground_mesh = @import("jolt_ground_mesh.zig");
 const jolt_hold = @import("jolt_hold.zig");
 const Hold = jolt_hold.Hold;
 const StateBlock = @import("../util/state_block.zig").StateBlock;
@@ -41,12 +45,15 @@ const Entity = @import("../ecs/sparse_set.zig").Entity;
 const RigidBody = components.RigidBody;
 const Collider = components.Collider;
 const CharacterBody = components.CharacterBody;
+const Question = ground_question.Question;
 const log = @import("../util/log.zig").scoped(.physics);
 
 /// Shared with the 2D world (`types.zig`), so a listener never learns which
 /// engine produced the event.
 pub const CollisionEvent = types.CollisionEvent;
 pub const RaycastHit = types.RaycastHit;
+const keepLowest = types.keepLowest;
+const closerHit = types.closerHit;
 
 // ─── Layers ─────────────────────────────────────────────────────────────────
 // Two object layers is all the engine needs today: things that never move and
@@ -271,6 +278,7 @@ const OverheadFilter = extern struct {
 /// and character probes — never block: they touch, they are not walls.
 const LineOfSightFilter = extern struct {
     filter: zphy.BodyFilter = .init(@This()),
+    world: *const JoltWorld,
     first: Entity,
     second: Entity,
 
@@ -283,7 +291,8 @@ const LineOfSightFilter = extern struct {
         const self: *const LineOfSightFilter = @alignCast(@fieldParentPtr("filter", filter));
         if (body.isSensor()) return false;
         const entity = entityOf(body);
-        return entity != self.first and entity != self.second;
+        if (entity == self.first or entity == self.second) return false;
+        return !self.world.isPiece(@backingInt(body.getId()));
     }
 };
 
@@ -292,6 +301,7 @@ const LineOfSightFilter = extern struct {
 /// Extern, so the ignore list rides as a pointer and a length.
 const StaticSightFilter = extern struct {
     filter: zphy.BodyFilter = .init(@This()),
+    world: *const JoltWorld,
     ignore_ptr: [*]const Entity,
     ignore_len: usize,
     min_width: f32,
@@ -308,6 +318,7 @@ const StaticSightFilter = extern struct {
         for (self.ignore_ptr[0..self.ignore_len]) |skipped| {
             if (entity == skipped) return false;
         }
+        if (self.world.isPiece(@backingInt(body.getId()))) return false;
         if (self.min_width > 0) {
             const bounds = body.getWorldSpaceBounds();
             if (bounds.max[0] - bounds.min[0] < self.min_width and bounds.max[2] - bounds.min[2] < self.min_width) return false;
@@ -412,6 +423,25 @@ const ContactSink = extern struct {
     }
 };
 
+/// Notes every body that wakes within a step as it was while it slept: a blow wakes a body
+/// and moves it at once, and by then the list of what moves is made (`JoltWorld.keepOut`).
+/// On the stepping thread too.
+const WakeSink = extern struct {
+    listener: zphy.BodyActivationListener = .init(@This()),
+    owner: *JoltWorld,
+
+    pub fn onBodyActivated(listener: *zphy.BodyActivationListener, body_id: *const zphy.BodyId, _: u64) callconv(.c) void {
+        const self: *WakeSink = @alignCast(@fieldParentPtr("listener", listener));
+        const world = self.owner;
+        var mover: types.Mover = undefined;
+        if (!jolt_glue.JPC_ZG_Body_Note(@ptrCast(world.system), @backingInt(body_id.*), &mover)) return;
+        // Without memory for it nobody looks where the blow took it: the next step does.
+        world.woken.append(world.allocator, mover) catch return;
+    }
+
+    pub fn onBodyDeactivated(_: *zphy.BodyActivationListener, _: *const zphy.BodyId, _: u64) callconv(.c) void {}
+};
+
 /// True for a `RigidBody.is_trigger` volume (a character's kinematic sensor
 /// probe is NOT a trigger — it represents a solid character capsule).
 fn isTriggerBody(body: *const zphy.Body) bool {
@@ -493,22 +523,36 @@ fn pointVelocity(body: *const zphy.Body, point: math.Vec) math.Vec {
 /// A general-purpose allocator rather than `std.heap.page_allocator` because
 /// Jolt makes many small 16-byte-aligned allocations and the page allocator
 /// rounds every one of them up to the OS allocation granularity (64 KB on
-/// Windows); rather than `std.heap.smp_allocator` because physics runs on one
-/// thread by design, so its lock-free scaling buys nothing here and it detects
-/// nothing — see `check_jolt_heap_leaks`. It keeps the sum of what it handed
-/// out (`heapBytes`); its limit is no limit.
-var jolt_heap: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+/// Windows). In a build with safety checks it is the one that finds leaks (see
+/// `check_jolt_heap_leaks`). It keeps the sum of what it handed out
+/// (`heapBytes`); its limit is no limit.
+var checked_heap: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+
+/// The heap `zphy.init` gets. The step runs on one thread, but the shapes of
+/// streamed ground are made on several at once (`jolt_ground_mesh.zig`), each
+/// with thousands of allocations: a release build takes the C library's heap,
+/// which does not send them one by one through a lock, and counts what is out of it.
+fn joltHeap() std.mem.Allocator {
+    return if (heap_is_shared) shared_heap.allocator() else checked_heap.allocator();
+}
+
+const heap_is_shared = !check_jolt_heap_leaks and builtin.link_libc and !builtin.single_threaded and !builtin.cpu.arch.isWasm();
+var shared_heap: CountedHeap = .{ .under = std.heap.c_allocator };
+
+/// A shape of the engine's, for who keeps one (`Hold.keepPiece`).
+pub const Shape = zphy.Shape;
 
 /// Room Jolt works in during a step, taken once for every world.
 const step_room_bytes = 16 * 1024 * 1024;
 
 /// What Jolt holds now for every world of this process: bodies, shapes,
 /// contacts. Not the room it works in. Null: it was given another heap than
-/// `jolt_heap`, which is the only one that counts.
+/// `joltHeap`.
 pub fn heapBytes() ?u64 {
     if (zphy.memAllocator() == null) return 0;
-    if (!globalHeapIs(jolt_heap.allocator())) return null;
-    return jolt_heap.total_requested_bytes -| step_room_bytes;
+    if (!globalHeapIs(joltHeap())) return null;
+    const out = if (heap_is_shared) shared_heap.bytes() else checked_heap.total_requested_bytes;
+    return out -| step_room_bytes;
 }
 
 /// Whether the last `globalRelease` checks Jolt's heap for leaks.
@@ -528,8 +572,9 @@ fn globalAcquire() !void {
     if (global_refs == 0) {
         // Zero worker threads: jobs run inline on the calling thread. See the
         // file header — that is the design, not a limitation to fix later.
-        try zphy.init(jolt_heap.allocator(), .{ .temp_allocator_size = step_room_bytes, .num_threads = 0 });
+        try zphy.init(joltHeap(), .{ .temp_allocator_size = step_room_bytes, .num_threads = 0 });
         jolt_glue.JPC_ZG_AllowMeshPairs();
+        jolt_glue.JPC_ZG_GroundMesh_Init();
         // Every character counts itself on this one, and those of a world that
         // goes back come and go without counting (`jolt_hold.zig`).
         jolt_glue.JPC_ZG_DefaultMaterial_SetRefCount(jolt_hold.plenty);
@@ -537,7 +582,7 @@ fn globalAcquire() !void {
     // The invariant the whole arrangement above exists for, checked on every
     // acquire because it costs one pointer compare: the hook is ours, so it can
     // never be a caller's — and can never be outlived by a world.
-    std.debug.assert(globalHeapIs(jolt_heap.allocator()));
+    std.debug.assert(globalHeapIs(joltHeap()));
     global_refs += 1;
 }
 
@@ -550,7 +595,7 @@ fn globalRelease() void {
         jolt_glue.JPC_ZG_DefaultMaterial_SetRefCount(1);
         zphy.deinit();
         if (check_jolt_heap_leaks) {
-            const leaked = jolt_heap.detectLeaks();
+            const leaked = checked_heap.detectLeaks();
             if (leaked != 0) log.err(
                 "Jolt heap: {d} allocation(s) still held after the last physics world was destroyed",
                 .{leaked},
@@ -600,7 +645,7 @@ pub fn enterMemory(hook: ?*const MemoryHook) void {
 /// keeps for all of them (its page of jobs), so that no block gets it.
 pub fn warmUp() JoltWorld.InitError!void {
     if (warm) return;
-    const world = try JoltWorld.create(jolt_heap.allocator());
+    const world = try JoltWorld.create(joltHeap());
     defer world.destroy();
     const settings = zphy.SphereShapeSettings.create(1) catch return error.PhysicsInitFailed;
     defer settings.asShapeSettings().release();
@@ -627,7 +672,7 @@ pub fn letJoltGo() void {
 
 /// Whether Jolt's process-global allocation hook is `candidate`.
 ///
-/// The answer must be "yes" for this module's `jolt_heap` and "no" for every
+/// The answer must be "yes" for this module's `joltHeap` and "no" for every
 /// allocator a caller could hand `JoltWorld.create`; `physics_tests.zig` asserts
 /// both. Exposed because that invariant is the only interesting thing about the
 /// hook, and reading it out of the binding is otherwise destructive
@@ -692,6 +737,8 @@ pub const StaticMeshRecord = struct {
     id: zphy.BodyId,
     body: *zphy.Body,
     shape: *zphy.Shape,
+    /// It stands only under what moves (`setGroundMesh`).
+    piece: bool = false,
 };
 
 pub const BodyRecord = struct {
@@ -872,6 +919,8 @@ const CharacterRecord = struct {
     /// See `BodyRecord.parent_origin`.
     parent_origin: math.Vec = math.vec3_zero,
     seen: bool = false,
+    /// It stays where it is through this step (`types.Mover.held`).
+    held: bool = false,
 };
 
 pub const JoltWorld = struct {
@@ -947,8 +996,13 @@ pub const JoltWorld = struct {
     static_meshes: std.AutoHashMapUnmanaged(u64, StaticMeshRecord) = .empty,
     /// The entities whose height map is ground, one of those bodies each
     /// (`setHeightField`). While there is one, every body that moves by itself
-    /// is swept through its step (`createBody`).
+    /// is swept through its step (`sweepsEvery`).
     height_fields: std.AutoHashMapUnmanaged(Entity, void) = .empty,
+    /// Who keeps the ground that stands only under what moves (`setGroundHook`).
+    ground_hook: ?types.GroundHook = null,
+    /// What woke within the step, and who notes it (`noteWaking`).
+    woken: std.ArrayList(types.Mover) = .empty,
+    wakes: WakeSink,
     /// Every `ActiveRagdoll` by its root, and every `Grab` by its hand
     /// (`jolt_ragdolls.zig`, docs/PHYSICS.md -> "Active ragdolls").
     ragdolls: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.Record) = .empty,
@@ -958,7 +1012,7 @@ pub const JoltWorld = struct {
     trial: ?jolt_trial.Trial = null,
 
     /// What a body id resolves to.
-    pub const BodyRef = struct { entity: Entity, body: *zphy.Body, is_trigger: bool = false };
+    pub const BodyRef = struct { entity: Entity, body: *zphy.Body, is_trigger: bool = false, piece: bool = false };
 
     /// Bodies one scene may have at once. Jolt pre-allocates from this, so it is
     /// a ceiling, not a target; a scene that exceeds it logs and skips the rest.
@@ -1032,6 +1086,7 @@ pub const JoltWorld = struct {
             .object_vs_broad_phase = object_vs_broad_phase,
             .object_layer_pairs = object_layer_pairs,
             .contacts = contacts,
+            .wakes = .{ .owner = self },
             .meshes = mesh_shapes.Cache.init(content_allocator),
             .tiles = tile_colliders.Cache.init(content_allocator),
             .gravity = default_gravity,
@@ -1047,6 +1102,7 @@ pub const JoltWorld = struct {
         self.gravity = other.gravity;
         self.layer_matrix = other.layer_matrix;
         self.object_layer_pairs.matrix = other.object_layer_pairs.matrix;
+        self.ground_hook = other.ground_hook;
         const own = self.content();
         self.putContent(other.content());
         other.putContent(own);
@@ -1135,6 +1191,7 @@ pub const JoltWorld = struct {
         self.vehicles.deinit(allocator);
         self.ragdolls.deinit(allocator);
         self.grabs.deinit(allocator);
+        self.woken.deinit(allocator);
         self.system.setContactListener(null);
         self.system.destroy();
         var read = self.content();
@@ -1264,21 +1321,30 @@ pub const JoltWorld = struct {
         if (self.bodies.count() + self.static_meshes.count() >= max_bodies) return error.TooManyBodies;
         try jolt_trial.reserve(self, 2);
         self.removeStaticMesh(key);
+        const mesh = try jolt_ground_mesh.GroundMesh.build([3]f32, positions, indices, null);
+        defer mesh.release();
+        if (self.built_shapes.hold) |hold| try hold.keep(mesh.shape, .none);
+        try self.standMesh(key, entity, mesh, position, rotation, false);
+        self.broad_phase_ready = false;
+    }
+
+    /// `setStaticMesh` for a piece of the ground that stands only under what moves,
+    /// from a shape that is made already, on whatever thread: the body takes a
+    /// reference of its own, so `mesh` may go first. While somebody keeps such ground
+    /// (`setGroundHook`), what a query finds of it is that one's answer, and the piece
+    /// is a body for the step alone.
+    pub fn setGroundMesh(self: *JoltWorld, key: u64, entity: Entity, mesh: jolt_ground_mesh.GroundMesh, position: [3]f32, rotation: [4]f32) !void {
+        // Those come and go a few at a time: the step's own update of the tree takes
+        // them in, where a whole new tree is for a level that opened.
+        try self.standMesh(key, entity, mesh, position, rotation, true);
+    }
+
+    fn standMesh(self: *JoltWorld, key: u64, entity: Entity, mesh: jolt_ground_mesh.GroundMesh, position: [3]f32, rotation: [4]f32, piece: bool) !void {
+        try jolt_trial.reserve(self, 2);
+        self.removeStaticMesh(key);
+        if (self.bodies.count() + self.static_meshes.count() >= max_bodies) return error.TooManyBodies;
         try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
-
-        const shape = shape: {
-            const outside = Outside.enter(self.built_shapes.hold);
-            defer outside.leave();
-            const settings = try zphy.MeshShapeSettings.create(positions.ptr, @intCast(positions.len), @sizeOf([3]f32), indices);
-            defer settings.asShapeSettings().release();
-            settings.sanitize();
-            const made = try settings.asShapeSettings().createShape();
-            errdefer made.release();
-            if (self.built_shapes.hold) |hold| try hold.keep(made, .none);
-            break :shape made;
-        };
-        errdefer shape.release();
 
         const is_noted = jolt_trial.makeAgain(self, key);
         if (!is_noted) jolt_trial.makeRoom(self, 1);
@@ -1287,25 +1353,363 @@ pub const JoltWorld = struct {
         const body = try body_interface.createBody(.{
             .position = .{ position[0], position[1], position[2], 1 },
             .rotation = rotation,
-            .shape = shape,
+            .shape = mesh.shape,
             .motion_type = .static,
             .object_layer = ObjectLayer.pack(ObjectLayer.non_moving, 0),
             .user_data = entity,
+            .enhanced_internal_edge_removal = mesh.smooth,
         });
         const body_id = body.getId();
         body_interface.addBody(body_id, .dont_activate);
-        self.static_meshes.putAssumeCapacity(key, .{ .id = body_id, .body = body, .shape = shape });
-        self.body_to_entity.putAssumeCapacity(@backingInt(body_id), .{ .entity = entity, .body = body });
+        mesh.shape.addRef();
+        self.static_meshes.putAssumeCapacity(key, .{ .id = body_id, .body = body, .shape = mesh.shape, .piece = piece });
+        self.body_to_entity.putAssumeCapacity(@backingInt(body_id), .{ .entity = entity, .body = body, .piece = piece });
         if (!is_noted) jolt_trial.noteGround(self, key);
-        self.broad_phase_ready = false;
+    }
+
+    /// The shapes the pieces of ground stand on now, one for every body; the caller's.
+    pub fn pieceShapes(self: *const JoltWorld, allocator: std.mem.Allocator) error{OutOfMemory}![]*zphy.Shape {
+        var count: usize = 0;
+        var records = self.static_meshes.valueIterator();
+        while (records.next()) |record| count += @intFromBool(record.piece);
+        const shapes = try allocator.alloc(*zphy.Shape, count);
+        count = 0;
+        records = self.static_meshes.valueIterator();
+        while (records.next()) |record| if (record.piece) {
+            shapes[count] = record.shape;
+            count += 1;
+        };
+        return shapes;
+    }
+
+    /// The memory these bodies are in is about to be put back (`false`), or has been
+    /// (`true`): nobody else tells the shapes of the ground's pieces, outside of it, that the
+    /// bodies on them went or came.
+    pub fn tellPieceShapes(self: *const JoltWorld, came: bool) void {
+        var records = self.static_meshes.valueIterator();
+        while (records.next()) |record| if (record.piece) {
+            // The body's reference and the record's.
+            for (0..2) |_| if (came) record.shape.addRef() else record.shape.release();
+        };
+    }
+
+    /// Put the static mesh body `key` somewhere else, if there is one.
+    pub fn moveStaticMesh(self: *JoltWorld, key: u64, position: [3]f32, rotation: [4]f32) void {
+        const record = self.static_meshes.getPtr(key) orelse return;
+        const body_interface = self.system.getBodyInterfaceMut();
+        body_interface.setPosition(record.id, position, .dont_activate);
+        body_interface.setRotation(record.id, rotation, .dont_activate);
+    }
+
+    /// Have `hook` keep the ground that stands only under what moves: before a step it
+    /// has it stand there, and every query is put to it too (docs/PHYSICS.md →
+    /// "Streamed terrain chunks"). Null for nobody.
+    pub fn setGroundHook(self: *JoltWorld, hook: ?types.GroundHook) void {
+        const every = self.sweepsEvery();
+        self.ground_hook = hook;
+        if (self.sweepsEvery() != every) self.sweepBodies(!every);
+    }
+
+    fn lengthOf(vector: math.Vec) f32 {
+        return @sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+    }
+
+    fn dotOf(one: [3]f32, other: [3]f32) f32 {
+        return one[0] * other[0] + one[1] * other[1] + one[2] * other[2];
+    }
+
+    /// Whether a query leaves a body out: who keeps the ground answers for it, whether
+    /// it stands or not.
+    fn isPiece(self: *const JoltWorld, body_id: u32) bool {
+        if (self.ground_hook == null) return false;
+        const reference = self.body_to_entity.get(body_id) orelse return false;
+        return reference.piece;
+    }
+
+    /// Put `question` to that one. Answers what it finds nearer than `hit`, which the
+    /// bodies had, or that. Whether what is asked is standing changes nothing, and
+    /// nothing stands up for it, so it may come from inside a step.
+    fn askGround(self: *JoltWorld, question: *Question, hit: ?RaycastHit) ?RaycastHit {
+        const hook = self.ground_hook orelse return hit;
+        if (!question.makesSense()) return hit;
+        if (hit) |nearest| switch (question.kind) {
+            .ray => question.left = nearest.distance / question.length,
+            // They said it themselves.
+            .rays, .ball, .region => {},
+        };
+        hook.ask(hook.ctx, question);
+        return question.answer() orelse hit;
+    }
+
+    /// Ground is on the first collision layer.
+    fn seesGround(filter: types.QueryFilter) bool {
+        return filter.layer_mask & 1 != 0;
+    }
+
+    /// Whether anything that moves may touch the box within the next `dt`
+    /// seconds: a body by its bounds carried along by its own velocity, a
+    /// character by its capsule and the speed it is asked for. `margin` metres
+    /// to spare on every side, for what reaches past those (a wheel, a step
+    /// down).
+    pub fn movingNear(self: *JoltWorld, min: [3]f32, max: [3]f32, dt: f32, margin: f32) bool {
+        if (jolt_glue.JPC_ZG_System_MovingInBox(@ptrCast(self.system), BroadPhaseLayer.moving, &min, &max, dt, margin)) return true;
+        var characters = self.characters.valueIterator();
+        while (characters.next()) |record| {
+            const around = self.characterReach(record, dt);
+            var near = true;
+            for (0..3) |axis| {
+                if (around.max[axis] < min[axis] - margin or around.min[axis] > max[axis] + margin) near = false;
+            }
+            if (near) return true;
+        }
+        return false;
+    }
+
+    /// Where a character may be over the next `dt` seconds, whichever way it is up, at the
+    /// speed it has and the one it is asked for.
+    fn characterBox(self: *const JoltWorld, record: *const CharacterRecord, dt: f32) types.Box {
+        return boxAround(record, @splat(record.tuning.radius + record.tuning.height + self.characterWay(record, dt)));
+    }
+
+    /// What a character's next step of `dt` seconds may touch (`stepCharacter`): its
+    /// standing capsule wherever it goes, a step up and a step down.
+    fn characterReach(self: *const JoltWorld, record: *const CharacterRecord, dt: f32) types.Box {
+        const tuning = &record.tuning;
+        const way = self.characterWay(record, dt) + character_feel;
+        const along = tuning.height * 0.5 + tuning.step_height + way;
+        return boxAround(record, .{ tuning.radius + way, along, tuning.radius + way });
+    }
+
+    /// How far around itself a character's step looks, metres: Jolt's padding (0.02) and
+    /// predictive distance (0.1), and the stair it feels for ahead of it (0.15).
+    const character_feel: f32 = 0.3;
+
+    /// How far a character goes in `dt` seconds at the most.
+    fn characterWay(self: *const JoltWorld, record: *const CharacterRecord, dt: f32) f32 {
+        const velocity = record.character.getLinearVelocity();
+        const falls = lengthOf(self.gravity) * @max(1, @abs(record.tuning.gravity_scale)) * dt;
+        const speed = @abs(record.pending_vertical orelse 0) + falls + lengthOf(record.desired) + frameSpeed(record) + lengthOf(math.vec3(velocity[0], velocity[1], velocity[2]));
+        return speed * dt;
+    }
+
+    /// How fast a character's next step is carried along (`stepCharacter`): by the floor as
+    /// it moves now, which something may have knocked away since the last one.
+    fn frameSpeed(record: *const CharacterRecord) f32 {
+        const kept = lengthOf(record.frame);
+        if (record.character.getGroundState() != .on_ground) return kept;
+        record.character.updateGroundVelocity();
+        const floor = record.character.getGroundVelocity();
+        return @max(kept, lengthOf(math.vec3(floor[0], floor[1], floor[2])));
+    }
+
+    fn boxAround(record: *const CharacterRecord, reach: [3]f32) types.Box {
+        const position = record.character.getPosition();
+        var box: types.Box = undefined;
+        for (&box.min, &box.max, reach, 0..) |*low, *high, aside, axis| {
+            const at: f32 = @floatCast(position[axis]);
+            low.* = at - aside;
+            high.* = at + aside;
+        }
+        return box;
+    }
+
+    /// Append to `out` everything that is awake and moves, with where it is over the next
+    /// `dt` seconds: the characters in the order of their entities, then the bodies in that
+    /// of their numbers, what is driven among them.
+    pub fn movers(self: *JoltWorld, allocator: std.mem.Allocator, dt: f32, out: *std.ArrayList(types.Mover)) error{OutOfMemory}!void {
+        if (!self.sortCharacters()) return error.OutOfMemory;
+        try out.ensureUnusedCapacity(allocator, self.step_order.items.len + self.bodies.count());
+        for (self.step_order.items) |entity| {
+            const record = self.characters.getPtr(entity) orelse continue;
+            var mover: types.Mover = .{ .box = self.characterReach(record, dt), .who = entity, .character = true, .middle = footOf(record) };
+            for (mover.kept[0..3], record.character.getPosition()) |*lane, at| lane.* = @floatCast(at);
+            out.appendAssumeCapacity(mover);
+        }
+        const first = out.items.len;
+        while (true) {
+            const free = out.unusedCapacitySlice();
+            const count = jolt_glue.JPC_ZG_System_Movers(@ptrCast(self.system), dt, free.ptr, @intCast(free.len));
+            if (count <= free.len) {
+                out.items.len += count;
+                break;
+            }
+            try out.ensureUnusedCapacity(allocator, count);
+        }
+        // A wheel is no body: it feels for the ground from the chassis it is on.
+        var vehicles = self.vehicles.iterator();
+        while (vehicles.next()) |entry| {
+            const record = self.bodies.getPtr(entry.key_ptr.*) orelse continue;
+            const index = std.sort.binarySearch(types.Mover, out.items[first..], @as(u32, @backingInt(record.id)), byNumber) orelse continue;
+            const box = &out.items[first + index].box;
+            const reach = jolt_vehicles.reachOf(&entry.value_ptr.signature.desc);
+            const position = record.body.getPosition();
+            const velocity = record.body.getLinearVelocity();
+            for (&box.min, &box.max, 0..) |*low, *high, axis| {
+                const here: f32 = @floatCast(position[axis]);
+                const there = here + velocity[axis] * dt;
+                low.* = @min(low.*, @min(here, there) - reach);
+                high.* = @max(high.*, @max(here, there) + reach);
+            }
+        }
+    }
+
+    fn byNumber(number: u32, mover: types.Mover) std.math.Order {
+        return std.math.order(number, mover.who);
+    }
+
+    /// Have what is `held` of `held` stay as it is through the step (`true`), and have it
+    /// be so again after it (`false`).
+    fn holdMovers(self: *JoltWorld, held: []types.Mover, before: bool) void {
+        for (held) |*mover| {
+            if (!mover.held) continue;
+            if (mover.character) {
+                if (self.characters.getPtr(mover.who)) |record| record.held = before;
+            } else if (before) jolt_glue.JPC_ZG_Body_Hold(@ptrCast(self.system), mover) else jolt_glue.JPC_ZG_Body_PutBack(@ptrCast(self.system), mover);
+        }
+    }
+
+    /// **Nothing goes through the ground** (docs/PHYSICS.md → "Streamed terrain chunks").
+    /// Ground is a surface with one side: a light crate under somebody's feet is free of it as
+    /// soon as its middle is under, and so is somebody whose floor is knocked away. A body that
+    /// went in within the step goes along the ground instead (`slideAlong`). One that can't, or
+    /// that a joint holds in its place, is where it was before the step, on its way in no
+    /// longer, and so is somebody: for them it is the ball they stand on that must not go in
+    /// (`footOf`).
+    fn keepOut(self: *JoltWorld, moved: []types.Mover) void {
+        const hook = self.ground_hook orelse return;
+        for (moved) |*mover| {
+            if (mover.driven or mover.held) continue;
+            if (mover.character) {
+                const record = self.characters.getPtr(mover.who) orelse continue;
+                if (!self.layer_matrix.collide(record.layer, 0)) continue;
+                if (self.wentIn(hook, mover, mover.who, footOf(record)) == null) continue;
+                self.putCharacter(record, .{ mover.kept[0], mover.kept[1], mover.kept[2] });
+                continue;
+            }
+            const reference = self.body_to_entity.get(mover.who) orelse continue;
+            const record = self.bodies.getPtr(reference.entity) orelse continue;
+            // Every other collider that moves has its middle inside it. Triangles have no
+            // inside: a body of them falls through every mesh.
+            if (record.signature.is_trigger or record.signature.shape == .mesh) continue;
+            if (!self.layer_matrix.collide(ObjectLayer.userOf(record.signature.object_layer), 0)) continue;
+            var middle: [3]f32 = undefined;
+            for (&middle, record.body.getCenterOfMassPosition()) |*lane, at| lane.* = @floatCast(at);
+            const normal = self.wentIn(hook, mover, reference.entity, middle) orelse continue;
+            // Set aside, what turns about a hinge would be pulled in again by that in the next
+            // step, and never rest: the ground stops it where it is.
+            if (jolt_joints.holdsInPlace(self, reference.entity)) {
+                mover.kept[7..13].* = @splat(0);
+            } else {
+                if (self.slideAlong(reference.entity, record, mover.middle, middle, normal)) continue;
+                mover.kept[7..10].* = outOf(mover.kept[7..10].*, normal);
+            }
+            jolt_glue.JPC_ZG_Body_PutBack(@ptrCast(self.system), mover);
+        }
+    }
+
+    /// Have a body whose middle went from `before` into ground that faces along `normal` go
+    /// along it instead, a millimetre off it, and be on its way in no longer. Put back whole, a
+    /// crate half in the ground would stay there for good: what parts the two pushes it aside.
+    /// False where the ground or another body is in its way.
+    fn slideAlong(self: *JoltWorld, entity: Entity, record: *const BodyRecord, before: [3]f32, middle: [3]f32, normal: [3]f32) bool {
+        var way: [3]f32 = undefined;
+        for (&way, middle, before) |*lane, now, then| lane.* = now - then;
+        const along = outOf(way, normal);
+        var from: [3]f32 = undefined;
+        for (&from, before, normal) |*lane, then, outward| lane.* = then + ground_skin * outward;
+        const length = @sqrt(dotOf(along, along));
+        const blocked = self.raycastFiltered(math.vec3(from[0], from[1], from[2]), math.vec3(along[0], along[1], along[2]), length, .{ .ignore = &.{entity} });
+        if (blocked != null) return false;
+        var position = record.body.getPosition();
+        for (&position, middle, from, along) |*lane, now, start, aside| lane.* += start + aside - now;
+        self.system.getBodyInterfaceMut().setPosition(record.id, position, .dont_activate);
+        record.body.setLinearVelocity(outOf(record.body.getLinearVelocity(), normal));
+        return true;
+    }
+
+    /// `vector` without what of it goes into a surface that faces along `normal`.
+    fn outOf(vector: [3]f32, normal: [3]f32) [3]f32 {
+        const inward = @min(0, dotOf(vector, normal));
+        var rest = vector;
+        for (&rest, normal) |*lane, outward| lane.* -= inward * outward;
+        return rest;
+    }
+
+    /// Have what wakes from here on noted as it was (`true`), while somebody keeps such
+    /// ground, until the step is done (`false`).
+    fn noteWaking(self: *JoltWorld, on: bool) void {
+        if (self.ground_hook == null) return;
+        if (on) self.woken.clearRetainingCapacity();
+        self.system.setBodyActivationListener(if (on) @ptrCast(&self.wakes.listener) else null);
+    }
+
+    /// Whether the middle of the `mover` went into ground on its straight way to `middle`,
+    /// and which way that ground faces there. What comes out of ground did not, and none is
+    /// ground to what a joint ties to it.
+    fn wentIn(self: *const JoltWorld, hook: types.GroundHook, mover: *const types.Mover, entity: Entity, middle: [3]f32) ?[3]f32 {
+        var way: [3]f32 = undefined;
+        for (&way, middle, mover.middle) |*lane, now, before| lane.* = now - before;
+        const length = @sqrt(dotOf(way, way));
+        if (!(length > 0)) return null;
+        // A little more at either end: a middle that comes to lie on the surface is in it,
+        // and one that began there was not.
+        const more = ground_skin / length;
+        var line: types.Sweep = .{ .from = mover.middle };
+        for (&line.from, &line.along, way) |*from, *along, lane| {
+            from.* -= lane * more;
+            along.* = lane * (1 + 2 * more);
+        }
+        var question: Question = .of(.ray, line, length + 2 * ground_skin, .{});
+        question.growth = null;
+        if (!question.makesSense()) return null;
+        hook.ask(hook.ctx, &question);
+        const met = question.nearest orelse return null;
+        if (dotOf(way, met.hit.normal) >= 0 or jolt_joints.holdsApart(self, entity, met.entity)) return null;
+        return met.hit.normal;
+    }
+
+    /// The middle of the ball a character stands on, crouched or not: what touches a capsule
+    /// above that pushes it aside, never up, so with that in the ground it would be stuck there
+    /// to the waist.
+    fn footOf(record: *const CharacterRecord) [3]f32 {
+        const position = record.character.getPosition();
+        const tuning = &record.tuning;
+        const lower = @max(tuning.height * 0.5 - tuning.radius, (tuning.height - record.stature) * 0.5);
+        return .{ @floatCast(position[0]), @as(f32, @floatCast(position[1])) - lower, @floatCast(position[2]) };
+    }
+
+    /// Append to `out` where everything that moves by itself may be over the next
+    /// `dt` seconds: every dynamic body, asleep or not, and every character.
+    pub fn movingBoxes(self: *JoltWorld, allocator: std.mem.Allocator, dt: f32, out: *std.ArrayList(types.Box)) error{OutOfMemory}!void {
+        comptime std.debug.assert(@sizeOf(types.Box) == @sizeOf([6]f32) and @offsetOf(types.Box, "max") == @sizeOf([3]f32));
+        try out.ensureUnusedCapacity(allocator, self.bodies.count() + self.characters.count());
+        while (true) {
+            const free = out.unusedCapacitySlice();
+            const count = jolt_glue.JPC_ZG_System_MovingBoxes(@ptrCast(self.system), dt, @ptrCast(free.ptr), @intCast(free.len));
+            if (count <= free.len) {
+                out.items.len += count;
+                break;
+            }
+            try out.ensureUnusedCapacity(allocator, count);
+        }
+        try out.ensureUnusedCapacity(allocator, self.characters.count());
+        var characters = self.characters.valueIterator();
+        while (characters.next()) |record| out.appendAssumeCapacity(self.characterBox(record, dt));
+    }
+
+    /// Wake whatever sleeps in the box from `min` to `max`: a static body it may
+    /// have leant on is another one or gone, and nothing else tells it.
+    pub fn wakeIn(self: *JoltWorld, min: [3]f32, max: [3]f32) void {
+        jolt_glue.JPC_ZG_System_WakeInBox(@ptrCast(self.system), BroadPhaseLayer.moving, &min, &max);
     }
 
     /// Drop the static mesh body `key`, if there is one.
     pub fn removeStaticMesh(self: *JoltWorld, key: u64) void {
-        var gone = self.static_meshes.fetchRemove(key) orelse return;
+        const gone = self.static_meshes.fetchRemove(key) orelse return;
         const ref = self.body_to_entity.fetchRemove(@backingInt(gone.value.id)).?.value;
-        if (!jolt_trial.setGroundAside(self, key, gone.value, ref)) self.destroyStaticMesh(&gone.value);
-        self.broad_phase_ready = false;
+        if (!gone.value.piece) self.broad_phase_ready = false;
+        var record = gone.value;
+        if (!jolt_trial.setGroundAside(self, key, record, ref)) self.destroyStaticMesh(&record);
     }
 
     /// Make (or replace) the ground of `entity`: one static body of its height
@@ -1349,11 +1753,17 @@ pub const JoltWorld = struct {
         if (!self.height_fields.remove(entity)) return;
         jolt_trial.keep(self);
         self.removeStaticMesh(heightBodyKey(entity));
-        if (self.height_fields.count() == 0) self.sweepBodies(false);
+        if (!self.sweepsEvery()) self.sweepBodies(false);
     }
 
-    /// Every dynamic body swept along its step, or only those that ask for it:
-    /// the ground of a height map has no thickness for one to be found inside.
+    /// Whether every dynamic body is swept along its step, as `ccd` has it for one: the
+    /// ground of a height map or of a voxel world is a surface with no thickness, and a
+    /// small body that fell far would be over it one step and under it the next.
+    fn sweepsEvery(self: *const JoltWorld) bool {
+        return self.height_fields.count() > 0 or self.ground_hook != null;
+    }
+
+    /// Every dynamic body swept along its step, or only those that ask for it.
     fn sweepBodies(self: *JoltWorld, every: bool) void {
         var records = self.bodies.valueIterator();
         while (records.next()) |record| {
@@ -1690,9 +2100,7 @@ pub const JoltWorld = struct {
             settings.override_mass_properties = .calc_inertia;
             settings.mass_properties_override = .{ .mass = @max(rigid.mass, 0.001) };
             if (rigid.lock_rotation) settings.allowed_DOFs = translation_only;
-            // Ground of one triangle's thickness: a small body that fell far
-            // would be over it one step and under it the next.
-            if (rigid.ccd or self.height_fields.count() > 0) settings.motion_quality = .linear_cast;
+            if (rigid.ccd or self.sweepsEvery()) settings.motion_quality = .linear_cast;
         } else if (rigid.motion == .kinematic and collider.shape == .mesh) {
             // Nothing pushes a kinematic body, so its mass means nothing, but
             // Jolt insists on one and a triangle soup has none to work out.
@@ -1755,7 +2163,7 @@ pub const JoltWorld = struct {
             jolt_glue.JPC_ZG_Body_SetMass(@ptrCast(self.system), @backingInt(record.id), rigid.mass);
         }
         if (previous.ccd != rigid.ccd) {
-            jolt_glue.JPC_ZG_Body_SetMotionQuality(@ptrCast(self.system), @backingInt(record.id), rigid.ccd or self.height_fields.count() > 0);
+            jolt_glue.JPC_ZG_Body_SetMotionQuality(@ptrCast(self.system), @backingInt(record.id), rigid.ccd or self.sweepsEvery());
         }
         self.system.getBodyInterfaceMut().activate(record.id);
     }
@@ -2108,12 +2516,12 @@ pub const JoltWorld = struct {
     fn stepCharacters(self: *JoltWorld, dt: f32) void {
         if (self.sortCharacters()) {
             for (self.step_order.items) |entity| {
-                if (self.characters.getPtr(entity)) |record| self.stepCharacter(record, dt);
+                if (self.characters.getPtr(entity)) |record| if (!record.held) self.stepCharacter(record, dt);
             }
         } else {
             // No memory for the list: map order this frame rather than none.
             var entries = self.characters.valueIterator();
-            while (entries.next()) |record| self.stepCharacter(record, dt);
+            while (entries.next()) |record| if (!record.held) self.stepCharacter(record, dt);
         }
         self.separateCharacters();
     }
@@ -2164,6 +2572,7 @@ pub const JoltWorld = struct {
         const left = self.characters.getPtr(first) orelse return;
         const right = self.characters.getPtr(second) orelse return;
         if (!left.tuning.collide_characters or !right.tuning.collide_characters) return;
+        if (left.held or right.held) return;
         const here = left.character.getPosition();
         const there = right.character.getPosition();
         // Flat: two people standing on different floors do not push each other.
@@ -2391,13 +2800,14 @@ pub const JoltWorld = struct {
             var position = record.character.getPosition();
             position[1] += record.settle;
             record.settle = 0;
-            record.character.setPosition(position);
-            self.system.getBodyInterfaceMut().setPosition(
-                record.probe_id,
-                .{ position[0], position[1], position[2] },
-                .activate,
-            );
+            self.putCharacter(record, position);
         }
+    }
+
+    /// Have a character and its probe be somewhere else within a step.
+    fn putCharacter(self: *JoltWorld, record: *CharacterRecord, position: [3]zphy.Real) void {
+        record.character.setPosition(position);
+        self.system.getBodyInterfaceMut().setPosition(record.probe_id, position, .activate);
     }
 
     /// What a character is standing on: the entity and the surface normal, or
@@ -2525,6 +2935,11 @@ pub const JoltWorld = struct {
         if (dt <= 0) return;
         self.collisions.clearRetainingCapacity();
         self.contact_point_count = 0;
+        // The ground under whatever is about to move. What has none yet stays where it
+        // is, whatever pushes it.
+        const held: types.Held = if (self.ground_hook) |hook| hook.beforeStep(hook.ctx, dt) else .{};
+        if (held.everything) return;
+        self.holdMovers(held.movers, true);
         if (!self.broad_phase_ready) {
             self.system.optimizeBroadPhase();
             self.broad_phase_ready = true;
@@ -2532,6 +2947,7 @@ pub const JoltWorld = struct {
         // Characters first: they are solved by their own controller, and
         // moving their probes now means the broad phase below sees them where
         // they ended up, so a coin fires in the frame it was touched.
+        self.noteWaking(true);
         self.stepCharacters(dt);
         // Water pushes before the solver runs, so this step's velocities carry it.
         self.applyWater(dt);
@@ -2544,8 +2960,12 @@ pub const JoltWorld = struct {
         self.system.update(dt, .{ .collision_steps = steps }) catch |err| {
             log.err("physics step failed ({s})", .{@errorName(err)});
         };
+        self.noteWaking(false);
+        self.holdMovers(held.movers, false);
         // The floors have moved: a rider of one that went down follows it.
         self.settleCharacters();
+        self.keepOut(held.movers);
+        self.keepOut(self.woken.items);
         jolt_joints.afterStep(self, dt);
         jolt_ragdolls.afterStepGrabs(self, dt);
     }
@@ -3054,6 +3474,7 @@ pub const JoltWorld = struct {
             }
             const user_layer = ObjectLayer.userOf(object_layer);
             if ((self.filter.layer_mask & (@as(u32, 1) << @intCast(user_layer))) == 0) return false;
+            if (self.world.isPiece(body_id)) return false;
             if (self.filter.ignore.len != 0) {
                 if (self.world.body_to_entity.get(body_id)) |reference| {
                     for (self.filter.ignore) |skipped| {
@@ -3089,7 +3510,10 @@ pub const JoltWorld = struct {
     ) ?RaycastHit {
         const query_ctx = QueryContext{ .world = self, .filter = filter };
         var body_filter = QueryBodyFilter{ .ctx = &query_ctx };
-        return self.castRayFiltered(origin, direction, max_distance, .{ .body_filter = &body_filter.filter });
+        const hit = self.castRayFiltered(origin, direction, max_distance, .{ .body_filter = &body_filter.filter });
+        if (!seesGround(filter)) return hit;
+        var question: Question = .of(.ray, .ray(origin, direction, max_distance, 0), max_distance, filter);
+        return self.askGround(&question, hit);
     }
 
     /// Cast a ray and collect up to `out.len` hits sorted closest-first.
@@ -3104,7 +3528,7 @@ pub const JoltWorld = struct {
         if (out.len == 0) return 0;
         // The glue answers the closest 64 (body id breaks a tie); the hits are
         // then put in `closerHit` order, as Box2D's are, before the cap.
-        var raw_hits: [64]jolt_glue.QueryHit = undefined;
+        var raw_hits: [Question.Hits.most]jolt_glue.QueryHit = undefined;
         var query_ctx = QueryContext{ .world = self, .filter = filter };
         const origin3 = [3]f32{ origin[0], origin[1], origin[2] };
         const dir3 = [3]f32{ direction[0], direction[1], direction[2] };
@@ -3118,21 +3542,23 @@ pub const JoltWorld = struct {
             &raw_hits,
             raw_hits.len,
         );
-        var hits: [raw_hits.len]RaycastHit = undefined;
-        var written: usize = 0;
+        var hits: Question.Hits = .{};
         for (raw_hits[0..found]) |hit| {
             const reference = self.body_to_entity.get(hit.body_id) orelse continue;
-            hits[written] = .{
+            hits.add(.{
                 .entity = reference.entity,
                 .point = math.vec3(hit.point[0], hit.point[1], hit.point[2]),
                 .normal = math.vec3(hit.normal[0], hit.normal[1], hit.normal[2]),
                 .distance = hit.distance,
-            };
-            written += 1;
+            });
         }
-        std.mem.sort(RaycastHit, hits[0..written], {}, closerHit);
-        const kept = @min(written, out.len);
-        @memcpy(out[0..kept], hits[0..kept]);
+        if (seesGround(filter)) {
+            var question: Question = .of(.{ .rays = &hits }, .ray(origin, direction, max_distance, 0), max_distance, filter);
+            if (hits.count == hits.items.len) question.left = hits.items[hits.count - 1].distance / max_distance;
+            _ = self.askGround(&question, null);
+        }
+        const kept = @min(hits.count, out.len);
+        @memcpy(out[0..kept], hits.items[0..kept]);
         return kept;
     }
 
@@ -3149,7 +3575,9 @@ pub const JoltWorld = struct {
         const origin3 = [3]f32{ origin[0], origin[1], origin[2] };
         const dir3 = [3]f32{ direction[0], direction[1], direction[2] };
         var hit = jolt_glue.QueryHit{};
-        if (!jolt_glue.JPC_ZG_Query_SphereCast(
+        var left: f32 = Question.whole_way;
+        var nearest: ?RaycastHit = null;
+        if (jolt_glue.JPC_ZG_Query_SphereCast(
             @ptrCast(self.system),
             &origin3,
             radius,
@@ -3158,14 +3586,20 @@ pub const JoltWorld = struct {
             QueryContext.accept,
             &query_ctx,
             &hit,
-        )) return null;
-        const reference = self.body_to_entity.get(hit.body_id) orelse return null;
-        return .{
-            .entity = reference.entity,
-            .point = math.vec3(hit.point[0], hit.point[1], hit.point[2]),
-            .normal = math.vec3(hit.normal[0], hit.normal[1], hit.normal[2]),
-            .distance = hit.distance,
-        };
+            &left,
+        )) {
+            const reference = self.body_to_entity.get(hit.body_id) orelse return null;
+            nearest = .{
+                .entity = reference.entity,
+                .point = math.vec3(hit.point[0], hit.point[1], hit.point[2]),
+                .normal = math.vec3(hit.normal[0], hit.normal[1], hit.normal[2]),
+                .distance = hit.distance,
+            };
+        }
+        if (!seesGround(filter)) return nearest;
+        var question: Question = .of(.ball, .ray(origin, direction, max_distance, radius), max_distance, filter);
+        question.left = left;
+        return self.askGround(&question, nearest);
     }
 
     /// Collect all unique entities overlapping a sphere at `center` with `radius`, sorted by entity id.
@@ -3189,7 +3623,7 @@ pub const JoltWorld = struct {
             &raw_ids,
             raw_ids.len,
         );
-        return self.resolveUniqueEntities(raw_ids[0..found], out);
+        return self.withGround(.around(center, radius), null, filter, self.resolveUniqueEntities(raw_ids[0..found], out), out);
     }
 
     /// Collect all unique entities overlapping an oriented box, sorted by entity id.
@@ -3217,7 +3651,20 @@ pub const JoltWorld = struct {
             &raw_ids,
             raw_ids.len,
         );
-        return self.resolveUniqueEntities(raw_ids[0..found], out);
+        // However it is turned, the box is inside this sphere; a side has at least a
+        // millimetre.
+        const around = types.Sweep.around(center, lengthOf(half_extents) + 0.002);
+        return self.withGround(around, .{ .half = half3, .turn = rot4 }, filter, self.resolveUniqueEntities(raw_ids[0..found], out), out);
+    }
+
+    /// The `count` entities found in a region, with those whose ground reaches into it.
+    fn withGround(self: *JoltWorld, sweep: types.Sweep, box: ?ground_question.TurnedBox, filter: types.QueryFilter, count: usize, out: []Entity) usize {
+        if (self.ground_hook == null or !seesGround(filter)) return count;
+        var region = Question.Region{ .box = box, .found = out, .count = count };
+        var question: Question = .of(.{ .region = &region }, sweep, 0, filter);
+        _ = self.askGround(&question, null);
+        std.mem.sort(Entity, out[0..region.count], {}, std.sort.asc(Entity));
+        return region.count;
     }
 
     /// How many bodies one overlap considers: the glue answers the lowest
@@ -3245,9 +3692,14 @@ pub const JoltWorld = struct {
         const delta = to - from;
         const length = @sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
         if (length < line_tolerance) return false;
-        var filter = LineOfSightFilter{ .first = first, .second = second };
-        const hit = self.castRayFiltered(from, delta, length, .{ .body_filter = &filter.filter }) orelse return false;
-        return hit.distance < length - line_tolerance;
+        var filter = LineOfSightFilter{ .world = self, .first = first, .second = second };
+        const hit = self.castRayFiltered(from, delta, length, .{ .body_filter = &filter.filter });
+        if (hit) |nearest| if (nearest.distance < length - line_tolerance) return true;
+        var question: Question = .of(.ray, .ray(from, delta, length, 0), length, .{ .ignore = &.{ first, second } });
+        // What grows shuts out no sound.
+        question.growth = null;
+        const nearest = self.askGround(&question, hit) orelse return false;
+        return nearest.distance < length - line_tolerance;
     }
 
     /// How close to either end of a line of sight a hit may be and not count.
@@ -3259,9 +3711,14 @@ pub const JoltWorld = struct {
         const delta = to - from;
         const length = @sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
         if (!(length > 1e-6)) return null;
-        var filter = StaticSightFilter{ .ignore_ptr = options.ignore.ptr, .ignore_len = options.ignore.len, .min_width = options.min_width };
-        const hit = self.castRayFiltered(from, delta, length, .{ .body_filter = &filter.filter }) orelse return null;
-        return std.math.clamp(hit.distance / length, 0, 1);
+        var filter = StaticSightFilter{ .world = self, .ignore_ptr = options.ignore.ptr, .ignore_len = options.ignore.len, .min_width = options.min_width };
+        const hit = self.castRayFiltered(from, delta, length, .{ .body_filter = &filter.filter });
+        var question: Question = .of(.ray, .ray(from, delta, length, 0), length, .{ .ignore = options.ignore });
+        // What grows is one body for many things: a trunk is looked past, the rock
+        // beside it is not.
+        question.growth = @max(options.min_width, 0);
+        const nearest = self.askGround(&question, hit) orelse return null;
+        return std.math.clamp(nearest.distance / length, 0, 1);
     }
 
     /// `raycast` that never hits a character (or a character's probe) or a trigger.
@@ -3651,32 +4108,6 @@ const Outside = struct {
     }
 };
 
-/// **Keep the lowest entities** (docs/PHYSICS.md → "Queries"): add `entity`
-/// to the `count` already kept in `out` unless it is there; once `out` is full
-/// it takes the place of the highest one kept when it is lower. A full answer
-/// is then the lowest entities that overlap, whatever order the engine found
-/// them in. `out` is not empty.
-fn keepLowest(out: []Entity, count: usize, entity: Entity) usize {
-    var highest: usize = 0;
-    for (out[0..count], 0..) |kept, index| {
-        if (kept == entity) return count;
-        if (kept > out[highest]) highest = index;
-    }
-    if (count < out.len) {
-        out[count] = entity;
-        return count + 1;
-    }
-    if (entity < out[highest]) out[highest] = entity;
-    return count;
-}
-
-/// Closest first, the lower entity first at the same distance: the order a
-/// `raycastAll` answer is in, and which hits it keeps when there are more.
-fn closerHit(_: void, lhs: RaycastHit, rhs: RaycastHit) bool {
-    if (lhs.distance != rhs.distance) return lhs.distance < rhs.distance;
-    return lhs.entity < rhs.entity;
-}
-
 fn makeShapeScaled(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Collider, scale: [3]f32) !*zphy.Shape {
     const settings = try makeSettings(meshes, built, collider);
     defer settings.release();
@@ -3856,6 +4287,10 @@ fn makeCharacterShape(body: CharacterBody, stature: f32) !*zphy.Shape {
 
 /// Jolt rejects degenerate shapes, so every dimension is clamped to this.
 const min_extent: f32 = 0.001;
+
+/// What lies as near to the surface of the ground as this lies on it, in metres
+/// (`JoltWorld.keepOut`).
+const ground_skin: f32 = 0.001;
 
 /// Where the Jolt body sits: the entity's position plus the collider offset
 /// rotated into world space, and — for a plane — half its thickness lower, so

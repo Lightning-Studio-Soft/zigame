@@ -55,6 +55,8 @@ const log = @import("../util/log.zig").scoped(.physics);
 /// engine ran. A 2D contact reports `point`/`normal` with z = 0.
 pub const CollisionEvent = types.CollisionEvent;
 pub const RaycastHit = types.RaycastHit;
+const keepLowest = types.keepLowest;
+const closerHit = types.closerHit;
 
 /// Gravity for a 2D world, m/s², Y up as in 3D.
 pub const default_gravity = math.vec3(0, -9.81, 0);
@@ -2725,32 +2727,6 @@ fn rotateNormal(angle: f32, normal: math.Vec) [2]f32 {
     const cosine = @cos(angle);
     const sine = @sin(angle);
     return .{ normal[0] * cosine - normal[1] * sine, normal[0] * sine + normal[1] * cosine };
-}
-
-/// **Keep the lowest entities** (docs/PHYSICS.md → "Queries"): add `entity`
-/// to the `count` already kept in `out` unless it is there; once `out` is full
-/// it takes the place of the highest one kept when it is lower. A full answer
-/// is then the lowest entities that overlap, whatever order the engine found
-/// them in. `out` is not empty.
-fn keepLowest(out: []Entity, count: usize, entity: Entity) usize {
-    var highest: usize = 0;
-    for (out[0..count], 0..) |kept, index| {
-        if (kept == entity) return count;
-        if (kept > out[highest]) highest = index;
-    }
-    if (count < out.len) {
-        out[count] = entity;
-        return count + 1;
-    }
-    if (entity < out[highest]) out[highest] = entity;
-    return count;
-}
-
-/// Closest first, the lower entity first at the same distance: the order a
-/// `raycastAll` answer is in, and which hits it keeps when there are more.
-fn closerHit(_: void, lhs: RaycastHit, rhs: RaycastHit) bool {
-    if (lhs.distance != rhs.distance) return lhs.distance < rhs.distance;
-    return lhs.entity < rhs.entity;
 }
 
 /// The rotation about z a quaternion carries, which is all a 2D world can keep.

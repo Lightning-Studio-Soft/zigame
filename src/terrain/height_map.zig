@@ -50,7 +50,12 @@ pub const Scale = struct {
 
     /// Metres between two neighbouring samples.
     pub fn step(self: Scale, map: *const HeightMap) f32 {
-        return self.size / @as(f32, @floatFromInt(map.quads()));
+        return self.stepOf(map.quads());
+    }
+
+    /// The same of any map `quads` quads a side.
+    pub fn stepOf(self: Scale, quads: u32) f32 {
+        return self.size / @as(f32, @floatFromInt(quads));
     }
 
     /// Metres of one step of a sample.
@@ -58,6 +63,17 @@ pub const Scale = struct {
         return self.height / 65535.0;
     }
 };
+
+/// How many times its own size a terrain's transform makes it along x, y and z, held
+/// to what the physics can use: what its ground and what grows on it are scaled by.
+pub fn stretchOf(scale: [3]f32) [3]f32 {
+    var stretch: [3]f32 = undefined;
+    for (&stretch, scale) |*axis, lane| {
+        const given = @abs(lane);
+        axis.* = if (std.math.isFinite(given)) std.math.clamp(given, 1.0e-3, 1.0e4) else 1;
+    }
+    return stretch;
+}
 
 /// The hidden component the renderer finds a terrain's map by. The Session's
 /// side table (`ops/height_terrain_ops.zig`) owns the map and keeps this right;

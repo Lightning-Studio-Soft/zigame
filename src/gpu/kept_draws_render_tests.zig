@@ -21,6 +21,7 @@ const WorldSnapshot = @import("../ecs/world_snapshot.zig").WorldSnapshot;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const fixtures = @import("../assets/fixtures.zig");
@@ -28,7 +29,6 @@ const toon_fixtures = @import("../assets/toon_fixtures.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const limb_ik = @import("../animation/limb_ik.zig");
 const dense_models = @import("../harness/dense_models.zig");
-const rendering_settings = @import("../project/rendering_settings.zig");
 const moved_panes = @import("moved_panes.zig");
 
 const allocator = std.testing.allocator;
@@ -83,15 +83,23 @@ pub const Pair = struct {
     targets: [2]world_renderer.ColorTarget,
     view: EntityCamera = .lookingAt(.{ 0, 5, 14, 1 }, .{ 0, 1, 0, 1 }),
     time: f32 = 0,
+    /// What the project asks of both: with a `resolution` the picture is drawn
+    /// smaller, or rebuilt over time from what moved by itself.
+    settings: rendering_settings.Settings = .{},
     /// The last frame's picture.
     last: []u8,
     way: Way,
     /// A GPU error comes before each renderer's next frames, and drops the
     /// first thing they submit (`gpu_errors.zig`).
     fails: bool = false,
-    /// What the project asks of both: with a `resolution` the picture is drawn
-    /// smaller, or rebuilt over time from what moved by itself.
-    settings: rendering_settings.Settings = .{},
+    /// The large pictures have levels that come and go (`stream`). Every frame
+    /// is one of a film then, which waits for the levels it shows.
+    streams: bool = false,
+    /// The next frame is a window's: it draws what its disk brought by now, and
+    /// only what each asks for is held to the other.
+    hasty: bool = false,
+    /// The next frame is a picture somebody asks for, of its moment alone.
+    asked: bool = false,
 
     pub fn create(way: Way) !*Pair {
         const device = try headless.sharedDevice();
@@ -135,6 +143,16 @@ pub const Pair = struct {
         allocator.destroy(self);
     }
 
+    /// Large pictures have the levels they show from now on, within `megabytes`.
+    pub fn stream(self: *Pair, megabytes: u32) void {
+        self.streams = true;
+        for (&self.renderers) |*renderer| {
+            renderer.assets.clear();
+            renderer.assets.setTextures(.cook);
+        }
+        self.settings.textures = .{ .budget_mb = megabytes };
+    }
+
     fn root(self: *const Pair) []const u8 {
         return self.root_buffer[0..self.root_len];
     }
@@ -170,6 +188,12 @@ pub const Pair = struct {
         var pictures: [2][]u8 = undefined;
         for (&self.renderers, &self.targets, &pictures) |*renderer, *target, *picture| {
             if (self.fails) gpu_errors.report("validation", "one a test makes");
+            // The light has to be the same for both, not right: a few rounds do.
+            renderer.bounced.rounds = 3;
+            if (self.streams) {
+                renderer.readback = !self.hasty;
+                renderer.film = !self.asked;
+            }
             try renderer.renderWithSettings(&self.world, self.view.camera(), target, self.time, self.settings);
             picture.* = try headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, target);
         }
@@ -182,17 +206,59 @@ pub const Pair = struct {
         try expect(self.renderers[0].kept.ready or self.renderers[0].kept.patient);
         try expect(self.way == .shadows or !self.renderers[1].kept.ready);
         try expectSameDraws(&self.renderers[0], &self.renderers[1]);
+        try expectSameMarks(&self.renderers[0], &self.renderers[1]);
         try expectSameMotion(&self.renderers[0], &self.renderers[1]);
         var counted = self.renderers[0].frameStats();
         // All but what the GPU left out of it.
         counted.hidden = .{};
+        if (self.streams) {
+            // And how far ahead of what is shown the disk got.
+            counted.texture_bytes = self.renderers[1].frameStats().texture_bytes;
+            counted.textures = self.renderers[1].frameStats().textures;
+            try self.expectAsked();
+            if (self.hasty or self.isShort()) return changed;
+        }
         try std.testing.expectEqualDeep(self.renderers[1].frameStats(), counted);
         try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[1]);
         return changed;
     }
 
+    /// Where there is no room for all that is shown, which of it goes without
+    /// hangs on what was there before.
+    fn isShort(self: *const Pair) bool {
+        for (&self.renderers) |*renderer| if (renderer.assets.stream) |levels| if (levels.numbers().short > 0) return true;
+        return false;
+    }
+
+    /// Of no picture that is shown the stream has less from the kept draws than
+    /// all of them would ask for, but for what they are late
+    /// (`world_textures.askInTurn`). What one asked for as the eye came nearer
+    /// need not be asked again in the next frame: the stream goes by it for a
+    /// while (`texture_stream.patience`).
+    fn expectAsked(self: *Pair) !void {
+        const every = self.renderers[1].assets.stream orelse return;
+        const kept_ones = self.renderers[0].assets.stream orelse return error.NothingStreamed;
+        if (!every.asking or !kept_ones.asking) return;
+        // By what it is read as: one file can be a colour here and a height there.
+        for (self.renderers[1].assets.textureMaps(), self.renderers[0].assets.textureMaps()) |all, held| {
+            var entries = all.iterator();
+            while (entries.next()) |entry| {
+                const record = (entry.value_ptr.* orelse continue).stream orelse continue;
+                const wanted = record.needed();
+                if (wanted.cover == 0) continue;
+                const same = (held.get(entry.key_ptr.*) orelse return error.NotLoaded) orelse return error.NotLoaded;
+                const heard = same.stream orelse return error.NotStreamed;
+                const asked = heard.needed();
+                const goes_by = kept_ones.items.items[heard.index].need;
+                if (asked.cover > 0 and @min(asked.level, @as(f32, @floatFromInt(goes_by))) <= wanted.level + 0.45) continue;
+                std.debug.print("\n[kept draws] of {s} kept draws ask for level {d:.3} with {d:.4} of the picture, and the stream goes by {d}; all of them ask for {d:.3} with {d:.4}\n", .{ record.key, asked.level, asked.cover, goes_by, wanted.level, wanted.cover });
+                return error.AsksForLess;
+            }
+        }
+    }
+
     /// Two frames nothing changes between: the second makes and moves nothing.
-    fn settle(self: *Pair) !void {
+    pub fn settle(self: *Pair) !void {
         _ = try self.frame("settling");
         const made = self.kept().kept.made;
         const moved = self.kept().kept.moved;
@@ -211,7 +277,7 @@ pub const Pair = struct {
         return entity;
     }
 
-    fn wear(self: *Pair, entity: Entity, material: components.MaterialComponent) !void {
+    pub fn wear(self: *Pair, entity: Entity, material: components.MaterialComponent) !void {
         try self.world.setComponent(entity, components.MaterialComponent, material);
     }
 
@@ -219,7 +285,7 @@ pub const Pair = struct {
         return self.world.getComponentMut(entity, components.MeshRenderer).?;
     }
 
-    fn at(self: *Pair, entity: Entity) *Transform {
+    pub fn at(self: *Pair, entity: Entity) *Transform {
         return self.world.getComponentMut(entity, Transform).?;
     }
 };
@@ -268,6 +334,18 @@ fn expectSameDraws(kept: *const WorldRenderer, plain: *const WorldRenderer) !voi
             try std.testing.expectEqualSlices(u8, std.mem.asBytes(&one), std.mem.asBytes(&same));
         }
     }
+}
+
+/// The decals of both have to know the same meshes, each where it is and whose.
+fn expectSameMarks(kept: *const WorldRenderer, plain: *const WorldRenderer) !void {
+    var sums = [2]u64{ 0, 0 };
+    for ([_]*const WorldRenderer{ kept, plain }, &sums) |renderer, *sum| for (renderer.decal_marks.list.items) |mark| {
+        var hash = std.hash.Wyhash.init(mark.receiver);
+        hash.update(std.mem.asBytes(&renderer.decal_marks.instanceOf(&renderer.kept.table, mark).modelMatrix()));
+        sum.* +%= hash.final();
+    };
+    try expectEqual(plain.decal_marks.list.items.len, kept.decal_marks.list.items.len);
+    try expectEqual(sums[1], sums[0]);
 }
 
 /// The same things moved by themselves, from the same places to the same places,
@@ -326,7 +404,7 @@ pub fn writeFiles(pair: *Pair) !void {
 }
 
 /// Something of everything a draw can be, close enough together to be seen.
-const Stage = struct {
+pub const Stage = struct {
     sun: Entity,
     floor: Entity,
     crate: Entity,
@@ -348,7 +426,7 @@ const Stage = struct {
     wall: Entity,
     behind: Entity,
 
-    fn build(pair: *Pair) !Stage {
+    pub fn build(pair: *Pair) !Stage {
         try writeFiles(pair);
         const world = &pair.world;
         var stage: Stage = undefined;
@@ -403,14 +481,14 @@ const Stage = struct {
 };
 
 /// One thing a kept draw is made from, changed.
-const Change = struct {
+pub const Change = struct {
     name: []const u8,
     make: *const fn (pair: *Pair, stage: *Stage) anyerror!void,
     /// False for what a picture does not show at once.
     shows: bool = true,
 };
 
-fn expectEach(changes: []const Change, way: Way) !void {
+pub fn expectEach(changes: []const Change, way: Way) !void {
     const pair = try Pair.create(way);
     defer pair.destroy();
     var stage = try Stage.build(pair);
@@ -612,6 +690,158 @@ test "kept draws: and so it is when the GPU lays the draws out" {
 
 test "kept draws: and so it is when what others hide is left out" {
     try expectEach(&world_changes, .hiding);
+}
+
+const surface_changes = [_]Change{
+    .{ .name = "snow on a crate", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.crate, components.SurfaceWear, .{ .snow = 1 });
+        }
+    }.make },
+    .{ .name = "less of it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.crate, components.SurfaceWear).?.snow = 0.4;
+        }
+    }.make },
+    .{ .name = "dirt that goes with it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.crate, components.SurfaceWear, .{ .dirt = 0.6, .patch_size = 0.4, .moves = true });
+        }
+    }.make },
+    .{ .name = "the crate moved, its dirt with it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).* = Transform.ident.withRotation(math.vec3_up, 0.7).translate(.{ -3, 1, 4.5, 0 });
+        }
+    }.make },
+    .{ .name = "clean again", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.crate, components.SurfaceWear);
+        }
+    }.make },
+    .{ .name = "what wears its parent, which has no mesh", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.arm, components.SurfaceWear, .{ .snow = 1, .patch_size = 0.3 });
+        }
+    }.make },
+    .{ .name = "another parent, where the first is", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const other = try pair.world.createEntity();
+            try pair.world.setComponent(other, Transform, pair.at(stage.arm).*);
+            try pair.world.setParent(stage.hand, other);
+        }
+    }.make },
+    .{ .name = "the first parent again", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setParent(stage.hand, stage.arm);
+        }
+    }.make },
+    .{ .name = "a parent that gets a mesh, and wears it alone", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            var renderer = components.MeshRenderer{};
+            renderer.setMesh("cube");
+            renderer.setMaterial("blue");
+            try pair.world.setComponent(stage.arm, components.MeshRenderer, renderer);
+        }
+    }.make },
+    .{ .name = "that mesh taken off", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.arm, components.MeshRenderer);
+        }
+    }.make },
+    .{ .name = "wear of its own over its parent's", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.hand, components.SurfaceWear, .{ .moss = 1, .patch_size = 0.3 });
+        }
+    }.make },
+    .{ .name = "its own gone, its parent's there", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.hand, components.SurfaceWear);
+        }
+    }.make },
+    .{
+        .name = "a parent that is no more",
+        .make = struct {
+            fn make(pair: *Pair, stage: *Stage) !void {
+                // It is a root then, and stays where it was.
+                const place = pair.at(stage.arm).position;
+                pair.world.destroyEntity(stage.arm);
+                pair.at(stage.hand).position += place * math.Vec{ 1, 1, 1, 0 };
+            }
+        }.make,
+    },
+    .{ .name = "a surface with depth", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            var deep = components.MaterialComponent{ .base_color = .{ 0.7, 0.6, 0.5, 1 }, .depth = 0.15, .uv_scale = .{ 2, 2, 0, 0 } };
+            deep.setHeightTexture("assets/tiles.png");
+            try pair.wear(stage.crate, deep);
+        }
+    }.make },
+    .{ .name = "not as deep", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.crate, components.MaterialComponent).?.depth = 0.05;
+        }
+    }.make },
+    .{ .name = "cut out by its maps", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const deep = pair.world.getComponentMut(stage.crate, components.MaterialComponent).?;
+            deep.depth = 0.3;
+            deep.depth_cut = true;
+        }
+    }.make },
+    .{ .name = "dust in its joints", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.crate, components.SurfaceWear, .{ .dust = 0.8, .wetness = 0.3 });
+        }
+    }.make },
+    .{ .name = "maps laid out in the world", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            var laid = components.MaterialComponent{ .mapping = .world, .uv_scale = .{ 0.9, 0.9, 0, 0 } };
+            laid.setBaseColorTexture("assets/tiles.png");
+            try pair.wear(stage.crate, laid);
+        }
+    }.make },
+    .{ .name = "and then on the thing", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.crate, components.MaterialComponent).?.mapping = .object;
+        }
+    }.make },
+    .{ .name = "which goes, its maps with it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).position[0] += 0.35;
+        }
+    }.make },
+    .{
+        .name = "the world's origin elsewhere",
+        .make = struct {
+            fn make(pair: *Pair, stage: *Stage) !void {
+                const crate = pair.world.getComponentMut(stage.crate, components.MaterialComponent).?;
+                crate.mapping = .world;
+                crate.uv_scale = .{ 0.71, 0.71, 0, 0 };
+                _ = try pair.frame("maps laid out in the world again");
+                // Nothing moved for it: what is laid out by it does all the same.
+                const origin = try pair.world.createEntity();
+                try pair.world.setComponent(origin, components.FloatingOrigin, .{ .focus = stage.crate, .cell = 1, .origin_x = 3, .origin_y = 1, .origin_z = 2 });
+            }
+        }.make,
+    },
+    .{ .name = "nothing about it but what it is made of", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.crate, components.SurfaceWear);
+            pair.world.removeComponent(stage.crate, components.MaterialComponent);
+        }
+    }.make },
+};
+
+test "kept draws: what lies on a surface and what it is laid out by are heard of, whoever has them" {
+    try expectEach(&surface_changes, .here);
+}
+
+test "kept draws: and so when the draws of such surfaces are laid out by the GPU" {
+    try expectEach(&surface_changes, .gpu);
+}
+
+test "kept draws: and so when what such surfaces hide is left out" {
+    try expectEach(&surface_changes, .hiding);
 }
 
 const look_changes = [_]Change{
@@ -1081,6 +1311,47 @@ const air_changes = [_]Change{
     }.make },
 };
 
+const light_changes = [_]Change{
+    .{ .name = "an environment, and a box whose own shader asks what light there is", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try turnLight(pair, .off);
+            try pair.write("assets/shaders/lit.wgsl", "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), 1.0); }\n");
+            var lit = components.MaterialComponent{};
+            lit.setShader("assets/shaders/lit.wgsl");
+            try pair.wear(stage.crate, lit);
+        }
+    }.make },
+    .{ .name = "the light that bounces turned on", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            try turnLight(pair, .low);
+        }
+    }.make },
+    .{ .name = "a box repainted in it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.renderer_of(stage.tiled).setMaterial("gold");
+        }
+    }.make },
+    .{ .name = "fog, the full sky and contact shadows in it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            const environment = environmentOf(pair);
+            environment.air = true;
+            environment.air_density = 0.12;
+            environment.sky = .atmosphere;
+            environment.atmosphere_model = .full;
+            environment.time_of_day = 9;
+            environment.contact_shadows = 0.4;
+        }
+    }.make },
+    .{ .name = "and turned off again", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            try turnLight(pair, .off);
+        }
+    }.make },
+};
+
 test "kept draws: fog and the full sky come and go, and the picture is the one collected anew" {
     try expectEach(&air_changes, .here);
 }
@@ -1117,6 +1388,19 @@ test "kept draws: a frame that is measured is the same picture, and keeps as muc
         try expectEqual(moved, kept.kept.moved);
         try pair.settle();
     }
+}
+
+/// `Environment.bounced_light`. While it is on, each picture is taken as a
+/// screenshot is: what the light has learned hangs on no clock.
+fn turnLight(pair: *Pair, wanted: components.EnvironmentBouncedLight) !void {
+    const world = &pair.world;
+    if (world.entitiesWith(components.Environment).len == 0) try world.setComponent(try world.createNamedEntity("Sky"), components.Environment, .{});
+    world.getComponentMut(world.entitiesWith(components.Environment)[0], components.Environment).?.bounced_light = wanted;
+    for (&pair.renderers) |*renderer| renderer.readback = wanted != .off;
+}
+
+test "kept draws: a shader of a person's own is built for the light the frame has" {
+    for (Way.all) |way| try expectEach(&light_changes, way);
 }
 
 /// Every part that reads what another one leaves behind: the air and the full
@@ -1269,6 +1553,42 @@ test "kept draws: only what changed is made or moved" {
     try expectEqual(made + 1, kept.made);
 }
 
+test "kept draws: a surface with depth, wear or a layout of its own is kept like any other" {
+    const pair = try Pair.create(.here);
+    defer pair.destroy();
+    const stage = try Stage.build(pair);
+    // Snow where it lies in the world, dirt that goes with what is under it, a
+    // height map, and maps laid out in the world and on the thing.
+    try pair.world.setComponent(stage.crate, components.SurfaceWear, .{ .snow = 1 });
+    try pair.world.setComponent(stage.arm, components.SurfaceWear, .{ .dirt = 0.7, .moves = true });
+    var deep = components.MaterialComponent{ .depth = 0.1 };
+    deep.setHeightTexture("assets/tiles.png");
+    try pair.wear(stage.tiled, deep);
+    var laid = components.MaterialComponent{ .mapping = .world };
+    laid.setBaseColorTexture("assets/tiles.png");
+    try pair.wear(stage.filed, laid);
+    laid.mapping = .object;
+    try pair.wear(stage.stepped, laid);
+    try pair.settle();
+    const kept = &pair.kept().kept;
+    for ([_]Entity{ stage.crate, stage.hand, stage.tiled, stage.filed, stage.stepped }) |entity| try expectEqual(.kept, kept.table.stateOf(entity).kind);
+    // Where it stands is not in the numbers of the first, the third and the
+    // fourth: they are only moved.
+    var made = kept.made;
+    const moved = kept.moved;
+    for ([_]Entity{ stage.crate, stage.tiled, stage.filed }) |entity| pair.at(entity).position[1] += 0.3;
+    try expect(try pair.frame("what is laid out in the world moved"));
+    try expectEqual(made, kept.made);
+    try expectEqual(moved + 3, kept.moved);
+    // It is in those of the others.
+    for ([_]Entity{ stage.arm, stage.stepped }) |entity| {
+        pair.at(entity).position[1] += 0.3;
+        try expect(try pair.frame("what its maps go with moved"));
+        made += 1;
+        try expectEqual(made, kept.made);
+    }
+}
+
 // ─── Flights ────────────────────────────────────────────────────────────────
 
 /// A camera's way through the stage and what lies around it.
@@ -1305,6 +1625,7 @@ fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.
     try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
     if (post) |settings| try pair.world.setComponent(eye, components.PostProcess, settings);
     var most_hidden: u64 = 0;
+    var turned: usize = 0;
     for (0..frames) |step| {
         pair.view = alongTheWay(step, frames);
         pair.time += 1.0 / 60.0;
@@ -1322,10 +1643,15 @@ fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.
                     _ = sown.swapRemove(place);
                     try sow(pair, 1, random, &sown);
                 },
-                10 => try pair.world.setParent(entity, stage.arm),
+                // An arm holds so many and no more.
+                10 => pair.world.setParent(entity, stage.arm) catch |err| if (err != error.TooManyChildren) return err,
                 11 => try pair.world.setComponent(entity, components.HitFlash, .{ .strength = 0.3 }),
                 else => unreachable,
             }
+        }
+        if (random.uintLessThan(u8, 8) == 0) {
+            try turnLight(pair, if (turned % 2 == 0) .low else .off);
+            turned += 1;
         }
         pair.at(stage.arm).* = Transform.ident.withRotation(math.vec3_up, pair.time * 2).translate(.{ 3, 1, 4, 0 });
         for (pair.world.entitiesWith(components.HitFlash)) |entity| pair.world.getComponentMut(entity, components.HitFlash).?.tick(1.0 / 60.0);
@@ -1333,8 +1659,10 @@ fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.
         _ = try pair.frame(try std.fmt.bufPrint(&name, "frame {d} of a flight", .{step}));
         if (way == .hiding) most_hidden = @max(most_hidden, pair.hidden().instances);
     }
-    // It was kept, not made again: far fewer than every entity every frame.
-    try expect(pair.kept().kept.made < pair.world.entitiesWith(components.MeshRenderer).len * 3);
+    // It was kept, not made again but for another light: far fewer than every
+    // entity every frame.
+    try expect(turned > 0 and turned < frames / 2);
+    try expect(pair.kept().kept.made < pair.world.entitiesWith(components.MeshRenderer).len * (3 + turned));
     if (way != .here) try expect(pair.kept().kept.gather != null);
     if (way == .hiding) try expect(most_hidden > 0);
 }
@@ -1407,6 +1735,25 @@ test "kept draws: motion vectors asked for where only the camera moves" {
             pair.view = .lookingAt(.{ along * 6, 5, 14, 1 }, .{ along, 1, 0, 1 });
             _ = try pair.frame("the camera on its way");
         }
+    }
+}
+
+test "kept draws: a rough floor mirrors once it is wet, though only the GPU has its numbers" {
+    for (std.enums.values(Way)) |way| {
+        const pair = try Pair.create(way);
+        defer pair.destroy();
+        const eye = try pair.world.createNamedEntity("Camera");
+        try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try pair.world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+        const floor = try pair.mesh("plane", "", Transform.ident.withScale(3));
+        const box = try pair.mesh("cube", "", Transform.ident.translate(.{ 0, 0.5, 4, 0 }));
+        for ([_]Entity{ floor, box }) |entity| try pair.wear(entity, .{ .base_color = .{ 0.8, 0.2, 0.2, 1 }, .roughness = 1 });
+        try pair.settle();
+        try expect(pair.kept().reflections == null);
+        try pair.world.setComponent(floor, components.SurfaceWear, .{ .wetness = 1 });
+        try expect(try pair.frame("rain on it"));
+        try expect(pair.kept().kept.ready);
+        try expect(pair.kept().reflections != null);
     }
 }
 
@@ -1770,9 +2117,11 @@ pub fn drawThroughEveryPipeline(renderer: *WorldRenderer) !void {
                 world.getComponentMut(ball, Transform).?.position[0] += 0.2;
                 try renderer.renderWithSettings(&world, view.camera(), &target, @as(f32, @floatFromInt(step)) / 60.0, .{});
             }
+            // There is room for three answers on their way, and a slow card may
+            // still owe those of frames long gone: then no later one is asked for.
+            world_hiding.hearHidden(renderer, true);
         }
     }
-    world_hiding.hearHidden(renderer, true);
     try expect(renderer.hiding.hidden.instances >= 7);
     const gather = &renderer.kept.gather.?;
     for (gather.gathers) |pair| for (pair) |pipeline| try expect(pipeline != null);
@@ -1786,4 +2135,122 @@ test "kept draws: a few frames build and run every pipeline of theirs" {
     defer renderer.deinit();
     renderer.setInstance(device.instance);
     try drawThroughEveryPipeline(&renderer);
+}
+
+fn addSun(world: *World) !void {
+    const sun = try world.createNamedEntity("Sun");
+    try world.setComponent(sun, Transform, Transform.ident.withRotation(math.vec3_right, math.toRadians(-50)));
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.5 });
+}
+
+/// Snow where the picture at `mask` is green.
+fn snowWhere(mask: []const u8) components.SurfaceWear {
+    var snow = components.SurfaceWear{ .snow = 1 };
+    snow.setMaskTexture(mask);
+    return snow;
+}
+
+test "kept draws: a kept draw wears its mask as it is now, however many levels that has" {
+    const pair = try Pair.create(.here);
+    defer pair.destroy();
+    const world = &pair.world;
+    try addSun(world);
+    const bytes = try fixtures.checkerPng(allocator, 8, 64, .{ 0, 255, 0, 0 }, .{ 0, 0, 0, 0 });
+    defer allocator.free(bytes);
+    try pair.write("assets/mask.png", bytes);
+    try pair.write("assets/mask.png.import.json", "{\"compress\": false}");
+    pair.stream(64);
+    const slab = try pair.mesh("cube", "#604020", Transform.ident.withScale(2));
+    try world.setComponent(slab, components.SurfaceWear, snowWhere("assets/mask.png"));
+    pair.view = .lookingAt(.{ 0, 4, 2, 1 }, .{ 0, 0, 0, 1 });
+    for (0..3) |_| _ = try pair.frame("with room");
+    const whole = try allocator.dupe(u8, pair.last);
+    defer allocator.free(whole);
+    // It takes 1.4 MB.
+    for (0..4) |round| {
+        pair.settings.textures = .{ .budget_mb = if (round % 2 == 0) 1 else 64 };
+        for (0..24) |_| _ = try pair.frame("with other levels");
+    }
+    const stream = pair.kept().assets.stream orelse return error.NothingStreamed;
+    try expectEqual(1, stream.records.items.len);
+    try expect(stream.records.items[0].changed >= 3);
+    try expect(!pair.isShort());
+    try reference_picture.expectExact(pair.device.repeats, whole, pair.last);
+}
+
+test "kept draws: numbers no editor writes draw a picture, and leave nothing behind" {
+    const pair = try Pair.create(.here);
+    defer pair.destroy();
+    const stage = try Stage.build(pair);
+    const world = &pair.world;
+    const things = [_]Entity{ stage.tiled, stage.statue, stage.walker };
+    var marks: [3]Entity = undefined;
+    for (&marks) |*mark| mark.* = try world.createEntity();
+    for (0..2) |_| _ = try pair.frame("the stage");
+    const before = try allocator.dupe(u8, pair.last);
+    defer allocator.free(before);
+    const odd = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), -1, 0, 1e30, -1e30, 1e-30 };
+    var seen: usize = 0;
+    for (odd) |value| for (0..6) |part| {
+        errdefer std.debug.print("\n[kept draws] {d} in part {d}\n", .{ value, part });
+        switch (part) {
+            // What wears a surface.
+            0, 1 => for (things) |entity| {
+                var wear = components.SurfaceWear{ .dirt = 1, .dust = 1, .moss = 1, .snow = 1, .wetness = 1, .edge_wear = 1 };
+                if (part == 0) {
+                    inline for (.{ "dirt", "dust", "moss", "snow", "wetness", "edge_wear" }) |name| @field(wear, name) = value;
+                    inline for (.{ "dirt_color", "dust_color", "moss_color", "snow_color", "edge_color" }) |name| @field(wear, name) = @splat(value);
+                } else {
+                    wear.patch_size = value;
+                    wear.edge_metallic = value;
+                    wear.moves = true;
+                }
+                try world.setComponent(entity, components.SurfaceWear, wear);
+            },
+            // Its depth, and how its maps lie.
+            2, 3 => for (things) |entity| {
+                var material = components.MaterialComponent{ .depth = 0.1, .far_scale = 2 };
+                material.setBaseColorTexture("assets/tiles.png");
+                material.setHeightTexture("assets/tiles.png");
+                material.setDetailNormalTexture("assets/tiles.png");
+                if (part == 2) {
+                    inline for (.{ "depth", "depth_shadow", "detail_scale", "detail_strength", "far_scale", "normal_scale" }) |name| @field(material, name) = value;
+                } else {
+                    material.uv_scale = .{ value, value, 0, 0 };
+                    material.uv_offset = .{ value, value, 0, 0 };
+                    material.depth_cut = true;
+                    material.mapping = .world;
+                    material.tiling = .scattered;
+                }
+                try world.setComponent(entity, components.MaterialComponent, material);
+            },
+            // Lit decals.
+            else => for (marks, 0..) |mark, index| {
+                const along: f32 = @floatFromInt(index);
+                var decal = components.Decal{ .lit = true, .size = .{ 4, 3, 4, 0 }, .order = if (index == 0) std.math.maxInt(i32) else std.math.minInt(i32) };
+                decal.setTexture("assets/leaf.png");
+                var place = Transform.ident.translate(.{ along * 2 - 2, 0.5, 4, 0 });
+                if (part == 4) {
+                    if (index != 1) decal.size[0] = value;
+                    if (index != 2) decal.size[1] = value;
+                    decal.normal_fade = value;
+                    decal.fade_distance = value;
+                } else {
+                    decal.color = @splat(value);
+                    place.scale = @splat(value);
+                }
+                try world.setComponent(mark, Transform, place);
+                try world.setComponent(mark, components.Decal, decal);
+            },
+        }
+        seen += @intFromBool(try pair.frame("odd numbers"));
+        for (things) |entity| {
+            world.removeComponent(entity, components.SurfaceWear);
+            world.removeComponent(entity, components.MaterialComponent);
+        }
+        for (marks) |mark| world.removeComponent(mark, components.Decal);
+        _ = try pair.frame("without them");
+        try reference_picture.expectExact(pair.device.repeats, before, pair.last);
+    };
+    try expect(seen > 12);
 }

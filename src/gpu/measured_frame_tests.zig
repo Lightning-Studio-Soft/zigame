@@ -4,11 +4,14 @@
 //! has to be what a window's frames cost, the past they go on from included.
 const std = @import("std");
 const compare = @import("../image/compare.zig");
+const components = @import("../components/mod.zig");
+const environment = @import("../components/environment.zig");
 const perf = @import("../harness/perf.zig");
 const Session = @import("../ops/ops.zig").Session;
 const Transform = @import("../math/transform.zig").Transform;
 const headless = @import("headless.zig");
 const measured_frame = @import("measured_frame.zig");
+const reference_picture = @import("reference_picture.zig");
 const velocity_tests = @import("velocity_render_tests.zig");
 const world_renderer = @import("world_renderer.zig");
 const Scene = @import("measured_scene_fixture.zig").Scene;
@@ -185,5 +188,61 @@ test "a game that says nothing of its resolution has the one line of frames it h
         _ = try window.measure(game.scene.session, 96, 72);
         try std.testing.expect(!window.renderer.past_of_readbacks);
         try std.testing.expect(window.renderer.temporal == null and window.renderer.velocity == null);
+    }
+}
+
+/// Turns on light that bounces in `game`, puts a mirror's probe into it, and turns off
+/// what goes on from the picture before.
+fn light(game: *Game) !void {
+    const session = game.scene.session;
+    const sky = environment.owner(&session.world) orelse try game.scene.spawn("Sky", "{\"Environment\":{}}");
+    try session.ops().setComponent(.{ .entity = sky, .component = "Environment", .fields_json = "{\"bounced_light\":\"low\"}" });
+    const camera = @import("../ui/bindings.zig").findByName(&session.world, "Camera").?;
+    try session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"motion_blur\":0}" });
+    _ = try game.scene.spawn("Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":16}}");
+}
+
+fn showCrate(game: *Game, visible: bool) void {
+    game.scene.session.world.getComponentMut(game.crate, components.MeshRenderer).?.visible = visible;
+}
+
+test "what is measured leaves a window the light that bounces in it, and the reflections it took" {
+    var game: Game = try .start(null);
+    defer game.scene.deinit();
+    try light(&game);
+    // Somewhere else altogether, for what a report plays out of sight.
+    var other: Game = try .start(null);
+    defer other.scene.deinit();
+    try light(&other);
+    _ = try other.scene.spawn("Wall", "{\"Transform\":{\"position\":[0,2,-2],\"scale\":[9,4,0.5]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}");
+    var window: Window = try .open(&game);
+    defer window.close();
+    const bounced = &window.renderer.bounced;
+    // Its light comes to rest soon, and is then the same in every picture.
+    bounced.rounds = 3;
+    for (0..600) |_| {
+        try window.show(game.scene.session);
+        allocator.free(try window.pixels());
+        const field = bounced.live orelse return error.NoLight;
+        if (field.probes.atRest() and field.collector.scene.whole()) break;
+    } else return error.NeverAtRest;
+    // What mirrors it is taken once more, now that it is.
+    for (0..8) |_| try window.show(game.scene.session);
+    const before = try window.pixels();
+    defer allocator.free(before);
+    const taken = window.renderer.probe_captures_total;
+    for ([_]*Game{ &game, &other }) |measured| {
+        // As a report does to find out what the crate costs.
+        showCrate(&game, false);
+        for (0..3) |_| _ = try window.measure(measured.scene.session, 96, 72);
+        showCrate(&game, true);
+        try std.testing.expect(bounced.measured != null);
+        try window.show(game.scene.session);
+        const after = try window.pixels();
+        defer allocator.free(after);
+        try reference_picture.expectExact(window.device.repeats, before, after);
+        try std.testing.expectEqual(taken, window.renderer.probe_captures_total);
+        bounced.endMeasuring();
+        try std.testing.expect(bounced.measured == null and bounced.live != null);
     }
 }

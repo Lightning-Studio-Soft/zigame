@@ -406,6 +406,27 @@ test "a render warning names the mesh with the most triangles, while it is still
 
 const mb: u64 = 1024 * 1024;
 
+test "get_perf says how the textures stand, as the host's renderer did" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    {
+        // A host that renders nothing has nothing to say.
+        const result = try fixture.perfNow();
+        defer Session.freePerfResult(allocator, result);
+        try expect(result.textures == null);
+    }
+    const use = perf.TextureUse{ .blocks = .bc, .streaming = true, .budget_bytes = 1536 * mb, .held_bytes = 1400 * mb, .streamed = 384, .wanted_bytes = 1300 * mb, .blurred = 2, .loading = 3, .loading_bytes = 12 * mb };
+    fixture.session.noteRender(.{ .textures = use });
+    const result = try fixture.perfNow();
+    defer Session.freePerfResult(allocator, result);
+    try std.testing.expectEqualDeep(use, result.textures.?);
+    // And in a line, for `zigame bench`.
+    var line: std.Io.Writer.Allocating = .init(allocator);
+    defer line.deinit();
+    try use.print(&line.writer);
+    try expectEqualStrings("  textures     1468.0 MB of 1610.6: 384 streamed, 1363.1 MB asked for, 2 blurred, 3 on their way\n", line.written());
+}
+
 test "get_perf answers memory by category: the world's storage, the Lua heap, what the renderer holds" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

@@ -34,10 +34,10 @@ const whole = width * height;
 const crate_triangles = 12;
 
 /// Every look at it takes a millisecond: what is timed has some.
-const Looked = struct {
+pub const Looked = struct {
     looks: i96 = 0,
 
-    fn clock(self: *Looked) bench.Clock {
+    pub fn clock(self: *Looked) bench.Clock {
         return .{ .virtual = .{ .ctx = self, .read = read } };
     }
 
@@ -184,6 +184,65 @@ test "a picture's ground, water and cloth are rows with their names, and a crate
     try testing.expect(crates.ms < 1.5);
     const all_ms = ground.ms + water.ms + flags.ms + crates.ms;
     try testing.expect(all_ms > 8.5 and all_ms <= 10.0001);
+}
+
+test "a ground with depth in it or wear on it can be drawn without, and one of several materials has neither" {
+    var project = try WalkerDir.init();
+    defer project.deinit();
+    var pixels: [32 * 32 * 4]u8 = @splat(255);
+    for (0..32 * 32) |index| pixels[index * 4] = @truncate(index * 37);
+    const slopes = try png.encodeRgba(allocator, 32, 32, &pixels);
+    defer allocator.free(slopes);
+    try project.tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/slopes.png", .data = slopes });
+    try project.tmp.dir.createDirPath(testing.io, "assets/materials");
+    try project.tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/materials/cobbles.json", .data = "{\"height_texture\":\"assets/slopes.png\",\"depth\":0.1}" });
+    const side = 33;
+    const samples = try allocator.alloc(u16, side * side);
+    @memset(samples, 0);
+    var map = try height_map.HeightMap.init(allocator, side, samples);
+    defer map.deinit();
+
+    const Look = enum { plain, worn, deep, of_a_file, of_several };
+    // Made from numbers, and out of a picture of its heights: only that one
+    // can be of several materials.
+    for ([_]bool{ false, true }) |mapped| for (std.enums.values(Look)) |look| {
+        if (look == .of_several and !mapped) continue;
+        errdefer std.debug.print("\n{t}, {s}\n", .{ look, if (mapped) "from a height map" else "from numbers" });
+        var rig: Rig = try .init(.{ 0, 8, 12 }, .{ 0, 0, 0 });
+        defer rig.deinit();
+        rig.renderer.setAssetRoot(project.root());
+        const world = &rig.world;
+        const hills = try rig.put("Hills", .{ 0, 0, 0 });
+        var terrain = components.Terrain{ .size = side - 1, .resolution = side, .height = 4 };
+        if (mapped) {
+            terrain.setHeightmap("flat.r16");
+            try world.setComponent(hills, height_map.Handle, .{ .map = &map, .id = 1 });
+        }
+        if (look == .of_a_file) terrain.setMaterial("assets/materials/cobbles.json");
+        try world.setComponent(hills, components.Terrain, terrain);
+        if (look != .plain and look != .deep) try world.setComponent(hills, components.SurfaceWear, .{ .moss = 0.5 });
+        if (look == .deep) {
+            var material = components.MaterialComponent{ .depth = 0.1 };
+            material.setHeightTexture("assets/slopes.png");
+            try world.setComponent(hills, components.MaterialComponent, material);
+        }
+        if (look == .of_several) {
+            var set = components.TerrainMaterials{};
+            var grass = components.GroundMaterial{ .tile = 3 };
+            grass.setMaterial("assets/slopes.png");
+            _ = set.add(grass);
+            try world.setComponent(hills, components.TerrainMaterials, set);
+        }
+        const picture = try rig.look();
+        const row = try find(&picture, "Hills");
+        try testing.expectEqual(report.Sort.terrain, row.sort);
+        try testing.expectEqual(look == .deep or look == .of_a_file, row.deep);
+        try testing.expectEqual(look == .worn or look == .of_a_file, row.worn);
+        try testing.expectEqual(look == .of_a_file, row.of_file);
+        try testing.expectEqualStrings(if (look == .of_a_file) "assets/materials/cobbles.json" else "", row.material);
+        // Only then does a run have something to draw it without.
+        try testing.expectEqualSlices(u32, if (row.deep or row.worn) &.{hills} else &.{}, row.members);
+    };
 }
 
 const hills_json =
@@ -375,4 +434,18 @@ test "of what the card shaded, a model has what it covers, and the rest is told 
     frame_ops.shareModels(&facts, &drawn);
     try testing.expectEqual(15, drawn[0].ms);
     try testing.expectApproxEqAbs(5, drawn[1].ms, 0.01);
+}
+
+test "frame costs: light that bounces has the time it takes the processor, and none where it is off" {
+    var rig: Rig = try .init(.{ 0, 2, 6 }, .{ 0, 0, 0 });
+    defer rig.deinit();
+    rig.renderer.bounced.rounds = 3;
+    try rig.crate("Crate", .{ 0, 0, 0 });
+    const sky = try rig.world.createNamedEntity("Sky");
+    try rig.world.setComponent(sky, components.Environment, .{ .bounced_light = .low });
+    try rig.draw();
+    try rig.expectMade(&.{.bounced_light});
+    rig.world.getComponentMut(sky, components.Environment).?.bounced_light = .off;
+    try rig.draw();
+    try rig.expectMade(&.{});
 }

@@ -709,8 +709,8 @@ pub const ScriptRuntime = struct {
     /// never a file.
     pub const PlanetHook = struct {
         ctx: *anyopaque,
-        /// A dig, fill or smooth of a sphere at a world point; answers the
-        /// chunks remeshed, or null when no world holds the point.
+        /// A dig, fill or smooth of a sphere at a world point; answers how many of the
+        /// finest chunks it reaches, or null when no world holds the point.
         edit: *const fn (ctx: *anyopaque, op: procgen_edits.Op, center: [3]f32, radius: f32) ?u32,
         /// The density at a world point (negative inside rock), or null.
         density: *const fn (ctx: *anyopaque, point: [3]f32) ?f32,
@@ -722,8 +722,7 @@ pub const ScriptRuntime = struct {
         /// The structures placed by rule: fills `out` with each site's world
         /// position and piece count, answers how many there are in all.
         structures: ?*const fn (ctx: *anyopaque, out: []StructureSite) usize = null,
-        /// A dig, fill or smooth of an axis-aligned box at a world point; answers
-        /// the chunks remeshed, or null when no world holds the point.
+        /// The same of an axis-aligned box.
         editBox: ?*const fn (ctx: *anyopaque, op: procgen_edits.Op, center: [3]f32, half_extents: [3]f32) ?u32 = null,
         /// The biome index (`0..7`) at a world point, or null.
         biome: ?*const fn (ctx: *anyopaque, point: [3]f32) ?u8 = null,
@@ -736,6 +735,12 @@ pub const ScriptRuntime = struct {
         ctx: *anyopaque,
         /// The map of a terrain entity, loaded, or null when it has none.
         map: *const fn (ctx: *anyopaque, entity: Entity) ?*const HeightMap,
+        /// The ground at a place of a terrain, in its own metres, where a volume
+        /// is set into it; null where the map says it.
+        ground: ?*const fn (ctx: *anyopaque, entity: Entity, x: f32, z: f32) ?Ground = null,
+
+        /// How high it is in the world and the way it faces.
+        pub const Ground = struct { height: f32, normal: [3]f32 };
     };
 
     /// One structure a world placed, as a script sees it.

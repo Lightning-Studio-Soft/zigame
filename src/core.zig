@@ -290,6 +290,8 @@ pub const assets = struct {
     pub const mesh_levels = @import("assets/mesh_levels.zig");
     /// What was made of the project's files, kept between runs.
     pub const cooked = @import("assets/cooked.zig");
+    /// A picture's mip levels in one file, each readable alone.
+    pub const level_file = @import("assets/level_file.zig");
     /// A material's pictures as blocks the GPU samples directly.
     pub const texture_cook = @import("assets/texture_cook.zig");
     pub const block_encode = @import("image/block_encode.zig");
@@ -401,6 +403,20 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // The trees rays are traced through, and a mesh packed for them: pure, and
+    // only the traced scene (not in this tier) uses them.
+    _ = @import("gpu/trace_bvh.zig");
+    _ = @import("gpu/trace_mesh.zig");
+    // A kept texture, level by level: pure, and only the texture cook reads it.
+    _ = @import("assets/level_file.zig");
+    // Which levels of which textures are held: pure, for the texture stream.
+    // The heights a normal map adds up to, and what the levels of one for close
+    // up leave out: pure, and only a load asks for them.
+    _ = @import("image/relief.zig");
+    _ = @import("assets/detail_map.zig");
+    _ = @import("assets/uv_density.zig");
+    _ = @import("assets/texture_plan.zig");
+    _ = @import("assets/texture_need.zig");
     // The MCP stub implements the SAME `api.Ops.VTable` as the Session, and it
     // is otherwise only compiled by `test:all` — so a new op used to land here
     // green and break the slow target hours later (2026-09-05, `spawn_now`).
@@ -500,6 +516,8 @@ test {
     _ = @import("assets/fbx_textures.zig");
     _ = @import("assets/model_convert.zig");
     _ = @import("project/packed_check.zig");
+    _ = @import("project/texture_check.zig");
+    _ = @import("image/picture_head.zig");
     _ = @import("project/carried_files.zig");
     _ = @import("project/download_check.zig");
     _ = @import("assets/gltf_lights.zig");
@@ -561,6 +579,7 @@ test {
     _ = @import("mcp/crowd_tool_tests.zig");
     _ = @import("cli/lua_command.zig");
     _ = @import("cli/features_command.zig");
+    _ = @import("cli/planet_command.zig");
     // The command line's trust question.
     _ = @import("cli/trust_prompt.zig");
     _ = @import("cli/trust_open.zig");
@@ -674,17 +693,30 @@ test {
     _ = @import("mcp/tools.zig");
     _ = @import("ops/agent_model_ops.zig");
     _ = @import("ops/gpu_times.zig");
+    _ = @import("ops/ground_chunks.zig");
     _ = @import("ops/budget_readings.zig");
     _ = @import("ops/play_look_report.zig");
+    _ = @import("ops/held_ground_ops.zig");
+    _ = @import("ops/hillside_tests.zig");
+    _ = @import("ops/solid_growth_ops.zig");
+    _ = @import("ops/voxel_ground_ops.zig");
+    _ = @import("physics/counted_heap_tests.zig");
+    _ = @import("physics/ground_question.zig");
+    _ = @import("procgen/chunk_join.zig");
+    _ = @import("procgen/chunk_thin.zig");
+    _ = @import("procgen/edit_squares.zig");
     _ = @import("ops/stage_spawn.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
+    _ = @import("procgen/terrain_window.zig");
+    _ = @import("procgen/window_ground.zig");
     _ = @import("project/procgen_check.zig");
     _ = @import("scene/mesh/mesh.zig");
     _ = @import("terrain/height_map.zig");
     _ = @import("terrain/height_files.zig");
     _ = @import("terrain/height_tiles.zig");
     _ = @import("terrain/landscape.zig");
+    _ = @import("terrain/opening.zig");
     _ = @import("terrain/ground_rules.zig");
     _ = @import("terrain/scatter.zig");
     _ = nav;
