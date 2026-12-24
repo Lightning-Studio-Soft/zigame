@@ -57,6 +57,7 @@ const color_commands = @import("color_commands.zig");
 const perf_commands = @import("perf_commands.zig");
 const game_commands = @import("game_commands.zig");
 const animation_commands = @import("animation_commands.zig");
+const nav_commands = @import("nav_commands.zig");
 const play_commands = @import("play_commands.zig");
 const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
@@ -284,6 +285,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .cloth => return game_commands.runCloth(init, invocation, out),
         .animation => return animation_commands.runAnimation(init, invocation, out),
         .limbs => return game_commands.runLimbs(init, invocation, out),
+        .nav => return nav_commands.runNav(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
         .player => return player_commands.runPlayer(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),

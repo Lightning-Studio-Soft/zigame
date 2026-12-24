@@ -149,9 +149,16 @@ pub fn attribute(session: *Session, warning: *perf.Warning) void {
         },
         // No single body is "the slow one" in a broad phase; the count is
         // what moves the cost.
-        .physics => warning.setDetail(std.fmt.bufPrint(&detail_buffer, "{d} rigid bodies", .{
-            world.entitiesWith(components.RigidBody).len,
-        }) catch ""),
+        .physics => {
+            const bodies = world.entitiesWith(components.RigidBody).len;
+            // Who finds their own way walks in the same lap of the clock.
+            const walkers = if (session.nav.isNeeded(world)) world.entitiesWith(components.NavAgent).len else 0;
+            const text = if (walkers == 0)
+                std.fmt.bufPrint(&detail_buffer, "{d} rigid bodies", .{bodies})
+            else
+                std.fmt.bufPrint(&detail_buffer, "{d} rigid bodies · {d:.1} ms a tick of it navigation, {d} agents", .{ bodies, @as(f64, @floatFromInt(session.nav.time.last_ns)) / 1e6, walkers });
+            warning.setDetail(text catch "");
+        },
         // The mesh with the most triangles, when there is one still in the
         // world, and the frame's counts either way.
         .render => {

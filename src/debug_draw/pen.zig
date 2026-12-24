@@ -222,6 +222,12 @@ pub const Pen = struct {
         }
     }
 
+    /// A filled triangle. Give it an alpha: what is under it should show.
+    pub fn fill(self: *Pen, one: Vec, two: Vec, three: Vec, color: Color) !void {
+        if (!self.spend(3)) return;
+        try self.batch.addTriangle(self.view.pull(one), self.view.pull(two), self.view.pull(three), color);
+    }
+
     /// A circle of `radius` around `centre` in the plane spanned by the unit
     /// vectors `u` and `v`. Dashed draws every other segment.
     pub fn circle(self: *Pen, centre: Vec, u: Vec, v: Vec, radius: f32, color: Color, style: Style) !void {

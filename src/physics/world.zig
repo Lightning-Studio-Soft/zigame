@@ -39,6 +39,7 @@ const StateBlock = state_block.StateBlock;
 const height_map = @import("../terrain/height_map.zig");
 const Opening = @import("../terrain/opening.zig").Opening;
 const tile_colliders = @import("tile_colliders.zig");
+const TilePatch = @import("../assets/tilemap.zig").TilePatch;
 const state_mod = @import("state.zig");
 
 const World = world_mod.World;
@@ -596,6 +597,14 @@ pub const PhysicsWorld = struct {
     pub fn tileGrid(self: *PhysicsWorld, path: []const u8) ?*const tile_colliders.TileGrid {
         return switch (self.use()) {
             inline else => |backend| backend.tiles.get(path),
+        };
+    }
+
+    /// The solid cells of a tile map as the boxes its body is made of, in the
+    /// entity's own space, written into `out`. Answers how many.
+    pub fn tileBoxes(self: *PhysicsWorld, map: tile_colliders.Tilemap, patch: ?*const TilePatch, out: []tile_colliders.Box) usize {
+        return switch (self.backend) {
+            inline else => |backend| tile_colliders.boxesOfPatched(&backend.tiles, self.allocator, map, patch, out),
         };
     }
 

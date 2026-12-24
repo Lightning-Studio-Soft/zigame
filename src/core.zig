@@ -71,6 +71,8 @@ pub const fighting = @import("fighting/fighting.zig");
 pub const crowd = @import("crowd/crowd.zig");
 /// Deterministic 2D/XZ grid A* pathfinder built from static colliders and tilemaps.
 pub const nav = @import("nav/grid_nav.zig");
+/// 3D navigation: walkable ground found from the level, paths, links and agents (docs/NAVIGATION.md).
+pub const navmesh = @import("nav/navmesh.zig");
 /// Real-time XPBD cloth simulation for any garment with zero-interpenetration body & self collision.
 pub const cloth = @import("cloth/cloth.zig");
 
@@ -496,6 +498,7 @@ test {
     // `check` for an animation state machine: its file, states, conditions, clips and layers.
     _ = @import("project/states_check.zig");
     _ = @import("project/limb_check.zig");
+    _ = @import("project/nav_check.zig");
     _ = @import("util/nearest_name.zig");
     // Where a text too long for its place is cut.
     _ = @import("util/letters.zig");
@@ -765,5 +768,6 @@ test {
     _ = @import("terrain/ground_rules.zig");
     _ = @import("terrain/scatter.zig");
     _ = nav;
+    _ = navmesh;
     _ = cloth;
 }

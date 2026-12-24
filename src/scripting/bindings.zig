@@ -535,9 +535,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     pushReadOnlyProxy(lua);
     lua.setField(-2, "tilemap");
 
-    // Deterministic 2D/XZ grid A* pathfinding (docs/SCRIPTING.md).
+    // Navigation: a grid's A* (docs/SCRIPTING.md), and the level's own ground
+    // and who walks on it (docs/NAVIGATION.md).
     lua.newTable();
     setFn(lua, "find_path", luaNavFindPath);
+    @import("nav_bindings.zig").install(lua);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "nav");
 
@@ -1593,7 +1595,7 @@ fn readVector(
     return lanes;
 }
 
-fn tableNumber(lua: *Lua, table: i32, key: [:0]const u8) ?f64 {
+pub fn tableNumber(lua: *Lua, table: i32, key: [:0]const u8) ?f64 {
     defer lua.pop(1);
     if (lua.getField(table, key) != .number) return null;
     return lua.toNumber(-1) catch null;
@@ -4605,7 +4607,7 @@ fn checkBus(lua: *Lua, engine: ?*AudioEngine, name: []const u8) []const u8 {
 /// into it would be a pointer to a value Lua is free to reuse. An over-long
 /// value is truncated rather than dropped, so the caller still rejects it by
 /// name instead of silently falling back to a default.
-fn tableString(lua: *Lua, index: i32, key: [:0]const u8, buffer: []u8) ?[]const u8 {
+pub fn tableString(lua: *Lua, index: i32, key: [:0]const u8, buffer: []u8) ?[]const u8 {
     const kind = lua.getField(index, key);
     defer lua.pop(1);
     if (kind != .string) return null;

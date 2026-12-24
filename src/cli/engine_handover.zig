@@ -88,6 +88,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .vat,
         .animation,
         .limbs,
+        .nav,
         .sfx,
         .music,
         .texture,

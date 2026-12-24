@@ -94,6 +94,7 @@ measuring). `.claude/rules/zig-conventions.md` loads for any `.zig` file. Skills
 - the player's own controls, prompts, controllers, accessibility: docs/CONTROLS.md
 - assets, import, kits, the Blender pipeline: docs/ASSETS.md
 - networking: docs/NETWORKING.md; crowds, jobs: docs/SCALE.md; procedural worlds: docs/PROCGEN.md
+- agents that find their way (`NavAgent`), the walkable ground, links: docs/NAVIGATION.md
 - templates and example games: docs/TEMPLATES.md
 - packaging, publishing, signing, the updater: docs/PACKAGING.md; the browser build: docs/WEB.md
 - what reaches the network, trusting a project, crash reports: docs/PRIVACY.md

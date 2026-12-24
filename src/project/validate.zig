@@ -40,6 +40,7 @@ const cue_check = @import("cue_check.zig");
 const net_check = @import("net_check.zig");
 const cue_file = @import("../cues/cue_file.zig");
 const limb_check = @import("limb_check.zig");
+const nav_check = @import("nav_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
@@ -815,6 +816,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try states_check.check(allocator, collector, project, &world, rel);
     // Limb IK: the bones its limbs, fingers, body and look name (docs/RENDERING.md).
     try limb_check.check(allocator, collector, project, &world, rel);
+    // Navigation: agents, areas, links and the level's own rules (docs/NAVIGATION.md).
+    try nav_check.check(collector, &world, rel);
     // The procedural worlds: graph files, edit logs, a relief taller than its
     // planet (docs/PROCGEN.md).
     try procgen_check.check(allocator, collector, project, &world, rel);

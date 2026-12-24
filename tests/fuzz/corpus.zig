@@ -322,6 +322,12 @@ pub const folders = [_]Folder{
         seed("crowd_state", "repro-unit-3e38-metres-out.bin"),
         seed("crowd_state", "two-crowds.bin"),
     } },
+    .{ .target = "nav_level", .seeds = &.{
+        seed("nav_level", "crates-on-the-move.bin"),
+        seed("nav_level", "numbers-nobody-means.bin"),
+        seed("nav_level", "triangles-and-a-plank.bin"),
+        seed("nav_level", "two-rooms-a-door-and-a-ladder.bin"),
+    } },
     .{ .target = "engine_release", .seeds = &.{
         seed("engine_release", "kept-state.json"),
         seed("engine_release", "foreign-page.json"),

@@ -142,6 +142,10 @@ pub const drop_slot_mod = @import("drop_slot.zig");
 pub const window_mod = @import("window.zig");
 pub const motion_mod = @import("motion.zig");
 pub const model_view_mod = @import("model_view.zig");
+pub const nav_agent_mod = @import("nav_agent.zig");
+pub const nav_area_mod = @import("nav_area.zig");
+pub const nav_link_mod = @import("nav_link.zig");
+pub const nav_mesh_mod = @import("nav_mesh.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -379,6 +383,14 @@ pub const Room = room_mod.Room;
 /// Whom a `Replicated` thing is for.
 pub const Audience = replicated_mod.Audience;
 pub const SurfaceWear = surface_wear_mod.SurfaceWear;
+/// Finds its own way over the level and walks it (docs/NAVIGATION.md).
+pub const NavAgent = nav_agent_mod.NavAgent;
+/// Ground dearer to walk on, cheaper, or closed.
+pub const NavArea = nav_area_mod.NavArea;
+/// A way between two places that is not walked: a ladder, a jump, a door.
+pub const NavLink = nav_link_mod.NavLink;
+/// How the walkable ground of a level is found.
+pub const NavMesh = nav_mesh_mod.NavMesh;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -518,6 +530,10 @@ pub const drop_slot_meta = drop_slot_mod.meta;
 pub const window_meta = window_mod.meta;
 pub const motion_meta = motion_mod.meta;
 pub const model_view_meta = model_view_mod.meta;
+pub const nav_agent_meta = nav_agent_mod.meta;
+pub const nav_area_meta = nav_area_mod.meta;
+pub const nav_link_meta = nav_link_mod.meta;
+pub const nav_mesh_meta = nav_mesh_mod.meta;
 
 /// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
 /// a component of its own by one of those names, and one may have any that came
@@ -649,6 +665,10 @@ pub const builtin_metas = [_]ComponentMeta{
     window_meta,
     motion_meta,
     model_view_meta,
+    nav_agent_meta,
+    nav_area_meta,
+    nav_link_meta,
+    nav_mesh_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -769,4 +789,8 @@ test {
     _ = @import("window.zig");
     _ = @import("motion.zig");
     _ = @import("model_view.zig");
+    _ = @import("nav_agent.zig");
+    _ = @import("nav_area.zig");
+    _ = @import("nav_link.zig");
+    _ = @import("nav_mesh.zig");
 }

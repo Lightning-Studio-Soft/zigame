@@ -306,6 +306,9 @@ pub const ScriptRuntime = struct {
     height_map_hook: ?HeightMapHook = null,
     /// `zigame.physics.break_now(entity)` (docs/PHYSICS.md -> "Destruction").
     break_now_hook: ?BreakNowHook = null,
+    /// `zigame.nav.*` beyond `find_path` (docs/NAVIGATION.md -> "Asking"); null
+    /// in a runtime with no session, where a question about the ground raises.
+    nav_hook: ?NavHook = null,
     /// `zigame.net.*` (docs/NETWORKING.md -> "Lua API"): live session queries,
     /// custom messages, and in-game host/join/leave.
     net_hook: ?NetHook = null,
@@ -750,6 +753,22 @@ pub const ScriptRuntime = struct {
 
         /// How high it is in the world and the way it faces.
         pub const Ground = struct { height: f32, normal: [3]f32 };
+    };
+
+    /// The level's walkable ground (`ops/nav_ops.zig`).
+    pub const NavHook = struct {
+        ctx: *anyopaque,
+        /// The ground, ready to be asked; `looks_on` leaves no trace in the
+        /// game. Null when there is no memory for it.
+        ask: *const fn (ctx: *anyopaque, looks_on: bool) ?core.navmesh.questions.Questions,
+        /// Who sees whom; null without physics, and while the level does not play.
+        eyes: *const fn (ctx: *anyopaque) ?core.navmesh.questions.Eyes,
+        /// What an agent is about; null before its first tick.
+        walker: *const fn (ctx: *anyopaque, entity: Entity) ?*const core.navmesh.walker.Walker,
+        /// An agent was sent after somebody, whoever had that id before.
+        sent: *const fn (ctx: *anyopaque, entity: Entity, target: Entity) void,
+        /// Where a walker's places are in the level.
+        lay: *const fn (ctx: *anyopaque) core.navmesh.lay.Lay,
     };
 
     /// One structure a world placed, as a script sees it.

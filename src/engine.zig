@@ -415,6 +415,7 @@ test {
     _ = @import("assets/texture.zig");
     _ = @import("cli/command_session.zig");
     _ = @import("cli/commands.zig");
+    _ = @import("cli/nav_commands.zig");
     _ = @import("cli/launched_game.zig");
     _ = @import("cli/update_commands.zig");
     _ = @import("editor/asset_drop.zig");

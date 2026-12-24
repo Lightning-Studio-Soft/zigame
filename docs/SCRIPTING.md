@@ -305,6 +305,10 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `CrowdWaves` | `crowd` (entity), `enabled` (bool), `count`/`growth` (ints), `interval`, `next_in` (seconds), `radius`, `waves`/`wave` (ints) — a spawn point sending a crowd growing waves on the crowd's clock; `wave` is how many came, docs/SCALE.md → "Waves" |
 | `Cloth` | `preset` (`"mesh"`/`"sheet"`/`"tube"`/`"skirt"`/`"pants"`), `mesh`/`material` (strings), `skeleton`/`body` (entities), `cols`/`rows`/`substeps`/`layer` (ints), `width`/`height`/`top_radius`/`bottom_radius`/`density`/`shrink`/`thickness`/`stretch_compliance`/`shear_compliance`/`bend_compliance`/`damping`/`friction`/`turbulence`/`drag`/`max_tether`, `wind` (vec3), `pin_mode`, `self_collision`/`collide_world`/`double_sided`/`cast_shadows`/`receive_shadows`/`enabled` (bools) — real-time XPBD garment simulation; interactive controls live in `zigame.cloth.*`, docs/CLOTH.md |
 | `ClothCollider` | `kind` (`"tapered_capsule"`/`"capsule"`/`"sphere"`/`"box"`/`"plane"`/`"mesh"`), `target` (entity), `bone` (string), `offset_a`/`offset_b`/`size` (vec3), `radius_a`/`radius_b`/`margin`/`friction`, `enabled` (bool) — anatomical body collider for `Cloth`, docs/CLOTH.md |
+| `NavAgent` | `target` (entity), `speed`, `acceleration`, `turn_speed`, `facing` (`"travel"`/`"target"`/`"none"`), `stop_distance`, `loop` (`"loop"`/`"ping_pong"`/`"once"`), `wait`, `next_point` (int), `radius`, `height`, `over_ground`, `jump_far`, `jump_up`, `drop`, `ladders`/`doors`/`avoid`/`enabled` (bools), `priority` (int), `costs` (`"mud=5, water=0"`) + a `points` table and `reactions` — finds its own way over the level and walks it; emits `arrived`, `loop`, `stuck` and `link`, docs/NAVIGATION.md |
+| `NavArea` | `name` (string), `covers` (`"box"`/`"own_ground"`), `size` (vec3), `cost`, `blocked`/`enabled` (bools) — what a kind of ground costs those who walk on it, docs/NAVIGATION.md → "Areas" |
+| `NavLink` | `kind` (`"jump"`/`"drop"`/`"climb"`/`"ladder"`/`"door"`/`"custom"`), `start`/`end` (vec3), `both_ways` (bool), `cost`, `door` (entity), `enabled` (bool) — a way between two places that is not walked, docs/NAVIGATION.md → "Links" |
+| `NavMesh` | `radius`, `height`, `step_height`, `max_slope_deg`, `cell`, `ahead`, `ignore_layers` (string), `links` (bool) — how the ground is found, for the whole level; one per scene, docs/NAVIGATION.md → "Sizes" |
 | `Lod` | `mesh1`/`mesh2` (strings, the names `MeshRenderer.mesh` takes), `distance1`/`distance2`, `cull_distance` (metres; 0 never hides) — simpler meshes farther from the camera, docs/RENDERING.md → "Level of detail" |
 | `Decal` | `texture` (string), `color`, `size` (vec3: width X, depth Y, height Z), `blend` (`"alpha"`/`"multiply"`), `normal_fade` (0..1), `order` (int) — a picture projected down its box onto opaque surfaces, docs/RENDERING.md → "Decals" |
 | `Light2D` | `kind` (`"point"`/`"ambient"`), `color`, `intensity`, `radius`, `falloff`, `height` — a light for sprites and tile maps; the first one turns 2D lighting on, docs/RENDERING.md → "2D lighting" |
@@ -614,7 +618,8 @@ the data-only behaviours say without any of them knowing it exists:
 | `collect` | `Collectible` | who took it |
 | `timer` | `Timer` | — |
 | `variable` | a game variable changed, whoever wrote it | — |
-| `arrived` / `loop` | `Mover` | — |
+| `arrived` / `loop` | `Mover`, `NavAgent` | — (`value` is the point it came to) |
+| `stuck` / `link` | `NavAgent`: it can't get where it was sent; it takes a jump, a drop, a climb, a ladder or a door | — |
 | `spawned` | `Spawner` | the new entity (a burst: its first copy, and `value` is how many it made) |
 | `fire` | `Shooter` | the projectile |
 | `clip_end` | `SpriteAnimator` | — |
@@ -1289,6 +1294,38 @@ and on a scene reload, same as physics bodies and script state, and are never wr
 saved scene file. The full reference, including the simulation model and the GPU billboard
 pipeline, is `docs/RENDERING.md` → "Particles".
 
+## Navigation
+
+A `NavAgent` (docs/NAVIGATION.md) finds its own way to its `target` or along its `points` with no
+script. `zigame.nav.*` sends one somewhere else, says how it does, and answers questions about the
+ground and the ways over it. A place is `{ x =, y =, z = }` or an entity (a handle or an id):
+
+| | |
+| --- | --- |
+| `zigame.nav.go_to(entity, place [, opts])` | send an agent (an NPC, an enemy) to a place, or have it follow an entity, such as the player, from now on. `opts`: `{ speed =, stop_distance = }` in metres. An error on an entity without a `NavAgent` |
+| `zigame.nav.stop(entity)` | the agent stands still and forgets where it was going; a `Mover` whose waypoints it walks is switched off |
+| `zigame.nav.state(entity)` | how an agent does, and why it does not move: `{ state =, why =, left =, goal =, link =, next_point = }`, where `state` is `"idle"`, `"finding"`, `"walking"`, `"crossing"`, `"arrived"` or `"stuck"`, `why` the reason it waits or is stuck, and `left` the metres still to walk (to a far goal partly as the crow flies); `nil` without a `NavAgent` |
+| `zigame.nav.nearest(place [, opts])` | the nearest place somebody can stand, or `nil` when there is none within `opts.within` metres (4) of it, or of the sides of a solid entity |
+| `zigame.nav.route(from, to [, opts])` | the way on foot from one place to another: an array of corners `{ x, y, z, how = }` (`how` is `"walk"`, `"jump"`, `"drop"`, `"climb"`, `"ladder"`, `"door"` or `"custom"`), then whether it gets all the way, then its metres; `nil` when `from` is on no ground |
+| `zigame.nav.distance(from, to [, opts])` | how far it is on foot by the cheapest way, in metres, or `nil` when none leads there |
+| `zigame.nav.can_reach(from, to [, opts])` | whether somebody can walk there: `true` or `false`. Costs less than `distance`, as any way will do |
+| `zigame.nav.random(place, radius [, opts])` | a random place within `radius` metres of walking, to wander to, and how far it is; drawn from `math.random` |
+| `zigame.nav.best_spot(place [, opts])` | the best place near one to hide from somebody (`hidden_from`), to see somebody (`sees`) or to keep a distance (`range`), for an enemy that takes cover from the player; and how far it is, or `nil` when no place is true to all of it |
+
+`opts` also says whose way it is: `entity`, or `radius`, `height`, `jump_far`, `jump_up` and `drop` for
+somebody who is not there. All of it, and `best_spot`'s wishes: docs/NAVIGATION.md → "Asking".
+
+```lua
+-- guard.lua: hears a noise and runs there, when a way leads there
+function on_start(self)
+  zigame.on("noise", function(event)
+    if zigame.nav.can_reach(self, event.place) then
+      zigame.nav.go_to(self, event.place, { speed = 5 })
+    end
+  end)
+end
+```
+
 ## Crowds
 
 A `Crowd` (docs/SCALE.md) is component data — retune it with `self:set("Crowd", { speed = 4 })`
@@ -1818,7 +1855,8 @@ entity(12).name                     -- an entity by id
 physics.is_grounded(Player)         -- the read-only physics questions
 crowd.count(Swarm)                  -- the crowd's questions: count, in_radius, in_cone, count_in, raycast, unit, nearest, stats, flow_at
 cloth.stats(Tights)                 -- read-only cloth telemetry: stats, particle (docs/CLOTH.md)
-world.find_by_tag("enemy")          -- read-only world queries, time.*, nav.find_path, planet.*, terrain.*
+world.find_by_tag("enemy")          -- read-only world queries, time.*, planet.*, terrain.*
+nav.distance(Guard, Player)         -- what is asked about the way: route, can_reach, nearest, best_spot, state, find_path
 Player:position()                   -- the Transform shortcuts that read: position, rotation, scale
 world.get_many(world.find_by_tag("enemy"), "Health", "current") -- one field of many entities
 ```

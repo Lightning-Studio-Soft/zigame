@@ -147,6 +147,10 @@ pub const Command = enum {
     /// `zigame limbs <dir> [--seconds N] [--json]` — every `LimbIk` limb with
     /// its reach, contact drift and palm angle (`limb_stats` op).
     limbs,
+    /// `zigame nav <dir> report | route <from> <to>` — what of the level can be
+    /// walked on and how its agents do, and the way between two places
+    /// (`nav_report` and `nav_route` ops, docs/NAVIGATION.md → "Seeing it").
+    nav,
     /// `zigame progress <dir> ls [--json] | reset` — the game's levels with
     /// what the player earned in each and the options they chose
     /// (`progress.json` beside the saves; docs/PROJECT_FORMAT.md -> "Levels
@@ -390,6 +394,38 @@ pub const CrowdAction = enum { stats };
 pub const ClothAction = enum { stats };
 /// `zigame animation <dir> <action>`: a character's animation state machine.
 pub const AnimationAction = enum { states, graph };
+/// `zigame nav <dir> <action>`: the walkable ground, or a way over it.
+pub const NavAction = enum { report, route };
+/// What only `zigame nav` is told: metres.
+pub const NavOptions = struct {
+    /// How tall the walker is, and what it can do beside walking.
+    height: ?f32 = null,
+    jump_far: ?f32 = null,
+    jump_up: ?f32 = null,
+    drop: ?f32 = null,
+    /// The floor of the storey a map shows.
+    floor: ?f32 = null,
+
+    /// Read one of them. Answers false for a key that is none of these.
+    fn take(self: *NavOptions, key: []const u8, value: []const u8) ParseError!bool {
+        const own = if (std.mem.eql(u8, key, "height"))
+            &self.height
+        else if (std.mem.eql(u8, key, "jump-far"))
+            &self.jump_far
+        else if (std.mem.eql(u8, key, "jump-up"))
+            &self.jump_up
+        else if (std.mem.eql(u8, key, "drop"))
+            &self.drop
+        else if (std.mem.eql(u8, key, "floor"))
+            &self.floor
+        else
+            return false;
+        const metres = std.fmt.parseFloat(f32, value) catch return error.InvalidOptionValue;
+        if (!std.math.isFinite(metres) or (metres < 0 and own != &self.floor)) return error.InvalidOptionValue;
+        own.* = metres;
+        return true;
+    }
+};
 /// `zigame progress <dir> <action>`: read the player's progress, or forget it.
 pub const ProgressAction = enum { ls, reset };
 /// `zigame player <dir> <action>`: a player's own controls and options.
@@ -578,6 +614,8 @@ pub const Invocation = struct {
     crowd_action: ?CrowdAction = null,
     cloth_action: ?ClothAction = null,
     animation_action: ?AnimationAction = null,
+    nav_action: ?NavAction = null,
+    nav: NavOptions = .{},
     progress_action: ?ProgressAction = null,
     player_action: ?PlayerAction = null,
     metadata_action: ?MetadataAction = null,
@@ -1090,6 +1128,7 @@ pub const ParseError = error{
     UnknownCrowdAction,
     UnknownClothAction,
     UnknownAnimationAction,
+    UnknownNavAction,
     UnknownProgressAction,
     UnknownPlayerAction,
     UnknownMetadataAction,
@@ -1776,6 +1815,17 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.dir = found[1];
             invocation.rest_start = 2;
             try checkArity(found.len - 2, .{ .min = 0, .max = 0 });
+        },
+        .nav => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(NavAction, found[2]) orelse return error.UnknownNavAction;
+            invocation.nav_action = action;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, switch (action) {
+                .report => .{ .min = 0, .max = 0 },
+                .route => .{ .min = 2, .max = 2 },
+            });
         },
         .progress => {
             if (found.len < 3) return error.MissingArgument;
@@ -2692,13 +2742,13 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
         if (!(seconds >= 0 and seconds <= 3600)) return error.InvalidOptionValue;
         invocation.in_seconds = seconds;
-    } else {
+    } else if (!try invocation.nav.take(key, value)) {
         return error.UnknownOption;
     }
 }
 
 /// `x,y,z` as three finite numbers.
-fn vec3Value(value: []const u8) ParseError![3]f32 {
+pub fn vec3Value(value: []const u8) ParseError![3]f32 {
     var out: [3]f32 = undefined;
     var parts = std.mem.splitScalar(u8, value, ',');
     for (&out) |*lane| {
@@ -2840,6 +2890,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
     .{ .syntax = "zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]", .tool = "animation_graph" },
     .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
+    .{ .syntax = "zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]", .tool = "nav_report" },
+    .{ .syntax = "zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]", .tool = "nav_route" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
     .{ .syntax = "zigame player <dir> ls [player=N] [--json]", .tool = "player_settings" },
@@ -3116,6 +3168,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
         error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
+        error.UnknownNavAction => "nav action must be report or route (`zigame nav . report`, `zigame nav . route 3 10,0,4`)",
         error.UnknownProgressAction => "progress action must be ls or reset (`zigame progress . ls`)",
         error.UnknownPlayerAction => "player action must be ls, set, bind, clear, once or reset (`zigame player . ls`)",
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",

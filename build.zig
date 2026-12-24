@@ -1259,7 +1259,7 @@ fn webJolt(
 
 /// What `web-test` runs as wasm (`src/core_wasi_tests.zig`): each file's own
 /// tests, and none of the rest of the core suite they would pull in.
-const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests", "util.state_block" };
+const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "nav.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests", "util.state_block" };
 
 /// …and with Jolt in the web build, Jolt itself as wasm: bodies falling and
 /// colliding, and the character (whose settings struct is where wasm32's

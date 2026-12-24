@@ -215,6 +215,7 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .fights => "the fights",
         .ground => "making the ground",
         .movers => "the Movers",
+        .navigation => "the NavAgents and the ground under them",
         .texts => "filling in the texts",
         .saving => "writing the saved game",
         .cloth => "the cloth",
@@ -249,6 +250,7 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
     return switch (kind) {
         .fights => .{ "FightStage", "FightStages" },
         .movers => .{ "Mover", "Movers" },
+        .navigation => .{ "NavAgent", "NavAgents" },
         .cloth => .{ "Cloth", "Cloths" },
         .spinners => .{ "Spinner", "Spinners" },
         .drawn_particles => .{ "particle", "particles" },
@@ -281,7 +283,7 @@ pub fn partNote(arena: Allocator, part: *const report.Part) Text {
 pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
-        .fights, .movers, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
+        .fights, .movers, .navigation, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
         .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .loading => "takes",
     };
     // The graphics card may have a time for the same thing.
@@ -331,6 +333,7 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
         else
             print(arena, "Lower `resolution` on {s}, and `lod_distance` where it has one: less ground is made as the game moves over it.", .{who}),
         .movers => "Take out the Movers that are done or far away: each one is worked on every frame.",
+        .navigation => "Give the NavAgents one size of body, set `enabled` to false on those far away, and let no large thing come and go in their way all the time: every size has ground of its own, and it is built again where the level changes.",
         .texts => "Show fewer texts with values in them (`{…}`): each one is filled in again every frame.",
         .saving => "Save where nobody is playing: on a pause screen, or behind a fade.",
         .cloth => if (who.len == 0)

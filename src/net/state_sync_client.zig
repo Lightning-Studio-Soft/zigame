@@ -658,6 +658,7 @@ pub const Client = struct {
         defer all.deinit(self.allocator);
         var entities = world.entityIterator();
         while (entities.next()) |entity| try all.append(self.allocator, entity);
+        try session.nav.placing.remember(world);
         for (all.items) |entity| {
             const owned = sync.ownerSlot(world, entity) == self.local_slot;
             const replicated = world.getComponent(entity, components.Replicated);

@@ -64,6 +64,9 @@ pub const Target = struct {
     /// `error.FuzzOracle`.
     run: *const fn (allocator: Allocator, input: []const u8) anyerror!void,
     budget: Budget = .{},
+    /// One variant is made for every so many that are asked for: more than 1
+    /// for a target that does far more with an input than read it.
+    share: usize = 1,
     /// Variants are cut to this length (a seed may be longer).
     max_input_bytes: usize = 64 * 1024,
     /// Tokens the mutator inserts and renames keys to (component names, keys).
@@ -213,7 +216,7 @@ pub const Seed = struct {
 
 /// How long a corpus run is and where it starts.
 pub const RunOptions = struct {
-    /// Variants to make after the seeds themselves.
+    /// Variants to make after the seeds themselves, before `Target.share`.
     iterations: usize,
     seed: u64,
     limits: Limits,
@@ -266,7 +269,7 @@ pub fn runCorpus(target: *const Target, parent: Allocator, seeds: []const Seed, 
 
     var prng = std.Random.DefaultPrng.init(options.seed);
     var edits = Mutator{ .random = prng.random(), .seeds = seed_bytes.items, .dictionary = target.dictionary };
-    const last = if (options.repro_iteration) |wanted| wanted + 1 else options.iterations;
+    const last = if (options.repro_iteration) |wanted| wanted + 1 else options.iterations / target.share;
     for (0..last) |iteration| {
         const base = seed_bytes.items[edits.random.uintLessThan(usize, seed_bytes.items.len)];
         const variant = try makeVariant(target, &edits, parent, base);

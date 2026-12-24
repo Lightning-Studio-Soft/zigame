@@ -217,7 +217,9 @@ Consequences worth knowing:
   skip sensors — so it is a separation pass of our own, run after every character
   has stepped: two overlapping capsules are pushed apart along the flat line
   between them, half the overlap each, in entity order so two runs of the same
-  game separate them identically. Both characters have to want it.
+  game separate them identically. Both characters have to want it. In 2D two that a
+  `NavAgent` steers go through each other, as there is no way round
+  ([NAVIGATION.md](NAVIGATION.md) → "A 2D project").
 - A character has no `RigidBody`, so `self:get("RigidBody")` on it is nil.
 
 **What am I standing on.** After every step, a character's own component carries
@@ -1665,6 +1667,9 @@ line from the pelvis to the balance target with a cross there (where the control
 pulling the pelvis: a cross far from the feet is a doll about to fall); every `Grab`
 that holds something draws its grip line to what it holds.
 
+**Navigation** (the `nav_mesh` layer): where agents can walk, where the ground ends, the
+links between, and each agent with its way (docs/NAVIGATION.md → "Seeing it").
+
 **Ropes** (the `ropes` layer): each `Rope`'s anchor as a cross, a line along every link
 that is out, the winch's slack dashed from the anchor to the first link, and a ring at
 the anchor for links wound in. Before Play builds it, a grey cross and a dashed grey line
@@ -1806,6 +1811,9 @@ moved origin and other physics settings all leave growth where it is drawn.
 between two, and a hit names the terrain. `castStatic` measures each thing by itself: with
 `min_width` 1 a camera looks past a trunk and not past the rock beside it, and it is never pulled in
 by a whole square. A sound is not shut out by growth (`lineBlocked` looks through it).
+
+**Who walks.** Agents (`NavAgent`) go round what grows, near a body or far from all of them
+([NAVIGATION.md](NAVIGATION.md) → "What counts as ground").
 
 *Left:* a crowd, a cloth and `zigame.nav.find_path` do not know what grows; a 2D project has no
 height map to grow it on; growth over a camera's line is not faded (`fade_occluders` fades

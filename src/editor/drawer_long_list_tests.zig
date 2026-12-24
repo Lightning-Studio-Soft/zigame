@@ -342,6 +342,12 @@ test "Add component: what people call a thing finds it first" {
         .{ .words = "checkbox", .first = "Toggle" },
         .{ .words = "3d preview", .first = "ModelView" },
         .{ .words = "hide", .first = "ShowWhen" },
+        .{ .words = "pathfinding", .first = "NavAgent" },
+        .{ .words = "enemy ai", .first = "NavAgent" },
+        .{ .words = "guard", .first = "NavAgent" },
+        .{ .words = "ladder", .first = "NavLink" },
+        .{ .words = "mud", .first = "NavArea" },
+        .{ .words = "walkable", .first = "NavMesh" },
     };
     for (cases) |case| {
         errdefer std.debug.print("\"{s}\" does not find {s} first\n", .{ case.words, case.first });

@@ -123,13 +123,14 @@ pub fn freeReplaySummaries(allocator: Allocator, list: []const api.ReplaySummary
 }
 
 /// The world's state digest right now (docs/TESTING.md → "Determinism"),
-/// with every crowd's rows folded in — a scene with no crowd digests
-/// exactly as it always did.
+/// with every crowd's rows and what the agents are about to do folded in — a
+/// scene with neither digests exactly as it always did.
 pub fn stateDigest(self: *const Session) u64 {
     const world_digest = digest_mod.worldDigest(&self.world, &self.registry);
     const has_crowds = self.crowds.count() > 0;
     const has_cloths = self.cloths.instances.count() > 0 and !self.cloths.for_show;
-    if (!has_crowds and !has_cloths) return world_digest;
+    const agents = self.nav.digest();
+    if (!has_crowds and !has_cloths and agents == null) return world_digest;
     var hasher: std.hash.Wyhash = .init(digest_mod.seed);
     hasher.update(std.mem.asBytes(&world_digest));
     if (has_crowds) {
@@ -140,6 +141,7 @@ pub fn stateDigest(self: *const Session) u64 {
         const cloth_hash = self.cloths.digest();
         hasher.update(std.mem.asBytes(&cloth_hash));
     }
+    if (agents) |own| hasher.update(std.mem.asBytes(&own));
     return hasher.final();
 }
 

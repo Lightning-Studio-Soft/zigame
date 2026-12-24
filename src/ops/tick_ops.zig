@@ -12,6 +12,7 @@ const action_ops = @import("action_ops.zig");
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const nav_ops = @import("nav_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const environment_weather = @import("../environment/weather.zig");
 const environment_daylight = @import("../environment/daylight.zig");
@@ -301,6 +302,13 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         const began = timing.begin(procgen_ops.hasGround(self));
         procgen_ops.tick(self);
         timing.end(.ground, "", began);
+    }
+    // The ground as it is now, and the step each agent takes on it, before
+    // the bodies move (docs/NAVIGATION.md).
+    if (!world_frozen) {
+        const began = timing.begin(self.nav.isNeeded(&self.world));
+        nav_ops.tick(self, &behaviour_ctx, dt);
+        timing.end(.navigation, "", began);
     }
     if (self.physics) |simulation| {
         if (!world_frozen) {

@@ -134,9 +134,9 @@ Characters that go limp, hands that grab, ropes, clothes that move with the body
 
 ### Enemies that find you, and crowds of thousands
 
-Enemies that walk around the walls to reach the player, and crowds of thousands that march on a target in waves. [Read more](SCALE.md#the-crowd-srccrowd)
+Enemies, guards and animals that find their own way to the player or along a patrol: around walls, up ladders, through doors and over gaps. And crowds of thousands that march on a target in waves. [Read more](NAVIGATION.md#agents)
 
-- **Where:** Ask for them. The example game swarmfall shows a crowd of thousands.
+- **Where:** Ask for them. By hand: Add component, Behaviour, NavAgent. `/nav_report` says why one stands still. The example game swarmfall shows a crowd of thousands.
 - **Say:** “Add wolves that chase me around the trees.”
 
 ### Fighting games

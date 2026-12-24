@@ -52,6 +52,7 @@ const Allocator = std.mem.Allocator;
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const nav_ops = @import("nav_ops.zig");
 const art_ops = @import("art_ops.zig");
 const script_ops = @import("script_ops.zig");
 const ui_ops = @import("ui_ops.zig");
@@ -696,6 +697,7 @@ pub fn onAssetChanged(self: *Session, path: []const u8, kind: watcher_mod.Kind) 
     if (self.renderer) |renderer| renderer.invalidateAsset(path);
     if (self.physics) |simulation| simulation.invalidateAsset(path);
     if (self.kit) |*kit| kit.invalidateAsset(path);
+    nav_ops.onAssetChanged(self, path);
     procgen_ops.onAssetChanged(self, path);
     if (self.audio) |sound| sound.invalidateAsset(path);
     self.animation_library.invalidate(path);
