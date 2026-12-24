@@ -286,11 +286,18 @@ pub const CustomPipelines = struct {
     }
 };
 
-/// What `buildCustomPipelines` answers: the pipelines, or the compiler's
-/// first message (borrowed from the caller's buffer).
-pub const CustomBuild = union(enum) {
-    built: CustomPipelines,
-    failed: []const u8,
+/// What `buildCustomPipelines` answers: the pipelines, and what the compiler
+/// says of the shader. **Not to be drawn with before it has said so**: a frame
+/// with a pipeline that was refused in it is refused whole by a browser.
+pub const CustomBuild = struct {
+    pipelines: CustomPipelines,
+    answer: *ShaderAnswer,
+
+    pub fn deinit(self: *CustomBuild) void {
+        self.pipelines.deinit();
+        self.answer.release();
+        self.* = undefined;
+    }
 };
 
 /// The most detail levels a mesh keeps beside the full one (docs/ASSETS.md →
@@ -1941,35 +1948,28 @@ pub const ForwardPipeline = struct {
 
     /// Compile a custom material (docs/RENDERING.md → "Custom materials"):
     /// the engine's module with `source` (the project's `.wgsl`) in it
-    /// (`custom_module.zig`), built into its LDR and HDR pipelines under a
-    /// validation error scope. A shader that does not compile answers
-    /// `.failed` with the compiler's first message (in `message`), and
-    /// nothing is kept. `instance` lets the scope's callback be waited for;
-    /// without one an unsettled callback counts as a success, which every
-    /// wgpu-native so far never leaves.
+    /// (`custom_module.zig`), built into its LDR and HDR pipelines under an
+    /// error scope. What the compiler says of it is in the build's `answer`:
+    /// at once from wgpu-native, in a later task of the page from a browser.
+    /// `instance` lets a wgpu-native that did not answer at once be waited for.
     pub fn buildCustomPipelines(
         self: *ForwardPipeline,
         allocator: std.mem.Allocator,
         source: []const u8,
         skinned: bool,
         instance: ?wgpu.WGPUInstance,
-        message: []u8,
     ) error{OutOfMemory}!CustomBuild {
         if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
         const module_source = try custom_module.compose(allocator, source, skinned);
         defer allocator.free(module_source);
-        var scope = ShaderScope.push(self.device, instance);
+        const answer = try ShaderAnswer.create(allocator);
+        ShaderAnswer.push(self.device);
         const shader = createShaderModule(self.device, "custom_material", module_source);
         defer pipeline_share.releaseShaderModule(shader);
         const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, self.weathered, "fs_custom");
         const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, self.weathered, "fs_custom_hdr");
-        const failed = scope.pop(message);
-        if (failed) |text| {
-            pipeline_share.releaseRenderPipeline(ldr);
-            pipeline_share.releaseRenderPipeline(hdr);
-            return .{ .failed = text };
-        }
-        return .{ .built = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned } };
+        answer.pop(self.device, instance);
+        return .{ .pipelines = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned }, .answer = answer };
     }
 
     /// One depth-only pass into `view` from the light view-projection already
@@ -2169,58 +2169,86 @@ pub const sky_air_shader_src = sky_shader_src ++ @embedFile("../shaders/sky_air.
 /// The outline pass (docs/RENDERING.md → "Outlines").
 const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/outline.wgsl");
 /// A validation error scope around a shader build: what `compute.ErrorScope`
-/// does, keeping the first message instead of printing it.
-const ShaderScope = struct {
-    device: wgpu.WGPUDevice,
-    instance: ?wgpu.WGPUInstance,
+/// does, keeping the first message instead of printing it. **The answer has a
+/// place of its own**: wgpu-native gives it while the scope is closed, a browser
+/// in a later task of the page, when everything that asked may be gone.
+pub const ShaderAnswer = struct {
+    allocator: std.mem.Allocator,
+    /// How many scopes have not answered yet.
+    due: u8 = 0,
+    failed: bool = false,
+    /// Nobody waits any more: the last scope to answer frees this.
+    abandoned: bool = false,
+    length: usize = 0,
+    message: [4096]u8 = undefined,
 
-    fn push(device: wgpu.WGPUDevice, instance: ?wgpu.WGPUInstance) ShaderScope {
-        wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
-        return .{ .device = device, .instance = instance };
+    /// What a build is watched for. A browser has a second compiler, the
+    /// graphics driver's, and its refusal is an internal error; wgpu-native
+    /// panics at a scope of that kind.
+    const watched = if (builtin.cpu.arch.isWasm())
+        [_]wgpu.WGPUErrorFilter{ wgpu.WGPUErrorFilter_Internal, wgpu.WGPUErrorFilter_Validation }
+    else
+        [_]wgpu.WGPUErrorFilter{wgpu.WGPUErrorFilter_Validation};
+
+    pub fn create(allocator: std.mem.Allocator) error{OutOfMemory}!*ShaderAnswer {
+        const self = try allocator.create(ShaderAnswer);
+        self.* = .{ .allocator = allocator };
+        return self;
     }
 
-    const Reply = struct {
-        buffer: []u8,
-        length: usize = 0,
-        errors: usize = 0,
-        settled: bool = false,
-    };
+    /// Whoever asked is done with it.
+    pub fn release(self: *ShaderAnswer) void {
+        if (self.due == 0) return self.allocator.destroy(self);
+        self.abandoned = true;
+    }
 
-    /// Pop the scope: null when nothing went wrong, else the first message
-    /// copied into `message`.
-    fn pop(self: *ShaderScope, message: []u8) ?[]const u8 {
-        var reply: Reply = .{ .buffer = message };
-        _ = wgpu.wgpuDevicePopErrorScope(self.device, .{
-            .nextInChain = null,
-            .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
-            .callback = &struct {
-                fn cb(
-                    _: wgpu.WGPUPopErrorScopeStatus,
-                    error_type: wgpu.WGPUErrorType,
-                    text: wgpu.WGPUStringView,
-                    userdata1: ?*anyopaque,
-                    _: ?*anyopaque,
-                ) callconv(.c) void {
-                    const out: *Reply = @ptrCast(@alignCast(userdata1));
-                    out.settled = true;
-                    if (error_type == wgpu.WGPUErrorType_NoError) return;
-                    out.errors += 1;
-                    if (out.length != 0) return;
-                    const words: []const u8 = if (text.data) |data| data[0..text.length] else "(no message)";
-                    const length = @min(words.len, out.buffer.len);
-                    @memcpy(out.buffer[0..length], words[0..length]);
-                    out.length = length;
-                }
-            }.cb,
-            .userdata1 = @ptrCast(&reply),
-            .userdata2 = null,
-        });
-        var polls: u32 = 0;
-        while (!reply.settled and polls < 4096) : (polls += 1) {
-            if (self.instance) |instance| wgpu.wgpuInstanceProcessEvents(instance) else break;
+    /// Whether everything asked has been answered.
+    pub fn isIn(self: *const ShaderAnswer) bool {
+        return self.due == 0;
+    }
+
+    /// The compiler's first message; null when it takes the shader.
+    pub fn problem(self: *const ShaderAnswer) ?[]const u8 {
+        return if (self.failed) self.message[0..self.length] else null;
+    }
+
+    fn push(device: wgpu.WGPUDevice) void {
+        for (watched) |filter| wgpu.wgpuDevicePushErrorScope(device, filter);
+    }
+
+    fn pop(self: *ShaderAnswer, device: wgpu.WGPUDevice, instance: ?wgpu.WGPUInstance) void {
+        for (watched) |_| {
+            self.due += 1;
+            _ = wgpu.wgpuDevicePopErrorScope(device, .{
+                .nextInChain = null,
+                .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
+                .callback = &hear,
+                .userdata1 = @ptrCast(self),
+                .userdata2 = null,
+            });
         }
-        if (reply.errors == 0) return null;
-        return reply.buffer[0..reply.length];
+        const asked = instance orelse return;
+        var polls: u32 = 0;
+        while (!self.isIn() and polls < 4096) : (polls += 1) wgpu.wgpuInstanceProcessEvents(asked);
+    }
+
+    /// One scope's answer.
+    pub fn hear(
+        _: wgpu.WGPUPopErrorScopeStatus,
+        error_type: wgpu.WGPUErrorType,
+        text: wgpu.WGPUStringView,
+        userdata1: ?*anyopaque,
+        _: ?*anyopaque,
+    ) callconv(.c) void {
+        const self: *ShaderAnswer = @ptrCast(@alignCast(userdata1));
+        self.due -= 1;
+        if (error_type != wgpu.WGPUErrorType_NoError and !self.failed) {
+            self.failed = true;
+            const words: []const u8 = if (text.data) |data| data[0..text.length] else "(no message)";
+            self.length = @min(words.len, self.message.len);
+            @memcpy(self.message[0..self.length], words[0..self.length]);
+        }
+        if (self.due == 0 and self.abandoned) self.allocator.destroy(self);
     }
 };
 

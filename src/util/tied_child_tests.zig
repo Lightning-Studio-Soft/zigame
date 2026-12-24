@@ -114,9 +114,13 @@ test "a tied child that ends by itself answers as it would alone, and nothing st
     if (is_windows) return;
     var patience: Patience = .start(io, "the reader of the pipe to end");
     while (true) {
-        std.posix.kill(-group, @fromBackingInt(0)) catch |err| {
-            try expectEqual(error.ProcessNotFound, err);
-            break;
+        std.posix.kill(-group, @fromBackingInt(0)) catch |err| switch (err) {
+            // What a Mac says of a group whose last process has ended and is not yet gone.
+            error.PermissionDenied => if (!builtin.os.tag.isDarwin()) return err,
+            else => {
+                try expectEqual(error.ProcessNotFound, err);
+                break;
+            },
         };
         _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};

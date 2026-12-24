@@ -41,7 +41,6 @@ const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 const deinit = WorldRenderer.deinit;
-const firstLine = world_camera.firstLine;
 const finite = world_camera.finite;
 
 /// PBR material for a `MeshRenderer.material` name: a named preset, `#rrggbb`,
@@ -237,17 +236,52 @@ pub const ResolvedMaterial = struct {
 /// it, a failure remembered (one log line) until the file changes.
 pub const CustomEntry = struct {
     path: []u8,
-    unskinned: ?forward.CustomPipelines = null,
-    skinned: ?forward.CustomPipelines = null,
+    unskinned: ?Variant = null,
+    skinned: ?Variant = null,
     /// The file could not be read, broke the contract or did not compile:
     /// every draw naming it is magenta until `invalidateAsset` names it.
     failed: bool = false,
 
+    pub const Variant = struct {
+        pipelines: forward.CustomPipelines,
+        /// Until the compiler has said that it takes the shader: nothing is
+        /// drawn with the pipelines before.
+        asked: ?Asked,
+
+        fn deinit(self: *Variant, allocator: std.mem.Allocator) void {
+            self.pipelines.deinit();
+            if (self.asked) |asked| asked.deinit(allocator);
+        }
+    };
+
+    /// What the compiler was given, and where it answers.
+    const Asked = struct {
+        source: []u8,
+        answer: *forward.ShaderAnswer,
+
+        fn deinit(self: Asked, allocator: std.mem.Allocator) void {
+            allocator.free(self.source);
+            self.answer.release();
+        }
+    };
+
+    fn variant(self: *CustomEntry, skinned: bool) *?Variant {
+        return if (skinned) &self.skinned else &self.unskinned;
+    }
+
     pub fn deinit(self: *CustomEntry, allocator: std.mem.Allocator) void {
-        if (self.unskinned) |*built| built.deinit();
-        if (self.skinned) |*built| built.deinit();
+        if (self.unskinned) |*made| made.deinit(allocator);
+        if (self.skinned) |*made| made.deinit(allocator);
         allocator.free(self.path);
     }
+};
+
+/// What a draw that names a custom shader is drawn with.
+pub const CustomLook = union(enum) {
+    ready: *const forward.CustomPipelines,
+    /// The browser has not said yet whether it compiles.
+    waiting,
+    failed,
 };
 
 /// The active camera's colour grading LUT on the GPU, by path
@@ -409,15 +443,22 @@ pub fn stylizeMaterial(
     }
     if (overrides) |authored| {
         if (authored.getShader().len > 0) {
-            material.layers = .{};
-            if (self.customFor(authored.getShader(), skinned)) |pipelines| {
-                material.custom = pipelines;
-                material.settleCustom();
-            } else {
-                // The failure: unlit magenta, the colour no scene means.
-                material.params = failed_shader_material;
-                material.maps = .{};
-                material.occlusion_map = false;
+            switch (self.customFor(authored.getShader(), skinned)) {
+                .ready => |pipelines| {
+                    material.layers = .{};
+                    material.custom = pipelines;
+                    material.settleCustom();
+                },
+                // A moment without its shader, not a flash of magenta over
+                // every good one at the start of a game.
+                .waiting => {},
+                .failed => {
+                    material.layers = .{};
+                    // The failure: unlit magenta, the colour no scene means.
+                    material.params = failed_shader_material;
+                    material.maps = .{};
+                    material.occlusion_map = false;
+                },
             }
             return;
         }
@@ -519,70 +560,119 @@ pub fn headMatrix(self: *WorldRenderer, world: *const World, shading: *const com
 }
 
 /// The pipelines of the custom material at `path` for `skinned` draws,
-/// built on first use (docs/RENDERING.md → "Custom materials"); null when
+/// built on first use (docs/RENDERING.md → "Custom materials"); `.failed` when
 /// the file cannot be read, breaks the contract or does not compile — one
 /// log line naming the file (and the line), and magenta until it changes.
-pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const forward.CustomPipelines {
+pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLook {
     var buffer: [asset_path.max_path_len]u8 = undefined;
-    const key = asset_path.normalize(&buffer, path) orelse return null;
-    const slot = self.custom_pipelines.getOrPut(self.allocator, key) catch return null;
+    const key = asset_path.normalize(&buffer, path) orelse return .failed;
+    const slot = self.custom_pipelines.getOrPut(self.allocator, key) catch return .failed;
     if (!slot.found_existing) {
         const owned_key = self.allocator.dupe(u8, key) catch {
             _ = self.custom_pipelines.remove(key);
-            return null;
+            return .failed;
         };
         const entry = self.allocator.create(CustomEntry) catch {
             self.allocator.free(owned_key);
             _ = self.custom_pipelines.remove(key);
-            return null;
+            return .failed;
         };
         entry.* = .{ .path = owned_key };
         slot.key_ptr.* = owned_key;
         slot.value_ptr.* = entry;
     }
     const entry = slot.value_ptr.*;
-    if (entry.failed) return null;
-    const built: *?forward.CustomPipelines = if (skinned) &entry.skinned else &entry.unskinned;
-    if (built.*) |*pipelines| return pipelines;
-    const source = self.assets.readText(self.allocator, entry.path, shader_check.max_bytes) orelse {
-        entry.failed = true;
-        self.custom_failures += 1;
-        log.err("{s}: custom material shader could not be read; drawing magenta", .{entry.path});
-        return null;
-    };
-    defer self.allocator.free(source);
-    if (shader_check.check(source)) |finding| {
-        entry.failed = true;
-        self.custom_failures += 1;
-        log.err("{s}:{d}: {f}; drawing magenta", .{ entry.path, finding.line, finding });
-        return null;
-    }
-    var message: [1024]u8 = undefined;
-    const result = self.pipeline.buildCustomPipelines(self.allocator, source, skinned, self.instance, &message) catch {
-        entry.failed = true;
-        self.custom_failures += 1;
-        log.err("{s}: out of memory building the custom material; drawing magenta", .{entry.path});
-        return null;
-    };
-    switch (result) {
-        .built => |pipelines| {
-            built.* = pipelines;
-            return &built.*.?;
-        },
-        .failed => |text| {
+    if (entry.failed) return .failed;
+    const variant = entry.variant(skinned);
+    if (variant.* == null) {
+        if (!buildCustom(self, entry, skinned)) {
             entry.failed = true;
             self.custom_failures += 1;
-            const where = custom_module.errorLine(text, skinned);
-            var one_line_buffer: [512]u8 = undefined;
-            const one_line = firstLine(text, &one_line_buffer);
-            if (where) |line| {
-                log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, line, one_line });
-            } else {
-                log.err("{s}: {s}; drawing magenta", .{ entry.path, one_line });
-            }
-            return null;
-        },
+            return .failed;
+        }
+        // wgpu-native has answered by now, a browser never has.
+        if (!takeAnswer(self, entry, skinned)) self.shaders_waiting = true;
+        if (entry.failed) return .failed;
     }
+    const made = &variant.*.?;
+    return if (made.asked == null) .{ .ready = &made.pipelines } else .waiting;
+}
+
+/// Give one variant of `entry` to the compiler. False, and one log line, when
+/// it does not come to that.
+fn buildCustom(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
+    const source = self.assets.readText(self.allocator, entry.path, shader_check.max_bytes) orelse {
+        log.err("{s}: custom material shader could not be read; drawing magenta", .{entry.path});
+        return false;
+    };
+    if (shader_check.check(source)) |finding| {
+        defer self.allocator.free(source);
+        log.err("{s}:{d}: {f}; drawing magenta", .{ entry.path, finding.line, finding });
+        return false;
+    }
+    const build = self.pipeline.buildCustomPipelines(self.allocator, source, skinned, self.instance) catch {
+        self.allocator.free(source);
+        log.err("{s}: out of memory building the custom material; drawing magenta", .{entry.path});
+        return false;
+    };
+    entry.variant(skinned).* = .{ .pipelines = build.pipelines, .asked = .{ .source = source, .answer = build.answer } };
+    return true;
+}
+
+/// Hear what the compiler says of one variant of `entry`; false while it has
+/// said nothing. What it refuses is dropped, and told once a file.
+fn takeAnswer(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
+    const variant = entry.variant(skinned);
+    const made = if (variant.*) |*made| made else return true;
+    const asked = made.asked orelse return true;
+    if (self.shaders_unheard or !asked.answer.isIn()) return false;
+    const message = asked.answer.problem() orelse {
+        asked.deinit(self.allocator);
+        made.asked = null;
+        return true;
+    };
+    if (!entry.failed) {
+        entry.failed = true;
+        self.custom_failures += 1;
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const told = custom_module.tell(arena_state.allocator(), asked.source, skinned, message) catch custom_module.Told{ .line = null, .words = "it does not compile" };
+        if (told.line) |line| {
+            log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, line, told.words });
+        } else {
+            log.err("{s}: {s}; drawing magenta", .{ entry.path, told.words });
+        }
+    }
+    made.deinit(self.allocator);
+    variant.* = null;
+    return true;
+}
+
+/// **Hear what a browser has said since the last frame** of the shaders it was
+/// given: what waited is drawn with its shader from this frame on, or magenta.
+pub fn takeShaderAnswers(self: *WorldRenderer) void {
+    if (!self.shaders_waiting) return;
+    self.shaders_waiting = false;
+    var is_heard = false;
+    var entries = self.custom_pipelines.valueIterator();
+    while (entries.next()) |entry| {
+        for ([_]bool{ false, true }) |skinned| {
+            const made = if (entry.*.variant(skinned).*) |*made| made else continue;
+            if (made.asked == null) continue;
+            if (takeAnswer(self, entry.*, skinned)) is_heard = true else self.shaders_waiting = true;
+        }
+    }
+    // Kept draws and the probes' pictures have it the way it was until now.
+    if (is_heard) {
+        self.forgetKept();
+        self.probes_owed = true;
+    }
+    // A probe's picture is six of the scene, and a browser may answer for one shader a
+    // frame: the probes wait for the last answer and take one for all of them.
+    if (self.shaders_waiting or !self.probes_owed) return;
+    self.probes_owed = false;
+    var probes = self.probes.valueIterator();
+    while (probes.next()) |capture| capture.captured_key = null;
 }
 
 /// The outline hull of one drawn mesh (docs/RENDERING.md → "Outlines"):

@@ -673,6 +673,8 @@ after `start` and as it was found after `here`. Stop empties the trace, so `"end
 `events` still has every row. `width` x `height` is each picture's size, 640x360 when absent: a
 quarter of a 1280x720 picture's pixels, so about a third of its cost to a model. `sheet: true` puts
 every picture on one labelled sheet. At most 24 moments, 16 pictures and `step`'s own most frames.
+The pictures of a sheet are all in memory until the last one is taken, 512 MB of them at most:
+sixteen of 3840x2160 fit, and a call that wants more is told the size that does.
 
 **The answer** is a line for each moment (its frame, what happened with counts, then fields, times,
 warnings and errors), and after it each picture under a caption. The command line prints the

@@ -296,19 +296,13 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     // A custom material, plain and skinned, with a weather and without.
     for ([_]forward.Weathering{ .plain, .full, .full, .none, .none }, [_]bool{ false, false, true, false, true }) |weathered, skinned| {
         renderer.pipeline.weathered = weathered;
-        var message: [512]u8 = undefined;
         checker.open();
-        const build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, gpu.instance, &message);
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, gpu.instance);
+        defer build.deinit();
         checker.close("custom material, skinned {}, weather {t}", .{ skinned, weathered });
-        switch (build) {
-            .built => |built| {
-                var pipelines = built;
-                pipelines.deinit();
-            },
-            .failed => |text| {
-                checker.failures += 1;
-                std.debug.print("FXC: custom material, skinned {}, weather {t}: {s}\n", .{ skinned, weathered, text });
-            },
+        if (build.answer.problem()) |text| {
+            checker.failures += 1;
+            std.debug.print("FXC: custom material, skinned {}, weather {t}: {s}\n", .{ skinned, weathered, text });
         }
     }
 

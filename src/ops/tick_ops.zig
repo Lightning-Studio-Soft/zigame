@@ -11,6 +11,7 @@ const components = @import("../components/mod.zig");
 const action_ops = @import("action_ops.zig");
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
+const height_terrain_ops = @import("height_terrain_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const environment_weather = @import("../environment/weather.zig");
@@ -297,6 +298,10 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         const began = timing.begin(procgen_ops.hasGround(self));
         procgen_ops.tick(self);
         timing.end(.ground, "", began);
+    } else {
+        // Behind a pausing title the scripts start all the same, and one that puts a thing on
+        // the ground casts a ray for it. A height map's ground is made by the tick alone.
+        height_terrain_ops.tick(self);
     }
     if (self.physics) |simulation| {
         if (!world_frozen) {

@@ -49,6 +49,8 @@ pub const ChunkBufferKey = struct {
 /// The GPU copy of one chunk part, kept while the chunk stands at that
 /// version and dropped when it is rebuilt, evicted or its instance goes.
 pub const ChunkBuffer = struct {
+    /// The ground it is of (`Instance.look`): one made anew counts its versions from the start.
+    look: u64,
     version: u32,
     material: u8,
     buffer: forward.MeshBuffer,
@@ -326,13 +328,14 @@ pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             for (mesh.parts, 0..) |part, part_index| {
                 const buffer_key = ChunkBufferKey{ .entity = entity, .chunk = key.pack(), .part = @intCast(@min(part_index, 255)) };
                 var slot = try self.chunk_buffers.getOrPut(self.allocator, buffer_key);
-                if (slot.found_existing and slot.value_ptr.version != chunk.version) {
+                if (slot.found_existing and (slot.value_ptr.version != chunk.version or slot.value_ptr.look != instance.look)) {
                     slot.value_ptr.buffer.deinit();
                     slot.found_existing = false;
                 }
                 if (!slot.found_existing) {
                     const view = mesh.partView(part);
                     slot.value_ptr.* = .{
+                        .look = instance.look,
                         .version = chunk.version,
                         .material = part.material,
                         .buffer = self.pipeline.uploadMesh(view),

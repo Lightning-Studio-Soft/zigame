@@ -782,6 +782,8 @@ it can't use in the block: a name nobody has, a version that is none. The projec
 | `saves_follow_origin` (1.1.0) | a game saved after a `FloatingOrigin` has moved comes back where it was saved | a game saved after a `FloatingOrigin` has moved comes back as far from where it was saved as the origin has moved between the save and the load |
 | `even_mouse_look` (1.1.0) | the same movement of the mouse turns the view as far on every screen | the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second |
 | `sky_follows_origin` (1.1.0) | under an atmosphere sky the air is as high over flat land after a `FloatingOrigin` has moved up or down as before | under an atmosphere sky the air starts at y = 0 wherever a `FloatingOrigin` has moved, so the sky and its light change at once when the origin goes up or down |
+| `spin_follows_origin` (1.1.0) | a body that spins goes on spinning when a `FloatingOrigin` moves | a body stops spinning each time a `FloatingOrigin` moves, and keeps only its speed |
+| `ground_made_anew` (1.1.0) | a `Planet` or `TerrainVolume` whose seed, size or graph changes while the game plays is another ground at once, to see and to stand on | a `Planet` or `TerrainVolume` whose seed, size or graph changes while the game plays mostly goes on looking and holding things up as before, though `zigame.planet` answers for the new ground |
 
 A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
 on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to

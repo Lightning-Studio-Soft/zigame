@@ -344,6 +344,45 @@ test "the digest follows the rows, a structural change rebuilds, a live change d
     try expectEqual(serial + 1, fixture.crowds.instanceOf(fixture.crowd).?.serial);
 }
 
+test "a crowd taken away and made again before the next sync, and one that a snapshot puts back, have the handle of the crowd that is there" {
+    var fixture = try Fixture.init(settings(40));
+    defer fixture.deinit();
+    const world = &fixture.world;
+    const given = settings(40);
+    try fixture.crowds.sync(world);
+
+    // The free list hands out the id it had.
+    world.destroyEntity(fixture.crowd);
+    const again = try world.createEntity();
+    try expectEqual(fixture.crowd, again);
+    try world.setComponent(again, Transform, .{});
+    try world.setComponent(again, components.Crowd, given);
+    try fixture.crowds.sync(world);
+    try expect(try handleOf(world, again) == fixture.crowds.instanceOf(again).?);
+
+    // Taken away, another crowd made where it was in memory, and made again: the snapshot's
+    // handle is of one that is gone.
+    var then = try WorldSnapshot.capture(allocator, world);
+    defer then.deinit(allocator);
+    world.removeComponent(again, components.Crowd);
+    try fixture.crowds.sync(world);
+    const other = try world.createEntity();
+    try world.setComponent(other, Transform, .{});
+    try world.setComponent(other, components.Crowd, given);
+    try fixture.crowds.sync(world);
+    try world.setComponent(again, components.Crowd, given);
+    try fixture.crowds.sync(world);
+    try then.restore(world);
+    try fixture.crowds.sync(world);
+    try expect(try handleOf(world, again) == fixture.crowds.instanceOf(again).?);
+}
+
+/// What the renderer finds the crowd on `entity` by.
+fn handleOf(world: *const World, entity: world_mod.Entity) !*system.Instance {
+    const handle = world.getComponent(entity, system.Handle) orelse return error.NoHandle;
+    return handle.instance;
+}
+
 test "serialize and restore carry every crowd's rows and clock across a fresh table" {
     var fixture = try Fixture.init(settings(120));
     defer fixture.deinit();

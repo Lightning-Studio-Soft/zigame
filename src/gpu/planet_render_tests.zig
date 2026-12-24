@@ -12,6 +12,9 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const reference_picture = @import("reference_picture.zig");
+const behaviour = @import("../project/behaviour.zig");
+const Project = @import("../project/project.zig").Project;
+const Session = @import("../ops/ops.zig").Session;
 
 const allocator = std.testing.allocator;
 const width: u32 = 160;
@@ -98,4 +101,150 @@ test "a planet's visible chunks draw through the forward pipeline, once uploaded
     try std.testing.expectEqual(@as(u64, 0), renderer.frameStats().triangles);
     try std.testing.expectEqual(@as(usize, 0), renderer.chunk_buffers.count());
     try reference_picture.expectSame(empty, gone);
+}
+
+test "a planet made again between two pictures is drawn as it is now" {
+    const device = try headless.sharedDevice();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try sun(&world);
+    const entity = try world.createNamedEntity("World");
+    try world.setComponent(entity, Transform, .{});
+    try world.setComponent(entity, components.Planet, .{ .radius = 40, .max_height = 4, .resolution = 8, .detail = 3 });
+    var registry = planet.Registry.init(allocator);
+    defer registry.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.chunk_source = &registry;
+    renderer.chunk_stream_on_render = true;
+    const spec: planet.Spec = .{ .kind = .planet, .radius = 40, .seed = 3, .max_height = 4, .resolution = 8, .detail = 3 };
+    _ = try registry.create(entity, try planet.Graph.parse(allocator, hills_json), spec, .{}, 1);
+    const before = try render(&renderer, &world);
+    defer allocator.free(before);
+
+    // Another ground in as many chunks, whose versions count from the start too.
+    var other = spec;
+    other.seed = 11;
+    registry.remove(entity);
+    _ = try registry.create(entity, try planet.Graph.parse(allocator, hills_json), other, .{}, 2);
+    const after = try render(&renderer, &world);
+    defer allocator.free(after);
+    var fresh = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer fresh.deinit();
+    fresh.chunk_source = &registry;
+    fresh.chunk_stream_on_render = true;
+    const now = try render(&fresh, &world);
+    defer allocator.free(now);
+    try std.testing.expect(support.differingBytes(before, now) > 1000);
+    try reference_picture.expectSame(now, after);
+}
+
+// ─── Ground whose numbers a script changes ─────────────────────────────────
+
+const other_seed = 9;
+
+/// The scene's one volume of ground, seen from above and felt from above.
+const Seen = struct {
+    pixels: []u8,
+    heights: [4]f32,
+
+    fn of(renderer: *world_renderer.WorldRenderer, session: *Session) !Seen {
+        const simulation = session.physics orelse return error.NoPhysics;
+        var heights: [4]f32 = undefined;
+        for (&heights, [_][2]f32{ .{ 9, 9 }, .{ 9, -9 }, .{ -9, 9 }, .{ -9, -9 } }) |*felt, at| {
+            const hit = simulation.raycast(math.vec3(at[0], 40, at[1]), math.vec3(0, -1, 0), 80) orelse return error.NothingSolid;
+            felt.* = hit.point[1];
+        }
+        return .{ .pixels = try render(renderer, &session.world), .heights = heights };
+    }
+
+    fn deinit(self: Seen) void {
+        allocator.free(self.pixels);
+    }
+
+    fn expectSame(self: Seen, other: Seen) !void {
+        for (self.heights, other.heights) |one, two| try std.testing.expectApproxEqAbs(one, two, 0.01);
+        try reference_picture.expectSame(self.pixels, other.pixels);
+    }
+
+    fn expectOther(self: Seen, other: Seen) !void {
+        var most: f32 = 0;
+        for (self.heights, other.heights) |one, two| most = @max(most, @abs(one - two));
+        errdefer std.debug.print("[ground] {d:.2} m and {d} bytes apart\n", .{ most, support.differingBytes(self.pixels, other.pixels) });
+        try std.testing.expect(most > 0.5);
+        try std.testing.expect(support.differingBytes(self.pixels, other.pixels) > 1000);
+    }
+};
+
+/// Frames as a host has them: the part between two ticks builds ground too.
+fn play(session: *Session, frames: usize) void {
+    for (0..frames) |_| {
+        _ = session.pump();
+        _ = session.advance(1.0 / 60.0);
+    }
+}
+
+test "behaviour ground_made_anew: ground whose seed a script changes looks and holds things up as before in a game of 1.0.0, as it did, and as the new ground once that is on" {
+    const device = try headless.sharedDevice();
+    for ([_]?[]const u8{ null, "\"1.0.0\"", "\"1.0.0\"" }, [_]?[]const u8{ null, null, "{\"ground_made_anew\":true}" }, [_]bool{ true, false, true }) |engine, block, is_anew| {
+        errdefer std.debug.print("[ground] a game of {s}, {s}\n", .{ engine orelse "this version", block orelse "nothing turned" });
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(std.testing.io, &buffer);
+        const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+        defer allocator.free(root);
+        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
+        project.deinit();
+        const session = try Session.open(allocator, std.testing.io, root);
+        defer session.deinit();
+        if (engine) |version| try session.project.setManifestKey(allocator, "engine", version);
+        if (block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
+        try session.project.writeFile("scripts/season.lua",
+            \\function on_update(self, dt)
+            \\  self.state.ticks = (self.state.ticks or 0) + 1
+            \\  if self.state.ticks == 30 then self:set("TerrainVolume", { seed = 9 }) end
+            \\end
+        );
+        // One chunk of one material: nothing hangs on the order in which several are built, or
+        // on a material that only one of the two grounds has.
+        try session.project.writeFile("assets/plain.gen.json",
+            \\{"surface": "hills", "materials": ["#3f7a34"], "nodes": [{"name": "hills", "kind": "fbm", "frequency": 0.06, "octaves": 3}]}
+        );
+        try session.loadDefaultScene();
+        const ops = session.ops();
+        const ground = try ops.spawn(.{ .name = "Ground", .components_json = "{\"Transform\":{},\"TerrainVolume\":{\"size\":[32,16,32],\"resolution\":32,\"detail\":0,\"max_height\":6,\"graph\":\"assets/plain.gen.json\"},\"Script\":{\"path\":\"scripts/season.lua\"}}" });
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.chunk_source = &session.procgen.registry;
+
+        try ops.setPlayState(.playing);
+        play(session, 10);
+        const before = try Seen.of(&renderer, session);
+        defer before.deinit();
+        play(session, 40);
+        // The new ground is there in every game: its numbers, and what `zigame.planet` answers.
+        try std.testing.expectEqual(other_seed, session.world.getComponent(ground, components.TerrainVolume).?.seed);
+        try std.testing.expectEqual(other_seed, session.procgen.registry.get(ground).?.world.currentSpec().seed);
+        const after = try Seen.of(&renderer, session);
+        defer after.deinit();
+
+        // In the stopped game an edit makes the ground anew, whatever is turned on.
+        try ops.setPlayState(.stopped);
+        _ = session.pump();
+        const stopped = try render(&renderer, &session.world);
+        defer allocator.free(stopped);
+        try reference_picture.expectSame(before.pixels, stopped);
+        try ops.setComponent(.{ .entity = ground, .component = "TerrainVolume", .fields_json = "{\"seed\":9}" });
+        _ = session.pump();
+        const edited = try render(&renderer, &session.world);
+        defer allocator.free(edited);
+        try ops.setPlayState(.playing);
+        play(session, 10);
+        const anew = try Seen.of(&renderer, session);
+        defer anew.deinit();
+        try reference_picture.expectSame(anew.pixels, edited);
+        try before.expectOther(anew);
+        try after.expectSame(if (is_anew) anew else before);
+    }
 }

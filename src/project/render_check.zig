@@ -22,7 +22,8 @@ const World = world_mod.World;
 const Entity = world_mod.Entity;
 
 /// Check every render component of the scene features in `world`.
-/// `collector` has `add(severity, path, line, comptime fmt, args)`;
+/// `collector` has `add(severity, path, line, comptime fmt, args)` and
+/// `isFirstLook(path)`, true once for each file;
 /// `checkers.mesh(allocator, collector, project, rel, label, name)` is
 /// validate's own glTF check, run on every mesh name that is not a
 /// primitive, and `checkers.texture` its material-file/PNG check.
@@ -157,6 +158,7 @@ pub fn checkMaterial(
     if (!project.exists(path)) {
         return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" does not exist", .{ label, path });
     }
+    if (!try collector.isFirstLook(path)) return;
     const source = project.readFile(allocator, path, shader_check.max_bytes + 1) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
@@ -188,6 +190,7 @@ fn checkLut(
     if (!project.exists(path)) {
         return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\" does not exist", .{ label, path });
     }
+    if (!try collector.isFirstLook(path)) return;
     const text = project.readFile(allocator, path, cube_lut.max_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),

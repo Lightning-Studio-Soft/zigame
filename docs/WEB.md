@@ -243,6 +243,13 @@ implicit-derivative read above the first per-fragment branch (the `…Level` and
 Level` variants are exempt), and let `node tools/web/check.mjs` compile them: its render check
 fails on any WGSL error.
 
+**A game's own shader** can be refused as well, on a page that draws the engine's without a word. The
+browser answers an error scope in a later task of the page (`wgpuInstanceProcessEvents` has nothing to
+do here), so the engine keeps the place for its answer with the material and draws the surface without
+the shader until it is in; then with it, or magenta, with the browser's words in the log
+(docs/RENDERING.md → "Custom materials"). An `Internal` scope lies round the `Validation` one, for what
+the graphics driver's compiler refuses.
+
 ### What the check does, and what it measured
 
 On a test machine (Chrome 154 headless, NVIDIA Lovelace adapter, not the fallback;
@@ -279,6 +286,9 @@ preferred canvas format `bgra8unorm`), 37 checks, and since then the wall and th
   (docs/RENDERING.md → "What hides what"): 624 of the 1,911 instances in view are drawn, and no byte
   of the picture differs. Drawing with arguments the GPU wrote takes no feature a browser may lack:
   the first instance is always 0, and a draw's instances are bound where they begin.
+- **a project's own shader** (the same program, `shaderCheck` in `page.js`) — one that compiles and one
+  that does not are given to the browser: neither is answered for in the call, the first is taken and
+  the second refused a moment later, with the browser's words, and no error is left uncaught.
 
 **On Linux and macOS too**: 38/38 with the wall on a Radeon 8060S (Chromium 154 headless on
 NixOS, adapter `amd rdna-3`) and, before the wall was one of them, 37/37 on an Apple M5

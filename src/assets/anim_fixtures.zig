@@ -272,6 +272,49 @@ fn morphGlbPlaced(allocator: Allocator, nodes_and_scenes: []const u8) ![]u8 {
     return gltf.encodeGlb(allocator, json, builder.bin.items);
 }
 
+/// **`paintedMorphGlb`** — a closed box standing on the origin, 1 m wide and
+/// tall and half as deep, its left corners painted red and its right ones blue
+/// (`COLOR_0`), with one morph target: `Grow` lifts its top 0.5 m. A blend shape
+/// moves its vertices and leaves the paint alone. Caller frees.
+pub fn paintedMorphGlb(allocator: Allocator) ![]u8 {
+    var builder = Builder{ .allocator = allocator };
+    defer builder.deinit();
+    const slant = 0.57735026;
+    const positions = try builder.floats(&.{
+        -0.5, 0, -0.25, 0.5, 0, -0.25, -0.5, 1, -0.25, 0.5, 1, -0.25,
+        -0.5, 0, 0.25,  0.5, 0, 0.25,  -0.5, 1, 0.25,  0.5, 1, 0.25,
+    }, "VEC3", 8);
+    const normals = try builder.floats(&.{
+        -slant, -slant, -slant, slant, -slant, -slant, -slant, slant, -slant, slant, slant, -slant,
+        -slant, -slant, slant,  slant, -slant, slant,  -slant, slant, slant,  slant, slant, slant,
+    }, "VEC3", 8);
+    const colors = try builder.floats(&.{
+        1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 1, 1,
+        1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 1, 1,
+    }, "VEC4", 8);
+    const indices = try builder.unsignedBytes(&.{
+        4, 5, 7, 4, 7, 6, 1, 0, 2, 1, 2, 3, 5, 1, 3, 5, 3, 7,
+        0, 4, 6, 0, 6, 2, 6, 7, 3, 6, 3, 2, 0, 1, 5, 0, 5, 4,
+    }, "SCALAR", 36);
+    const grow = try builder.floats(&.{
+        0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0.5, 0,
+        0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0.5, 0,
+    }, "VEC3", 8);
+    const json = try std.fmt.allocPrint(allocator,
+        \\{{"asset":{{"version":"2.0","generator":"zigame anim_fixtures"}},
+        \\"buffers":[{{"byteLength":{d}}}],
+        \\"bufferViews":[{s}],
+        \\"accessors":[{s}],
+        \\"meshes":[{{"name":"Box","weights":[0],"extras":{{"targetNames":["Grow"]}},"primitives":[
+        \\  {{"attributes":{{"POSITION":{d},"NORMAL":{d},"COLOR_0":{d}}},"indices":{d},"targets":[{{"POSITION":{d}}}]}}
+        \\]}}],
+        \\"nodes":[{{"name":"Box","mesh":0}}],
+        \\"scenes":[{{"nodes":[0]}}],"scene":0}}
+    , .{ builder.bin.items.len, builder.views.items, builder.accessors.items, positions, normals, colors, indices, grow });
+    defer allocator.free(json);
+    return gltf.encodeGlb(allocator, json, builder.bin.items);
+}
+
 /// **`manyMorphGlb`** — the same quad with `count` morph targets, target `i`
 /// lifting the top edge by `0.1 * (i + 1)` metres and named `Lift<i + 1>`
 /// (`extras.targetNames`): what an anime face with dozens of blend shapes

@@ -20,6 +20,13 @@ pub const Entity = @import("../ecs/sparse_set.zig").Entity;
 /// One entity's live world.
 pub const Instance = struct {
     entity: Entity,
+    /// Never the same twice in a registry: one made again for its entity is
+    /// another.
+    serial: u64,
+    /// What its picture and its bodies are known by, beside a chunk's version, which counts
+    /// from the start in every world: its `serial`, or the `look` of the ground before it in
+    /// a game where that goes on being seen (`ops/procgen_ops.zig`, `lookOfBefore`).
+    look: u64,
     graph: Graph,
     world: ChunkWorld,
     /// The spec, the graph text and the edit file the instance was built
@@ -112,6 +119,8 @@ pub const Registry = struct {
     on_trial: bool = false,
     /// What was replaced or dropped since `beginTrial`, and may come back.
     aside: std.ArrayList(*Instance) = .empty,
+    /// Instances made so far.
+    made: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator) Registry {
         return .{ .allocator = allocator };
@@ -135,6 +144,8 @@ pub const Registry = struct {
         errdefer self.allocator.destroy(instance);
         instance.* = .{
             .entity = entity,
+            .serial = self.made + 1,
+            .look = self.made + 1,
             .graph = owned_graph,
             .world = undefined,
             .signature = signature,
@@ -144,6 +155,7 @@ pub const Registry = struct {
         if (self.instances.fetchRemove(entity)) |old| self.retire(old.value);
         try self.instances.put(self.allocator, entity, instance);
         self.revision +%= 1;
+        self.made += 1;
         return instance;
     }
 
