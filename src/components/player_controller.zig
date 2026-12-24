@@ -218,7 +218,6 @@ pub const meta = component_meta.describeWithRows(PlayerController, .{
     .name = "PlayerController",
     .category = "Behaviour",
     .description = "Drives a CharacterBody from the input map: platformer, top-down, first- and third-person presets with tunable feel.",
-    .also = "move movement walk run jump wasd keyboard gamepad",
 }, &fields, &rows);
 
 /// One frame of every enabled `PlayerController`.

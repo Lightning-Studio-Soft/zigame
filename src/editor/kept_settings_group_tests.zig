@@ -52,7 +52,7 @@ const Bench = struct {
         self.editor.scene.preview.settings_sheet.metadata_page.scroll.viewport.y = 0;
         try self.editor.frames(1);
         self.editor.scene.pass = .only;
-        try self.editor.harness.wheelIntoView(self.editor.scene, "metadata.viewport", kept_group.switch_tags[index], 0);
+        try self.editor.harness.wheelIntoView(&self.editor.scene, "metadata.viewport", kept_group.switch_tags[index], 0);
         try self.editor.click(kept_group.switch_tags[index]);
         try self.editor.frames(2);
     }
@@ -60,7 +60,7 @@ const Bench = struct {
     /// Whether a text of the editor's says `words`.
     fn says(self: Bench, words: []const u8) !bool {
         self.editor.scene.pass = .only;
-        var lint = try self.editor.harness.lintUi(self.editor.scene, allocator);
+        var lint = try self.editor.harness.lintUi(&self.editor.scene, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         for (lint.dump.frame.widgets) |*widget| {

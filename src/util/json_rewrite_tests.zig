@@ -1,6 +1,5 @@
 const std = @import("std");
 const json_rewrite = @import("json_rewrite.zig");
-const folder_walk = @import("folder_walk.zig");
 const museum = @import("museum");
 const museum_paths = @import("museum_paths");
 
@@ -177,7 +176,7 @@ test "json_rewrite: every JSON file a release wrote keeps its bytes but for the 
         var dir = try std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
         defer dir.close(io);
         var walker = try dir.walk(testing.allocator);
-        defer folder_walk.end(&walker, io);
+        defer walker.deinit();
         while (try walker.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".json")) continue;
             errdefer std.debug.print("{s}/{s}\n", .{ game.name, entry.path });

@@ -260,31 +260,18 @@ pub fn drawWatching(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHan
         "the project has changed since, so it may differ"
     else
         "Esc or Stop ends it";
+    var buffer: [160]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, "Watching the recording {s} / {s} · {s}", .{ now, all, tail }) catch "Watching the recording";
+    // As wide as the widest digits make its clock, so it stands still while that
+    // runs (a 1 is narrower than a 0) and its end is never cut.
+    var widest_buffer: [160]u8 = undefined;
+    const widest = widest_buffer[0..text.len];
+    for (widest, text, 0..) |*wide, letter, at| wide.* = if (at + tail.len < text.len and std.ascii.isDigit(letter)) '0' else letter;
     const font = ds.fontMedium(theme.font_size_md);
     const gap = layout.snap(theme.space_2xs);
     const side = layout.snap(theme.space_md);
-    const edges = theme.icon_sm + gap + 2 * (side + theme.border_width);
-    // A narrow pane leaves out what the picture shows, then why it may differ
-    // (its card says that): the clock and the rest are whole.
-    const differs = watch.recorded_on.len > 0 or watch.project_changed;
-    var buffer: [160]u8 = undefined;
-    var text: []const u8 = "";
-    var words_width: f32 = 0;
-    for ([_][2][]const u8{
-        .{ "Watching the recording ", tail },
-        .{ "", tail },
-        .{ "", if (differs) "it may differ" else tail },
-    }) |ends| {
-        text = std.fmt.bufPrint(&buffer, "{s}{s} / {s} · {s}", .{ ends[0], now, all, ends[1] }) catch "Watching the recording";
-        // As wide as the widest digits make its clock, so it stands still while
-        // that runs (a 1 is narrower than a 0) and its end is never cut.
-        var widest_buffer: [160]u8 = undefined;
-        const widest = widest_buffer[0..text.len];
-        for (widest, text, 0..) |*wide, letter, at| wide.* = if (at + ends[1].len < text.len and std.ascii.isDigit(letter)) '0' else letter;
-        words_width = layout.snapUp(font.textSize(widest).w);
-        if (words_width + edges <= free.w) break;
-    }
-    const width = @min(free.w, words_width + edges);
+    const words_width = layout.snapUp(font.textSize(widest).w);
+    const width = @min(free.w, words_width + theme.icon_sm + gap + 2 * (side + theme.border_width));
     const height = layout.control_height + 2 * theme.space_2xs;
     var panel = ds.glass(@src())
         .rect(.{
@@ -302,7 +289,7 @@ pub fn drawWatching(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHan
     var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .expand = .both, .padding = .{ .x = side, .w = side } });
     defer line.deinit();
     ds.icon(@src(), ds.Source.namedIcon("watching", ds.icons.video)).style(.accent).size(.sm).gravityY(0.5).draw();
-    // Cut only in a pane too narrow for the shortest of them.
+    // Cut only in a pane too narrow for it, and the clock comes first.
     theme_dvui.oneLine(@src(), text, .{ .align_y = 0.5 }, .{
         .font = font,
         .color_text = .{ .color = theme.text_primary },

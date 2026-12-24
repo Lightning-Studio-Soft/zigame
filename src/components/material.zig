@@ -462,5 +462,4 @@ pub const meta = component_meta.describe(Material, .{
     .name = "Material",
     .category = "Rendering",
     .description = "Changes the material of the MeshRenderer beside it, the colour and surface of the player, a wall or any object: base colour, metallic, roughness, emission, opacity and texture maps; layers for glass, water, car paint, velvet, brushed metal, soap film and leaves; depth, close detail, hidden tiling; model toon adds bands, a shadow tint, a rim and a stylized specular; shader names a custom WGSL material.",
-    .also = "texture paint shiny metal glass",
 }, &fields);

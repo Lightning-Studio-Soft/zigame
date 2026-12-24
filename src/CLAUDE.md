@@ -31,15 +31,7 @@ Each one cost a bug; the doc in brackets has the story and the detail.
   ran on open). Resolve it with `util/program_path.zig` (`find`), and give a child that may be
   a `cmd.exe` script `program_path.childEnviron`. A private
   `std.Io.Threaded` that spawns calls `blocking_io.inheritProcessEnviron` first, or a POSIX
-  child gets no environment at all, and is given its `deinit`, or it keeps the null device open
-  (`util/blocking_io_tests.zig` scans for both).
-- ⚠ **A program is started through `util/child_run.zig`, never `std.process.run` or `spawn`.** `run`
-  (which the closing editor ends), `runUnheld` (which it waits for), `spawn` and `start` do it one at a
-  time: on Windows two started at the same moment hold each other's output open, so the end of one is
-  seen only when the other ends too. Their time limit is for the whole run, where the standard library's
-  starts anew at every read. And theirs waits for ever on Windows for a program that says more than its
-  limit, and elsewhere keeps its pipes open when the program does not start (`child_run_tests.zig` scans
-  src/ for both).
+  child gets no environment at all (`util/blocking_io_tests.zig` scans for it).
 - ⚠ **Every project git call goes through `util/git_process.zig`** (`--git-dir=.git
   --work-tree=.` at the project root): never let Git discover an ancestor repository — a test
   project can live inside this engine's `.zig-cache/` — and tests never change engine HEAD
@@ -103,19 +95,14 @@ Each one cost a bug; the doc in brackets has the story and the detail.
   executable is renamed through `package/rename_running.zig`, never `Dir.rename`
   [docs/PACKAGING.md → "Renaming a running executable"]. The Session's `Io` is single-caller:
   a worker gets its own.
+- ⚠ **A program is started through `util/child_run.zig`** (`run`, `runUnheld`, `spawn`, `start`),
+  never `std.process.spawn` or `run`: it starts one at a time, for on Windows two started at the
+  same moment hold each other's output open, so the end of one is seen only when the other ends
+  too; and its time limit is for the whole run, where the standard library's starts anew at every
+  read (`child_run_tests.zig` scans src/ for it).
 - ⚠ **A file copy goes through `util/copy_file.zig`**, never the pinned std's `Dir.copyFile`:
   its sendfile path keeps a failed write's error where `copyFile` does not look, so a copy onto
   a full disk panics ("attempt to use null value") instead of failing (`copy_file_tests.zig`
-  scans src/ for it).
-- ⚠ **A walk through a folder ends with `util/folder_walk.zig`'s `end`**, never its own `deinit`: the
-  pinned std's leaves every folder open that the walk was still in when it stopped, at the file it
-  looked for or at an error (`folder_walk_tests.zig` scans src/ for it).
-- ⚠ **A file that takes another's place is made with `util/staged_file.zig`'s `create`**, never the
-  pinned std's `Dir.createFileAtomic`, which leaves the folder open when no file can be made in it
-  (`staged_file_tests.zig` scans src/ for it).
-- ⚠ **A lock file, or any file that several zigames make, comes from `util/shared_file.zig`'s
-  `create`**, never `Dir.createFile` with `truncate` off: on a Mac making a file that another one is
-  just making can answer `FileNotFound`, and then one of them has no lock (`shared_file_tests.zig`
   scans src/ for it).
 - ⚠ **A vector narrowed to unsigned lanes starts from unsigned lanes.** The pinned Zig's LLVM
   backend (Windows, macOS, the fuzz tests) makes a Debug `@intCast` from signed lanes a

@@ -31,11 +31,11 @@ const handover = @import("update_engine_handover.zig");
 const update = @import("update.zig");
 const engine_release = @import("engine_release.zig");
 const version_mod = @import("../version.zig");
-const child_run = @import("../util/child_run.zig");
 
 const Allocator = std.mem.Allocator;
 const Install = engine.Install;
 const log = @import("../util/log.zig").scoped(.update);
+const child_run = @import("../util/child_run.zig");
 
 /// Set by the editor's **Update and restart** (and Go back): `end` acts on it.
 pub const restart = struct {

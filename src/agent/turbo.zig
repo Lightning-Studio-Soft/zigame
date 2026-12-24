@@ -34,7 +34,6 @@ const ops_api = @import("../ops/api.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
 const permissions = @import("../project/permissions.zig");
 const trust = @import("../project/trust.zig");
-const shared_file = @import("../util/shared_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -1037,7 +1036,7 @@ fn makeFolders(io: std.Io, path: []const u8) !void {
 /// **Append `line` and a newline to the log at `path`**, creating its folder.
 pub fn appendLine(io: std.Io, path: []const u8, line: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| try makeFolders(io, parent);
-    const file = try shared_file.create(.cwd(), io, path, .{});
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
     defer file.close(io);
     const at = try file.length(io);
     try file.writePositionalAll(io, line, at);

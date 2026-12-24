@@ -65,7 +65,6 @@ pub const meta = component_meta.describe(Hitbox, .{
     .name = "Hitbox",
     .category = "Behaviour",
     .description = "A box that applies this entity's Damage to every Health standing in it.",
-    .also = "attack sword punch hurt",
 }, &fields);
 
 /// The box a hitbox covers this frame.

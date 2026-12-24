@@ -141,7 +141,6 @@ pub const meta = component_meta.describeWithRows(Screens, .{
     .name = "Screens",
     .category = "UI",
     .description = "The game's list of screens: a name and a file each, which come up on start, and which one the pause action toggles. One per scene, like Variables.",
-    .also = "menu pause title game over",
 }, &fields, &table);
 
 /// The scene's screen list, or null. Lowest entity id wins, so a scene with two

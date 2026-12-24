@@ -29,7 +29,6 @@ const scene_diff = @import("scene_diff.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const copy_file = @import("../util/copy_file.zig");
 
 const log = @import("../util/log.zig").scoped(.history);
 
@@ -47,8 +46,7 @@ pub const Error = error{
     /// nothing here will touch it (this is what keeps history off the engine's
     /// own repository).
     NotAProject,
-    /// There is no git repository in the directory (one above it is not its
-    /// own): a project without a history, which can begin one.
+    /// The directory is not a git repository, or not the root of one.
     NotARepository,
     /// HEAD is not on a branch. Nothing is safe to do until it is.
     DetachedHead,
@@ -72,9 +70,6 @@ pub const Error = error{
     NotOnFork,
     /// The operation needs a clean tree and takes no choices about it.
     UncommittedChanges,
-    /// A `.env` that is in no checkpoint would be written over. It is named in
-    /// the log; nothing was changed.
-    EnvInTheWay,
     /// A write finished but left the tree dirty. A bug, or an editor writing
     /// underneath us; reported rather than papered over.
     TreeNotClean,
@@ -364,8 +359,6 @@ pub const Checkpoint = struct {
     deleted: u32,
     /// This commit is HEAD.
     is_head: bool,
-    /// The history begins with it: no commit is under it, so Undo stops there.
-    is_first: bool = false,
     /// This checkpoint is newer than the state the working tree is in — it was
     /// rolled back past. The strip greys these and offers "Return to latest".
     newer_than_current: bool,
@@ -377,11 +370,6 @@ pub const Checkpoint = struct {
     rollback_of: ?[]const u8,
     /// `Was-Head:` trailer, when this is a rollback commit.
     was_head: ?[]const u8,
-
-    /// The subject as Undo and Redo read it (`stackOf`): the first commit is no step to take back.
-    pub fn stackSubject(self: Checkpoint) []const u8 {
-        return if (self.is_first) "" else self.subject;
-    }
 
     /// The seven characters everything shows instead of the sha.
     pub fn shortId(self: Checkpoint) []const u8 {
@@ -414,7 +402,7 @@ pub const Log = struct {
     pub fn stack(self: Log, scratch: std.mem.Allocator) Error!Stack {
         const subjects = scratch.alloc([]const u8, self.checkpoints.len) catch return error.OutOfMemory;
         defer scratch.free(subjects);
-        for (self.checkpoints, 0..) |checkpoint, index| subjects[index] = checkpoint.stackSubject();
+        for (self.checkpoints, 0..) |checkpoint, index| subjects[index] = checkpoint.subject;
         return stackOf(subjects);
     }
 
@@ -815,12 +803,6 @@ pub const Location = struct {
     /// project nested in a bigger repository, is rejected here rather than
     /// silently rewriting the wrong tree. One `git` process answers both
     /// questions (`rev-parse --show-toplevel --absolute-git-dir`).
-    ///
-    /// **`error.NotARepository` is a project without a history**, and nothing
-    /// worse: there is no `.git` in it, and one can be begun
-    /// (`ops/history_ops.zig`'s `opStartHistory`). A `.git` that git cannot
-    /// read is `error.GitFailed`, with git's own words in the log: somebody's
-    /// history may be in it, so nothing may begin over it.
     pub fn find(allocator: std.mem.Allocator, io: std.Io, dir: []const u8) Error!Location {
         const root = std.Io.Dir.cwd().realPathFileAlloc(io, dir, allocator) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -830,27 +812,21 @@ pub const Location = struct {
         try requireManifest(allocator, io, root);
 
         var runner: git.Runner = .{ .io = io, .root = root };
-        const question = [_][]const u8{ "rev-parse", "--show-toplevel", "--absolute-git-dir" };
-        const answer = try runner.run(allocator, &question);
-        defer answer.deinit(allocator);
-        if (!answer.ok) {
-            if (try holdsGit(allocator, io, root)) {
-                git.logFailure(&question, answer);
-                return error.GitFailed;
-            }
-            log.info("{s} has no history: it is not a git repository", .{root});
+        const answer = (try runner.probe(allocator, &.{ "rev-parse", "--show-toplevel", "--absolute-git-dir" })) orelse {
+            log.err("{s} is not a git repository", .{root});
             return error.NotARepository;
-        }
-        var lines = std.mem.splitScalar(u8, answer.trimmedOut(), '\n');
+        };
+        defer allocator.free(answer);
+        var lines = std.mem.splitScalar(u8, answer, '\n');
         const toplevel = git.trim(lines.next() orelse "");
         const git_dir = git.trim(lines.next() orelse "");
         if (toplevel.len == 0 or git_dir.len == 0) {
             log.err("{s}: git did not name the repository's root and git dir", .{root});
-            return error.GitFailed;
+            return error.NotARepository;
         }
         if (!pathsEqual(toplevel, root)) {
             log.err("{s} is inside the repository at {s}, not the root of one; history refuses to touch it", .{ root, toplevel });
-            return error.GitFailed;
+            return error.NotARepository;
         }
         return .{ .root = root, .git_dir = allocator.dupe(u8, git_dir) catch return error.OutOfMemory };
     }
@@ -876,16 +852,6 @@ fn requireManifest(allocator: std.mem.Allocator, io: std.Io, root: []const u8) E
     if (fileExists(allocator, io, root, "project.json")) return;
     log.err("{s} is not a zigame project (no project.json); history refuses to touch it", .{root});
     return error.NotAProject;
-}
-
-/// Whether anything is at `<root>/.git`: a repository's folder, a linked
-/// worktree's file, a link that leads nowhere. Only a place that is surely
-/// empty answers false, so one that cannot be looked at counts too.
-fn holdsGit(allocator: std.mem.Allocator, io: std.Io, root: []const u8) Error!bool {
-    const path = std.fs.path.join(allocator, &.{ root, ".git" }) catch return error.OutOfMemory;
-    defer allocator.free(path);
-    _ = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| return err != error.FileNotFound;
-    return true;
 }
 
 fn fileExists(allocator: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) bool {
@@ -1015,20 +981,6 @@ pub const History = struct {
         return branchFromHeadFile(text);
     }
 
-    /// **Whether nothing was committed on this branch yet**: what `git init`
-    /// leaves behind. A branch whose file is there and does not lead to a
-    /// commit, or that has a log of commits and no file, is a damaged one.
-    pub fn isUnborn(self: *History, allocator: std.mem.Allocator) Error!bool {
-        const branch = (try self.currentBranch(allocator)) orelse return false;
-        defer allocator.free(branch);
-        inline for (.{ "refs/heads/{s}", "logs/refs/heads/{s}" }) |place| {
-            const path = std.fmt.allocPrint(allocator, place, .{branch}) catch return error.OutOfMemory;
-            defer allocator.free(path);
-            if (self.gitPathExists(path)) return false;
-        }
-        return !try self.runner.succeeds(allocator, &.{ "rev-parse", "--verify", "--quiet", "HEAD" });
-    }
-
     /// Full sha of HEAD, or null in a repository with no commits. Caller frees.
     pub fn headSha(self: *History, allocator: std.mem.Allocator) Error!?[]u8 {
         return self.runner.probe(allocator, &.{ "rev-parse", "--verify", "--quiet", "HEAD^{commit}" });
@@ -1112,7 +1064,7 @@ pub const History = struct {
         const log_args = [_][]const u8{ "log", "--root", "--name-status", "--no-color", limit, log_format, "HEAD" };
         const result = try self.runner.run(scratch, &log_args);
         if (!result.ok) {
-            if (try self.isUnborn(scratch)) {
+            if (try self.headSha(scratch) == null) {
                 // A repository whose first commit has not happened yet.
                 return .{
                     .arena = arena,
@@ -1247,9 +1199,6 @@ pub const History = struct {
         restored: []const []const u8,
         dirty: []const []const u8,
         untracked: []const []const u8,
-        /// A `.env` that `to` holds and `from` does not, while the project has
-        /// one of its own there: none of the lists above names it.
-        only_here: []const []const u8,
     };
 
     fn planParts(self: *History, allocator: std.mem.Allocator, from: []const u8, to: []const u8) Error!PlanParts {
@@ -1280,7 +1229,6 @@ pub const History = struct {
             }
         }
 
-        const only_here = try left_out.onlyHere(allocator, self.runner.io, self.runner.root, restored.items);
         const status = try self.runner.output(allocator, &.{ "status", "--porcelain" });
         defer allocator.free(status);
         var status_lines = std.mem.splitScalar(u8, status, '\n');
@@ -1298,10 +1246,9 @@ pub const History = struct {
         return .{
             .modified = try modified.toOwnedSlice(allocator),
             .deleted = try deleted.toOwnedSlice(allocator),
-            .restored = try left_out.others(allocator, only_here, restored.items),
+            .restored = try restored.toOwnedSlice(allocator),
             .dirty = try dirty.toOwnedSlice(allocator),
             .untracked = try untracked.toOwnedSlice(allocator),
-            .only_here = only_here,
         };
     }
 
@@ -1360,10 +1307,8 @@ pub const History = struct {
 
         // Everything the target had, exactly as it had it. `checkout <rev> -- .`
         // writes the index too, so the commit below needs no `add`, and an
-        // untracked file the user made stays untracked and untouched. A `.env`
-        // git would write over: it is left out by name.
-        if (!try self.runner.succeeds(scratch, try left_out.allBut(scratch, &.{ "checkout", target }, parts.only_here))) return error.GitFailed;
-        for (parts.only_here) |file| log.info("{s} stays as it is on the disk: no checkpoint at hand holds it", .{file});
+        // untracked file the user made stays untracked and untouched.
+        if (!try self.runner.succeeds(scratch, &.{ "checkout", target, "--", "." })) return error.GitFailed;
 
         const target_subject = try self.subjectOf(scratch, target);
         const caption = captionOf(target_subject);
@@ -1448,7 +1393,7 @@ pub const History = struct {
         left_out.ensure(scratch, self.runner.io, self.runner.root) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // The work is saved all the same.
-            error.GitFailed, error.IoFailed => log.warn(left_out.not_told, .{@errorName(err)}),
+            error.GitFailed, error.IoFailed => log.warn("measurements of this computer are not kept out of the checkpoint ({s})", .{@errorName(err)}),
         };
         if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
     }
@@ -1527,7 +1472,7 @@ pub const History = struct {
             defer allocator.free(relative);
             const destination = try self.projectPath(allocator, relative);
             defer allocator.free(destination);
-            copy_file.copyFile(.cwd(), source, .cwd(), destination, self.io, .{ .make_path = true, .replace = true }) catch |err| {
+            std.Io.Dir.copyFileAbsolute(source, destination, self.io, .{ .make_path = true, .replace = true }) catch |err| {
                 log.err("keep aside: {s} could not be copied ({s})", .{ path, @errorName(err) });
                 return error.IoFailed;
             };
@@ -1804,14 +1749,6 @@ pub const History = struct {
         return self.buildPlan(arena, tip, current);
     }
 
-    /// Git would write the fork's own over it, and a fork without the file it
-    /// holds would have a change that nobody made.
-    fn requireNoEnvInTheWay(parts: PlanParts, branch: []const u8) error{EnvInTheWay}!void {
-        if (parts.only_here.len == 0) return;
-        log.err("{s} is in no checkpoint, and {s} holds one of that name: move it out of the project before you switch there", .{ parts.only_here[0], branch });
-        return error.EnvInTheWay;
-    }
-
     /// Check out a fork, or the main line again (`switchBranch`). Same
     /// refusal rules as `rollback`: files that would be deleted and
     /// uncommitted work both need a choice. Switching makes no commit — both
@@ -1826,7 +1763,6 @@ pub const History = struct {
         const tip = try self.resolveCommit(scratch, branch);
         const current = (try self.headSha(scratch)) orelse return error.NotFound;
         var parts = try self.planParts(scratch, current, tip);
-        try requireNoEnvInTheWay(parts, branch);
         try requireChoices(parts, choices);
 
         var saved_commit: ?[]const u8 = null;
@@ -1837,8 +1773,6 @@ pub const History = struct {
                 saved_commit = try self.commitIndex(scratch, subject, null);
                 if (saved_commit) |sha| {
                     parts = try self.planParts(scratch, sha, tip);
-                    // One that somebody let go of by hand is in no checkpoint from this one on.
-                    try requireNoEnvInTheWay(parts, branch);
                     try requireChoices(parts, choices);
                 }
             },
@@ -2082,12 +2016,6 @@ pub const History = struct {
         }
         var restored: std.ArrayList([]const u8) = .empty;
         var overwritten: std.ArrayList([]const u8) = .empty;
-        for (set.files) |file| try restored.append(scratch, file.path);
-        const only_here = try left_out.onlyHere(scratch, self.runner.io, self.runner.root, restored.items);
-        if (only_here.len > 0) {
-            log.err("{s} is in no checkpoint, and one of that name was kept aside: move it out of the project before you restore that", .{only_here[0]});
-            return error.EnvInTheWay;
-        }
         for (set.files) |file| {
             const kept_relative = try std.fmt.allocPrint(scratch, "{s}/{s}/files/{s}", .{ aside_root, set.id, file.path });
             const source = try self.projectPath(scratch, kept_relative);
@@ -2095,10 +2023,11 @@ pub const History = struct {
             if (std.Io.Dir.cwd().access(self.io, destination, .{})) |_| {
                 try overwritten.append(scratch, file.path);
             } else |_| {}
-            copy_file.copyFile(.cwd(), source, .cwd(), destination, self.io, .{ .make_path = true, .replace = true }) catch |err| {
+            std.Io.Dir.copyFileAbsolute(source, destination, self.io, .{ .make_path = true, .replace = true }) catch |err| {
                 log.err("restore: {s} could not be written ({s})", .{ file.path, @errorName(err) });
                 return error.IoFailed;
             };
+            try restored.append(scratch, file.path);
         }
 
         const paths = try restored.toOwnedSlice(scratch);
@@ -2123,9 +2052,7 @@ pub const History = struct {
         };
     }
 
-    /// `git add` the paths, in batches (see `removePaths`). They were in the
-    /// history, so a `.env` among them goes in again: without `-f` git takes none
-    /// of the batch.
+    /// `git add` the paths, in batches (see `removePaths`).
     fn addPaths(self: *History, allocator: std.mem.Allocator, paths: []const []const u8) Error!void {
         const batch_size = 48;
         var start: usize = 0;
@@ -2133,7 +2060,7 @@ pub const History = struct {
             const end = @min(start + batch_size, paths.len);
             var argv: std.ArrayList([]const u8) = .empty;
             defer argv.deinit(allocator);
-            try argv.appendSlice(allocator, &.{ "add", "-f", "--" });
+            try argv.appendSlice(allocator, &.{ "add", "--" });
             try argv.appendSlice(allocator, paths[start..end]);
             if (!try self.runner.succeeds(allocator, argv.items)) return error.GitFailed;
         }
@@ -2267,7 +2194,7 @@ fn parseRecord(allocator: std.mem.Allocator, record: []const u8) Error!Checkpoin
     const time_text = fields.next() orelse "0";
     const subject = fields.next() orelse "";
     const refs = fields.next() orelse "";
-    const parents = fields.next() orelse "";
+    _ = fields.next(); // Parents: not shown yet, but cheap to keep in the format.
     const body = fields.next() orelse "";
     const name_status = fields.next() orelse "";
 
@@ -2302,7 +2229,6 @@ fn parseRecord(allocator: std.mem.Allocator, record: []const u8) Error!Checkpoin
         .deleted = deleted,
         // `list` marks the first record: it is HEAD.
         .is_head = false,
-        .is_first = git.trim(parents).len == 0,
         .newer_than_current = false,
         .versions = decorations.versions,
         .forks = decorations.forks,

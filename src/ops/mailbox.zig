@@ -262,7 +262,6 @@ pub const Mailbox = struct {
         // Checkpoint history (docs/HISTORY.md). Each result owns an arena made
         // with the caller's allocator, so it survives the hop like every other.
         history: struct { allocator: Allocator, options: api.HistoryOptions, result: api.HistoryError!api.HistoryLog = undefined },
-        start_history: struct { allocator: Allocator, result: api.HistoryError!api.CheckpointResult = undefined },
         plan_rollback: struct { allocator: Allocator, id: []const u8, result: api.HistoryError!api.RollbackPlan = undefined },
         rollback: struct { allocator: Allocator, request: api.RollbackRequest, result: api.HistoryError!api.RollbackResult = undefined },
         return_to_latest: struct { allocator: Allocator, choices: api.RollbackChoices, result: api.HistoryError!api.RollbackResult = undefined },
@@ -674,7 +673,6 @@ pub const Mailbox = struct {
             .set_debug_draw => |*call| call.result = self.direct.setDebugDraw(call.request),
             .debug_view => |*call| call.result = self.direct.debugView(call.change),
             .history => |*call| call.result = self.direct.history(call.allocator, call.options),
-            .start_history => |*call| call.result = self.direct.startHistory(call.allocator),
             .plan_rollback => |*call| call.result = self.direct.planRollback(call.allocator, call.id),
             .rollback => |*call| call.result = self.direct.rollback(call.allocator, call.request),
             .return_to_latest => |*call| call.result = self.direct.returnToLatest(call.allocator, call.choices),
@@ -901,7 +899,6 @@ pub const Mailbox = struct {
         .setDebugDraw = proxySetDebugDraw,
         .debugView = proxyDebugView,
         .history = proxyHistory,
-        .startHistory = proxyStartHistory,
         .planRollback = proxyPlanRollback,
         .rollback = proxyRollback,
         .returnToLatest = proxyReturnToLatest,
@@ -2090,12 +2087,6 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .history = .{ .allocator = allocator, .options = options } } };
         from(ctx).submit(&request);
         return request.call.history.result;
-    }
-
-    fn proxyStartHistory(ctx: *anyopaque, allocator: Allocator) api.HistoryError!api.CheckpointResult {
-        var request = Request{ .call = .{ .start_history = .{ .allocator = allocator } } };
-        from(ctx).submit(&request);
-        return request.call.start_history.result;
     }
 
     fn proxyPlanRollback(ctx: *anyopaque, allocator: Allocator, id: []const u8) api.HistoryError!api.RollbackPlan {

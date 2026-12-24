@@ -8,7 +8,7 @@
 //!   for a path it puts together.
 //! - **By the open world**: a picture, a step of the game, a place by a
 //!   model's size waits for a model that is in the world now.
-//! - **The whole project**: a checkpoint, a history's start, `check`, `run_tests`, a build read
+//! - **The whole project**: a checkpoint, `check`, `run_tests`, a build read
 //!   every file, so they wait for all of the agent's jobs.
 //!
 //! What only asks how things are (`blender_status`, `logs`) and Stop wait for
@@ -35,7 +35,7 @@ pub fn reach(call: *const Call) Reach {
         .set_play_state => |*play| if (play.state == .stopped) .nothing else .world,
         .place => if (onlyWears(call)) .named else .world,
         .screenshot, .capture, .probe_pixels, .play_look, .step, .play_from_here, .restart_from_checkpoint, .aim, .make_ragdoll, .animation_states, .animation_graph, .replay, .net_simulate => .world,
-        .check, .checkpoint, .start_history, .run_tests, .bench, .list_assets, .plan_publish, .publish, .merge_lane, .lane_new, .build_native, .upgrade_project => .project,
+        .check, .checkpoint, .run_tests, .bench, .list_assets, .plan_publish, .publish, .merge_lane, .lane_new, .build_native, .upgrade_project => .project,
         .rollback, .return_to_latest, .save_version, .fork, .switch_to, .make_main_line, .keep_both, .restore_aside => .project,
         else => .named,
     };

@@ -98,7 +98,6 @@ pub const meta = component_meta.describeWithRows(Projectile, .{
     .name = "Projectile",
     .category = "Behaviour",
     .description = "Flies in a straight line (or an arc) and takes Health off what it reaches.",
-    .also = "bullet arrow missile",
 }, &fields, &rows);
 
 /// Launch a copy the way a `Shooter` means it: give it the shooter's rotation,

@@ -2,7 +2,6 @@
 //! test in `src/` that makes allocations fail counts them on it.
 const std = @import("std");
 const steady_memory = @import("steady_memory.zig");
-const folder_walk = @import("folder_walk.zig");
 
 const allocator = std.testing.allocator;
 
@@ -30,7 +29,7 @@ test "the same work makes the same number of allocations, whatever lies beside i
 
 /// The calls that make allocations fail, each with the allocator it counts on first. In two pieces,
 /// or the scan below would find them here.
-const counters = [_][]const u8{ "FailingAllocator.init" ++ "(", "checkAllAllocationFailures" ++ "(", "FailingAllocator = .init" ++ "(" };
+const counters = [_][]const u8{ "FailingAllocator.init" ++ "(", "checkAllAllocationFailures" ++ "(" };
 
 /// The first call in `source` that counts on another allocator than the steady one.
 fn countsOnAnother(source: []const u8) ?[]const u8 {
@@ -50,7 +49,6 @@ test "the scan tells the steady allocator from another, and from a comment" {
     const check = "    try std.testing." ++ counters[1];
     try std.testing.expect(countsOnAnother(failing ++ "allocator, .{});") != null);
     try std.testing.expect(countsOnAnother(check ++ "testing.allocator, run, .{});") != null);
-    try std.testing.expect(countsOnAnother("    var failing: testing." ++ counters[2] ++ "allocator, .{});") != null);
     try std.testing.expect(countsOnAnother(failing ++ "steady_memory.allocator, .{ .fail_index = 3 });") == null);
     try std.testing.expect(countsOnAnother("// `" ++ counters[1] ++ "allocator` as it is") == null);
 }
@@ -63,7 +61,7 @@ test "every test in src/ that makes allocations fail counts them on the steady a
     };
     defer dir.close(std.testing.io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, std.testing.io);
+    defer walker.deinit();
     var scanned: usize = 0;
     var offenders: usize = 0;
     while (try walker.next(std.testing.io)) |entry| {

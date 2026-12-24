@@ -42,15 +42,10 @@ fn linesCut(widget: *const ui_lint.Widget) f32 {
     return if (cut > 1) cut else 0;
 }
 
-/// How much of its words `widget` leaves out, in logical pixels.
-fn wordsLost(widgets: []const ui_lint.Widget, widget: *const ui_lint.Widget) f32 {
-    return @max(ui_lint.wordsCut(widgets, widget), linesCut(widget));
-}
-
 /// Draws the sheet's findings, and answers how many there are.
 fn findings(editor: *blur.Editor, what: []const u8, scale: f32) !usize {
     editor.scene.pass = .only;
-    var lint = try editor.harness.lintUi(editor.scene, allocator);
+    var lint = try editor.harness.lintUi(&editor.scene, allocator);
     defer lint.dump.deinit();
     defer lint.findings.deinit();
     var count: usize = 0;
@@ -62,7 +57,7 @@ fn findings(editor: *blur.Editor, what: []const u8, scale: f32) !usize {
     const widgets = lint.dump.frame.widgets;
     for (widgets) |*widget| {
         if (!widget.visible or !settings_sheet.isOwnSource(widget.src_file)) continue;
-        const cut = wordsLost(widgets, widget);
+        const cut = @max(ui_lint.wordsCut(widgets, widget), linesCut(widget));
         if (cut == 0) continue;
         std.debug.print("settings {s} @{d}: \"{s}\" at {s}:{d} is cut by {d:.2} px\n", .{ what, scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, cut });
         count += 1;
@@ -84,31 +79,6 @@ fn sweep(size: Size) !void {
             try editor.save("settings/{s}{s}@{d}.png", .{ size.name, @tagName(page), scale });
             wrong += try findings(editor, @tagName(page), scale);
         }
-        // Rendering with everything open, and a size and a rate of the file's
-        // own, which have a button more.
-        try editor.session.ops().setRenderingSettings("{\"resolution\":{\"scale\":0.72,\"frame_rate\":144}}");
-        preview.settings_sheet.go(.rendering, editor.session, allocator);
-        const rendering = &preview.settings_sheet.rendering_page;
-        rendering.more_open = true;
-        for ([_][]const u8{ "more", "more-below", "more-end" }) |what| {
-            try editor.framesToPicture(20);
-            try editor.save("settings/{s}rendering-{s}@{d}.png", .{ size.name, what, scale });
-            wrong += try findings(editor, what, scale);
-            rendering.scroll.viewport.y = @min(rendering.scroll.viewport.y + rendering.scroll.viewport.h * 0.8, rendering.scroll.scrollMax(.vertical));
-        }
-        // And its last rows, the textures'.
-        rendering.scroll.viewport.y = rendering.scroll.scrollMax(.vertical);
-        try editor.framesToPicture(20);
-        try editor.save("settings/{s}rendering-end@{d}.png", .{ size.name, scale });
-        wrong += try findings(editor, "rendering's end", scale);
-        // Network has more than it shows at once too: the rows about hits.
-        preview.settings_sheet.go(.network, editor.session, allocator);
-        const network = &preview.settings_sheet.network_page.scroll;
-        try editor.framesToPicture(20);
-        network.viewport.y = network.scrollMax(.vertical);
-        try editor.framesToPicture(20);
-        try editor.save("settings/{s}network-end@{d}.png", .{ size.name, scale });
-        wrong += try findings(editor, "network's end", scale);
         // The search, with an answer from each group and with none.
         const nav = &preview.settings_sheet.nav;
         for ([_][]const u8{ "volume", "zzz" }) |typed| {
@@ -168,7 +138,7 @@ fn pageRoom(widgets: []const ui_lint.Widget) !f32 {
     return error.NothingScrolls;
 }
 
-test "settings_pages: a page keeps room for a setting and every word is whole, in the smallest window at 1.0 and 1.75" {
+test "settings_pages: a page keeps room for a setting and no word is broken inside, in the smallest window at 1.0 and 1.75" {
     var wrong: usize = 0;
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try blur.Editor.create("platformer_game", 642, 360, scale);
@@ -177,26 +147,16 @@ test "settings_pages: a page keeps room for a setting and every word is whole, i
         const preview = &editor.scene.preview;
         try editor.frames(8);
         preview.openSettings();
-        // All of Rendering's rows, the ones with a button more too.
-        try editor.session.ops().setRenderingSettings("{\"resolution\":{\"scale\":0.72,\"frame_rate\":144}}");
         for (std.enums.values(Page)) |page| {
             preview.settings_sheet.go(page, editor.session, allocator);
-            preview.settings_sheet.rendering_page.more_open = true;
             try editor.frames(12);
             editor.scene.pass = .only;
-            var lint = try editor.harness.lintUi(editor.scene, allocator);
+            var lint = try editor.harness.lintUi(&editor.scene, allocator);
             defer lint.dump.deinit();
             defer lint.findings.deinit();
-            // The whole page, what is scrolled out of sight too.
-            const widgets = lint.dump.frame.widgets;
-            for (widgets) |*widget| {
-                if (!settings_sheet.isOwnSource(widget.src_file)) continue;
-                // `/input`'s own list keeps an action's name, its live value and its
-                // numbers on one line each, which this window has no room for.
-                if (std.mem.endsWith(u8, widget.src_file, "input_sheet.zig")) continue;
-                const cut = wordsLost(widgets, widget);
-                if (cut == 0 and !wordsSquashed(widget)) continue;
-                std.debug.print("settings {s} @{d}: \"{s}\" at {s}:{d} has a column {d:.0} px wide and is cut by {d:.2} px\n", .{ @tagName(page), scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, widget.content.w, cut });
+            for (lint.dump.frame.widgets) |*widget| {
+                if (!wordsSquashed(widget)) continue;
+                std.debug.print("settings {s} @{d}: \"{s}\" has a column {d:.0} px wide\n", .{ @tagName(page), scale, widget.text[0..@min(widget.text.len, 60)], widget.content.w });
                 wrong += 1;
             }
             // Room for a setting's name and a line of its help. The bindings are
@@ -290,7 +250,7 @@ test "settings_pages: the Input page's words start and its boxes end where every
         preview.settings_sheet.go(.input, editor.session, allocator);
         try editor.frames(20);
         editor.scene.pass = .only;
-        var lint = try editor.harness.lintUi(editor.scene, allocator);
+        var lint = try editor.harness.lintUi(&editor.scene, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         const widgets = lint.dump.frame.widgets;

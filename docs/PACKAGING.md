@@ -229,8 +229,6 @@ with the error icon, titled with the game's name:
 | --- | --- | --- |
 | a single file cut short, or changed after it was built | the sentence from "Damaged and truncated files" above | the executable's own name through the name rule (`Moon Run (1).exe` → `Moon Run _1`): the launch file inside a damaged payload cannot be read |
 | a single file that will not unpack | "This game could not be unpacked before it starts (NoSpaceLeft)." | the executable's name |
-| a program that cannot be read, or one from an update that carries no game | "This game's file cannot be used. Another program, such as a virus scanner, may still be looking at it: start the game again in a minute, and if that does not help, download it again." | the executable's name |
-| a one-file game whose unpacked `zigame-launch.json` or `game/project.json` is gone or damaged | "Some of this game's unpacked files are missing or damaged. Another program, such as a virus scanner, may have taken them. Start the game again: it unpacks them once more." | the launch file's title, or the executable's name without one |
 | a `zigame-launch.json` that is not ours | "This game's zigame-launch.json cannot be used (NotALaunchFile). Download the game again." | the executable's name |
 | the game folder the launch file names is gone | "This game's files are missing: zigame-launch.json names …\game, which is not there. Keep the game's files together, or download it again." | the launch file's title |
 | the first scene is missing or cannot be read | "… cannot start: its first scene could not be read. Download the game again." | the launch file's title |
@@ -322,24 +320,16 @@ The whole project folder is copied into `game/`, minus the workshop:
 | `.zigame/` (any depth) | engine cache, exported schema, screenshots, agent session. The build then makes the game one of its own with nothing but `cooked/` in it: the detail levels of its models and its material pictures compressed for the graphics card (docs/ASSETS.md → "Compressed textures"), so it never makes them on a player's machine. The size they add is printed; a browser build has none |
 | `.git/` (any depth) | version control |
 | `dist/` (top level) | previous bundles, including the one being written |
-| `.claude/`, `.codex/`, `.gemini/`, Antigravity's `.agents/`, `.agent/`, `_agents/`, `_agent/` and `.antigravity/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions and settings, which can hold a server's key; a shipped game has no agent |
+| `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions and settings, which can hold a server's key; a shipped game has no agent |
 | `.github/` (top level) | the publish workflow |
 | `.blend` and Blender's `.blend1` backups (any depth) | the art's sources; the game loads the `.glb` made from each, and the engine cannot read a `.blend` |
 | `.pfx`, `.p12` (any depth) | a signing certificate holds a private key |
-| `.env`, `.env.local` and every other `.env.*` (any depth, a file or a folder) but `.env.example`, `.env.sample`, `.env.template`, `.env.dist` and `.env.defaults` | many tools look for their keys in one; those five say which keys there are |
 | `.replay.perf.json` (any depth) | what a recording's frames took names the machine it was played on (docs/TESTING.md → "The last ten minutes") |
 
 `project/carried_files.zig` is the one rule: the folder, the browser build's `game.tar` and the download
 budget (docs/PROJECT_FORMAT.md → "How big the download is") all ask it.
 
-**A folder of your own called `_agents/` or `_agent/`** stays behind as well, since Antigravity
-keeps its settings in a folder of that name. When there are scripts, models, pictures or sounds in it,
-`zigame check`, a build and a publish say so in one line: give the folder another name. They name
-a `.env` in one line too: what the game itself reads needs another name. The agents' folders and
-`.env` are one table, `project/private_files.zig`, which a history that zigame begins goes by too
-(docs/HISTORY.md → "A project without a history").
-
-Everything else comes along, `.gitignore` and any other folder of your own included. Directory
+Everything else comes along, `.gitignore` and any folder of your own included. Directory
 symlinks are **not** followed (they are reported and skipped); file permissions are copied,
 so an executable stays executable on Linux and macOS.
 
@@ -575,19 +565,7 @@ start it unpacks:
 - The folder holds a completed extraction only when `.zigame-extracted` is in
   it, carrying the payload's full digest. A second start reads that file,
   compares 64 characters and plays. A folder without it (a machine that died
-  mid-unpack) is unpacked again, over what is there: never played half, and nothing in
-  it is deleted, for another start may be at it.
-- **A game that lost an unpacked file** (a virus scanner took it, a program that
-  cleans up) unpacks again: when the launch file or the game's `project.json` is gone or
-  damaged, the start says so and takes the marker away, and the next one unpacks. A new
-  download alone would come to the same folder. Another lost file, such as a picture, is
-  not noticed.
-- **Of two starts at the same moment one unpacks** (a second double-click, or an
-  update that both find), under a lock on `<games>/<Name>-<id>.unpacking`. The other
-  waits, for ten seconds at most, and plays what is there then. When it isn't whole by
-  then, the first one hangs or the game is big: the second unpacks as well, into the
-  same folder, without making a file shorter, so both play a whole game. Where a disk has
-  no locks, a start unpacks as if it were alone.
+  mid-unpack) is deleted and unpacked again — never played half.
 - Extraction is `<data dir>` work, so a game installed under `C:\Program Files`
   still runs, and **the shipped file is never written to**.
 
@@ -615,7 +593,7 @@ removes the game's older ones:
   is not a candidate, and `deleteTree` removes a link inside a folder without
   descending into it (tested with a version-named link, and a link inside an
   old version, both pointing at a folder dressed up as a complete version);
-- the zero-byte `.lock` and `.unpacking` files are left behind on purpose: deleting a lock file
+- the zero-byte `.lock` files are left behind on purpose: deleting a lock file
   another process may be waiting on would let a third take a "lock" on a fresh
   file while the folder is in use.
 
@@ -816,8 +794,7 @@ it does on Windows and Linux. The launcher therefore looks in **two** places, in
 
 The app's launch file has no `update` block, whatever `--update` wrote into the folder's: a
 file that the updater puts into an app ends the app's signature, and macOS may then refuse to
-open it. So a new version of an app is a new download, and `zigame build --mac-app --update`
-says so.
+open it. So a new version of an app is a new download.
 
 A launch file found in the first place wins, and one that is present but broken is still an
 error rather than a reason to look in the second (`launch.findNear`). The rule is not
@@ -1275,9 +1252,7 @@ that exist and are not on PATH yet, after the person's own entries, for this pro
 every child. Git needs nothing: `/usr/bin/git` is Apple's shim to Xcode's or the Command Line
 Tools' git. macOS also passes `-psn_0_<n>` to an app it opens for the first time after
 Gatekeeper's question; `zigame` drops it rather than refuse it as an unknown command (which
-closed the app, or a packaged game, before its window). Such a program may have only 256 files open
-on a Mac, 1,024 on a Linux desktop: `main` asks for 4,096 (`src/util/open_file_limit.zig`), for this
-process and every child. So do `zigame-server` and a game with a `main` of its own.
+closed the app, or a packaged game, before its window).
 
 ### zigame updates itself
 
@@ -1737,14 +1712,12 @@ become one of their own, `edit: saved before upgrading …`, so Undo of the upgr
 it is refused, with nothing written, in these cases:
 
 - the game is playing;
-- the project has no history yet: `zigame start-history` begins one (docs/HISTORY.md → "A project
-  without a history");
+- the project has no checkpoint yet, or no git history of its own (`git init` in its folder begins
+  one);
 - a file it would write was changed in the project since the copy was made, and is not what the copy
   has. Leave the try and start again;
 - a scene it would write is open with a change that is not saved yet. Save it, then the same;
-- git ignores `project.json`, so no checkpoint could bring the old version back;
-- the copy has a `.env` that was made or changed there. No checkpoint takes one, and it would be gone with
-  the copy: move it out first.
+- git ignores `project.json`, so no checkpoint could bring the old version back.
 
 Any other file that git ignores is left as it is, for the same reason, and the answer names it. So is
 a file that is a link in the project: what it leads to may belong to others too. The new version reads
@@ -1956,10 +1929,7 @@ is created with, so it is never committed) and prints the **public** half. It bu
 nothing; refuses to overwrite an existing key, because a second one would silently orphan
 every installed copy of the game — delete the old file yourself if you really mean to
 replace it. Keep the printed public key: it goes in the launch file, verified against the
-manifest at every check. Keep a copy of the secret outside the project as well: without it no
-installed copy takes an update again. No checkpoint takes it in. When the project's history
-holds it all the same (a `git add -f`), `zigame check` and a build say so: who has that history
-can sign an update of your game.
+manifest at every check.
 
 `--update <base-url>` packages the project as usual (the folder bundle, and the
 single-file exe too when `--single-file` is also given) and additionally writes:
@@ -2056,13 +2026,7 @@ merge several platforms' `latest.json`s by hand, or in CI, until that lands).
 ### The check, at a launched game's own start
 
 Every start of a packaged game does two things, in this order, both best-effort — neither
-can fail a launch, and both are silent unless something is worth a log line. Both work in
-`.update/` beside the launcher. A game of one file may lie among others, as in the downloads,
-so it has a folder of its own in there, called as its file is (`.update/My Game.exe/`), and
-takes only its own next version. (Games built with an older zigame share `.update/` itself: of
-two such in one folder, the next one to start puts the other's version in its own place. On Linux
-one made with 1.0.0 or 1.0.1 fetches its version once more after it has it: the new version
-drops that when it starts.)
+can fail a launch, and both are silent unless something is worth a log line:
 
 1. **swap** — before anything else, a build staged by a *previous* run is **re-verified
    and then** put into place (`update.applyPendingIn`), and the `<Name>.old` a swap before
@@ -2074,29 +2038,17 @@ drops that when it starts.)
    folder bundle's swap goes in this order: `game/`, which Windows refuses while a file in it
    is open (a second copy that still plays, a virus scanner), and then nothing has changed;
    the launcher; `zigame-launch.json`, which says the version; and what `beside/` holds. The
-   old `game/` waits in `.update/` and goes back when the launcher is refused. At the end
-   nothing of that version is left in there. A start that is
-   stopped anywhere in it leaves the marker, and the next one does the rest. The marker says
-   that the swap has begun before anything is moved: where it cannot be written, as on a full
-   disk, the folder keeps its version until there is room. One start at a
+   old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
+   stopped anywhere in it leaves the marker, and the next one does the rest. One start at a
    time does this (`.update/swap.lock`): another that comes meanwhile waits for it. A game of one
    file has only zigame's two licences beside it, which are replaced: when its next version is a
-   folder and something else with the name of one of its parts lies there, nothing is replaced,
-   that copy keeps its version, and the player is told, once a version: the game has to be moved
-   into a folder of its own (`launched_game.tellKeptOut`). On Windows that is a message box. On
-   Linux and a Mac it is a line on the game's output, which counts as told also when nobody
-   reads it. A program that cannot be read, as while a virus scanner has it, does not say
-   whether it is one file: then nothing is replaced until the next start. What a copy has beside
-   it from the time when it was a folder itself (the same key, the same address or title, a
-   launcher of the same name) is its own and is replaced: a game may go from a folder to one
-   file and back.
+   folder and something else with the name of one of its parts lies there, nothing is replaced and
+   that copy keeps its version.
    The re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a
    bundle), and a mismatch — or a marker too old to carry a `size` at all — drops the
-   marker and the staging folder instead of running what is there. For a game of one file it
-   also records those of the program the version was fetched for: another game that was put
-   there under the same name since, or a newer copy, does not take it. Any failure
+   marker and the staging folder instead of running what is there. Any failure
    (`error.FileBusy` and friends) is logged and changes nothing — the installed game keeps
    playing exactly as it was, and the next start tries again (without downloading it again);
 2. **check** — started on its own thread right beside the window opening, never before it,
@@ -2106,20 +2058,14 @@ drops that when it starts.)
    numbers and pre-releases by SemVer's order (`rc.9` < `rc.10`, `beta` < `rc`), `+build`
    metadata is ignored, and anything unparseable sorts low so a malformed
    manifest can never look newer than what is installed) → download the artefact for this
-   os/arch into `.update/<version>/`, for as long as its bytes keep coming and given
+   os/arch into `<exe dir>/.update/<version>/`, for as long as its bytes keep coming and given
    up after 30 s without any (`update.download_stall_ms`; up to 1.0.1 all of it had the 3 s of
    `latest.json`, so those copies only take a version that downloads within them) → verify
    `size` **and** `sha256` → write
-   `.update/pending.json`, the marker step 1 reads on the *next* start, and delete the folder
-   of every other version in there: one that never could be put in place, or whose download was
-   cut, each as big as the game. Staging
-   holds `.update/stage.lock` meanwhile: two copies of the game started
-   together would otherwise `deleteTree` each other's half-download. The system lets go of
-   it when the game ends, so one that was closed during its download fetches the version at
-   its next start. (A game built with an older zigame only makes the file, empty, and deletes
-   it when it is done: this one leaves such a file alone for 30 minutes, and dates its own six
-   hours ahead, because the older one goes by the age. On a disk that keeps no locks, as some
-   network drives, this one goes by the age too.) Any
+   `<exe dir>/.update/pending.json`, the marker step 1 reads on the *next* start. Staging
+   takes `<exe dir>/.update/stage.lock` first (created exclusively, taken over after 30
+   minutes so one crashed run cannot stop updates for good): two copies of the game started
+   together would otherwise `deleteTree` each other's half-download. Any
    failure at any point (unreachable host, bad signature, size or hash mismatch) logs one
    warning and leaves the installed game untouched — nothing is staged and no marker is
    written on anything short of a fully verified download.
@@ -2191,20 +2137,11 @@ build keeps playing, and the next start tries again.
 **On the start that swaps**, the process is still the *old* build's code, with the old
 engine. So it starts the new build's program with the arguments it was given, and that one
 plays (`cli/launched_game.playSwapped`): on Linux and macOS the process becomes that program;
-on Windows it waits for it and ends with its exit code. Up to 1.0.1 the old one played that
-start itself, so a copy built with 1.0.0 or 1.0.1 still plays the first start after an update
-with its old engine. When the new version uses something that engine does not know, that one
-start ends with "cannot start: its first scene could not be read. Download the game again.";
-the next one plays.
-
-**When the new program does not start** (a virus scanner holds it or took it away, or it was
-made for another machine), the old one goes back in its place and plays (`update.takeBack`): a
-game of one file its old version, a folder the new version with the old engine. The new program
-waits in `.update/` again, and every start tries it once more; one that was taken away is
-fetched again, a folder whole: its launch file says version `0.0.0` until then. ⚠ There is no
-such way back from a program that starts and then fails, on its first scene for example: the
-old one is gone by then, and the player has to download the game again. So take an update
-yourself before you publish it.
+on Windows it waits for it and ends with its exit code. The old one goes on only when that
+program does not start. Up to 1.0.1 it always did, so a copy built with 1.0.0 or 1.0.1 still
+plays the first start after an update with its old engine. When the new version uses something
+that engine does not know, that one start ends with "cannot start: its first scene could not be
+read. Download the game again."; the next one plays.
 
 ## Signing and what players see
 

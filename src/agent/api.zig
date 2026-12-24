@@ -558,8 +558,7 @@ pub const auto_approved_mutators = [_][]const u8{
     // the game's network, native builds, publishing, signing, code the agent
     // wrote or the project ships (`run_lua`, `blender_run`,
     // `call_project_tool`), a file outside the project (`bench`'s trace),
-    // git refs (`save_version`, `fork`), a repository where there is none
-    // (`start_history`) and what no checkpoint brings back
+    // git refs (`save_version`, `fork`) and what no checkpoint brings back
     // (`load_snapshot`, `load_game`, `restart_from_checkpoint`,
     // `reset_progress`).
     "rename",

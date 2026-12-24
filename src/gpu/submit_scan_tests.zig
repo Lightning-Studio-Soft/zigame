@@ -9,7 +9,6 @@
 //! where a submit of an invalid buffer or to a lost device is an error the
 //! page reports, never an abort.
 const std = @import("std");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 
@@ -49,7 +48,7 @@ test "every queue submit in src/ goes through submit.submitEncoder" {
     };
     defer dir.close(std.testing.io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, std.testing.io);
+    defer walker.deinit();
     var scanned: usize = 0;
     var offenders: usize = 0;
     while (try walker.next(std.testing.io)) |entry| {

@@ -13,7 +13,6 @@
 const std = @import("std");
 const driver_tools = @import("../mcp/driver_tools.zig");
 const http_fetch = @import("../util/http_fetch.zig");
-const shell_word = @import("../util/shell_word.zig");
 
 const Writer = std.Io.Writer;
 const Stringify = std.json.Stringify;
@@ -207,7 +206,7 @@ pub fn run(arena: std.mem.Allocator, io: std.Io, request: Request, out: *Writer)
     };
     const endpoint = readEndpoint(arena, io, request.file) catch |err| {
         switch (err) {
-            error.FileNotFound => try out.print("zigame: no driver file at {s}: start the editor with `zigame editor <dir> --driver {f}` (it is removed when the editor closes)\n", .{ request.file, shell_word.of(request.file) }),
+            error.FileNotFound => try out.print("zigame: no driver file at {s}: start the editor with `zigame editor <dir> --driver {s}` (it is removed when the editor closes)\n", .{ request.file, request.file }),
             error.NotADriverFile => try out.print("zigame: {s} is not a driver file (it holds {{port, token, pid}})\n", .{request.file}),
             else => try out.print("zigame: could not read {s}: {s}\n", .{ request.file, @errorName(err) }),
         }

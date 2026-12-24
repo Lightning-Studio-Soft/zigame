@@ -958,17 +958,6 @@ test "history takes an optional directory and a limit" {
     try expectError(error.TooManyArguments, parse(&.{ "history", "a", "b" }));
 }
 
-test "start-history takes an optional directory" {
-    const here = try parse(&.{"start-history"});
-    try expectEqual(args.Command.start_history, here.command);
-    try expect(here.dir == null);
-    const named = try parse(&.{ "start-history", "games/demo", "--json" });
-    try expectEqualStrings("games/demo", named.dir.?);
-    try expect(named.json);
-    try expectError(error.TooManyArguments, parse(&.{ "start-history", "a", "b" }));
-    try expectError(error.UnknownCommand, parse(&.{"start_history"}));
-}
-
 test "zigame trail takes a project and reads the edit trail after --since, as text or --json" {
     const plain = try parse(&.{ "trail", "games/demo" });
     try expectEqual(args.Command.trail, plain.command);

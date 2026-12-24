@@ -42,11 +42,8 @@ const save_mod = @import("../save/save.zig");
 const answer_budget = @import("../mcp/answer_budget.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const child_run = @import("../util/child_run.zig");
-const shell_word = @import("../util/shell_word.zig");
-const whole_file = @import("../util/whole_file.zig");
 const git = @import("../history/git.zig");
 const history_mod = @import("../history/history.zig");
-const left_out = @import("../history/left_out.zig");
 pub const play = @import("upgrade_ops_play.zig");
 pub const take_mod = @import("upgrade_ops_take.zig");
 const end_mod = @import("upgrade_ops_end.zig");
@@ -561,7 +558,7 @@ pub fn readState(arena: Allocator, io: std.Io, folder: []const u8) ?State {
 fn writeJson(arena: Allocator, io: std.Io, folder: []const u8, name: []const u8, value: anytype) !void {
     const path = try std.fs.path.join(arena, &.{ folder, name });
     const bytes = try std.json.Stringify.valueAlloc(arena, value, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
-    try whole_file.replace(io, path, bytes, .{});
+    try engine_store.writeWhole(arena, io, path, bytes);
 }
 
 pub fn copyPath(arena: Allocator, folder: []const u8) Allocator.Error![]const u8 {
@@ -733,24 +730,12 @@ fn take(session: *Session, arena: Allocator, folder: []const u8) api.Error!Answe
     var runner: git.Runner = .{ .io = io, .root = root };
     switch (try git_words.headOf(arena, &runner)) {
         .refused => return refused(git_words.git_away ++ ", so no checkpoint could be made. Nothing was written"),
-        .commit => |commit| if (commit.len == 0) return refused(try std.fmt.allocPrint(
-            arena,
-            "the project has no history yet, so an upgrade could not be undone: begin one with `zigame start-history {f}`, then take it",
-            .{shell_word.of(root)},
-        )),
+        .commit => |commit| if (commit.len == 0) return refused(if (git_words.isRepository(arena, &runner))
+            "the project has no checkpoint yet, so an upgrade could not be undone: make a checkpoint first"
+        else
+            "the project has no git history of its own, so an upgrade could not be undone: run `git init` in its folder, make a checkpoint, then take it"),
     }
-    // The upgrade's checkpoint takes no new `.env` either.
-    left_out.ensure(arena, io, root) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.GitFailed, error.IoFailed => log.warn(left_out.not_told, .{@errorName(err)}),
-    };
     const can, const ignored = git_words.checkpointable(arena, &runner, own) catch |err| return if (err == error.GitFailed) refused("git could not say which of the files it ignores (the log says why). Nothing was written") else err;
-    // One that somebody made or changed in the copy would be gone with the copy.
-    for (ignored) |path| if (left_out.envIn(path)) |env| if (files_mod.digestIn(copied, path) != null) return refused(try std.fmt.allocPrint(
-        arena,
-        "the copy has a .env of its own, which no checkpoint takes and which would be gone with the copy: move {s} out of {s} first, then take it. Nothing was written",
-        .{ env, copy },
-    ));
     if (can.len == 0 or contains(ignored, manifest_mod.file_name)) return refused(try std.fmt.allocPrint(
         arena,
         "git ignores {s} here, so no checkpoint has what the upgrade writes and Undo could not bring it back: take it out of .gitignore and make a checkpoint first",
@@ -1036,7 +1021,7 @@ pub const Job = struct {
         // Cut short, it is no record: `again` would take it for the engine's answer.
         if (self.stopped()) return error.Cancelled;
         const path = try std.fs.path.join(arena, &.{ out, record_file });
-        try whole_file.replace(io, path, try upgrade.recordJson(arena, record), .{});
+        try engine_store.writeWhole(arena, io, path, try upgrade.recordJson(arena, record));
         return record;
     }
 

@@ -9,7 +9,6 @@ const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const copy_file = @import("../util/copy_file.zig");
 const log = @import("../util/log.zig").scoped(.build);
-const folder_walk = @import("../util/folder_walk.zig");
 
 /// Files and bytes seen.
 pub const Totals = struct {
@@ -30,7 +29,7 @@ pub fn copyDir(allocator: Allocator, io: std.Io, source: []const u8, destination
     defer target_dir.close(io);
 
     var walker = try source_dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     // The walk is pre-order, so a directory is created before anything in it.
     while (try walker.next(io)) |entry| {
         switch (entry.kind) {

@@ -8,8 +8,6 @@ const bridge = @import("bridge.zig");
 const scripts = @import("scripts.zig");
 const fixture = @import("../ops/gate23/fixture.zig");
 const api = @import("../ops/api.zig");
-const child_run = @import("../util/child_run.zig");
-const stand_in_testing = @import("../util/stand_in_testing.zig");
 
 const Dir = std.Io.Dir;
 const allocator = std.testing.allocator;
@@ -17,7 +15,6 @@ const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
-const is_windows = builtin.os.tag == .windows;
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
     if (std.mem.indexOf(u8, haystack, needle) != null) return;
@@ -247,48 +244,6 @@ test "a headless run's Python keeps its compiled scripts where it is told, and r
     const cache = try std.fs.path.join(arena, &.{ sandbox.root, "python cache" });
     const with = try bridge.runBackground(arena, io, says, job, job_dir, .{ .python_cache = cache });
     try expectEqualStrings(try std.fmt.allocPrint(arena, "cache={s} user=1 path= home=\n", .{cache}), with.stdout);
-}
-
-test "a Blender behind a script ends with it when its time is up, and does not go on by itself" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const program = try stand_in_testing.path(arena, io);
-    // As a package manager puts one on PATH: a script that starts the program
-    // and waits for it.
-    const name = if (is_windows) "blender.cmd" else "blender";
-    const text = if (is_windows) "@\"{s}\" lives_on\r\n" else "#!/bin/sh\n\"{s}\" lives_on\nexit 0\n";
-    try sandbox.tmp.dir.writeFile(io, .{ .sub_path = name, .data = try std.fmt.allocPrint(arena, text, .{program}), .flags = .{ .permissions = .executable_file } });
-    const blender = try std.fs.path.join(arena, &.{ sandbox.root, name });
-
-    defer child_run.reset();
-    for ([_]bool{ true, false }) |in_the_editor| {
-        // In a terminal, Ctrl+C reaches both there, and only the script ends.
-        if (!in_the_editor and !is_windows) continue;
-        if (in_the_editor) child_run.open() else child_run.reset();
-        // Until the program was up before its time was: it takes a busy machine
-        // some seconds to start one.
-        for ([_]u32{ 2, 8, 30, 90 }) |seconds| {
-            for ([_][]const u8{ "runs", "go", "survived" }) |left| sandbox.tmp.dir.deleteFile(io, left) catch {};
-            const job: bridge.Job = .{
-                .kind = "run",
-                .script = "",
-                .project_root = sandbox.root,
-                .budget_ms = seconds * 1000,
-            };
-            const job_dir = try bridge.writeJob(arena, io, job);
-            const late = try bridge.runBackground(arena, io, blender, job, job_dir, .{});
-            try expectContains(late.ended, "still at work after");
-            sandbox.tmp.dir.access(io, "runs", .{}) catch continue;
-            break;
-        } else return error.TheProgramNeverStarted;
-        try sandbox.tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
-        try std.Io.sleep(io, .fromMilliseconds(500), .awake);
-        errdefer std.debug.print("in the editor: {}\n", .{in_the_editor});
-        try std.testing.expectError(error.FileNotFound, sandbox.tmp.dir.access(io, "survived", .{}));
-    }
 }
 
 test "the session file: where it lives per platform, what it holds, and what is refused" {

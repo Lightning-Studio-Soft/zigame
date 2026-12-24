@@ -496,23 +496,6 @@ test "listFiles walks subdirectories and filters by extension" {
     }
 }
 
-test "listFiles leaves out the .git of a repository inside assets/, and what else a dot hides" {
-    var host = try Sandbox.init();
-    defer host.deinit();
-    try host.project.writeFile("assets/kit/.git/objects/ab/cdef", "x");
-    try host.project.writeFile("assets/kit/.cache/wall.png", "x");
-    try host.project.writeFile("assets/kit/wall.png", "x");
-
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |name| allocator.free(name);
-        names.deinit(allocator);
-    }
-    try usage.listFiles(allocator, &host.project, "assets/kit", "", &names);
-    try std.testing.expectEqual(@as(usize, 1), names.items.len);
-    try std.testing.expectEqualStrings("assets/kit/wall.png", names.items[0]);
-}
-
 test "a model's own buffers and textures count as used by the model, so a kit's colour map is never unused" {
     // A Kenney kit: every GLB names `Textures/colormap.png` beside it, and no
     // scene names the colour map itself. Called unused, `/assets` -> Delete

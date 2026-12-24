@@ -114,7 +114,6 @@ pub const meta = component_meta.describeWithRows(Switch, .{
     .name = "Switch",
     .category = "Behaviour",
     .description = "A plate, lever or target that opens every Door sharing its link name.",
-    .also = "button pressure plate lever",
 }, &fields, &rows);
 
 /// One frame of every switch.

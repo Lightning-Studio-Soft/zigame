@@ -35,7 +35,6 @@ const manifest_mod = @import("../project/manifest.zig");
 const gltf = @import("gltf.zig");
 const cue_file = @import("../cues/cue_file.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 const mentions = @import("../project/mentions.zig");
 
 const Allocator = std.mem.Allocator;
@@ -875,8 +874,6 @@ pub fn modelJson(allocator: Allocator, project: *const project_mod.Project, rel:
 
 /// Project-relative paths of the files directly under `rel` (and its
 /// subdirectories) ending in `extension`. Caller frees each name and the list.
-/// A folder that begins with a dot is left out: the `.git` of a repository
-/// inside `assets/` holds none of the game's files.
 pub fn listFiles(
     allocator: Allocator,
     project: *const project_mod.Project,
@@ -892,16 +889,12 @@ pub fn listFiles(
     defer allocator.free(absolute);
     var dir = std.Io.Dir.cwd().openDir(io, absolute, .{ .iterate = true }) catch return;
     defer dir.close(io);
-    var walker = dir.walkSelectively(allocator) catch return error.OutOfMemory;
-    defer folder_walk.end(&walker, io);
+    var walker = dir.walk(allocator) catch return error.OutOfMemory;
+    defer walker.deinit();
     while (walker.next(io) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     }) |entry| {
-        if (entry.kind == .directory and entry.basename[0] != '.') walker.enter(io, entry) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {},
-        };
         if (entry.kind != .file) continue;
         if (extension.len != 0 and !std.ascii.endsWithIgnoreCase(entry.basename, extension)) continue;
         const joined = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ rel, entry.path });
@@ -921,7 +914,7 @@ pub fn listScripts(allocator: Allocator, project: *const project_mod.Project, ou
     var root = std.Io.Dir.cwd().openDir(io, project.root, .{ .iterate = true }) catch return;
     defer root.close(io);
     var walker = try root.walkSelectively(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (true) {
         const entry = walker.next(io) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

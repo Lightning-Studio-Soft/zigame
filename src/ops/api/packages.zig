@@ -180,9 +180,6 @@ pub const PackageError = Error || error{
     PackageInUse,
     /// More files than a package may hold, or one too large.
     PackageTooLarge,
-    /// Its folder has a `.env` that no checkpoint holds, and would go with it:
-    /// the person moves it away first (docs/HISTORY.md → "Errors").
-    EnvInTheWay,
 };
 
 // ─── Project tools (docs/PROJECT_FORMAT.md → "Project tools") ──────────

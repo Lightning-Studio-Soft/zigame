@@ -442,9 +442,9 @@ test "a narrow bar folds the bug chip into ⋯, whose menu still opens the debug
     defer harness.deinit();
     harness.scale = scale;
     harness.fixed_clock = true;
-    const scene = try ui_dump.Scene.create(allocator, &harness, project.session);
-    defer scene.destroy();
-    try harness.settle(scene, ui_dump.Run.settle_frames);
+    var scene = try ui_dump.Scene.init(allocator, &harness, project.session);
+    defer scene.deinit();
+    try harness.settle(&scene, ui_dump.Run.settle_frames);
     // Narrow: no bug chip on the bar, a `⋯` instead.
     try expect(!tagShown(&harness, Tool.debug.tagName().?));
     try expect(tagShown(&harness, Tool.overflow.tagName().?));
@@ -455,21 +455,21 @@ test "a narrow bar folds the bug chip into ⋯, whose menu still opens the debug
     try harness.release();
     scene.draw();
     try harness.close();
-    try harness.settle(scene, 3);
+    try harness.settle(&scene, 3);
     try expect(scene.preview.show_overflow);
 
     // The `⋯` menu's "Debug draw…" row, found by its text's widget: it is the
     // row whose button carries the `overflow_debug` icon, pressed by position
     // through the dump rather than guessed.
-    var dump = try ui_dump.captureUi(allocator, &harness, scene, .{ .scale = scale });
+    var dump = try ui_dump.captureUi(allocator, &harness, &scene, .{ .scale = scale });
     defer dump.deinit();
     var row_rect: ?@import("ui_lint.zig").Rect = null;
     for (dump.frame.widgets) |widget| {
         if (std.mem.indexOf(u8, widget.text, "Debug draw") != null) row_rect = widget.physical;
     }
     const rect = row_rect orelse return error.NoDebugRow;
-    try harness.clickAt(scene, rect.x + rect.w / 2, rect.y + rect.h / 2);
-    try harness.settle(scene, 3);
+    try harness.clickAt(&scene, rect.x + rect.w / 2, rect.y + rect.h / 2);
+    try harness.settle(&scene, 3);
     try expect(!scene.preview.show_overflow);
     try expect(scene.preview.show_debug_menu);
     try expect(tagShown(&harness, debug_menu.menu_tag));
@@ -484,6 +484,6 @@ test "a narrow bar folds the bug chip into ⋯, whose menu still opens the debug
     try harness.release();
     scene.draw();
     try harness.close();
-    try harness.settle(scene, 3);
+    try harness.settle(&scene, 3);
     try expect(project.session.debug_draw.eql(.{ .triggers = true }));
 }

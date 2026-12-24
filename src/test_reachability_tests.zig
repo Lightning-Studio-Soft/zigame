@@ -41,7 +41,6 @@
 //!
 //! The rule and what it cost: docs/TESTING.md -> "A test file nobody imports".
 const std = @import("std");
-const folder_walk = @import("util/folder_walk.zig");
 const builtin = @import("builtin");
 const build_ui_paths = @import("ui_paths");
 const test_build = @import("test_build");
@@ -178,7 +177,7 @@ test "every test file in the tree is in this test binary" {
     defer dir.close(std.testing.io);
 
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, std.testing.io);
+    defer walker.deinit();
 
     var dead: usize = 0;
     var scanned: usize = 0;

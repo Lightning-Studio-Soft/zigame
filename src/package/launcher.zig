@@ -40,26 +40,13 @@ pub const Notice = struct {
 /// entry that shows the output) — and nothing in a test build, ever.
 pub const message_box: Notice = .{ .showFn = showMessageBox };
 
-/// The same with the information icon, for a game that starts (`Teller.tell`).
-pub const note_box: Notice = .{ .showFn = showNoteBox };
-
 /// Longest title and message the box converts (UTF-16 code units); longer
 /// text is cut, never refused.
 const max_title_units = 128;
 const max_message_units = 2048;
 
-const mb_iconerror: u32 = 0x10;
-const mb_iconinformation: u32 = 0x40;
-
-fn showMessageBox(_: ?*anyopaque, title: []const u8, message: []const u8) void {
-    showBox(title, message, mb_iconerror);
-}
-
-fn showNoteBox(_: ?*anyopaque, title: []const u8, message: []const u8) void {
-    showBox(title, message, mb_iconinformation);
-}
-
-fn showBox(title: []const u8, message: []const u8, icon: u32) void {
+fn showMessageBox(context: ?*anyopaque, title: []const u8, message: []const u8) void {
+    _ = context;
     if (builtin.is_test) return;
     if (builtin.os.tag != .windows) return;
     var title_wide: [max_title_units:0]u16 = undefined;
@@ -68,8 +55,9 @@ fn showBox(title: []const u8, message: []const u8, icon: u32) void {
     title_wide[title_len] = 0;
     const message_len = toWide(&message_wide, message);
     message_wide[message_len] = 0;
+    const mb_iconerror: u32 = 0x10;
     const mb_setforeground: u32 = 0x10000;
-    _ = user32.MessageBoxW(null, &message_wide, &title_wide, icon | mb_setforeground);
+    _ = user32.MessageBoxW(null, &message_wide, &title_wide, mb_iconerror | mb_setforeground);
 }
 
 const user32 = struct {
@@ -140,12 +128,11 @@ pub const Recorder = struct {
     }
 };
 
-/// How a refusal, or a note, reaches the player: a line on `out`, and a box when a
-/// person is watching.
+/// How a refusal reaches the player: a line on `out`, and a box when a person
+/// is watching.
 pub const Teller = struct {
     out: *Writer,
     notice: Notice = message_box,
-    note: Notice = note_box,
     /// A person is watching (no `--headless`): show the box too.
     interactive: bool,
 
@@ -156,21 +143,11 @@ pub const Teller = struct {
     /// at once — the process is about to exit), then the box titled `title`.
     /// Never fails: a GUI launcher's stdout may be no handle at all.
     pub fn refuse(self: Teller, title: []const u8, comptime format: []const u8, args: anytype) void {
-        self.say(self.notice, title, format, args);
-    }
-
-    /// Say something a player should know of a game that starts all the same, the
-    /// same way.
-    pub fn tell(self: Teller, title: []const u8, comptime format: []const u8, args: anytype) void {
-        self.say(self.note, title, format, args);
-    }
-
-    fn say(self: Teller, box: Notice, title: []const u8, comptime format: []const u8, args: anytype) void {
         var buffer: [max_message_bytes]u8 = undefined;
         const text = std.fmt.bufPrint(&buffer, format, args) catch buffer[0..];
         self.out.print("{s}: {s}\n", .{ title, text }) catch {};
         self.out.flush() catch {};
-        if (self.interactive) box.show(title, text);
+        if (self.interactive) self.notice.show(title, text);
     }
 };
 
@@ -218,9 +195,6 @@ pub const StartOptions = struct {
     allocator: Allocator,
     io: std.Io,
     teller: Teller,
-    /// This start put an update in the program's place, so it is a game's,
-    /// whatever its file says now.
-    updated: bool = false,
     /// The executable that started; null is the running one.
     exe_path: ?[]const u8 = null,
     /// Where a single file unpacks; null is this machine's data directory.
@@ -233,9 +207,9 @@ pub const StartOptions = struct {
 /// to this executable is unpacked and played; else a `zigame-launch.json` next
 /// to it is played; else it is the engine. A single file prefers its own
 /// payload: what it carries is what it is. Every way this cannot go on — a
-/// damaged or cut-short single file, one that will not unpack or cannot be
-/// read, a launch file that is not ours, one naming a folder that is not there
-/// — is refused through `options.teller` and never falls through to the editor.
+/// damaged or cut-short single file, one that will not unpack, a launch file
+/// that is not ours, one naming a folder that is not there — is refused
+/// through `options.teller` and never falls through to the editor.
 pub fn start(options: StartOptions) !Start {
     const allocator = options.allocator;
     const io = options.io;
@@ -248,19 +222,14 @@ pub fn start(options: StartOptions) !Start {
     const exe_name = if (exe_path) |path| exeTitle(&name_buffer, path) else "zigame";
 
     var damage: single_file.Damage = undefined;
-    var unreadable = false;
     var unpacked = (if (options.exe_path) |path|
         single_file.launchIn(allocator, io, path, options.games, &damage)
     else
-        single_file.prepareSelf(allocator, io, &damage)) catch |err| blk: {
-        switch (err) {
-            // A folder's launcher needs no more than its launch file.
-            error.ProgramUnreadable => {
-                unreadable = true;
-                break :blk null;
-            },
-            error.GameFileDamaged => options.teller.refuse(exe_name, "{s}", .{damage.describe()}),
-            else => options.teller.refuse(exe_name, "This game could not be unpacked before it starts ({s}).", .{@errorName(err)}),
+        single_file.prepareSelf(allocator, io, &damage)) catch |err| {
+        if (err == error.GameFileDamaged) {
+            options.teller.refuse(exe_name, "{s}", .{damage.describe()});
+        } else {
+            options.teller.refuse(exe_name, "This game could not be unpacked before it starts ({s}).", .{@errorName(err)});
         }
         return .refused;
     };
@@ -276,43 +245,20 @@ pub fn start(options: StartOptions) !Start {
         launch.findNear(allocator, io, std.fs.path.dirname(path) orelse ".")
     else
         launch.findNextToExe(allocator, io)) catch |err| {
-        if (unpacked) |*held| return refuseUnpacked(held, options, exe_name);
         options.teller.refuse(exe_name, "This game's {s} cannot be used ({s}). Download the game again.", .{ launch.file_name, @errorName(err) });
         return .refused;
     };
-    var found = maybe orelse {
-        // One that was unpacked is a game, whatever has taken its launch file since.
-        if (unpacked) |*held| return refuseUnpacked(held, options, exe_name);
-        if (!options.updated and (!unreadable or isEngine(exe_name))) return .engine;
-        options.teller.refuse(exe_name, "This game's file cannot be used. Another program, such as a virus scanner, may still be looking at it: start the game again in a minute, and if that does not help, download it again.", .{});
-        return .refused;
-    };
+    var found = maybe orelse return .engine;
 
     // The folder the launch file names must be a project: a game whose files
     // were left behind says so rather than failing somewhere inside a loader.
     if (!hasProject(allocator, io, found.project_dir)) {
-        defer found.deinit(allocator);
-        if (unpacked) |*held| return refuseUnpacked(held, options, titleOf(&found, exe_name));
         options.teller.refuse(titleOf(&found, exe_name), "This game's files are missing: {s} names {s}, which is not there. Keep the game's files together, or download it again.", .{ launch.file_name, found.project_dir });
+        found.deinit(allocator);
         return .refused;
     }
     handed_over = true;
     return .{ .play = .{ .found = found, .unpacked = unpacked } };
-}
-
-/// **A one-file game plays from the folder it unpacked**, and something in there
-/// is gone or damaged. Neither a wait nor a new download mends that, for both
-/// come to the same folder: the next start unpacks it again.
-fn refuseUnpacked(held: *const single_file.Prepared, options: StartOptions, title: []const u8) Start {
-    held.unpackAgain(options.io);
-    options.teller.refuse(title, "Some of this game's unpacked files are missing or damaged. Another program, such as a virus scanner, may have taken them. Start the game again: it unpacks them once more.", .{});
-    return .refused;
-}
-
-/// Whether a program is the engine by its file's name (`zigame`, `zigame-1.1.0`),
-/// where the file itself cannot be asked. A game's has the name of the game.
-fn isEngine(exe_name: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(exe_name, "zigame");
 }
 
 /// The launch file's title, else the executable's name.

@@ -4,7 +4,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const discover = @import("discover.zig");
 const fixture = @import("../ops/gate23/fixture.zig");
-const stand_in_testing = @import("../util/stand_in_testing.zig");
 
 const Dir = std.Io.Dir;
 const allocator = std.testing.allocator;
@@ -211,22 +210,6 @@ test "readVersion answers null for a program that prints no version" {
     const missing = try std.fs.path.join(allocator, &.{ sandbox.root, "nowhere", "blender.exe" });
     defer allocator.free(missing);
     try expect(discover.readVersion(allocator, io, missing) == null);
-}
-
-test "a Blender that hangs when it is asked its version is not waited for" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    // Whatever it is asked, it holds on for 20 s.
-    const is_windows = builtin.os.tag == .windows;
-    const text = if (is_windows) "@\"{s}\" hold\r\n" else "#!/bin/sh\n\"{s}\" hold\n";
-    const script = try std.fs.path.join(arena, &.{ sandbox.root, if (is_windows) "blender.cmd" else "blender" });
-    try Dir.cwd().writeFile(io, .{ .sub_path = script, .data = try std.fmt.allocPrint(arena, text, .{try stand_in_testing.path(arena, io)}), .flags = .{ .permissions = .executable_file } });
-    const began = std.Io.Timestamp.now(io, .awake);
-    try expect(discover.readVersionWithin(allocator, io, script, 500) == null);
-    try expect(began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds() < 15);
 }
 
 test "ProcessEnv reads this process's environment without failing, and names a tools folder on a machine with a home" {
