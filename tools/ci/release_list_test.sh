@@ -71,8 +71,7 @@ EOF
     # What the jobs wrote down, one file each, one of them in sha256sum's other form.
     (cd "$release" && sha256sum zigame-linux-x86_64 zigame-linux-x86_64.AppImage zigame-linux-x86_64.tar.gz) > "$temp/update/sums/sums-linux-x86_64.txt"
     (cd "$release" && sha256sum zigame-macos-aarch64.app.tar.gz) > "$temp/update/sums/sums-macos-aarch64.txt"
-    (cd "$release" && sha256sum --binary zigame-windows-x86_64.zip) > "$temp/update/sums/sums-windows-x86_64.txt"
-    [ ! -f "$release/zigame-windows-x86_64.msi" ] || (cd "$release" && sha256sum zigame-windows-x86_64.msi) > "$temp/update/sums/sums-msi.txt"
+    (cd "$release" && sha256sum --binary zigame-windows-x86_64.*) > "$temp/update/sums/sums-windows-x86_64.txt"
     jq -n --arg engine "${tag#v}" --arg sha256 "$(sha256sum < "$release/zigame-linux-x86_64" | cut -d' ' -f1)" \
         '{zigame_runtimes: 1, $engine, targets: {"linux-x86_64": {$sha256}}}' > "$release/runtimes.json"
 }
@@ -179,7 +178,7 @@ check "no zigame ran" [ ! -e "$notes/arguments" ]
 no_list
 
 a_run "no Windows files" v1.1.0
-rm "$release/zigame-windows-x86_64.zip" "$release/zigame-windows-x86_64.msi" "$temp"/update/sums/sums-{windows-x86_64,msi}.txt
+rm "$release/zigame-windows-x86_64.zip" "$release/zigame-windows-x86_64.msi" "$temp/update/sums/sums-windows-x86_64.txt"
 the_job true
 check "the step fails" [ "$status" = 1 ]
 check "it names both in one message" has "$log" "v1.1.0 has no zigame-windows-x86_64.zip, zigame-windows-x86_64.msi that this run vouches for"
@@ -187,7 +186,7 @@ check "it does not say ready=true" lacks "$at/output" "ready=true"
 no_list
 
 a_run "a download that no job of this run made" v1.1.0
-rm "$temp/update/sums/sums-msi.txt"
+(cd "$release" && sha256sum zigame-windows-x86_64.zip) > "$temp/update/sums/sums-windows-x86_64.txt"
 the_job true
 check "the step fails" [ "$status" = 1 ]
 check "it names the file" has "$log" "v1.1.0 has no zigame-windows-x86_64.msi"

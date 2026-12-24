@@ -2,7 +2,8 @@
 
 How a project becomes something someone can double-click. Code: `src/package/`
 (`bundle.zig` the build, `launch.zig` the launch file, `name.zig` the name rule,
-`signing.zig` the signing hooks, `prune.zig` old unpacked versions,
+`signing.zig` the signing hooks, `pe_signature.zig` the signature a copied launcher loses,
+`prune.zig` old unpacked versions,
 `console_log.zig` the quiet console, `single_file.zig` the one-file build and its
 first-run unpack, `archive.zig` the tar it travels in, `update.zig` + `manifest_sign.zig`
 the auto-updater; then the platform packagers `mac_app.zig`, `targz.zig`, `linux.zig`,
@@ -183,8 +184,8 @@ the two bytes `editbin /SUBSYSTEM:WINDOWS` writes (`src/package/pe_subsystem.zig
   file packed from it, the `--update` artefact, the installer's and a release's; one
   cross-built from a pinned runtime on Linux or macOS too (the patch is bytes, not a Win32
   call, so it runs on every host);
-- in this order: copied, icon and version stamped (a Windows host, this machine's bundle),
-  **subsystem set**, then the single file's payload appended, then signed (the
+- in this order: copied, the signature it came with taken off, icon and version stamped (a Windows
+  host, this machine's bundle), **subsystem set**, then the single file's payload appended, then signed (the
   signature covers the patched header; `pe_subsystem_tests.zig` reads subsystem 2 in the file
   the fake `signtool` was handed);
 - the header is validated first (`MZ`, `PE\0\0` where `e_lfanew` points, a PE32 or PE32+
@@ -1146,10 +1147,36 @@ anything newer. The Linux job also runs its zigame on an emulated CPU with nothi
 
 ### What signs a release
 
-Two jobs of the release's run hold a secret. `mac` signs the Mac's runtime, `zigame.app` and the `.dmg`,
-and has Apple notarize each (`tools/mac/sign_release.sh`). `update` signs `zigame-update.json`, the list
-an installed zigame updates itself from (`tools/ci/release_list.sh`). Neither compiles anything, and
-both use GitHub's own actions alone, each pinned by its commit.
+Four jobs of the release's run sign, and none of them compiles anything:
+
+| Job | What it signs | With |
+| --- | --- | --- |
+| `mac` | the Mac's runtime, `zigame.app` and the `.dmg`, and Apple notarizes each (`tools/mac/sign_release.sh`) | a certificate, a secret |
+| `windows` | the Windows runtime and the `zigame.exe` of the zip | Microsoft's Artifact Signing, no secret |
+| `windows-msi` | the installer, which holds that `zigame.exe` | the same |
+| `update` | `zigame-update.json`, the list an installed zigame updates itself from (`tools/ci/release_list.sh`) | the release key, a secret |
+
+`mac` and `update` use GitHub's own actions alone, and Windows' two jobs also Microsoft's `azure/login` and
+`azure/artifact-signing-action`. Each is pinned by its commit.
+
+**Microsoft's two actions have to be allowed first.** Where a repository's settings allow GitHub's own
+actions alone (Settings → Actions → General), GitHub refuses the whole workflow for naming another: no
+job of it starts, so there is no trial, and a version tag makes no release for any platform. An admin of the
+repository allows these two, by these commits and no others:
+
+```bash
+gh api -X PUT repos/<owner>/<name>/actions/permissions/selected-actions \
+  -F github_owned_allowed=true -F verified_allowed=false \
+  -f 'patterns_allowed[]=azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e' \
+  -f 'patterns_allowed[]=azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82'
+```
+
+It replaces the whole list, so name what else your repository allows, too. A new version of either action is
+a new commit: change it here as well (`release_workflow_test.sh` compares), and have an admin run the
+command before the merge. Dependabot offers these two in a pull request of their own, whose checks fail
+until both are done. A workflow that was refused can't say so. `ubuntu-latest`, the check that a merge
+needs, asks GitHub how its run ended and fails with the reason, for a pull request and every night
+(`tools/ci/release_refused.sh`).
 
 | Secret | What it is | Job |
 | --- | --- | --- |
@@ -1169,9 +1196,9 @@ ruleset for these tags says who that is. A release that is built again has to ru
 gh workflow run release.yml --ref v1.1.0 -f tag=v1.1.0
 ```
 
-Started from a branch, the run says so and publishes an unsigned Mac runtime, without a `.dmg` or an update
-list. A release that has its update list is finished, and no job replaces its downloads any more,
-whichever is run again: installed copies trust the digests in that list.
+Started from a branch, the run says so and publishes an unsigned Mac runtime and unsigned Windows files,
+without a `.dmg` or an update list. A release that has its update list is finished, and no job replaces its
+downloads any more, whichever is run again: installed copies trust the digests in that list.
 
 **What is signed is the tag's commit.** The first job settles which commit that is, and every later one
 takes that commit, never the tag's name: a branch can have the same. A run that publishes reads no cache,
@@ -1194,27 +1221,88 @@ list names its app. The list waits for every job that makes a file: after one th
 even where an earlier try left the file, and `--failed` still completes the release. A pre-release's list
 goes on `channel-pre` at once; a full one's waits for a person.
 
-**In a copy of the repository** (a fork) the environment is empty. Each of the two jobs then says in one
-notice what is missing, and the release comes out with an unsigned Mac runtime, no `.dmg` and no update
-list. To sign your own, make the environment `release`, limit it to `v*` tags before you put the secrets
-in, say in a ruleset who can make such a tag, and change what names this project: `team` and `preferred`
-in `tools/mac/sign_release.sh`, `release_repository` in `src/package/runtimes.zig`, and your key's public
-half in `src/package/update_release_key.zig`.
+**Windows' files are signed without a secret.** Microsoft's Artifact Signing keeps the key, and signs for
+who it knows. `windows` and `windows-msi` are the only jobs with `id-token: write`: GitHub gives them a
+token that says which run of which repository they are, and Azure lets in one that is of this repository and
+of the environment `release`. The sign-in names no subscription (`allow-no-subscriptions`): the app has a
+role on the certificate profile alone, and signing needs no more. What they need to know is no secret, so it
+is in the repository's **variables** (Settings → Secrets and variables → Actions → Variables, and not
+in the environment's, because `windows-files` reads the publisher too and is in no environment):
+
+| Variable | What it is |
+| --- | --- |
+| `AZURE_CLIENT_ID` | the app registration that has the role *Artifact Signing Certificate Profile Signer* on the certificate profile, and no other |
+| `AZURE_TENANT_ID` | the directory it is in |
+| `WINDOWS_SIGNING_ENDPOINT` | the address of the account's region, like `https://weu.codesigning.azure.net` |
+| `WINDOWS_SIGNING_ACCOUNT`, `WINDOWS_SIGNING_PROFILE` | the signing account, and its certificate profile |
+| `WINDOWS_SIGNING_PUBLISHER` | the name that Windows shows, exactly as the certificate says it |
+
+With all six a release signs its Windows files. With none it says so in a notice and leaves them unsigned.
+With only some, or when signing fails, the run fails, and the release goes without the files that were to be
+signed and without an update list, rather than with unsigned ones: `gh run rerun <run> --failed` tries again.
+
+**What is signed is what was built.** In the whole run, the Mac's and Windows' files, the pin entries of
+`runtimes.json` and the digests of the update list go from job to job by their artifact's number, which the
+job that made it hands on. They never go by a name or a pattern, under which another job of the run could
+put other files (`release_workflow_test.sh` holds every download to that, a new one too). And a job can pin its
+own platform alone.
+
+The installer is made by a job of its own, with tools from elsewhere, and a signature covers whatever is in
+it. So nothing may come beside it (`tools/ci/release_windows.sh installer`), and it is looked into before it is
+signed, and again before it is attached (`tools/windows/check_installer.ps1`). It has to hold the files of the
+zip's folder, byte for byte, and no other. Its cabinet and its icon have to be there, and nothing in it twice:
+Windows Installer would take one of the two and say nothing. Its database, which says where the files go, what is
+removed and what the Start menu starts, is compared row for row with `tools/windows/installer.tsv`. Nothing of it
+is run for that. A change of `tools/release/zigame.wxs` changes those rows: the check, in the pull request's own
+trial, names each that is new and each that is gone. Write them into the list, and the list's sum into
+`tools/ci/release_installer_test.sh`, which runs the check without Windows, over a stand-in for the installer.
+
+**Which Windows files** is written down in `tools/windows/signed.txt`: every program that the runtime, the
+zip and the installer hold, ours or signed by somebody else. A program is told by its first bytes, whatever
+its name. One that the list lacks stops the run, a trial too (`tools/ci/release_windows.sh`).
+
+**A signature is looked at before anything is attached** (`tools/windows/check_signed.ps1`), by the job that
+signed and again by `windows-files`, which can sign nothing: `signtool verify /pa /all`,
+`Get-AuthenticodeSignature`, the publisher's name, and a timestamp of Microsoft's. The certificates live
+three days, and a signature without a timestamp ends with them. What goes by a file's digest is made after
+that, from the signed files: the zip (`zigame runtimes bundle --signed`), `runtimes.json` and the update
+list. Nothing changes a program after it was signed. An update renames and copies the file as it is, and
+a game made from it loses the signature first ("What `zigame build` does with it", below).
+
+A signature says who made a file. A new file can still get a SmartScreen warning until it has a reputation.
+
+**In a copy of the repository** (a fork) the environment is empty, and there are no variables. Each job then
+says in one notice what is missing, and the release comes out with an unsigned Mac runtime, unsigned Windows
+files, no `.dmg` and no update list. To sign your own, make the environment `release`, limit it to `v*` tags
+before you put the secrets in, say in a ruleset who can make such a tag, and change what names this project:
+`team` and `preferred` in `tools/mac/sign_release.sh`, `release_repository` in `src/package/runtimes.zig`,
+and your key's public half in `src/package/update_release_key.zig`. For Windows, allow Microsoft's two
+actions (above), set the six variables, and give your app registration a federated credential for the
+environment `release` of your repository. Its subject starts with what `gh api
+repos/<owner>/<name>/actions/oidc/customization/sub` calls `sub_claim_prefix`, and ends in
+`:environment:release`.
 
 **Microsoft Defender** looks at the Windows runtime and the zip in every run, trials too, before either is
-attached (`tools/ci/defender.ps1`). GitHub's machines come with its live protection off, so the job
-turns it on, with today's definitions, while zigame makes, packages and plays a game; then Defender's
-scanner reads every file. Where the live protection stays off, a warning says so and the scanner decides
-alone, once it has found a harmless test file. When Defender takes a file for malware, the job stops and
-names it, what it was taken for and the definitions. Those change every day and can be wrong, so the log
-also says how to try again, and how to publish without the check (`-f defender=skip`). The MSI is made
-afterwards from that very zip (its SHA-256 is compared), and is not looked at.
+attached, and after they were signed (`tools/ci/defender.ps1`, in `windows-files`). GitHub's machines come
+with its live protection off, so the job turns it on, with today's definitions, while zigame makes, packages
+and plays a game; then Defender's scanner reads every file. Where the live protection stays off, a warning
+says so and the scanner decides alone, once it has found a harmless test file. When Defender takes a file
+for malware, the job stops and names it, what it was taken for and the definitions. Those change every day
+and can be wrong, so the log also says how to try again, and how to publish without the check (`-f
+defender=skip`). The MSI holds the same `zigame.exe` and is not looked at itself.
 
 `bash tools/ci/release_workflow_test.sh` holds the workflow to all this: it reads which job sees what,
 and runs the steps as they are written over a fake `gh`. The scripts have tests of their own, with
 every tool of Apple's and Microsoft's a stand-in (`tools/ci/release_*_test.sh`, `tools/mac/*_test.sh`),
 and a trial makes the keychain on one of GitHub's Macs, from a certificate made on the spot
 (`tools/mac/ci_keychain_rehearsal.sh`).
+
+A trial also signs its Windows files, with the real `signtool` and a certificate made on the spot
+(`tools/windows/sign_rehearsal.ps1`, the job `rehearsal-windows`). It sees that the check above refuses a
+file without a signature, without a timestamp, of another publisher or changed since, and an installer that
+holds another program or was changed to do more; that a game made from the signed zigame is byte for byte
+the one made from the unsigned, and plays; that a person can sign that game as their own; and that the
+signed installer installs. What it can't try is Microsoft's service itself.
 
 ### The editor's downloads
 
@@ -1232,6 +1320,9 @@ nothing and each opens the editor's welcome sheet; each carries `LICENSE` and
 | `zigame-windows-x86_64.msi` | the zip's three files and `zigame-install.json`, installed per user ("The MSI", below) |
 | `zigame-macos-aarch64.app.tar.gz` | the signed, notarized `zigame.app`, for zigame's own updates ("zigame updates itself") |
 | `zigame-update.json` | the signed list of the downloads above that an update trusts |
+
+`runtimes bundle --signed <folder>` makes the Windows zip again from a `zigame/` folder whose `zigame.exe`
+was signed since, and refuses one that has no signature.
 
 A Linux copy leaves out the engine's debug information as a packaged game's does ("Debug
 information"); a Mach-O or PE has none inside. Each carries the editor's icon (below).
@@ -1430,15 +1521,16 @@ update rollback` stay text only.
 `%LOCALAPPDATA%\Programs\zigame` (`zigame.exe`, the licences, `zigame-install.json`), adds
 **zigame** to the Start menu and to Settings → Apps (uninstall it there). A newer MSI replaces an
 older one in place (a major upgrade on one UpgradeCode), as does the same version again or an
-older one (Go back). It is not signed: SmartScreen warns on the first run (More info → Run
-anyway), and Smart App Control refuses it, as for the zip.
+older one (Go back). A release signs it and the `zigame.exe` in it when the repository can ("What signs a
+release"). Without a signature SmartScreen warns on the first run (More info → Run anyway), and
+Smart App Control refuses it, as for the zip.
 
-It is built on Linux with wixl (msitools) from the release's Windows zip:
+It is built on Linux with wixl (msitools, and on Ubuntu the package `wixl` as well) from a Windows zip:
 `tools/release/make_msi.sh zigame-windows-x86_64.zip <version> <out-dir>` (`tools/release/zigame.wxs`),
 and read back with `tools/release/check_msi.sh <msi> <version>`: per user, the folder, the four
 files, the Start-menu entry, and the upgrade rows. `tools/release/msi_test.sh` runs both on a
 stand-in zip, and checks that an installer for every user fails the check (it skips without
-msitools). `release.yml`'s `msi` job makes, checks and attaches it for each release tag; a
+them). `release.yml`'s `msi` job makes and checks it, and `windows-files` attaches it; a
 pre-release (`v1.1.0-rc.1`) has none, as Windows Installer versions are numbers only.
 
 An MSI install updates through Windows Installer, not by moving files: a file swap would leave
@@ -2329,7 +2421,12 @@ more reason to prefer the store; it is why that test is opt-in.
 `zigame build` (and `/publish`, through `bundle.build`'s `.signing` option and
 `Session.signingSetup()`) signs what it made, in that order:
 
-1. the folder bundle's launcher is copied and stamped (icon, version);
+1. the folder bundle's launcher is copied, loses the signature it came with, and is stamped (icon,
+   version). A zigame of a signed release carries the engine's, which says that nobody changed the
+   file, and names the engine's publisher. `pe_signature.zig` takes the certificate table, its directory
+   entry, the padding before it and the header's checksum away, so the game is byte for byte the one that
+   an unsigned zigame makes. A zigame whose certificate table is not where Windows puts one, at the end of
+   the file, is damaged: the build stops before it writes anything, and says to download zigame again;
 2. the single file is packed from that launcher **unsigned** — `pack` drops a
    certificate table the launcher itself carried, since a signature on the
    launcher alone is void the moment the payload lands;

@@ -191,7 +191,11 @@ unguarded="$(awk '
     /^      - / { done_step(); writes = guarded = 0; name = $0 }
     /^        if: .*publish == .true./ { guarded = 1 }
     /^          \[ "\$PUBLISH" = true \] \|\| exit 0$/ { guarded = 1 }
-    /gh release (upload|create|edit|delete)|release_mac\.sh|release_list\.sh attach|channel_pre\.sh/ && !/^ *#/ { writes = 1; steps++ }
+    # This script asks for itself, and attaches nothing without a yes (tools/ci/release_windows_test.sh).
+    /^          PUBLISH: / { asked = 1 }
+    /^      - / { asked = 0 }
+    /release_windows\.sh attach/ && asked { guarded = 1 }
+    /gh release (upload|create|edit|delete)|release_(mac|windows)\.sh( attach)?|release_list\.sh attach|channel_pre\.sh/ && !/^ *#/ && !/^    paths: / && !/release_windows\.sh (programs|ready|installer)/ { writes = 1; steps++ }
     END { done_step(); if (steps < 9) print "only " steps " steps that write to a release were found" }
 ' "$workflow")"
 if [ -z "$unguarded" ]; then pass; else fail "a trial could publish: $unguarded"; fi

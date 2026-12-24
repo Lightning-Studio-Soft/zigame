@@ -1,0 +1,112 @@
+# Every row of the Windows installer's database, as tools/release/zigame.wxs makes it: the table, then its cells, with
+# tabs between them. The first row of each table has <columns> and their names. tools/windows/check_installer.ps1
+# compares an installer with these before it is signed and before it is attached, so a change of zigame.wxs, or of
+# the wixl that reads it, changes them too: the check names each row that is new and each that is gone. Their sum
+# stands in tools/ci/release_installer_test.sh, so that none gets lost here unseen.
+# <none> is an empty cell. The check fills in the rest from the files that the installer has to hold: <version> is
+# zigame.exe's own, <size ...> a file's length, and <hash ...> its MD5 as the four numbers that Windows Installer
+# keeps. <product code> is a GUID that every installer has of its own.
+AdminExecuteSequence	<columns>	Action	Condition	Sequence
+AdminExecuteSequence	CostFinalize	<none>	1000
+AdminExecuteSequence	CostInitialize	<none>	800
+AdminExecuteSequence	FileCost	<none>	900
+AdminExecuteSequence	InstallAdminPackage	<none>	3900
+AdminExecuteSequence	InstallFiles	<none>	4000
+AdminExecuteSequence	InstallFinalize	<none>	6600
+AdminExecuteSequence	InstallInitialize	<none>	1500
+AdminExecuteSequence	InstallValidate	<none>	1400
+AdminUISequence	<columns>	Action	Condition	Sequence
+AdminUISequence	CostFinalize	<none>	1000
+AdminUISequence	CostInitialize	<none>	800
+AdminUISequence	ExecuteAction	<none>	1300
+AdminUISequence	FileCost	<none>	900
+AdvtExecuteSequence	<columns>	Action	Condition	Sequence
+AdvtExecuteSequence	CostFinalize	<none>	1000
+AdvtExecuteSequence	CostInitialize	<none>	800
+AdvtExecuteSequence	CreateShortcuts	<none>	4500
+AdvtExecuteSequence	InstallFinalize	<none>	6600
+AdvtExecuteSequence	InstallInitialize	<none>	1500
+AdvtExecuteSequence	InstallValidate	<none>	1400
+AdvtExecuteSequence	PublishFeatures	<none>	6300
+AdvtExecuteSequence	PublishProduct	<none>	6400
+Component	<columns>	Component	ComponentId	Directory_	Attributes	Condition	KeyPath
+Component	Program	{2C043B13-B011-4239-9DAE-ECC43B275C10}	INSTALLDIR	260	<none>	regDF14F47EC3EE3F36CEC5DDA035C51305
+Component	StartMenu	{5FB5A568-5CE6-4078-9209-9AC5EDCADFF5}	ProgramMenuFolder	260	<none>	reg64E55EFFA24106ECA61DCFF8E4015AC4
+Directory	<columns>	Directory	Directory_Parent	DefaultDir
+Directory	INSTALLDIR	UserPrograms	zigame
+Directory	LocalAppDataFolder	TARGETDIR	.
+Directory	ProgramMenuFolder	TARGETDIR	.
+Directory	TARGETDIR	<none>	SourceDir
+Directory	UserPrograms	LocalAppDataFolder	Programs
+Feature	<columns>	Feature	Feature_Parent	Title	Description	Display	Level	Directory_	Attributes
+Feature	Main	<none>	zigame	<none>	2	1	<none>	0
+FeatureComponents	<columns>	Feature_	Component_
+FeatureComponents	Main	Program
+FeatureComponents	Main	StartMenu
+File	<columns>	File	Component_	FileName	FileSize	Version	Language	Attributes	Sequence
+File	LICENSE	Program	LICENSE	<size LICENSE>	<none>	<none>	512	2
+File	MARKER	Program	zigame-install.json	<size zigame-install.json>	<none>	<none>	512	4
+File	NOTICES	Program	THIRD_PARTY_NOTICES.md	<size THIRD_PARTY_NOTICES.md>	<none>	<none>	512	3
+File	zigame.exe	Program	zigame.exe	<size zigame.exe>	<none>	<none>	512	1
+Icon	<columns>	Name	Data
+Icon	zigame.exe
+InstallExecuteSequence	<columns>	Action	Condition	Sequence
+InstallExecuteSequence	CostFinalize	<none>	1000
+InstallExecuteSequence	CostInitialize	<none>	800
+InstallExecuteSequence	CreateShortcuts	<none>	4500
+InstallExecuteSequence	FileCost	<none>	900
+InstallExecuteSequence	FindRelatedProducts	<none>	25
+InstallExecuteSequence	InstallFiles	<none>	4000
+InstallExecuteSequence	InstallFinalize	<none>	6600
+InstallExecuteSequence	InstallInitialize	<none>	1500
+InstallExecuteSequence	InstallValidate	<none>	1400
+InstallExecuteSequence	MigrateFeatureStates	<none>	1200
+InstallExecuteSequence	ProcessComponents	<none>	1600
+InstallExecuteSequence	PublishFeatures	<none>	6300
+InstallExecuteSequence	PublishProduct	<none>	6400
+InstallExecuteSequence	RegisterProduct	<none>	6100
+InstallExecuteSequence	RegisterUser	<none>	6000
+InstallExecuteSequence	RemoveExistingProducts	<none>	1401
+InstallExecuteSequence	RemoveFiles	<none>	3500
+InstallExecuteSequence	RemoveRegistryValues	<none>	2600
+InstallExecuteSequence	RemoveShortcuts	<none>	3200
+InstallExecuteSequence	UnpublishFeatures	<none>	1800
+InstallExecuteSequence	ValidateProductID	<none>	700
+InstallExecuteSequence	WriteRegistryValues	<none>	5000
+InstallUISequence	<columns>	Action	Condition	Sequence
+InstallUISequence	CostFinalize	<none>	1000
+InstallUISequence	CostInitialize	<none>	800
+InstallUISequence	ExecuteAction	<none>	1300
+InstallUISequence	FileCost	<none>	900
+InstallUISequence	FindRelatedProducts	<none>	25
+InstallUISequence	MigrateFeatureStates	<none>	1200
+InstallUISequence	ValidateProductID	<none>	700
+Media	<columns>	DiskId	LastSequence	DiskPrompt	Cabinet	VolumeLabel	Source
+Media	1	4	<none>	#zigame.cab	<none>	<none>
+MsiFileHash	<columns>	File_	Options	HashPart1	HashPart2	HashPart3	HashPart4
+MsiFileHash	LICENSE	0	<hash LICENSE>
+MsiFileHash	MARKER	0	<hash zigame-install.json>
+MsiFileHash	NOTICES	0	<hash THIRD_PARTY_NOTICES.md>
+MsiFileHash	zigame.exe	0	<hash zigame.exe>
+Property	<columns>	Property	Value
+Property	ARPNOMODIFY	1
+Property	ARPPRODUCTICON	zigame.exe
+Property	ARPURLINFOABOUT	https://github.com/Lightning-Studio-Soft/zigame
+Property	Manufacturer	Lightning Studio LLC
+Property	ProductCode	<product code>
+Property	ProductLanguage	1033
+Property	ProductName	zigame
+Property	ProductVersion	<version>
+Property	SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_SAME_VERSION_UPGRADE_DETECTED;WIX_UPGRADE_DETECTED
+Property	UpgradeCode	{20C1043A-8E2F-4B57-931C-B4A864464A9A}
+Registry	<columns>	Registry	Root	Key	Name	Value	Component_
+Registry	reg64E55EFFA24106ECA61DCFF8E4015AC4	1	Software\zigame	StartMenuShortcut	#1	StartMenu
+Registry	regDF14F47EC3EE3F36CEC5DDA035C51305	1	Software\zigame	InstallDir	[INSTALLDIR]	Program
+RemoveFile	<columns>	FileKey	Component_	FileName	DirProperty	InstallMode
+RemoveFile	RemoveInstallDir	Program	<none>	INSTALLDIR	2
+Shortcut	<columns>	Shortcut	Directory_	Name	Component_	Target	Arguments	Description	Hotkey	Icon_	IconIndex	ShowCmd	WkDir	DisplayResourceDLL	DisplayResourceId	DescriptionResourceDLL	DescriptionResourceId
+Shortcut	StartMenuShortcut	ProgramMenuFolder	zigame	StartMenu	[INSTALLDIR]zigame.exe	<none>	AI-first game engine and editor	<none>	<none>	<none>	<none>	INSTALLDIR	<none>	<none>	<none>	<none>
+Upgrade	<columns>	UpgradeCode	VersionMin	VersionMax	Language	Attributes	Remove	ActionProperty
+Upgrade	{20C1043A-8E2F-4B57-931C-B4A864464A9A}	<none>	<version>	<none>	1	<none>	WIX_UPGRADE_DETECTED
+Upgrade	{20C1043A-8E2F-4B57-931C-B4A864464A9A}	<version>	<none>	<none>	1	<none>	WIX_DOWNGRADE_DETECTED
+Upgrade	{20C1043A-8E2F-4B57-931C-B4A864464A9A}	<version>	<version>	<none>	769	<none>	WIX_SAME_VERSION_UPGRADE_DETECTED

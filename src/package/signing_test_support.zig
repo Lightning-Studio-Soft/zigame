@@ -108,7 +108,7 @@ pub fn writeMinimalPe(allocator: Allocator, io: std.Io, path: []const u8) !void 
 /// Sign `path` the way Authenticode lays a signature out, with a fake
 /// PKCS#7 blob: zero-pad the file to 8 bytes, append a `WIN_CERTIFICATE`
 /// (itself a multiple of 8), and point the PE's security data directory at
-/// it. The blob ENDS in bytes that look like a single-file trailer
+/// it, and set the checksum. The blob ENDS in bytes that look like a single-file trailer
 /// (`"ZIGAMEPK"`), so a reader that only looks at the last 32 bytes of the
 /// file is caught out rather than lucky.
 ///
@@ -138,7 +138,14 @@ pub fn appendAuthenticode(allocator: Allocator, io: std.Io, path: []const u8) !v
     @memcpy(signed[table_offset + 8 ..], &blob);
     writeU32(signed, entry, @intCast(table_offset));
     writeU32(signed, entry + 4, @intCast(table_len));
+    // signtool writes the file's checksum; any number that is not 0 stands for it.
+    writeU32(signed, checksumOf(original), 0x00C0FFEE);
     try cwd.writeFile(io, .{ .sub_path = path, .data = signed });
+}
+
+/// Where a PE held in memory keeps its checksum (PE32 and PE32+ alike).
+pub fn checksumOf(bytes: []const u8) u32 {
+    return std.mem.readInt(u32, bytes[0x3C..][0..4], .little) + 24 + 64;
 }
 
 /// The security data-directory entry of a PE held in memory.

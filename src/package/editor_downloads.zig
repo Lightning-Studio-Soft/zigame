@@ -20,6 +20,8 @@
 //! ```
 //!
 //! `<out>/zigame/` stays beside an archive: it is exactly what the archive holds.
+//! A release's Windows program is signed there, and `zipSigned` makes the zip
+//! again around it (`zigame runtimes bundle --signed <out>/zigame`).
 //!
 //! **Every one of them opens the editor.** It is the same executable that plays
 //! a packaged game, and what decides at start is the launcher rule
@@ -40,6 +42,7 @@ const editor_icon = @import("editor_icon.zig");
 const mac_app = @import("mac_app.zig");
 const metadata = @import("metadata.zig");
 const notices = @import("notices.zig");
+const pe_signature = @import("pe_signature.zig");
 const publish_zip = @import("publish_zip.zig");
 const runtimes = @import("runtimes.zig");
 const strip = @import("strip.zig");
@@ -145,6 +148,8 @@ pub const Error = error{
     LauncherNotForTarget,
     /// `Options.version` is not a semantic version without build metadata.
     InvalidVersion,
+    /// `zipSigned`: the folder's program carries no signature.
+    NotSigned,
 };
 
 /// Write the downloads of `options.target` around the executable at
@@ -189,6 +194,23 @@ pub fn write(allocator: Allocator, io: std.Io, exe_path: []const u8, out_dir: []
         },
     }
     return result;
+}
+
+/// The Windows zip again, from the `zigame/` folder that `write` left and whose
+/// program was signed since: every file goes in as it is, by the same writer.
+/// On any machine. Caller frees the path.
+pub fn zipSigned(allocator: Allocator, io: std.Io, folder: []const u8, out_dir: []const u8) ![]u8 {
+    for ([_][]const u8{ app_name ++ ".exe", license_name, notices.notices_name }) |name| {
+        const path = try std.fs.path.join(allocator, &.{ folder, name });
+        defer allocator.free(path);
+        try Dir.cwd().access(io, path, .{});
+        if (std.mem.eql(u8, name, app_name ++ ".exe") and !try pe_signature.checkFile(io, path)) return Error.NotSigned;
+    }
+    try Dir.cwd().createDirPath(io, out_dir);
+    const zip_path = try std.fs.path.join(allocator, &.{ out_dir, assetName(.windows_x86_64, .zip) });
+    errdefer allocator.free(zip_path);
+    _ = try publish_zip.write(allocator, io, folder, zip_path, .{ .prefix = app_name, .executable_name = app_name ++ ".exe" });
+    return zip_path;
 }
 
 /// `<out>/zigame/`: the executable as `executable_name` and both licences —
@@ -277,7 +299,8 @@ fn writeAppDir(allocator: Allocator, io: std.Io, exe_path: []const u8, out_dir: 
 
 /// Copy the executable in as `name`, without its debug information (as a
 /// packaged game's launcher is: `strip.zig`, which only ever rewrites an ELF
-/// and keeps the symbol table, so a crash still names its functions), and
+/// and keeps the symbol table, so a crash still names its functions), without
+/// a Windows signature, which the stamp would void (`pe_signature.zig`), and
 /// executable wherever the file system says so (a copy from a Windows checkout
 /// carries no bit to copy). Returns the bytes the strip removed.
 fn copyExecutable(allocator: Allocator, io: std.Io, exe_path: []const u8, directory: []const u8, name: []const u8) !u64 {
@@ -286,6 +309,7 @@ fn copyExecutable(allocator: Allocator, io: std.Io, exe_path: []const u8, direct
     // Never the source's own permissions: one installed read-only could not
     // be stripped or stamped as a copy.
     try copy_file.copyFile(Dir.cwd(), exe_path, Dir.cwd(), path, io, .{ .permissions = .executable_file });
+    _ = try pe_signature.removeFile(io, path);
     const removed: u64 = switch (try strip.stripFile(allocator, io, path)) {
         .stripped => |done| done.removed(),
         .kept, .none => 0,

@@ -7,7 +7,13 @@ updates:
     schedule:
       interval: monthly
     groups:
+      # Microsoft's two, which sign Windows' files, come in a pull request of their own. GitHub starts the release
+      # workflow only with the commits that the repository's settings allow, so an admin allows the new ones
+      # before that merge, and its checks fail until then (docs/PACKAGING.md -> "What signs a release").
+      signing:
+        patterns: ["azure/*"]
       actions:
         patterns: ["*"]
+        exclude-patterns: ["azure/*"]
     commit-message:
       prefix: "build(ci)"

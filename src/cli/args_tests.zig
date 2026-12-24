@@ -875,7 +875,9 @@ test "runtimes bundle wraps this zigame in the downloads of its platform, into -
     try expectEqual(args.RuntimesAction.bundle, bundled.runtimes_action.?);
     try expectEqualStrings("dist/downloads", bundled.out.?);
     const bare = try parse(&.{ "runtimes", "bundle" });
-    try expect(bare.out == null);
+    try expect(bare.out == null and bare.signed == null);
+    const again = try parse(&.{ "runtimes", "bundle", "--signed", "files/zigame", "--out", "files" });
+    try expectEqualStrings("files/zigame", again.signed.?);
     try expectError(error.TooManyArguments, parse(&.{ "runtimes", "bundle", "macos-aarch64" }));
 }
 
