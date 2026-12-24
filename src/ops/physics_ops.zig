@@ -99,8 +99,12 @@ pub fn installPhysics(self: *Session, replacement: *physics.PhysicsWorld) void {
     const previous = self.physics;
     self.physics = replacement;
     if (self.scripts) |scripts| scripts.physics = replacement;
+    if (self.kit) |*kit| {
+        kit.reset();
+        // Its table may stand in the memory of the one that goes.
+        kit.ropes.standIn(self.allocator) catch {};
+    }
     if (previous) |simulation| simulation.destroy();
-    if (self.kit) |*kit| kit.reset();
 }
 
 /// `make_ragdoll` (docs/PHYSICS.md -> "Ragdolls"): the humanoid written

@@ -190,6 +190,8 @@ fn tickModes(ctx: *reactions.Context, dt: f32, which: Which) void {
     for (ctx.world.entitiesWith(Mover)) |entity| {
         const mover = ctx.world.getComponentMut(entity, Mover) orelse continue;
         if (!mover.enabled) continue;
+        // Another machine says where it is.
+        if (ctx.showsOnly(entity, "Transform")) continue;
         const facing = mover.mode == .look_at;
         switch (which) {
             .all => {},

@@ -156,6 +156,8 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
     _ = dt;
     for (ctx.world.entitiesWith(Joint)) |entity| {
         const joint = ctx.world.getComponentMut(entity, Joint) orelse continue;
+        // Whole again, a break the host refused: the next one is news.
+        if (!joint.broken) joint.reported = false;
         if (!joint.broken or joint.reported) continue;
         joint.reported = true;
         var event = event_bus.Event{ .kind = .custom, .source = entity, .other = joint.target };

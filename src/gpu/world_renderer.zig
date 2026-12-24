@@ -2288,6 +2288,8 @@ test {
     _ = @import("debug_draw_render_tests.zig");
     // The Phase 24 gate's overlay screenshot (docs/FIGHTING.md).
     _ = @import("fight_overlay_render_tests.zig");
+    _ = @import("net_layers_render_tests.zig");
+    _ = @import("net_kept_render_tests.zig");
     _ = @import("environment_render_tests.zig");
     // The HDRI's decode and lighting built in the background: the fallback,
     // the slow disk, the readback, the hot reload.

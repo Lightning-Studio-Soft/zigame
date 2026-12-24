@@ -13,6 +13,9 @@ pub const runtime = @import("runtime.zig");
 pub const bindings = @import("bindings.zig");
 /// The scripts' state as bytes and back, for a rollback (docs/NETWORKING.md).
 pub const snapshot = @import("snapshot.zig");
+/// Predicted actions in Lua: `zigame.net.act` and `on_action`.
+pub const action_calls = @import("action_calls.zig");
+pub const cue_calls = @import("cue_calls.zig");
 pub const errors = @import("errors.zig");
 pub const input = @import("input.zig");
 pub const limits = @import("limits.zig");
@@ -58,6 +61,8 @@ test {
     _ = @import("player_input_tests.zig");
     _ = @import("player_bindings.zig");
     _ = @import("snapshot.zig");
+    _ = @import("action_calls.zig");
+    _ = @import("cue_calls.zig");
     _ = @import("behaviour_bindings_tests.zig");
     _ = @import("script_fields_tests.zig");
     // A name of the API that changed goes on working.

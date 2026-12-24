@@ -6,6 +6,9 @@
 //! is a failed test.
 const std = @import("std");
 const core = @import("../core.zig");
+const action_calls = @import("action_calls.zig");
+const actions = @import("../net/actions.zig");
+const cue_calls = @import("cue_calls.zig");
 const support = @import("test_support.zig");
 
 const allocator = std.testing.allocator;
@@ -14,7 +17,7 @@ const components = support.components;
 /// `fill()` answers what to hold on to: with it, the script is under sixty
 /// bytes from its limit. What runs then is one call inside a `pcall` begun
 /// before: even a new `pcall` can need memory of its own.
-const fill =
+pub const fill =
     \\local function fill()
     \\  local kept, size = nil, 262144
     \\  local function one() kept = { kept, string.rep("x", size) } end
@@ -148,6 +151,81 @@ test "lost_memory: a module that once had no memory to load is loaded when there
     );
 }
 
+test "lost_memory: an action's data, with no memory to look up a key of it" {
+    var harness: support.Harness = undefined;
+    try harness.start(options);
+    defer harness.deinit();
+    try play(&harness,
+        \\function on_start(self)
+        \\  -- Past forty bytes Lua makes a string anew each time it is asked for one.
+        \\  local data = { [string.rep("k", 60)] = 1 }
+        \\  starve(function() zigame.net.act("cry", nil, data) return true end)
+        \\end
+    );
+}
+
+test "lost_memory: what a player's action remembers for a refusal stays under the script's own limit" {
+    var harness: support.Harness = undefined;
+    try harness.start(options);
+    defer harness.deinit();
+    try play(&harness,
+        \\local cries, held = 0, nil
+        \\function on_start(self)
+        \\  self.bag = {}
+        \\  for index = 1, 1500 do self.bag[index] = { index } end
+        \\  zigame.net.on_action("cry", function() cries = cries + 1 end)
+        \\  held = fill()
+        \\end
+    );
+    const runtime = harness.runtime;
+    const cry: actions.Action = .{ .name = actions.Name.of("cry"), .number = 1 };
+    var outcome = action_calls.run(runtime, &cry, .{ .predicted = true }).?;
+    defer if (outcome.memory) |*memory| action_calls.forget(runtime, memory);
+    try std.testing.expect(outcome.verdict == .done);
+    // What is above the limit is the engine's, for calls that nothing catches.
+    runtime.lua.gcCollect();
+    try std.testing.expect(runtime.limiter.used <= runtime.limiter.limit);
+}
+
+/// What plays the cues here, and has more to do once the scripts are told.
+const Stage = struct {
+    runtime: *support.ScriptRuntime,
+    begun: u32 = 0,
+    finished: u32 = 0,
+
+    fn play(ctx: *anyopaque, asked: cue_calls.Asked) cue_calls.Answer {
+        const self: *Stage = @ptrCast(@alignCast(ctx));
+        self.begun += 1;
+        cue_calls.queueShown(self.runtime, &.{ .name = asked.name, .entity = asked.entity, .at = core.math.vec3_zero, .normal = null, .seed = 1, .scale = 1 });
+        self.finished += 1;
+        return .{ .number = self.begun };
+    }
+};
+
+test "lost_memory: a cue is played to its end though there is no memory to tell the scripts of it" {
+    var harness: support.Harness = undefined;
+    try harness.start(options);
+    defer harness.deinit();
+    var stage: Stage = .{ .runtime = harness.runtime };
+    harness.runtime.cue_hook = .{ .ctx = &stage, .play = Stage.play };
+    try play(&harness,
+        \\local heard = 0
+        \\function on_start(self)
+        \\  zigame.on("cue", function() heard = heard + 1 end)
+        \\  starve(function()
+        \\    zigame.cue("thud")
+        \\    return #string.rep("x", 1000) == 1000
+        \\  end)
+        \\end
+        \\function on_update(self)
+        \\  -- Of the first and the last, which there was memory to tell of.
+        \\  assert(heard == 2, heard)
+        \\end
+    );
+    try std.testing.expectEqual(@as(u32, 5), stage.begun);
+    try std.testing.expectEqual(@as(u32, 5), stage.finished);
+}
+
 test "lost_memory: no binding holds engine memory by a `defer` while it can raise" {
     // The rule behind the tests above, for the bindings of tomorrow: a function
     // that is given the Lua state can leave through an error, so it hands the
@@ -158,6 +236,8 @@ test "lost_memory: no binding holds engine memory by a `defer` while it can rais
         .{ .name = "player_bindings.zig", .source = @embedFile("player_bindings.zig") },
         .{ .name = "pad_bindings.zig", .source = @embedFile("pad_bindings.zig") },
         .{ .name = "subtitle_bindings.zig", .source = @embedFile("subtitle_bindings.zig") },
+        .{ .name = "action_calls.zig", .source = @embedFile("action_calls.zig") },
+        .{ .name = "cue_calls.zig", .source = @embedFile("cue_calls.zig") },
     };
     var found: usize = 0;
     for (files) |file| {

@@ -14,7 +14,10 @@ const allocator = std.testing.allocator;
 pub const Kind = enum {
     three_d,
     two_d,
-    /// No body anywhere: what a match with rollback can play.
+    /// Bodies in 3D, and a hill that is not solid: no match with rollback can
+    /// save ground that each machine builds for itself.
+    soft_hill,
+    /// No body anywhere.
     no_bodies,
 };
 
@@ -165,6 +168,7 @@ pub const Game = struct {
             defer allocator.free(json);
             _ = try ops.spawn(.{ .name = row.name, .components_json = json });
         }
+        if (kind == .soft_hill) session.world.getComponentMut(session.findEntityByName("Hill").?, components.TerrainVolume).?.collision = false;
         if (kind != .no_bodies) {
             const vase = session.findEntityByName("Vase").?;
             const bob = session.findEntityByName("Bob").?;

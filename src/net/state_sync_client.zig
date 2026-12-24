@@ -22,9 +22,10 @@
 //! and every tick pays `correction_rate` of what is owed — every body of the
 //! player moved by the same step (`PhysicsWorld.shiftBody`, a rigid move that
 //! keeps the pose and spends nothing on friction) and given the same share of
-//! the velocity owed — so a correction is smoothed in rather than snapped. The
-//! ticks written down since are shifted by it too, so the next snapshot
-//! measures only what is new.
+//! the velocity owed — so a correction is smoothed in rather than snapped; one
+//! of more than `correction_jump` is paid at once: the host put the player
+//! elsewhere. The ticks written down since are shifted by it too, so the next
+//! snapshot measures only what is new.
 //!
 //! **The props the player touches are predicted too.** A replicated body that
 //! is dynamic on the host is drawn in the past like everything else — until it
@@ -39,14 +40,22 @@ const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
-const serialization = @import("../scene/serialization.zig");
 const math = @import("../math/vec.zig");
 const session_mod = @import("session.zig");
 const channel_mod = @import("channel.zig");
 const input_frame_mod = @import("input_frame.zig");
+const relevance = @import("relevance.zig");
 const replication = @import("replication.zig");
 const quantize = @import("quantize.zig");
 const sync = @import("state_sync.zig");
+const actions = @import("actions.zig");
+const client_actions = @import("client_actions.zig");
+const client_cues = @import("client_cues.zig");
+const client_roster = @import("client_roster.zig");
+const roster = @import("roster.zig");
+const scene_record = @import("scene_record.zig");
+const scene_set = @import("../scene/scene_set.zig");
+const behaviour = @import("../project/behaviour.zig");
 const lag_comp = sync.lag_comp;
 
 const log = @import("../util/log.zig").scoped(.net);
@@ -68,6 +77,8 @@ pub const history_len: usize = 256;
 pub const max_owned: usize = 32;
 /// Player slots.
 pub const max_players: usize = session_mod.max_peers;
+/// Parents walked at most (a cycle in a stranger's scene ends here).
+const max_depth: usize = 64;
 /// A predicted prop far from the player this many ticks, and at rest, is
 /// drawn from the snapshots again.
 pub const demote_after_ticks: u32 = 30;
@@ -77,7 +88,9 @@ pub const rest_speed: f32 = 0.2;
 pub const smoothing: f32 = 0.85;
 
 const Received = struct {
-    seq: u32,
+    /// The snapshot it came with; null: what the client was told of the thing
+    /// with (`client_roster.zig`).
+    seq: ?u32,
     tick: u64,
     record: Record,
 };
@@ -90,7 +103,22 @@ pub const Mode = enum {
     proxy,
     /// A prop near the player, simulated here in the present, corrected.
     predicted,
+    /// An action of the own player set it in motion or made it: moved here,
+    /// until the snapshots say the same (`client_actions.zig`).
+    held,
+    /// An action of the own player took it away: nothing is drawn.
+    ghost,
+    /// Told of, and not in the picture yet: nothing stands for it here.
+    waiting,
 };
+
+/// Ticks a refused action's correction is paid fast for, and how much of what
+/// is owed a tick then pays, however far that is.
+const hurry_ticks: u64 = 20;
+const hurry_rate: f32 = 0.5;
+/// Ticks a thing made here and gone here already waits for the host's to go
+/// too, before the host's is shown after all.
+pub const gone_early_ticks: u32 = 90;
 
 /// One tick of a predicted prop as written down.
 const Past = struct {
@@ -103,11 +131,57 @@ const Past = struct {
 /// Ticks of a predicted prop written down.
 const past_len: usize = 128;
 
+/// A held entity's bookkeeping.
+pub const Held = struct {
+    /// The latest action that touched it.
+    number: u32 = 0,
+    /// Where it stood last frame, here and in the snapshots, and the frames
+    /// neither moved.
+    here: [3]f32 = .{ 0, 0, 0 },
+    there: [3]f32 = .{ 0, 0, 0 },
+    still: u32 = 0,
+    /// Frames since the snapshots drawn are from after the host's decision.
+    waited: u32 = 0,
+};
+
 /// One replicated entity as a client knows it.
-const Remote = struct {
+pub const Remote = struct {
     local: Entity,
     layout: *const Layout,
     mode: Mode,
+    /// The host's tick it was told of with, and which entry told of it (0: it
+    /// came with the scene).
+    from: u64 = 0,
+    number: u32 = 0,
+    /// The host's tick it was gone at, once that is known: it is drawn until
+    /// the picture gets there.
+    until: ?u64 = null,
+    /// The host's ids of its parts (`ClientRoster.parts`).
+    parts: []Entity = &.{},
+    /// How it goes (`until`): what under it is still in the match is left here
+    /// too, by the host's ids or all of it.
+    leaves: []Entity = &.{},
+    leaves_all: bool = false,
+    /// It is still in the match and only not this client's to see: everything
+    /// under it goes too.
+    hides: bool = false,
+    /// Ticks it is drawn behind the others (`sync.drawnLater`): its own rate's,
+    /// or that of what it is under when that is more. A tree is drawn at one
+    /// moment.
+    late: u32 = 0,
+    /// While `mode` is held.
+    held: Held = .{},
+    /// Made here first (`ClientActions.adopt`): the birth that tells it from
+    /// a later entity on its id, until the snapshots have it (`settleMade`).
+    born: ?u64 = null,
+    /// What the host told of it (`description.zig`), until it is made of that;
+    /// of one made here first, for when that goes and the host's does not.
+    spawned_as: ?[]u8 = null,
+    gone_ticks: u32 = 0,
+    /// The record its fields were written from this frame (`history`).
+    shown_index: ?usize = null,
+    /// Where it stood when the snapshots got it back: the difference fades.
+    released_at: ?[3]f32 = null,
     /// Its body is dynamic on the host: a prop the player can move.
     dynamic: bool = false,
     /// It belongs to a player slot (anyone's): never a prop.
@@ -133,11 +207,71 @@ const Remote = struct {
 
     const Seen = struct { at: [3]f32, velocity: [3]f32, render: f64, carried: bool };
 
-    fn deinit(self: *Remote, allocator: Allocator) void {
+    pub fn deinit(self: *Remote, allocator: Allocator) void {
         for (self.history[0..self.count]) |*received| received.record.deinit(allocator);
         self.count = 0;
         if (self.past) |ring| allocator.destroy(ring);
         self.past = null;
+        if (self.spawned_as) |message| allocator.free(message);
+        self.spawned_as = null;
+        allocator.free(self.parts);
+        self.parts = &.{};
+        allocator.free(self.leaves);
+        self.leaves = &.{};
+    }
+
+    /// Whether the part the host calls `host_id` stays when it goes.
+    pub fn leavesPart(self: *const Remote, host_id: Entity) bool {
+        return self.leaves_all or std.mem.indexOfScalar(Entity, self.leaves, host_id) != null;
+    }
+
+    /// The record its fields were written from this frame.
+    pub fn shown(self: *const Remote) ?*const Received {
+        const index = self.shown_index orelse return null;
+        return if (index < self.count) &self.history[index] else null;
+    }
+
+    /// The way it moved between its two newest records (zero for one).
+    pub fn heading(self: *const Remote) math.Vec {
+        if (self.count < 2) return math.vec3_zero;
+        const now = replication.positionOf(self.layout, &self.history[self.count - 1].record) orelse return math.vec3_zero;
+        const was = replication.positionOf(self.layout, &self.history[self.count - 2].record) orelse return math.vec3_zero;
+        return math.vec3(now[0] - was[0], now[1] - was[1], now[2] - was[2]);
+    }
+
+    /// The velocity it went on with after its last record, when it is sent
+    /// seldom (`late`) and was gone before its next turn, `snapshot_interval`
+    /// more ticks after it: what it did in that time nobody tells. Null when it
+    /// stood still then, or has a velocity.
+    fn wentOnWith(self: *const Remote, snapshot_interval: u32) ?[3]f32 {
+        const until = self.until orelse return null;
+        if (self.late == 0 or self.count < 2) return null;
+        const newest_record = &self.history[self.count - 1];
+        if (until > newest_record.tick + self.late + snapshot_interval) return null;
+        const told = replication.velocityOf(self.layout, &newest_record.record);
+        if (told[0] != 0 or told[1] != 0 or told[2] != 0) return null;
+        const seconds = @as(f32, @floatFromInt(newest_record.tick - self.history[self.count - 2].tick)) * sync.tick_seconds;
+        const way = self.heading();
+        return .{ way[0] / seconds, way[1] / seconds, way[2] / seconds };
+    }
+
+    /// How fast it went up to its record `index`, m/s: what that says, or the
+    /// way from the one before.
+    fn speedAt(self: *const Remote, index: usize) f32 {
+        const received = &self.history[index];
+        const told = distance(replication.velocityOf(self.layout, &received.record), .{ 0, 0, 0 });
+        if (index == 0) return told;
+        const before = &self.history[index - 1];
+        const now = replication.positionOf(self.layout, &received.record) orelse return told;
+        const was = replication.positionOf(self.layout, &before.record) orelse return told;
+        return @max(told, distance(was, now) / (@as(f32, @floatFromInt(received.tick - before.tick)) * sync.tick_seconds));
+    }
+
+    /// Somebody else moved it: what it is drawn from starts anew.
+    pub fn forgetDrawn(self: *Remote) void {
+        self.target = null;
+        self.drawn = null;
+        self.offset = .{ 0, 0, 0 };
     }
 
     fn find(self: *const Remote, seq: u32) ?*const Received {
@@ -152,14 +286,20 @@ const Remote = struct {
         return &self.history[self.count - 1];
     }
 
-    /// Keep `record` in seq order (the oldest goes when full). False when it
-    /// was already there or is older than everything kept; the caller then
-    /// still owns it.
-    fn insert(self: *Remote, allocator: Allocator, seq: u32, tick: u64, record: Record) bool {
+    /// Keep `record` in the order of the ticks (the oldest goes when full).
+    /// There is one a tick: of two the one told later counts, so nothing is
+    /// ever divided by the time between them. False when it was already there
+    /// or is older than everything kept; the caller then still owns it.
+    pub fn insert(self: *Remote, allocator: Allocator, seq: ?u32, tick: u64, record: Record) bool {
         var at: usize = self.count;
-        for (self.history[0..self.count], 0..) |received, index| {
-            if (received.seq == seq) return false;
-            if (@as(i32, @bitCast(seq -% received.seq)) < 0) {
+        for (self.history[0..self.count], 0..) |*received, index| {
+            if (seq != null and received.seq == seq) return false;
+            if (tick == received.tick) {
+                received.record.deinit(allocator);
+                received.* = .{ .seq = seq, .tick = tick, .record = record };
+                return true;
+            }
+            if (tick < received.tick) {
                 at = index;
                 break;
             }
@@ -224,10 +364,23 @@ pub const Client = struct {
     /// A client's pose history answers no `as_seen_by` query: hits are the
     /// host's (`lag_comp.zig`).
     seen: lag_comp.History,
-    /// Host ids that left this client's relevance (a spawn of one is its
-    /// coming back).
-    gone: std.AutoHashMapUnmanaged(Entity, void) = .empty,
+    /// What it is told of the host's world (`client_roster.zig`).
+    roster: client_roster.ClientRoster,
     started: bool = false,
+    /// Which world the game is in (`scene_record.epochOf`), and how often it
+    /// went to another since the match began.
+    epoch: u64 = 0,
+    loads: u32 = 0,
+    /// The scenes that were loaded when this was looked at last: how many, and
+    /// what the next one added on top was going to be called.
+    scenes: struct { count: usize = 0, next: scene_set.Serial = 0 } = .{},
+    /// **In another scene than the host is known to be in**: from its last load
+    /// until the host says that what it tells is about that scene, and since
+    /// which of the host's ticks it is.
+    elsewhere: bool = false,
+    since: u64 = 0,
+    /// The host is not told of that load yet.
+    unsaid: bool = false,
     ack_newest: ?u32 = null,
     ack_mask: u32 = 0,
     /// The newest host tick a snapshot carried, and the clock the others
@@ -243,6 +396,12 @@ pub const Client = struct {
     decoded_log: std.ArrayList(Decoded) = .empty,
     /// Keep `decoded_log` (the harness's stream check); off live.
     log_decoded: bool = false,
+    /// What this machine's player started and the host has not settled.
+    actions: client_actions.ClientActions,
+    /// What the host's game played (`client_cues.zig`).
+    cues: client_cues.ClientCues,
+    /// A refused action's correction is paid fast until this tick.
+    hurry_until: u64 = 0,
     stats: sync.Stats = .{},
 
     pub fn init(allocator: Allocator, net: *NetSession, local_slot: u8, players: u8, options: sync.Options) Client {
@@ -254,14 +413,21 @@ pub const Client = struct {
             .players = @max(players, local_slot),
             .layouts = replication.LayoutCache.init(allocator),
             .seen = .{ .allocator = allocator, .view_only = true },
+            .actions = client_actions.ClientActions.init(allocator, local_slot),
+            .cues = client_cues.ClientCues.init(allocator),
+            .roster = client_roster.ClientRoster.init(allocator),
         };
     }
 
-    pub fn deinit(self: *Client) void {
+    /// `session`, when it is still there, lets its scripts go of what the
+    /// open predictions hold.
+    pub fn deinit(self: *Client, session: ?*Session) void {
+        self.actions.deinit(session);
+        self.cues.deinit();
         self.frames.deinit();
         self.inputs.deinit();
         self.seen.deinit();
-        self.gone.deinit(self.allocator);
+        self.roster.deinit();
         var remotes = self.remotes.valueIterator();
         while (remotes.next()) |remote| remote.deinit(self.allocator);
         self.remotes.deinit(self.allocator);
@@ -295,8 +461,45 @@ pub const Client = struct {
         return self.to_host.get(local) orelse local;
     }
 
-    fn entityMap(self: *Client) replication.EntityMap {
+    pub fn entityMap(self: *Client) replication.EntityMap {
         return .{ .ctx = self, .toLocal = mapToLocal, .toHost = mapToHost };
+    }
+
+    /// What a component the snapshots bring begins as: the scene's own. In a
+    /// game whose clients do not act at once its defaults, as before.
+    fn startOf(self: *Client, session: *const Session) ?replication.ApplyOptions.Start {
+        if (!session.actions.from_components) return null;
+        return .{ .ctx = &self.actions.shelf, .call = @TypeOf(self.actions.shelf).startOf };
+    }
+
+    /// The host's id of an entity of this world (its own, unless mapped).
+    pub fn hostOf(self: *const Client, local: Entity) Entity {
+        return self.to_host.get(local) orelse local;
+    }
+
+    /// The thing an entity of this world stands for, null for none.
+    pub fn remoteOf(self: *const Client, local: Entity) ?*Remote {
+        const remote = self.remotes.getPtr(self.hostOf(local)) orelse return null;
+        return if (remote.local == local) remote else null;
+    }
+
+    /// The host refused an action: what it had moved the own player by comes
+    /// off in a few frames.
+    pub fn hurry(self: *Client) void {
+        self.hurry_until = self.tick + hurry_ticks;
+    }
+
+    /// One more thing of the own player's.
+    pub fn own(self: *Client, host_id: Entity) error{OutOfMemory}!void {
+        try self.owned.append(self.allocator, host_id);
+        std.mem.sort(Entity, self.owned.items, {}, std.sort.asc(Entity));
+    }
+
+    /// A body the snapshots draw again.
+    pub fn settleBody(self: *Client, session: *Session, remote: *const Remote) void {
+        _ = self;
+        if (!remote.dynamic) return;
+        if (session.world.getComponentMut(remote.local, components.RigidBody)) |body| sync.proxyBody(body);
     }
 
     /// How a replicated entity is treated here (tests and the status).
@@ -308,8 +511,11 @@ pub const Client = struct {
     /// **One frame**: read what arrived; with `run_tick`, send the frame,
     /// draw the others, run one tick of the own player.
     pub fn frame(self: *Client, session: *Session, local: []const InputFrame, run_tick: bool) error{OutOfMemory}!bool {
-        if (!self.started) try self.begin(session);
+        if (!self.started) try self.begin(session) else if (scene_record.epochOf(&session.world) != self.epoch) try self.turn(session);
+        if (session.scene_set.count != self.scenes.count or session.scene_set.next_serial != self.scenes.next) self.takeScenes(session);
+        if (self.unsaid) try self.sayWhere(session);
         try self.receive(session);
+        try self.roster.acknowledge(self);
         if (!run_tick) return false;
         // This slot's frame, in its place among the tick's frames.
         const pages = self.inputs.pages;
@@ -324,27 +530,123 @@ pub const Client = struct {
         self.view_lags[@intCast(self.tick % sync.frame_ring)] = self.viewLag();
         try self.sendInput();
         self.advanceClock();
+        try self.roster.comeAndGo(self, session);
         try self.updateBubble(session);
         try self.drawOthers(session);
+        self.actions.overlay(session);
         self.correct(session);
+        self.cues.playDue(self, session);
         session.setNetworkFrames(inputs[0 .. @as(usize, @min(self.players, max_players)) * pages], pages);
         // A prop brought to the present gets its velocity once its body exists.
         session.after_physics = .{ .ctx = self, .call = afterPhysicsHook };
         const scripts = session.scripts;
         if (scripts) |runtime| runtime.lag_comp = &self.seen;
+        session.actions.side = .{ .client = &self.actions };
+        session.actions.tick = self.tick;
+        self.cues.client = self;
+        session.cues.sink = self.cues.sink();
+        session.cues.local = self.local_slot;
         session.ops().step(1) catch {};
+        session.cues.sink = null;
+        session.cues.local = null;
+        self.cues.client = null;
+        session.actions.side = .alone;
+        session.actions.tick = null;
         if (scripts) |runtime| runtime.lag_comp = null;
         session.after_physics = null;
         self.writeDown(session);
+        try self.actions.endFrame(session, self.tick);
         self.tick += 1;
         return true;
     }
 
-    /// The scene both sides loaded: every replicated entity is known, the own
-    /// player's are predicted, and everything else follows the authority rule.
     fn begin(self: *Client, session: *Session) error{OutOfMemory}!void {
         self.started = true;
+        // Nothing is ever judged here; a query only has to know that it is not.
+        self.seen.fair = lag_comp.Fair.of(&session.project.manifest().netSettings(), self.options.snapshot_interval);
+        if (self.isServed()) try sync.tellOfRoots(&session.world);
+        try self.know(session, true);
+    }
+
+    /// Whether the host is a server, nobody's player.
+    fn isServed(self: *Client) bool {
+        const host_peer = self.net.hostPeer() orelse return false;
+        return host_peer.slot == 0;
+    }
+
+    /// **This machine's game went to another scene** (docs/NETWORKING.md → "The
+    /// next level"). Of the world before nothing is here, so all that the host
+    /// told of it is over; what the new scene came with is the host's as at the
+    /// start of a match, and the host is asked what became of it since.
+    fn turn(self: *Client, session: *Session) error{OutOfMemory}!void {
+        self.roster.startAgain();
+        self.actions.startAgain();
+        self.cues.startAgain();
+        var remotes = self.remotes.valueIterator();
+        while (remotes.next()) |remote| remote.deinit(self.allocator);
+        self.remotes.clearRetainingCapacity();
+        self.owned.clearRetainingCapacity();
+        self.to_local.clearRetainingCapacity();
+        self.to_host.clearRetainingCapacity();
+        self.history = @splat(.{});
+        self.pending_position = .{ 0, 0, 0 };
+        self.pending_velocity = .{ 0, 0, 0 };
+        self.last_reconciled = null;
+        if (self.isServed()) try sync.tellOfRoots(&session.world);
+        try self.know(session, hostRunsAll(session));
+        self.loads += 1;
+        self.elsewhere = true;
+        self.unsaid = true;
+    }
+
+    /// **Scenes were added on top or taken away** (`additive`, `swap`,
+    /// `unload`). In a game whose host runs every scene, what is not the own
+    /// player's in the new ones is only shown here.
+    fn takeScenes(self: *Client, session: *Session) void {
         const world = &session.world;
+        const from = self.scenes.next;
+        self.noteScenes(session);
+        // What went with a scene, before somebody else has its id for long.
+        self.actions.shelf.forgetDead(world);
+        if (!hostRunsAll(session)) return;
+        for (world.entitiesWith(scene_set.SceneMember)) |entity| {
+            const scene = world.getComponent(entity, scene_set.SceneMember).?.scene;
+            if (scene -% from >= self.scenes.next -% from) continue;
+            if (sync.ownerSlot(world, entity) == self.local_slot) continue;
+            self.actions.strip(session, entity, world.hasComponent(entity, components.Replicated));
+        }
+    }
+
+    fn noteScenes(self: *Client, session: *const Session) void {
+        self.scenes = .{ .count = session.scene_set.count, .next = session.scene_set.next_serial };
+    }
+
+    /// Whether what has no `Replicated` is the host's to run in a scene that
+    /// came after the first too. A game of 1.0.0 runs it on every machine there.
+    fn hostRunsAll(session: *const Session) bool {
+        return behaviour.of(session.project.manifest()).host_runs_every_scene;
+    }
+
+    /// Tell the host which scene this machine's game is in.
+    fn sayWhere(self: *Client, session: *const Session) error{OutOfMemory}!void {
+        const host_peer = self.net.hostPeer() orelse return;
+        const message = sync.LoadedMessage{ .load = self.loads, .key = scene_record.keyOf(session) };
+        self.net.send(host_peer.id, .loaded, &message.encode(), true) catch |err| {
+            // No room in its window: the next frame says it.
+            return if (err == error.OutOfMemory) error.OutOfMemory else {};
+        };
+        self.unsaid = false;
+    }
+
+    /// The scene both sides loaded: every replicated entity is known, the own
+    /// player's are predicted, and the rest of them follow the authority rule;
+    /// `whole`: everything else in the scene does too.
+    fn know(self: *Client, session: *Session, whole: bool) error{OutOfMemory}!void {
+        const world = &session.world;
+        self.epoch = scene_record.epochOf(world);
+        self.noteScenes(session);
+        self.cues.began = world.write_revision;
+        try self.actions.begin(session);
         var all: std.ArrayList(Entity) = .empty;
         defer all.deinit(self.allocator);
         var entities = world.entityIterator();
@@ -361,12 +663,27 @@ pub const Client = struct {
                     },
                 };
                 const dynamic = if (world.getComponent(entity, components.RigidBody)) |body| body.motion == .dynamic else false;
-                try self.remotes.put(self.allocator, entity, .{ .local = entity, .layout = layout, .mode = if (owned) .owned else .proxy, .dynamic = dynamic, .player = sync.ownerSlot(world, entity) != 0 });
+                try self.remotes.put(self.allocator, entity, .{ .local = entity, .layout = layout, .mode = if (owned) .owned else .proxy, .dynamic = dynamic, .player = sync.ownerSlot(world, entity) != 0, .late = self.laterOf(spec, layout) });
                 if (owned) try self.owned.append(self.allocator, entity);
             }
-            if (!owned) sync.stripForClient(world, &session.registry, entity, replicated != null);
+            if (!owned and (whole or replicated != null)) self.actions.strip(session, entity, replicated != null);
+        }
+        for (all.items) |entity| {
+            const remote = self.remotes.getPtr(entity) orelse continue;
+            var above = world.getParent(entity);
+            for (0..max_depth) |_| {
+                const parent = above orelse break;
+                if (self.remotes.getPtr(parent)) |holder| remote.late = @max(remote.late, holder.late);
+                above = world.getParent(parent);
+            }
         }
         std.mem.sort(Entity, self.owned.items, {}, std.sort.asc(Entity));
+    }
+
+    /// Ticks a thing is drawn behind the others for its own rate. One that
+    /// stands nowhere is not: what it says is shown as it is heard.
+    pub fn laterOf(self: *const Client, replicated: *const components.Replicated, layout: *const Layout) u32 {
+        return if (layout.position == null) 0 else sync.drawnLater(replicated, self.options.snapshot_interval);
     }
 
     fn receive(self: *Client, session: *Session) error{OutOfMemory}!void {
@@ -374,17 +691,9 @@ pub const Client = struct {
         while (self.net.nextMessage()) |message| {
             switch (message.kind) {
                 .snapshot => try self.readSnapshot(session, message.bytes),
-                .spawn => try self.spawn(session, message.bytes),
-                .despawn => {
-                    if (message.bytes.len < 4) continue;
-                    const host_id = std.mem.readInt(u32, message.bytes[0..4], .little);
-                    if (message.bytes.len >= 5 and message.bytes[4] == sync.despawn_relevance) {
-                        self.leave(session, host_id);
-                    } else {
-                        _ = self.gone.remove(host_id);
-                        self.despawn(session, host_id);
-                    }
-                },
+                .cues => try self.cues.receive(self, message.bytes),
+                .cue_names => try self.cues.receiveNames(message.bytes),
+                .roster => try self.roster.receive(self, session, message.bytes),
                 else => {},
             }
         }
@@ -461,7 +770,13 @@ pub const Client = struct {
         const header = readHeader(&reader) catch return;
         if (self.isAcknowledged(header.seq)) return; // a duplicate
         self.stats.snapshots_received += 1;
+        // What was refused goes back before the state without it is measured.
+        if (header.answers) |*answers| self.actions.answered(session, answers, header.tick);
+        // About a scene this machine is not in, or was in before.
+        if (self.elsewhere or header.tick < self.since) return self.noteTick(header.tick);
         var whole = true;
+        // And nothing left out of it: of one not told of here yet, or gone.
+        var complete = true;
         var entries: u32 = 0;
         var digest = std.hash.Wyhash.init(header.seq);
         var index: u64 = 0;
@@ -472,13 +787,14 @@ pub const Client = struct {
             if (bit_count > reader.remaining()) return;
             var payload = quantize.BitReader.slice(bytes, reader.bit, @intCast(bit_count)) catch return;
             reader.skip(@intCast(bit_count)) catch return;
-            const remote = self.remotes.getPtr(host_id) orelse {
-                whole = false;
+            const remote = self.roster.ofEntry(self, host_id, header.tick, reference) orelse {
+                complete = false;
                 self.stats.entries_skipped += 1;
                 continue;
             };
-            const baseline: *const Record = if (reference == 0) try self.defaultFor(remote.layout) else blk: {
-                const found = remote.find(header.seq -% @as(u32, @intCast(@min(reference, std.math.maxInt(u32))))) orelse {
+            const full = reference == 0 or reference > sync.host.max_baseline_age;
+            const baseline: *const Record = if (full) try self.defaultFor(remote.layout) else blk: {
+                const found = remote.find(header.seq -% @as(u32, @intCast(reference))) orelse {
                     whole = false;
                     self.stats.entries_skipped += 1;
                     continue;
@@ -502,13 +818,9 @@ pub const Client = struct {
         }
         if (whole) {
             self.acknowledge(header.seq);
-            if (self.log_decoded) try self.decoded_log.append(self.allocator, .{ .seq = header.seq, .digest = digest.final(), .entries = entries });
+            if (self.log_decoded and complete) try self.decoded_log.append(self.allocator, .{ .seq = header.seq, .digest = digest.final(), .entries = entries });
         }
-        if (header.tick > self.newest_tick) self.newest_tick = header.tick;
-        if (!self.clock_set) {
-            self.clock_set = true;
-            self.render_tick = @as(f64, @floatFromInt(header.tick)) - self.delayTicks();
-        }
+        self.noteTick(header.tick);
         // The host's tick `t` is the state after its tick index `t - 1`.
         if (header.tick > 0) {
             self.reconcile(session, header.seq, header.tick - 1);
@@ -516,15 +828,24 @@ pub const Client = struct {
         }
     }
 
-    const Header = struct { seq: u32, tick: u64, applied: ?u64, count: u64 };
+    /// The host got to `tick`.
+    fn noteTick(self: *Client, tick: u64) void {
+        if (tick > self.newest_tick) self.newest_tick = tick;
+        if (self.clock_set) return;
+        self.clock_set = true;
+        self.render_tick = @as(f64, @floatFromInt(tick)) - self.delayTicks();
+    }
+
+    const Header = struct { seq: u32, tick: u64, applied: ?u64, answers: ?actions.Answers, count: u64 };
 
     fn readHeader(reader: *quantize.BitReader) quantize.ReadError!Header {
         const seq = std.math.cast(u32, try reader.varint()) orelse return error.Truncated;
         const tick = try reader.varint();
         const applied = try reader.varint();
+        const answers = try actions.readAnswers(reader);
         const count = try reader.varint();
-        if (count > 4096) return error.Truncated;
-        return .{ .seq = seq, .tick = tick, .applied = if (applied == 0) null else applied - 1, .count = count };
+        if (tick > roster.max_tick or count > 4096) return error.Truncated;
+        return .{ .seq = seq, .tick = tick, .applied = if (applied == 0) null else applied - 1, .answers = answers, .count = count };
     }
 
     fn delayTicks(self: *const Client) f64 {
@@ -548,18 +869,92 @@ pub const Client = struct {
 
     // ─── The others ─────────────────────────────────────────────────────────
 
+    /// The records around the render clock, and how to read between them.
+    const View = struct {
+        index: usize,
+        options: replication.ApplyOptions,
+        /// Ticks past the newest one: carried forward at its velocity.
+        carried_ticks: f64 = 0,
+    };
+
+    fn viewOf(self: *Client, session: *const Session, remote: *const Remote) View {
+        const cap_ticks = @as(f64, self.options.extrapolation_ms) / (@as(f64, sync.tick_seconds) * 1000);
+        const late: f64 = @floatFromInt(remote.late);
+        const interval = @as(f64, @floatFromInt(@max(self.options.snapshot_interval, 1))) + late;
+        const clock = self.render_tick - late;
+        var before: ?usize = null;
+        var after: ?usize = null;
+        for (remote.history[0..remote.count], 0..) |*received, index| {
+            if (@as(f64, @floatFromInt(received.tick)) <= clock) {
+                before = index;
+            } else if (after == null) {
+                after = index;
+            }
+        }
+        var view = View{ .index = before orelse after.?, .options = .{ .map = self.entityMap(), .start = self.startOf(session) } };
+        const older = &remote.history[before orelse return view];
+        if (after) |index| {
+            const newer = &remote.history[index];
+            view.options.toward = &newer.record;
+            const older_tick: f64 = @floatFromInt(older.tick);
+            const newer_tick: f64 = @floatFromInt(newer.tick);
+            // Nothing was sent between two records far apart when the
+            // older stood still: it waited, then moved in the last
+            // interval — rather than creeping the whole way.
+            const still = isStill(remote.layout, &older.record);
+            const start = if (still and newer_tick - older_tick > 2 * interval) newer_tick - interval else older_tick;
+            if (!self.wasPut(remote, view.index, index)) {
+                view.options.blend = @floatCast(std.math.clamp((clock - start) / (newer_tick - start), 0, 1));
+            }
+        } else if (remote.layout.velocity != null or remote.late > 0) {
+            const ahead = @min(clock - @as(f64, @floatFromInt(older.tick)), cap_ticks);
+            if (ahead > 0.5) view.carried_ticks = ahead;
+        }
+        return view;
+    }
+
+    /// Whether the host **put it elsewhere** between its records `from` and
+    /// `to`: a respawn, a portal, a bullet out of its pool. It is drawn here,
+    /// then there, and nowhere between.
+    fn wasPut(self: *const Client, remote: *const Remote, from: usize, to: usize) bool {
+        const older = &remote.history[from];
+        const newer = &remote.history[to];
+        const was = replication.positionOf(remote.layout, &older.record) orelse return false;
+        const now = replication.positionOf(remote.layout, &newer.record) orelse return false;
+        const way = distance(was, now);
+        if (way <= self.options.correction_jump) return false;
+        const speed = @max(remote.speedAt(from), distance(replication.velocityOf(remote.layout, &newer.record), .{ 0, 0, 0 }));
+        return self.isTooFar(way, speed, @as(f32, @floatFromInt(newer.tick - older.tick)) * sync.tick_seconds);
+    }
+
+    /// Whether `way` metres are more than what goes at `speed` could have made
+    /// in `seconds`, there and back.
+    fn isTooFar(self: *const Client, way: f32, speed: f32, seconds: f32) bool {
+        return way > self.options.correction_jump + 2 * speed * seconds;
+    }
+
     /// **Everything drawn from the snapshots, at the render clock.**
     fn drawOthers(self: *Client, session: *Session) error{OutOfMemory}!void {
         if (!self.clock_set) return;
         const world = &session.world;
-        const cap_ticks = @as(f64, self.options.extrapolation_ms) / (@as(f64, sync.tick_seconds) * 1000);
-        const interval: f64 = @floatFromInt(@max(self.options.snapshot_interval, 1));
-        var remotes = self.remotes.valueIterator();
-        while (remotes.next()) |remote| {
+        // Host ids of things that went here and not there (`goneEarly`).
+        var after_all: [16]Entity = undefined;
+        var after_all_count: usize = 0;
+        var remotes = self.remotes.iterator();
+        while (remotes.next()) |entry| {
+            const remote = entry.value_ptr;
+            if (remote.mode == .held and self.goneEarly(world, entry.key_ptr.*, remote)) {
+                if (remote.gone_ticks >= gone_early_ticks and after_all_count < after_all.len) {
+                    after_all[after_all_count] = entry.key_ptr.*;
+                    after_all_count += 1;
+                }
+                continue;
+            }
             if (remote.count == 0 or !world.isAlive(remote.local)) continue;
             // Owned entities predict their own Transform/physics, but still take
             // host-authoritative non-transform state (Health, Variables, Animator, etc.).
             if (remote.mode == .owned) {
+                remote.shown_index = remote.count - 1;
                 const latest = &remote.history[remote.count - 1];
                 try replication.apply(world, remote.layout, remote.local, &latest.record, .{
                     .map = self.entityMap(),
@@ -567,62 +962,113 @@ pub const Client = struct {
                 });
                 continue;
             }
-            if (remote.mode != .proxy) continue;
-            // The records around the render clock.
-            var before: ?*const Received = null;
-            var after: ?*const Received = null;
-            for (remote.history[0..remote.count]) |*received| {
-                if (@as(f64, @floatFromInt(received.tick)) <= self.render_tick) {
-                    before = received;
-                } else if (after == null) {
-                    after = received;
-                }
+            if (remote.mode == .held) {
+                try self.drawHeld(session, remote);
+                continue;
             }
-            var options = replication.ApplyOptions{ .map = self.entityMap() };
-            var record: *const Record = undefined;
-            var carried_ticks: f64 = 0;
-            if (before) |older| {
-                record = &older.record;
-                if (after) |newer| {
-                    options.toward = &newer.record;
-                    const older_tick: f64 = @floatFromInt(older.tick);
-                    const newer_tick: f64 = @floatFromInt(newer.tick);
-                    // Nothing was sent between two records far apart when the
-                    // older stood still: it waited, then moved in the last
-                    // interval — rather than creeping the whole way.
-                    const still = isStill(remote.layout, &older.record);
-                    const start = if (still and newer_tick - older_tick > 2 * interval) newer_tick - interval else older_tick;
-                    options.blend = @floatCast(std.math.clamp((self.render_tick - start) / (newer_tick - start), 0, 1));
-                } else if (remote.layout.velocity != null) {
-                    const ahead = @min(self.render_tick - @as(f64, @floatFromInt(older.tick)), cap_ticks);
-                    if (ahead > 0.5) carried_ticks = ahead;
-                }
-            } else record = &after.?.record;
-            self.breakIfBroken(session, remote, record);
-            try replication.apply(world, remote.layout, remote.local, record, options);
-            // Proxy transforms are already driven by snapshots; disable root_motion
-            // so the animation pass does not double-move the proxy.
-            if (world.getComponentMut(remote.local, components.Animator)) |animator| {
-                animator.root_motion = false;
+            // A prop near the player moves here, in the present; what else
+            // the host says of it (its health, that it broke) is still the
+            // host's word.
+            if (remote.mode == .predicted) {
+                remote.shown_index = remote.count - 1;
+                const latest = &remote.history[remote.count - 1];
+                self.breakIfBroken(session, remote, &latest.record);
+                try replication.apply(world, remote.layout, remote.local, &latest.record, .{
+                    .map = self.entityMap(),
+                    .skip_transform = true,
+                    .start = self.startOf(session),
+                });
+                if (world.getComponentMut(remote.local, components.RigidBody)) |body| sync.predictedBody(body);
+                continue;
             }
-            if (world.getComponentMut(remote.local, components.AnimationLayers)) |stack| {
-                for (stack.listMut()) |*layer| layer.root_motion = false;
-            }
-            if (remote.dynamic) {
-                if (world.getComponentMut(remote.local, components.RigidBody)) |body| sync.proxyBody(body);
-            }
-            const velocity = replication.velocityOf(remote.layout, record);
-            const moving = velocity[0] != 0 or velocity[1] != 0 or velocity[2] != 0;
-            if (carried_ticks > 0 and moving) {
-                self.stats.extrapolated_frames += 1;
-                if (world.getComponentMut(remote.local, components.Transform)) |transform| {
-                    const along = sync.localDirection(world, remote.local, velocity);
-                    const seconds: f32 = @floatCast(carried_ticks * @as(f64, sync.tick_seconds));
-                    transform.position += math.vec3(along[0] * seconds, along[1] * seconds, along[2] * seconds);
-                }
-            }
-            self.smooth(world, remote, velocity, carried_ticks > 0 and moving);
+            if (remote.mode == .proxy) try self.drawProxy(session, remote);
         }
+        // What went on the host and is still in the picture.
+        for (self.roster.replaced.items) |*old| {
+            if (old.remote.mode == .proxy and old.remote.count > 0 and world.isAlive(old.remote.local)) try self.drawProxy(session, &old.remote);
+        }
+        for (after_all[0..after_all_count]) |host_id| try self.showAfterAll(session, host_id);
+    }
+
+    /// One thing as the snapshots have it at the render clock.
+    fn drawProxy(self: *Client, session: *Session, remote: *Remote) error{OutOfMemory}!void {
+        const world = &session.world;
+        const view = self.viewOf(session, remote);
+        remote.shown_index = view.index;
+        const record = &remote.history[view.index].record;
+        const carried_ticks = view.carried_ticks;
+        self.breakIfBroken(session, remote, record);
+        try replication.apply(world, remote.layout, remote.local, record, view.options);
+        // Proxy transforms are already driven by snapshots; disable root_motion
+        // so the animation pass does not double-move the proxy.
+        if (world.getComponentMut(remote.local, components.Animator)) |animator| {
+            animator.root_motion = false;
+        }
+        if (world.getComponentMut(remote.local, components.AnimationLayers)) |stack| {
+            for (stack.listMut()) |*layer| layer.root_motion = false;
+        }
+        if (remote.dynamic) {
+            if (world.getComponentMut(remote.local, components.RigidBody)) |body| sync.proxyBody(body);
+        }
+        const went_on = if (carried_ticks > 0) remote.wentOnWith(self.options.snapshot_interval) else null;
+        const velocity = went_on orelse replication.velocityOf(remote.layout, record);
+        const moving = velocity[0] != 0 or velocity[1] != 0 or velocity[2] != 0;
+        if (carried_ticks > 0 and moving) {
+            self.stats.extrapolated_frames += 1;
+            if (world.getComponentMut(remote.local, components.Transform)) |transform| {
+                const along = went_on orelse sync.localDirection(world, remote.local, velocity);
+                const seconds: f32 = @floatCast(carried_ticks * @as(f64, sync.tick_seconds));
+                transform.position += math.vec3(along[0] * seconds, along[1] * seconds, along[2] * seconds);
+            }
+        }
+        self.smooth(world, remote, velocity, carried_ticks > 0 and moving);
+    }
+
+    /// An action of the own player moves it: the snapshots write what else
+    /// they send, and take it back once they say the same.
+    fn drawHeld(self: *Client, session: *Session, remote: *Remote) error{OutOfMemory}!void {
+        const view = self.viewOf(session, remote);
+        remote.shown_index = view.index;
+        const record = &remote.history[view.index].record;
+        var options = view.options;
+        options.skip_transform = true;
+        options.skip = client_actions.ClientActions.movesItself;
+        try replication.apply(&session.world, remote.layout, remote.local, record, options);
+        self.actions.handBack(session, remote, replication.placeOf(remote.layout, record, view.options));
+    }
+
+    /// What an action made here and the host's are one from now on.
+    pub fn settleMade(self: *Client, remote: *Remote) void {
+        remote.born = null;
+        if (remote.spawned_as) |message| self.allocator.free(message);
+        remote.spawned_as = null;
+    }
+
+    /// Whether a thing an action made here is gone already (a bullet that
+    /// hit), while the host still has its own.
+    fn goneEarly(self: *Client, world: *const World, host_id: Entity, remote: *Remote) bool {
+        const born = remote.born orelse return false;
+        if (remote.local != sparse_set.null_entity) {
+            if (world.isAlive(remote.local) and world.entity_table.birth(remote.local) == born) return false;
+            // Its id may be somebody else's by now.
+            _ = self.to_host.remove(remote.local);
+            if (self.to_local.getPtr(host_id)) |local| local.* = sparse_set.null_entity;
+            remote.local = sparse_set.null_entity;
+        }
+        remote.gone_ticks += 1;
+        return true;
+    }
+
+    /// The host kept what went here: it is there after all, with everything
+    /// the snapshots have said of it since.
+    fn showAfterAll(self: *Client, session: *Session, host_id: Entity) error{OutOfMemory}!void {
+        const remote = self.remotes.getPtr(host_id) orelse return;
+        _ = self.to_local.remove(host_id);
+        remote.born = null;
+        remote.gone_ticks = 0;
+        remote.forgetDrawn();
+        remote.mode = .waiting;
+        try self.roster.make(self, session, host_id, remote);
     }
 
     fn isStill(layout: *const Layout, record: *const Record) bool {
@@ -653,7 +1099,8 @@ pub const Client = struct {
     /// snapshot newer than the render clock) that fresher data now puts
     /// somewhere its velocity did not lead to would jump: the jump is not
     /// drawn but goes into a visual offset that fades over a few frames
-    /// (`smoothing`). `Stats.snap_max_cm` is the largest such jump;
+    /// (`smoothing`), unless it is so far that the host put it elsewhere
+    /// (`isTooFar`). `Stats.snap_max_cm` is the largest such jump;
     /// `pop_max_cm` the largest step actually drawn beyond the motion the
     /// entity was making — what a person sees snap. `carried` says whether
     /// this frame carried it forward.
@@ -665,7 +1112,7 @@ pub const Client = struct {
         // being carried, else where the snapshots say (interpolation is
         // continuous).
         var expected = target;
-        const offset_before = remote.offset;
+        var offset_before = remote.offset;
         if (remote.target) |was| {
             if (was.carried) {
                 const seconds: f32 = @floatCast((self.render_tick - was.render) * @as(f64, sync.tick_seconds));
@@ -674,11 +1121,21 @@ pub const Client = struct {
                 var jump: [3]f32 = undefined;
                 for (&jump, target, expected) |*lane, now, meant| lane.* = now - meant;
                 const size = distance(jump, .{ 0, 0, 0 });
-                if (size > 0.005) {
+                const speed = distance(was.velocity, .{ 0, 0, 0 });
+                if (self.isTooFar(size, speed, self.options.extrapolation_ms / 1000)) {
+                    // The host put it elsewhere: there is nothing to smooth.
+                    remote.offset = .{ 0, 0, 0 };
+                    offset_before = remote.offset;
+                    expected = target;
+                } else if (size > 0.005) {
                     for (&remote.offset, jump) |*lane, value| lane.* -= value;
                     self.stats.snap_max_cm = @max(self.stats.snap_max_cm, @as(f64, size) * 100);
                 } else expected = target;
             }
+        }
+        if (remote.released_at) |was| {
+            for (&remote.offset, was, target) |*lane, from, to| lane.* = from - to;
+            remote.released_at = null;
         }
         for (&remote.offset) |*lane| lane.* *= smoothing;
         var drawn: [3]f32 = undefined;
@@ -712,6 +1169,7 @@ pub const Client = struct {
         for (self.owned.items) |host_id| {
             if (part_count == max_owned) break;
             const remote = self.remotes.getPtr(host_id) orelse continue;
+            if (relevance.isForParts(world, remote.local)) continue;
             const at: [4]f32 = world_matrices.positionOf(world, remote.local);
             parts[part_count] = .{ at[0], at[1], at[2] };
             part_count += 1;
@@ -739,7 +1197,7 @@ pub const Client = struct {
                     remote.far_ticks = if (nearest > radius * 2) remote.far_ticks + 1 else 0;
                     if (remote.far_ticks > demote_after_ticks and self.atRest(session, remote)) self.demote(world, remote);
                 },
-                .owned => {},
+                .owned, .held, .ghost, .waiting => {},
             }
         }
     }
@@ -761,9 +1219,8 @@ pub const Client = struct {
         for (reported) |lane| squared += lane * lane;
         if (squared > rest_speed * rest_speed) return false;
         const simulation = session.physics orelse return true;
-        const here = simulation.getVelocity(remote.local) orelse return true;
-        const lanes: [4]f32 = here;
-        return lanes[0] * lanes[0] + lanes[1] * lanes[1] + lanes[2] * lanes[2] <= rest_speed * rest_speed;
+        const here = sync.wireVelocity(simulation, remote.local) orelse return true;
+        return here[0] * here[0] + here[1] * here[1] + here[2] * here[2] <= rest_speed * rest_speed;
     }
 
     /// A prop to the present: its newest record carried forward to this
@@ -772,7 +1229,7 @@ pub const Client = struct {
         const world = &session.world;
         const before = currentPosition(world, remote.local);
         if (remote.newest()) |newest| {
-            try replication.apply(world, remote.layout, remote.local, &newest.record, .{ .map = self.entityMap() });
+            try replication.apply(world, remote.layout, remote.local, &newest.record, .{ .map = self.entityMap(), .start = self.startOf(session) });
             const velocity = replication.velocityOf(remote.layout, &newest.record);
             const age = @min(@as(f64, @floatFromInt(self.tick)) - @as(f64, @floatFromInt(newest.tick)), 30);
             if (age > 0) {
@@ -815,12 +1272,6 @@ pub const Client = struct {
     fn currentPosition(world: *const World, entity: Entity) ?[3]f32 {
         const transform = world.getComponent(entity, components.Transform) orelse return null;
         return .{ transform.position[0], transform.position[1], transform.position[2] };
-    }
-
-    fn distance(a: [3]f32, b: [3]f32) f32 {
-        var squared: f32 = 0;
-        for (a, b) |x, y| squared += (x - y) * (x - y);
-        return @sqrt(squared);
     }
 
     /// The host's word on every predicted prop after its tick index `tick`.
@@ -880,9 +1331,8 @@ pub const Client = struct {
                 character.mass
             else
                 continue;
-            const moving = simulation.getVelocity(remote.local) orelse continue;
+            const velocity = sync.wireVelocity(simulation, remote.local) orelse continue;
             const at: [4]f32 = position;
-            const velocity: [4]f32 = moving;
             for (&centre.com, 0..) |*lane, axis| lane.* += at[axis] * mass;
             for (&centre.velocity, 0..) |*lane, axis| lane.* += velocity[axis] * mass;
             centre.mass += mass;
@@ -909,8 +1359,7 @@ pub const Client = struct {
             if (remote.mode != .predicted) continue;
             const ring = remote.past orelse continue;
             const position: [4]f32 = world_matrices.positionOf(&session.world, remote.local);
-            const moving = simulation.getVelocity(remote.local) orelse continue;
-            const velocity: [4]f32 = moving;
+            const velocity = sync.wireVelocity(simulation, remote.local) orelse continue;
             const entry = &ring[@intCast(self.tick % past_len)];
             entry.* = .{ .tick = self.tick, .set = true };
             for (&entry.position, 0..) |*lane, axis| lane.* = position[axis] + remote.pending[axis];
@@ -984,17 +1433,16 @@ pub const Client = struct {
         self.last_reconciled = applied;
     }
 
-    /// This tick's share of what is owed, `rate` of it (the position at most
-    /// `step_max`): `step` metres to move by, `speed` to add.
-    fn share(owed: *[3]f32, owed_velocity: *[3]f32, rate: f32, step_max: f32, step: *[3]f32, speed: *[3]f32) void {
-        var length_squared: f32 = 0;
-        for (step, owed.*) |*lane, value| {
-            lane.* = value * rate;
-            length_squared += lane.* * lane.*;
-        }
-        const length = @sqrt(length_squared);
-        if (length > step_max) {
-            for (step) |*lane| lane.* *= step_max / length;
+    /// This tick's share of what is owed: `step` metres to move by, `speed` to
+    /// add. A little at a time, faster when `hurried`, and all of it when that
+    /// is far (`Options.correction_jump`).
+    fn share(self: *const Client, owed: *[3]f32, owed_velocity: *[3]f32, hurried: bool, step: *[3]f32, speed: *[3]f32) void {
+        const elsewhere = distance(owed.*, .{ 0, 0, 0 }) > self.options.correction_jump;
+        const rate = if (elsewhere) 1 else if (hurried) @max(hurry_rate, self.options.correction_rate) else self.options.correction_rate;
+        for (step, owed.*) |*lane, value| lane.* = value * rate;
+        const length = distance(step.*, .{ 0, 0, 0 });
+        if (!elsewhere and !hurried and length > self.options.correction_step_max) {
+            for (step) |*lane| lane.* *= self.options.correction_step_max / length;
         }
         for (owed, step.*) |*value, paid| value.* -= paid;
         for (speed, owed_velocity) |*lane, *value| {
@@ -1011,7 +1459,7 @@ pub const Client = struct {
         const simulation = session.physics orelse return;
         var step: [3]f32 = undefined;
         var speed: [3]f32 = undefined;
-        share(&self.pending_position, &self.pending_velocity, self.options.correction_rate, self.options.correction_step_max, &step, &speed);
+        self.share(&self.pending_position, &self.pending_velocity, self.tick < self.hurry_until, &step, &speed);
         for (self.owned.items) |host_id| {
             const remote = self.remotes.getPtr(host_id) orelse continue;
             pay(simulation, remote.local, step, speed);
@@ -1021,16 +1469,14 @@ pub const Client = struct {
             if (remote.mode != .predicted) continue;
             var prop_step: [3]f32 = undefined;
             var prop_speed: [3]f32 = undefined;
-            share(&remote.pending, &remote.pending_velocity, self.options.correction_rate, self.options.correction_step_max, &prop_step, &prop_speed);
+            self.share(&remote.pending, &remote.pending_velocity, false, &prop_step, &prop_speed);
             pay(simulation, remote.local, prop_step, prop_speed);
         }
     }
 
     fn pay(simulation: anytype, entity: Entity, step: [3]f32, speed: [3]f32) void {
         if (step[0] != 0 or step[1] != 0 or step[2] != 0) _ = simulation.shiftBody(entity, math.vec3(step[0], step[1], step[2]));
-        if (speed[0] == 0 and speed[1] == 0 and speed[2] == 0) return;
-        const velocity = simulation.getVelocity(entity) orelse return;
-        _ = simulation.setVelocity(entity, math.vec3(velocity[0] + speed[0], velocity[1] + speed[1], velocity[2] + speed[2]));
+        if (speed[0] != 0 or speed[1] != 0 or speed[2] != 0) _ = simulation.addVelocity(entity, math.vec3(speed[0], speed[1], speed[2]));
     }
 
     fn afterPhysicsHook(ctx: *anyopaque, session: *Session) void {
@@ -1053,132 +1499,11 @@ pub const Client = struct {
             }
         }
     }
-
-    // ─── Spawns ─────────────────────────────────────────────────────────────
-
-    fn spawn(self: *Client, session: *Session, bytes: []const u8) error{OutOfMemory}!void {
-        if (bytes.len < 9 or self.remotes.count() >= 4096) return;
-        const host_id = std.mem.readInt(u32, bytes[0..4], .little);
-        if (self.remotes.contains(host_id)) return;
-        const parent_plus = std.mem.readInt(u32, bytes[4..8], .little);
-        const name_len: usize = bytes[8];
-        if (9 + name_len > bytes.len) return;
-        const name = bytes[9 .. 9 + name_len];
-        const json = bytes[9 + name_len ..];
-        const json_depth = @import("../util/json_depth.zig");
-        if (json_depth.exceeds(json, json_depth.max_depth)) return;
-        var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, json, .{}) catch {
-            log.warn("net: a spawn's components did not parse", .{});
-            return;
-        };
-        defer parsed.deinit();
-        if (parsed.value != .object or !parsed.value.object.contains("Replicated")) return;
-
-        const world = &session.world;
-        // The host's own id when it is free here (a scene entity coming back
-        // into relevance takes its old id again), else a new one, mapped.
-        const local = if (!world.isAlive(host_id) and host_id != sparse_set.null_entity) blk: {
-            world.createEntityWithId(host_id) catch break :blk world.createEntity() catch return error.OutOfMemory;
-            break :blk host_id;
-        } else world.createEntity() catch return error.OutOfMemory;
-        var committed = false;
-        defer if (!committed) {
-            if (local != host_id) {
-                _ = self.to_local.remove(host_id);
-                _ = self.to_host.remove(local);
-            }
-            if (world.isAlive(local)) world.destroyEntity(local);
-        };
-        if (local != host_id) {
-            try self.to_local.put(self.allocator, host_id, local);
-            try self.to_host.put(self.allocator, local, host_id);
-        }
-        if (name.len > 0) world.setName(local, name) catch {};
-        if (parent_plus != 0) {
-            const parent = self.localOf(parent_plus - 1);
-            if (world.isAlive(parent)) world.setParent(local, parent) catch {};
-        }
-        var fields = parsed.value.object.iterator();
-        while (fields.next()) |field| {
-            const meta = session.registry.getMetaByName(field.key_ptr.*) orelse continue;
-            const pointer = world.ensureComponentByMeta(local, meta) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => continue,
-            };
-            var diag = serialization.Diag{ .hold_range = true };
-            serialization.applyComponentJsonRegistryDiag(&session.registry, meta, pointer, field.value_ptr.*, &diag) catch {};
-        }
-        const spec = world.getComponent(local, components.Replicated) orelse return;
-        const found = self.layouts.get(&session.registry, spec) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return,
-        };
-        const owned = sync.ownerSlot(world, local) == self.local_slot;
-        const dynamic = if (world.getComponent(local, components.RigidBody)) |body| body.motion == .dynamic else false;
-        try self.remotes.put(self.allocator, host_id, .{ .local = local, .layout = found, .mode = if (owned) .owned else .proxy, .dynamic = dynamic, .player = sync.ownerSlot(world, local) != 0 });
-        if (self.gone.remove(host_id)) self.stats.relevance_enters += 1;
-        errdefer {
-            if (self.remotes.fetchRemove(host_id)) |entry| {
-                var removed = entry.value;
-                removed.deinit(self.allocator);
-            }
-        }
-        if (owned) {
-            try self.owned.append(self.allocator, host_id);
-            std.mem.sort(Entity, self.owned.items, {}, std.sort.asc(Entity));
-        }
-        committed = true;
-        if (!owned) sync.stripForClient(world, &session.registry, local, true);
-        var ack: [4]u8 = undefined;
-        std.mem.writeInt(u32, &ack, host_id, .little);
-        if (self.net.hostPeer()) |host_peer| {
-            self.net.send(host_peer.id, .spawn_ack, &ack, true) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
-        }
-        self.stats.spawns_received += 1;
-    }
-
-    /// **An entity left this client's relevance** (`relevance.zig`): it is
-    /// still in the match, only too far to matter here. Its copy goes, with
-    /// whatever under it is not replicated (a replicated child gets its own
-    /// despawn), and it comes back whole — a spawn, then its full state —
-    /// when it is near again.
-    fn leave(self: *Client, session: *Session, host_id: Entity) void {
-        if (!self.remotes.contains(host_id)) return;
-        const local = self.localOf(host_id);
-        if (session.world.isAlive(local)) self.dropUnreplicated(&session.world, local, 0);
-        self.despawn(session, host_id);
-        self.stats.despawns_received -= 1;
-        self.stats.relevance_leaves += 1;
-        self.gone.put(self.allocator, host_id, {}) catch {};
-    }
-
-    /// Destroy what under `local` is not a replicated entity here, deepest
-    /// first; its replicated children are left (orphaned until their own
-    /// despawn arrives, in the same batch).
-    fn dropUnreplicated(self: *Client, world: *World, local: Entity, depth: usize) void {
-        if (depth >= 64) return;
-        var skipped: usize = 0;
-        while (true) {
-            const children = world.getChildren(local) orelse return;
-            if (skipped >= children.len) return;
-            const child = children[skipped];
-            if (self.remotes.contains(self.to_host.get(child) orelse child)) {
-                skipped += 1;
-                continue;
-            }
-            self.dropUnreplicated(world, child, depth + 1);
-            world.destroyEntity(child);
-        }
-    }
-
-    fn despawn(self: *Client, session: *Session, host_id: Entity) void {
-        var removed = self.remotes.fetchRemove(host_id) orelse return;
-        removed.value.deinit(self.allocator);
-        if (std.mem.indexOfScalar(Entity, self.owned.items, host_id)) |at| _ = self.owned.orderedRemove(at);
-        const local = self.localOf(host_id);
-        if (session.world.isAlive(local)) session.world.destroyEntity(local);
-        _ = self.to_local.remove(host_id);
-        _ = self.to_host.remove(local);
-        self.stats.despawns_received += 1;
-    }
 };
+
+/// How far `from` is from `to`, in metres.
+pub fn distance(from: [3]f32, to: [3]f32) f32 {
+    var squared: f32 = 0;
+    for (from, to) |start, end| squared += (start - end) * (start - end);
+    return @sqrt(squared);
+}

@@ -272,6 +272,13 @@ Thousands of small things that burst, drift and fade: sparks, rain, leaves, dust
 - **Where:** Ask for one. By hand: Add component, Effects, ParticleEmitter; its numbers are in the drawer.
 - **Say:** “Put smoke over the chimney, and sparks where the sword hits.”
 
+### An effect, a sound and a move in one cue
+
+One small file says what a hit, a jump or a spell is like: its effect, its sound and the move a character makes. The game starts all of it with one line. In an online match everybody who is near enough sees and hears it. *New in 1.1.* [Read more](SCRIPTING.md#cues)
+
+- **Where:** Ask for one. `/play_cue` and its name shows it in the game that is running.
+- **Say:** “When the sword hits, show sparks, play a clang and make the enemy flinch.”
+
 ### Characters that walk, run and fight
 
 Plays a model's animations, blends one into the next, runs several at once (legs walk while arms swing a sword), and changes between them by rules you see as a graph. [Read more](RENDERING.md#animation)
@@ -378,6 +385,13 @@ Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts 
 
 - **Where:** Ask the agent to make the game ready for it, and try it on one computer first. In a terminal, `zigame net host <project>` opens a match on your computer and `zigame net join <project> <address>:<port>` joins it; `zigame serve <project>` is for a server of your own.
 - **Say:** “Make this a game for four players over the internet, and test it.”
+
+### Online matches that are fair
+
+Each player's computer is told only what that player may know: their team, their room, what they can see. A shot counts where the player saw its target, and a skill starts at once while the host checks it. *New in 1.1.* [Read more](NETWORKING.md#who-is-told)
+
+- **Where:** Ask for it. While the game runs, `/who_is_told` says which player knows of what, and `/judged_shots` how the last shots came out. In a terminal, `zigame net told <project>` says the first of the two.
+- **Say:** “Make the match fair: nobody may know what is behind a wall.”
 
 ### Controls a player can change
 
@@ -696,7 +710,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Controls a player can change; Subtitles, larger words, play with one hand; and 4 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Online matches that are fair; and 6 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

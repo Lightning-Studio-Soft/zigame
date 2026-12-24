@@ -58,6 +58,7 @@ pub const DebugOverlay = struct {
             .chunks = &session.procgen.registry,
             .toggles = toggles,
             .view = view,
+            .net = session.netView(),
         }) catch |err| {
             log.warn("debug draw not drawn ({s})", .{@errorName(err)});
             return null;

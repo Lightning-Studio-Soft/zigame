@@ -2,8 +2,8 @@
 //! `sim_harness_tests.zig`): the `empty` template plus one script that moves
 //! each player's entity by its own slot's actions and keeps the state a
 //! rollback must carry — a counter, a timer, a listener, `math.random` draws
-//! — and a `Mover` turning on its own. Every template ships physics, and
-//! rollback carries none in this phase, so the tests make their own game.
+//! — and a `Mover` turning on its own. Every template ships physics; this game
+//! has none, so what a test finds in it is the net code's.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
 

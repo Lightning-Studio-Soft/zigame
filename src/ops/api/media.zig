@@ -185,6 +185,23 @@ pub const PlaySoundRequest = struct {
     position: ?[3]f32 = null,
 };
 
+/// A cue played in the running game (docs/NETWORKING.md → "Cues"), as a
+/// script's `zigame.cue` plays one.
+pub const PlayCueRequest = struct {
+    /// `hit` for `cues/hit.cue.json`, or the path of a sound or a prefab.
+    name: []const u8,
+    /// Whom it is about: it is played there, and its clip is theirs.
+    entity: ?Entity = null,
+    /// A place in the world, in the entity's stead; with neither, the origin.
+    at: ?[3]f32 = null,
+    /// Which way the effect's top points.
+    normal: ?[3]f32 = null,
+    /// What its dice start from; null rolls one.
+    seed: ?u32 = null,
+    /// The size of the effect.
+    scale: f32 = 1,
+};
+
 // ─── Assets (docs/ASSETS.md) ─────────────────────────────────────────────────
 
 /// What a file under `assets/` is. `material` (a `assets/materials/*.json`)

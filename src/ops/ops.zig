@@ -68,6 +68,8 @@ pub const lane_ops = @import("lane_ops.zig");
 pub const merge_lane_ops = @import("merge_lane_ops.zig");
 const tripo_background = @import("tripo_background.zig");
 const sound_design_ops = @import("sound_design_ops.zig");
+const action_ops = @import("action_ops.zig");
+const cue_ops = @import("cue_ops.zig");
 const aim_ops = @import("aim_ops.zig");
 const place_ops = @import("place_ops.zig");
 const remove_file_ops = @import("remove_file_ops.zig");
@@ -989,6 +991,13 @@ pub const Session = struct {
     /// injectors do not count their presses down again (they did the first
     /// time), so a `press frames=3` is still three real ticks long.
     resimulating: bool = false,
+    /// **What players start** — a dash, a shot, a door — counted and undone
+    /// when it is refused (`action_ops.zig`, docs/NETWORKING.md → "Predicted
+    /// actions").
+    actions: action_ops.State = .{},
+    /// **What moments look and sound like**, played by name (`cue_ops.zig`,
+    /// docs/NETWORKING.md → "Cues").
+    cues: cue_ops.State = .{},
     /// **The live network session** this Session hosts or joined
     /// (`net/live.zig`; `netHost`, `netJoin`, `netLeave`). While one is on,
     /// `advance` runs the frames through it — the match's ticks, in step
@@ -1292,6 +1301,8 @@ pub const Session = struct {
                 .join = net_ops.scriptNetJoin,
                 .leave = net_ops.scriptNetLeave,
             };
+            scripts.action_hook = .{ .ctx = self, .start = action_ops.scriptStart, .tick = action_ops.scriptTick };
+            scripts.cue_hook = .{ .ctx = self, .play = cue_ops.scriptPlay };
             // …and `zigame.ui.*` reaches the same screens the ops, the
             // reaction rows and the pause key do (docs/UI.md).
             scripts.screen_hook = .{
@@ -1421,6 +1432,7 @@ pub const Session = struct {
             scripts.deinit();
         }
         self.bus.deinit();
+        self.cues.deinit(allocator);
         self.procgen.deinit();
         if (self.kit) |*kit| kit.deinit();
         if (self.physics) |simulation| simulation.destroy();
@@ -1809,6 +1821,7 @@ pub const Session = struct {
     pub const freeNetSimulateResult = net_ops.freeNetSimulateResult;
     pub const freeNetStatus = net_ops.freeNetStatus;
     pub const freeGameNetworkAnswer = net_ops.freeGameNetworkAnswer;
+    pub const netView = net_ops.netView;
     pub const netHost = net_ops.netHost;
     pub const netJoin = net_ops.netJoin;
     pub const netServe = net_ops.netServe;
@@ -1857,6 +1870,7 @@ pub const Session = struct {
         .screenshot = capture_ops.opScreenshot,
         .capture = capture_ops.opCapture,
         .playSound = audio_ops.opPlaySound,
+        .playCue = cue_ops.opPlayCue,
         .setVariable = entity_ops.opSetVariable,
         .getVariables = entity_ops.opGetVariables,
         .spawnNow = entity_ops.opSpawnNow,
@@ -1977,6 +1991,8 @@ pub const Session = struct {
         .getTimings = harness_ops.opGetTimings,
         .netSimulate = net_ops.opNetSimulate,
         .netStatus = net_ops.opNetStatus,
+        .judgedShots = net_ops.opJudgedShots,
+        .whoIsTold = net_ops.opWhoIsTold,
         .allowGameNetwork = net_ops.opAllowGameNetwork,
         .setAgentModel = agent_model_ops.opSetAgentModel,
         .fighterFrames = fighting_ops.opFighterFrames,

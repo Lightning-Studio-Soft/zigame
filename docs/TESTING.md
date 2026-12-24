@@ -498,7 +498,9 @@ because the entity may be gone by the time anyone reads the trace — that is th
 contact normal for a collision, the script and line for an error, the clip and bus for a sound
 (every one-shot from a script, the `play_sound` tool or a reaction row; `"missing": true` when
 the clip is not in the project), and a `Music` track as it starts — the first, and each one a
-crossfade brings in — with `"music": true`.
+crossfade brings in — with `"music": true`. A **cue** (docs/PROJECT_FORMAT.md → "Cues") is a
+`script_event` row `{"event":"cue","cue":"hit"}` on the entity it is about, and an `audio_play`
+row for its sound; a client's trace has the ones it was shown.
 
 A variable that a script writes over and over (a clock, a speed) would push everything else out of
 the ring. Its first eight changes have a row each; then its newest row grows instead, and says how
@@ -769,7 +771,7 @@ the simulation over the picture (docs/PHYSICS.md →
 "Seeing it: the debug draw"):
 
 ```bash
-zigame screenshot . --debug colliders,triggers      # all, none, or any of the thirteen
+zigame screenshot . --debug colliders,triggers      # all, none, or any of the layers
 ```
 
 ```json
@@ -2956,7 +2958,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save; as a sample save (docs/PROJECT_FORMAT.md → "Sample saves") it has lost nothing; put back as a check does it, everything the load takes away is lost or named |
 | `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |
 | `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
-| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
+| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `net/actions.zig`, `net/cues.zig`, `net/roster.zig`, `net/description.zig`, `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync, action, cue and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
 | `zip` | `assets/zip_reader.zig` — a kit's archive, from `import_assets` or a `fetch_asset` download (docs/ASSETS.md → "Importing a kit") | every entry it lists has a name the reader's own rule accepts (none climbs out), and reads back exactly the size it declared |
 | `credits` | `assets/credits.zig` — `credits.json` (docs/ASSETS.md → "Credits and licences") | every kept path is canonical and covers itself; `CREDITS.md` renders; encoded and read again: the same bytes |
 | `moves` | `fighting/frame_data.zig` — `*.moves.json` (docs/FIGHTING.md) | `order`, `find`, button bits, action names, startup/active/recovery/advantage and combo scaling |
@@ -2964,6 +2966,8 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `wfc` | `procgen/wfc.zig` — `*.wfc.json` (docs/PROCGEN.md) | `deadSide` and `solve`: every solved cell is in bounds, borders and adjacent sockets match, and solving twice gives the same digest |
 | `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
 | `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
+| `cue` | `cues/cue_file.zig` — `*.cue.json` (docs/PROJECT_FORMAT.md → "Cues") | encoded, read again and encoded again: the same bytes |
+| `script_words` | `project/lua_words.zig`, `project/net_script_check.zig` — a script as `zigame check` reads it, never run (docs/NETWORKING.md → "What `zigame check` says") | every word is a piece of the file, in its order; whatever is said is said of a line that is there |
 | `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes; as a sample it has lost nothing |
 | `player_settings` | `runtime/player_settings.zig` — `player settings.json` (docs/CONTROLS.md) | every player's map keeps the game's actions in the game's order, a button prompt on any device is whole characters; written back, parsed again and written again: the same bytes |
 | `cube_lut` | `assets/cube_lut.zig` — `.cube` 3D LUTs (docs/RENDERING.md) | `rgb.len == size³ × 3`, `sample` stays finite on edge and extreme probes, `toRgba8` produces `size³ × 4` bytes |
@@ -3117,8 +3121,10 @@ Native only: the browser build is `wasm32`, where `usize` is 32 bits, and an add
 PNG chunk's `pos + 12 + len` can wrap there and not here. The two such sums the fuzz stream
 noted (the PNG chunk offset, the GLB chunk length) are fixed and have hostile-input tests that
 `zig build web-test` runs as wasm32 (table above); a length a FILE supplies is checked with
-`util/span.zig`'s `fits` (`start <= total and length <= total - start`), never with a sum. The
-rest of the web build's checks (`node tools/web/…`) run real projects, not hostile ones.
+`util/span.zig`'s `fits` (`start <= total and length <= total - start`), never with a sum. A
+type that std picks by the width of `usize` is as easy to miss: `std.math.log2_int(usize, …)`
+answers a `u6` here and a `u5` there, so name a type for it before you add to it. The rest of the
+web build's checks (`node tools/web/…`) run real projects, not hostile ones.
 
 ## The window on Linux
 

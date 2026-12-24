@@ -122,6 +122,11 @@ test "chunks that fail on either machine of a match with rollback leave the two 
     try agree(.no_bodies, .rollback, 6);
 }
 
+test "chunks that fail in a match with rollback leave its bodies in step too" {
+    // Their memory is one block that goes back whole: what a chunk that fails breaks stands in it too.
+    try agree(.soft_hill, .rollback, 8);
+}
+
 test "a dig the host of a match orders stays on both machines when its chunk fails, and the answer names it" {
     var match = try Match.init(.no_bodies, .state_sync);
     defer match.deinit();

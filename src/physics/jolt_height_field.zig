@@ -27,6 +27,7 @@
 const std = @import("std");
 const zphy = @import("zphysics");
 const jolt_glue = @import("jolt_glue.zig");
+const jolt_hold = @import("jolt_hold.zig");
 const height_map = @import("../terrain/height_map.zig");
 
 const Allocator = std.mem.Allocator;
@@ -68,6 +69,10 @@ pub const HeightField = struct {
         // then nanometres, which nobody stands on.
         const offset = [3]f32{ -half * stretch[0], 0, -half * stretch[2] };
         const sizes = [3]f32{ step * stretch[0], @max(scale.unit() * stretch[1], 1.0e-9), step * stretch[2] };
+        // Whatever world is at work on this thread, the shape is the caller's.
+        const block = zphy.memory_block;
+        zphy.memory_block = null;
+        defer zphy.memory_block = block;
         const made = jolt_glue.JPC_ZG_HeightField_Create(map.samples.ptr, map.side, square.side, square.block, 8, &offset, &sizes) orelse return error.HeightFieldFailed;
         const shape: *zphy.Shape = @ptrCast(@alignCast(made));
         errdefer shape.release();
@@ -82,6 +87,8 @@ pub const HeightField = struct {
     }
 
     pub fn destroy(self: *HeightField) void {
+        // A world that can go back may keep the shape longer (`jolt_hold.zig`).
+        self.shape.setUserData(jolt_hold.given_up);
         self.shape.release();
         self.allocator.destroy(self);
     }

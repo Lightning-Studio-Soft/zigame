@@ -364,7 +364,7 @@ const named_share: f32 = 0.5;
 
 /// How much of the entry's name the question says itself, 0 to 1: the best of
 /// its names.
-fn nameCover(entry: *const Entry, question: *const Question) f32 {
+pub fn nameCover(entry: *const Entry, question: *const Question) f32 {
     var best: f32 = 0;
     for (entry.names) |name| {
         var tokens: words.Tokens = .{ .text = name };

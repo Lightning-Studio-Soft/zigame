@@ -25,6 +25,9 @@ src/net/
 ├── rollback.zig      local at once, remote predicted, a save a tick, roll back and re-simulate, wait frames
 ├── state_snapshot.zig  a Session's simulation state as bytes (ecs/world_snapshot.zig + scripting/snapshot.zig)
 ├── quantize.zig + replication.zig + state_sync*.zig   state sync (below)
+├── actions.zig, client_actions.zig, host_actions.zig, done_once.zig, shelf.zig   predicted actions, on top of state sync
+├── cues.zig, client_cues.zig, host_cues.zig   what a moment looks and sounds like, told once in a few bytes
+├── arena/            a small game to copy: four players, doors, coins, crates, barrels, guns and two skills
 ├── driver.zig        one peer's frame loop — the same code in the harness and live
 ├── sim_harness.zig   N Sessions of one project on the simulated wire: `net_simulate` and the gate
 └── live.zig          a live match on a Session over UDP and WebSocket: `zigame net host` / `join`
@@ -95,7 +98,9 @@ game with nine actions, two players, 150 ms and 5 % loss: 2,998 bytes a second f
 a match that waits does not make a hold longer, and two players may have quite different keys. This
 machine's keys are read once a tick, so a tap and a hold are as long at 240 pictures a second as at 20. The
 **contexts** are the world's (`InputContext`, docs/PROJECT_FORMAT.md → "Contexts"): each machine reads
-those of the player it is in the match, the host's say in state sync.
+those of the player it is in the match, the host's say in state sync. There one that only the host turns
+on, by a row on the car's `Trigger`, reaches that machine as the rest of the world does: with `InputContext`
+in the `fields` of the player's `Replicated`.
 
 ## The determinism contract, as it applies here
 
@@ -136,7 +141,7 @@ above it retries, orders or acknowledges.
 ## Channels
 
 `channel.Channel` is one peer link. Every packet carries a 24-byte header — magic `ZGNT`,
-`protocol_version` (7 since 2026-12-09: a frame is its input map's own size, any number of actions, "Input frames"; 6 since 2026-12-09: an input frame carries 64 buttons, 24 bytes where it was 20,
+`protocol_version` (8 since 2026-12-22: predicted actions and their answers in the snapshot header, cues, and one stream for what appears and goes; 7 since 2026-12-09: a frame is its input map's own size, any number of actions, "Input frames"; 6 since 2026-12-09: an input frame carries 64 buttons, 24 bytes where it was 20,
 and the input message's button change may pass 32 bits; 5 since 2026-12-08: a `hello` may name no model and plays the host's, which
 the `welcome` names, `start` carries the digest interval, and another version is answered in
 its own, "Sessions" below; 4 since 2026-12-06: the `hello` names the joiner's sync model; 3 since
@@ -399,8 +404,16 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   (`World.bornAfter`): it starts its own sound over, and has no last place on the screen to be
   blurred from;
 - the frame counter, the simulated clock and the scene fade;
+- what a script turned that is no component: how fast the game goes (`zigame.time.scale()` says it; it is
+  1 from the first tick of another level), whether it took the mouse, and that it asked for the end of the
+  game, though a program that has ended by then does not come back;
 - the events waiting for the next frame's reaction rows (a script's `zigame.emit` and the
   variables it wrote): the frame a rollback goes back to hears what the one before it said;
+- **which scenes are loaded, the level being played and its clock** (`gameflow_ops.Moment`): a scene
+  that joined, left or replaced the others in a tick that is taken back did not, and does so again
+  when the tick runs again. Which levels a player has completed is theirs, not the match's;
+- **the words on the screen** (`subtitle_ops.Moment`): a line said in a tick that is taken back goes,
+  and one it had taken the place of is up again, for as long as it still had;
 - **every slot's input snapshot** (the previous-frame state `pressed` and `released` edge on);
 - **the scripts** (`scripting/snapshot.zig`): each instance's `self` (with `self.state`),
   its chunk's environment (the globals it set), the upvalues of its functions (a chunk-level
@@ -418,6 +431,10 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   puts the rows back. The bytes grow with the units: a crowd of thousands rolls back, a swarm
   of 250,000 is a lockstep game (docs/SCALE.md).
 
+The mixer is not in it: a sound that a tick started before it was taken back goes on when the tick
+asks for it again, and stops when it does not (docs/AUDIO.md → "Where audio runs in a frame"). A
+cue's effect is entities of the world, so it goes back and comes again with the rest.
+
 What it cannot carry is said, not hidden: a function, a userdata or a table met twice is kept
 **by identity** (right for code, a documented gap for anything else) and every such value is
 a `Warning` naming the script and where it sits; a **coroutine** (`zigame.spawn`) cannot be
@@ -428,15 +445,29 @@ While the driver re-simulates ticks it has run once, `Session.resimulating` is s
 injectors do not count their presses down a second time: an injected `press` of three frames
 is still three real ticks long. A controller feels a rumble once, for as long as it was asked for.
 
-**Physics-free scenes only, in this phase.** Jolt and Box2D keep their state on their own
-heaps, and a `Cloth` its side table; a scene carrying a `RigidBody`, `Collider`, `CharacterBody`,
-`Joint`, `Vehicle`, `Buoyancy` or `Cloth` is refused with a sentence naming them and how many
-Lockstep runs any scene.
+**The simulation goes back too**, in 3D and in 2D: bodies, contacts, joints, characters,
+vehicles, ropes, and the noise or height-map ground that stands in it, all of it to the bit
+(docs/PHYSICS.md → "Going back a few ticks"). At the match's first tick every machine makes its
+simulation new, its bodies at rest where their `Transform`s say, whatever the game did before. A
+scene in which no body has stood yet copies nothing. Every template and example plays a rollback
+match as it is: a simulated minute each at 60 ms ± 20 with 5 % loss, about 340 rollbacks and 1,370
+ticks run again a peer, in sync.
+
+Two things cannot be put back, and are refused with a sentence, in `net_simulate`'s answer or as an
+error in the log and in `net_status`'s `note` when a live match comes to one: bodies on a `Planet`
+or a `TerrainVolume` with `collision` (each machine builds that ground around its own camera), and
+a simulation larger than 64 MB. State sync runs both.
+
+**A `Cloth` stays where its machine has it**: it is for the eye. No save has it, no digest counts
+it, and a tick that is run again does not move it. So a rule may push a garment about, and a rule
+that asks where one is gets no answer: `zigame.cloth.stats` and `.particle` give nil, `.impulse` and
+`.grab` give 0, the same on every machine, and the log says so once.
 
 Measured (debug build, the gate's two-player scene): a save is 3,548 bytes, taken in 0.2 ms
 typically and 2 ms at worst; a restore is the same; the ten-minute rollback gate re-simulated
 27,000 ticks in 66 s of wall time. The screens stack, the event trace and the perf timings are
-not in a save (the trace's re-simulated frames are the truth), nor is the audio mixer.
+not in a save (the trace's re-simulated frames are the truth), nor is the audio mixer. What the
+screens ask of a game: "A menu in a match" below.
 
 ## State sync
 
@@ -450,10 +481,26 @@ src/net/
 ├── quantize.zig            the bit stream; positions to the millimetre, smallest-three rotations, bounded floats, varints
 ├── replication.zig         what a `Replicated` entity sends, from the registry: layouts, records, deltas, applying a record
 ├── state_sync.zig          the model's shared half: options, numbers, the input message, the authority rule
-├── state_sync_host.zig     the host: input frames by tick, snapshots by priority, baselines, spawns and despawns
+├── state_sync_host.zig     the host: input frames by tick, snapshots by priority, baselines, who is told of what
 ├── state_sync_client.zig   a client: the jitter buffer, interpolation, extrapolation, prediction and correction
-├── relevance.zig           which entities a client has at all: a radius from its player
-└── lag_comp.zig            the players' pose history, and a query as a slot's client saw it
+├── scene_record.zig        a scene as the host's game came to it: what whoever loads it has without being told
+├── roster.zig              what appears and what goes, told to one client: one stream, packed against what it was told before
+├── description.zig         what it is told of one thing: enough to make it, with the parts under it
+├── host_roster.zig         what the host holds for what a client has
+├── client_roster.zig       the client's half: a thing comes and goes when the picture gets there
+├── relevance.zig           which entities a client has at all: whose they are, how far, in which room, whether they are seen
+├── rooms.zig               the level's `Room`s, and what is seen from which
+├── sight.zig               whether a player could see a thing: rays from their eyes, ahead by their ping
+├── sight_turns.zig         whose turn it is to look: a snapshot's rays shared between the players
+├── lag_comp.zig            the players' pose history, and a query as a slot's client saw it
+├── judge.zig               fair hits: whom a player's blow meets where they saw the others, and who was behind cover
+├── pose_shapes.zig         the geometry of a past pose: a moving sphere, a box, how near a line comes
+├── shot_log.zig            the last blows judged, for the tool and the debug draw
+├── actions.zig             a predicted action on the wire: the client's outbox, the host's inbox, the answers
+├── client_actions.zig      the client's half: predictions on top of the snapshots, handed back or taken back
+├── host_actions.zig        the host's half: each action once, in order, in its tick
+├── done_once.zig           a gun, lever, plate or coin that a rule of the host's and an action both work: once
+└── shelf.zig               what the authority rule takes off a client's world, for a handler to work on
 ```
 
 ### `Replicated`
@@ -466,7 +513,16 @@ A component (category *Network*) that puts an entity into the shared state:
 | `velocity` | `true` | send the physics body's velocity: clients extrapolate with it and correct their player by it |
 | `priority` | `1` | how much it matters next to the others when a snapshot is full |
 | `precision` | `0.001` | the step a position is sent in, metres |
-| `relevance` | `0` | how far from a client's player it is sent **at all**, metres; 0 is always (the score, a round timer) — "Relevance" below |
+| `relevance` | `0` | how far from a client's player it is sent **at all**, metres; 0 is everywhere, or as far as `net.relevance` says — "Who is told" below, like the next four |
+| `audience` | `everyone` | who it is for: `everyone`, its `team`, its `party`, its `owner`, or whoever is told of one of its `parts` |
+| `sight` | `false` | told only to a client whose player could see it |
+| `always` | `false` | no distance, room or wall keeps it back |
+| `rate` | `0` | times a second it is sent at most; 0 is with every snapshot |
+
+`fields` can't name what a script declares (`zigame.fields`). A client has those values as the
+scene has them, or as they were when the thing was told of, and hears of no change after that
+(`player:set("Script", { speed = 9 })`). Make such a change in an action ("Predicted actions"),
+which the player's own machine runs too, or keep the number in a component and name that.
 
 Nothing is written per component: `replication.zig` builds a **layout** — one slot per
 field, lane or row field — from the registry's own `FieldDescriptor`s, and the descriptor
@@ -477,7 +533,7 @@ decides the codec:
 | `vec2`/`vec3` (a position, a scale) | whole steps of `precision` (1 mm), as the difference from the baseline |
 | the velocity | whole steps of `precision × 10` (1 cm/s) |
 | a quaternion (`vec4` with `quaternion`) | smallest three: 2 + 3 × 10 bits, under 0.2° |
-| a `float` with finite `min`/`max` | 16 bits over the range (24 up to a range of a million) |
+| a `float` with finite `min`/`max` | 16 bits over the range (24 up to a range of a million), in steps of a power of two: a whole number arrives whole |
 | any other float | its own 32 or 64 bits |
 | `int`, `enum`, `entity` | a varint (the difference, for an int) |
 | `bool`, a component's presence | nothing but the "changed" bit |
@@ -505,28 +561,35 @@ snapshot only when it read all of it), or the layout's default record for a firs
   `priority` over `1 + distance / 10 m` from that client's player, added up for every
   snapshot the entity waits — until `snapshot_budget` bytes (1,000) are spent. What does not
   fit waits, and its accumulator grows.
-- A `Replicated` entity that appears is **spawned** on every client (reliably: its name, its
-  parent and every component as JSON), one that goes is **despawned**; a client hears of a
-  new entity in snapshots only after it said it has it.
+- What appears and what goes is told beside the snapshots, out of the same budget: "What
+  appears and what goes" below.
 
 ### A client
 
 - **The others, in the past.** Each entity's records wait in a jitter buffer (32 an
   entity); the render clock runs `interpolation_ms` (100) behind the newest snapshot and
   draws each entity blended between the two records around it (positions lerped, rotations
-  nlerped, the rest stepped). With nothing newer it is carried forward at its velocity for at
+  nlerped, the rest stepped). With nothing newer it is carried forward at its velocity (up and
+  down, a `CharacterBody` on the ground has its ground's: who stands still stays put) for at
   most `extrapolation_ms` (250); when fresher data then puts it somewhere else, the jump is
   not drawn but faded out over a few frames (a visual offset, 15 % of it a frame:
   `snap_max_cm` is the largest), and what IS drawn is held to its velocity: a step it does
   not explain is a **pop** (`pop_max_cm`).
+- **What the host puts elsewhere is there at once**: a respawn, a portal, a bullet out of its
+  pool. A step of more than `correction_jump` (3 m), and of more than twice what the thing's
+  speed makes in that time, is neither blended nor faded, so nothing slides through the walls.
 - **The authority rule** (`state_sync.stripForClient`). On a client, everything that is not
-  its own player keeps only what draws it and what it collides with: scripts are switched
+  its own player keeps only what draws it and what it collides with, in every scene ("The next
+  level" below says what a game from 1.0.0 does): scripts are switched
   off, the behaviour components and the physics drivers (`ActiveRagdoll`, `Grab`, `Vehicle`,
   `Buoyancy`, `CharacterBody`) removed, a replicated dynamic body becomes a **kinematic
   trigger** (`state_sync.proxyBody`; `predictedBody` turns it back) — moved where the snapshots say and pushing nothing, because being shoved by where
   a crate WAS half a second ago is a worse error than the host's shove arriving as a
   correction — and a `Breakable` breaks only when the host's does: the client shatters its
-  copy when the host's loses its body (the pieces are the client's own).
+  copy when the host's loses its body (the pieces are the client's own). A `SpriteAnimator` stays,
+  without its rows: a torch flickers by itself, a guard plays the clip its state says when
+  `SpriteAnimator.state` is sent, and one whose `Sprite.frame` is sent shows the host's cell. What is
+  taken off waits on a shelf for "Predicted actions" below.
 - **The own player, predicted.** The entities under the `PlayerSlot` a client plays run on
   its own frames at once. After each tick the client writes down its player's centre of mass
   and velocity; a snapshot of the host's tick `t` says where the host had it after the same
@@ -534,8 +597,10 @@ snapshot only when it read all of it), or the layout's default record for a firs
   cm), then paid in over the next ticks — `correction_rate` (0.2) of what is owed a tick, at
   most `correction_step_max` (5 cm) — by **moving** every body of the player by the same step
   (`PhysicsWorld.shiftBody`, a rigid move that keeps the pose and the velocity) and adding the
-  same share of the velocity owed. The ticks written down since are shifted too, so the next
-  snapshot measures only what is new. ⚠ Never pay a position correction as a velocity: on a
+  same share of the velocity owed (`addVelocity`: a `CharacterBody` still does the `move` and
+  `jump` its script asked of the next step). The ticks written down since are shifted too, so the next
+  snapshot measures only what is new. More than `correction_jump` (3 m) is paid at once: the
+  host put the player elsewhere. ⚠ Never pay a position correction as a velocity: on a
   ragdoll standing on its feet, friction takes part of it during the step, and Knockabout's
   corrections were 43 cm that way, 3 cm moving the bodies (the gate found it).
 - **The props it touches, predicted too.** A replicated body that is dynamic on the host,
@@ -550,40 +615,140 @@ bump between two players is not predicted (Knockabout's workers pass through eac
 a `workers` collision layer that ignores itself), and a crate somebody else carries is a
 trigger on the client.
 
-### Relevance
+### What appears and what goes
 
-The priority accumulator decides how soon a client hears of an entity; **relevance**
-(`relevance.zig`) decides whether it has it at all. `Replicated.relevance` is a
-radius in metres from the client's player — the mass-weighted centre of the replicated
-entities in its `PlayerSlot` — and 0, the default, is **always**: the score, the round timer,
-anything the whole match must know is never left out. Per kind of thing, the radius lives in
-the prefab.
+A `Replicated` entity that appears on the host appears on every client it is relevant to, and
+goes there when it goes. A client is told of both, and of what leaves its relevance or comes
+back, in **one stream** (`roster.zig`) over the reliable messages, cut where a message is full: nothing
+is too big to tell of (up to 64 KiB for one thing), forty bullets share a message, and what
+does not fit now is told next, the nearest first.
 
-- **A tree decides as one**: the topmost `Replicated` ancestor's radius and position count
+- **A thing comes whole** (`description.zig`): its name, its parent, its components as JSON,
+  less what stands at its default, and **its parts** the same way: the entities under it that have no
+  `Replicated` of their own (the model under a body, the lamp on a cart). They leave a player's
+  world with it and come back with it. When the host destroys it, its message says which of them
+  went too: the crate a truck leaves behind stays on every screen as it does on the host. At most
+  128 come along; past that the log says so, and a part gets a `Replicated` of its own.
+- **A thing like the last one costs a small part of the first.** Both ends keep the last
+  32 KiB of what this client was told, and a run of bytes that is in there is told as where
+  it is: a bullet described in 275 bytes costs 260 the first time and 23 after that. A prop that comes,
+  stands half a second and goes costs a client 89 bytes, headers and state told.
+- **It comes and goes when the picture gets there.** Each entry says the host's tick, and a client
+  draws the others about 100 ms in the past: a bullet is drawn from the muzzle to the wall,
+  and the crate that was there before another one on its id is drawn until it went. What this
+  person acts on is in the present and comes and goes at once: what is their player's, what an
+  action of theirs made or took, and what is within `prediction_radius` of them (the coin
+  under their hand). What stood there all along and is theirs to see only now comes at once too.
+- **A player's own things come in one piece.** They are told before all the rest, whatever is left of
+  the budget, and made when the last of them is in: a script on a player made of nine things finds the
+  other eight as it starts.
+- **State from the first snapshot on.** A client is sent a new thing's state before it has
+  said that it has it, once that differs from what it was told; the entry says which thing it means, so
+  it is never taken for the one before on the same id. A thing that stands still since it was
+  told of costs no snapshot anything.
+- **The budget is shared.** Of `snapshot_budget` three quarters at most go to telling of what
+  appears, and the snapshot keeps a quarter at least: a hundred things at once arrive over
+  a second, and nobody's movement stops for them.
+- **What a host can have a client keep is bounded**: 4,096 things, and 8 MiB of descriptions that
+  wait for their moment. What is past that is not made. From a host that speaks of a moment more
+  than a minute after its newest snapshot nothing new appears any more, and the log says so.
+- **What a client can have the host keep is bounded too**: a client that never says what arrived is
+  told of nothing new while about 75 KB of it wait, twice what a line takes in one round trip. Once
+  it says so again it is told of the rest, as the world is then.
+- **In another scene it begins again** ("The next level" below). A client whose game loads one says
+  so and forgets what it was told. When the host's game is in that scene too, it is told in the same
+  stream that what follows is about it, what of the scene is gone, and what appeared since: what
+  one who joins late is told. That is once a second at most, however often a client says so.
+
+### Who is told
+
+The priority accumulator decides how soon a client hears of an entity; **who is told**
+(`relevance.zig`) decides whether it has it at all. What a client is not told is not on that
+machine: it costs nothing, and a changed client cannot show it. Everything is told to everyone
+until something says otherwise:
+
+| what keeps it from a client | set by | for |
+| --- | --- | --- |
+| it is **for others** | `Replicated.audience`: `team` or `party` (the `Team` of the thing, or of what it is under, is not the player's), `owner` (only the player whose it is; no one's, the host alone) | a team's plan, a party's chest, a purse |
+| it is **too far** | `Replicated.relevance`, metres from the client's player (the mass-weighted centre of the replicated entities in its `PlayerSlot`) | anything in a large level |
+| it is in **another room** | a `Room` around it that the player is not in, and that theirs does not open to | a house, a dungeon |
+| **something solid hides it** | `Replicated.sight` | the enemies of a match where seeing them first counts |
+
+A project says it once for every `Replicated` thing: `project.json` → `"net": { "relevance": 60,
+"sight": true }` (docs/PROJECT_FORMAT.md → "Network"); a thing's own `relevance` counts instead. **`always`
+lifts the last three**: the score, the round timer, what the whole match must know. So does having no
+`Transform`. A client's own things are always told to it, and one with no player yet has all that is
+not for others.
+
+- **A tree decides as one**: the topmost `Replicated` ancestor's place, radius and sight count
   for every replicated entity under it, so a player's or a cart's parts leave and come back
-  together. A client's own player is always relevant to it; a client with no player yet has
-  everything.
-- **Leaving has a margin**: an entity relevant to a client stays until it is 1.2 × its radius
-  away, so one standing on the edge does not leave and come back every snapshot.
-- **Leaving is a despawn** for that client only (reliable, deepest first, with a reason byte:
-  the entity is still in the match). The client destroys its copy and whatever under it is
-  not replicated; the host forgets the client's baselines for it.
-- **Coming back is a spawn**: the entity's components whole, then its state in full against
-  the default record — nearest first, at most `snapshot_budget` bytes of spawns a snapshot,
-  parents before children. A scene entity takes its old id again on the client.
+  together. The audience is each thing's own on top of that: a purse under a player everyone sees can be
+  that player's alone. It is for whole things, so a secret goes on an entity of its own.
+- **What only holds its parts together decides for none of them**: `audience: parts`. A ragdoll's root
+  stays where it began while the body goes about, so each part is judged by its own place, and the root
+  is told, with all that is on it, to whoever is told of one: nothing secret goes there. A server gives such a root this by itself ("A dedicated server"
+  below). A player who is one stands where its parts are, by weight.
+- **A `Room`** is a box: half its size, and an offset. Its name is the entity's; `opens_to` names the
+  rooms seen from it, and it from them (either of the two may say it), and `outside` is where no room
+  is. What stands in no room is told everywhere. A player hears of a room `margin` metres (2) before
+  they are in it. A door that opens is a `set_field` row that writes `opens_to`. What stands in a level's
+  first 256 is kept apart. Of a room past them everybody is told what stands in it, and the log and
+  `net_status`'s `note` say so; who is in it sees what it opens to, as in any other.
+- **Rooms and sight go by the player themselves**, and so does how far a cue with a `range` carries: of what
+  has their `PlayerSlot`, the one the engine walks or steers (a `CharacterBody`, a `PlayerController`, a
+  `Vehicle`, a `Fighter`), else the oldest. A chest or a turret of theirs in another room opens that room
+  to nobody.
+- **Sight is asked by the host**, with rays from the player's eyes to a thing's middle, top and sides, ten
+  times a second. A wall is a solid body no force moves with something opaque to see on it: a shut
+  door hides, glass and an invisible fence do not. It looks **ahead by the player's own ping**, the way they run
+  and a step to each side, so what is round the corner is there when they are. A team mate, and
+  what is within 3 m, is told whatever stands between. The eyes are the player's, not the camera's: with
+  a camera behind them that sees over a wall, leave it off.
+- **How big a thing is, its body says** (`RigidBody` and `Collider`, or a `CharacterBody`), or else a
+  built-in shape or a `Sprite`. One with none of them, a model from a file with no body, is told
+  whatever stands between, and `zigame check` says which: the host has no other way to know that its
+  head is over the fence.
+- **The rays are shared.** At most 2,048 a snapshot, for all clients: the players take turns, and what
+  waited longest comes first, a player before a crate. With 16 players and 200 things behind walls
+  whoever comes into plain view is there within half a second, and in a smaller match with the next snapshot.
+- **Leaving has a margin**: 1.2 × the radius, a metre from the room's walls, three quarters of a second after
+  it was seen last. One standing on the edge does not leave and come back every snapshot.
+- **The weather is told like anything else**: a `Weather` is state of the game. Lockstep and rollback have it
+  by themselves, and rollback takes a storm back with the tick that called it. In state sync each machine
+  goes on with the scene's own, so what a script changes of it at the host reaches the others by a
+  `Replicated` on the same entity with `fields: "Weather"`, and with `always` where the project sets a
+  distance, for a sky is everybody's. Who joins late then has the weather as it is.
+- **What leaves goes** on that client only, the deepest first, with its parts; the host forgets
+  what the client had acknowledged of it. **What comes back is told anew**, as it is by then, the
+  nearest first and a thing before what is under it ("What appears and what goes" above). A
+  scene entity takes its old id again on the client.
+- ⚠ **What is in a scene file is on every player's disk**, and in their world until the host has told
+  them that it is not theirs. A secret is made by the host while playing.
+- **Ask it**: `zigame net told <dir>` (the `who_is_told` tool, `/who_is_told [player]`) says for each player how many
+  things they are told of and what keeps the rest, then names those; `--entity ID` asks about one thing. It needs no
+  match: it is the host's own rules over the scene as it is, or as it plays (`--seconds N` plays first). While the
+  game is stopped no wall stands anywhere, so of what is told only when seen it says that nobody looked.
+- **See it**: the `told` debug-draw layer (`zigame screenshot <dir> --debug told`, the editor's bug chip) draws the
+  same for the player the camera follows, else the lowest slot. A green box: they are told of it. Dashed: they are
+  not, because it is too far away (grey), in a room they do not see (blue), out of their sight (red) or for others
+  (violet); grey too is what nobody looked for, the game being stopped. Rooms they see are solid, the others dashed;
+  a yellow cross is a place their eyes are looked for.
 - **Counted**: `relevant` (the replicated entities a client has; the host's mean over its
   clients) and `relevant_max` in `net_status` and the harness report, which also counts
   `relevance_leaves` and `relevance_enters` on both ends.
 
-⚠ A non-replicated child of a relevance-limited entity (a lamp on a cart, a model under a
-body) is destroyed with it on the client and **not** brought back: the spawn carries
-replicated entities only. Put the look on the replicated entity, or give the child its own
-`Replicated`.
+**How often, and how much.** `Replicated.rate` sends a thing that many times a second at most, for what may
+be a little late: a crowd, a far machine. A client draws it later by as much, so it still moves smoothly and
+comes and goes at its moment. One whose last snapshot was lost is sent again at once, and one that is gone
+before its next turn goes on at the speed it had until it went. Leave `rate` at 0
+for what players shoot at: the picture is that much older. `priority` says who goes first when a snapshot is
+full, and `net.bytes_per_second` how much one client is sent (30,000: `snapshot_budget` is a thirtieth of it).
 
 ### Lag compensation
 
 A client draws the others in the past — a round trip, its input buffer and
-`interpolation_ms` behind its own tick, about 480 ms at 150 ms each way — so a shot it aimed
+`interpolation_ms` behind its own tick, about 480 ms at 150 ms each way, 540 when the wire
+jitters by 20 — so a shot it aimed
 at a moving player arrives at a host that has the target somewhere else. The host therefore
 keeps a short **history of every player collider's pose** (`lag_comp.zig`: one entry a tick,
 72 ticks; a `Collider` box, sphere or capsule, or a `CharacterBody` capsule, on an entity in
@@ -611,6 +776,269 @@ rest of the world as it is now. The nearest hit wins.
 
 The attacker's own entities are never rewound (it is where it is now); pass `ignore =
 self.id` as with any ray. A mesh, convex or plane collider is not a player shape.
+
+### Fair hits
+
+Lag compensation answers a script's ray at a player. With `fair_hits` on, the host judges **every
+blow of a player where that player saw the others**:
+
+```json
+"net": { "fair_hits": true }
+```
+
+- The five queries with `as_seen_by = slot`: `raycast`, `raycast_all`, `sphere_cast`,
+  `overlap_sphere`, `overlap_box`.
+- A `Projectile` a player fired and a `Hitbox` a player carries or whose action made it, with nothing
+  to write. A shot whose action a lost packet held up is judged that much further back.
+
+| what the blow meets | where |
+| --- | --- |
+| the other players, enemies, moving doors: all that is `Replicated` and has a body or a `Health` | where that player saw it, and only there; what they had not seen yet is not there |
+| a loose crate: a dynamic body no player drives | there or where it is, since near its player a client moves it in the present |
+| the rest: the player's own body, walls, what is not sent, a mesh or convex collider asked by a query | where it is |
+
+**Cover.** Looking back is fair to whoever shoots and would be unfair to the one who ran behind a wall
+in time. So a player who is hit only where they *were* is spared once no part of them could be
+reached for `cover_ms` (200): not from where the blow came from, nor from the body of whoever struck. A
+door counts where it was at each moment. A hit where they stand now always counts, wall or not: that
+is the game's own rule. Only players are spared, not the game's enemies. With `cover_ms` at
+`rewind_max_ms` whoever shoots is always right; at 0 a wall saves at once.
+
+**Bounded.** The host looks back `rewind_max_ms` at most (700 with fair hits, which a ping of 450 ms
+needs; 500 without), and no further than the client's ping explains (ping, input buffer, interpolation
+and 100 ms), whatever the client says it saw. Past that a player leads their target a little, as they
+would in lockstep. At most 4,096 things have a past, the players first: what is left over is met where
+it is, and the log and `net_status`'s `note` say so.
+
+**See it.** `net_status` and `net_simulate` count how the blows came out (`hits`): `both` met the target
+where it was seen and stood, `looked_back` only where it was seen, `covered` and `elsewhere` did not
+count. `judged_shots` tells the last ones in words, `zigame net simulate <dir> --model state_sync
+--shots 10` those of a simulated match, and the `shots` debug-draw layer draws them for three seconds:
+the target where it was seen, and dashed white where it stood.
+
+It is off unless a project asks: a match made before it plays as it did. On a client an `as_seen_by`
+query still answers nothing, so its own effects (a tracer, a spark) come from a plain query or a cue.
+
+### Predicted actions
+
+What a player *does* — casts a spell, fires, pulls a lever, takes a coin — starts on their own
+screen in the tick of the key, and the host decides whether it happened. `act` starts one, and
+one handler, the same on every machine, says what it does:
+
+```lua
+function on_start(self)
+  zigame.net.on_action("fireball", function(action)
+    if action.tick < (self.ready or 0) then return false, "not ready" end
+    if zigame.vars.get("mana") < 10 then return false, "no mana" end
+    self.ready = action.tick + 48                      -- eight tenths of a second
+    zigame.vars.add("mana", -10)
+    zigame.world.spawn_prefab("prefabs/fireball.json", self:get("Transform").position)
+    zigame.audio.play("assets/whoosh.wav")
+  end)
+end
+
+function on_update(self, dt)
+  local keys = zigame.input.player(self:get("PlayerSlot").slot)
+  if keys.pressed("fire") then zigame.net.act("fireball") end
+end
+```
+
+`zigame.net.act(name [, target [, data]])` answers the action's **number**, or `nil` and why
+not. The handler is told `{name, number, slot, target, data, tick, late, seed, predicted,
+player}`; it returns `false` and a reason to refuse, and anything else is yes.
+
+| where | what `act` does |
+| --- | --- |
+| offline, in lockstep, in rollback, for the host's own player | runs the handler at once; a refusal is taken back at once |
+| on a state-sync client | runs it at once as a **prediction** and asks the host, again and again until it answers |
+| on the host, in a client's player's own script | runs what that client asked for, and nothing it did not |
+
+**A refusal puts everything back**: components and their fields, names and parents, what was
+spawned and what was destroyed, as it was before the action, bodies' motion and what pushed them,
+gravity, the time scale, the mixer's levels, game variables, the script's `self`, its globals and
+the locals its functions share, timers, listeners, events not yet delivered, and the sounds it
+began. The reaction rows that answer what it said — `zigame.emit`, a variable it wrote — run in the
+action, on every machine, and are a part of it; what they ask the program for (another scene or
+level, a save, another match, the end of the game) a prediction leaves to the host. Refused by the
+handler itself, the game is bit for bit as if nobody had asked, but for this: bodies it made or broke have
+used up numbers of the physics engine, so the pieces of the next wall may lie otherwise in their last
+digits (in lockstep and rollback on every machine alike). Refused later by the host, only what
+the action did goes: a number by what it added, so a coin found meanwhile stays; anything else unless
+something has set it since. Whatever has the id of something the action made or was about by then is
+another thing, and is left alone.
+
+What stays: a save, a message and a change of scene that the handler itself asks for; a planet that was
+dug, a crowd's agents, a screen that was opened and a sound that was stopped, which no journal is
+kept of; some of what the script itself holds when that is over 4,096 values (the log says so) or its
+memory is full; and what scripts did after it: one that listened (`zigame.on`) for an event of the action hears
+of it in the tick after, and the script of a thing it made runs from then on. A burst of particles or a
+shake of the camera goes its way too: it is for the eye. Ask for all of these when `action_confirmed`
+comes (`action_refused` brings the `reason`; both carry `name`, `number`, `slot`, `target` and `player`).
+
+A script that holds much pays for it with each of its actions, for what it holds is written down first:
+4 µs on the client that asks when that is 30 values, 0.1 ms for 1,000 and 0.2 ms for 4,000, and half of
+that at the host (a release build on a hosted Linux machine). Keep a big table in a script of its own.
+
+Four rules make a handler right on both sides:
+
+- **Everything the action does is in the handler**, not after the call. After it is what only
+  this machine does.
+- **It checks everything itself**: the range, the price, the cooldown. The host runs the same
+  lines, and what a changed client claims is only a wish: a tick it names is never before the one
+  of its last action, nor more than half a second old.
+- **A cooldown counts in `action.tick`**, as above (`zigame.net.tick()` is the same count for a
+  bar that fills), and chance comes from `action.seed`. Both are the same number on both
+  machines, and the seed is another in the next match (alone it follows from the project's `seed`);
+  the time and `math.random` are not. A changed client can reckon a seed before it asks: a prize worth
+  cheating for is drawn with `math.random` where `action.predicted` is false.
+- **It sets, and does not turn round.** `zigame.net.act("lamp", lamp, { on = not self.on })` and a
+  handler that writes `action.data.on` come to the same on both machines; a handler that writes
+  `not self.on` does not once the host has refused the press before.
+
+**The engine's own go the same way with nothing to write.** On a client, its player's `Shooter`
+fires, its `Switch` (with the `Door`s behind it) turns and its `Collectible` is taken in the tick
+it happens there, once on the host, and in the snapshots for the others. A bullet a client fires
+ahead of the host hurts nobody: the hit is the host's. A game from 1.0.0 keeps what it did until you
+turn `clients_act_at_once` on (docs/PROJECT_FORMAT.md → "Behaviour"): the lever and the coin wait
+for the host's word, and a client's gun fires shots of its own beside the host's. Its host works all of
+them from the keys alone then, and refuses a client that asks for one by name. `act` works in it either way.
+
+**What a changed client gets out of it** is no more than a quick player does. The host decides four
+of a client's actions a tick, 32 at once after a pause, and the rest wait their turn; a gun fires at
+its rate, a lever is pulled once a press, a plate they can reach works twice a second at most. An
+action is about what that client was told of by then: for anything else, a thing kept from it ("Who is
+told") or the next one on its id, the answer is "its target is gone", as for an id nobody has. And
+what came late looks back no further than that client's ping explains ("Fair hits").
+
+**What your rules hand out in the middle of a match works too**: a gun a script adds, a lever it
+unlocks, a turret it seats somebody at. The host works them for a client's player from the keys
+that machine sends, and no action is needed. When both come, the host's rule and the action, it
+is done once (`done_once.zig`). A thing the two have otherwise, a gun your rule made faster say,
+goes by the host's: the action is refused ("the host has it otherwise"), and that machine shows
+no shots of its own with it before the two agree again.
+
+**Who hears of it.** A script on the client hears the engine's events about what is its own
+player's, their gun's `fire` for one. What the player did to something of the host's, a coin or
+a lever, only the host's scripts hear of, so a game's answer to it happens once. A script that
+wants to show something at once asks for it:
+
+```lua
+zigame.on("collect", function(event)
+  if event.predicted then self:set("Label", { text = "+1" }) end   -- on this player's own screen
+end, { predicted = true })
+```
+
+The host may still refuse: draw with it, don't count with it.
+
+**On the player's screen** two versions of a thing are one until all that the host sent up to its
+decision is in and drawn, half a second at least, and longer for a thing that is sent seldom (`rate`). A
+sent field is the host's value with the action's change on top. A thing the
+action moved, or a door it opened, is moved here and handed back when the snapshots say the
+same. A thing it made is kept when the host's own arrives (its description names the action and
+which of its entities it was), so there is never a second one. A thing it took away stays away,
+and comes back whole if the host has it still. So does what it broke here alone: when the same blow fell
+on another wall at the host, the one on this screen stands again.
+
+**What an action makes and changes is run by whoever runs the rest of it**, so nothing happens twice:
+
+- A thing the host tells of, a turret say, is the host's. On the acting player's machine its script
+  and behaviours run until the snapshots draw the host's in the same place, and then stop there
+  without an `on_destroy`: a few tenths of a second for what stands still. What keeps moving, a raft
+  or a thrown disc, is ahead of the snapshots all the time, so it goes its own way for five seconds
+  after the host's answer, and then slides back to where the host's is drawn, at 20 m/s by a metre in
+  the first frame. What makes and gives things (`Shooter`, `Spawner`, `SceneLoader`, `SaveTrigger`,
+  `Switch`, `Collectible`) runs at the host alone from the start.
+- What it gives a thing of the host's, or switches on there (a lever whose row enables a
+  script), works at the host alone.
+- What it makes under its own player, a gun in their hand, is that player's, and works as theirs.
+- What has no `Replicated` nobody is told of: each machine that ran the handler has its own, and runs
+  it whole. That is for what is seen; what makes things for the match needs a `Replicated` itself, or
+  this player has those things twice.
+
+**On the wire** (`actions.zig`, message 24) an action is its number, tick, name's hash, target
+and data: a dozen bytes for a plain one, eighteen for one of the engine's own, which also says how
+this machine has the gun or the lever set. A target is the host's id and which message told this client
+of it. It is sent for four ticks and then every fourth until the
+snapshot header says it was decided, at most 32 waiting; a refusal's reason comes with the
+answer, and so does how much of what comes and goes had been told by then, so that nothing the action took
+is back because that message is late. The host runs them in number order, each once, in the tick the client started it in;
+one that a loss delayed runs when it arrives, with `late` saying how long, and a lag-compensated
+query in it looks back that much further. `net_simulate` counts them on both ends: started,
+confirmed, refused, late, and `open` for any left without an answer.
+
+A client's world keeps what the authority rule takes off (behaviours, health, drivers) on a
+**shelf** (`shelf.zig`) and puts it back while a handler runs, so `target:get("Health")` works on
+both sides. A component the snapshots name in part (`Health.current`) has the scene's own values
+in the rest, and no reactions: what follows from a death is the host's. (With `clients_act_at_once`
+off the rest is the component's defaults, as in 1.0.0.)
+
+### Cues
+
+What is only seen and heard — the sparks of a hit, the glow of a heal, a swing, a slam — is
+**never sent as state**. It is a **cue**: a message of a few bytes that says which one, where and
+with what seed, and every machine makes the rest itself. `cues/<name>.cue.json` says what one
+is made of (every field: docs/PROJECT_FORMAT.md → "Cues"):
+
+```json
+{ "effect": "prefabs/sparks.json", "life": 0.5,
+  "sound": "assets/hit.wav", "pitch_spread": 0.1,
+  "animation": "Flinch", "layer": "Upper" }
+```
+
+| to play one | |
+| --- | --- |
+| Lua | `zigame.cue("hit", crate)`, `zigame.cue("boom", { at = {x, y, z}, normal = …, seed = …, scale = 2, to = 3 })` |
+| a reaction row | `{"on":"hit","do":"cue","target":"hit"}` — about this entity, or `"value":"other"` |
+| the agent | the `play_cue` tool, in the running game |
+
+The name is a cue's, or the path of a sound or a prefab for one that is only that. A cue changes
+nothing a rule reads: of the prefab only what is seen and heard is kept (no body, no script, no
+rule, no camera), it is gone after `life` seconds, an effect has 64 entities at most, and all of
+them together 256. Whoever wants to know that one was played listens: `zigame.on("cue", function(cue) … end)`
+has its name, place and seed.
+
+| where | what a cue does |
+| --- | --- |
+| offline, in lockstep, in rollback | is played at once: every machine runs the whole game |
+| on the host of a state-sync match | is played there, and sent to every client that should see it |
+| on a client, by its own player's script or action | is played at once, and not again when the host's copy comes |
+
+- **When.** A client plays the host's cue when what it draws has come to that moment, so the
+  sparks fly as the blade lands and not a tenth of a second before. About its own player, or
+  something it moves itself, it is played on arrival.
+- **Who.** With a `range` in the file, every player whose character is that near; else whoever is
+  told of the entity it is about ("Who is told"), or, for a part of something, of the thing it is a
+  part of; at a place, everyone, or everyone within the project's own distance (`net.relevance`);
+  with `to`, that one player. It is settled in the moment it is played: what is hidden from a player
+  then is not heard by them, nor is where it was, and only a `range` carries round a corner. One
+  about something every player may know of and no client has, a thing without a `Replicated`, is
+  played at its place. One about nobody and at no place, a screen's button, is heard on the machine
+  it was pressed on and told to nobody.
+- **`to` is for state sync.** In lockstep and in rollback every machine runs the whole game from the
+  same inputs, so every machine plays every cue, one `to` somebody else as well. What only one
+  player should see or hear there, that player's machine asks for: `if zigame.net.local_slot() == 3
+  then …`, in what changes no rule.
+- **The dice.** A particle's seed and a sound's pitch follow from the cue's seed, and the seed from
+  the tick, the name and the entity (or from the action), so every screen shows the same burst
+  and only a seed the script chose itself is sent.
+- **A refused action takes its cues back**: the effect goes, the sound stops, and what the host
+  refused is sent to nobody.
+- **A cue is a moment.** One that began before a player joined is not shown to them; what lasts (a
+  door that is open, a burning house) is state.
+
+**On the wire** (`cues.zig`, messages 25 and 26) a cue is three bytes about an entity and nine at
+a place. Each client is sent it three times, unreliably, beside its snapshots, at most 320 bytes
+with one; what a client had least often goes first, and of that the newest. So some thirty cues at
+a place go out with one snapshot, and a burst of four hundred in one tick within half a second.
+After that a cue is over: one that found no room by then is never played there, the log says so
+once, and `dropped` counts it. A name is told once, reliably, and is a number after that; a match
+has room for 1,024 different ones. With one packet in
+twenty lost and 75 ms ± 25 each way, 1,677 cues to two clients all came, each once, 0.4 ticks
+after their moment on average (`client_cues_tests.zig`). Sparks that are a cue cost a client
+45 bytes, all three copies and the headers told; as a `Replicated` entity the same sparks cost it 63, and are
+in the host's world and its digest for as long as they are seen.
+`net_simulate` and `net_status` count them: played by the host, shown by the clients, matched (a
+client had played it already), late, dropped.
 
 ### "Bit-identical", precisely
 
@@ -651,17 +1079,15 @@ clients and twelve bots, each with a crate, on a 4 × 4 square 12 m apart, every
 host's replay equal at every tick, no client correction over 10 cm, each client's bytes a
 second under a pinned 3,600 with relevance on, and on average under three quarters of the
 same match with it off. One simulated minute in `test:all`, thirty under `ZIGAME_NET_LONG=1`.
-It runs at `@min(16, session.max_peers)` players. Measured, one minute at sixteen (43.6 s of
-wall time in a debug build):
+It runs at `@min(16, session.max_peers)` players. Measured, one minute at sixteen:
 
 ```
-net simulate: state_sync, 5 peers, 3600 ticks (60.0 s simulated) in 43633 ms: in sync
   host replay: a fresh Session given the host's frames agreed at all 3600 ticks
   host relevance: a client has 6 replicated entities on average (at most 7); 146 left a client's relevance, 40 came back
-  client slot 2: 2494 bytes/s from the host, 1715 snapshots (1715 checked, 0 differed), corrections 1692 (max 0.99 cm, mean 0.06 cm)
-  client slot 5: 2457 bytes/s from the host, 1697 snapshots (1697 checked, 0 differed), corrections 1677 (max 0.13 cm, mean 0.05 cm)
-gate 28: 16 players; a client receives at most 2494 bytes/s with relevance, 2357 on average
-gate 28: without relevance a client receives at most 6158 bytes/s, 6142 on average (161 % more)
+  client slot 2: 2372 bytes/s from the host, 1733 snapshots (1733 checked, 0 differed), corrections 1707 (max 0.70 cm, mean 0.06 cm)
+  client slot 5: 2353 bytes/s from the host, 1723 snapshots (1723 checked, 0 differed), corrections 1706 (max 0.13 cm, mean 0.05 cm)
+gate 28: 16 players; a client receives at most 2372 bytes/s with relevance, 2266 on average
+gate 28: without relevance a client receives at most 6170 bytes/s, 6161 on average (172 % more)
 ```
 
 Thirty minutes at sixteen (`ZIGAME_NET_LONG=1`, 1,350 s of wall time): 108,000 ticks, the
@@ -675,6 +1101,44 @@ snapshot's: every client loaded the whole scene. Lag compensation's tests run th
 harness at 150 ms / 20 ms / 2 %: a client fires the moment its drawn target crosses its
 sights, and the host counts 11 of 11 shots as hits with a 500 ms cap, none with 100 ms
 (the client's view lag is about 480 ms) and none without rewinding.
+
+## What `zigame check` says
+
+What a host forgets to tell plays well on its own screen, so nobody sees it there. `zigame check` reads
+the scenes, prefabs, screens and scripts of a game played by state sync (a start scene with a
+`Replicated` in it, or any scene of its own that has one) and names, each as a warning with its file:
+
+| what was forgotten | what it finds |
+| --- | --- |
+| a field that changes and isn't sent | numbers a pick-up, a row or a script changes, in a `Variables` nobody is told of, or only who stands near it; a player, a `Door`, a `Mover` or what a script moves, a coin or a crate that breaks, with no `Replicated`; a field a script writes on its own entity that `fields` leaves out; a HUD bar that shows one; a misspelt name in `fields` |
+| what only the host has | bullets, copies and prefabs a `Shooter`, a `Spawner` or a script makes from a thing with no `Replicated`; a sound or a text of the host's own rows (a `cue` is played everywhere); controls its rows turn on for a player whose `fields` lack `InputContext` |
+| a rule that runs on a client | a player's script that counts, makes a prefab the host tells of, or writes or takes away a thing it does, outside `zigame.net.is_host()` and outside an action; a button's row that writes a number; a `Mover` named in `fields` with no `Transform` beside it, which every client then runs by its own clock (39 cm off at 75 ms). In a game that has `clients_act_at_once` off, also one with its `Transform`, and a `Hitbox` with its `Damage`, which strikes there too |
+| a script that trusts a client's number | `action.data.damage`, or what a `net_message` says, used with nothing to hold it (`math.min`, a comparison, a table of the script's own); an action's `target` the handler never looks at |
+
+```
+scripts/player.lua:7: warning: writes coins on the player's own machine too, where the host's number comes over it: do it under zigame.net.is_host(), or start it with zigame.net.act (docs/NETWORKING.md, Predicted actions)
+scenes/main.json: warning: the host moves what it tells nobody of: Gate (Door), Lift (Mover). On a client they stand still: add a Replicated
+```
+
+It also names an `audience` nobody belongs to, a `Room` that opens to none, a cue that is not
+there, and a `FloatingOrigin` ("What is not here yet"). It hints at `fair_hits` when players strike at others
+without it, and at a model from a file that is told only when seen and has no body to say how big it is
+(everybody is told of that one).
+
+A script is read, not run, so it is named only for what can be known from its words:
+
+- **A lockstep or rollback game is not asked**: every machine runs all of it. It is one when its
+  `project.json` sets a `net.tick_rate`, or when each script and row that opens the game to others
+  (`zigame.net.host`, `host_game`) names `lockstep` or `rollback`, and not `state_sync` beside it.
+- **A thing is what the script looked for**: `zigame.world.find("Gate")`, `find_by_tag("coin")`, and the names it
+  gives them (`self.gate`). Of anything else (a camera, a label of the person's own screen, what an event
+  brought) nothing is said, nor of a component the host sends nobody.
+- **A script that asks whose machine it is on knows what it does there**: what stands under a question about
+  `zigame.net.local_slot()` is left alone, and so is what stands under a name given such an answer or a
+  function of the script's own that asks.
+- **Numbers told by `net_message` count as told** when a player's script hears that message and writes them.
+- A number held to its range in another file is named all the same, and what a script pieces together is
+  not seen. A line that is meant says so, with `-- net-ok` at its end or alone on the line above.
 
 ## Verifying netcode: the simulated network in the harness
 
@@ -694,7 +1158,7 @@ net simulate: rollback, 2 peers, 3600 ticks (60.0 s simulated) in 6165 ms: in sy
 
 `in_sync` means no peer found a desync, every peer reached the last tick, and every final
 digest is the same. A desync names its tick; then look for a Lua value the save could not
-carry (the `warnings` count), a scene with physics, or something reading the clock. `net_simulate`
+carry (the `warnings` count) or something reading the clock. `net_simulate`
 caps `latency_ms` at 2,000 ms, aborts cleanly on `.peer_left`, threads `Session.trusted` (with
 native code off in scratch sessions), and runs inside a scratch scope (`beginScratch`). The same
 seed is the same run on every machine, so a report reproduces. `--json` (and the tool)
@@ -777,6 +1241,83 @@ lags one), most of them one run.
 `tests/fuzz/net_packet/` seeds move with it in the same commit; both bandwidth tests' ceilings
 may only come down.
 
+## The arena: a small game to copy
+
+`src/net/arena/` is a whole networked game in a few plain files: two doors with levers, coins,
+barrels, crates, a gun, a blast and a heal, for four players. What this page describes is in it,
+each part where a game needs it:
+
+| what | how it is made | what goes over the wire |
+| --- | --- | --- |
+| a player | a `CharacterBody` that `player.lua` moves by its own keys | the keys up; where it stands and its health down |
+| the gun | a `Shooter`, whose `fire` rows count the shot and play a cue | the action `@shoot`; a bullet once, when it is born: every machine flies its own |
+| levers and doors | a `Switch` and a `Door` of one `link` | the action `@use`; one value, and the door while it moves |
+| coins | a `Collectible` that adds to a number of `Game` | the action `@collect`; that the coin is gone, and the number |
+| barrels | `Health` with a `death` row that plays a cue | their health |
+| crates | a dynamic `RigidBody` | where one is while it moves, fifteen times a second |
+| the skills | two handlers in `player.lua`: what each costs, whom it meets, what it does | an action each, with whom it is for |
+| all that is only seen | six files in `cues/` | a cue: which one, where, its seed |
+| the rules | `game.lua`, which runs on the host alone | the numbers it changes |
+
+```json
+"Player 1":    { "CharacterBody": { "layer": "players" }, "PlayerSlot": { "slot": 1 },
+                 "Health": { "invulnerable": 0, "destroy_on_death": false },
+                 "Shooter": { "prefab_path": "prefabs/bullet.json", "rate": 4, "muzzle": [0, 0.2, -0.7],
+                   "reactions": [{ "on": "fire", "do": "add_to_variable", "target": "shots1", "value": "1" },
+                                 { "on": "fire", "do": "cue", "target": "flash" }] },
+                 "Script": { "path": "scripts/player.lua" },
+                 "Replicated": { "fields": "Transform,Health.current" } }
+"North Lever": { "Switch": { "link": "north", "trigger": "interact" }, "Replicated": { "fields": "Switch.state" } }
+"North Door":  { "RigidBody": { "motion": "kinematic" }, "Collider": { "size": [0.1, 1.5, 1] },
+                 "Door": { "link": "north", "move": [0, 3.1, 0], "speed": 4 }, "Replicated": {} }
+"Crate 1":     { "RigidBody": { "mass": 8 }, "Collider": { "size": [0.4, 0.4, 0.4] }, "Replicated": { "rate": 15 } }
+"Game":        { "Script": { "path": "scripts/game.lua" }, "Variables": { "vars": [{ "name": "coins" }] },
+                 "Replicated": { "fields": "Variables", "always": true } }
+```
+
+A skill, whole. Both machines run these lines, so what it costs is asked on both:
+
+```lua
+local BLAST = { cost = 25, wait = 90, reach = 3, damage = 40 }
+
+local function pay(self, action, skill)               -- why not, or nil when it is paid
+  if self:get("Health").current <= 0 then return "down" end
+  if action.tick < self.ready then return "not ready" end
+  if zigame.vars.get(self.mana) < skill.cost then return "no mana" end
+  self.ready = action.tick + skill.wait
+  zigame.vars.add(self.mana, -skill.cost)
+end
+
+zigame.net.on_action("blast", function(action)        -- in on_start
+  local why = pay(self, action, BLAST)
+  if why then return false, why end
+  zigame.cue("blast")
+  local at = self:get("Transform").position
+  for _, hit in ipairs(zigame.physics.overlap_sphere(at, BLAST.reach, { ignore = self.id, as_seen_by = self.slot })) do
+    local health = hit:get("Health")
+    if health then hit:set("Health", { current = math.max(0, health.current - BLAST.damage) }) end
+  end
+end)
+
+if keys.pressed("blast") then zigame.net.act("blast") end   -- in on_update
+```
+
+**What holds it** (`net/arena_tests.zig`): four bots play it on four machines at 150 ms ± 20 each way
+with one packet in twenty lost, a simulated minute in every run and ten under `ZIGAME_NET_LONG=1`.
+**Nothing a player does is counted twice or lost**: each action is decided once and answered the same
+on both ends, none is left open, and the shots, coins, pulls, blasts and heals the game counted are
+the ones that happened in the host's world. With the keys let go every client shows the host's world, and
+the host's frames replay its digest at every tick. Ten minutes of it, beside the same arena as
+1.0 had to make it (skills run by the host when the keys arrive, flashes as replicated things with a
+`Lifetime`, all of it thirty times a second):
+
+| ten minutes, four players | as 1.0 had to make it | with actions, cues and rates |
+| --- | --- | --- |
+| the host sends each client | 15,790 bytes/s | 10,270 bytes/s |
+| the host sends in all | 49,780 bytes/s | 32,400 bytes/s |
+| what a player does shows on their own screen | half a second later | in the tick of the key |
+| what the three clients started | | 4,863 actions: 4,860 done, 3 refused, none twice, none lost |
+
 ## Playing over the network: the doors
 
 | Door | What |
@@ -785,6 +1326,8 @@ may only come down.
 | `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one, by the host's address and its port (one without a port is refused) — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
 | `zigame serve <dir> [--port N] [--bind ADDR] [--max-players N] [--seconds N]` | a dedicated server: state sync with no player of its own, headless, up to 16 joiners who come and go ("A dedicated server", below). The person's command: it opens a socket |
 | `net_status` (tool), `/net_status` | the live match: role, model (empty on a joiner until the host's welcome names it), address (and `ws_address`, the `ws://` address a page joins, on a host with `--ws-port`; empty otherwise), players with their round trips and `transport` (`udp`, `ws`, or `sim` in the harness), the tick, the delay, rollbacks / re-simulated ticks or stalls, bytes each way, a desync tick, and the last thing that happened; in state sync a client's corrections (max, mean cm) and interpolation delay and the snapshots sent or received; `NotSupported` with none |
+| `who_is_told` (tool), `zigame net told <dir>`, `/who_is_told [player]` | state sync: which player the host's rules tell of which `Replicated` thing in the open scene, and why not of the rest ("Who is told", above) |
+| `judged_shots` (tool), `/judged_shots [player]`; `--shots N` of `zigame net simulate` | state sync with `net.fair_hits`, on the host: its players' last blows, where each saw its target and where that stood, and why one did not count ("Fair hits", above) |
 | the **network pill** in the preview's status strip (tag `net-pill`) | `net: 2/2 · 306 ms · 12 rb` while a match is live on the editor's session (`waiting 1/2` before it starts, red once a peer left); a state-sync client shows its largest correction (`· 2.1 cm`), the host its clients' late inputs (`· 0 late`) |
 | `net_simulate` (tool), `zigame net simulate`, `/net_simulate` | the harness above; `--model state_sync [--players N] [--host-idle]` adds per client the bytes a second from the host, corrections, the interpolation delay, frames carried forward, the largest pop, the props it predicted, and the two replay checks |
 
@@ -792,10 +1335,13 @@ A live match is `net/live.zig` on the Session (`Session.net_live`, `netHost` / `
 `netLeave`): while one is on, `Session.advance` runs the frames through it — the match's
 ticks at the peers' pace, never this clock's alone — and both standalone loops defer to it.
 The log gets a line every five seconds of ticks (`net: tick 300 digest … (N rollbacks, N
-stalls, rtt N ms, N bytes/s sent)`), logged right after the step that reaches the multiple of
-300 — never after a frame that ran past it — so two terminals side by side show the same digest
-at the same tick. A
+stalls, rtt N ms, N bytes/s sent)`), for the state at a whole multiple of 300 and at no other
+tick, so two terminals side by side show the same digest at the same tick. In rollback it comes a
+few ticks later, once every player's keys up to that tick are in: a guess is never in it. A
 peer leaving, a lost host or a refused join ends the ticking and says why; the window stays.
+Stop in the editor leaves the match, so nothing that still arrives reaches the scene you edit. A level
+the game loads (`replace`) stops play there as it does without a match, and the others wait until you
+press Play.
 A join nothing answers for ten seconds says so too (`live.no_answer_ms`): a host refuses another
 game's packets without a word, and a firewall looks the same, so the line names both.
 Hosting and joining are never MCP tools on their own: an agent verifies with `net_simulate`
@@ -917,6 +1463,49 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
   sync models, with host star-relay (stamping the true sender slot so clients cannot spoof
   `from_slot`). Scripts receive them via `zigame.on("net_message", function(msg) ... end)` with
   `{ from_slot, peer, topic, data }`.
+- **The next level.** In lockstep and rollback every machine runs the game's rules, so a scene they
+  load is loaded on all of them in the same tick. In state sync the host alone runs them: a client is
+  told of what is `Replicated` in the next level and stays between the walls of the last one until it
+  loads the scene too. So the host says which level it is in, when it begins and once a second,
+  for those who join later in the match's first scene:
+
+  ```lua
+  -- the game's rules, on an entity of every level
+  function on_start(self)
+    if not zigame.net.is_host() then return end
+    local function tell() zigame.net.broadcast("level", zigame.scene.loaded()[1]) end
+    tell()
+    zigame.every(1, tell)
+  end
+  -- ... and where a level ends: zigame.scene.load("scenes/two.json")
+
+  -- each player's entity: its script runs on that player's own machine
+  function on_start(self)
+    if self:get("PlayerSlot").slot ~= zigame.net.local_slot() then return end
+    zigame.on("net_message", function(message)
+      if message.topic ~= "level" or message.from_slot ~= 1 then return end
+      if message.data ~= zigame.scene.loaded()[1] then zigame.scene.load(message.data) end
+    end)
+  end
+  ```
+
+  Slot 1 is the host's (a dedicated server's messages come from slot 0), so no other player can send
+  everybody elsewhere.
+  - Whoever loads the scene has the host's world of it from then on, as one who joined late has: what is
+    `Replicated` there is the host's to run and is there once, whoever was first. A client that is
+    there before its host is told of nothing until the host is there too.
+  - **What is not `Replicated` runs at the host alone** in every scene, loaded or added, as in the
+    first: the level's own scripts, a spawner, a goal. What is under a player's own `PlayerSlot` runs
+    on that player's machine too. A game from 1.0.0 keeps what it did: in a scene that came after the
+    first every machine runs it, so a spawner there makes its things once for each player, until you
+    turn `host_runs_every_scene` on (docs/PROJECT_FORMAT.md → "Behaviour"). Until then, begin what
+    the host decides with `zigame.net.is_host()`, as above, or make it `Replicated`.
+  - So a player's game that goes to a scene of its own, its title or its menu, **leaves the match
+    first**: `zigame.net.leave()`, then `zigame.scene.load`, in the same tick if you like. While the
+    match is on, the scripts of that scene don't run there.
+  - A scene that is **added** (`"additive"`, `"swap"`) with `Replicated` things in it is the host's to
+    add: the clients are told of those, and one that adds it too has them twice. Walls and the like,
+    which are not `Replicated`, go in a scene that every machine adds.
 - **In-game lobby reactions:** UI buttons and reaction rows support `host_game` (target = port,
   value = `"model,players"`; the players are the cap, so a row's host admits no one after the start), `join_game` (target = `"host:port"`, value = a model, or empty for the host's), and `leave_game`.
   Local UI/menu presses stay responsive on networked clients via local input routing even while
@@ -1014,6 +1603,26 @@ out of sync.
 act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
 row is `load_scene` or `set_field` puts the match out of sync.
 
+⚠ **In a rollback match the screens do not go back with the world.** A screen the game showed in a tick
+that is taken back stays up, one it took down stays away, and a widget keeps the words a script gave it.
+When such a screen stops the world or takes the keys, it does that at other ticks on one machine than on
+the other, and the match is out of sync. So in rollback give a screen the game shows
+`"pauses_world": false` and `"captures_input": false`, keep in the script what it stands for, which does
+go back, and say in every tick whether it is up and what it reads (or bind its words to a variable):
+
+```lua
+function on_update(self, dt)
+  if self.state.over then          -- the round is over: nothing moves
+    zigame.ui.show("result")
+    return
+  end
+  zigame.ui.hide("result")
+  -- the round goes on
+end
+```
+
+A menu that a person opens needs none of this: it stops nobody else.
+
 ## Procedural worlds over the network
 
 A `Planet`'s world is its seed plus an ordered edit log (docs/PROCGEN.md), so it rides the
@@ -1042,7 +1651,8 @@ at 30 Hz (`net.tick_rate`, as its crowd steps), and four players average about 3
 ("Bandwidth" above). Its title and
 its HUD neither pause nor capture input: the game shows them, so they would stop everybody. The menu
 on Esc is its player's own ("A menu in a match" above).
-Rollback refuses it (its walls are colliders); a crowd's rows are in no rollback save yet.
+Rollback plays it as well, with the units' rows in every save (0.9 MB a save after a minute): right
+for a crowd of hundreds or a few thousand, while a swarm stays a lockstep game.
 
 ## A dedicated server
 
@@ -1086,14 +1696,22 @@ stops.
     them. The server then keeps a copy of each slot's entities (`server.Slots`, component
     JSON) and clears every slot, since nobody holds one yet.
   - A joiner's slot gets its copy spawned after the next tick, and the clients hear of it as
-    they hear of any spawn.
+    they hear of any spawn. What named another thing of the copy names the new one: a joint, the
+    part it holds.
+  - A `PlayerSlot` entity with no `Replicated` that has something with one under it (a ragdoll's root,
+    a script over its parts) gets a `Replicated` as the match begins, on the server and on every client:
+    its place, told to whoever is told of one of the parts (`audience: parts`). Without it the clients would
+    keep the scene's, and the parts made anew would be under nothing. Who is told of a part is what it is
+    when a person hosts.
   - A leaver's entities go at once.
+  - In another scene ("The next level" above) the copies are taken anew, and the slots that nobody
+    holds are cleared there too: who takes one later gets the body that level gives it.
   - A game that makes its own player entities keeps them: a slot already holding one is not
     filled.
 - **Late joiners**, which here means every joiner.
-  - The host sends a newcomer a despawn for each scene entity destroyed since the start
-    (`Host.initial_gone`, sent before any spawn), so an id the world handed out again arrives
-    as the new entity.
+  - The host tells a newcomer first which of the scene's entities are gone since the start
+    (`SceneRecord.gone`), however many, so an id the world handed out again arrives as the
+    new entity; then of everything that appeared since, the nearest first.
   - A client whose tick is behind the snapshots it reads moves its clock once
     (`Driver.keepClientAhead`). It jumps to the newest snapshot's tick, plus the round trip and
     the host's input buffer, so its frames land before the host's tick reaches them however
@@ -1200,24 +1818,25 @@ image):
 - WebRTC data channels for a page (unordered, so a lost datagram does not hold up the next);
   `wss://` on the native listener itself (today a TLS proxy in front of it); a page hosting a
   match (a browser cannot listen);
-- Jolt's and Box2D's state in a rollback save (`physics/state.zig` saves and restores it
-  ; the rollback save does not use it yet, so rollback still refuses a
-  physics scene — state sync is the physics model);
+- a rollback match on ground that streams around the camera (a `Planet` or a `TerrainVolume` that
+  bodies stand on): it is refused, state sync runs it;
+- a `FloatingOrigin` in state sync: the host and each client move their own and tell nobody, so
+  far from zero a client sees the host's things whole cells from where they are. Turn its `enabled`
+  off there. In lockstep and rollback it moves in the same tick on every machine;
 - the channel header is 24 bytes (and each message's 4) on every packet: half of rollback's
   3.6 KB/s a peer is headers, sixty packets a second a link — a shorter header once a link is
   established is the next saving, for both models;
 - prediction of other players: a state-sync client draws them in the past, so a bump
   between two players arrives as a correction (server-authoritative prediction of the
   whole world, Track A's fourth model, is later); `Replicated` fields in the property grid
-  beyond the component's own five; the `net_status` numbers as a graph in the editor;
+  beyond the component's own; the `net_status` numbers as a graph in the editor;
 - a smooth start on a dedicated server: a joiner's own body is the server's copy as it was
   when its spawn left, so the joiner's first correction is how far the body went on the
   server meanwhile (the client's lead and the spawn's trip: tens of cm for a body that
   walked), smoothed in like any other, and one mostly up or down on a body that lands
   meanwhile can keep it bobbing a few cm for a second and more;
-- relevance by line of sight, by rooms or by team (it is a radius today), and a
-  project-wide default radius (it is set per entity or prefab); non-replicated children of a
-  relevance-limited entity coming back with it;
-- lag compensation for shapes other than boxes, spheres and capsules, for `sphere_cast`,
-  `overlap_box` and `raycast_all`, and for things that are not players (a thrown crate is
-  tested where the host has it).
+- an action that shoves a body farther than `prediction_radius` from its player: the shove shows
+  when the host's word arrives (a nearer one shows at once), and a handler's `zigame.spawn`
+  coroutine is not taken back with the rest;
+- the past of a mesh, convex or plane collider: a query meets it where it is, fair hits or not
+  (a behaviour's box asks only where the thing stood, so it meets those too).

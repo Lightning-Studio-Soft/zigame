@@ -216,8 +216,7 @@ fn drivePose(owner: *JoltWorld, record: *Record) void {
 
 fn balance(owner: *JoltWorld, record: *Record, dt: f32) void {
     const tuning = record.tuning;
-    const pelvis = owner.bodies.getPtr(record.pelvis) orelse return;
-    const body_interface = owner.system.getBodyInterfaceMut();
+    if (!owner.bodies.contains(record.pelvis)) return;
     // Over the feet, `standing` metres up.
     var feet = math.vec3_zero;
     var feet_count: f32 = 0;
@@ -232,16 +231,20 @@ fn balance(owner: *JoltWorld, record: *Record, dt: f32) void {
     const target = math.vec3(feet[0], feet[1] + record.standing, feet[2]);
     record.target = target;
 
-    const at = pelvis.body.getPosition();
-    const position = math.vec3(@floatCast(at[0]), @floatCast(at[1]), @floatCast(at[2]));
-    const velocity_raw = pelvis.body.getLinearVelocity();
-    const velocity = math.vec3(velocity_raw[0], velocity_raw[1], velocity_raw[2]);
-    const gravity = @sqrt(owner.gravity[0] * owner.gravity[0] + owner.gravity[1] * owner.gravity[1] + owner.gravity[2] * owner.gravity[2]);
-    const force = active.hoverForce(record.total_mass, position, velocity, target, gravity, tuning.balance, active.default_gains);
-    body_interface.activate(pelvis.id);
-    pelvis.body.addForce(.{ force[0], force[1], force[2] });
-    uprightOne(owner, pelvis, tuning.balance, dt);
-    if (owner.bodies.getPtr(record.chest)) |chest| uprightOne(owner, chest, tuning.balance, dt);
+    // A pelvis made static or kinematic hangs where it is and takes no push;
+    // the chest over it is held up all the same.
+    if (owner.dynamicRecord(record.pelvis)) |pelvis| {
+        const at = pelvis.body.getPosition();
+        const position = math.vec3(@floatCast(at[0]), @floatCast(at[1]), @floatCast(at[2]));
+        const velocity_raw = pelvis.body.getLinearVelocity();
+        const velocity = math.vec3(velocity_raw[0], velocity_raw[1], velocity_raw[2]);
+        const gravity = @sqrt(owner.gravity[0] * owner.gravity[0] + owner.gravity[1] * owner.gravity[1] + owner.gravity[2] * owner.gravity[2]);
+        const force = active.hoverForce(record.total_mass, position, velocity, target, gravity, tuning.balance, active.default_gains);
+        owner.system.getBodyInterfaceMut().activate(pelvis.id);
+        pelvis.body.addForce(.{ force[0], force[1], force[2] });
+        uprightOne(owner, pelvis, tuning.balance, dt);
+    }
+    if (owner.dynamicRecord(record.chest)) |chest| uprightOne(owner, chest, tuning.balance, dt);
 }
 
 fn uprightOne(owner: *JoltWorld, record: *jolt_world.BodyRecord, balance_gain: f32, dt: f32) void {
@@ -288,7 +291,7 @@ const buckle_speed: f32 = 0.15;
 /// stopped shaking it — the Phase 26 live check's fix), so the moment it goes
 /// limp the chest is tipped forward, the way the doll faces.
 fn buckle(owner: *JoltWorld, record: *Record) void {
-    const chest = owner.bodies.getPtr(record.chest) orelse owner.bodies.getPtr(record.pelvis) orelse return;
+    const chest = owner.dynamicRecord(record.chest) orelse owner.dynamicRecord(record.pelvis) orelse return;
     const turn = chest.body.getRotation();
     const facing = math.rotate(.{ turn[0], turn[1], turn[2], turn[3] }, math.vec3(0, 0, -1));
     const flat = @sqrt(facing[0] * facing[0] + facing[2] * facing[2]);

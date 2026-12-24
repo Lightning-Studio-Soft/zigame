@@ -67,6 +67,7 @@ const Fixture = struct {
 const kinds = [_][]const u8{
     "scenes/deep.json",
     "prefabs/deep.json",
+    "cues/deep.cue.json",
     "ui/deep.json",
     "prompts.json",
     "strings.json",

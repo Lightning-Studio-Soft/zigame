@@ -321,6 +321,7 @@ space, so its entity moving back moves its whole world and rebuilds nothing. The
 bodies follow (`procgen_ops.recentreOrigin`): a dynamic body's position is the engine's own,
 so the physics world is made again from the shifted `Transform`s — every dynamic body keeps
 its speed — and the chunks' static bodies are added again where the planet now stands.
+Garments, a cue's effects and the sounds that are playing follow too: nobody sees or hears a shift.
 
 **The digest and the network.** The origin is integers in a component, so it is part of the
 state digest, restored by Stop and saved in a replay. It is not hidden from the digest; it is
@@ -329,7 +330,8 @@ focus is an entity the simulation moves) at one fixed point of the tick, so ever
 re-centres on the same tick by the same cells, and `floating_origin_tests.zig` walks two
 worlds the same way to the same origin and the same bits. What it cannot do is follow two
 players at once: a networked game keeps ONE origin, the focus's, and a player 6,000 km from
-it is imprecise — per-player origins are the server-authoritative model's.
+it is imprecise — per-player origins are the server-authoritative model's. In **state sync** the
+machines do not run the same simulation, so each would move its own: turn `enabled` off there.
 
 **Measured** (the gate, `floating_origin.jitterProbe`): a planet and a camera 6,000 km out,
 the camera walking 200 steps of 1 mm, each vertex put through the renderer's own `f32` path

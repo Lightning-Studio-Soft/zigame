@@ -71,6 +71,9 @@ pub const Projectile = struct {
     owner: Entity = sparse_set.null_entity,
     /// Runtime only: it has landed and is waiting to be removed.
     spent: bool = false,
+    /// Runtime only: the picture of a shot another machine decides (the own
+    /// shot of a player who is not the host): it lands, and hurts nobody.
+    pictured: bool = false,
 
     /// The tag this hits ("" = anything with a Health).
     pub fn getHitTag(self: *const Projectile) []const u8 {
@@ -142,10 +145,23 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
 
         const box = volume.boxOf(ctx.world, entity, math.vec3_zero, math.splat3(settings.radius)) orelse continue;
         var victims: [max_hits]Entity = undefined;
-        const count = volume.gather(ctx.world, box, settings.getHitTag(), entity, &victims);
+        const count = ctx.meet(&.{
+            .entity = entity,
+            .striker = settings.owner,
+            .box = box,
+            .tag = settings.getHitTag(),
+            .from = firedFrom(&settings, box.centre, dt),
+            .flies = true,
+        }, &victims);
         var landed = false;
         for (victims[0..count]) |victim| {
             if (victim == settings.owner) continue;
+            if (settings.pictured) {
+                if (!landsOn(ctx, victim)) continue;
+                reactions.showFor(ctx, &.{ .kind = .hit, .source = entity, .other = victim, .number = settings.damage });
+                landed = true;
+                continue;
+            }
             if (ctx.world.getComponent(victim, health_mod.Health) == null) continue;
             if (!health_mod.applyDamage(ctx, victim, entity, settings.damage)) continue;
             // The victim's `hit` came from `applyDamage`; this one is the
@@ -158,6 +174,21 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
         const projectile = ctx.world.getComponentMut(entity, Projectile) orelse continue;
         if (projectile.destroy_on_hit) projectile.spent = true;
     }
+}
+
+/// Where a shot that is at `at` now set out: back along its velocity, without
+/// what gravity has put into it since.
+fn firedFrom(shot: *const Projectile, at: math.Vec, dt: f32) math.Vec {
+    var from = at - shot.velocity * math.splat(shot.age);
+    if (shot.gravity) from[1] -= gravity_acceleration * shot.age * (shot.age - dt) / 2;
+    return from;
+}
+
+/// Whether a pictured shot ends at `victim`: what `applyDamage` would answer.
+fn landsOn(ctx: *const reactions.Context, victim: Entity) bool {
+    if (ctx.world.getComponent(victim, health_mod.Health)) |health| return health.vulnerable();
+    const hook = ctx.actions orelse return false;
+    return hook.lands(hook.ctx, victim);
 }
 
 /// Remove what has landed or timed out, after its rows have run.

@@ -823,6 +823,7 @@ pub fn runNet(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
                 .loss_percent = invocation.loss_percent orelse defaults.loss_percent,
                 .seconds = invocation.seconds orelse defaults.seconds,
                 .seed = invocation.seed orelse defaults.seed,
+                .shots = invocation.shots orelse defaults.shots,
             };
             try out.flush();
             const result = session.ops().netSimulate(arena, request) catch |err| return describeOpsError(err, out);
@@ -832,6 +833,28 @@ pub fn runNet(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
                 try out.writeAll(result.report_text);
             }
             return if (result.in_sync) exit_ok else exit_failure;
+        },
+        .told => {
+            const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
+            defer session.deinit();
+            if (invocation.seconds) |seconds| {
+                try session.ops().setPlayState(.playing);
+                _ = try standalone.runSession(session, .{
+                    .allocator = init.gpa,
+                    .io = init.io,
+                    .project_dir = session.project.root,
+                    .headless = true,
+                    .seconds = seconds,
+                });
+            }
+            const defaults: api.WhoIsToldRequest = .{};
+            const text = session.ops().whoIsTold(arena, .{
+                .player = invocation.player orelse defaults.player,
+                .entity = invocation.entity,
+                .max = invocation.max orelse defaults.max,
+            }) catch |err| return describeOpsError(err, out);
+            try out.writeAll(text);
+            return exit_ok;
         },
         .host, .join => {
             const session = (try openSceneWith(init, invocation.dir.?, out, audibleOptions(invocation))) orelse return exit_failure;

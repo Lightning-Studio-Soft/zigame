@@ -36,6 +36,9 @@ const render_check = @import("render_check.zig");
 const skin_check = @import("skin_check.zig");
 const layer_check = @import("layer_check.zig");
 const states_check = @import("states_check.zig");
+const cue_check = @import("cue_check.zig");
+const net_check = @import("net_check.zig");
+const cue_file = @import("../cues/cue_file.zig");
 const limb_check = @import("limb_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
@@ -78,6 +81,8 @@ const Collector = struct {
     /// `input` itself: what `{action:jump}` in a text names. Null when
     /// `project.json` does not read.
     map: ?action_map.ActionMap = null,
+    /// What a networked game forgot, over all its scenes, prefabs and scripts.
+    net: ?*net_check.Check = null,
 
     /// Whether `rel` is loaded under another scene somewhere.
     pub fn isLevel(self: *const Collector, rel: []const u8) bool {
@@ -157,8 +162,19 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     // The game's own files against `perf.download_budget_mb`.
     try @import("download_check.zig").checkProject(allocator, project, &collector);
     try fight_check.movesets(allocator, &collector, project);
+    // Cues: what a moment looks and sounds like (docs/NETWORKING.md).
+    {
+        var effects = prefab.Library.init(allocator, registry, projectReader(project));
+        defer effects.deinit();
+        try cue_check.files(allocator, &collector, project, &effects);
+    }
+    var net = net_check.Check.init(allocator, project, registry);
+    defer net.deinit();
+    collector.net = &net;
     try checkScenes(allocator, &collector, project, registry);
     try checkPrefabs(allocator, &collector, project, registry);
+    try net.finish(&collector);
+    collector.net = null;
     try checkPrompts(allocator, &collector, project);
     try checkPackages(allocator, &collector, project);
     try @import("old_ways.zig").checkProject(allocator, &collector, project, registry);
@@ -658,6 +674,7 @@ fn readStartSingletons(allocator: std.mem.Allocator, collector: *Collector, proj
     };
     if (components.variables_mod.tableConst(&world)) |table| collector.base_variables = table.*;
     if (components.levels_mod.find(&world)) |list| collector.base_levels = list.*;
+    if (collector.net) |net| try net.start(&world);
 }
 
 /// Every scene `rel` loads additively: its `SubScenes` rows, its additive and
@@ -781,6 +798,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try procgen_check.check(allocator, collector, project, &world, rel);
     // Fighters and their stages (docs/FIGHTING.md).
     try fight_check.scene(collector, project, &world, rel);
+    // What the clients of a networked game would never hear of (docs/NETWORKING.md).
+    if (collector.net) |net| try net.scene(collector, &world, rel, collector.isLevel(rel));
 }
 
 /// Prefab files as the core reads them: straight from the project.
@@ -842,14 +861,57 @@ fn checkPrefabs(allocator: std.mem.Allocator, collector: *Collector, project: *c
         };
         parsed.deinit();
         var diag = serialization.Diag{};
-        _ = library.base(rel, &diag) catch |err| {
+        const base = library.base(rel, &diag) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             const line = if (diag.entity) |id| prefab.lineOfEntity(bytes, id) else null;
             try collector.add(.err, rel, line, "{s}", .{diag.message()});
             continue;
         };
+        // What a row there plays. The rest of what one names, a variable, a
+        // thing, a level, is of the scene the prefab is put into, and is asked
+        // of it there.
+        var entities = base.world.entityIterator();
+        while (entities.next()) |entity| {
+            var label_buffer: [96]u8 = undefined;
+            var all = RowsOf{ .world = &base.world, .registry = registry, .entity = entity };
+            while (all.next()) |found| {
+                if (found.row.do != .cue) continue;
+                try checkReactionRow(collector, project, registry, &base.world, rel, entityLabel(&base.world, entity, &label_buffer), found.component, found.index, &found.row, null, null);
+            }
+        }
+        if (collector.net) |net| try net.prefabFile(collector, &base.world, rel);
     }
 }
+
+/// Every reaction row of one entity. Generic over the registry: any component
+/// with a `reactions` table, one added later too.
+const RowsOf = struct {
+    world: *const World,
+    registry: *const ComponentRegistry,
+    entity: world_mod.Entity,
+    meta: usize = 0,
+    index: usize = 0,
+
+    const Found = struct { component: []const u8, index: usize, row: components.Reaction };
+
+    fn next(self: *RowsOf) ?Found {
+        const metas = self.registry.allMetas();
+        while (self.meta < metas.len) : ({
+            self.meta += 1;
+            self.index = 0;
+        }) {
+            const meta = &metas[self.meta];
+            const table = meta.rowTable(components.reactions.table_name) orelse continue;
+            const held = self.world.getComponentByMeta(self.entity, meta) orelse continue;
+            if (table.stride != @sizeOf(components.Reaction) or self.index >= field_access.rowCount(held, table)) continue;
+            var found = Found{ .component = meta.name, .index = self.index, .row = .{} };
+            @memcpy(std.mem.asBytes(&found.row), field_access.rowPtr(held, table, self.index)[0..@sizeOf(components.Reaction)]);
+            self.index += 1;
+            return found;
+        }
+        return null;
+    }
+};
 
 fn entityLabel(world: *const World, entity: world_mod.Entity, buffer: []u8) []const u8 {
     if (world.getName(entity)) |name| {
@@ -915,16 +977,8 @@ fn checkBehaviours(collector: *Collector, project: *const Project, registry: *co
                 try collector.add(.err, rel, null, "{s}: the label shows {{action:{s}}}, and project.json's input has no action called \"{s}\"{s}", .{ label, wrong.name, wrong.name, wrong.hint(&hint) });
             };
         }
-        for (registry.allMetas()) |*meta| {
-            const table = meta.rowTable(components.reactions.table_name) orelse continue;
-            const ptr = world.getComponentByMeta(entity, meta) orelse continue;
-            if (table.stride != @sizeOf(components.Reaction)) continue;
-            for (0..field_access.rowCount(ptr, table)) |index| {
-                var row: components.Reaction = .{};
-                @memcpy(std.mem.asBytes(&row), field_access.rowPtr(ptr, table, index)[0..@sizeOf(components.Reaction)]);
-                try checkReactionRow(collector, project, registry, world, rel, label, meta.name, index, &row, variables, level_list);
-            }
-        }
+        var all = RowsOf{ .world = world, .registry = registry, .entity = entity };
+        while (all.next()) |found| try checkReactionRow(collector, project, registry, world, rel, label, found.component, found.index, &found.row, variables, level_list);
     }
 }
 
@@ -1134,6 +1188,12 @@ pub const RowProblem = struct {
         unknown_context,
         /// A player that is not 1 to 16.
         bad_player,
+        /// `cue` with no name.
+        no_cue,
+        /// A cue that is no file of the project.
+        missing_cue,
+        /// A `cue` value that is neither empty nor `other`.
+        bad_cue_about,
     };
 
     pub fn write(self: RowProblem, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -1158,6 +1218,12 @@ pub const RowProblem = struct {
             .no_context => try writer.print("({s}) names no context", .{@tagName(self.action)}),
             .unknown_context => try writer.print("({s}) names \"{s}\", which input.contexts in project.json does not have", .{ @tagName(self.action), self.subject }),
             .bad_player => try writer.print("({s}) is for player \"{s}\", and a player is 1 to {d}", .{ @tagName(self.action), self.subject, components.input_context_mod.max_players }),
+            .no_cue => try writer.writeAll("plays no cue"),
+            .missing_cue => switch (cue_file.kindOf(self.subject)) {
+                .file => try writer.print("plays the cue \"{s}\", and there is no cues/{s}.cue.json", .{ self.subject, self.subject }),
+                .sound, .prefab => try writer.print("plays \"{s}\", which does not exist", .{self.subject}),
+            },
+            .bad_cue_about => try writer.print("plays a cue about \"{s}\": empty is this entity, other whoever the event is about besides", .{self.subject}),
         }
     }
 };
@@ -1360,6 +1426,21 @@ pub fn diagnoseReactionRow(
                 count += 1;
             }
         },
+        .cue => {
+            if (target.len == 0) {
+                out[count] = .{ .severity = .err, .kind = .no_cue, .action = row.do };
+                count += 1;
+            } else if (ctx.project) |project| {
+                if (!cue_check.exists(project, target)) {
+                    out[count] = .{ .severity = .err, .kind = .missing_cue, .action = row.do, .subject = target };
+                    count += 1;
+                }
+            }
+            if (row.getValue().len > 0 and !std.mem.eql(u8, row.getValue(), "other")) {
+                out[count] = .{ .severity = .warn, .kind = .bad_cue_about, .action = row.do, .subject = row.getValue() };
+                count += 1;
+            }
+        },
         .save_game, .load_game => {
             // An empty slot is `quick`, which is a real answer; a slot that is
             // a path is not, and would be refused at run time with nothing on
@@ -1440,6 +1521,13 @@ fn checkReferences(allocator: std.mem.Allocator, collector: *Collector, project:
             } else if (loader.mode == .swap and scene_set.samePath(scene, rel)) {
                 try collector.add(.err, rel, null, "{s}: SceneLoader swaps this scene for itself", .{label});
             }
+        }
+        // A gun or a nest whose prefab file is not there makes nothing.
+        if (world.getComponent(entity, components.Shooter)) |shooter| {
+            if (shooter.prefab_path_len > 0 and !project.exists(shooter.getPrefabPath())) try collector.add(.err, rel, null, "{s}: Shooter fires \"{s}\", which does not exist", .{ label, shooter.getPrefabPath() });
+        }
+        if (world.getComponent(entity, components.Spawner)) |spawner| {
+            if (spawner.prefab_path_len > 0 and !project.exists(spawner.getPrefabPath())) try collector.add(.warn, rel, null, "{s}: Spawner makes copies of \"{s}\", which does not exist", .{ label, spawner.getPrefabPath() });
         }
         if (world.getComponent(entity, components.SubScenes)) |list| {
             for (list.rows(), 0..) |*row, index| {

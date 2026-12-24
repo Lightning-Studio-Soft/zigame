@@ -8,6 +8,10 @@
 //!
 //! Every shot emits `fire` about the shooter (`other` is the bullet), which is
 //! where the muzzle flash and the sound go as reaction rows.
+//!
+//! **A template in the scene is a bullet itself**: it flies off, and after its
+//! own `lifetime` there is nothing left to copy. A prefab file (`prefab_path`)
+//! is a template that is not in the scene, and is always there.
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
@@ -44,6 +48,10 @@ pub const Shooter = struct {
     /// What happens on `fire`.
     reactions: [reactions.capacity]reactions.Row = @splat(.{}),
     reaction_count: u8 = 0,
+    /// Optional prefab file under `prefabs/` to fire copies of; it comes before
+    /// `projectile`.
+    prefab_path: [128]u8 = @splat(0),
+    prefab_path_len: u8 = 0,
 
     /// Runtime only (never serialised): seconds until the next shot is allowed.
     cooldown: f32 = 0,
@@ -51,6 +59,11 @@ pub const Shooter = struct {
     /// The action name this fires on ("" = only `auto`).
     pub fn getAction(self: *const Shooter) []const u8 {
         return self.action[0..self.action_len];
+    }
+
+    /// The prefab file it fires ("" = `projectile`).
+    pub fn getPrefabPath(self: *const Shooter) []const u8 {
+        return self.prefab_path[0..self.prefab_path_len];
     }
 };
 
@@ -61,6 +74,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "action", .display_name = "Action", .field_type = .string, .len_field = "action_len", .tooltip = "The input action that fires it (fire, jump, interact). Empty fires on nothing but Auto." },
     .{ .name = "auto", .display_name = "Auto", .field_type = .bool, .tooltip = "Fire on the clock with no input at all — a turret." },
     .{ .name = "enabled", .display_name = "Enabled", .field_type = .bool, .tooltip = "Off stops it firing." },
+    .{ .name = "prefab_path", .display_name = "Prefab Path", .field_type = .string, .len_field = "prefab_path_len", .omit_default = true, .since = "1.1.0", .tooltip = "A prefab file under prefabs/ with a Projectile on its root, fired instead of Projectile. A bullet in the scene flies off itself and is gone after its lifetime; a file is always there." },
 };
 
 pub const rows = [_]RowsDescriptor{reactions.rows_descriptor};
@@ -74,7 +88,15 @@ pub const meta = component_meta.describeWithRows(Shooter, .{
 /// One frame of every shooter.
 pub fn tick(ctx: *reactions.Context, dt: f32) void {
     if (dt <= 0) return;
-    for (ctx.world.entitiesWith(Shooter)) |entity| {
+    // By index, reading the list again each time: an action runs in the middle
+    // of it and brings back the guns a client has put away (`net/shelf.zig`),
+    // which can move the list. Those come after the first `count`, and are
+    // gone again when it is over.
+    const count = ctx.world.entitiesWith(Shooter).len;
+    for (0..count) |index| {
+        const list = ctx.world.entitiesWith(Shooter);
+        if (index >= list.len) break;
+        const entity = list[index];
         const wants = blk: {
             const shooter = ctx.world.getComponentMut(entity, Shooter) orelse continue;
             if (shooter.cooldown > 0) shooter.cooldown = @max(0, shooter.cooldown - dt);
@@ -86,7 +108,17 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
             break :blk ctx.actionDownFor(entity, action);
         };
         if (!wants) continue;
+        if (ctx.showsOnly(entity, meta.name)) continue;
+        if (ctx.asks(entity)) {
+            ctx.act("@shoot", entity, entity, "");
+            const asked = ctx.world.getComponentMut(entity, Shooter) orelse continue;
+            // Asked for and not shown here: not again in every tick.
+            if (asked.cooldown <= 0) asked.cooldown = 1.0 / asked.rate;
+            continue;
+        }
+        if (!ctx.isToDo(.shot, entity, entity)) continue;
         if (fireOne(ctx, entity)) |bullet| {
+            ctx.did(.shot, entity, entity, bullet);
             ctx.bus.emitAbout(.fire, entity, bullet, 0);
         }
     }
@@ -96,9 +128,16 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
 /// template or the world could not grow.
 pub fn fireOne(ctx: *reactions.Context, entity: Entity) ?Entity {
     const settings = (ctx.world.getComponent(entity, Shooter) orelse return null).*;
-    if (settings.projectile == sparse_set.null_entity) return null;
-    if (!ctx.world.isAlive(settings.projectile)) return null;
-    const bullet = clone_mod.cloneEntity(ctx.world, ctx.registry, settings.projectile) orelse return null;
+    const bullet = blk: {
+        const path = settings.getPrefabPath();
+        if (path.len > 0) {
+            const hook = ctx.spawn_prefab orelse return null;
+            break :blk hook.call(hook.ctx, path) orelse return null;
+        }
+        if (settings.projectile == sparse_set.null_entity) return null;
+        if (!ctx.world.isAlive(settings.projectile)) return null;
+        break :blk clone_mod.cloneEntity(ctx.world, ctx.registry, settings.projectile) orelse return null;
+    };
 
     if (ctx.world.getComponent(entity, Transform)) |from| {
         const rotation = from.rotation;

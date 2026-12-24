@@ -172,6 +172,22 @@ pub const Subtitles = struct {
         }
     }
 
+    /// The runs after `before`, up to `last`, did not happen after all (a
+    /// rollback, an action the host refused): what they said and were going to
+    /// say goes with them.
+    pub fn takeBack(self: *Subtitles, before: u32, last: u32) void {
+        var index: usize = 0;
+        while (index < self.count) {
+            const run = self.rows[index].run;
+            if (run > before and run <= last) self.take(index) else index += 1;
+        }
+        index = 0;
+        while (index < self.waiting_count) {
+            const run = self.waiting[index].run;
+            if (run > before and run <= last) self.takeWaiting(index) else index += 1;
+        }
+    }
+
     fn take(self: *Subtitles, index: usize) void {
         for (index..self.count - 1) |at| self.rows[at] = self.rows[at + 1];
         self.count -= 1;

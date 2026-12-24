@@ -146,6 +146,12 @@ the ordering contract goes untested.
   or `ctx.actionValue("Horizontal")`; the session answers from the project's
   input map (`runtime/action_map.zig`). Never name a KEY in a component — a key
   cannot be rebound and a controller cannot press one.
+- **What a player does is an action** (docs/NETWORKING.md → "Predicted actions").
+  Before a behaviour does something for a player it asks `ctx.asks(entity)`: true,
+  and it starts `ctx.act("@name", entity, target, json)` instead, whose handler is
+  a row in `ops/action_handlers.zig` and runs the same function on both machines.
+  Where `ctx.showsOnly(entity)` it does nothing: another machine runs that rule.
+  `components/shooter.zig` is the example, eight lines of it.
 - **Physics is a hook too** (`ctx.moveCharacter` / `ctx.jumpCharacter`), because
   the components tier must not depend on the physics layer. A session with no
   simulation answers false, and the component is inert rather than broken.

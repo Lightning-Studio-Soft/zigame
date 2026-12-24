@@ -68,6 +68,8 @@ pub fn resetHarness(self: *Session) void {
     self.nan_reported = false;
     self.error_pause = null;
     self.frame_error = null;
+    self.actions.reset();
+    self.cues.reset();
     native_ops.clearFault(self);
     gameflow_ops.reset(self);
 }
@@ -125,7 +127,7 @@ pub fn freeReplaySummaries(allocator: Allocator, list: []const api.ReplaySummary
 pub fn stateDigest(self: *const Session) u64 {
     const world_digest = digest_mod.worldDigest(&self.world, &self.registry);
     const has_crowds = self.crowds.count() > 0;
-    const has_cloths = self.cloths.instances.count() > 0;
+    const has_cloths = self.cloths.instances.count() > 0 and !self.cloths.for_show;
     if (!has_crowds and !has_cloths) return world_digest;
     var hasher: std.hash.Wyhash = .init(digest_mod.seed);
     hasher.update(std.mem.asBytes(&world_digest));

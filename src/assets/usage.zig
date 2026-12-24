@@ -1,7 +1,7 @@
 //! **Who uses a file of the project** (docs/ASSETS.md → "Where-used"): the one
 //! answer that `/assets` → Delete unused, `zigame asset rm` and `remove_file`
 //! go by. One pass over the files that can name a path — the JSON of the
-//! scenes, prefabs, screens and snapshots, of the game's own tables, of the
+//! scenes, prefabs, screens, cues and snapshots, of the game's own tables, of the
 //! packages and of `assets/` itself (materials, state graphs, movesets),
 //! `project.json`, the Lua and the native code — producing who names each
 //! file, how often and where.
@@ -33,6 +33,7 @@ const import_settings = @import("import_settings.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const gltf = @import("gltf.zig");
+const cue_file = @import("../cues/cue_file.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const mentions = @import("../project/mentions.zig");
 
@@ -49,7 +50,7 @@ pub const scripts_dir = "scripts";
 
 /// Where JSON that names assets is, `assets/` itself among them: a material, a
 /// state graph and a moveset are files there.
-const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", asset_path.assets_dir, "data", "snapshots", "packages" };
+const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", cue_file.folder, asset_path.assets_dir, "data", "snapshots", "packages" };
 
 /// Where code is that is no Lua, and what it ends in.
 const code_dirs = [_]struct { []const u8, []const u8 }{ .{ "src", ".zig" }, .{ "tools", ".py" }, .{ art.folder, ".py" } };
@@ -309,7 +310,7 @@ pub const ReferenceIndex = struct {
         index.known = index.notes.items.len;
         for (open) |*scene| if (scene.saved_too and scene.path.len != 0) try index.scanFile(project, try index.arena.allocator().dupe(u8, scene.path));
         index.known = 0;
-        // An asset only a prefab, a screen or a table uses is still in use.
+        // An asset only a prefab, a screen, a cue or a table uses is still in use.
         for (json_dirs) |dir| try index.scanDir(project, open, dir, ".json");
         try index.scanFile(project, manifest_mod.file_name);
         try index.scanScripts(project);

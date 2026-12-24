@@ -19,7 +19,8 @@ pub const Phase = enum {
     destroy,
     /// An `after`/`every` callback.
     timer,
-    /// An `on(name, fn)` listener, or a coroutine started with `spawn`.
+    /// An `on(name, fn)` listener, a `zigame.net.on_action` handler, or a
+    /// coroutine started with `spawn`.
     event,
 
     /// Lower-case name used in messages and in the docs.

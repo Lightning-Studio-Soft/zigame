@@ -233,6 +233,7 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
         const list = ctx.world.entitiesWith(Spawner);
         if (index >= list.len) break;
         const entity = list[index];
+        if (ctx.showsOnly(entity, meta.name)) continue;
         const wanted = blk: {
             const spawner = ctx.world.getComponentMut(entity, Spawner) orelse continue;
             if (!spawner.started) {

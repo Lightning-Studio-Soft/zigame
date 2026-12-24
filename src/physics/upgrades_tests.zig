@@ -50,6 +50,67 @@ test "rope with max_segments (32) builds and winches without panicking" {
     try expectEqual(@as(u8, ropes.max_segments), rope.segment_count);
 }
 
+test "a query for walls sees only what no force moves, and a door the game moves is one" {
+    for (engines) |engine| {
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const simulation = try PhysicsWorld.createWith(std.testing.allocator, engine);
+        defer simulation.destroy();
+        const things = [_]struct { []const u8, ?components.MotionType }{ .{ "Crate", .dynamic }, .{ "Guard", null }, .{ "Door", .kinematic }, .{ "Wall", .static } };
+        var made: [things.len]u32 = undefined;
+        for (things, &made, 1..) |thing, *entity, place| {
+            entity.* = try world.createNamedEntity(thing[0]);
+            try world.setComponent(entity.*, Transform, .{ .position = math.vec3(@floatFromInt(place * 3), 0, 0) });
+            if (thing[1]) |motion| {
+                try world.setComponent(entity.*, RigidBody, .{ .motion = motion, .gravity_scale = 0 });
+                try world.setComponent(entity.*, Collider, .{ .size = math.vec3(0.5, 1, 1) });
+            } else try world.setComponent(entity.*, CharacterBody, .{});
+        }
+        simulation.sync(&world);
+
+        const start = math.vec3(0, 0, 0);
+        const along = math.vec3(1, 0, 0);
+        try expectEqual(made[0], simulation.raycastFiltered(start, along, 20, .{}).?.entity);
+        try expectEqual(made[2], simulation.raycastFiltered(start, along, 20, .{ .walls_only = true }).?.entity);
+        try expectEqual(made[3], simulation.raycastFiltered(start, along, 20, .{ .walls_only = true, .ignore = &.{made[2]} }).?.entity);
+        try expectEqual(made[2], simulation.sphereCast(start, 0.2, along, 20, .{ .walls_only = true }).?.entity);
+        var found: [8]u32 = undefined;
+        try expectEqual(@as(usize, 2), simulation.overlapBox(math.vec3(8, 0, 0), math.vec3(8, 2, 2), math.qidentity, .{ .walls_only = true }, &found));
+        try std.testing.expectEqualSlices(u32, made[2..], found[0..2]);
+    }
+}
+
+test "a body's box is round its shape as it stands, in both engines, and what is no solid body has none" {
+    for (engines) |engine| {
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const simulation = try PhysicsWorld.createWith(std.testing.allocator, engine);
+        defer simulation.destroy();
+        // Two metres by half a metre, from its place on; a quarter turn round z
+        // stands it up.
+        const plank = try world.createNamedEntity("Plank");
+        const half = std.math.sqrt1_2;
+        try world.setComponent(plank, Transform, .{ .position = math.vec3(3, 5, 1), .rotation = .{ 0, 0, half, half } });
+        try world.setComponent(plank, RigidBody, .{ .motion = .static });
+        try world.setComponent(plank, Collider, .{ .size = math.vec3(1, 0.25, 0.5), .offset = math.vec3(1, 0, 0) });
+        const zone = try world.createNamedEntity("Zone");
+        try world.setComponent(zone, Transform, .{ .position = math.vec3(9, 0, 0) });
+        try world.setComponent(zone, RigidBody, .{ .motion = .static, .is_trigger = true });
+        try world.setComponent(zone, Collider, .{});
+        const guard = try world.createNamedEntity("Guard");
+        try world.setComponent(guard, Transform, .{ .position = math.vec3(-9, 0, 0) });
+        try world.setComponent(guard, CharacterBody, .{});
+        simulation.sync(&world);
+
+        const box = simulation.bodyBox(plank).?;
+        // The flat engine's bodies have no depth.
+        const deep: f32 = if (engine == .three_d) 0.5 else 0;
+        for (box.min, [3]f32{ 2.75, 5, 1 - deep }) |found, wanted| try expectApprox(wanted, found, 0.06);
+        for (box.max, [3]f32{ 3.25, 7, 1 + deep }) |found, wanted| try expectApprox(wanted, found, 0.06);
+        for ([_]u32{ zone, guard, try world.createEntity() }) |other| try expect(simulation.bodyBox(other) == null);
+    }
+}
+
 test "spatial queries filter triggers, layers, ignores, and characters in both engines" {
     for (engines) |engine| {
         var world = World.init(std.testing.allocator);
@@ -325,6 +386,37 @@ test "characters honor ceilings, skip triggers, pass up through one-way platform
         try expect(landed_y > 2.7);
         try expect(simulation.isGrounded(hero).?);
         try expectEqual(platform, simulation.groundInfo(hero).?.entity);
+    }
+}
+
+test "what is added to a character's velocity leaves the move and the jump the game asked for, and a falling one falls faster, in both engines" {
+    for (engines) |engine| {
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const simulation = try PhysicsWorld.createWith(std.testing.allocator, engine);
+        defer simulation.destroy();
+        const floor = try world.createNamedEntity("Floor");
+        try world.setComponent(floor, Transform, .{ .position = math.vec3(0, -0.5, 0) });
+        try world.setComponent(floor, RigidBody, .{ .motion = .static });
+        try world.setComponent(floor, Collider, .{ .shape = .box, .size = math.vec3(20, 0.5, 5) });
+        const hero = try world.createNamedEntity("Hero");
+        try world.setComponent(hero, Transform, .{ .position = math.vec3(0, 0.95, 0) });
+        try world.setComponent(hero, CharacterBody, .{ .radius = 0.4, .height = 1.8 });
+        simulation.sync(&world);
+        for (0..20) |_| simulation.step(physics.fixed_dt);
+
+        try expect(simulation.move(hero, math.vec3(3, 0, 0)));
+        try expect(simulation.jump(hero, 5));
+        try expect(simulation.addVelocity(hero, math.vec3(0.01, 0.01, 0)));
+        simulation.step(physics.fixed_dt);
+        const jumping = simulation.getVelocity(hero).?;
+        try expectApprox(3.01, jumping[0], 0.001);
+        try expectApprox(5.01, jumping[1], 0.2);
+
+        try expect(simulation.addVelocity(hero, math.vec3(0, -2, 0)));
+        simulation.step(physics.fixed_dt);
+        try expectApprox(jumping[1] - 2, simulation.getVelocity(hero).?[1], 0.2);
+        try expect(!simulation.addVelocity(floor, math.vec3(1, 0, 0)));
     }
 }
 

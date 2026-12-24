@@ -6,6 +6,7 @@ const action_play_tests = @import("action_play_tests.zig");
 const components = @import("../components/mod.zig");
 const ops_mod = @import("ops.zig");
 const subtitle_ops = @import("subtitle_ops.zig");
+const StateSnapshot = @import("../net/state_snapshot.zig").StateSnapshot;
 const ui = @import("../ui/mod.zig");
 
 const Game = action_play_tests.Game;
@@ -169,6 +170,55 @@ test "subtitle_ops: a script's sound, a row's, the music and a line of a script'
     try told.step(3);
     var buffer: [1024]u8 = undefined;
     try expect(std.mem.indexOf(u8, try told.shown(&buffer), "[a slow waltz]\n") != null);
+}
+
+test "subtitle_ops: a cue's sound has its words, from where it is played, with a mixer or without one" {
+    var told = try Told.init();
+    defer told.deinit();
+    const session = told.game.session;
+    try session.project.writeFile("cues/open.cue.json", "{ \"sound\": \"assets/gate.wav\" }");
+    try session.project.writeFile("cues/storm.cue.json", "{ \"sound\": \"assets/storm.wav\", \"flat\": true }");
+    allocator.free(try session.ops().playCue(allocator, .{ .name = "open", .at = .{ 1, 2, 3 } }));
+    const mixer = session.audio;
+    defer session.audio = mixer;
+    session.audio = null;
+    allocator.free(try session.ops().playCue(allocator, .{ .name = "storm", .at = .{ 1, 2, 3 } }));
+    try told.expectShown("@mira: The gate is open.\n[thunder]\n");
+    const lines = session.subtitles.now.slice();
+    try expectEqual([3]f32{ 1, 2, 3 }, lines[0].from.at);
+    // What is played flat is heard from nowhere.
+    try expect(lines[1].from == .nowhere);
+}
+
+test "subtitle_ops: a match that goes back has the words of then, and its ticks say theirs again" {
+    var told = try Told.init();
+    defer told.deinit();
+    const session = told.game.session;
+    const lines = &session.subtitles.now;
+    const gate = try told.spawn("Gate", "{\"Transform\":{},\"AudioSource\":{\"clip\":\"assets/gate.wav\",\"play_on_start\":false,\"spatial\":false}}");
+    subtitle_ops.heard(session, "assets/storm.wav", .nowhere, null);
+    try told.step(5);
+    const left = lines.slice()[0].left;
+    const save = try StateSnapshot.capture(allocator, session);
+    defer save.destroy(session);
+
+    // It thunders again, in the place of the first, and the gate opens.
+    var once: [2]u32 = undefined;
+    for (0..2) |time| {
+        try told.expectShown("[thunder]\n");
+        subtitle_ops.heard(session, "assets/storm.wav", .nowhere, null);
+        try session.ops().setComponent(.{ .entity = gate, .component = "AudioSource", .fields_json = "{\"play_on_start\":true}" });
+        try told.step(20);
+        try told.expectShown("[thunder]\n@mira: The gate is open.\n");
+        const now: [2]u32 = .{ lines.slice()[0].left, lines.slice()[1].left };
+        if (time == 0) once = now else try expectEqual(once, now);
+        try save.restore(session);
+    }
+    // And when none of it happens, the first one stays as long as it had.
+    try told.step(20);
+    try told.expectShown("[thunder]\n");
+    try expectEqual(left - 20, lines.slice()[0].left);
+    try expect(once[0] > left - 20);
 }
 
 test "subtitle_ops: the lines of a sound come at their times, and wait while the game is paused" {

@@ -1,0 +1,21 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": { "scale": [0.4, 0.4, 0.4] },
+        "MeshRenderer": { "mesh": "sphere", "material": "gold" },
+        "Tag": { "value": "coin" },
+        "Collectible": {
+          "radius": 0.9,
+          "variable": "coins",
+          "reactions": [{ "on": "collect", "do": "cue", "target": "sparkle" }]
+        },
+        "Replicated": {}
+      }
+    }
+  ]
+}

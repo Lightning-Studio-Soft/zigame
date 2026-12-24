@@ -459,13 +459,13 @@ pub fn remove(session: *Session, allocator: Allocator, request: api.RemovePackag
     return result;
 }
 
-/// The scene, screen and prefab files (and other packages' prefabs) that name
-/// `packages/<name>/` — as text, the way an asset's where-used count reads
-/// them: a `Script.path`, an instance's `prefab`, a clip.
+/// The scene, screen, prefab and cue files (and other packages' prefabs) that
+/// name `packages/<name>/` — as text, the way an asset's where-used count reads
+/// them: a `Script.path`, an instance's `prefab`, a clip, a cue's `effect`.
 fn findUses(session: *Session, name: []const u8, out: *std.ArrayList([]u8)) error{OutOfMemory}!void {
     var needle_buffer: [packages.package_json.max_name_len + 16]u8 = undefined;
     const needle = std.fmt.bufPrint(&needle_buffer, "packages/{s}/", .{name}) catch unreachable;
-    const folders = [_][]const u8{ "scenes", "ui", "prefabs" };
+    const folders = [_][]const u8{ "scenes", "ui", "prefabs", "cues" };
     for (folders) |folder| try scanFolder(session, folder, needle, out);
     // Another package's prefab may place this one's.
     var report = try packages.verify.inspect(session.allocator, session.io, session.project.root, session.project.manifest().packages);

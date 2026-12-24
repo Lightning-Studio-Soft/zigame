@@ -30,6 +30,7 @@ const theme_mod = @import("../ui/theme.zig");
 const field_access = @import("../ecs/field_access.zig");
 const prefab = @import("../scene/prefab.zig");
 const validate = @import("validate.zig");
+const net_check = @import("net_check.zig");
 const audio_buses = @import("../audio/buses.zig");
 const setting_mod = @import("../components/setting.zig");
 const credits_assets = @import("../assets/credits.zig");
@@ -106,6 +107,8 @@ fn diagnoseWorld(
     }
 
     const listed = components.screens_mod.find(world) orelse return list.toOwnedSlice(allocator);
+    // What a client of a networked game would see stand still (docs/NETWORKING.md).
+    const networked = try net_check.asksScreens(allocator, project, registry, world);
     for (listed.rows()) |row| {
         var path_buffer: [128]u8 = undefined;
         const path = row.resolvePath(&path_buffer);
@@ -128,6 +131,7 @@ fn diagnoseWorld(
             continue;
         };
         try checkScreen(allocator, &list, registry, world, &screen, lines, project, &theme, path);
+        if (networked) try net_check.screen(Finds{ .allocator = allocator, .list = &list }, registry, world, &screen, path);
     }
 
     // A screen file nobody lists is dead weight, and a person who renamed one
@@ -196,6 +200,16 @@ fn checkScreen(
     }
     try checkGameflow(allocator, list, registry, game, screen, project, path);
 }
+
+/// This file's list, as the checks beside it add to one.
+const Finds = struct {
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(Diagnostic),
+
+    pub fn add(self: Finds, severity: api.Severity, path: ?[]const u8, _: ?u32, comptime format: []const u8, args: anytype) error{OutOfMemory}!void {
+        try @import("ui_validate.zig").add(self.allocator, self.list, severity, path, format, args);
+    }
+};
 
 /// **The finished-game widgets** (docs/UI.md -> "The level select",
 /// "Options", "Credits"): a `Setting` names a setting there is (a bus the

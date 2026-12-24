@@ -187,6 +187,9 @@ pub const folders = [_]Folder{
     } },
     .{ .target = "net_packet", .seeds = &.{
         seed("net_packet", "ack-only.bin"),
+        seed("net_packet", "actions.bin"),
+        seed("net_packet", "cue-names.bin"),
+        seed("net_packet", "cues.bin"),
         seed("net_packet", "hello.bin"),
         seed("net_packet", "inputs-and-digest.bin"),
         seed("net_packet", "lockstep-input.bin"),
@@ -194,6 +197,7 @@ pub const folders = [_]Folder{
         seed("net_packet", "refused-hello-another-version.bin"),
         seed("net_packet", "repro-an-address-for-a-version.bin"),
         seed("net_packet", "rollback-input.bin"),
+        seed("net_packet", "roster.bin"),
     } },
     .{ .target = "zip", .seeds = &.{
         seed("zip", "kit-deflated.zip"),
@@ -369,6 +373,15 @@ pub const folders = [_]Folder{
         seed("json_rewrite", "one-line.json"),
         seed("json_rewrite", "refused-a-key-twice.json"),
         seed("json_rewrite", "tabs.json"),
+    } },
+    .{ .target = "cue", .seeds = &.{
+        seed("cue", "flinch.cue.json"),
+        seed("cue", "hit.cue.json"),
+        seed("cue", "refused-no-such-field.cue.json"),
+    } },
+    .{ .target = "script_words", .seeds = &.{
+        seed("script_words", "not-lua.lua"),
+        seed("script_words", "player.lua"),
     } },
     .{ .target = "shader", .seeds = &.{
         seed("shader", "names-of-its-own.wgsl"),

@@ -125,7 +125,8 @@ pub const Command = enum {
     /// `perf`, docs/PROJECT_FORMAT.md).
     perf,
     /// `zigame network <dir> ls|set <json-object>` — how the game plays over
-    /// the network (project.json `net`: the lockstep tick rate).
+    /// the network (project.json `net`: the lockstep tick rate, how far state
+    /// sync tells of a thing and what a client may cost).
     network,
     /// `zigame crowd <dir> stats [--json]` — every `Crowd`'s units, steps and
     /// per-phase milliseconds, the `crowd_stats` op (docs/SCALE.md).
@@ -376,8 +377,8 @@ pub const PerfAction = enum { ls, set };
 /// Read or patch the network settings (`net`).
 pub const NetworkAction = enum { ls, set };
 
-/// `zigame net simulate|host|join`.
-pub const NetAction = enum { simulate, host, join, serve };
+/// `zigame net simulate|host|join`, and `told`: who is told of what.
+pub const NetAction = enum { simulate, host, join, serve, told };
 /// `zigame crowd <dir> <action>`: the crowds' numbers. Spawning and killing
 /// are live session state with no CLI door, like the selection.
 pub const CrowdAction = enum { stats };
@@ -789,6 +790,7 @@ pub const Invocation = struct {
     /// `rumble --pad N`: one controller, counted from 1 (null is player 1).
     pad: ?u8 = null,
     /// `rumble --player N`: that player's controllers (null is player 1's).
+    /// `net told --player N`: that player alone (null is all of them).
     player: ?u8 = null,
 
     // ─── Networking (docs/NETWORKING.md) ─────────────────────────────────
@@ -808,6 +810,8 @@ pub const Invocation = struct {
     loss_percent: ?f32 = null,
     /// `net simulate --seed N`: the network's randomness and the input scripts.
     seed: ?u64 = null,
+    /// `net simulate --shots N`: the host's last judged blows to list, 0 to 32.
+    shots: ?u32 = null,
     /// `net host --players N`: start once this many have joined (2 … 16; 8 in lockstep and rollback).
     players: ?u8 = null,
     /// `net host|join --delay N`: the input delay in ticks (null: adaptive).
@@ -833,9 +837,9 @@ pub const Invocation = struct {
     kind: ?[]const u8 = null,
     /// `events --since N`: only events from frame N on.
     since: ?u64 = null,
-    /// `events --entity N`: only events about one entity.
+    /// `events --entity N`: only events about one entity. `net told --entity N`: that one.
     entity: ?u32 = null,
-    /// `events --max N`: how many events to print.
+    /// `events --max N`: how many events to print. `net told --max N`: how many things.
     max: ?u32 = null,
     /// `bench --frames N`: how many frames to measure.
     frames: ?u32 = null,
@@ -1039,7 +1043,7 @@ pub const Invocation = struct {
             .sound => true,
             // A live match with a window is a game a person hears.
             // A server hears nothing and draws nothing.
-            .net => !self.headless and self.net_action != null and self.net_action.? != .simulate and self.net_action.? != .serve,
+            .net => !self.headless and self.net_action != null and (self.net_action.? == .host or self.net_action.? == .join),
             else => false,
         };
     }
@@ -1836,7 +1840,7 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.dir = found[2];
             invocation.rest_start = 3;
             try checkArity(found.len - 3, switch (action) {
-                .simulate, .host, .serve => .{ .min = 0, .max = 0 },
+                .simulate, .host, .serve, .told => .{ .min = 0, .max = 0 },
                 .join => .{ .min = 1, .max = 1 },
             });
             if (action == .join and !net_address.namesPort(found[3])) return error.MissingPort;
@@ -2447,6 +2451,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.loss_percent = loss;
     } else if (std.mem.eql(u8, key, "seed")) {
         invocation.seed = std.fmt.parseInt(u64, value, 0) catch return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "shots")) {
+        const shots = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+        if (shots > 32) return error.InvalidOptionValue;
+        invocation.shots = shots;
     } else if (std.mem.eql(u8, key, "delay")) {
         const delay = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
         if (delay == 0 or delay > 60) return error.InvalidOptionValue;
@@ -2769,7 +2777,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered, at the project's own render scale, into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
-    .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]", .tool = "net_simulate" },
+    .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]", .tool = "net_simulate" },
+    .{ .syntax = "zigame net told <dir> [--player N] [--entity ID] [--max N] [--seconds N]", .tool = "who_is_told" },
     .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one). It prints what the others type to join: this machine's own address and that port. --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
     .{ .syntax = "zigame net join <dir> <host:port|ws://host:port> [--model lockstep|rollback|state_sync] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]", .text = "Join a match hosted at host:port over UDP (4242 is the port unless the host chose another; an address without one is refused), or at a ws://host:port URL over WebSocket (a host started with --ws-port), with the same project, with a window or --headless; it plays the host's model, which the host names as it lets it in (--model names one, and a host playing another refuses the join). --bot presses a seeded random walk over the input map instead of the keys (the one net simulate presses; --seed picks it, 1 by default): one machine can fill a server with players. A state-sync client prints its corrections and any desync when it ends. Sends datagrams to that host and to nobody else." },
     .{ .syntax = "zigame serve <dir> [--port N] [--ws-port N] [--bind ADDR] [--max-players N] [--seconds N]", .text = "Run a dedicated server for this project (docs/NETWORKING.md -> \"A dedicated server\"): state sync with no player of its own, no window, no GPU and no sound. Players join at any time, up to --max-players (16; 1 to 16), and leave; a leaver's slot goes to the next, and it runs on with nobody there. It listens on UDP --port (4242; 0 for any free one) on --bind (every interface, 0.0.0.0, unless told; 127.0.0.1 for this machine only), and with --ws-port N on that TCP port of the same interface too, for browser pages (?join=ws://<server>:N) and ws:// bots (0 for any free one); it prints the addresses to join, a status line every 10 s (players, bytes a second each way, tick p50/p99) and one at the end. --seconds N stops it after N seconds. Sends datagrams only to the players who joined (docs/PRIVACY.md)." },
@@ -2894,7 +2903,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame perf <dir> [--frames N] [--replay in.replay] [--frame N] [--scene s] [--render WxH] [--json]", .text = "Why is it slow? The answer comes first: whether a frame fits the budget, what costs the most (the script with its entity and line, the light, the model, its texture or material, the effect) and what to change; then what is next, and every system and GPU pass with what is under it. Plays the game headless for N frames (300 when unset: five seconds) or a recording, goes back to its slowest second, and draws that moment with and without each suspect. A game that is fast and still stutters is told so, with what happened in the frames it stopped at (a level loaded, a shader made, a garbage collection); --frame N opens one of them. The picture is 1920x1080, or the recording's. Changes nothing in the project." },
     .{ .syntax = "zigame perf <dir> --memory [--frames N | --replay in.replay] [--scene s] [--render WxH] [--json]", .text = "What holds the memory? Plays the saved scene in a session nobody sees (600 frames unless you say; --replay plays a recording) and looks at what is kept near the start, half way and at the end: every texture, model, sound, script and collision shape by its file, on the graphics card and in RAM, the entities by their name, and what the renderer keeps for itself. The answer comes first: whether it grew at every look or passes perf.memory_budget_mb, the file or the script's own table that is behind it, and what to change if it should have stopped by then." },
     .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it), and download_budget_mb, the megabytes the game's own files may take in a build, which check and a build warn past (none when unset; null removes it). A bench holds a run to all three. The overlay's warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
-    .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net): tick_rate, how many times a second lockstep exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz; null resets). Every peer must agree, and the game identity covers project.json, so peers on different rates never meet; refused while a match is live. Rollback and state sync do not read it." },
+    .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net; null resets one). Lockstep's tick_rate: how many times a second it exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz). State sync's relevance (how many metres from a client's player a Replicated thing is told at all; 0, everywhere, when unset), sight (true: only what that player could see is told) and bytes_per_second (the most one client is sent; 30000 when unset, 3000 to 35000). Every peer must agree, and the game identity covers project.json, so peers on different settings never meet; refused while a match is live." },
     .{ .syntax = "zigame metadata <dir> ls | set <json-object>", .text = "Read or save game version, author and icon. Partial patches preserve unrelated fields; null resets. Icons are square PNG files under assets/, 16 to 4096 pixels, validated before saving. Saved metadata applies to the next game launch and package." },
     .{ .syntax = "zigame camera <dir> ls [--json]", .tool = "list_camera_bookmarks" },
     .{ .syntax = "zigame camera <dir> set <json-object>", .tool = "set_camera_bookmark" },
@@ -3074,7 +3083,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownRenderingAction => "rendering action must be ls or set (`zigame rendering . ls`)",
         error.UnknownPerfAction => "perf takes a project alone (why is it slow?), or ls or set for its budgets (`zigame perf . set '{\"budget_ms\":33.3}'`)",
         error.UnknownNetworkAction => "network action must be ls or set (`zigame network . set '{\"tick_rate\":30}'`)",
-        error.UnknownNetAction => "net action must be simulate, host, join or serve (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
+        error.UnknownNetAction => "net action must be simulate, host, join, serve or told (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
         error.MissingPort => "net join needs the host's port after its address (`zigame net join . 192.168.0.20:4242`): it is 4242 unless the host chose another, and `zigame net host` prints it",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",

@@ -87,6 +87,7 @@ pub const Mailbox = struct {
         screenshot: struct { request: api.ScreenshotRequest, result: api.Error!void = undefined },
         capture: struct { allocator: Allocator, request: api.CaptureRequest, result: api.Error!api.CaptureResult = undefined },
         play_sound: struct { request: api.PlaySoundRequest, result: api.Error!void = undefined },
+        play_cue: struct { allocator: Allocator, request: api.PlayCueRequest, result: api.Error![]u8 = undefined },
         set_variable: struct { request: api.SetVariableRequest, result: api.Error!void = undefined },
         get_variables: struct { allocator: Allocator, result: api.Error![]api.VariableValue = undefined },
         spawn_now: struct { entity: api.Entity, result: api.Error!api.Entity = undefined },
@@ -207,6 +208,8 @@ pub const Mailbox = struct {
         get_timings: struct { allocator: Allocator, result: api.Error!api.BenchResult = undefined },
         net_simulate: struct { allocator: Allocator, request: api.NetSimulateRequest, result: api.Error!api.NetSimulateResult = undefined },
         net_status: struct { allocator: Allocator, result: api.Error!api.NetStatus = undefined },
+        judged_shots: struct { allocator: Allocator, request: api.JudgedShotsRequest, result: api.Error![]u8 = undefined },
+        who_is_told: struct { allocator: Allocator, request: api.WhoIsToldRequest, result: api.Error![]u8 = undefined },
         allow_game_network: struct { allocator: Allocator, request: []const u8, result: api.Error!api.GameNetworkAnswer = undefined },
         set_agent_model: struct { allocator: Allocator, request: api.AgentModelRequest, result: api.Error!api.AgentModelChoice = undefined },
         fighter_frames: struct { allocator: Allocator, request: api.FighterFramesRequest, result: api.Error!api.FighterFramesResult = undefined },
@@ -500,6 +503,7 @@ pub const Mailbox = struct {
             .screenshot => |*call| call.result = self.direct.screenshot(call.request),
             .capture => |*call| call.result = self.direct.capture(call.allocator, call.request),
             .play_sound => |*call| call.result = self.direct.playSound(call.request),
+            .play_cue => |*call| call.result = self.direct.playCue(call.allocator, call.request),
             .set_variable => |*call| call.result = self.direct.setVariable(call.request),
             .get_variables => |*call| call.result = self.direct.getVariables(call.allocator),
             .spawn_now => |*call| call.result = self.direct.spawnNow(call.entity),
@@ -617,6 +621,8 @@ pub const Mailbox = struct {
             .get_timings => |*call| call.result = self.direct.getTimings(call.allocator),
             .net_simulate => |*call| call.result = self.direct.netSimulate(call.allocator, call.request),
             .net_status => |*call| call.result = self.direct.netStatus(call.allocator),
+            .judged_shots => |*call| call.result = self.direct.judgedShots(call.allocator, call.request),
+            .who_is_told => |*call| call.result = self.direct.whoIsTold(call.allocator, call.request),
             .allow_game_network => |*call| call.result = self.direct.allowGameNetwork(call.allocator, call.request),
             .set_agent_model => |*call| call.result = self.direct.setAgentModel(call.allocator, call.request),
             .fighter_frames => |*call| call.result = self.direct.fighterFrames(call.allocator, call.request),
@@ -722,6 +728,7 @@ pub const Mailbox = struct {
         .screenshot = proxyScreenshot,
         .capture = proxyCapture,
         .playSound = proxyPlaySound,
+        .playCue = proxyPlayCue,
         .setVariable = proxySetVariable,
         .getVariables = proxyGetVariables,
         .spawnNow = proxySpawnNow,
@@ -840,6 +847,8 @@ pub const Mailbox = struct {
         .getTimings = proxyGetTimings,
         .netSimulate = proxyNetSimulate,
         .netStatus = proxyNetStatus,
+        .judgedShots = proxyJudgedShots,
+        .whoIsTold = proxyWhoIsTold,
         .allowGameNetwork = proxyAllowGameNetwork,
         .setAgentModel = proxySetAgentModel,
         .fighterFrames = proxyFighterFrames,
@@ -1050,6 +1059,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .play_sound = .{ .request = play } } };
         from(ctx).submit(&request);
         return request.call.play_sound.result;
+    }
+
+    fn proxyPlayCue(ctx: *anyopaque, allocator: Allocator, play: api.PlayCueRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .play_cue = .{ .allocator = allocator, .request = play } } };
+        from(ctx).submit(&request);
+        return request.call.play_cue.result;
     }
 
     fn proxySetVariable(ctx: *anyopaque, write: api.SetVariableRequest) api.Error!void {
@@ -1752,6 +1767,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .net_status = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.net_status.result;
+    }
+
+    fn proxyJudgedShots(ctx: *anyopaque, allocator: Allocator, question: api.JudgedShotsRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .judged_shots = .{ .allocator = allocator, .request = question } } };
+        from(ctx).submit(&request);
+        return request.call.judged_shots.result;
+    }
+
+    fn proxyWhoIsTold(ctx: *anyopaque, allocator: Allocator, question: api.WhoIsToldRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .who_is_told = .{ .allocator = allocator, .request = question } } };
+        from(ctx).submit(&request);
+        return request.call.who_is_told.result;
     }
 
     fn proxyAllowGameNetwork(ctx: *anyopaque, allocator: Allocator, request_text: []const u8) api.Error!api.GameNetworkAnswer {

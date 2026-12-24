@@ -602,6 +602,7 @@ pub const commands = [_]Command{
 
     // ─── Sound ─────────────────────────────────────────────────────────────
     .{ .name = "play_sound", .tool = "play_sound", .usage = "/play_sound <assets/x.wav> [--volume V] [--pitch P] [--bus B]", .positionals = &.{"clip"}, .required = 1, .options = &.{ opt(.volume, "volume"), opt(.pitch, "pitch"), opt(.bus, "bus") } },
+    .{ .name = "play_cue", .tool = "play_cue", .usage = "/play_cue <cue> [entity]", .positionals = &.{ "name", "entity" }, .required = 1, .checkpoint = .never },
     .{ .name = "get_buses", .tool = "get_buses", .usage = "/get_buses" },
     .{ .name = "set_bus_volume", .tool = "set_bus_volume", .usage = "/set_bus_volume <bus> <volume>", .positionals = &.{ "bus", "volume" }, .required = 2, .checkpoint = .never },
 
@@ -637,6 +638,8 @@ pub const commands = [_]Command{
     .{ .name = "get_timings", .tool = "get_timings", .usage = "/get_timings" },
     .{ .name = "net_simulate", .tool = "net_simulate", .usage = "/net_simulate [--peers N] [--players N] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N]", .options = &.{ opt(.peers, "peers"), opt(.players, "players"), opt(.net_model, "model"), opt(.latency, "latency_ms"), opt(.jitter, "jitter_ms"), opt(.loss, "loss_percent"), opt(.seconds, "seconds"), opt(.seed, "seed") }, .checkpoint = .never },
     .{ .name = "net_status", .tool = "net_status", .usage = "/net_status" },
+    .{ .name = "who_is_told", .tool = "who_is_told", .usage = "/who_is_told [player] [--entity ID] [--max N]", .positionals = &.{"player"}, .options = &.{ opt(.entity, "entity"), opt(.max, "max") } },
+    .{ .name = "judged_shots", .tool = "judged_shots", .usage = "/judged_shots [player] [--max N]", .positionals = &.{"player"}, .options = &.{opt(.max, "max")} },
     .{ .name = "fighter_frames", .tool = "fighter_frames", .usage = "/fighter_frames <moveset> [--move NAME]", .positionals = &.{"path"}, .required = 1, .options = &.{opt(.move, "move")} },
     .{ .name = "bake_vat", .tool = "bake_vat", .usage = "/bake_vat <model> [--clips A,B] [--fps N]", .positionals = &.{"model"}, .required = 1, .options = &.{ opt(.clips, "clips"), opt(.fps, "fps") } },
     .{ .name = "get_perf", .tool = "get_perf", .usage = "/get_perf [--memory] [--frames N] [--frame N] [--scene S] [{\"replay\":\"replays/x.replay\"}]", .options = &.{ opt(.memory, "memory"), opt(.frames, "frames"), opt(.frame, "frame"), opt(.scene, "scene") } },

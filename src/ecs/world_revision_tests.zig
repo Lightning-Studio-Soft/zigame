@@ -14,6 +14,8 @@
 const std = @import("std");
 const world_mod = @import("world.zig");
 const component_meta = @import("component_meta.zig");
+const world_journal = @import("world_journal.zig");
+const world_snapshot = @import("world_snapshot.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -385,6 +387,140 @@ test "every mutating call bumps write_revision" {
             return error.RevisionNotBumped;
         }
     }
+}
+
+/// Writes a journal does not take back: the whole world replaced, the scene
+/// loader's order of the roots, and a hidden store handed out to build in.
+const not_journaled = [_][]const u8{ "clear", "setRootOrder", "ensureStore" };
+
+test "every mutating call is taken back by a journal" {
+    cases: for (mutating_cases) |case| {
+        for (not_journaled) |name| {
+            if (std.mem.eql(u8, name, case.name)) continue :cases;
+        }
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        var before = try world_snapshot.WorldSnapshot.capture(allocator, &fixture.world);
+        defer before.deinit(allocator);
+        var journal = world_journal.WorldJournal.init(allocator);
+        defer journal.deinit();
+        fixture.world.journal = &journal;
+        try case.run(&fixture);
+        fixture.world.journal = null;
+        if (journal.isEmpty()) {
+            std.debug.print("World.{s} wrote the world and no journal heard of it\n", .{case.name});
+            return error.NotJournaled;
+        }
+        try std.testing.expect(journal.takeBackNow(&fixture.world));
+        var after = try world_snapshot.WorldSnapshot.capture(allocator, &fixture.world);
+        defer after.deinit(allocator);
+        expectSameWorld(&before, &after, &fixture.world) catch |err| {
+            std.debug.print("World.{s} was not taken back whole\n", .{case.name});
+            return err;
+        };
+    }
+}
+
+test "what a journal takes back is named to whoever looked in between" {
+    var seen: usize = 0;
+    cases: for (mutating_cases) |case| {
+        for (not_journaled) |name| {
+            if (std.mem.eql(u8, name, case.name)) continue :cases;
+        }
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        var journal = world_journal.WorldJournal.init(allocator);
+        defer journal.deinit();
+        fixture.world.journal = &journal;
+        try case.run(&fixture);
+        fixture.world.journal = null;
+        // A frame is drawn of what the code made of the world.
+        const looked = fixture.world.write_revision;
+        var played = try world_snapshot.WorldSnapshot.capture(allocator, &fixture.world);
+        defer played.deinit(allocator);
+        var drawn = World.init(allocator);
+        defer drawn.deinit();
+        try played.restore(&drawn);
+        try std.testing.expect(journal.takeBackNow(&fixture.world));
+        const differs = differsAndNamed(&drawn, &fixture.world, looked) catch |err| {
+            std.debug.print("World.{s} was taken back and nobody was told of it\n", .{case.name});
+            return err;
+        };
+        seen += @intFromBool(differs);
+    }
+    // A few only move a sibling or hand out a pointer. The others show.
+    try std.testing.expect(seen > mutating_cases.len / 2);
+}
+
+/// Whether `now` differs from `drawn`, in an entity or in one of its rows. All
+/// that does must be named as written after `looked`.
+fn differsAndNamed(drawn: *const World, now: *const World, looked: u64) error{ChangeNotNamed}!bool {
+    var differs = false;
+    for (0..@max(drawn.idLimit(), now.idLimit())) |id| {
+        const entity: Entity = @intCast(id);
+        const stands = drawn.isAlive(entity) == now.isAlive(entity) and
+            drawn.getParent(entity) == now.getParent(entity) and
+            std.mem.eql(u8, drawn.getName(entity) orelse "", now.getName(entity) orelse "");
+        if (!stands) {
+            differs = true;
+            if (!isNamed(now.entityChangesSince(looked), entity)) return error.ChangeNotNamed;
+        }
+        for (now.allStores()) |store| {
+            const before = rowOf(drawn.getStore(store.type_id), entity);
+            const after = rowOf(store, entity);
+            if (before == null and after == null) continue;
+            if (before != null and after != null and std.mem.eql(u8, before.?, after.?)) continue;
+            differs = true;
+            if (!isNamed(now.changesOfTypeSince(store.type_id, looked), entity)) return error.ChangeNotNamed;
+        }
+    }
+    return differs;
+}
+
+fn rowOf(store: ?*world_mod.ErasedStore, entity: Entity) ?[]const u8 {
+    const found = store orelse return null;
+    const bytes = found.getPtr(entity) orelse return null;
+    return bytes[0..found.elem_size];
+}
+
+fn isNamed(changes: world_mod.Changes, entity: Entity) bool {
+    var asked = changes;
+    switch (asked) {
+        .none => return false,
+        .all => return true,
+        .some => |*some| while (some.next()) |one| {
+            if (one == entity) return true;
+        },
+    }
+    return false;
+}
+
+/// The two captures hold the same entities, names, family and components
+/// (stores in any order inside, a new store left empty).
+fn expectSameWorld(before: *const world_snapshot.WorldSnapshot, after: *const world_snapshot.WorldSnapshot, world: *World) !void {
+    var one = try reading(before, world);
+    defer one.deinit(allocator);
+    var two = try reading(after, world);
+    defer two.deinit(allocator);
+    try std.testing.expectEqualStrings(one.items, two.items);
+}
+
+/// The world a capture holds, in words.
+fn reading(capture: *const world_snapshot.WorldSnapshot, world: *World) !std.ArrayList(u8) {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try capture.restore(world);
+    var entities = world.entityIterator();
+    while (entities.next()) |entity| {
+        try out.print(allocator, "{d} \"{s}\" under {?d} at {?d}:", .{ entity, world.getName(entity) orelse "", world.getParent(entity), world.siblingIndex(entity) });
+        var types = world.componentsOf(entity);
+        while (types.next()) |type_id| {
+            const store = world.getStore(type_id).?;
+            try out.print(allocator, " {x}={x}", .{ type_id, store.getPtr(entity).?[0..store.elem_size] });
+        }
+        try out.append(allocator, '\n');
+    }
+    return out;
 }
 
 test "every mutating call names what it wrote" {

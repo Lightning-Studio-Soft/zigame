@@ -1301,6 +1301,24 @@ pub fn memAllocator() ?std.mem.Allocator {
     return if (state) |global| global.mem_allocator else null;
 }
 
+/// PORT (additive): **one block of memory for a stretch of Jolt's work.** While
+/// `memory_block` is set, everything Jolt allocates on this thread stands in
+/// it, and what stands in it is given back to it; anything else is allocated and freed as
+/// before. Copying the block and putting the copy back has a physics system
+/// exactly as it was (`src/util/state_block.zig`, `PORTING.md`).
+pub const MemoryBlock = struct {
+    context: *anyopaque,
+    /// `size` bytes on `alignment`, or null when the block is full: the piece
+    /// then comes from `init`'s allocator.
+    take: *const fn (context: *anyopaque, size: usize, alignment: usize) ?[*]u8,
+    give: *const fn (context: *anyopaque, piece: [*]u8) void,
+    owns: *const fn (context: *anyopaque, piece: [*]const u8) bool,
+    /// The bytes a piece can hold where it stands.
+    roomOf: *const fn (context: *anyopaque, piece: [*]const u8) usize,
+};
+
+pub threadlocal var memory_block: ?*const MemoryBlock = null;
+
 pub fn registerTrace(trace: ?TraceFunc) void {
     c.JPC_RegisterTrace(trace);
 }
@@ -3750,6 +3768,9 @@ pub const Constraint = opaque {
 //
 //--------------------------------------------------------------------------------------------------
 fn zphysicsAlloc(size: usize) callconv(.c) ?*anyopaque {
+    if (memory_block) |block| {
+        if (block.take(block.context, size, mem_alignment)) |piece| return piece;
+    }
     state.?.mem_mutex.lock();
     defer state.?.mem_mutex.unlock();
 
@@ -3769,6 +3790,18 @@ fn zphysicsAlloc(size: usize) callconv(.c) ?*anyopaque {
 }
 
 fn zphysicsRealloc(maybe_ptr: ?*anyopaque, reported_old_size: usize, new_size: usize) callconv(.c) ?*anyopaque {
+    if (memory_block) |block| {
+        const old: ?[*]u8 = @ptrCast(maybe_ptr);
+        if (old == null) return zphysicsAlloc(new_size);
+        if (block.owns(block.context, old.?)) {
+            if (new_size <= block.roomOf(block.context, old.?)) return maybe_ptr;
+            const moved: [*]u8 = @ptrCast(zphysicsAlloc(new_size) orelse return null);
+            const kept = @min(reported_old_size, new_size);
+            @memcpy(moved[0..kept], old.?[0..kept]);
+            block.give(block.context, old.?);
+            return moved;
+        }
+    }
     state.?.mem_mutex.lock();
     defer state.?.mem_mutex.unlock();
 
@@ -3795,6 +3828,9 @@ fn zphysicsRealloc(maybe_ptr: ?*anyopaque, reported_old_size: usize, new_size: u
 }
 
 fn zphysicsAlignedAlloc(size: usize, alignment: usize) callconv(.c) ?*anyopaque {
+    if (memory_block) |block| {
+        if (block.take(block.context, size, alignment)) |piece| return piece;
+    }
     state.?.mem_mutex.lock();
     defer state.?.mem_mutex.unlock();
 
@@ -3815,6 +3851,10 @@ fn zphysicsAlignedAlloc(size: usize, alignment: usize) callconv(.c) ?*anyopaque 
 
 fn zphysicsFree(maybe_ptr: ?*anyopaque) callconv(.c) void {
     if (maybe_ptr) |ptr| {
+        if (memory_block) |block| {
+            const piece: [*]u8 = @ptrCast(ptr);
+            if (block.owns(block.context, piece)) return block.give(block.context, piece);
+        }
         state.?.mem_mutex.lock();
         defer state.?.mem_mutex.unlock();
 

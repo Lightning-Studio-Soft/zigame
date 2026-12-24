@@ -24,6 +24,9 @@ const mesh_shapes = @import("mesh_shapes.zig");
 const tile_colliders = @import("tile_colliders.zig");
 const jolt_glue = @import("jolt_glue.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
+const jolt_hold = @import("jolt_hold.zig");
+const Hold = jolt_hold.Hold;
+const StateBlock = @import("../util/state_block.zig").StateBlock;
 const jolt_joints = @import("jolt_joints.zig");
 const jolt_ragdolls = @import("jolt_ragdolls.zig");
 const jolt_trial = @import("jolt_trial.zig");
@@ -527,6 +530,9 @@ fn globalAcquire() !void {
         // file header — that is the design, not a limitation to fix later.
         try zphy.init(jolt_heap.allocator(), .{ .temp_allocator_size = step_room_bytes, .num_threads = 0 });
         jolt_glue.JPC_ZG_AllowMeshPairs();
+        // Every character counts itself on this one, and those of a world that
+        // goes back come and go without counting (`jolt_hold.zig`).
+        jolt_glue.JPC_ZG_DefaultMaterial_SetRefCount(jolt_hold.plenty);
     }
     // The invariant the whole arrangement above exists for, checked on every
     // acquire because it costs one pointer compare: the hook is ours, so it can
@@ -539,6 +545,9 @@ fn globalRelease() void {
     std.debug.assert(global_refs > 0);
     global_refs -= 1;
     if (global_refs == 0) {
+        warm = false;
+        // No character is left: Jolt's own reference is the last.
+        jolt_glue.JPC_ZG_DefaultMaterial_SetRefCount(1);
         zphy.deinit();
         if (check_jolt_heap_leaks) {
             const leaked = jolt_heap.detectLeaks();
@@ -548,6 +557,72 @@ fn globalRelease() void {
             );
         }
     }
+}
+
+/// **A world's block of memory, as Jolt asks for it** (docs/PHYSICS.md → "Going
+/// back a few ticks"). Between `enterMemory` with it and with null, everything
+/// Jolt allocates and frees on this thread is in the block.
+pub const MemoryHook = zphy.MemoryBlock;
+
+pub fn memoryHook(block: *StateBlock) MemoryHook {
+    const calls = struct {
+        fn of(context: *anyopaque) *StateBlock {
+            return @ptrCast(@alignCast(context));
+        }
+
+        fn take(context: *anyopaque, size: usize, alignment: usize) ?[*]u8 {
+            return of(context).take(size, alignment) orelse {
+                of(context).spilled = true;
+                return null;
+            };
+        }
+
+        fn give(context: *anyopaque, piece: [*]u8) void {
+            of(context).give(piece);
+        }
+
+        fn owns(context: *anyopaque, piece: [*]const u8) bool {
+            return of(context).owns(piece);
+        }
+
+        fn roomOf(context: *anyopaque, piece: [*]const u8) usize {
+            return of(context).roomOf(piece);
+        }
+    };
+    return .{ .context = block, .take = calls.take, .give = calls.give, .owns = calls.owns, .roomOf = calls.roomOf };
+}
+
+pub fn enterMemory(hook: ?*const MemoryHook) void {
+    zphy.memory_block = hook;
+}
+
+/// Have Jolt allocate what it allocates at the first step of any world and
+/// keeps for all of them (its page of jobs), so that no block gets it.
+pub fn warmUp() JoltWorld.InitError!void {
+    if (warm) return;
+    const world = try JoltWorld.create(jolt_heap.allocator());
+    defer world.destroy();
+    const settings = zphy.SphereShapeSettings.create(1) catch return error.PhysicsInitFailed;
+    defer settings.asShapeSettings().release();
+    const shape = settings.asShapeSettings().createShape() catch return error.PhysicsInitFailed;
+    defer shape.release();
+    const bodies = world.system.getBodyInterfaceMut();
+    const body = bodies.createAndAddBody(.{ .shape = shape, .object_layer = ObjectLayer.pack(ObjectLayer.moving, 0) }, .activate) catch return error.PhysicsInitFailed;
+    world.step(1.0 / 60.0);
+    bodies.removeAndDestroyBody(body);
+    warm = true;
+}
+
+/// `warmUp` has run since the last `zphy.init`.
+var warm: bool = false;
+
+/// Keep Jolt itself for work around a world's end (`PhysicsWorld.destroy`).
+pub fn holdJolt() JoltWorld.InitError!void {
+    globalAcquire() catch return error.PhysicsInitFailed;
+}
+
+pub fn letJoltGo() void {
+    globalRelease();
 }
 
 /// Whether Jolt's process-global allocation hook is `candidate`.
@@ -909,6 +984,14 @@ pub const JoltWorld = struct {
     /// wrapper. Jolt's own C++ heap is *not* on it: that hook is process-global
     /// and belongs to this module (see "Global Jolt state").
     pub fn create(allocator: std.mem.Allocator) InitError!*JoltWorld {
+        return createIn(allocator, allocator);
+    }
+
+    /// `create`, with what is read from files (the glTF geometry, the shapes
+    /// built from it, the tile maps) on an allocator of its own: a world that
+    /// can go back has the rest in one block of memory (`memoryHook`), and
+    /// those stay out of it.
+    pub fn createIn(allocator: std.mem.Allocator, content_allocator: std.mem.Allocator) InitError!*JoltWorld {
         try assertJoltLayout();
         try jolt_glue.assertLayout();
 
@@ -949,12 +1032,53 @@ pub const JoltWorld = struct {
             .object_vs_broad_phase = object_vs_broad_phase,
             .object_layer_pairs = object_layer_pairs,
             .contacts = contacts,
-            .meshes = mesh_shapes.Cache.init(allocator),
-            .tiles = tile_colliders.Cache.init(allocator),
+            .meshes = mesh_shapes.Cache.init(content_allocator),
+            .tiles = tile_colliders.Cache.init(content_allocator),
             .gravity = default_gravity,
         };
         self.attachSystem();
         return self;
+    }
+
+    /// Take over what `other` was configured with and what it has read from
+    /// files, before `other` is destroyed. This world is new, with nothing of
+    /// its own.
+    pub fn takeOver(self: *JoltWorld, other: *JoltWorld) void {
+        self.gravity = other.gravity;
+        self.layer_matrix = other.layer_matrix;
+        self.object_layer_pairs.matrix = other.object_layer_pairs.matrix;
+        const own = self.content();
+        self.putContent(other.content());
+        other.putContent(own);
+        self.attachSystem();
+    }
+
+    /// **What was read from files, and what was built from it**: the same in
+    /// every state this world can be in. A world that goes back keeps it.
+    pub const Content = struct {
+        meshes: mesh_shapes.Cache,
+        built_shapes: BuiltShapes,
+        tiles: tile_colliders.Cache,
+
+        pub fn init(allocator: std.mem.Allocator) Content {
+            return .{ .meshes = .init(allocator), .built_shapes = .{}, .tiles = .init(allocator) };
+        }
+
+        pub fn deinit(self: *Content) void {
+            self.built_shapes.deinit(self.meshes.allocator);
+            self.meshes.deinit();
+            self.tiles.deinit();
+        }
+    };
+
+    pub fn content(self: *const JoltWorld) Content {
+        return .{ .meshes = self.meshes, .built_shapes = self.built_shapes, .tiles = self.tiles };
+    }
+
+    pub fn putContent(self: *JoltWorld, kept: Content) void {
+        self.meshes = kept.meshes;
+        self.built_shapes = kept.built_shapes;
+        self.tiles = kept.tiles;
     }
 
     /// A Jolt `PhysicsSystem` over this world's three filter objects, empty.
@@ -1013,9 +1137,8 @@ pub const JoltWorld = struct {
         self.grabs.deinit(allocator);
         self.system.setContactListener(null);
         self.system.destroy();
-        self.built_shapes.deinit(allocator);
-        self.meshes.deinit();
-        self.tiles.deinit();
+        var read = self.content();
+        read.deinit();
         allocator.destroy(self.contacts);
         allocator.destroy(self.object_layer_pairs);
         allocator.destroy(self.object_vs_broad_phase);
@@ -1144,10 +1267,17 @@ pub const JoltWorld = struct {
         try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
 
-        const settings = try zphy.MeshShapeSettings.create(positions.ptr, @intCast(positions.len), @sizeOf([3]f32), indices);
-        defer settings.asShapeSettings().release();
-        settings.sanitize();
-        const shape = try settings.asShapeSettings().createShape();
+        const shape = shape: {
+            const outside = Outside.enter(self.built_shapes.hold);
+            defer outside.leave();
+            const settings = try zphy.MeshShapeSettings.create(positions.ptr, @intCast(positions.len), @sizeOf([3]f32), indices);
+            defer settings.asShapeSettings().release();
+            settings.sanitize();
+            const made = try settings.asShapeSettings().createShape();
+            errdefer made.release();
+            if (self.built_shapes.hold) |hold| try hold.keep(made, .none);
+            break :shape made;
+        };
         errdefer shape.release();
 
         const is_noted = jolt_trial.makeAgain(self, key);
@@ -1188,6 +1318,7 @@ pub const JoltWorld = struct {
         try self.height_fields.ensureUnusedCapacity(self.allocator, 1);
         try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
+        if (self.built_shapes.hold) |hold| try hold.keep(field.shape, .field);
 
         const body_interface = self.system.getBodyInterfaceMut();
         const body = try body_interface.createBody(.{
@@ -2599,6 +2730,14 @@ pub const JoltWorld = struct {
         return self.bodies.contains(entity);
     }
 
+    /// `PhysicsWorld.bodyBox`.
+    pub fn bodyBox(self: *const JoltWorld, entity: Entity) ?types.BodyBox {
+        const record = self.bodies.getPtr(entity) orelse return null;
+        if (record.signature.is_trigger) return null;
+        const bounds = record.body.getWorldSpaceBounds();
+        return .{ .min = bounds.min, .max = bounds.max };
+    }
+
     /// Whether the entity's body is being simulated, not asleep or still.
     pub fn isAwake(self: *const JoltWorld, entity: Entity) bool {
         const record = self.bodies.get(entity) orelse return false;
@@ -2617,6 +2756,12 @@ pub const JoltWorld = struct {
     }
 
     // ─── Script-facing operations ───────────────────────────────────────
+
+    /// One over the mass of a dynamic body (`PhysicsWorld.inverseMassOf`).
+    pub fn inverseMassOf(self: *JoltWorld, entity: Entity) ?f32 {
+        const record = self.dynamicRecord(entity) orelse return null;
+        return (record.body.motion_properties orelse return null).getInverseMass();
+    }
 
     /// Add a continuous force in newtons for the next step.
     pub fn applyForce(self: *JoltWorld, entity: Entity, force: math.Vec) bool {
@@ -2753,6 +2898,58 @@ pub const JoltWorld = struct {
         return true;
     }
 
+    /// How `entity` moves now, null for one with no body (`PhysicsWorld.motionOf`).
+    pub fn motionOf(self: *JoltWorld, entity: Entity) ?types.Motion {
+        if (self.characters.getPtr(entity)) |character| {
+            const at = character.character.getPosition();
+            return .{
+                .position = math.vec3(@floatCast(at[0]), @floatCast(at[1]), @floatCast(at[2])),
+                .rotation = math.qidentity,
+                .velocity = math.vec3_zero,
+                .spin = math.vec3_zero,
+                .desired = character.desired,
+                .pending_vertical = character.pending_vertical,
+                .frame = character.frame,
+            };
+        }
+        const record = self.bodies.getPtr(entity) orelse return null;
+        const body_interface = self.system.getBodyInterface();
+        const at = body_interface.getPosition(record.id);
+        const turn = body_interface.getRotation(record.id);
+        const dynamic = record.motion == .dynamic;
+        const velocity = if (dynamic) record.body.getLinearVelocity() else .{ 0, 0, 0 };
+        const spin = if (dynamic) record.body.getAngularVelocity() else .{ 0, 0, 0 };
+        return .{
+            .position = math.vec3(@floatCast(at[0]), @floatCast(at[1]), @floatCast(at[2])),
+            .rotation = .{ turn[0], turn[1], turn[2], turn[3] },
+            .velocity = math.vec3(velocity[0], velocity[1], velocity[2]),
+            .spin = math.vec3(spin[0], spin[1], spin[2]),
+        };
+    }
+
+    /// Make it move as it did (`PhysicsWorld.putMotion`).
+    pub fn putMotion(self: *JoltWorld, entity: Entity, motion: types.Motion) void {
+        const now = self.motionOf(entity) orelse return;
+        const moved = @reduce(.Or, now.position != motion.position) or @reduce(.Or, now.rotation != motion.rotation);
+        if (self.characters.getPtr(entity)) |character| {
+            if (moved) self.moveCharacterBody(character, motion.position);
+            character.desired = motion.desired;
+            character.pending_vertical = motion.pending_vertical;
+            character.frame = motion.frame;
+            return;
+        }
+        const record = self.bodies.getPtr(entity) orelse return;
+        if (moved) {
+            const body_interface = self.system.getBodyInterfaceMut();
+            body_interface.setPosition(record.id, .{ motion.position[0], motion.position[1], motion.position[2] }, .activate);
+            body_interface.setRotation(record.id, .{ motion.rotation[0], motion.rotation[1], motion.rotation[2], motion.rotation[3] }, .activate);
+            self.broad_phase_ready = false;
+        }
+        if (record.motion != .dynamic) return;
+        self.setSpeed(entity, record, .speed, motion.velocity);
+        self.setSpeed(entity, record, .spin, motion.spin);
+    }
+
     /// Set linear velocity in m/s. False when the entity has no dynamic body.
     pub fn setVelocity(self: *JoltWorld, entity: Entity, velocity: math.Vec) bool {
         if (self.characters.getPtr(entity)) |character| {
@@ -2766,6 +2963,26 @@ pub const JoltWorld = struct {
         const record = self.dynamicRecord(entity) orelse return false;
         self.system.getBodyInterfaceMut().activate(record.id);
         self.setSpeed(entity, record, .speed, velocity);
+        return true;
+    }
+
+    /// Add to a linear velocity, m/s; a character keeps its `move` and its
+    /// `jump` (`PhysicsWorld.addVelocity`).
+    pub fn addVelocity(self: *JoltWorld, entity: Entity, change: math.Vec) bool {
+        if (self.characters.getPtr(entity)) |record| {
+            record.desired += math.vec3(change[0], 0, change[2]);
+            if (record.pending_vertical) |*speed| {
+                speed.* += change[1];
+            } else {
+                const now = record.character.getLinearVelocity();
+                record.character.setLinearVelocity(.{ now[0], now[1] + change[1], now[2] });
+            }
+            return true;
+        }
+        const record = self.dynamicRecord(entity) orelse return false;
+        const now = record.body.getLinearVelocity();
+        self.system.getBodyInterfaceMut().activate(record.id);
+        self.setSpeed(entity, record, .speed, math.vec3(now[0], now[1], now[2]) + change);
         return true;
     }
 
@@ -2804,7 +3021,7 @@ pub const JoltWorld = struct {
         return math.vec3(velocity[0], velocity[1], velocity[2]);
     }
 
-    fn dynamicRecord(self: *JoltWorld, entity: Entity) ?*BodyRecord {
+    pub fn dynamicRecord(self: *JoltWorld, entity: Entity) ?*BodyRecord {
         const record = self.bodies.getPtr(entity) orelse return null;
         return if (record.motion == .dynamic) record else null;
     }
@@ -2830,6 +3047,10 @@ pub const JoltWorld = struct {
                 if (!self.filter.include_characters) return false;
             } else if (is_sensor) {
                 if (!self.filter.include_triggers) return false;
+            }
+            if (self.filter.walls_only) {
+                const reference = self.world.body_to_entity.get(body_id) orelse return false;
+                if (is_character or reference.body.getMotionType() == .dynamic) return false;
             }
             const user_layer = ObjectLayer.userOf(object_layer);
             if ((self.filter.layer_mask & (@as(u32, 1) << @intCast(user_layer))) == 0) return false;
@@ -3344,6 +3565,9 @@ pub const BuiltShapes = struct {
     entries: std.StringHashMapUnmanaged(*zphy.ShapeSettings) = .empty,
     /// How many were built from geometry (the test seam).
     builds: u64 = 0,
+    /// Set in a world that can go back: keeps the shapes for the bodies that
+    /// may come back to them.
+    hold: ?*Hold = null,
 
     fn deinit(self: *BuiltShapes, allocator: std.mem.Allocator) void {
         self.clear(allocator);
@@ -3356,10 +3580,33 @@ pub const BuiltShapes = struct {
     fn clear(self: *BuiltShapes, allocator: std.mem.Allocator) void {
         var entries = self.entries.iterator();
         while (entries.next()) |entry| {
-            entry.value_ptr.*.release();
+            self.letGo(entry.value_ptr.*);
             allocator.free(entry.key_ptr.*);
         }
         self.entries.clearRetainingCapacity();
+    }
+
+    fn letGo(self: *BuiltShapes, settings: *zphy.ShapeSettings) void {
+        if (self.hold) |hold| hold.retire(settings) else settings.release();
+    }
+
+    /// From here on `hold`, which has room for them, keeps the shapes, those
+    /// built so far too.
+    pub fn holdWith(self: *BuiltShapes, hold: *Hold) void {
+        self.hold = hold;
+        var settings = self.entries.valueIterator();
+        while (settings.next()) |each| keepShapeOf(hold, each.*) catch unreachable;
+    }
+
+    /// Settings make their shape once and keep it: this has them do it now,
+    /// outside the block.
+    fn keepShapeOf(hold: *Hold, settings: *zphy.ShapeSettings) error{OutOfMemory}!void {
+        const outside = Outside.enter(hold);
+        defer outside.leave();
+        // One Jolt refuses gives no body either (`createBody` says so).
+        const shape = settings.createShape() catch return;
+        try hold.keep(shape, .settings);
+        shape.release();
     }
 
     /// Forget every shape built from the file `path` names (any `#Node` of
@@ -3382,9 +3629,25 @@ pub const BuiltShapes = struct {
         }
         for (doomed.items) |key| {
             const removed = self.entries.fetchRemove(key) orelse continue;
-            removed.value.release();
+            self.letGo(removed.value);
             allocator.free(removed.key);
         }
+    }
+};
+
+/// A stretch of work whose Jolt memory comes from the ordinary heap in a world
+/// that has everything else in a block: what `Hold` keeps.
+const Outside = struct {
+    block: ?*const zphy.MemoryBlock,
+
+    fn enter(hold: ?*Hold) Outside {
+        const self = Outside{ .block = zphy.memory_block };
+        if (hold != null) zphy.memory_block = null;
+        return self;
+    }
+
+    fn leave(self: Outside) void {
+        zphy.memory_block = self.block;
     }
 };
 
@@ -3477,8 +3740,16 @@ fn makeSettings(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Colli
                     return held;
                 }
             }
-            const made = try buildGeometrySettings(geometry, collider.shape);
+            const made = made: {
+                const outside = Outside.enter(built.hold);
+                defer outside.leave();
+                break :made try buildGeometrySettings(geometry, collider.shape);
+            };
             built.builds += 1;
+            if (built.hold) |hold| BuiltShapes.keepShapeOf(hold, made) catch |err| {
+                made.release();
+                return err;
+            };
             // Keep one reference in the cache (best effort: out of memory
             // only costs the next body a rebuild) and hand the caller its own.
             if (key) |lookup| keep: {

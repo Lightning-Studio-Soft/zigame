@@ -119,6 +119,7 @@ pub const Hooks = struct {
     sound: ?reactions.Sound = null,
     rumble: ?reactions.RumbleHook = null,
     pad_light: ?reactions.RumbleHook = null,
+    cue: ?reactions.CueHook = null,
 };
 
 /// What one screen's frame did, handed back to the host to perform.
@@ -467,6 +468,7 @@ fn drain(
         .sound = outcome.hooks.sound,
         .rumble = outcome.hooks.rumble,
         .pad_light = outcome.hooks.pad_light,
+        .cue = outcome.hooks.cue,
     };
     reactions.run(&ctx);
     const picked = save_slots.react(&ctx, instance.bus.queue.items, back);

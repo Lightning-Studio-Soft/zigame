@@ -380,6 +380,7 @@ pub const StubOps = struct {
         .screenshot = screenshotFn,
         .capture = captureFn,
         .playSound = playSoundFn,
+        .playCue = playCueFn,
         .setVariable = setVariableFn,
         .getVariables = getVariablesFn,
         .spawnNow = spawnNowFn,
@@ -2072,6 +2073,16 @@ pub const StubOps = struct {
             request.pitch,
             if (request.position == null) "flat" else "spatial",
         });
+    }
+
+    /// `play_cue` with no project to read one from: every name is a cue.
+    fn playCueFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.PlayCueRequest) api.Error![]u8 {
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (request.name.len == 0) return error.NotFound;
+        try self.note("info", "play_cue \"{s}\"", .{request.name});
+        return std.fmt.allocPrint(allocator, "{s}: nothing of it is in the stub's project.", .{request.name});
     }
 
     /// The stub keeps a tiny variable table of its own, so a client can drive

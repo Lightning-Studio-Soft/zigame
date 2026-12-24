@@ -68,6 +68,7 @@ const caller =
     \\  zigame.emit("variable", { event = "coins", value = 12 })
     \\  zigame.emit("animation_finished", { entity = example, layer = "Arms" })
     \\  zigame.emit("animation_event", { entity = example, name = "hit", state = "Attack" })
+    \\  assert(zigame.cue("boom", { at = { x = 3, y = 0, z = 0 } }))
     \\  zigame.emit("two_players", {})
     \\  zigame.emit("player_joined", { value = 2 })
     \\  zigame.emit("player_left", { value = 2 })
@@ -146,6 +147,8 @@ const Game = struct {
         try project.writeFile("prefabs/hero.json",
             \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "Hero", "parent": null, "components": {"Transform": {}, "PlayerSlot": {"slot": 1}}}]}
         );
+        try project.writeFile("prefabs/sparks.json", emptyScene("Sparks"));
+        for ([_][]const u8{ "cues/thud.cue.json", "cues/boom.cue.json" }) |path| try project.writeFile(path, "{\"effect\": \"prefabs/sparks.json\"}");
         try project.writeFile("ui/title.json", screen("title", "Heading"));
         try project.writeFile("ui/pause.json", screen("pause", "Hint"));
         try project.writeFile("ui/keys.json", screen("keys", "Notice"));

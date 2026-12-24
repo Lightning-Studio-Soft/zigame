@@ -68,11 +68,14 @@ pub fn targetKind(action: Action) TargetKind {
         .start_level => .level,
         .host_game, .join_game => .event_name,
         .enter_context, .leave_context => .context,
+        // A name of the project's own, typed like an event's.
+        .cue => .event_name,
     };
 }
 
 /// The label the target row shows, in the words of the action above it.
 pub fn targetLabel(action: Action) []const u8 {
+    if (action == .cue) return "Cue";
     return switch (targetKind(action)) {
         .entity => "Entity",
         .variable => "Variable",
@@ -110,6 +113,8 @@ pub fn valueKind(action: Action) ValueKind {
         .enter_context, .leave_context => .number,
         // The mode: empty or replace, additive, unload, swap.
         .load_scene => .text,
+        // Whom it is about: empty (this entity) or other.
+        .cue => .text,
     };
 }
 
@@ -124,6 +129,7 @@ pub fn valueLabel(action: Action) []const u8 {
         .pad_light => "Colour",
         .load_scene => "Mode",
         .enter_context, .leave_context => "Player",
+        .cue => "About",
         else => "Value",
     };
 }
@@ -135,6 +141,7 @@ pub fn valuePlaceholder(action: Action) []const u8 {
         .load_scene => "replace (or additive, unload, swap)",
         .pad_light => "#ff3300, 0.3 (empty: its own)",
         .enter_context, .leave_context => "(whose event it is)",
+        .cue => "this entity (or other)",
         else => "",
     };
 }
@@ -173,6 +180,7 @@ pub fn actionLabel(action: Action) []const u8 {
         .leave_game => "leave game",
         .enter_context => "enter context",
         .leave_context => "leave context",
+        .cue => "play cue",
     };
 }
 

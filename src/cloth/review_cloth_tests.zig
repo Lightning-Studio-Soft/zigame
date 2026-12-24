@@ -422,8 +422,9 @@ test "review_cloth_c6_pause_keeps_the_cloth_where_it_is" {
 
 // C7: rollback neither refused nor carried a cloth: a taken-back frame kept
 // the discarded timeline's cloth, and the restored hidden `cloth.Handle`
-// brought back raw pointers to freed instances.
-test "review_cloth_c7_rollback_refuses_a_scene_with_cloth" {
+// brought back raw pointers to freed instances. A garment is each machine's
+// own now: nothing of it is saved, and no handle outlives what it names.
+test "review_cloth_c7_rollback_leaves_every_garment_on_its_own_machine" {
     if (@import("builtin").target.cpu.arch.isWasm()) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -431,13 +432,38 @@ test "review_cloth_c7_rollback_refuses_a_scene_with_cloth" {
     const session = try openSession(&tmp, alloc);
     defer session.deinit();
 
-    _ = try addSheet(&session.world, "Cape", .{ 0, 1, 0, 0 }, .{ .cols = 4, .rows = 4 });
+    const cape = try addSheet(&session.world, "Cape", .{ 0, 1, 0, 0 }, .{ .cols = 4, .rows = 4 });
+    const flag = try addSheet(&session.world, "Flag", .{ 3, 1, 0, 0 }, .{ .cols = 4, .rows = 4 });
     try session.ops().setPlayState(.playing);
     session.tick(dt);
-    var sentence: [160]u8 = undefined;
-    const refusal = state_snapshot.physicsRefusal(session, &sentence) orelse return error.ExpectedARefusal;
-    try std.testing.expect(std.mem.indexOf(u8, refusal, "Cloth") != null);
-    try std.testing.expectError(error.PhysicsInTheScene, state_snapshot.StateSnapshot.capture(alloc, session));
+    var sentence: [state_snapshot.refusal_len]u8 = undefined;
+    try std.testing.expect(state_snapshot.physicsRefusal(session, &sentence) == null);
+    try state_snapshot.begin(session);
+    const save = try state_snapshot.StateSnapshot.capture(alloc, session);
+    defer save.destroy(session);
+
+    // A guess in which the flag is lost and the garments move on.
+    session.world.destroyEntity(flag);
+    for (0..4) |_| session.tick(dt);
+    try std.testing.expect(session.cloths.instanceOf(flag) == null);
+    const where = session.cloths.instanceOf(cape).?.sim.positions[5];
+    try save.restore(session);
+    try std.testing.expectEqual(save.digest, session.stateDigest());
+    for (session.world.entitiesWith(cloth.Handle)) |entity| {
+        const handle = session.world.getComponent(entity, cloth.Handle).?;
+        try std.testing.expectEqual(session.cloths.instanceOf(entity), @as(?*cloth.Instance, handle.instance));
+    }
+
+    // Ticks that are run again leave the cape where it hangs.
+    session.resimulating = true;
+    for (0..4) |_| session.tick(dt);
+    session.resimulating = false;
+    try std.testing.expectEqual(where, session.cloths.instanceOf(cape).?.sim.positions[5]);
+    session.tick(dt);
+    try std.testing.expect(session.cloths.instanceOf(flag) != null);
+    try std.testing.expect(!std.meta.eql(where, session.cloths.instanceOf(cape).?.sim.positions[5]));
+    state_snapshot.end(session);
+    try std.testing.expect(!session.cloths.for_show);
 }
 
 test "a body's collider follows the character's animation layers" {

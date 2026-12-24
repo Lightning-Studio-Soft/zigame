@@ -8,6 +8,8 @@
 //        [--example afterimage | --template <name>] [--model lockstep|rollback] [--out .zig-cache/web-net]
 //        [--firefox [path]]                     # the page in headless Firefox instead of Chromium
 //   node tools/web/net_check.mjs --serve ...     # 3. instead of 2: a dedicated server, bots and a page
+//   node tools/web/net_check.mjs --module [--serve] [--bots 1] [--ticks 660] [--again 200] [--project <dir>] ...
+//                                                # 4. instead of 2 or 3: the page's module, without a browser
 //
 // 1. The page's side (web/zigame-net.js) against a fake module and a fake WebSocket: the join
 //    address (`?join=`; a bare host:port takes the page's security; an https page refuses
@@ -33,6 +35,12 @@
 //    whose link asks for lockstep (`&model=lockstep`) refused with the server's model named and
 //    the link without `&model=` offered; the page joining again;
 //    and, the server stopped by its PID, the page saying the host has left.
+// 4. With --module, no browser: Node plays the page's module (net_module.mjs), pressing keys all the
+//    while, with a native host and `--bots` bots, or on a dedicated server (`--serve`: state sync).
+//    `--project` is a game of your own, played from a copy; `--again <ticks>` has it begin its level
+//    again that often. Measured: the match reaching tick 660 (`--ticks`), with no frame that never
+//    ends; no DESYNC on any side; in lockstep and rollback the module's digests equal to every other
+//    side's, at every tick both logged.
 //
 // Everything is on 127.0.0.1: the host listens on every address of the machine, so the check
 // refuses to run where the machine has another network unless `--any-network` (run it under
@@ -251,11 +259,12 @@ function startHost(project, env) {
 }
 
 /**
- * Start a zigame process; `port` resolves with the first match of `ready` in what it prints
- * (its first group as a number), `lines` keeps every line, `exited` resolves when it ends.
+ * Start a zigame process (or another `program`); `port` resolves with the first match of `ready` in
+ * what it prints (its first group as a number), `lines` keeps every line, `exited` resolves when it
+ * ends.
  */
-function startZigame(argv, env, ready, what) {
-  const child = spawn(zigame, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
+function startZigame(argv, env, ready, what, program = zigame) {
+  const child = spawn(program, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
   const lines = [];
   let pending = "";
   const take = (part) => {
@@ -281,14 +290,16 @@ function startZigame(argv, env, ready, what) {
   return { child, lines, exited, port };
 }
 
+/** The game of `--example` or `--template`, made in `project`. */
+function makeGame(project, env) {
+  execFileSync(zigame, ["new", project, ...(example ? ["--example", example] : ["--template", template]), "--name", "Net Check"], { env, stdio: ["ignore", "pipe", "pipe"] });
+}
+
 async function twoProcesses() {
-  for (const [what, file] of [["zigame", zigame], ["the web module", wasm]]) {
-    if (!fs.existsSync(file)) throw new Error(`${what} is not built: ${file}`);
-  }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "zigame-web-net-"));
   const env = scratchEnv(scratch);
   const project = path.join(scratch, "game");
-  execFileSync(zigame, ["new", project, ...(example ? ["--example", example] : ["--template", template]), "--name", "Net Check"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  makeGame(project, env);
 
   const host = startHost(project, env);
   let server = null;
@@ -439,9 +450,6 @@ function bodyAt(lines, slot) {
 const syncLine = /net: tick (\d+) digest [0-9a-f]{16} \(state sync: (\d+) snapshots, (\d+) late inputs, corrections (\d+) max ([\d.]+) cm mean ([\d.]+) cm/;
 
 async function servePhase() {
-  for (const [what, file] of [["zigame", zigame], ["the web module", wasm]]) {
-    if (!fs.existsSync(file)) throw new Error(`${what} is not built: ${file}`);
-  }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "zigame-web-serve-"));
   const env = scratchEnv(scratch);
   const project = path.join(scratch, "game");
@@ -557,6 +565,73 @@ async function servePhase() {
   return result;
 }
 
+// ---- 4. the page's module, without a browser ---------------------------------------------------
+
+/** Has the game begin its level again every `ticks` ticks, on every machine in the same one. */
+function beginAgainEvery(ticks, project, env) {
+  fs.mkdirSync(path.join(project, "scripts"), { recursive: true });
+  fs.writeFileSync(path.join(project, "scripts", "begin_again.lua"), `function on_start(self) self.state.ticks = 0 end
+function on_update(self, dt)
+  self.state.ticks = self.state.ticks + 1
+  if self.state.ticks == ${ticks} then zigame.scene.load(zigame.scene.loaded()[1]) end
+end
+`);
+  execFileSync(zigame, ["scene", project, "spawn", "BeginAgain", JSON.stringify({ Script: { path: "scripts/begin_again.lua" } })], { env, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+async function modulePhase() {
+  const serving = args.includes("--serve");
+  const [bots, ticks, own, again] = [Number(option("--bots", "0")), option("--ticks", "660"), option("--project"), Number(option("--again", "0"))];
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "zigame-web-module-"));
+  const env = scratchEnv(scratch);
+  const project = path.join(scratch, "game");
+  if (own) fs.cpSync(own, project, { recursive: true });
+  else makeGame(project, env);
+  if (again > 0) beginAgainEvery(again, project, env);
+
+  const result = { game: own ?? example ?? template, model: serving ? "state_sync" : model, bots, again };
+  const common = ["--port", "0", "--ws-port", "0", "--seconds", "300"];
+  const sides = {};
+  try {
+    sides.host = startZigame(serving
+      ? ["serve", project, "--bind", "127.0.0.1", ...common]
+      : ["net", "host", project, "--headless", "--model", model, "--players", String(2 + bots), ...common], env,
+    /(?:hosting|serving) .* and ws:\/\/127\.0\.0\.1:(\d+)/, "the host");
+    const joinUrl = `ws://127.0.0.1:${await sides.host.port}`;
+    for (let bot = 1; bot <= bots; bot += 1) {
+      const name = `bot${bot}`;
+      sides[name] = startZigame(["net", "join", project, joinUrl, "--headless", "--bot", "--seed", String(bot), "--seconds", "300"], env, /net: joined as player/, name);
+      await sides[name].port;
+    }
+    sides.module = startZigame([path.join(repoRoot, "tools", "web", "net_module.mjs"), "--wasm", wasm, "--project", project, "--join", joinUrl, "--ticks", ticks], env,
+      /net: match started/, "the module", process.execPath);
+    await sides.module.port;
+    const ended = await Promise.race([sides.module.exited, wait(60000 + Number(ticks) * 100)]);
+    result.module = ended ? sides.module.lines.at(-1) : "it does not end";
+    check(`module: it plays the match to tick ${ticks}`, ended?.code === 0, result.module);
+
+    const desyncs = Object.values(sides).flatMap((side) => side.lines).filter((line) => /DESYNC/.test(line));
+    check("match: no DESYNC line on any side", desyncs.length === 0, desyncs[0] ?? "");
+    // In state sync a client's world is the host's as far as it is told of it, never bit for bit.
+    const digests = digestsOf(sides.module.lines);
+    for (const [name, side] of Object.entries(sides)) {
+      if (serving || name === "module") continue;
+      const shared = [...digestsOf(side.lines)].filter(([tick]) => digests.has(tick));
+      check(`match: the module and ${name} log the same digest at every tick both logged (at least two)`,
+        shared.length >= 2 && shared.every(([tick, digest]) => digests.get(tick) === digest),
+        shared.map(([tick, digest]) => `tick ${tick} ${digest}${digests.get(tick) === digest ? " =" : ` ≠ ${digests.get(tick)}`}`).join(", ") || "no shared tick");
+    }
+  } finally {
+    for (const [name, side] of Object.entries(sides)) {
+      if (side.child.exitCode === null && side.child.signalCode === null) process.kill(side.child.pid, "SIGTERM");
+      await side.exited;
+      fs.writeFileSync(path.join(outDir, `${name}.log`), side.lines.join("\n"));
+    }
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  return result;
+}
+
 fs.mkdirSync(outDir, { recursive: true });
 unitChecks();
 let result = {};
@@ -566,7 +641,10 @@ if (!args.includes("--unit")) {
     process.exit(2);
   }
   try {
-    result = args.includes("--serve") ? await servePhase() : await twoProcesses();
+    for (const [what, file] of [["zigame", zigame], ["the web module", wasm]]) {
+      if (!fs.existsSync(file)) throw new Error(`${what} is not built: ${file}`);
+    }
+    result = await (args.includes("--module") ? modulePhase() : args.includes("--serve") ? servePhase() : twoProcesses());
   } catch (error) {
     check("ran", false, error.message);
   }

@@ -187,27 +187,40 @@ pub fn fromFixed(steps: i32, quantum: f32) f32 {
 }
 
 /// Bits a float between `min` and `max` travels in, or 0 when its range is
-/// too wide (or not finite) and it goes as its own 32 bits instead.
+/// too wide (or no range, or not finite) and it goes as its own 32 bits
+/// instead.
 pub fn boundedBits(min: f64, max: f64) u7 {
-    if (!std.math.isFinite(min) or !std.math.isFinite(max) or !(max > min)) return 0;
+    if (!std.math.isFinite(min) or !std.math.isFinite(max) or !(max - min > 1.0e-6)) return 0;
     const range = max - min;
     if (range <= 1_000) return 16;
     if (range <= 1_000_000) return 24;
     return 0;
 }
 
-/// `value` held to `[min, max]`, spread over `bits`.
+/// **The step a bounded number is sent in**: a power of two, the finest one
+/// the range has room for in `bits`. Every whole number comes out as it went
+/// in, so a purse of 50 pays a price of 50 on a client too.
+pub fn boundedStep(min: f64, max: f64, bits: u7) f64 {
+    // One less than the bits hold: the first step begins at or under `min`.
+    const room: f64 = @floatFromInt((@as(u64, 1) << @intCast(bits)) - 2);
+    const parts = std.math.frexp((max - min) / room);
+    const exponent = if (parts.significand > 0.5) parts.exponent else parts.exponent - 1;
+    return std.math.ldexp(@as(f64, 1), exponent);
+}
+
+/// `value` held to `[min, max]`, in steps from the last whole one at or under
+/// `min`.
 pub fn toBounded(value: f64, min: f64, max: f64, bits: u7) u64 {
-    const top: f64 = @floatFromInt((@as(u64, 1) << @intCast(bits)) - 1);
     if (!std.math.isFinite(value)) return 0;
-    const unit = (std.math.clamp(value, min, max) - min) / (max - min);
-    return @intFromFloat(@round(unit * top));
+    const step = boundedStep(min, max, bits);
+    const top: f64 = @floatFromInt((@as(u64, 1) << @intCast(bits)) - 1);
+    return @intFromFloat(std.math.clamp(@round(std.math.clamp(value, min, max) / step) - @floor(min / step), 0, top));
 }
 
 pub fn fromBounded(steps: u64, min: f64, max: f64, bits: u7) f64 {
-    const top: f64 = @floatFromInt((@as(u64, 1) << @intCast(bits)) - 1);
-    const clamped: f64 = @floatFromInt(@min(steps, (@as(u64, 1) << @intCast(bits)) - 1));
-    return min + clamped / top * (max - min);
+    const step = boundedStep(min, max, bits);
+    const held: f64 = @floatFromInt(@min(steps, (@as(u64, 1) << @intCast(bits)) - 1));
+    return std.math.clamp((@floor(min / step) + held) * step, min, max);
 }
 
 /// Steps either side of zero one smallest-three component takes: 511, so 0

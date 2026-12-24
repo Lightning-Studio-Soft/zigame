@@ -27,6 +27,8 @@ pub const ecs = struct {
     pub const field_access = @import("ecs/field_access.zig");
     /// A World as bytes and back, for a rollback every frame (docs/NETWORKING.md).
     pub const world_snapshot = @import("ecs/world_snapshot.zig");
+    /// What a stretch of code did to a World, and how to take it back.
+    pub const world_journal = @import("ecs/world_journal.zig");
 
     pub const SparseSet = sparse_set.SparseSet;
     pub const Entity = sparse_set.Entity;
@@ -520,6 +522,8 @@ test {
     _ = @import("fuzz/fuzz.zig");
     // Bounds checks on file-supplied lengths that hold at a 32-bit `usize`.
     _ = @import("util/span.zig");
+    // The memory a physics world that can go back is made in.
+    _ = @import("util/state_block.zig");
     // A folder for one run, and what a stopped program left of one.
     _ = @import("util/scratch_dir.zig");
     // A program by name from PATH only, never from a project folder.
@@ -625,7 +629,36 @@ test {
     _ = @import("runtime/trigger_feel.zig");
     _ = @import("runtime/voice.zig");
     _ = @import("ui/subtitle_box.zig");
+    _ = @import("ecs/entity_ref.zig");
     _ = @import("ecs/sparse_index.zig");
+    _ = @import("net/client_actions.zig");
+    _ = @import("net/host_actions.zig");
+    _ = @import("net/shelf.zig");
+    _ = @import("net/client_cues.zig");
+    _ = @import("net/client_roster.zig");
+    _ = @import("net/cues.zig");
+    _ = @import("net/description.zig");
+    _ = @import("net/done_once.zig");
+    _ = @import("net/host_cues.zig");
+    _ = @import("net/host_roster.zig");
+    _ = @import("net/judge.zig");
+    _ = @import("net/pose_shapes.zig");
+    _ = @import("net/rooms.zig");
+    _ = @import("net/roster.zig");
+    _ = @import("net/shot_log.zig");
+    _ = @import("net/sight.zig");
+    _ = @import("net/sight_turns.zig");
+    _ = @import("net/told_view.zig");
+    _ = @import("project/cue_check.zig");
+    _ = @import("project/net_check.zig");
+    _ = @import("project/net_script_check.zig");
+    _ = @import("project/lua_words.zig");
+    _ = @import("ops/action_handlers.zig");
+    _ = @import("ops/action_ops.zig");
+    _ = @import("ops/action_undo.zig");
+    _ = @import("cues/cue_file.zig");
+    _ = @import("ops/cue_ops.zig");
+    _ = @import("ops/fair_hits.zig");
     _ = @import("editor/recent.zig");
     _ = @import("gpu/hud.zig");
     _ = @import("history/git.zig");

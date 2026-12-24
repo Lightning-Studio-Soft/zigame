@@ -647,3 +647,33 @@ test "review_phys_p12: a rotation that is no number leaves a body as it stands" 
         try std.testing.expectApproxEqAbs(before, after, 0.01);
     }
 }
+
+test "review_phys_p13: a speed past Jolt's limit that is put back, or that a correction adds to, fires no assert" {
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+    const sim = try PhysicsWorld.createWith(std.testing.allocator, .three_d);
+    defer sim.destroy();
+    const crate = try addBox(&world, "Crate", math.vec3(0, 0, 0), .dynamic, 0.5);
+    sim.sync(&world);
+
+    Asserts.begin();
+    defer Asserts.end();
+    // What a script asked for is there until the step, and an action that is
+    // refused before it puts that back.
+    try expect(sim.setVelocity(crate, math.vec3(800, 0, 0)));
+    try expect(sim.setAngularVelocity(crate, math.vec3(0, 90, 0)));
+    const before = sim.motionOf(crate).?;
+    try expect(sim.setVelocity(crate, math.vec3_zero));
+    try expect(sim.setAngularVelocity(crate, math.vec3_zero));
+    sim.putMotion(crate, before);
+    try expectEqual(@as(f32, 800), sim.getVelocity(crate).?[0]);
+    try expectEqual(@as(f32, 90), sim.getAngularVelocity(crate).?[1]);
+    sim.step(physics.fixed_dt);
+    try std.testing.expectApproxEqAbs(@as(f32, 500), math.length3(sim.getVelocity(crate).?)[0], 0.1);
+    // By how much a match's host has it faster than it is here.
+    try expect(sim.addVelocity(crate, math.vec3(300, 0, 0)));
+    try std.testing.expectApproxEqAbs(@as(f32, 800), sim.getVelocity(crate).?[0], 0.1);
+    sim.step(physics.fixed_dt);
+    try std.testing.expectApproxEqAbs(@as(f32, 500), math.length3(sim.getVelocity(crate).?)[0], 0.1);
+    try expectEqual(@as(u32, 0), Asserts.seen);
+}

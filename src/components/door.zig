@@ -99,6 +99,25 @@ pub fn setByLink(world: *World, link: []const u8, open: bool) usize {
     return count;
 }
 
+/// **How far open a door is, read off where it stands**: on a client, which is
+/// sent a door's place (or whether it shows) and not its state. `heading` is
+/// the way it last moved. A door whose shut place is not known is left alone.
+pub fn readFrom(world: *const World, entity: Entity, door: *Door, heading: math.Vec) void {
+    if (!door.origin_set) return;
+    const travel: f32 = math.dot3(door.move, door.move)[0];
+    if (travel < still_epsilon * still_epsilon) {
+        const renderer = world.getComponent(entity, mesh_renderer_mod.MeshRenderer) orelse return;
+        door.open = !renderer.visible;
+        door.settled = true;
+        return;
+    }
+    const transform = world.getComponent(entity, Transform) orelse return;
+    door.progress = std.math.clamp(math.dot3(transform.position - door.origin, door.move)[0] / travel, 0, 1);
+    const along: f32 = math.dot3(heading, door.move)[0];
+    door.open = if (along > still_epsilon) true else if (along < -still_epsilon) false else door.progress >= 0.5;
+    door.settled = door.progress == 0 or door.progress == 1;
+}
+
 /// Move every door towards where it should be.
 pub fn tick(ctx: *reactions.Context, dt: f32) void {
     if (dt <= 0) return;
@@ -149,7 +168,8 @@ fn announce(ctx: *reactions.Context, entity: Entity, arrived: bool, open: bool) 
     ctx.bus.emitNamed(.custom, if (open) opened_event else closed_event, entity, 0);
 }
 
-fn capture(world: *World, entity: Entity) void {
+/// Remember where the scene put it, once: that is where it is shut.
+pub fn capture(world: *World, entity: Entity) void {
     const door = world.getComponentMut(entity, Door) orelse return;
     if (door.origin_set) return;
     const transform = world.getComponent(entity, Transform) orelse return;

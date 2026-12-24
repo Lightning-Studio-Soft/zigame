@@ -459,6 +459,7 @@ pub fn buildDebugDraw(self: *PreviewPane, view: gizmo_mod.View) void {
         .chunks = &session.procgen.registry,
         .toggles = session.debug_draw,
         .view = camera,
+        .net = session.netView(),
     }) catch |err| log.err("debug draw: {s}", .{@errorName(err)});
 }
 
