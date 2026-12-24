@@ -52,7 +52,7 @@ pub const Image = struct {
 
 const own_fields = [_]FieldDescriptor{
     .{ .name = "texture", .display_name = "Texture", .field_type = .string, .len_field = "texture_len", .tooltip = "The picture: a project-relative path under assets/, e.g. assets/textures/logo.png." },
-    .{ .name = "fit", .display_name = "Fit", .field_type = .enum_field, .tooltip = "stretch (fill, distorting), contain (the whole picture, letterboxed) or cover (fill, cropping)." },
+    .{ .name = "fit", .display_name = "Fit", .field_type = .enum_field, .tooltip = "stretch (fill, distorting), contain (the whole picture, no bigger than its file at 1080p) or cover (fill, cropping)." },
     .{ .name = "tint", .display_name = "Tint", .field_type = .string, .len_field = "tint_len", .tooltip = "Multiplied into every pixel: a theme role or #rrggbbaa. Empty leaves the picture as it is." },
     .{ .name = "radius", .display_name = "Radius", .field_type = .float, .min = -1, .max = 256, .speed = 0.5, .tooltip = "Corner radius in pixels at 1080p; -1 takes the theme's." },
 };

@@ -2,10 +2,14 @@
 //! the other widgets (docs/UI.md).
 //!
 //! A panel is the only widget that arranges its children: `absolute` lets each
-//! child place itself with its own anchor and offset, while `column` and `row`
-//! stack them `gap` apart inside the padded box. That is the whole layout
+//! child place itself with its own anchor and offset, while `column`, `row` and
+//! `grid` lay them `gap` apart inside the padded box. That is the whole layout
 //! model — a menu is a column of buttons, a HUD corner is an absolute panel —
 //! and everything else about it is colour.
+//!
+//! A panel whose `scroll` is on shows as much of its children as it has room for:
+//! the wheel, a drag, the right stick and the keys move the rest into sight
+//! (docs/UI.md -> "Scrolling").
 //!
 //! Colours are **theme roles** (`surface`, `accent`, …) or `#rrggbb` literals,
 //! so a whole game restyles from `project.json`'s `theme` with no widget edited
@@ -37,6 +41,13 @@ pub const Panel = struct {
     layout: Layout = .absolute,
     /// Space between children in a `column` or a `row`, pixels at 1080p.
     gap: f32 = 8,
+    /// A `grid`: how many cells side by side; 0 is as many as fit.
+    across: i32 = 0,
+    /// Where the children go when they do not fill a `column`, a `row` or a
+    /// `grid`.
+    justify: ui_common.Justify = .center,
+    /// Which ways it scrolls when they are bigger than it is.
+    scroll: ui_common.ScrollMode = .none,
     /// One of the theme's styles: its fill colour, picture and glow for every
     /// one of these left unset (docs/UI.md -> "Styles and glow").
     style: ui_common.StyleText = @splat(0),
@@ -95,8 +106,11 @@ const own_fields = [_]FieldDescriptor{
     .{ .name = "border", .display_name = "Border", .field_type = .float, .min = 0, .max = 64, .speed = 0.5, .tooltip = "Border thickness in pixels at 1080p." },
     .{ .name = "radius", .display_name = "Radius", .field_type = .float, .min = -1, .max = 256, .speed = 0.5, .tooltip = "Corner radius in pixels at 1080p; -1 takes the theme's." },
     .{ .name = "padding", .display_name = "Padding", .field_type = .float, .min = -1, .max = 256, .speed = 0.5, .tooltip = "Inset for the children in pixels at 1080p; -1 takes the theme's." },
-    .{ .name = "layout", .display_name = "Layout", .field_type = .enum_field, .tooltip = "absolute (every child places itself), column (stacked down) or row (laid across)." },
-    .{ .name = "gap", .display_name = "Gap", .field_type = .float, .min = 0, .max = 256, .speed = 0.5, .tooltip = "Space between children in a column or a row, pixels at 1080p." },
+    .{ .name = "layout", .display_name = "Layout", .field_type = .enum_field, .tooltip = "absolute (every child places itself), column (stacked down), row (laid across) or grid (lines of cells)." },
+    .{ .name = "gap", .display_name = "Gap", .field_type = .float, .min = 0, .max = 256, .speed = 0.5, .tooltip = "Space between children in a column, a row or a grid, pixels at 1080p." },
+    .{ .name = "across", .display_name = "Across", .field_type = .int, .min = 0, .max = 64, .omit_default = true, .since = "1.1.0", .tooltip = "A grid: how many cells side by side; 0 is as many as fit." },
+    .{ .name = "justify", .display_name = "Justify", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .tooltip = "Where the children go when they do not fill a column, a row or a grid: center, start (top or left), end, or spread (evenly from edge to edge)." },
+    .{ .name = "scroll", .display_name = "Scroll", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .tooltip = "Which ways it scrolls when its children are bigger than it is: none, vertical, horizontal or both." },
     .{ .name = "style", .display_name = "Style", .field_type = .string, .len_field = "style_len", .presentation = true, .omit_default = true, .tooltip = "One of the theme's styles: its fill colour, picture and glow for each of those left unset here." },
     .{ .name = "image", .display_name = "Image", .field_type = .string, .len_field = "image_len", .presentation = true, .omit_default = true, .tooltip = "A picture drawn over the fill and under the border: a project-relative path under assets/. Empty takes the style's." },
     .{ .name = "image_slice", .display_name = "Image slice", .field_type = .float, .min = 0, .max = 512, .speed = 0.5, .presentation = true, .omit_default = true, .tooltip = "The picture's border in its own pixels, kept unstretched at any size (nine-slice). 0 covers the box with the whole picture, cropped to keep its shape." },
@@ -109,6 +123,6 @@ pub const fields = ui_common.withCommon(&own_fields);
 pub const meta = component_meta.describe(Panel, .{
     .name = "Panel",
     .category = "UI",
-    .description = "A box on a screen: a background, a border and somewhere to put the other widgets, arranged absolutely or as a column or row.",
+    .description = "A box on a screen: a background, a border and somewhere to put the other widgets, arranged absolutely or as a column, a row or a grid, and scrolled when they are bigger than it is.",
     .also = "window menu container",
 }, &fields);

@@ -65,14 +65,15 @@ test "the folders above the one a walk stopped in can be renamed at once: Window
 }
 
 /// Whether this line begins a walk through a folder: `walk` with an allocator
-/// alone, whose answer is kept. Other things of the engine walk too.
+/// alone, whose answer is kept. Other things of the engine walk too: a focus
+/// goes `.walk(.up)`.
 fn beginsAWalk(code: []const u8) bool {
     if (std.mem.indexOf(u8, code, ".walkSelectively(") != null) return true;
     const at = std.mem.indexOf(u8, code, ".walk(") orelse return false;
     if (std.mem.indexOf(u8, code[0..at], " = ") == null and !std.mem.startsWith(u8, code, "if (")) return false;
     const given = code[at + ".walk(".len ..];
     const close = std.mem.indexOfScalar(u8, given, ')') orelse return false;
-    return close > 0 and std.mem.indexOfScalar(u8, given[0..close], ',') == null;
+    return close > 0 and given[0] != '.' and std.mem.indexOfScalar(u8, given[0..close], ',') == null;
 }
 
 /// The first line of `source` that begins a walk and does not end it with
@@ -100,7 +101,7 @@ test "every walk through a folder in src/ is ended by folder_walk.end" {
     try testing.expectEqual(@as(?usize, 1), unendedWalk(left));
     try testing.expectEqual(@as(?usize, 1), unendedWalk("var walker = dir.walkSelectively(arena) catch return;\nwhile (walker.next(io) catch null) |entry| {"));
     try testing.expectEqual(@as(?usize, null), unendedWalk("var walker = try dir.walk(allocator);\ndefer folder_walk.end(&walker, io);"));
-    try testing.expectEqual(@as(?usize, null), unendedWalk("const reached = try walker.walk(false, &rings);\ntry self.walk(item);\nconst steps = editor.walk();"));
+    try testing.expectEqual(@as(?usize, null), unendedWalk("const reached = try walker.walk(false, &rings);\ntry self.walk(item);\nconst steps = editor.walk();\nif (up) focus.walk(.up);"));
 
     // A test binary runs at the build root.
     var dir = try std.Io.Dir.cwd().openDir(io, "src", .{ .iterate = true });

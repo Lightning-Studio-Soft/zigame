@@ -447,7 +447,14 @@ pub fn stamp(allocator: Allocator, which: Which, bytes: []u8) error{OutOfMemory}
 
 // ─── Where a project keeps them ────────────────────────────────────────────
 
-const Place = struct { which: Which, under: []const u8 = "", ends: []const u8 = "", path: []const u8 = "" };
+const Place = struct {
+    which: Which,
+    under: []const u8 = "",
+    ends: []const u8 = "",
+    path: []const u8 = "",
+    /// Beside the others only: what stands between is no folder.
+    is_flat: bool = false,
+};
 
 /// The first that fits a path is what the file is.
 const places = [_]Place{
@@ -455,6 +462,8 @@ const places = [_]Place{
     .{ .which = .prompts, .path = "prompts.json" },
     .{ .which = .credits, .path = "credits.json" },
     .{ .which = .strings, .path = "strings.json" },
+    // The same lines in another language (`ui/languages.zig`).
+    .{ .which = .strings, .under = "strings.", .ends = ".json", .is_flat = true },
     .{ .which = .baseline, .path = "bench/baseline.json" },
     .{ .which = .tripo_budget, .path = "art/tripo/budget.json" },
     .{ .which = .tripo_job, .under = "art/tripo/", .ends = "/job.json" },
@@ -484,7 +493,9 @@ pub fn whichAt(path: []const u8) ?Which {
     for (places) |place| {
         if (place.path.len != 0) {
             if (std.mem.eql(u8, path, place.path)) return place.which;
-        } else if (path.len > place.under.len + place.ends.len and std.mem.startsWith(u8, path, place.under) and std.mem.endsWith(u8, path, place.ends)) return place.which;
+        } else if (path.len > place.under.len + place.ends.len and std.mem.startsWith(u8, path, place.under) and std.mem.endsWith(u8, path, place.ends)) {
+            if (!place.is_flat or std.mem.indexOfScalarPos(u8, path, place.under.len, '/') == null) return place.which;
+        }
     }
     return null;
 }

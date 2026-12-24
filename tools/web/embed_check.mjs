@@ -108,7 +108,7 @@ function buildZip() {
   return path.join(site, "Top Down-web.zip");
 }
 
-const pageFiles = ["fonts/Geist-Bold.ttf", "fonts/Geist-Regular.ttf", "fonts/GeistMono-Regular.ttf", "game.tar", "index.html", "wgpu-layout.js", "zigame-audio.js", "zigame-net.js", "zigame-touch.js", "zigame-ui.js", "zigame-webgpu.js", "zigame.js", "zigame.wasm"];
+const pageFiles = ["fonts/Geist-Bold.ttf", "fonts/Geist-Regular.ttf", "fonts/GeistMono-Regular.ttf", "game.tar", "index.html", "wgpu-layout.js", "zigame-audio.js", "zigame-net.js", "zigame-touch.js", "zigame-typing.js", "zigame-ui.js", "zigame-webgpu.js", "zigame.js", "zigame.wasm"];
 // The zip also carries the licence and notices every package ships (docs/PACKAGING.md -> "Licences and notices"); the page never fetches them.
 const zipFiles = [...pageFiles, "THIRD_PARTY_NOTICES.md", "zigame-LICENSE.txt"].sort();
 
@@ -610,7 +610,7 @@ async function main() {
   // change to web/*.js is checked without rebuilding zigame (which embeds them).
   const pageDir = option("--page");
   if (pageDir) {
-    for (const name of ["index.html", "zigame.js", "zigame-ui.js", "zigame-net.js", "zigame-touch.js", "zigame-audio.js", "zigame-webgpu.js", "wgpu-layout.js"]) files.set(name, fs.readFileSync(path.join(pageDir, name)));
+    for (const name of ["index.html", "zigame.js", "zigame-ui.js", "zigame-typing.js", "zigame-net.js", "zigame-touch.js", "zigame-audio.js", "zigame-webgpu.js", "wgpu-layout.js"]) files.set(name, fs.readFileSync(path.join(pageDir, name)));
     console.log(`     the page's files from ${path.resolve(pageDir)}, not the zip's`);
   }
   check("zip: the upload is the zip `zigame build --web` writes, read in memory (every CRC-32 checked), index.html at its root with every page file", JSON.stringify(names) === JSON.stringify(zipFiles),

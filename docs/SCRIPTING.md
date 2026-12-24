@@ -629,6 +629,15 @@ the data-only behaviours say without any of them knowing it exists:
 | `level_started` / `level_completed` / `game_completed` | `Levels` | — (`value` is the level's number) |
 | `dawn` / `dusk` | the entity with the `Environment` | — (`value` is the hour): the sun of an `atmosphere` sky rose or set, docs/RENDERING.md → "Lamps at dusk" |
 | `screen_shown` / `screen_hidden` | a screen coming up or going down; the payload is `{ screen }`, its name | — |
+| `ui_click` | a button of a screen pressed, with no reaction row: `zigame.on("ui_click", function(event) if event.widget == "Play" then ... end end)`. A screen's own `emit_event` row reaches no script. The payload is `{ screen, widget }`, and in a list also `row` (its place) and `item` (its values) | — |
+| `emit_event` | a reaction row, heard under the name in its `target` (a script has `zigame.emit`). On a screen only the widget's own rows hear it, and a script listens for the press instead: `zigame.on("ui_click", function(event) if event.widget == "Play" then ... end end)` | — |
+| `ui_focus` | a widget of a screen given the focus; the same payload as `ui_click` | — |
+| `ui_select` / `ui_activate` | a row of a `List` chosen, or used; the same payload | — |
+| `ui_change` / `ui_submit` | a letter typed into a `TextField`, or Enter in it; a slider, a toggle, a tab or a drop-down changed, or a knob let go; the payload is `{ screen, widget, value }`, what it holds now | — |
+| `ui_link` | a link in a rich `Text` pressed; the payload is `{ screen, widget, value }`, what the link stands for, and in a list also `row` and `item` | — |
+| `ui_menu` | a line of a `ContextMenu` taken; the payload is `{ screen, widget, value }`, the line's value, and of a list's row also `row` and `item` | — |
+| `ui_drag`, `ui_drop`, `ui_refuse`, `ui_discard` | something was taken into the hand, put on a slot, refused by one, or let go beside every window; the payload is `{ screen, widget, drag }`, of a list's row also `row` and `item`, and `drag` is what was dragged: `{ list, row, item, value, screen, widget }` (docs/UI.md → "Drag and drop") | — |
+| `ui_yes` / `ui_no` | what a row with `"do": "ask"` asked on a screen, answered; `value` is what the question is called, with `row` and `item` as above | — |
 
 ```lua
 zigame.on("landed", function(event)
@@ -649,7 +658,7 @@ other door onto the same event (docs/PROJECT_FORMAT.md → "Reactions"):
 | `death` | a `Lifetime` running out | `source` |
 | `collect` | a `Collectible` | `source` (the pickup), `other` (the collector), `value` (its amount) |
 | `variable` | a game variable changed, whoever wrote it ("The game's variables") | `source` (the entity holding the table), `event` (the variable's name), `value` |
-| anything else | `zigame.emit`, or an `emit_event` reaction | whatever the emitter said |
+| anything else | `zigame.emit`, or an `emit_event` reaction of a game entity | whatever the emitter said |
 
 ```lua
 function on_start(self)
@@ -1433,7 +1442,15 @@ self:set("Label", { text = "Boss", world = true, world_offset = { 0, 2.2, 0 }, k
 Menus, a pause screen, a HUD with bars and buttons are `ui/<name>.json` files — scenes of
 their own, listed by the scene's `Screens` component (docs/UI.md). Nothing about them
 needs a script: a button carries reaction rows and the engine shows, hides and navigates
-them. When a script does need to reach one, it is four calls and two questions:
+them. A script hears every press all the same, by the button's name, with no row on the button:
+
+```lua
+zigame.on("ui_click", function(event)
+  if event.widget == "Play" then zigame.vars.set("running", true) end
+end)
+```
+
+When a script needs to reach a screen, it is four calls and two questions:
 
 ```lua
 zigame.ui.show("pause")            -- put a screen up            -> true when it went up
@@ -1445,17 +1462,63 @@ zigame.ui.focus("pause")           -- the name of the focused widget, or nil
 
 | | |
 | --- | --- |
+| `zigame.on("ui_click", function(event) if event.widget == "Play" then ... end end)` | a button of a screen was pressed, and a script knows which: how a button starts the game, calls a function or tells a script anything. No reaction row is needed, and an `emit_event` row on a screen reaches no script. `ui_change`, `ui_submit`, `ui_select`… come the same way ("Events") |
 | `zigame.ui.show(screen)` | put a screen of `ui/` up; `true` when it went up |
 | `zigame.ui.hide([screen])` | take one down, the front one with no name |
 | `zigame.ui.toggle(screen)` | up if it is down, down if it is up |
 | `zigame.ui.shown(screen)` | whether it is up |
 | `zigame.ui.focus(screen)` | the name of the focused widget, or `nil` |
-| `zigame.ui.set_focus([screen,] widget)` | move the focus to a widget of a shown screen |
-| `zigame.ui.set_text([screen,] widget, text)` / `zigame.ui.get_text([screen,] widget)` | write or read a widget's words on a shown screen |
+| `zigame.ui.set_focus([screen,] widget)` | move the focus to a widget of a shown screen; a `TextField` is typed in at once |
+| `zigame.ui.set_text([screen,] widget, text)` / `zigame.ui.get_text([screen,] widget)` | write or read a widget's words on a shown screen; of a `TextField`, what stands in it |
 | `zigame.ui.set_visible([screen,] widget, on)` | show or hide one widget |
 | `zigame.ui.set_image([screen,] widget, texture)` | change an `Image`'s picture |
-| `zigame.ui.set_bar([screen,] widget, value [, max])` | set how full a `Bar` is |
+| `zigame.ui.set_bar([screen,] widget, value [, max])` | set how full a `Bar` is: these numbers from now on, not what its `source` says, nor its `max_source` when you give a `max` |
+| `zigame.ui.value([screen,] widget)` | what a `Slider`, `Toggle`, `Tabs`, `Dropdown` or `TextField` holds: a number, words, or true and false (docs/UI.md → "Values") |
+| `zigame.ui.set_value([screen,] widget, value)` | make it hold that, and what it is bound to; no `ui_change` is said. `false` when there is no such widget or it cannot |
+| `zigame.ui.ask(question [, options], function(yes) … end)` | ask the player and be told once: `true` or `false`. In `options`: `title`, `yes` and `no` (the words of the buttons), `focus = "yes"` (it begins on No), `pauses = false` (the game goes on behind it). A question and a title that are a `@key` are that line of `strings.json`, with the game's values in it. A handle for `zigame.cancel`, or `nil` when it is not asked, as in a network match (docs/UI.md → "Menus and questions") |
+| `zigame.ui.carried()` | what the player drags now, as `event.drag` of `ui_drop` has it, or `nil` |
+| `zigame.ui.words(key [, values])` | the line of `strings.json` with that key, in the language the player reads and with its values in it: `zigame.ui.words("bought", { name = "Rope" })`. A name the script gives no value for is the game's variable of that name. In a match it is this machine's language, so keep the key in a variable and not the words |
+| `zigame.ui.language()` | the language in force: its tag and what it calls itself, `"de", "Deutsch"` (docs/UI.md → "In more than one language") |
+| `zigame.ui.set_language(tag)` | the player's choice of it, kept with their options; `""` is what their machine asks for. `false` when the game does not speak it |
+| `zigame.ui.play([screen,] widget)` | begin the movements of a widget's `Motion` that wait for a script (`"on": "call"`, docs/UI.md → "Movement"); `false` when it has none |
+| `zigame.ui.window(screen, name)` | where a window the player arranges is now: `{ x, y, w, h, locked }` in pixels at 1080p, or `nil` when the screen is not up or has no such `Window` (docs/UI.md → "Windows a player arranges") |
+| `zigame.ui.set_window(screen, name [, place])` | put it somewhere: `{ x, y, w, h, locked }`, where what is left out stays; no place at all is back where its file has it, also for a screen that is not up. Kept for the player as if they had done it; `false` when there is no such window |
 | `zigame.ui.fade(alpha [, seconds [, color]])` | fade the whole screen to a colour (1) and back (0) |
+
+### Lists
+
+A `List` on a screen draws the rows of a table by name (docs/UI.md → "Lists"). A script keeps
+the table; the list shows what changed, and nothing has to be told to draw again.
+
+```lua
+zigame.ui.set_items("bag", {
+  { id = "sword", name = "Sword", price = 120, count = 1 },
+  { id = "arrow", name = "Arrow", price = 1, count = 40 },
+})
+local place = zigame.ui.find_item("bag", "arrow")
+zigame.ui.update_item("bag", place, { count = 39 })
+
+zigame.on("ui_activate", function(event)
+  if event.widget == "Goods" then zigame.log("used", event.item.name) end
+end)
+```
+
+| | |
+| --- | --- |
+| `zigame.ui.set_items(table, rows)` | the whole table: a list of rows (numbers, words, true or false, by name), or of plain values, each a row's `{item}` |
+| `zigame.ui.items(table)` / `zigame.ui.item(table, place)` / `zigame.ui.item_count(table)` | every row, one, how many: copies |
+| `zigame.ui.find_item(table, value [, name])` | the place of the first row whose `id` (or the value called `name`) is that, or `nil`; `nil` for a `nil` value too |
+| `zigame.ui.add_item(table, row [, place])` | a row more, at the end or before `place`; the place it got |
+| `zigame.ui.update_item(table, place, values)` | set those values of a row, the others stay; `false` with no such row |
+| `zigame.ui.remove_item(table, place)` / `zigame.ui.clear_items(table)` | take one away, or all |
+| `zigame.ui.selected([screen,] list)` | the chosen row and its place, or `nil`; of several, the one chosen first |
+| `zigame.ui.selected_places([screen,] list)` | the places of every chosen row |
+| `zigame.ui.select([screen,] list, place)` | choose a row; `nil` for `place` lets go of all of them |
+| `zigame.ui.scroll_to([screen,] list, place)` | bring a row into sight |
+
+A place counts from 1 in the table's own order, whatever the list is sorted by. A table is not
+saved and not part of the game's state: fill it again in `on_start` from what is. Everybody in a
+networked match has their own.
 
 They are the same ops the MCP tools, the CLI and a `show_screen` reaction row take, so
 "the script showed it" and "the agent showed it" mean exactly the same thing. Everything
@@ -1529,7 +1592,7 @@ active camera where things are on the picture, and shakes it:
 
 | | |
 | --- | --- |
-| `zigame.camera.world_to_screen({x, y, z})` | `{x, y, on_screen, distance}`: where a world point is on the picture, in viewport pixels (an arrow to a goal), or `nil` |
+| `zigame.camera.world_to_screen({x, y, z})` | `{x, y, on_screen, distance}`: where a position in the world is on the screen, in viewport pixels (an arrow to a goal), or `nil` |
 | `zigame.camera.screen_to_ray(x, y)` | `{origin, direction}`: the ray under a pixel, for `zigame.physics.raycast` (click to pick) |
 | `zigame.camera.viewport_size()` | `{width, height}` of the picture in pixels |
 | `zigame.camera.shake(intensity [, seconds [, camera]])` | shake the active camera (or the one named), dying down over `seconds` (0.25) |
@@ -1849,15 +1912,18 @@ The tool answers one JSON object:
   chunk, corrected and sent whole, makes each thing once. That is every entity it spawned,
   destroyed, reparented or changed, the bodies it pushed, what it broke with `break_now` (whole
   again, its joints on it: docs/PHYSICS.md → "A trial"), a crowd's units, a planet's digs, the
-  screens, the events and scene changes still waiting, the time scale and `math.random`: the
-  world goes back as bytes, a rollback's way (`ops/lua_take_back.zig`), so a running game goes on
-  as if the chunk had never been sent, and a match with other machines stays in step. The JSON
-  says how many changes went (`"taken_back": 3`) and names the calls whose effect had left the
-  game and stays (`"not_taken_back": ["zigame.save.write"]`): saves, sounds, the network,
-  rumble, a push on a cloth, and a dig in a match whose host orders the digs. What could not be
-  put back is named there in words, as `the bodies' speeds` after a chunk that broke a thing into
-  more pieces than there are places for bodies. A table a `zigame.require` module keeps is not
-  taken back either.
+  screens and the tables of their lists, the events and scene changes still waiting, the time
+  scale and `math.random`: the world goes back as bytes, a rollback's way
+  (`ops/lua_take_back.zig`), so a running game goes on as if the chunk had never been sent, and
+  a match with other machines stays in step. A screen the chunk hid is the same one again, with
+  what the player had typed, chosen and scrolled on it. The JSON says how many changes went
+  (`"taken_back": 3`) and names the calls whose effect had left the game and stays
+  (`"not_taken_back": ["zigame.save.write"]`): saves, sounds, the network, rumble, a push on a
+  cloth, a dig in a match whose host orders the digs, and what a chunk itself chose, scrolled,
+  set, played or moved on a screen (`zigame.ui.select`, `scroll_to`, `set_value`, `play`,
+  `set_window`, `set_language`). What could not be put back is named there in words, as
+  `the bodies' speeds` after a chunk that broke a thing into more pieces than there are places
+  for bodies. A table a `zigame.require` module keeps is not taken back either.
 - `zigame.save.read` loads its save when the chunk has finished, as it waits for the end of the
   script phase in a game's own script: a chunk that fails has loaded nothing. While the game
   plays, what the save puts back is the running game's: it never reaches the scene Stop restores.

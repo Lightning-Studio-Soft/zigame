@@ -51,7 +51,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     host.world.measured = true;
     defer host.world.measured = measured;
     try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, settings);
-    if (host.overlay) |live| @import("screen_overlay.zig").draw(session, live, target.view, width, height);
+    if (host.overlay) |live| @import("screen_overlay.zig").draw(session, live, host.world, target.view, width, height);
     timers.end();
     const encoded = clock.now() - began;
     _ = wgpu.wgpuDevicePoll(host.world.device, @intFromBool(true), null);

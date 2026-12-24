@@ -91,7 +91,7 @@ export const probePage = `<!doctype html>
     if (!started) {
       // Why: each of the page's modules imported here, where a failure can be caught.
       report.page.modules = {};
-      for (const name of ["zigame-webgpu.js", "zigame-ui.js", "zigame.js"]) {
+      for (const name of ["zigame-webgpu.js", "zigame-ui.js", "zigame-typing.js", "zigame.js"]) {
         try {
           await import("/site/" + name);
           report.page.modules[name] = "ok";

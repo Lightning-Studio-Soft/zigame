@@ -466,9 +466,9 @@ that asks where one is gets no answer: `zigame.cloth.stats` and `.particle` give
 
 Measured (debug build, the gate's two-player scene): a save is 3,548 bytes, taken in 0.2 ms
 typically and 2 ms at worst; a restore is the same; the ten-minute rollback gate re-simulated
-27,000 ticks in 66 s of wall time. The screens stack, the event trace and the perf timings are
-not in a save (the trace's re-simulated frames are the truth), nor is the audio mixer. What the
-screens ask of a game: "A menu in a match" below.
+27,000 ticks in 66 s of wall time. The event trace and the perf timings are not in a save (the
+trace's re-simulated frames are the truth), nor is the audio mixer. Of the screens it has which
+ones the game shows: "A menu in a match" below.
 
 ## State sync
 
@@ -1606,27 +1606,21 @@ out of sync.
 
 `zigame.ui.shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
 act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
-row is `load_scene` or `set_field` puts the match out of sync.
+row is `load_scene` puts the match out of sync. A row that would change a value of the game, such as
+`set_field`, does nothing there (docs/UI.md → "Values"); in a game made with 1.0 it does, on that machine
+alone, until `screens_leave_matches_alone` is turned on.
 
-⚠ **In a rollback match the screens do not go back with the world.** A screen the game showed in a tick
-that is taken back stays up, one it took down stays away, and a widget keeps the words a script gave it.
-When such a screen stops the world or takes the keys, it does that at other ticks on one machine than on
-the other, and the match is out of sync. So in rollback give a screen the game shows
-`"pauses_world": false` and `"captures_input": false`, keep in the script what it stands for, which does
-go back, and say in every tick whether it is up and what it reads (or bind its words to a variable):
+**In rollback the screens the game shows go back with the world.** One that came up in a tick that is
+taken back is not up and stops nothing; one that was taken down is up again. When the tick runs again and
+shows it again it is the same screen, with the player's place in it. Its own rows hear of it once: that it
+went, when it was shown on a wrong guess, and that it came, when it was taken down on one. The screens a
+level starts with are up from its first tick on every machine. A menu that a person opened or closed stays
+as they left it.
 
-```lua
-function on_update(self, dt)
-  if self.state.over then          -- the round is over: nothing moves
-    zigame.ui.show("result")
-    return
-  end
-  zigame.ui.hide("result")
-  -- the round goes on
-end
-```
-
-A menu that a person opens needs none of this: it stops nobody else.
+What a script writes on a widget does not go back (`zigame.ui.set_text`, `set_visible`, `set_image`,
+`set_bar`): bind the words to a variable, or write them in every tick. Nor do the tables behind lists: a
+row that `add_item` puts in on a wrong guess is there twice afterwards, and a level loaded on one leaves
+them empty. So give a list its whole table with `set_items`, in every tick.
 
 ## Procedural worlds over the network
 

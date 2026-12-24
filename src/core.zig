@@ -626,7 +626,7 @@ test {
     // `ask_person`: the agent's questions on the question card — the op and
     // the tool through the agent's handler.
     // Named so a filter finds them.
-    _ = @import("ops/ask_ops.zig");
+    _ = @import("ops/question_ops.zig");
     _ = @import("mcp/ask_person_tool_tests.zig");
     // A game's network request in the agent's run asks the person
     // (`allow_game_network`, docs/NETWORKING.md). Named so a filter finds them.
@@ -701,9 +701,16 @@ test {
     _ = @import("mcp/jsonrpc.zig");
     _ = @import("mcp/lane_session_tools.zig");
     _ = @import("mcp/play_look_tool.zig");
+    _ = @import("mcp/screen_tools_tests.zig");
     _ = @import("mcp/server.zig");
     _ = @import("mcp/tools.zig");
+    _ = @import("components/draggable.zig");
+    _ = @import("components/window.zig");
+    _ = @import("components/motion.zig");
+    _ = @import("components/model_view.zig");
+    _ = @import("assets/posed_bounds.zig");
     _ = @import("ops/agent_model_ops.zig");
+    _ = @import("ops/carry_ops.zig");
     _ = @import("ops/gpu_times.zig");
     _ = @import("ops/ground_chunks.zig");
     _ = @import("ops/budget_readings.zig");
@@ -718,12 +725,38 @@ test {
     _ = @import("procgen/chunk_thin.zig");
     _ = @import("procgen/edit_squares.zig");
     _ = @import("ops/stage_spawn.zig");
+    _ = @import("ops/hands_ops.zig");
+    _ = @import("ops/keyboard_ops.zig");
+    _ = @import("ops/ask_ops.zig");
+    _ = @import("ops/typing_ops.zig");
+    _ = @import("ops/ui_ops.zig");
+    _ = @import("ops/value_ops.zig");
+    _ = @import("ops/window_ops.zig");
+    _ = @import("ops/motion_ops.zig");
+    _ = @import("ops/language_ops.zig");
+    _ = @import("ops/screen_check.zig");
+    _ = @import("ops/named_hands.zig");
+    _ = @import("harness/screen_tests.zig");
+    _ = @import("cli/screen_check_text.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
+    _ = @import("project/doc_examples_tests.zig");
     _ = @import("procgen/terrain_window.zig");
     _ = @import("procgen/window_ground.zig");
     _ = @import("project/procgen_check.zig");
+    _ = @import("project/screen_files.zig");
+    _ = @import("project/ui_validate_drags.zig");
+    _ = @import("project/ui_validate_rich.zig");
+    _ = @import("project/ui_validate_menus.zig");
+    _ = @import("project/ui_validate_models.zig");
+    _ = @import("project/ui_validate_motions.zig");
+    _ = @import("project/ui_validate_languages.zig");
+    _ = @import("project/ui_validate_lists.zig");
+    _ = @import("project/ui_validate_tips.zig");
+    _ = @import("project/ui_validate_windows.zig");
+    _ = @import("project/ui_validate_values.zig");
     _ = @import("scene/mesh/mesh.zig");
+    _ = @import("scripting/ui_bindings.zig");
     _ = @import("terrain/height_map.zig");
     _ = @import("terrain/height_files.zig");
     _ = @import("terrain/height_tiles.zig");

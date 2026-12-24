@@ -384,10 +384,15 @@ Imports are WASI preview 1 and the `"wgpu"` functions; the COMMON contract reser
 | `zigame_web_key_count() u32`, `zigame_web_key_code(index u32) ptr`, `zigame_web_key_name(index u32) ptr` | the key table (`src/web/keys.zig`): `code` is an index into it, and the page builds its `KeyboardEvent.code -> index` map from the module (NUL-terminated strings in its memory; 0 past the end), so there is one table |
 | `zigame_web_key_print(code u32, character u32)` | this person's keyboard has `character` (a Unicode code point) printed on key `code`: what a prompt shows for it (docs/CONTROLS.md → "Button prompts"). A key keeps its name in the input map, which is where it is on a US keyboard. The page tells it from `navigator.keyboard` where the browser has that list, and from the first press of each key everywhere |
 | `zigame_web_pointer(x f32, y f32, buttons u32)` | the pointer at canvas pixels (physical), `buttons` as `MouseEvent.buttons` (1 left, 2 right, 4 middle); negative or non-finite: it left the canvas. The engine sees `MouseX`/`MouseY`/`MouseInside`, `Mouse1..3`, and `mousedx`/`mousedy` from the movement between frames |
+| `zigame_web_wheel(notches f32)` | the wheel turned that many notches over the canvas, more than 0 away from the person; turns add up until a step reads them (`MouseWheel`). A page may leave it out: older modules have no such export |
+| `zigame_web_text_block() ptr`, `zigame_web_text_room() u32`, `zigame_web_text(len u32)` | typed or pasted: the page writes UTF-8 at the block (`room` bytes at most) and says how much; it goes into the field that is typed in ([Typing](#typing)) |
+| `zigame_web_compose(len u32, start u32, length u32)` | the same block, what an input method has so far, of which `length` characters from `start` are being chosen; 0 bytes when it is done |
+| `zigame_web_chosen() ptr`, `zigame_web_chosen_len() u32` | what is chosen in the field, for the page to copy; 0 when nothing is, or in a password |
 | `zigame_web_gamepad(pad u32, buttons u32, left_x, left_y, right_x, right_y, left_trigger, right_trigger f32)` | pad `pad` (0-3; 4 is the touch controls, the keyboard's player: 1, or the seat it took on the join screen) this frame: `buttons` bit `i` is **W3C Standard Gamepad** button `i`; sticks -1..1 with down positive, triggers 0..1 (`buttons[6/7].value`). Report every connected pad once per animation frame before `zigame_web_frame`; a pad not reported is released |
 | `zigame_web_gamepad_about(pad u32, maker u32, motors u32)` | what the page knows of pad `pad` beside what is held on it: who made it (0 it cannot tell, 1 Xbox, 2 PlayStation, 3 Nintendo, 4 Steam Deck), which is what its buttons look like in a prompt, and the motors the browser can reach (1 those in the hands, 2 those in the triggers, 3 both). Before the pad's first report, and again when it changes |
 | `zigame_web_rumble(pad u32) ptr` | the rumble the game has asked of pad `pad` since the last call: five `f32` in the module's memory until the next call (the heavy motor, the light one, the left trigger's, the right one's, each 0..1, and the seconds; all 0 stops it), or 0 for none |
 | `zigame_web_ui() ptr`, `zigame_web_ui_len() u32` | this frame's HUD labels and screen widgets as JSON (`src/web/ui_frame.zig`), in the module's memory until the next call; the page paints it over the canvas (0 before a start). `colors`, there only while the player has their colours changed, is what the page does to both canvases and the controls on the glass |
+| `zigame_web_model(picture u32) u32` | put that picture of a 3D model on the screens into the canvas `#zigame-models`, where the page copies it from before its task ends; 0 when there is none ([3D models on the screens](#3d-models-on-the-screens)) |
 | `zigame_web_spoken() ptr`, `zigame_web_spoken_len() u32` | the next line for a player who has the menus read aloud, in the module's memory until the next call; asked after each frame until it answers 0. `!` before the words cuts the last line short and alone is only quiet, `+` waits for it (docs/CONTROLS.md → "Read aloud") |
 | `zigame_web_finger(place u32, down u32)` | a finger is, or is no longer, on the game's picture (`place` 0) or on its touch controls (1). What it presses comes as the pointer's or the virtual pad's; this is for the prompts, which then show what is on the glass. The first call says the screen can be touched, and the player's settings get a page for it |
 | `zigame_web_touch_revision() u32` | moves when `zigame_web_touch` may answer something else: the player changed their controls or their options |
@@ -395,6 +400,9 @@ Imports are WASI preview 1 and the `"wgpu"` functions; the COMMON contract reser
 | `zigame_web_record() i32` | record what the page feeds the game from now on, as `zigame run --record` does (`Replay.recordHostInput`): 0 recording; -1 not started; -2 the game has already stepped (call it before the first frame: a replay starts from the scene as loaded); -3 out of memory |
 | `zigame_web_recording() ptr`, `zigame_web_recording_len() u32` | the recording so far as a `.replay` file, ending with a row of this frame's digest, so `zigame run <dir> --replay <file>` runs to here and checks it (0 when nothing is recording) |
 | `zigame_web_resize(width u32, height u32)` | the canvas is now that many physical pixels (the screens lay out for it) |
+| `zigame_web_edges(left f32, top f32, right f32, bottom f32)` | how much of the canvas a phone covers from each of its sides, in physical pixels (`env(safe-area-inset-*)`, less what the page itself keeps free there): widgets with `safe_area`, open lists and tooltips keep clear of it (docs/UI.md → "Every window"). The runtime says it again when the canvas is another size or the phone is turned. A page may leave it out |
+| `zigame_web_languages(len u32)` | which languages the person reads, the first one first (`navigator.languages`, `de-AT,en`), as `len` bytes in `zigame_web_text_block`, right after `zigame_web_start`: a game that speaks several begins in one of them for a player who has not chosen (docs/UI.md → "In more than one language") |
+| `zigame_web_less_motion(is_less u32)` | the person's system asks for less movement (`prefers-reduced-motion`): what moves on the screens keeps still for a player who has not said otherwise (docs/UI.md → "Movement"). A page may leave it out |
 | `zigame_web_digest() u64` | the state digest now: what `zigame run --replay --digest` prints for the same frame |
 | `zigame_web_frame_count() u64` | simulation steps since the start (a replay's frame number) |
 | `zigame_web_audio_rate(rate u32) u32` | the mix rate. Called **before** `zigame_web_start` with the page's `AudioContext.sampleRate`: the mixer is made at `rate` when miniaudio mixes it (8–192 kHz), else at 48 kHz; `rate` 0 only asks. After the start the rate is fixed and `rate` is ignored. Answers the rate the mix is (or will be) made at — the page's context must run at exactly that — and, once started, 0 for a game with no mixer |
@@ -476,7 +484,9 @@ page's own, docs/CONTROLS.md → "Colours"), and `web/zigame-ui.js` paints
 it with a 2D context on a canvas laid over the WebGPU one (clicks pass through), rule for
 rule after `hud_dvui.zig`: labels first, widgets over them in layout order; a panel's fill
 and inside border, a bar's fill rectangle, a button's fill, focus ring and centred label,
-text wrapped greedily, centred in its box, outlined with round joins over a shadow; an
+text wrapped greedily, centred in its box, outlined with round joins over a shadow; a widget on its
+way (docs/UI.md → "Movement") as it stands at rest under the canvas's own transform and alpha: its
+`drawn` says how many times its size, how many pixels away and how much of it is seen; an
 `Image` from the project's files, fitted, its tint until it loads. Faces: the design
 system's Geist (served from the pinned dvui_ds package at `fonts/`) and the project's own
 (`project.json` → `fonts`; a bundled face a theme named is one of these, copied into the project, so
@@ -491,6 +501,30 @@ pixels either the page or dvui inks for the HUD labels, **1.8 % differ by more t
 (a label one pixel off is 9.7 %, three pixels 22.9 %; the check fails above 5 %); frame
 mean |diff| 0.210/255; the title's Play button covers 99.3 % of the rectangle the layout
 gives it.
+
+### 3D models on the screens
+
+A `ModelView` (docs/UI.md → "A 3D model on a screen") is drawn by the module as it is for a window
+(`gpu/model_views.zig`), into a picture of its own. Its widget in the document says which picture that is
+and which drawing of it (`"model": [3, 812]`). When the second number is a new one the page calls
+`zigame_web_model(3)`: the module puts the picture into a canvas that is in no document
+(`src/web/model_canvas.zig`; the bridge makes it for the name `#zigame-models`), and the page copies it
+from there into one it keeps (`modelPictures` in `web/zigame.js`) and paints that where the widget is. One
+canvas does for all of them, because each copy is taken before the task ends. A model that stands still
+is copied once, and a page or a module without that call leaves the panel empty.
+
+### Typing
+
+A text field of the game (docs/UI.md → "Typing") is drawn by the engine, its caret and what is
+chosen in it too; what makes text of the keys is the browser, and it does that only for an element
+of the page. So while the document of `zigame_web_ui` has a `typing` (`caret`, a rectangle on the
+canvas; `secret`, `multiline`; `pad` while the game's own keyboard is up) an invisible `<textarea>`
+laid at the caret has the keyboard (`web/zigame-typing.js`). Input methods show their list there, a
+phone brings up its keyboard (from inside the tap on the field, the only moment a phone allows it),
+and copy, cut and paste are the browser's own, so no page asks for the clipboard. The keys of a real
+keyboard go to the module as they always do and the engine answers arrows, Backspace and Ctrl+Z; the
+textarea never holds what the field holds. With a pad in hand `inputMode` is `none`: the game's
+keyboard is up, and a phone's would cover it. A page or a module without these exports plays as before.
 
 ### The page
 
@@ -558,7 +592,7 @@ how `tools/web/play_check.mjs` and `tools/web/gate.mjs` drive it. `?audio=off` (
 first frame; `recording()` is the `.replay` so far ([Touch controls](#touch-controls)).
 
 ```
-node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five (45 tests)
+node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five, the screens' painter, typing, the canvas a 3D model on a screen is drawn to (81 tests)
 node tools/web/serve.mjs <project>      # http://127.0.0.1:8080/?project=game: the page over zig-out/web/zigame.wasm and the project's loose files
                                         # (127.0.0.1 only; a Host other than 127.0.0.1/localhost is a 403, a path stays under its
                                         # root — not `mygame-private` beside `mygame` — .git/.zigame are never served, a bad URL is a 400)
@@ -598,6 +632,10 @@ so the page needs no input map and the game no touch code.
   was lifted: a touch's `pointerleave` comes straight after its `pointerup`, before the frame
   that would see the tap, and clearing the pointer there made every tap on the game press
   nothing (`connectInput`; a mouse that leaves still leaves).
+- **Held still it is the right button:** on a widget with a menu (docs/UI.md → "Menus and questions";
+  the `menus` of `zigame_web_ui`, rectangles on the canvas) a finger's press waits for half a second.
+  Lifted before that it is a tap, moved by more than 10 CSS pixels a drag, and still there it is the
+  right button, which opens the menu. Everywhere else a finger presses at once.
 - **Nothing moves under it:** every touch on a control has its default prevented and the
   controls are `touch-action: none` (no scroll, no zoom, no emulated mouse); the page's body
   neither scrolls, bounces nor selects (`index.html`); the controls keep clear of a notch and
@@ -934,6 +972,7 @@ zigame build <dir> --web [--wasm <path>] [--out <path>] [--name X]
   index.html               the canvas and the message line
   zigame.js                the page's runtime (above)
   zigame-ui.js             paints the screens and the HUD
+  zigame-typing.js         typing into the game's text fields ([Typing](#typing))
   zigame-touch.js          the touch controls on a phone ([Touch controls](#touch-controls))
   zigame-audio.js          the AudioWorklet processor the sound plays through
   zigame-net.js            joins a match over the page's WebSocket (`?join=ws://host:port`)

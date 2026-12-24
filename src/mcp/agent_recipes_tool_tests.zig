@@ -171,28 +171,27 @@ test "the behaviours recipe, run as printed: the goal scores 10 and the trace sa
     try expect(std.mem.indexOf(u8, try lastReply(&last, "events"), "score") != null);
 }
 
-test "the screens recipe, run as printed: the help screen lays out clean at 800x600 and its Close closes it" {
+test "the screens recipe, run as printed: nothing is wrong with the help screen in any window and its Close closes it" {
     var fresh = try Fresh.init("Screens");
     defer fresh.deinit();
     var last = std.StringHashMap([]const u8).init(allocator);
     defer last.deinit();
     try runRecipe(&fresh, recipes.find("screens").?, &last);
 
-    var layout = try std.json.parseFromSlice(std.json.Value, allocator, try lastReply(&last, "screen_layout"), .{});
-    defer layout.deinit();
-    try std.testing.expectEqualStrings("help", layout.value.object.get("screen").?.string);
-    try expect(layout.value.object.get("widgets").?.array.items.len >= 4);
-    const findings = layout.value.object.get("findings").?.array.items;
-    for (findings) |finding| std.debug.print("screens recipe layout finding: {f}\n", .{std.json.fmt(finding, .{})});
-    try std.testing.expectEqual(@as(usize, 0), findings.len);
+    var checked = try std.json.parseFromSlice(std.json.Value, allocator, try lastReply(&last, "screen_check"), .{});
+    defer checked.deinit();
+    try std.testing.expectEqualStrings("1 screen (help) at 800x600, 1920x1080, 3440x1440, 3840x2160 in en, long", checked.value.object.get("checked").?.string);
+    const faults = checked.value.object.get("faults").?.array.items;
+    for (faults) |fault| std.debug.print("screens recipe: {f}\n", .{std.json.fmt(fault, .{})});
+    try std.testing.expectEqual(@as(usize, 0), faults.len);
 
     // After `ui_accept` on the focused Close, the screen is down.
     var screens = try std.json.parseFromSlice(std.json.Value, allocator, try lastReply(&last, "get_screens"), .{});
     defer screens.deinit();
+    // The one the scene lists comes first, then the project's other files.
     const rows = screens.value.array.items;
-    try std.testing.expectEqual(@as(usize, 1), rows.len);
     try std.testing.expectEqualStrings("help", rows[0].object.get("name").?.string);
-    try expect(!rows[0].object.get("shown").?.bool);
+    for (rows) |row| try expect(!row.object.get("shown").?.bool);
 }
 
 test "the prefabs recipe, run as printed: two crates from one prefab, one gold by override" {

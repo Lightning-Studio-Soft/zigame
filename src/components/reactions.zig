@@ -24,6 +24,7 @@ const label_mod = @import("label.zig");
 const math = @import("../math/vec.zig");
 const screen_mod = @import("screen.zig");
 const input_context = @import("input_context.zig");
+const text_mod = @import("text.zig");
 const volume_mod = @import("volume.zig");
 const log = @import("../util/log.zig").scoped(.reactions);
 
@@ -49,6 +50,10 @@ pub const max_event_len: usize = 23;
 pub const max_target_len: usize = 47;
 /// Longest value a row carries, as text.
 pub const max_value_len: usize = 127;
+/// Longest line a row says in a label or a `Text`, its values in it: what a `Text` holds.
+const max_line_len = @import("ui_common.zig").max_text_len;
+/// Longest question an `ask` row asks, its values in it.
+pub const max_question_len: usize = 511;
 /// How many rows one component may carry. Four is a table, not a graph; a
 /// behaviour that needs more is a script.
 pub const capacity: usize = 4;
@@ -137,6 +142,17 @@ pub const Action = enum(u8) {
     /// row's entity, or `other`, whoever the event is about besides. In a
     /// match every machine that should see it plays it.
     cue = 26,
+    /// Type `value` into a text field of this screen: the one `target` names, or
+    /// the one that is typed in (docs/UI.md -> "Typing"). Ten buttons with such a
+    /// row are the keypad of a door.
+    type_text = 27,
+    /// Press a key of a keyboard in that field: `value` is `Backspace`, `Delete`,
+    /// `Return`, `Left`, `Right`, `Home`, `End`, `Clear` or `Done`.
+    type_key = 28,
+    /// Ask the player the question in `value`, over everything else (docs/UI.md -> "Menus
+    /// and questions"). The answer comes back as the event `yes` or `no` about whoever
+    /// carries this row, with `target` as its name.
+    ask = 29,
 };
 
 /// Whether a row that does this names a component in its `target`.
@@ -275,9 +291,9 @@ pub const Row = struct {
 };
 
 const row_fields = [_]FieldDescriptor{
-    .{ .name = "on", .display_name = "On", .field_type = .enum_field, .tooltip = "Which event runs this row: enter, exit, stay, hit, timer, death, collect, variable or custom." },
+    .{ .name = "on", .display_name = "On", .field_type = .enum_field, .tooltip = "Which event runs this row: enter, exit, stay, hit, timer, death, collect, variable or custom; on a screen click, focus, select, activate, change, submit, link, menu, yes or no." },
     .{ .name = "event", .display_name = "Event", .field_type = .string, .len_field = "event_len", .tooltip = "For custom, the event name to match; for variable, which variable. Empty matches any." },
-    .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, quit_game, rumble, start_level, complete_level, leave_level or cue." },
+    .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, ask (yes or no), quit_game, rumble, start_level, complete_level, leave_level or cue." },
     .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .names = .reaction_target, .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
     .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .names = .reaction_value, .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
 };
@@ -393,6 +409,20 @@ pub const RumbleHook = struct {
     call: *const fn (ctx: *anyopaque, world: *const World, entity: Entity, value: []const u8) void,
 };
 
+/// Types into a `TextField` of the screen whose world it is: a text, or a key by its name.
+pub const TypeHook = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, world: *World, target: []const u8, value: []const u8, is_key: bool) void,
+};
+
+/// Asks the player what an `ask` row says, about `source` (and `row` of its list). The
+/// name is the question's own, for whoever waits for the answer. Null where nobody is
+/// asked.
+pub const AskHook = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, world: *World, source: Entity, row: u32, name: []const u8, question: []const u8) void,
+};
+
 /// Told when a `Music` track starts (a new one, or a crossfade to another),
 /// so the host can write the `audio_play` row a play test counts — music
 /// is what a game sounds like most of the time, and nothing else says it
@@ -452,6 +482,46 @@ pub const Input = struct {
     bound: ?*const fn (ctx: *anyopaque, action: []const u8) bool = null,
 };
 
+/// Whoever knows what an event was about in more words than the event carries: a
+/// screen, whose list knows the row `{item.id}` is of (docs/UI.md -> "The events,
+/// and the reaction rows").
+pub const Filler = struct {
+    ctx: *anyopaque,
+    /// `line` with what it knows in place, written into `buffer`; the rest as it
+    /// is. `is_line`: it goes where names are looked up again, so a `{` in a value
+    /// is written `{{`.
+    call: *const fn (ctx: *anyopaque, event: *const Event, line: []const u8, is_line: bool, buffer: []u8) []const u8,
+    /// The same of what a row says to the player, where a `@key` stands for a line of the
+    /// game's strings: that line has values of the row's in it too.
+    say: *const fn (ctx: *anyopaque, event: *const Event, line: []const u8, is_line: bool, buffer: []u8) []const u8,
+
+    /// The row with its `target` and `value` filled in. What it says to the player is what
+    /// comes back: that may be longer than a row's own value, so it stands in `room`.
+    fn fill(self: Filler, event: *const Event, row: *Row, room: *[max_question_len]u8) []const u8 {
+        var buffer: [max_value_len + 1]u8 = undefined;
+        if (std.mem.indexOfScalar(u8, row.getTarget(), '{') != null) {
+            const target = self.call(self.ctx, event, row.getTarget(), false, buffer[0..max_target_len]);
+            row.target_len = @intCast(target.len);
+            @memcpy(row.target[0..target.len], target);
+        }
+        if (row.do == .ask) return self.say(self.ctx, event, row.getValue(), false, room);
+        if (isLine(row)) return self.say(self.ctx, event, row.getValue(), true, room[0..max_line_len]);
+        if (std.mem.indexOfScalar(u8, row.getValue(), '{') != null) {
+            const value = self.call(self.ctx, event, row.getValue(), false, buffer[0..max_value_len]);
+            row.value_len = @intCast(value.len);
+            @memcpy(row.value[0..value.len], value);
+        }
+        return row.getValue();
+    }
+
+    /// Whether what a row says is shown where names are looked up again, a Text or a label.
+    pub fn isLine(row: *const Row) bool {
+        const target = row.getTarget();
+        return row.do == .show_text or (row.do == .set_field and
+            (std.mem.endsWith(u8, target, ".text") or std.mem.endsWith(u8, target, ".label")));
+    }
+};
+
 /// Everything a reaction may reach. The host fills it in once per tick; nothing
 /// here knows about the ops layer, the audio engine or the event trace.
 pub const Context = struct {
@@ -472,12 +542,19 @@ pub const Context = struct {
     pad_light: ?RumbleHook = null,
     /// Optional: play a cue (a `cue` row).
     cue: ?CueHook = null,
+    /// Optional: type into a field (`type_text`, `type_key`). A screen's rows
+    /// have it.
+    typist: ?TypeHook = null,
+    /// Optional: asks the player a question (`ask`).
+    asker: ?AskHook = null,
     /// Optional: a `Music` track started (the trace's `audio_play` row).
     music_started: ?MusicStarted = null,
     /// Optional: which input actions are down (`Shooter`, `Switch`).
     input: ?Input = null,
     /// Optional: every drained event, for the trace and the Lua bus.
     watch: ?event_bus.Watch = null,
+    /// Optional: what an event was about, for the rows that ask (`{item.id}`).
+    fill: ?Filler = null,
     /// Optional: what `@key` in a `Label` means.
     strings: ?Strings = null,
     /// Optional: the button `{action:jump}` in a `Label` shows.
@@ -497,6 +574,13 @@ pub const Context = struct {
     /// reach the game's `variable` rows and the event trace, not the screen's
     /// own queue. Delivered at the start of the game's next frame.
     game_bus: ?*Bus = null,
+    /// The name a screen is up by, when these are its reactions: what a row that names no
+    /// screen means. Its file need not say it.
+    own_screen: []const u8 = "",
+    /// Given while `game` is the world of a match that has to be the same on every machine:
+    /// a screen is one player's alone, so its rows leave that world as it is. Whether that
+    /// has been said.
+    match_told: ?*bool = null,
     /// What a `show_screen` / `hide_screen` / `toggle_screen` row asked for.
     screen_requests: [max_screen_requests]ScreenRequest = @splat(.{}),
     screen_request_count: u8 = 0,
@@ -904,6 +988,20 @@ pub fn runFor(ctx: *Context, event: *const Event) void {
 fn runRows(ctx: *Context, event: *const Event, for_show: bool) void {
     if (event.source == sparse_set.null_entity) return;
     if (!ctx.world.isAlive(event.source)) return;
+    var around = if (event.kind.isHeardAround()) ctx.world.getParent(event.source) else null;
+    runRowsOf(ctx, event, event.source, for_show);
+    while (around) |entity| {
+        around = if (ctx.world.isAlive(entity)) ctx.world.getParent(entity) else null;
+        runRowsOf(ctx, event, entity, for_show);
+    }
+}
+
+/// The rows on `entity` that `event` runs.
+fn runRowsOf(ctx: *Context, event: *const Event, entity: Entity, for_show: bool) void {
+    // An empty target means the entity the row is on.
+    var here = event.*;
+    here.source = entity;
+    var room: [max_question_len]u8 = undefined;
     for (ctx.registry.allMetas()) |*meta| {
         const table = meta.rowTable(table_name) orelse continue;
         // A `reactions` table is always a `[N]Row`; a component that spelled the
@@ -918,29 +1016,35 @@ fn runRows(ctx: *Context, event: *const Event, for_show: bool) void {
             // Everything is re-read per row: an action may destroy the very
             // entity the component lives on, and the loop must not touch freed
             // bytes afterwards (the same rule `self:set` follows for tables).
-            if (!ctx.world.isAlive(event.source)) return;
-            const ptr = ctx.world.getComponentByMeta(event.source, meta) orelse break;
+            if (!ctx.world.isAlive(entity)) return;
+            const ptr = ctx.world.getComponentByMeta(entity, meta) orelse break;
             if (row_index >= field_access.rowCount(ptr, table)) break;
             var row: Row = .{};
             @memcpy(std.mem.asBytes(&row), field_access.rowPtr(ptr, table, row_index)[0..@sizeOf(Row)]);
             if (for_show and !isForShow(row.do)) continue;
-            if (row.matches(event)) perform(ctx, event, &row);
+            if (!row.matches(event)) continue;
+            const said = if (ctx.fill) |filler| filler.fill(event, &row, &room) else row.getValue();
+            perform(ctx, &here, &row, said);
         }
     }
 }
 
-fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
+/// `said` is the row's `value` as the player reads it, for a row that says something.
+fn perform(ctx: *Context, event: *const Event, row: *const Row, said: []const u8) void {
     switch (row.do) {
         .destroy => {
             const target = resolveTarget(ctx, row.getTarget(), event.source) orelse return;
+            if (isKeptOut(ctx, target.world, row)) return;
             _ = target.world.destroyEntity(target.entity);
         },
-        .set_field => setField(ctx, event, row),
+        .set_field => setField(ctx, event, row, said),
         .add_to_variable => {
+            if (isKeptOut(ctx, ctx.gameWorld(), row)) return;
             const delta = parseNumber(row.getValue()) orelse 1;
             noteVariable(ctx, row.getTarget(), variables.addNumber(ctx.gameWorld(), row.getTarget(), delta));
         },
         .set_variable => {
+            if (isKeptOut(ctx, ctx.gameWorld(), row)) return;
             const name = row.getTarget();
             const text = row.getValue();
             if (parseNumber(text)) |number| {
@@ -958,9 +1062,13 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
         },
         .show_text => {
             const target = resolveTarget(ctx, row.getTarget(), event.source) orelse return;
-            const label = target.world.getComponentMut(target.entity, label_mod.Label) orelse return;
-            label.setText(row.getValue());
-            label.clearResolved();
+            if (isKeptOut(ctx, target.world, row)) return;
+            if (target.world.getComponentMut(target.entity, label_mod.Label)) |label| {
+                label.setText(said);
+                label.clearResolved();
+            } else if (target.world.getComponentMut(target.entity, text_mod.Text)) |text| {
+                text.setText(said);
+            }
         },
         .load_scene => {
             const mode = parseSceneMode(row.getValue()) orelse {
@@ -973,7 +1081,7 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
             ctx.requestSceneWith(request);
         },
         .emit_event => {
-            var out = Event{ .kind = .custom, .source = event.source, .other = event.other };
+            var out = Event{ .kind = .custom, .source = event.source, .other = event.other, .row = event.row };
             out.setName(row.getTarget());
             out.number = parseNumber(row.getValue()) orelse 0;
             ctx.bus.emitNextFrame(out);
@@ -999,6 +1107,8 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
         .join_game => ctx.net_request = NetRequest.init(.join, row.getTarget(), row.getValue()),
         .leave_game => ctx.net_request = NetRequest.init(.leave, "", ""),
         .enter_context, .leave_context => switchContext(ctx, event, row, row.do == .enter_context),
+        .type_text, .type_key => if (ctx.typist) |hook| hook.call(hook.ctx, ctx.world, row.getTarget(), row.getValue(), row.do == .type_key),
+        .ask => if (ctx.asker) |hook| hook.call(hook.ctx, ctx.world, event.source, event.row, row.getTarget(), said),
     }
 }
 
@@ -1007,6 +1117,7 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
 /// the row is on.
 fn switchContext(ctx: *Context, event: *const Event, row: *const Row, on: bool) void {
     const world = ctx.gameWorld();
+    if (isKeptOut(ctx, world, row)) return;
     // A screen's widget is in its own world: its ids mean nothing in the game's.
     const in_game = ctx.game == null;
     const player: u8 = if (parseNumber(row.getValue())) |number| wanted: {
@@ -1021,12 +1132,23 @@ fn switchContext(ctx: *Context, event: *const Event, row: *const Row, on: bool) 
     if (!done) log.warn("{s} {s}: no room for it on player {d}'s InputContext, or no entity to put one on", .{ @tagName(row.do), row.getTarget(), player });
 }
 
+/// Whether a screen's row may not write into `world`, a match's (`Context.match_told`): the
+/// other machines would never hear of it. Said once.
+fn isKeptOut(ctx: *Context, world: *const World, row: *const Row) bool {
+    const told = ctx.match_told orelse return false;
+    if (world == ctx.world) return false;
+    if (!told.*) log.warn("reaction: {t} \"{s}\" on the screen {s} changes nothing: this match is the same on every machine, and a screen is this player's alone (docs/UI.md -> \"Values\")", .{ row.do, row.getTarget(), ctx.own_screen });
+    told.* = true;
+    return true;
+}
+
 /// The screen a row means: its `target`, or - for a row ON a screen with no
 /// target - the screen the row itself belongs to, which is what makes a Resume
 /// button one row with nothing to type.
 fn screenTargetOf(ctx: *Context, event: *const Event, row: *const Row) []const u8 {
     const target = row.getTarget();
     if (target.len != 0) return target;
+    if (ctx.own_screen.len != 0) return ctx.own_screen;
     return owningScreenName(ctx.world, event.source);
 }
 
@@ -1079,13 +1201,15 @@ fn parseFieldTarget(ctx: *Context, text: []const u8, source: Entity) ?FieldTarge
     return .{ .world = found.world, .entity = found.entity, .meta = meta, .field = field };
 }
 
-fn setField(ctx: *Context, event: *const Event, row: *const Row) void {
+fn setField(ctx: *Context, event: *const Event, row: *const Row, said: []const u8) void {
     const target = parseFieldTarget(ctx, row.getTarget(), event.source) orelse {
         log.warn("reaction: \"{s}\" is not a Component.field on this scene", .{row.getTarget()});
         return;
     };
+    if (isKeptOut(ctx, target.world, row)) return;
     const ptr = target.world.getComponentByMetaMut(target.entity, target.meta) orelse return;
-    writeText(ptr, target.field, row.getValue()) catch {
+    writeText(ptr, target.field, said) catch {
+        // As the row has it: what a player typed is never in a log.
         log.warn("reaction: cannot write \"{s}\" to {s}.{s}", .{ row.getValue(), target.meta.name, target.field.name });
     };
     if (target.meta.type_id == label_mod.meta.type_id) {
@@ -1105,6 +1229,7 @@ fn setEnabled(ctx: *Context, event: *const Event, row: *const Row, value: bool) 
         log.warn("reaction: there is no component called \"{s}\"", .{rest});
         return;
     };
+    if (isKeptOut(ctx, found.world, row)) return;
     const ptr = found.world.getComponentByMetaMut(found.entity, meta) orelse return;
     // A component says "off" with whichever switch it has: `enabled` first
     // (Spinner, Script, Timer), then `visible` (Label, MeshRenderer), then
@@ -1124,7 +1249,10 @@ fn setEnabled(ctx: *Context, event: *const Event, row: *const Row, value: bool) 
 pub fn writeText(ptr: [*]u8, field: *const FieldDescriptor, text: []const u8) !void {
     switch (field.field_type) {
         .float => field_access.writeFloat(ptr, field, parseNumber(text) orelse return error.NotANumber),
-        .int => try field_access.writeInt(ptr, field, @intFromFloat(@round(parseNumber(text) orelse return error.NotANumber))),
+        .int => {
+            const number = parseNumber(text) orelse return error.NotANumber;
+            try field_access.writeInt(ptr, field, wholeOf(@round(number)) orelse return error.NotANumber);
+        },
         .bool => field_access.writeBool(ptr, field, parseBool(text) orelse return error.NotABool),
         .vec2, .vec3, .vec4, .color => {
             var lanes = [4]f32{ 0, 0, 0, 1 };
@@ -1141,9 +1269,18 @@ pub fn writeText(ptr: [*]u8, field: *const FieldDescriptor, text: []const u8) !v
         .enum_field => try field_access.writeEnumName(ptr, field, text),
         .entity => {
             const number = parseNumber(text) orelse return error.NotANumber;
-            field_access.writeEntity(ptr, field, @intFromFloat(@max(0, number)));
+            const entity = std.math.cast(Entity, wholeOf(@max(0, number)) orelse return error.NotANumber);
+            field_access.writeEntity(ptr, field, entity orelse return error.NotANumber);
         },
     }
+}
+
+/// The whole part of `number`, or null where no field could hold it: what a row writes may
+/// come from a player who typed `1e30`, and `@intFromFloat` of that is a panic or worse.
+fn wholeOf(number: f64) ?i64 {
+    // 2^63 is exact in an f64, and one more than an i64 holds. NaN is not below it either.
+    if (!(@abs(number) < 0x1p63)) return null;
+    return @intFromFloat(number);
 }
 
 /// A number as a reaction row spells one (`5`, `-1`, `0.25`).

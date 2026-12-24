@@ -861,6 +861,33 @@ test "project.json and strings.json at the root are watched; other root files ar
     try expectOne(watcher, "strings.json", .deleted);
 }
 
+test "a file of another language at the root is watched, whichever language it is" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    try sandbox.write("strings.json", "{\"play\":\"Play\"}");
+    const watcher = try sandbox.watch(.{});
+    defer watcher.deinit();
+    try sandbox.write("strings.pt-BR.json", "{\"play\":\"Jogar\"}");
+    try sandbox.write("strings.old copy.json", "{\"play\":\"Play\"}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "strings.pt-BR.json", .created);
+    try sandbox.write("strings.pt-BR.json", "{\"play\":\"Jogar agora\"}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "strings.pt-BR.json", .modified);
+    // What the engine writes of one (`set_strings`) is not read back as a hand edit.
+    try watcher.expectWrite("strings.pt-BR.json");
+    try sandbox.write("strings.pt-BR.json", "{\"play\":\"Jogar\",\"quit\":\"Sair\"}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectNone(watcher);
+    try sandbox.delete("strings.pt-BR.json");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "strings.pt-BR.json", .deleted);
+}
+
 test "ui/ — the game's screens — is one of the folders watched by default" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

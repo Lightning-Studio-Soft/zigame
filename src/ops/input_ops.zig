@@ -7,8 +7,10 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const screen_ops = @import("screen_ops.zig");
+const hands_ops = @import("hands_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const join_ops = @import("join_ops.zig");
+const typing_ops = @import("typing_ops.zig");
 const player_ops = @import("player_ops.zig");
 const pad_ops = @import("pad_ops.zig");
 const math = @import("../math/vec.zig");
@@ -161,16 +163,17 @@ pub fn playerInjector(self: *Session, slot: u8) ?*inject_mod.InjectedInput {
 pub fn submitInjection(self: *Session, request: inject_mod.Request) inject_mod.Error!void {
     if (request.kind == .controller) return controller_ops.submit(self, request);
     if (request.kind == .join) return join_ops.submit(self, request);
+    if (request.kind == .text) return typing_ops.submit(self, request);
     const injector = playerInjector(self, request.player) orelse return error.NoSuchPlayer;
     return injector.submit(request);
 }
 
 /// **What one slot is pressing right now, as a frame** (docs/NETWORKING.md
 /// → "Input frames"): the slot's raw keys as the host fed them plus its
-/// queued injections, through the project's map, read out as actions.
-/// The snapshot is copied and the injector only read; a map whose actions
-/// remember (a hold, a combo) goes on from the last frame captured, so take
-/// one a tick.
+/// queued injections, through the project's map, read out as actions, less what
+/// a window over the game took. The snapshot is copied and the injector only
+/// read; a map whose actions remember (a hold, a combo) goes on from the last
+/// frame captured, so take one a tick.
 pub fn captureInputFrame(self: *Session, slot: u8) input_frame_mod.InputFrame {
     var frame: [1]input_frame_mod.InputFrame = .{.{}};
     captureInputPages(self, slot, &frame);
@@ -188,6 +191,9 @@ pub fn captureInputPages(self: *Session, slot: u8, out: []input_frame_mod.InputF
     self.input_rows.copyInto(scratch_set, &scratch);
     const injector = playerInjector(self, slot);
     if (injector) |found| found.apply(&scratch);
+    // In a match this is where this machine's keys are read: what a window over
+    // the game takes is no part of the frame that is sent.
+    if (slot == 1 and (self.net_live != null or self.input_source == .network)) hands_ops.take(self, &scratch, live);
     // The contexts are the ones of the player this machine is in the match.
     applyMap(self, slot, controller_ops.matchPlayer(self) orelse slot, &scratch);
     if (injector) |found| found.applyActions(&scratch);
@@ -310,6 +316,9 @@ pub fn applyLocalInput(self: *Session, slot: u8) void {
     const snapshot = playerInput(self, slot) orelse return;
     const injector = playerInjector(self, slot) orelse return;
     injector.apply(snapshot);
+    // A window over the running game takes what is its (a click on a bag, the
+    // d-pad while the focus is in it) before it is an action.
+    if (slot == 1) hands_ops.take(self, snapshot, null) else hands_ops.takeOther(self, slot, snapshot);
     const captures = self.screens.capturesInput();
     // A recording of a person's play has the actions themselves: what is
     // bound to what today has no say in it. What lay over an axis then lies
@@ -411,6 +420,7 @@ fn netStore(self: *Session) []input_frame_mod.InputFrame {
 
 /// Back to the injectors and the host's keys.
 pub fn useLocalInput(self: *Session) void {
+    self.screen_state.is_shared = false;
     self.input_source = .local;
     self.net_frame_count = 0;
 }

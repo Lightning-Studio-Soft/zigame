@@ -106,6 +106,42 @@ test "a screen's widgets resolve @key, {variable} and a Bar source in one pass" 
     try expectEqual(@as(f32, 0.25), screen.getComponent(bar, components.Bar).?.fraction());
 }
 
+test "a bar's largest value may have a name too, and so may a sum" {
+    var game = try Game.init();
+    defer game.deinit();
+    var screen = World.init(allocator);
+    defer screen.deinit();
+    const bar = try screen.createEntity();
+    var health = components.Bar{};
+    health.setSource("Player/Health.current");
+    health.setMaxSource("Player/Health.max");
+    try screen.setComponent(bar, components.Bar, health);
+    bindings.resolve(&screen, game.sources(null));
+    try expectEqual(@as(f32, 0.25), screen.getComponent(bar, components.Bar).?.fraction());
+
+    // Only the largest value moves: the bar is less full.
+    game.world.getComponentMut(game.player, components.Health).?.max = 500;
+    bindings.resolve(&screen, game.sources(null));
+    try expectEqual(@as(f32, 0.1), screen.getComponent(bar, components.Bar).?.fraction());
+
+    // Nobody answers for it: the number the bar was given is.
+    screen.getComponentMut(bar, components.Bar).?.setMaxSource("Nobody/Health.max");
+    bindings.resolve(&screen, game.sources(null));
+    try expectEqual(@as(f32, 0.5), screen.getComponent(bar, components.Bar).?.fraction());
+
+    // What is left of a cooldown of eight seconds that ends at 12.
+    const cooling = screen.getComponentMut(bar, components.Bar).?;
+    cooling.setSource("{12 - time}");
+    cooling.setMaxSource("{coins + 1}");
+    var sources = game.sources(null);
+    sources.time = 10;
+    bindings.resolve(&screen, sources);
+    try expectEqual(@as(f32, 0.25), screen.getComponent(bar, components.Bar).?.fraction());
+    sources.time = 14;
+    bindings.resolve(&screen, sources);
+    try expectEqual(@as(f32, 0), screen.getComponent(bar, components.Bar).?.fraction());
+}
+
 test "what was authored survives the substitution" {
     var game = try Game.init();
     defer game.deinit();
@@ -154,6 +190,35 @@ test "a line filled in from a translation that is too long ends with a whole let
 
 fn noName(_: *anyopaque, _: []const u8, _: []u8) ?[]const u8 {
     return null;
+}
+
+test "a line longer than a widget keeps is written to it once, whatever its letters" {
+    var game = try Game.init();
+    defer game.deinit();
+    var table: strings_mod.Table = .{ .allocator = allocator };
+    defer table.deinit();
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(allocator);
+    while (line.items.len < 300) try line.appendSlice(allocator, "เหรียญ");
+    for (0..3) |start| {
+        const key = [_]u8{ 'k', '0' + @as(u8, @intCast(start)) };
+        try table.set(&key, line.items);
+        try line.insert(allocator, 0, '-');
+
+        var screen = World.init(allocator);
+        defer screen.deinit();
+        const words = try screen.createEntity();
+        var text = components.Text{};
+        text.setText("@" ++ key);
+        try screen.setComponent(words, components.Text, text);
+        bindings.resolve(&screen, game.sources(&table));
+        const shown = screen.getComponent(words, components.Text).?.getText();
+        try expect(std.unicode.utf8ValidateSlice(shown) and shown.len + 3 > bindings.max_line);
+        // What is written again is laid out again, in every frame.
+        const before = screen.write_revision;
+        bindings.resolve(&screen, game.sources(&table));
+        try expectEqual(before, screen.write_revision);
+    }
 }
 
 test "a screen with no game behind it draws what was authored" {

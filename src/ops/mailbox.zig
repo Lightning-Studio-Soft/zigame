@@ -98,6 +98,7 @@ pub const Mailbox = struct {
         hide_screen: struct { request: api.HideScreenRequest, result: api.Error!void = undefined },
         get_screens: struct { allocator: Allocator, result: api.Error![]api.ScreenInfo = undefined },
         screen_layout: struct { allocator: Allocator, request: api.ScreenLayoutRequest, result: api.Error!api.ScreenLayout = undefined },
+        screen_check: struct { allocator: Allocator, request: api.ScreenCheckRequest, result: api.Error!api.ScreenCheck = undefined },
         get_theme: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         list_fonts: struct { allocator: Allocator, result: api.Error![]api.FontEntry = undefined },
         get_window_settings: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
@@ -123,7 +124,7 @@ pub const Mailbox = struct {
         set_tag_color: struct { request: api.TagColorRequest, result: api.Error!void = undefined },
         set_metadata_settings: struct { json: []const u8, result: api.Error!void = undefined },
         set_theme: struct { request: api.SetThemeRequest, result: api.Error!void = undefined },
-        get_strings: struct { allocator: Allocator, result: api.Error![]api.StringEntry = undefined },
+        get_strings: struct { allocator: Allocator, language: []const u8, result: api.Error![]api.StringEntry = undefined },
         set_string: struct { request: api.SetStringRequest, result: api.Error!void = undefined },
         get_input_map: struct { allocator: Allocator, result: api.Error![]api.InputAction = undefined },
         get_input_contexts: struct { allocator: Allocator, result: api.Error![]api.InputContextInfo = undefined },
@@ -515,6 +516,7 @@ pub const Mailbox = struct {
             .hide_screen => |*call| call.result = self.direct.hideScreen(call.request),
             .get_screens => |*call| call.result = self.direct.getScreens(call.allocator),
             .screen_layout => |*call| call.result = self.direct.screenLayout(call.allocator, call.request),
+            .screen_check => |*call| call.result = self.direct.screenCheck(call.allocator, call.request),
             .get_theme => |*call| call.result = self.direct.getTheme(call.allocator),
             .list_fonts => |*call| call.result = self.direct.listFonts(call.allocator),
             .get_window_settings => |*call| call.result = self.direct.getWindowSettings(call.allocator),
@@ -540,7 +542,7 @@ pub const Mailbox = struct {
             .set_tag_color => |*call| call.result = self.direct.setTagColor(call.request),
             .set_metadata_settings => |*call| call.result = self.direct.setMetadataSettings(call.json),
             .set_theme => |*call| call.result = self.direct.setTheme(call.request),
-            .get_strings => |*call| call.result = self.direct.getStrings(call.allocator),
+            .get_strings => |*call| call.result = self.direct.getStrings(call.allocator, call.language),
             .set_string => |*call| call.result = self.direct.setString(call.request),
             .get_input_map => |*call| call.result = self.direct.getInputMap(call.allocator),
             .get_input_contexts => |*call| call.result = self.direct.getInputContexts(call.allocator),
@@ -741,6 +743,7 @@ pub const Mailbox = struct {
         .hideScreen = proxyHideScreen,
         .getScreens = proxyGetScreens,
         .screenLayout = proxyScreenLayout,
+        .screenCheck = proxyScreenCheck,
         .getTheme = proxyGetTheme,
         .listFonts = proxyListFonts,
         .getWindowSettings = proxyGetWindowSettings,
@@ -1124,6 +1127,12 @@ pub const Mailbox = struct {
         return request.call.screen_layout.result;
     }
 
+    fn proxyScreenCheck(ctx: *anyopaque, allocator: Allocator, check: api.ScreenCheckRequest) api.Error!api.ScreenCheck {
+        var request = Request{ .call = .{ .screen_check = .{ .allocator = allocator, .request = check } } };
+        from(ctx).submit(&request);
+        return request.call.screen_check.result;
+    }
+
     fn proxyGetTheme(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
         var request = Request{ .call = .{ .get_theme = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
@@ -1274,8 +1283,8 @@ pub const Mailbox = struct {
         return request.call.set_theme.result;
     }
 
-    fn proxyGetStrings(ctx: *anyopaque, allocator: Allocator) api.Error![]api.StringEntry {
-        var request = Request{ .call = .{ .get_strings = .{ .allocator = allocator } } };
+    fn proxyGetStrings(ctx: *anyopaque, allocator: Allocator, language: []const u8) api.Error![]api.StringEntry {
+        var request = Request{ .call = .{ .get_strings = .{ .allocator = allocator, .language = language } } };
         from(ctx).submit(&request);
         return request.call.get_strings.result;
     }

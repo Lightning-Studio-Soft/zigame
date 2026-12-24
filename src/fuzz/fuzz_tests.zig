@@ -676,6 +676,34 @@ test "fuzz: script_words, coverage-guided" {
     try coverageGuided("script_words");
 }
 
+test "fuzz: ui_data, corpus mode" {
+    try corpusMode("ui_data");
+}
+test "fuzz: ui_data, coverage-guided" {
+    try coverageGuided("ui_data");
+}
+
+test "fuzz: ui_font, corpus mode" {
+    try corpusMode("ui_font");
+}
+test "fuzz: ui_font, coverage-guided" {
+    try coverageGuided("ui_font");
+}
+
+test "fuzz: ui_screen, corpus mode" {
+    try corpusMode("ui_screen");
+}
+test "fuzz: ui_screen, coverage-guided" {
+    try coverageGuided("ui_screen");
+}
+
+test "fuzz: ui_text, corpus mode" {
+    try corpusMode("ui_text");
+}
+test "fuzz: ui_text, coverage-guided" {
+    try coverageGuided("ui_text");
+}
+
 test "fuzz: engine_list, corpus mode" {
     try corpusMode("engine_list");
 }

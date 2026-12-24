@@ -13,6 +13,7 @@ const mcp_tools = @import("../mcp/tools.zig");
 const net_address = @import("net_address.zig");
 const net_live = @import("../net/live.zig");
 const net_server = @import("../net/server.zig");
+const screen_check_text = @import("screen_check_text.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
 const standalone = @import("../runtime/standalone.zig");
 const haptics = @import("../runtime/haptics.zig");
@@ -40,8 +41,8 @@ const parseEntity = command_session.parseEntity;
 /// (docs/PROJECT_FORMAT.md → "Input map"). `ls` shows every action and what is
 /// bound to it; `set` rebinds one and `rm` deletes it, both rewriting
 /// `project.json`.
-/// `zigame screen <dir> ls|layout` — what a game can show, and one of them
-/// measured for a window size (docs/UI.md).
+/// `zigame screen <dir> ls|layout|check` — what a game can show, one of them
+/// measured for a window size, and what is wrong with any of them (docs/UI.md).
 pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
     defer session.deinit();
@@ -56,13 +57,14 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 try out.writeAll("[");
                 for (rows, 0..) |row, index| {
                     if (index > 0) try out.writeAll(",");
-                    try out.print("{{\"name\":{f},\"path\":{f},\"shown\":{},\"show_on_start\":{},\"pauses_world\":{},\"captures_input\":{}}}", .{
+                    try out.print("{{\"name\":{f},\"path\":{f},\"shown\":{},\"show_on_start\":{},\"pauses_world\":{},\"captures_input\":{},\"layer\":{f}}}", .{
                         std.json.fmt(row.name, .{}),
                         std.json.fmt(row.path, .{}),
                         row.shown,
                         row.show_on_start,
                         row.pauses_world,
                         row.captures_input,
+                        std.json.fmt(row.layer, .{}),
                     });
                 }
                 try out.writeAll("]\n");
@@ -73,6 +75,7 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 if (row.show_on_start) try out.writeAll("on start  ");
                 if (row.pauses_world) try out.writeAll("pauses  ");
                 if (row.captures_input) try out.writeAll("captures  ");
+                if (!std.mem.eql(u8, row.layer, "screen")) try out.print("layer {s}  ", .{row.layer});
                 if (row.shown) try out.writeAll("[shown]");
                 try out.writeAll("\n");
             }
@@ -86,6 +89,8 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 .screen = name,
                 .width = invocation.width orelse 1280,
                 .height = invocation.height orelse 720,
+                .detail = invocation.detail,
+                .language = invocation.language orelse "",
             }) catch |err| return describeOpsError(err, out);
             if (invocation.json) {
                 try out.print("{{\"screen\":{f},\"width\":{d},\"height\":{d},\"widgets\":[", .{
@@ -95,7 +100,7 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 });
                 for (laid.widgets, 0..) |widget, index| {
                     if (index > 0) try out.writeAll(",");
-                    try out.print("{{\"entity\":{d},\"kind\":{f},\"name\":{f},\"rect\":[{d},{d},{d},{d}],\"text\":{f},\"fill\":{d},\"focused\":{}}}", .{
+                    try out.print("{{\"entity\":{d},\"kind\":{f},\"name\":{f},\"rect\":[{d},{d},{d},{d}],\"text\":{f},\"fill\":{d},\"focused\":{}", .{
                         widget.entity,
                         std.json.fmt(widget.kind, .{}),
                         std.json.fmt(widget.name, .{}),
@@ -107,8 +112,12 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
                         widget.fill,
                         widget.focused,
                     });
+                    if (widget.value.len > 0) try out.print(",\"value\":{f}", .{std.json.fmt(widget.value, .{})});
+                    if (widget.part.len > 0) try out.print(",\"part\":{f}", .{std.json.fmt(widget.part, .{})});
+                    if (widget.row > 0) try out.print(",\"row\":{d}", .{widget.row});
+                    try out.writeAll("}");
                 }
-                try out.writeAll("],\"findings\":[");
+                try out.print("],\"lists\":{f},\"findings\":[", .{std.json.fmt(laid.lists, .{})});
                 for (laid.findings, 0..) |finding, index| {
                     if (index > 0) try out.writeAll(",");
                     try out.print("{{\"rule\":{f},\"severity\":{f},\"widget\":{f},\"detail\":{f}}}", .{
@@ -124,7 +133,7 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
             try out.print("{s} at {d}x{d}\n", .{ laid.screen, laid.width, laid.height });
             for (laid.widgets) |widget| {
                 try out.print("  {s:<10}{s:<16}{d:>6},{d:>6}  {d:>5}x{d:<5}", .{
-                    widget.kind,
+                    if (widget.part.len > 0) widget.part else widget.kind,
                     widget.name,
                     widget.x,
                     widget.y,
@@ -133,17 +142,43 @@ pub fn runScreen(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 });
                 if (widget.text.len > 0) try out.print("  \"{s}\"", .{widget.text});
                 if (std.mem.eql(u8, widget.kind, "Bar")) try out.print("  fill {d:.2}", .{widget.fill});
+                if (widget.value.len > 0) try out.print("  value {s}", .{widget.value});
+                if (widget.row > 0) try out.print("  row {d}", .{widget.row});
                 if (widget.focused) try out.writeAll("  [focus]");
                 try out.writeAll("\n");
             }
+            for (laid.lists) |list| try writeList(list, out);
             for (laid.findings) |finding| {
                 try out.print("{s}: {s}: {s} {s}\n", .{ laid.screen, finding.severity, finding.rule, finding.detail });
             }
             try out.print("{d} widget(s), {d} finding(s)\n", .{ laid.widgets.len, laid.findings.len });
             return if (laid.findings.len == 0) exit_ok else exit_failure;
         },
+        .check => {
+            const checked = ops.screenCheck(arena, .{
+                .screen = if (rest.len > 0) rest[0] else "",
+                .sizes = invocation.sizes[0..invocation.size_count],
+                .language = invocation.language orelse "",
+            }) catch |err| return describeOpsError(err, out);
+            if (invocation.json) try out.print("{f}\n", .{std.json.fmt(checked, .{})}) else try screen_check_text.write(checked, out);
+            if (screen_check_text.errorsIn(checked) != 0) return exit_failure;
+        },
     }
     return exit_ok;
+}
+
+/// One line for what a list shows (`zigame screen <dir> layout`).
+fn writeList(list: api.ScreenList, out: *Writer) Writer.Error!void {
+    try out.print("{s} lists \"{s}\": ", .{ list.name, list.items });
+    const rows = list.rows orelse {
+        return out.writeAll("no rows yet (a script fills it while the game plays), so its row is measured as it is written\n");
+    };
+    try out.print("{d} row{s}", .{ rows, if (rows == 1) "" else "s" });
+    if (list.shown != rows) try out.print(", {d} after its filter", .{list.shown});
+    if (list.first != 0) try out.print(", {d} to {d} in sight", .{ list.first, list.last });
+    if (list.chosen != 0) try out.print(", {d} chosen", .{list.chosen});
+    if (list.sort.len != 0) try out.print(", sorted by {s}", .{list.sort});
+    try out.writeAll("\n");
 }
 
 /// `zigame crowd <dir> stats [--json]` — every crowd's units, steps and per-phase

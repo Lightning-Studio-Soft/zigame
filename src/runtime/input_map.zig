@@ -197,7 +197,7 @@ pub const mouse_button_names = [_][]const u8{ "Mouse1", "Mouse2", "Mouse3" };
 pub const mouse_x_axis = "MouseX";
 pub const mouse_y_axis = "MouseY";
 pub const mouse_inside_axis = "MouseInside";
-pub const mouse_wheel_axis = "MouseWheel";
+pub const mouse_wheel_axis = input.wheel_axis;
 
 /// Feeds a snapshot from the host's per-frame set: it remembers what it
 /// reported last frame so a key that is no longer held is released exactly once

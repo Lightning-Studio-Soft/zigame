@@ -20,6 +20,7 @@ const forward = @import("forward_pipeline.zig");
 const kept_gather = @import("kept_gather.zig");
 const screen_pass = @import("screen_pass.zig");
 const HudOverlay = @import("hud_dvui.zig").HudOverlay;
+const ModelViews = @import("model_views.zig").ModelViews;
 const PostEffects = @import("post_effects.zig").PostEffects;
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
@@ -535,6 +536,25 @@ pub fn screens(list: *List, overlay: *HudOverlay) Error!void {
         rest += try list.bytesOf(@as(wgpu.WGPUTexture, @ptrFromInt(address.*)));
     }
     try list.usedBy("letters and shapes on the screens", rest);
+    try models(list, &overlay.models);
+}
+
+/// The 3D models on the screens: a picture for each, and the renderer that
+/// draws them. That is one like the game's, and all of its own is one row.
+fn models(list: *List, views: *ModelViews) Error!void {
+    var pictures: u64 = 0;
+    for (views.slots) |slot| {
+        const picture = slot orelse continue;
+        if (picture.target) |*target| pictures += try list.bytesOf(target);
+    }
+    try list.usedBy("the 3D models on the screens", pictures);
+    const small_renderer = views.small orelse return;
+    const before = list.held.items.len;
+    try parts(list, small_renderer);
+    var own: u64 = 0;
+    for (list.held.items[before..]) |*held| own += held.room.card;
+    list.held.shrinkRetainingCapacity(before);
+    try list.usedBy("what draws the 3D models on the screens", own);
 }
 
 /// A file of the project as the project names it.

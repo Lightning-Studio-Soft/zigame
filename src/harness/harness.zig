@@ -22,6 +22,7 @@
 //! | `machine.zig` | which machine and build a baseline was recorded on (CPU, GPU, driver, OS, engine) |
 //! | `guards.zig` | the NaN/inf guard and the wall-clock watchdog |
 //! | `test_runner.zig` | the `zigame.test` Lua DSL and the runner behind `zigame test` |
+//! | `screen_tests.zig` | what such a test asks of the screens by name: `t.click("Buy")`, `t.drag(…)`, `t.widget(…)` |
 //! | `golden.zig` | golden-PNG comparison and pixel statistics over a frame |
 //! | `output_file.zig` | where a run's trace, recording and timeline are written |
 //! | `frame_spans.zig` | the per-frame, per-system span ring a timeline is kept in |
@@ -53,6 +54,7 @@ pub const machine = bench.machine;
 pub const guards = @import("guards.zig");
 pub const golden = @import("golden.zig");
 pub const test_runner = @import("test_runner.zig");
+pub const screen_tests = @import("screen_tests.zig");
 pub const output_file = @import("output_file.zig");
 pub const frame_spans = @import("frame_spans.zig");
 pub const chrome_trace = @import("chrome_trace.zig");
@@ -101,6 +103,7 @@ test {
     _ = guards;
     _ = golden;
     _ = test_runner;
+    _ = screen_tests;
     _ = output_file;
     _ = frame_spans;
     _ = chrome_trace;

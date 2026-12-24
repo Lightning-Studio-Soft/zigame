@@ -91,6 +91,7 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
             self.play_state = .stopped;
             self.elapsed = 0;
             self.scene_fade = .{};
+            self.screens.settle();
             // Settings a hand edit of project.json changed while the
             // game played (physics, audio) are allowed now.
             hot_reload_ops.applyHeld(self);

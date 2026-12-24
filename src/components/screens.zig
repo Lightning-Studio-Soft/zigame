@@ -2,9 +2,8 @@
 //!
 //! Like `Variables`, it is a singleton the templates put on an entity called
 //! `Game`: a row per screen (its name, the file behind it, and whether it comes
-//! up when the scene starts) plus which screen the pause action toggles. The
-//! Session reads it on every scene load, so "what can this game show" is a
-//! question about the scene file and nothing else.
+//! up when the scene starts) plus which screen the pause action toggles. A
+//! screen needs no row to be shown: a name nobody lists is `ui/<name>.json`.
 //!
 //! ```json
 //! "Screens": {
@@ -30,12 +29,10 @@ pub const Entity = sparse_set.Entity;
 
 /// Longest path a row names (`ui/game_over.json`).
 pub const max_path_len: usize = 63;
-/// How many screens one game lists. A finished small game has nine — title,
-/// HUD, pause, game over, level complete, the end, the level select, options
-/// and credits (the `platformer_game` template) — and twelve leaves room for
-/// its own; a game that needs a hundred menus wants a scene per menu, not a
-/// longer row table. (Eight until 2026-10-14.)
-pub const capacity: usize = 12;
+/// How many screens one game lists: every menu and window of a large one. A
+/// screen past it, like any the list leaves out, is still shown by its file's
+/// name (`ui/<name>.json`).
+pub const capacity: usize = 64;
 /// The name of the row table, for the generic row machinery.
 pub const table_name = "screens";
 
@@ -112,6 +109,17 @@ pub const Screens = struct {
             if (std.mem.eql(u8, row.getName(), name)) return row;
         }
         return null;
+    }
+
+    /// Whether a row shows `ui/<name>.json`, whatever that row is called.
+    pub fn showsFile(self: *const Screens, name: []const u8) bool {
+        var wanted_buffer: [max_path_len + 32]u8 = undefined;
+        const wanted = std.fmt.bufPrint(&wanted_buffer, "ui/{s}.json", .{name}) catch return false;
+        for (self.rows()) |*row| {
+            var buffer: [max_path_len + 32]u8 = undefined;
+            if (std.mem.eql(u8, row.resolvePath(&buffer), wanted)) return true;
+        }
+        return false;
     }
 };
 

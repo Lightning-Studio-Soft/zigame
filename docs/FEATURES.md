@@ -59,8 +59,22 @@ Pickups, doors and switches, timers, moving platforms, damage, checkpoints and s
 
 Title screens, pause menus, health bars, options and credits, in one theme of colours and fonts for the whole game. [Read more](UI.md#screens)
 
-- **Where:** `/screens` opens one to edit: click a part of it and drag it. `/theme` changes the colours and the font of all of them. A conversation with choices has no tool of its own: it is a screen and a small script.
+- **Where:** `/screens` opens one to edit: click a part of it and drag it. `/theme` changes the colours and the font of all of them, `/screen_check` names what is cut off or overlaps. A conversation with choices has no tool of its own: it is a screen and a small script.
 - **Say:** “Give the game a title screen, a pause menu and a health bar.”
+
+### Bags, shops and long lists
+
+Lists and grids of thousands of things that scroll, sort and filter, things to drag from slot to slot, a field to type in, tabs, sliders, tips and questions. A bag or a map goes where the player puts it, and stays there. *New in 1.1.* [Read more](UI.md#lists)
+
+- **Where:** Ask for one. It is made of ready parts in the game's own look, and works with a mouse, a finger, the keyboard and a controller. Its rows come from a script's table or from a data file. `/screens` opens it to edit.
+- **Say:** “Make a bag with twenty slots, and let me drag the sword into my hand.”
+
+### A game in several languages
+
+The words of a game stand in one file, and each more language in a file beside it. The game begins in the language of the player's computer, if it speaks that one, and its options can have a choice. *New in 1.1.* [Read more](UI.md#in-more-than-one-language)
+
+- **Where:** Ask for a translation: the agent writes strings.json, and strings.de.json for German. zigame check names the lines one lacks. The editor and `/help` are in English; to the agent you can write in your own language.
+- **Say:** “Translate the game into Spanish, and let the player choose the language.”
 
 ### Add, move and change objects by hand
 
@@ -738,12 +752,8 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; and 11 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; and 12 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 
 Not in one editor at the same time. A project is plain files kept by git, a free program, so two people work the way programmers do: each has a copy, and a place like GitHub joins their changes. On one computer, several agents can work on a game at once. [Read more](HISTORY.md#checkpoint-history)
-
-### A game in another language
-
-The words of a game can stand in one file, strings.json, that its menus and labels read, so a translation is the same file in other words: ask the agent to move the texts there and to translate them. A game shows one language: there is no switch between languages. The editor and `/help` are in English; to the agent you can write in your own language. [Read more](UI.md#the-strings-table)

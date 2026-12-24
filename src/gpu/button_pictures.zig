@@ -9,6 +9,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const button_run = @import("../ui/button_run.zig");
 const button_picture = @import("../ui/button_picture.zig");
+const paint_mod = @import("paint.zig");
 
 const Drawing = button_picture.Drawing;
 const Picture = button_run.Picture;
@@ -60,7 +61,7 @@ const Inks = struct {
 /// being the height of the letters.
 fn lettersWidth(font: dvui.Font, picture: Picture, drawing: *const Drawing) f32 {
     if (picture.legend.len == 0 or !drawing.hasLetters() or !(font.size > 0)) return 0;
-    return font.textSize(picture.legend).w / font.size;
+    return font.textSize(paint_mod.standing(font, picture.legend)).w / font.size;
 }
 
 /// The size of `text` with its pictures, as `Font.textSize` answers for one
@@ -184,12 +185,14 @@ fn draw(drawing: *const Drawing, place: Place) void {
             .letters => |letters| {
                 if (place.legend.len == 0) continue;
                 const font = place.font.withSize(@max(min_letters, @round(place.font.size * drawing.letters))).withWeight(.bold);
-                const size = font.textSize(place.legend);
+                // A key's word in Hebrew or Arabic, turned as the line around it is.
+                const legend = paint_mod.standing(font, place.legend);
+                const size = font.textSize(legend);
                 const middle = placed(drawing, place, letters.at);
                 const at: Physical = .{ .x = middle.x - size.w * place.scale / 2, .y = middle.y - size.h * place.scale / 2 };
                 dvui.renderText(.{
                     .font = font,
-                    .text = place.legend,
+                    .text = legend,
                     .p = at,
                     .rs = .{ .r = .{ .x = at.x, .y = at.y, .w = size.w * place.scale, .h = size.h * place.scale }, .s = place.scale },
                     .color = color,

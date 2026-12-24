@@ -204,6 +204,9 @@ test "formats: what a project keeps where" {
         .{ "play.replay", .replay },
         .{ "bench/baseline.json", .baseline },
         .{ "strings.json", .strings },
+        .{ "strings.de.json", .strings },
+        .{ "strings.zh-Hans.json", .strings },
+        .{ "packages/coins/strings.de.json", .strings },
         .{ "assets/hero.states.json", .machine },
         .{ "assets/models/tree.glb.import.json", .import_settings },
         .{ "assets/blip.wav.recipe.json", .recipe },
@@ -220,6 +223,8 @@ test "formats: what a project keeps where" {
         .{ "art/hero.json", null },
         .{ "assets/tree.glb", null },
         .{ "scenes/.json", null },
+        .{ "strings..json", null },
+        .{ "strings.old/notes.json", null },
         .{ "packages/coins", null },
         .{ "", null },
     }) |case| {

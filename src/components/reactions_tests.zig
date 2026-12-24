@@ -148,6 +148,23 @@ test "set_field writes any field type, here and on another entity" {
     try expectEqualStrings("hello", fixture.world.getComponent(hud, components.Label).?.getText());
 }
 
+test "a number that no whole number is writes nothing, whoever typed it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const nest = try fixture.world.createNamedEntity("Nest");
+    try fixture.world.setComponent(nest, components.Spawner, .{ .max_alive = 7 });
+    try fixture.world.setComponent(nest, components.FightStage, .{ .fighter_a = nest });
+    for ([_][]const u8{ "1e30", "-1e30", "9223372036854775808", "1e999", "nan" }) |typed| {
+        try fixture.withRows(nest, &.{ row(.timer, .set_field, "Spawner.max_alive", typed), row(.timer, .set_field, "FightStage.fighter_a", "4294967296") });
+        var ctx = fixture.context();
+        fixture.bus.beginFrame();
+        fixture.bus.emitAbout(.timer, nest, event_bus.null_entity, 0);
+        reactions.run(&ctx);
+        try expectEqual(@as(i64, 7), @as(i64, fixture.world.getComponent(nest, components.Spawner).?.max_alive));
+        try expectEqual(nest, fixture.world.getComponent(nest, components.FightStage).?.fighter_a);
+    }
+}
+
 test "enable and disable find whichever switch the component has" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

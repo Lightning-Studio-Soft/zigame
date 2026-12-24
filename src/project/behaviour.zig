@@ -149,6 +149,27 @@ pub const table = [_]Change{
         .now = "a Planet or TerrainVolume whose seed, size or graph changes while the game plays is another ground at once, to see and to stand on",
         .before = "a Planet or TerrainVolume whose seed, size or graph changes while the game plays mostly goes on looking and holding things up as before, though zigame.planet answers for the new ground",
     },
+    .{
+        .name = "screens_draw_as_written",
+        .title = "Screens draw pictures and words as written",
+        .since = "1.1.0",
+        .now = "a picture on a screen fills its box as its fit says, grows with the window above 1080p and is cut at its panel's round corners, a theme style's picture is on buttons too, a theme holds 192 styles, and Hebrew and Arabic are read from right to left",
+        .before = "a picture on a screen is never bigger than its file and has square corners on a panel, a theme style's picture is on panels only, a theme keeps its first 12 styles, and the letters of Hebrew and Arabic stand from left to right",
+    },
+    .{
+        .name = "speak_translations",
+        .title = "The game speaks its player's language by itself",
+        .since = "1.1.0",
+        .now = "a player who has chosen no language reads the one their computer asks for, when the game has a strings file for it",
+        .before = "a strings file of another language is read only once the player chooses that language",
+    },
+    .{
+        .name = "screens_leave_matches_alone",
+        .title = "A menu's values stay out of an online match",
+        .since = "1.1.0",
+        .now = "in a match where every machine runs the same game (lockstep, rollback), a button's reactions change no value of the game, only their own screen",
+        .before = "a button's reactions change the game's values on that player's machine alone, so a match in lockstep or rollback goes apart",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -167,6 +188,9 @@ pub const Set = struct {
     sky_follows_origin: bool = true,
     spin_follows_origin: bool = true,
     ground_made_anew: bool = true,
+    screens_draw_as_written: bool = true,
+    speak_translations: bool = true,
+    screens_leave_matches_alone: bool = true,
 };
 
 comptime {

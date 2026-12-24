@@ -362,7 +362,7 @@ pub fn readInjection(args: Args) CallError!api.InjectInputRequest {
     const defaults: api.InjectInputRequest = .{};
     const kind_text = (try args.optionalString("kind")) orelse "action";
     const kind = std.meta.stringToEnum(api.InputKind, kind_text) orelse
-        return args.fail("argument \"kind\" must be key, action, mouse_move, mouse_button, gamepad_axis, gamepad_button, action_state or action_axis", .{});
+        return args.fail("argument \"kind\" must be key, action, mouse_move, mouse_button, gamepad_axis, gamepad_button, action_state, action_axis or text", .{});
     const phase_text = (try args.optionalString("phase")) orelse "press";
     const phase = std.meta.stringToEnum(api.InputPhase, phase_text) orelse
         return args.fail("argument \"phase\" must be press, hold or release", .{});

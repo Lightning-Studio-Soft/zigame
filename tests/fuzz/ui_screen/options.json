@@ -1,0 +1,17 @@
+{"zigame_scene":1,"entities":[
+{"id":0,"name":"Options","components":{"Screen":{"dim":0.6,"focus":"Pages","layer":"dialog"}}},
+{"id":1,"name":"Pages","parent":0,"components":{"Tabs":{"anchor":"top","bind":"screen.page","fill":true,"gap":4,"height_mode":"pixels","pivot":"top","shoulders":true,"size":[900,54],"tabs":[{"label":"Sound","value":"sound"},{"label":"Picture","value":"picture","icon":"art/gem.png"},{"label":"Game","value":"game","when":"{coins} > 0"}],"way":"row","width_mode":"pixels"}}},
+{"id":2,"name":"Sound","parent":0,"components":{"ShowWhen":{"when":"{screen.page} = sound"},"Panel":{"anchor":"center","gap":14,"height_mode":"pixels","justify":"start","layout":"column","pivot":"center","scroll":"vertical","size":[60,300],"width_mode":"percent"}}},
+{"id":3,"name":"Volume","parent":2,"components":{"Slider":{"bind":"loud","max":1,"min":0,"size":[100,40],"step":0.05,"value":0.8,"width_mode":"percent"}}},
+{"id":4,"name":"Balance","parent":2,"components":{"Slider":{"direction":"bottom_to_top","height_mode":"pixels","max":-20,"min":20,"size":[40,160],"step":3,"width_mode":"pixels"}}},
+{"id":5,"name":"Mute","parent":2,"components":{"Toggle":{"bind":"quiet","kind":"switch","label":"Mute at {Volume.value:%}","size":[100,40],"width_mode":"percent"}}},
+{"id":6,"name":"Calm","parent":2,"components":{"Toggle":{"bind":"Music","kind":"radio","label":"Calm","on":true,"size":[100,40],"value":"calm","width_mode":"percent"}}},
+{"id":7,"name":"Wild","parent":2,"components":{"Toggle":{"bind":"Music","kind":"radio","label":"Wild","size":[100,40],"value":"wild","width_mode":"percent"}}},
+{"id":8,"name":"Device","parent":2,"components":{"Dropdown":{"bind":"device","item_label":"{item.name}","item_value":"{item.id}","items":"bag","placeholder":"Choose","shown":5,"size":[100,44],"width_mode":"percent"}}},
+{"id":9,"name":"Mine","parent":2,"components":{"Setting":{"label":"Music","setting":"volume.music","size":[100,44],"step":0.1,"width_mode":"percent"}}},
+{"id":10,"name":"Picture","parent":0,"components":{"ShowWhen":{"when":"{screen.page} = picture"},"Panel":{"anchor":"center","gap":8,"height_mode":"fit","layout":"grid","across":2,"pivot":"center","size":[60,0],"width_mode":"percent"}}},
+{"id":11,"name":"Slots","parent":10,"components":{"SaveSlots":{"height_mode":"pixels","max_rows":4,"row_height":48,"size":[400,220],"width_mode":"pixels"}}},
+{"id":12,"name":"Levels","parent":10,"components":{"LevelSelect":{"height_mode":"pixels","max_rows":4,"row_height":48,"size":[400,220],"width_mode":"pixels"}}},
+{"id":13,"name":"Thanks","parent":10,"components":{"Credits":{"height_mode":"pixels","max_rows":9,"row_height":30,"size":[400,220],"width_mode":"pixels"}}},
+{"id":14,"name":"Apply","parent":0,"components":{"ShowWhen":{"effect":"enable","when":"{Volume.value} > 0.1"},"Button":{"anchor":"bottom","glow":6,"icon":"art/gem.png","icon_side":"above","icon_size":28,"label":"Apply","offset":[0,-20],"pivot":"bottom","reactions":[{"on":"click","do":"add_to_variable","target":"coins","value":"1"},{"on":"click","do":"set_field","target":"Player/Health.max","value":"{Volume.value * 100}"},{"on":"click","do":"hide_screen"}],"safe_area":true,"size":[260,80]}}}
+]}

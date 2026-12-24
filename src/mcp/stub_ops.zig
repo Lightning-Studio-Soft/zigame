@@ -390,6 +390,7 @@ pub const StubOps = struct {
         .hideScreen = hideScreenFn,
         .getScreens = getScreensFn,
         .screenLayout = screenLayoutFn,
+        .screenCheck = screenCheckFn,
         .getTheme = getThemeFn,
         .listFonts = listFontsFn,
         .getWindowSettings = getWindowSettingsFn,
@@ -2256,6 +2257,19 @@ pub const StubOps = struct {
         };
     }
 
+    /// Every screen, with nothing wrong with any of them.
+    fn screenCheckFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.ScreenCheckRequest) api.Error!api.ScreenCheck {
+        _ = ctx;
+        if (request.screen.len != 0 and screenIndex(request.screen) == null) return error.NotFound;
+        const count: usize = if (request.screen.len != 0) 1 else stub_screens.len;
+        const screens = try allocator.alloc([]const u8, count);
+        for (screens, 0..) |*screen, index| screen.* = try allocator.dupe(u8, if (request.screen.len != 0) request.screen else stub_screens[index]);
+        const languages = try allocator.alloc([]const u8, 1);
+        languages[0] = try allocator.dupe(u8, if (request.language.len != 0) request.language else "en");
+        const sizes: []const [2]u32 = if (request.sizes.len != 0) request.sizes else &.{.{ 1920, 1080 }};
+        return .{ .screens = screens, .languages = languages, .sizes = try allocator.dupe([2]u32, sizes) };
+    }
+
     /// The engine's two faces and every bundled one, as a project with no
     /// fonts of its own answers.
     fn listFontsFn(_: *anyopaque, allocator: std.mem.Allocator) api.Error![]api.FontEntry {
@@ -2733,7 +2747,7 @@ pub const StubOps = struct {
         }
     }
 
-    fn getStringsFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]api.StringEntry {
+    fn getStringsFn(ctx: *anyopaque, allocator: std.mem.Allocator, _: []const u8) api.Error![]api.StringEntry {
         const self = fromCtx(ctx);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);

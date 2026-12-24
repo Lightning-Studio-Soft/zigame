@@ -189,3 +189,19 @@ test "accept and a click flip the switch; a press on anything else is not a sett
     try expect(setting_rows.input(&fixture.world, nodes, &nothing, &down) == null);
     try expect(down.down);
 }
+
+test "what an option is made of is called after it, however many widgets the screen has" {
+    // Names are kept in one table that moves when it grows, which any of these may do.
+    for (0..40) |others| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        for (0..others) |_| _ = try world.createNamedEntity("Another");
+        const option = try world.createNamedEntity("Loudness");
+        try world.setComponent(option, components.Setting, .{});
+        try setting_rows.build(&world);
+        const children = world.getChildren(option).?;
+        for ([_][]const u8{ "Loudness.label", "Loudness.bar", "Loudness.value" }, children) |name, child| {
+            try expectEqualStrings(name, world.getName(child).?);
+        }
+    }
+}

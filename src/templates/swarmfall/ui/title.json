@@ -141,7 +141,7 @@
           "pivot": "center",
           "offset": [0, 0],
           "size": [90, 4],
-          "width_mode": "percent",
+          "width_mode": "fit",
           "height_mode": "percent",
           "safe_area": false,
           "visible": true

@@ -112,6 +112,8 @@ pub fn turn(session: *Session, arena: Allocator, name: []const u8, on: bool) api
             break :failed error.IoFailed;
         },
     };
+    // The theme in use was read before it, and the preview shows it at once.
+    session.theme = ops_mod.readTheme(session.allocator, &session.project);
     return try std.fmt.allocPrint(arena, caption_start ++ "{s} is {s}", .{ if (one == null) "every change" else name, if (on) "on" else "off" });
 }
 

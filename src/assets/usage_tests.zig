@@ -136,6 +136,8 @@ test "a screen, a theme, a state graph, a moveset, the game's own tables and nat
         .{ .file = "assets/hero/hero.states.json", .text = "{\"states\":[{\"clip\":\"assets/hero/run.glb\"}]}", .asset = "assets/hero/run.glb" },
         .{ .file = "assets/fight/ryu.moves.json", .text = "{\"moves\":[{\"sound\":\"assets/fight/hit.wav\"}]}", .asset = "assets/fight/hit.wav" },
         .{ .file = "data/cards.json", .text = "[{\"art\":\"assets/cards/ace.png\"}]", .asset = "assets/cards/ace.png" },
+        .{ .file = "strings.json", .text = "{\"price\":\"[b]{price}[/b] [icon=ui/coin.png]\"}", .asset = "assets/ui/coin.png" },
+        .{ .file = "strings.de.json", .text = "{\"price\":\"{price} [icon=assets/ui/taler.png]\"}", .asset = "assets/ui/taler.png" },
         .{ .file = "snapshots/late.json", .text = "{\"entities\":[{\"components\":{\"MeshRenderer\":{\"mesh\":\"assets/late.glb\"}}}]}", .asset = "assets/late.glb" },
         .{ .file = "packages/enemies/prefabs/slime.json", .text = "{\"mesh\":\"packages/enemies/assets/slime.glb\"}", .asset = "packages/enemies/assets/slime.glb" },
         .{ .file = "packages/enemies/scripts/slime.lua", .text = "zigame.audio.play('packages/enemies/assets/hop.wav')\n", .asset = "packages/enemies/assets/hop.wav" },

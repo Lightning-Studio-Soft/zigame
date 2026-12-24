@@ -116,6 +116,8 @@ pub const table = [_]Key{
     .{ .code = "End", .name = "End" },
     .{ .code = "PageUp", .name = "PageUp" },
     .{ .code = "PageDown", .name = "PageDown" },
+    // The key that asks for the menu of a thing, as SDL calls it.
+    .{ .code = "ContextMenu", .name = "Application" },
     .{ .code = "PrintScreen", .name = "PrintScreen" },
     .{ .code = "ScrollLock", .name = "ScrollLock" },
     .{ .code = "Pause", .name = "Pause" },

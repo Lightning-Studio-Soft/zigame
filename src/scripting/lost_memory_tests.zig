@@ -20,12 +20,18 @@ const components = support.components;
 pub const fill =
     \\local function fill()
     \\  local kept, size = nil, 262144
+    \\  local rest, count = {}, 0
+    \\  for index = 1, 32 do rest[index] = false end
     \\  local function one() kept = { kept, string.rep("x", size) } end
     \\  local function link() kept = setmetatable({}, kept) end
+    \\  local function last() rest[count + 1] = {} count = count + 1 end
     \\  -- What is garbage once this returns is memory again.
-    \\  local all = { one, link }
+    \\  local all = { one, link, last }
     \\  while size >= 32 do if not pcall(one) then size = size // 2 end end
     \\  while pcall(link) do end
+    \\  -- With each error Lua gives back every other record of the calls that were deeper,
+    \\  -- 64 bytes each. This one calls nothing, so in the end there are none to give.
+    \\  for _ = 1, 8 do while pcall(last) do end end
     \\  return all
     \\end
     \\-- `call` works, fails a few times with the memory full, and works again.
@@ -159,7 +165,11 @@ test "lost_memory: an action's data, with no memory to look up a key of it" {
         \\function on_start(self)
         \\  -- Past forty bytes Lua makes a string anew each time it is asked for one.
         \\  local data = { [string.rep("k", 60)] = 1 }
-        \\  starve(function() zigame.net.act("cry", nil, data) return true end)
+        \\  -- Whatever is held before, what is left is less than that string.
+        \\  for more = 0, 112, 16 do
+        \\    local held = string.rep("h", 41 + more)
+        \\    starve(function() zigame.net.act("cry", nil, data) return #held > 40 end)
+        \\  end
         \\end
     );
 }

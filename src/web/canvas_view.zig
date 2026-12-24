@@ -13,6 +13,7 @@
 //! plays without drawing, which is what the digest check needs.
 const std = @import("std");
 const zigame = @import("zigame");
+const ModelCanvas = @import("model_canvas.zig").ModelCanvas;
 
 const wgpu = zigame.gpu.wgpu;
 const world_renderer = zigame.gpu.world_renderer;
@@ -42,6 +43,8 @@ pub const CanvasView = struct {
     plan: surface_format.Plan,
     renderer: world_renderer.WorldRenderer,
     presenter: surface_present.Presenter,
+    /// The 3D models on the screens, which the page paints.
+    models: ModelCanvas,
     /// Frames drawn, and frames the canvas had no texture for.
     frames: u64 = 0,
     skipped: u64 = 0,
@@ -116,6 +119,7 @@ pub const CanvasView = struct {
             .plan = plan,
             .renderer = world_renderer.WorldRenderer.init(allocator, device, queue),
             .presenter = surface_present.Presenter.init(device, queue, plan),
+            .models = .init(allocator, instance, device, queue, plan, &self.renderer),
         };
         self.renderer.setAssetRoot(asset_root);
         wgpu.wgpuSurfaceConfigure(surface, &self.config);
@@ -124,6 +128,7 @@ pub const CanvasView = struct {
 
     /// Release everything, device last.
     pub fn destroy(self: *CanvasView, allocator: std.mem.Allocator) void {
+        self.models.deinit();
         self.renderer.deinit();
         self.presenter.deinit();
         wgpu.wgpuQueueRelease(self.queue);

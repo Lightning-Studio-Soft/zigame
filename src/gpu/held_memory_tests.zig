@@ -322,6 +322,32 @@ test "the maps of many lamps and the contact shadows are in the list too" {
     _ = try find(list.held.items, .picture, "the picture before its contact shadows");
 }
 
+test "the 3D models on a screen, and what draws them, are in the list too" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const crate = try fixtures.cubeGlb(allocator);
+    defer allocator.free(crate);
+    try scene.write("assets/crate.glb", crate);
+    try scene.write("ui/shop.json", "{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"Shop\",\"components\":{\"Screen\":{\"pauses_world\":false}}},{\"id\":1,\"name\":\"Prize\",\"parent\":0,\"components\":{\"ModelView\":{\"model\":\"assets/crate.glb\",\"spin\":30,\"size\":[400,400]}}}]}");
+    _ = try scene.spawn("Interface", "{\"Screens\":{\"screens\":[{\"name\":\"shop\",\"path\":\"ui/shop.json\",\"show_on_start\":true}]}}");
+    try scene.session.startGame();
+    const renderer = scene.session.renderer.?;
+    for (0..3) |_| {
+        try scene.session.ops().step(1);
+        _ = try renderer.renderFrame(scene.session, width, height);
+    }
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    _ = try find(list.held.items, .picture, "the 3D models on the screens");
+    _ = try find(list.held.items, .picture, "what draws the 3D models on the screens");
+    // The model itself is the game's own, and there once.
+    _ = try find(list.held.items, .models, "assets/crate.glb");
+}
+
 test "a texture and a model are told by their file, with what the renderer counts for them" {
     var scene = try Scene.init();
     defer scene.deinit();

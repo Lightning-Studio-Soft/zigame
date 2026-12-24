@@ -42,6 +42,8 @@ const floating_origin = @import("../procgen/floating_origin.zig");
 const audio_buses = @import("../audio/buses.zig");
 const scripting = @import("../scripting/scripting.zig");
 const ui = @import("../ui/mod.zig");
+const motion_ops = @import("motion_ops.zig");
+const language_ops = @import("language_ops.zig");
 const setting_mod = @import("../components/setting.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const credits_assets = @import("../assets/credits.zig");
@@ -80,11 +82,16 @@ pub const State = struct {
     scratch: bool = false,
     /// The log has said that the file is a newer zigame's, and left as it is.
     said_newer: bool = false,
+    /// The game only runs to be looked at (`screen_check`): what it saves goes nowhere,
+    /// and no save is deleted.
+    only_looks: bool = false,
     /// Moves whenever something a level select or a setting shows changed.
     revision: u32 = 1,
     /// Moves whenever the player's full-screen choice changed: a host that
     /// can switch follows it (`wantsFullscreen`).
     display_revision: u32 = 0,
+    /// A volume moved by a knob that is still held is not in the file yet.
+    has_moved: bool = false,
     /// Requests made this frame, performed after it.
     pending: [max_pending]LevelRequest = @splat(.{}),
     pending_count: u8 = 0,
@@ -264,7 +271,7 @@ fn leavesNewer(session: *Session, path: []const u8) bool {
 }
 
 /// Write the progress back (never for a scratch copy).
-fn writeProgress(session: *Session) void {
+pub fn writeProgress(session: *Session) void {
     const state = &session.gameflow;
     state.revision +%= 1;
     if (state.scratch) return;
@@ -514,8 +521,8 @@ pub fn leaveLevel(session: *Session) api.Error!void {
     state.finished = false;
     state.revision +%= 1;
 
-    while (session.screens.count > 0) {
-        const name = session.screens.shown()[session.screens.count - 1].name();
+    while (session.screens.shown().len > 0) {
+        const name = session.screens.top().?.name();
         var copy: [64]u8 = undefined;
         const length = @min(name.len, copy.len);
         @memcpy(copy[0..length], name[0..length]);
@@ -592,7 +599,7 @@ pub fn backOutOfMenu(session: *Session) bool {
     var name: [64]u8 = undefined;
     const length = @min(front.name().len, name.len);
     @memcpy(name[0..length], front.name()[0..length]);
-    return session.hideScreenNamed(name[0..length]);
+    return @import("screen_ops.zig").hideOwn(session, name[0..length]);
 }
 
 fn failWith(comptime what: []const u8, detail: []const u8, mapped: api.Error) api.Error {
@@ -638,6 +645,24 @@ pub fn setVolume(session: *Session, bus: []const u8, share: f32) bool {
     applyVolume(session, bus, progress.volume(bus));
     writeProgress(session);
     return true;
+}
+
+/// The same while the player still holds the knob: heard at once, and written when they
+/// have let go (`writeMoved`).
+pub fn moveVolume(session: *Session, bus: []const u8, share: f32) bool {
+    if (startingGain(session, bus) == null) return false;
+    const progress = progressOf(session);
+    if (!progress.setVolume(bus, share)) return false;
+    applyVolume(session, bus, progress.volume(bus));
+    session.gameflow.has_moved = true;
+    return true;
+}
+
+/// Write what `moveVolume` changed.
+pub fn writeMoved(session: *Session) void {
+    if (!session.gameflow.has_moved) return;
+    session.gameflow.has_moved = false;
+    writeProgress(session);
 }
 
 /// Full screen as the player chose it, else as the project's window says.
@@ -716,6 +741,17 @@ pub fn setRenderScale(session: *Session, scale: f32) void {
     writeProgress(session);
 }
 
+/// The same by how far it is from the least to the most, 0 … 1, as `bindingNumber` reads it:
+/// what a slider bound to it gives. Seen at once, and written when the player has let go
+/// (`writeMoved`).
+pub fn moveRenderScale(session: *Session, along: f32) bool {
+    if (!std.math.isFinite(along)) return false;
+    const limits = renderScaleLimits(session);
+    progressOf(session).render_scale = limits[0] + std.math.clamp(along, 0, 1) * (limits[1] - limits[0]);
+    session.gameflow.has_moved = true;
+    return true;
+}
+
 /// The frame rate the scene's scale is held for: the player's own choice, else
 /// the project's. 0 is none.
 pub fn frameRate(session: *Session) f32 {
@@ -730,29 +766,30 @@ pub fn setFrameRate(session: *Session, rate: f32) void {
     writeProgress(session);
 }
 
+/// The same from a widget bound to it. False for a number that is no rate: neither 0 nor one
+/// that can be held.
+pub fn chooseFrameRate(session: *Session, rate: f32) bool {
+    const Resolution = rendering_settings.Resolution;
+    if (rate != 0 and !(rate >= Resolution.least_rate and rate <= Resolution.most_rate)) return false;
+    setFrameRate(session, rate);
+    return true;
+}
+
 // ─── What a widget shows: `{level.*}` ───────────────────────────────────────
 
 /// The names a `Text` or a `Button` may bind besides the game's variables
-/// (docs/UI.md -> "Bindings"), and the player's options: `{setting.fullscreen}`,
-/// `{setting.render_scale}`, `{setting.frame_rate}` and
-/// `{setting.volume.<bus>}` for every bus.
-pub const binding_names = [_][]const u8{ "level.name", "level.number", "level.count", "level.time", "level.best_time", "level.best_score", "level.next" };
-
-/// Whether `name` is a binding the host answers (`{level.time}`,
-/// `{setting.volume.music}`): what `check` accepts beside the variables.
-pub fn isBindingName(name: []const u8) bool {
-    for (binding_names) |candidate| {
-        if (std.mem.eql(u8, candidate, name)) return true;
-    }
-    if (std.mem.startsWith(u8, name, "setting.")) return setting_mod.kindOf(name["setting.".len..]) != null;
-    return false;
-}
+/// (docs/UI.md -> "Bindings"), and the player's options: `{setting.fullscreen}`
+/// and `{setting.volume.<bus>}` for every bus.
+pub const binding_names = ui.bindings.host_names;
+pub const isBindingName = ui.bindings.isHostName;
 
 /// **The text `{level.<x>}`, `{setting.<x>}` or `{action:<x>}` shows**, written
 /// into `buffer`; null for a name that is none of them. Nothing playing reads as empty;
 /// a volume and the render scale read `70%`, the switch `On` or `Off`, the frame rate
 /// `60` or `Off`.
 pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const u8 {
+    if (std.mem.eql(u8, name, ui.bindings.still_name)) return if (motion_ops.isStill(session)) "On" else "Off";
+    if (language_ops.wordsOf(session, name, buffer)) |words| return words;
     if (prompt_ops.value(session, name, buffer)) |pictures| return pictures;
     if (std.mem.startsWith(u8, name, "setting.")) {
         const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
@@ -763,6 +800,8 @@ pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const 
             .frame_rate => if (frameRate(session) > 0) std.fmt.bufPrint(buffer, "{d}", .{frameRate(session)}) catch "" else "Off",
         };
     }
+    if (std.mem.startsWith(u8, name, "ask.")) return @import("question_ops.zig").wordsOf(session, name["ask.".len..]);
+    if (std.mem.startsWith(u8, name, "drag.")) return @import("carry_ops.zig").wordsOf(session, name["drag.".len..], buffer);
     if (!std.mem.startsWith(u8, name, "level.")) return null;
     const known = for (binding_names) |candidate| {
         if (std.mem.eql(u8, candidate, name)) break true;
@@ -810,6 +849,7 @@ fn copyInto(buffer: []u8, text: []const u8) []const u8 {
 /// how far the render scale is from the least to the most it may be, 0 … 1,
 /// the switch 1 or 0, the frame rate itself. Null for any other name.
 pub fn bindingNumber(session: *Session, name: []const u8) ?f64 {
+    if (std.mem.eql(u8, name, ui.bindings.still_name)) return if (motion_ops.isStill(session)) 1 else 0;
     if (!std.mem.startsWith(u8, name, "setting.")) return null;
     const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
     return switch (kind) {
@@ -867,14 +907,14 @@ fn refreshLevelSelect(session: *Session, instance: *ui.Instance) void {
             count += 1;
         }
     }
-    instance.focus = ui.level_select.refresh(&instance.world, .{
+    instance.setFocus(ui.level_select.refresh(&instance.world, .{
         .levels = levels[0..count],
         .revision = session.gameflow.revision,
         .strings = &session.strings,
     }, instance.focus) catch |err| {
         log.warn("levels not shown ({s})", .{@errorName(err)});
         return;
-    };
+    });
 }
 
 fn buildCredits(session: *Session, instance: *ui.Instance) void {
@@ -909,7 +949,10 @@ fn buildCredits(session: *Session, instance: *ui.Instance) void {
 /// frame rate. The press is taken out of `input` so the walk does not also
 /// act on it.
 pub fn settingInput(session: *Session, instance: *ui.Instance, nodes: []const ui.layout.Node, input: *ui.stack.Input) void {
-    const adjust = ui.setting_rows.input(&instance.world, nodes, &instance.focus, input) orelse return;
+    var focus = instance.focus;
+    const found = ui.setting_rows.input(&instance.world, nodes, &focus, input);
+    instance.setFocus(focus);
+    const adjust = found orelse return;
     const widget = instance.world.getComponent(adjust.widget, components.Setting) orelse return;
     const kind = setting_mod.kindOf(widget.getSetting()) orelse return;
     switch (kind) {
@@ -1006,6 +1049,7 @@ pub fn opResetProgress(ctx: *anyopaque) api.Error!void {
     state.loaded = true;
     state.revision +%= 1;
     state.display_revision +%= 1;
+    @import("window_ops.zig").forget(session);
     if (state.scratch) return;
     const path = try progressPath(session, session.allocator);
     defer session.allocator.free(path);

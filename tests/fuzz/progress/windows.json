@@ -1,0 +1,8 @@
+{
+  "zigame_progress": 1,
+  "settings": { "language": "zh-Hans" },
+  "windows": [
+    {"screen": "bag", "window": "Bag", "offset": [120.25, -40], "size": [500, 600], "locked": true},
+    {"screen": "map", "window": "Map", "offset": [-3, 0]}
+  ]
+}

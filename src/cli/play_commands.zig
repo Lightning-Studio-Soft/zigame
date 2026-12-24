@@ -9,6 +9,7 @@ const frame_history_ops = @import("../ops/frame_history_ops.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const harness = @import("../harness/harness.zig");
+const language_ops = @import("../ops/language_ops.zig");
 const standalone = @import("../runtime/standalone.zig");
 const replay_engine = @import("../ops/replay_engine.zig");
 const engine_handover = @import("engine_handover.zig");
@@ -113,6 +114,11 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         if (recording) |*live| session.recorder = live;
     }
     defer if (recording) |*live| live.deinit();
+
+    if (invocation.language) |text| {
+        const held = language_ops.heldOf(session, "run", text) catch |err| return describeOpsError(err, out);
+        _ = language_ops.hold(session, held);
+    }
 
     const options = standalone.Options{
         .allocator = init.gpa,

@@ -33,6 +33,12 @@ pub const SizeMode = enum(u8) {
     pixels = 0,
     /// A percentage of the parent's content box (100 = fill it).
     percent = 1,
+    /// As big as what is in it, and never smaller than `size` (pixels at 1080p).
+    fit = 2,
+    /// What the others leave of a `column` or a `row`, shared alike by the ones
+    /// that say so and never smaller than `size` (pixels at 1080p). Anywhere
+    /// else, all of it.
+    fill = 3,
 };
 
 /// How a `Panel` arranges its children.
@@ -43,6 +49,37 @@ pub const Layout = enum(u8) {
     column = 1,
     /// Children are laid left to right, `gap` apart.
     row = 2,
+    /// Children fill lines of `across` cells, `gap` apart.
+    grid = 3,
+};
+
+/// Where a `Panel` puts its children when they do not fill it, along the way it
+/// lays them.
+pub const Justify = enum(u8) {
+    /// In the middle, as one group.
+    center = 0,
+    /// From the top of a column, the left of a row.
+    start = 1,
+    /// Against the bottom, or the right.
+    end = 2,
+    /// The first and the last at the two edges, the rest evenly between.
+    spread = 3,
+};
+
+/// Which ways a `Panel` scrolls when its children are bigger than it is.
+pub const ScrollMode = enum(u8) {
+    none = 0,
+    vertical = 1,
+    horizontal = 2,
+    both = 3,
+
+    pub fn isVertical(self: ScrollMode) bool {
+        return self == .vertical or self == .both;
+    }
+
+    pub fn isHorizontal(self: ScrollMode) bool {
+        return self == .horizontal or self == .both;
+    }
 };
 
 /// Which way a `Bar` fills.
@@ -57,7 +94,7 @@ pub const Direction = enum(u8) {
 pub const Fit = enum(u8) {
     /// Fill the box, distorting the picture if it has to.
     stretch = 0,
-    /// The whole picture, letterboxed inside the box.
+    /// The whole picture: smaller when its box is, and in a bigger one at its own size.
     contain = 1,
     /// Fill the box, cropping what does not fit.
     cover = 2,
@@ -68,6 +105,14 @@ pub const TextAlign = enum(u8) {
     left = 0,
     center = 1,
     right = 2,
+};
+
+/// What a line does when it is wider than its box.
+pub const Overflow = enum(u8) {
+    /// Goes on past the edge.
+    show = 0,
+    /// Is cut there, and ends in `…`.
+    dots = 1,
 };
 
 /// Which face weight a `Text` asks for.
@@ -107,6 +152,13 @@ pub const text_look_fields = [_]FieldDescriptor{
     .{ .name = "glow_strength", .display_name = "Glow strength", .field_type = .float, .min = 0, .max = 4, .speed = 0.05, .presentation = true, .omit_default = true, .tooltip = "How bright the glow is: 1 is the default, 2 about twice as bright. 0 takes the style's (1 without one)." },
 };
 
+/// A field that names something in the project.
+pub const SourceText = [max_source_len + 1]u8;
+
+/// **What a widget with a value changes** (`Slider`, `Toggle`, `Tabs`, `Dropdown`;
+/// docs/UI.md -> "Values"), one wording for all of them.
+pub const bind_field = FieldDescriptor{ .name = "bind", .display_name = "Bind", .field_type = .string, .len_field = "bind_len", .tooltip = "What it shows and changes: a variable (difficulty), a field (Player/Health.current), an option of the player's (setting.volume.music), a value of its list's row (item.on), or a name of this screen's alone (screen.page). Empty is only the widget's own, {Name.value}." };
+
 /// The eight fields every widget declares. Copied into each component struct
 /// (Zig has no struct mixin) with its own defaults; the descriptors are shared
 /// from here, so the wording is written once.
@@ -114,9 +166,9 @@ pub const common_fields = [_]FieldDescriptor{
     .{ .name = "anchor", .display_name = "Anchor", .field_type = .enum_field, .tooltip = "Which point of the parent this widget is pinned to: one of the nine corners, edges and centre." },
     .{ .name = "pivot", .display_name = "Pivot", .field_type = .enum_field, .tooltip = "Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen." },
     .{ .name = "offset", .display_name = "Offset", .field_type = .vec2, .speed = 1.0, .tooltip = "Nudge from the anchor in pixels at 1080p: +x right, +y down." },
-    .{ .name = "size", .display_name = "Size", .field_type = .vec2, .speed = 1.0, .min = 0, .tooltip = "Width and height, in pixels at 1080p or in percent of the parent (see the two modes)." },
-    .{ .name = "width_mode", .display_name = "Width mode", .field_type = .enum_field, .tooltip = "pixels (at 1080p, scaled by the window) or percent of the parent's width." },
-    .{ .name = "height_mode", .display_name = "Height mode", .field_type = .enum_field, .tooltip = "pixels (at 1080p, scaled by the window) or percent of the parent's height." },
+    .{ .name = "size", .display_name = "Size", .field_type = .vec2, .speed = 1.0, .min = 0, .tooltip = "Width and height, in pixels at 1080p or in percent of the parent (see the two modes); the least it is when a mode is fit or fill." },
+    .{ .name = "width_mode", .display_name = "Width mode", .field_type = .enum_field, .tooltip = "pixels (at 1080p, scaled by the window), percent of the parent's width, fit (as wide as what is in it), or fill (what the others leave of a row)." },
+    .{ .name = "height_mode", .display_name = "Height mode", .field_type = .enum_field, .tooltip = "pixels (at 1080p, scaled by the window), percent of the parent's height, fit (as tall as what is in it), or fill (what the others leave of a column)." },
     .{ .name = "safe_area", .display_name = "Safe area", .field_type = .bool, .tooltip = "Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off." },
     .{ .name = "visible", .display_name = "Visible", .field_type = .bool, .tooltip = "Off hides this widget and everything under it, and costs nothing to draw." },
 };
