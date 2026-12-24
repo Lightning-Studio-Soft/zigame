@@ -26,8 +26,9 @@ const StandIn = struct {
     /// What the tree has said on it so far.
     said: std.ArrayList(u8) = .empty,
 
-    /// Whether the child waits for the process it started, or ends at once.
-    const Shape = enum { waits, leaves };
+    /// Whether the child waits for the process it started, or ends at once; or, on
+    /// POSIX, goes on to start a hundred like it.
+    const Shape = enum { waits, leaves, starts_many };
 
     fn start(comptime shape: Shape) !StandIn {
         var tmp = testing.tmpDir(.{});
@@ -40,11 +41,13 @@ const StandIn = struct {
             try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = switch (shape) {
                 .waits => "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0stand-in.ps1\"\r\n",
                 .leaves => "@start \"\" /b powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0stand-in.ps1\"\r\n",
+                .starts_many => comptime unreachable,
             } });
         } else {
             try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "#!/bin/sh\n(echo started; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\n" ++ switch (shape) {
                 .waits => "wait\n",
                 .leaves => "",
+                .starts_many => "i=0; while [ $i -lt 100 ]; do (while [ ! -e go ]; do sleep 0.05; done; echo > survived) & i=$((i + 1)); done; wait\n",
             } });
             try tmp.dir.setFilePermissions(testing.io, name, @fromBackingInt(@intCast(0o755)), .{});
         }
@@ -124,6 +127,35 @@ test "a kill of a child's tree ends what the child started too" {
     _ = try stand_in.child.wait(testing.io);
     // A process the kill missed writes `survived` once told to, before its
     // end ends the stdout.
+    try stand_in.release();
+    try stand_in.awaitEnded();
+    try expect(!stand_in.survived());
+}
+
+test "a kill of a child's tree ends what the child is starting at that moment too" {
+    if (comptime is_windows) return error.SkipZigTest;
+    for (0..20) |_| {
+        var stand_in = try StandIn.start(.starts_many);
+        defer stand_in.deinit();
+        try stand_in.awaitStarted();
+        stand_in.tree.kill(&stand_in.child, true);
+        _ = try stand_in.child.wait(testing.io);
+        try stand_in.release();
+        try stand_in.awaitEnded();
+        try expect(!stand_in.survived());
+    }
+}
+
+test "what one kill of the group missed is ended by the next ones" {
+    // Only macOS lets a start through a kill.
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var stand_in = try StandIn.start(.waits);
+    defer stand_in.deinit();
+    try stand_in.awaitStarted();
+    // The first alone, so what it started is missed for certain.
+    stand_in.tree.kill(&stand_in.child, false);
+    process_tree.killRest(&stand_in.child);
+    _ = try stand_in.child.wait(testing.io);
     try stand_in.release();
     try stand_in.awaitEnded();
     try expect(!stand_in.survived());

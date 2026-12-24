@@ -280,6 +280,8 @@ pub const commands = [_]Command{
     .{ .name = "new", .usage = "/new <name>", .help = "Spawn an empty entity." },
     .{ .name = "ui-dump", .usage = "/ui-dump", .help = "Write this frame's widget tree and lint findings to .zigame/ui/." },
     .{ .name = "login", .usage = "/login", .help = "Sign the agent in again: its own sign-in, in your browser." },
+    .{ .name = "accounts", .usage = "/accounts", .help = "Your accounts with each agent: sign in, sign out, add another, change one." },
+    .{ .name = "logout", .usage = "/logout", .help = "The same page, for its Sign out." },
     .{ .name = "features", .usage = "/features [words]", .help = "What zigame can do: every feature, how it is done, and a button that shows it to you." },
     .{ .name = "tour", .usage = "/tour [making|playing|agent|sharing]", .help = "A short tour of the window, or of what zigame can do there. Any other words show the feature they mean: /tour split screen." },
     .{ .name = "help", .usage = "/help [words]", .help = "List these commands, or look something up: /help trailer." },
@@ -338,6 +340,8 @@ pub const ParsedCommand = union(enum) {
     input: []const u8,
     /// Open the `/settings` sheet over the preview.
     settings,
+    /// Open it on Coding agents: the person's accounts, each with its sign-in and sign-out.
+    accounts,
     /// Open the `/camera` sheet: the saved camera views.
     camera,
     /// Open the `/prefabs` sheet: every prefab, drag one out, make one.
@@ -430,6 +434,7 @@ pub fn parseCommand(text: []const u8) ?ParsedCommand {
     if (std.mem.eql(u8, head, "new")) return .{ .new = tail };
     if (std.mem.eql(u8, head, "ui-dump")) return .ui_dump;
     if (std.mem.eql(u8, head, "login") or std.mem.eql(u8, head, "signin")) return .login;
+    if (std.mem.eql(u8, head, "accounts") or std.mem.eql(u8, head, "logout") or std.mem.eql(u8, head, "signout")) return .accounts;
     if (std.mem.eql(u8, head, "tour")) return .{ .tour = tail };
     if (std.mem.eql(u8, head, "features")) return .{ .features = tail };
     if (std.mem.eql(u8, head, "help")) return .{ .help = tail };

@@ -16,6 +16,8 @@ const sfx = @import("../sound_design/sfx.zig");
 const templates = @import("../project/templates.zig");
 const Session = @import("../ops/ops.zig").Session;
 const screens_mod = @import("../components/screens.zig");
+const account_choice = @import("account_choice.zig");
+const accounts_settings = @import("accounts_settings.zig");
 const debug_menu = @import("debug_menu.zig");
 const demo_mod = @import("lane_views_demo.zig");
 const drawer_long_list = @import("drawer_long_list.zig");
@@ -117,6 +119,8 @@ const lists = [_]List{
     .{ .name = "versions", .files = &.{"chat_history_sheet.zig"}, .most = any, .answer = searched("history-filter") },
     .{ .name = "forks", .files = &.{"chat_history_sheet.zig"}, .most = any, .answer = searched("history-filter") },
     .{ .name = "agents and models", .files = &.{"chat_model_picker.zig"}, .most = @import("chat_model_picker.zig").max_rows, .answer = .{ .field = .{ .tag = "agent-picker.search", .tests = "chat_model_picker_tests.zig" } } },
+    .{ .name = "the accounts of every agent", .files = &.{ "chat_model_picker.zig", "picker_accounts.zig" }, .most = any, .answer = .{ .field = .{ .tag = "agent-picker.search", .tests = "picker_accounts_tests.zig" } } },
+    .{ .name = "which account answers instead", .files = &.{"account_choice.zig"}, .most = any, .answer = .{ .field = .{ .tag = account_choice.search_tag, .tests = "picker_accounts_tests.zig" } } },
     .{ .name = "what Blender is making", .files = &.{"blender_jobs_card.zig"}, .most = @import("blender_jobs_card.zig").max_rows, .answer = .short },
     .{ .name = "commands and mentions", .files = &.{ "chat_mentions.zig", "mentions.zig" }, .most = any, .answer = .{ .field = .{ .tag = "", .tests = "mention_popup_tests.zig" } } },
 
@@ -128,6 +132,7 @@ const lists = [_]List{
         "lanes_settings_page.zig",     "metadata_settings_page.zig", "network_settings_page.zig",    "performance_settings_page.zig",
         "rendering_settings_page.zig", "signing_settings_page.zig",  "snap_settings_page.zig",       "window_settings_page.zig",
     }, .most = any, .answer = .{ .read = "a form: the search over the settings finds each row" } },
+    .{ .name = "the accounts on this computer", .files = &.{"accounts_settings.zig"}, .most = any, .answer = .{ .field = .{ .tag = accounts_settings.search_tag, .tests = "accounts_settings_tests.zig" } } },
     .{ .name = "remembered permissions", .files = &.{"permissions_settings_page.zig"}, .most = @import("permissions_settings_page.zig").max_read, .answer = searched("permissions.search") },
     .{ .name = "trusted projects", .files = &.{"privacy_settings_page.zig"}, .most = any, .answer = searched("settings-trusted-search") },
     .{ .name = "physics layers", .files = &.{"physics_settings_page.zig"}, .most = physics_settings.max_layers, .answer = searched("physics.search") },

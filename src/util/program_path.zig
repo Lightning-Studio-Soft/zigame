@@ -81,19 +81,30 @@ pub fn findIn(allocator: Allocator, io: std.Io, name: []const u8, path_value: []
 
 /// The process environment with `no_cwd_variable` set, for a child that may
 /// be (or may run) a `cmd.exe` script in a folder the person did not write —
-/// null on other systems, where the child inherits the environment as it is.
+/// null on other systems, where the child inherits the environment as it is
+/// (until something was learned of the person's settings: `learn`).
 /// Caller deinits the map.
 pub fn childEnviron(allocator: Allocator) Allocator.Error!?Environ.Map {
-    if (!is_windows) return null;
+    if (!is_windows and learned.load(.acquire) == null) return null;
     var environ = readEnviron(allocator) catch return error.OutOfMemory;
     errdefer environ.deinit();
-    try environ.put(no_cwd_variable, "1");
+    if (is_windows) try environ.put(no_cwd_variable, "1");
     return environ;
 }
 
 /// The process environment as library code can reach it (the PEB on Windows,
-/// libc's `environ` when linked, otherwise empty) as a map. Caller deinits.
+/// libc's `environ` when linked, otherwise empty) as a map, with what was
+/// learned since (`learn`). Caller deinits.
 pub fn readEnviron(allocator: Allocator) !Environ.Map {
+    var map = try ownEnviron(allocator);
+    errdefer map.deinit();
+    try addLearned(&map);
+    return map;
+}
+
+/// The same without what was learned: for whoever puts more of the person's own into it,
+/// which `addLearnedFor` has to know.
+pub fn ownEnviron(allocator: Allocator) !Environ.Map {
     const block: Environ = if (is_windows) .{ .block = .global } else if (builtin.link_libc) blk: {
         var count: usize = 0;
         while (std.c.environ[count] != null) : (count += 1) {}
@@ -101,6 +112,135 @@ pub fn readEnviron(allocator: Allocator) !Environ.Map {
         break :blk .{ .block = .{ .slice = slice } };
     } else .empty;
     return block.createMap(allocator);
+}
+
+// ─── What this process learned since it was started ─────────────────────────
+
+/// Of the person's settings, what a program that was started now would be given.
+pub const Learned = struct {
+    /// The `PATH` with everything a new terminal has on it.
+    path: ?[]const u8 = null,
+    /// The system's proxy for https: the CLIs and their installers read a
+    /// variable, a browser reads the settings.
+    proxy: ?Proxy = null,
+};
+
+/// A proxy as the system's settings name it.
+pub const Proxy = struct {
+    /// "http://host:port".
+    address: []const u8,
+    /// What goes past it, in the words of `NO_PROXY` ("intranet.example,10.0.0.0/8"),
+    /// `short_names` among them.
+    past: []const u8 = "",
+};
+
+/// Windows' own word in `Proxy.past` for every name without a dot. `NO_PROXY` has none.
+pub const short_names = "<local>";
+
+/// Never freed once it is here: another thread may be reading it. It changes when a
+/// person installs something, so a few hundred bytes a time.
+var learned: std.atomic.Value(?*const Learned) = .init(null);
+
+/// **Give every child from now on what was learned.** A null field keeps what is known.
+/// The process's own environment is left alone: another thread may be copying it.
+pub fn learn(news: Learned) Allocator.Error!void {
+    const known: Learned = if (learned.load(.acquire)) |now| now.* else .{};
+    if (same(news.path, known.path) and sameProxy(news.proxy, known.proxy)) return;
+    const allocator = std.heap.page_allocator;
+    const next = try allocator.create(Learned);
+    next.* = .{
+        .path = if (news.path) |path| try allocator.dupe(u8, path) else known.path,
+        .proxy = if (news.proxy) |proxy| .{ .address = try allocator.dupe(u8, proxy.address), .past = try allocator.dupe(u8, proxy.past) } else known.proxy,
+    };
+    learned.store(next, .release);
+}
+
+/// **The proxy as the system's settings name it now**: null when they name none (any
+/// more), so another network does not keep the last one's.
+pub fn learnProxy(proxy: ?Proxy) Allocator.Error!void {
+    if (proxy) |named| return learn(.{ .proxy = named });
+    const known = (learned.load(.acquire) orelse return).*;
+    if (known.proxy == null) return;
+    const next = try std.heap.page_allocator.create(Learned);
+    next.* = .{ .path = known.path };
+    learned.store(next, .release);
+}
+
+/// Whether a child has to be given something its parent's environment does not have.
+pub fn hasLearned() bool {
+    return learned.load(.acquire) != null;
+}
+
+/// Puts what was learned into `map`, a child's environment.
+pub fn addLearned(map: *Environ.Map) Allocator.Error!void {
+    return addLearnedFor(map, &.{});
+}
+
+/// The same for a child that is started with `arguments` of the person's own: an address
+/// may stand in one of them, as Codex's gateway does.
+pub fn addLearnedFor(map: *Environ.Map, arguments: []const []const u8) Allocator.Error!void {
+    const known = learned.load(.acquire) orelse return;
+    if (known.path) |path| try map.put("PATH", path);
+    const proxy = known.proxy orelse return;
+    // What the person named there stands, whatever the settings say.
+    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy" }) |name| if (map.get(name) != null) return;
+    const allocator = map.allocator;
+    const past = if (map.get("NO_PROXY") orelse map.get("no_proxy")) |theirs| try allocator.dupe(u8, theirs) else try goesPast(allocator, proxy.past, map, arguments);
+    defer allocator.free(past);
+    // wget reads the small letters alone, others the large ones. To Windows they are one.
+    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy" }) |name| try map.put(name, proxy.address);
+    for ([_][]const u8{ "NO_PROXY", "no_proxy" }) |name| if (map.get(name) == null) try map.put(name, past);
+}
+
+/// `NO_PROXY` for the settings' own list. In the place of `short_names` stand the names
+/// without a dot that the person's variables and `arguments` lead to, as an agent's gateway
+/// in the company ("https://gateway:8443"): `NO_PROXY` has no word for all of them.
+fn goesPast(allocator: Allocator, listed: []const u8, map: *const Environ.Map, arguments: []const []const u8) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    // The agents talk to the engine on this very computer.
+    try out.appendSlice(allocator, "localhost,127.0.0.1,::1");
+    var entries = std.mem.tokenizeScalar(u8, listed, ',');
+    while (entries.next()) |entry| {
+        if (!std.mem.eql(u8, entry, short_names)) {
+            try out.print(allocator, ",{s}", .{entry});
+            continue;
+        }
+        for (map.values()) |value| if (shortNameIn(value)) |name| try out.print(allocator, ",{s}", .{name});
+        // "model_providers.gateway.base_url=https://gateway:8443/v1".
+        for (arguments) |argument| {
+            const at = std.ascii.findIgnoreCase(argument, "https://") orelse continue;
+            if (shortNameIn(argument[at..])) |name| try out.print(allocator, ",{s}", .{name});
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// "gateway" of "https://gateway:8443/v1"; null for any other value.
+fn shortNameIn(value: []const u8) ?[]const u8 {
+    if (!std.ascii.startsWithIgnoreCase(value, "https://")) return null;
+    const rest = value["https://".len..];
+    const name = rest[0 .. std.mem.findAny(u8, rest, ":/?#\"'") orelse rest.len];
+    if (name.len == 0 or name.len > 63) return null;
+    for (name) |letter| if (!std.ascii.isAlphanumeric(letter) and letter != '-' and letter != '_') return null;
+    return name;
+}
+
+/// Whether `news` says nothing that is not `known`.
+fn same(news: ?[]const u8, known: ?[]const u8) bool {
+    const text = news orelse return true;
+    return std.mem.eql(u8, text, known orelse return false);
+}
+
+fn sameProxy(news: ?Proxy, known: ?Proxy) bool {
+    const named = news orelse return true;
+    const old = known orelse return false;
+    return std.mem.eql(u8, named.address, old.address) and std.mem.eql(u8, named.past, old.past);
+}
+
+/// Back to the environment as it is (a test's end).
+pub fn forget() void {
+    learned.store(null, .release);
 }
 
 // ─── A launch with no shell behind it ───────────────────────────────────────
@@ -145,7 +285,8 @@ pub fn launchDirs(allocator: Allocator, io: std.Io, home: ?[]const u8) Allocator
     }
     const home_dir = home orelse return dirs.toOwnedSlice(allocator);
     if (!std.fs.path.isAbsolute(home_dir)) return dirs.toOwnedSlice(allocator);
-    for ([_][]const u8{ ".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin" }) |rel| {
+    // …and the version managers' folders of links, which their shells put on PATH.
+    for ([_][]const u8{ ".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin", ".asdf/shims", ".local/share/mise/shims", ".local/share/pnpm", "Library/pnpm" }) |rel| {
         const owned = try std.fs.path.join(allocator, &.{ home_dir, rel });
         errdefer allocator.free(owned);
         try dirs.append(allocator, owned);
@@ -236,6 +377,66 @@ fn widenProcess(init: std.process.Init) Allocator.Error!void {
     if (std.Options.debug_threaded_io) |global| replaceEnviron(global, environ);
     if (threadedOf(init.io)) |threaded| replaceEnviron(threaded, environ);
 }
+
+/// **The PATH a new terminal would have**, for this process's lookups and every child
+/// from now on (`learn`): an installer changes the person's settings, and a program that
+/// is open keeps the PATH it was started with. Windows only, where the settings can be
+/// read; the other systems keep them in shell files, and `launchDirs` knows the usual
+/// folders. Never in a test: the settings are not its own.
+pub fn adoptTerminalPath(allocator: Allocator, io: std.Io) void {
+    if (comptime !is_windows or builtin.is_test) return;
+    var environ = readEnviron(allocator) catch return;
+    defer environ.deinit();
+    const now = environ.get("PATH") orelse "";
+    var path: ?[]u8 = null;
+    defer if (path) |text| allocator.free(text);
+    for ([_]settings.Key{ .machine, .person }) |key| {
+        const text = settings.readPath(allocator, key) orelse continue;
+        defer allocator.free(text);
+        const wider = joinPath(allocator, io, path orelse now, text) catch return orelse continue;
+        if (path) |old| allocator.free(old);
+        path = wider;
+    }
+    if (path) |wide| learn(.{ .path = wide }) catch {}; // no memory: the PATH stays as it is
+}
+
+/// `now` with each folder of `settled` that is there and not on it yet, or null when
+/// that adds nothing. Caller frees.
+pub fn joinPath(allocator: Allocator, io: std.Io, now: []const u8, settled: []const u8) Allocator.Error!?[]u8 {
+    var dirs: std.ArrayList([]const u8) = .empty;
+    defer dirs.deinit(allocator);
+    var entries = std.mem.splitScalar(u8, settled, if (is_windows) ';' else ':');
+    while (entries.next()) |entry| try dirs.append(allocator, std.mem.trim(u8, entry, " \t\""));
+    return widenPathWith(allocator, io, now, dirs.items);
+}
+
+/// Where Windows keeps the PATH that every new program gets.
+const settings = struct {
+    const Key = enum { machine, person };
+
+    /// The value with its `%NAMES%` filled in, or null without one.
+    fn readPath(allocator: Allocator, key: Key) ?[]u8 {
+        const root: usize = switch (key) {
+            .machine => 0x80000002, // HKEY_LOCAL_MACHINE
+            .person => 0x80000001, // HKEY_CURRENT_USER
+        };
+        const folder = switch (key) {
+            .machine => std.unicode.utf8ToUtf16LeStringLiteral("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),
+            .person => std.unicode.utf8ToUtf16LeStringLiteral("Environment"),
+        };
+        const name = std.unicode.utf8ToUtf16LeStringLiteral("Path");
+        // A PATH is at most 32,767 letters; a longer one is not ours to cut.
+        const wide = allocator.alloc(u16, 32 * 1024) catch return null;
+        defer allocator.free(wide);
+        var bytes: u32 = @intCast(wide.len * 2);
+        const any_text = 0x2 | 0x4; // RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ
+        if (RegGetValueW(root, folder, name, any_text, null, wide.ptr, &bytes) != 0) return null;
+        const letters = bytes / 2;
+        return std.unicode.utf16LeToUtf8Alloc(allocator, std.mem.trimEnd(u16, wide[0..letters], &.{0})) catch null;
+    }
+
+    extern "advapi32" fn RegGetValueW(root: usize, folder: [*:0]const u16, name: [*:0]const u16, flags: u32, kind: ?*u32, data: ?*anyopaque, size: *u32) callconv(.winapi) c_long;
+};
 
 fn replaceEnviron(threaded: *std.Io.Threaded, environ: Environ) void {
     threaded.environ = .{ .process_environ = environ };

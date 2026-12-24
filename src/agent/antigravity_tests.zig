@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const antigravity = @import("antigravity.zig");
+const secret_words = @import("../util/secret_words.zig");
 const api = @import("api.zig");
 const gemini = @import("gemini.zig");
 const process_tree = @import("process_tree.zig");
@@ -1509,7 +1510,7 @@ test "a project inside the temp folder gets the program a temp folder of its own
     try session.environ.put(variable, std.fs.path.dirname(session.folder()).?);
     const moved = try antigravity.antigravity_cli.prepare(session.host, arena, config);
     const own = try std.fs.path.join(arena, &.{ session.folder(), ".zigame", "tmp" });
-    try expectEqualStrings(own, moved.run.environ.get(variable).?);
+    try expectEqualStrings(own, moved.run.environ.map.get(variable).?);
     try session.tmp.dir.access(testing.io, ".zigame/tmp", .{});
 
     // A temp folder beside the project is left alone.
@@ -1517,7 +1518,7 @@ test "a project inside the temp folder gets the program a temp folder of its own
     const elsewhere = try std.fs.path.join(arena, &.{ session.folder(), "elsewhere" });
     try session.environ.put(variable, elsewhere);
     const kept = try antigravity.antigravity_cli.prepare(session.host, arena, config);
-    try expectEqualStrings(elsewhere, kept.run.environ.get(variable).?);
+    try expectEqualStrings(elsewhere, kept.run.environ.map.get(variable).?);
 }
 
 test "the engine's server has a name of its own, the same for a project every time" {
@@ -1839,4 +1840,20 @@ test "a program that was given up on and hears no signal holds no frame, and is 
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
     try expectEqualStrings(antigravity.sign_in_text, host.end_reason);
+}
+
+test "a secret that comes in two pieces of a thought is hidden in the whole thought" {
+    try secret_words.hold("made-up-token");
+    defer secret_words.letGo("made-up-token");
+    var session: Session = undefined;
+    try session.start("", .{});
+    defer session.stop();
+    try session.open();
+    try session.send("Go");
+    var buffer: [512]u8 = undefined;
+    const before = session.events.items.len;
+    try session.sayLine(try chunkLine(&buffer, "agent_thought_chunk", "step-1", "The key is made-up"));
+    try session.sayLine(try chunkLine(&buffer, "agent_thought_chunk", "step-1", "-token."));
+    const said = session.events.items[before..];
+    try expectEqualStrings("The key is *************.", said[said.len - 1].thinking.text);
 }

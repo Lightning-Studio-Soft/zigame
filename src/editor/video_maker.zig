@@ -5,7 +5,7 @@
 //! with it. `recordings.zig` asks and shows how far it is; a test hands it a
 //! `Maker` of its own, so no test starts a process.
 const std = @import("std");
-const console_card = @import("console_card.zig");
+const console_card = @import("../agent/console_process.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
 const capture_line = @import("../ops/api.zig").CaptureProgress.line_prefix;
 const log = @import("../util/log.zig").scoped(.preview);

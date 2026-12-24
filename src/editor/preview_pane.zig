@@ -1002,9 +1002,12 @@ pub const PreviewPane = struct {
     /// Settings → Art tools asked for the chat's Set up Blender card;
     /// the shell takes it (`takeBlenderCardRequest`).
     blender_card_request: bool = false,
-    /// Settings → Agent → "Sign in again…" asked the chat to sign
+    /// Settings → Coding agents → "Sign in again…" asked the chat to sign
     /// the agent in again; the shell takes it (`takeSignInRequest`).
     sign_in_request: bool = false,
+    /// … → "Set up" beside an agent: which one the chat brings its setup card
+    /// for; the shell takes it (`takeSetUpRequest`).
+    set_up_request: ?settings_sheet_mod.Provider = null,
     theme_sheet: theme_sheet_mod.ThemeSheet = .{},
     /// `/style`: every art style as a rendered swatch.
     style_sheet: style_sheet_mod.StyleSheet = .{},
@@ -2185,6 +2188,7 @@ pub const PreviewPane = struct {
     const drawSettingsSheet = preview_sheets.drawSettingsSheet;
     pub const takeBlenderCardRequest = preview_sheets.takeBlenderCardRequest;
     pub const takeSignInRequest = preview_sheets.takeSignInRequest;
+    pub const takeSetUpRequest = preview_sheets.takeSetUpRequest;
     pub const selectUsersOf = preview_sheets.selectUsersOf;
     const drawShortcutSheet = preview_sheets.drawShortcutSheet;
 

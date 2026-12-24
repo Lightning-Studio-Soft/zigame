@@ -547,7 +547,11 @@ test {
     _ = @import("util/scratch_dir.zig");
     // A program by name from PATH only, never from a project folder.
     _ = @import("util/program_path.zig");
+    _ = @import("util/system_proxy.zig");
+    _ = @import("util/disk_room.zig");
     _ = @import("util/child_run.zig");
+    _ = @import("util/secret_words.zig");
+    _ = @import("util/ctrl_c.zig");
     _ = @import("util/held_file.zig");
     _ = @import("util/shell_word.zig");
     _ = @import("util/exit_code.zig");
@@ -612,6 +616,9 @@ test {
     _ = @import("ops/how_to_ops.zig");
     _ = @import("ops/permission_ops.zig");
     _ = @import("cli/permissions_command.zig");
+    // The accounts' door in a terminal, and its words. Named so a filter finds them.
+    _ = @import("cli/agent_accounts_command.zig");
+    _ = @import("cli/agent_setup_words.zig");
     _ = @import("cli/behaviour_commands.zig");
     _ = @import("cli/saves_commands.zig");
     // Lanes' command-line door: kept copies (`lanes keep`, rm past the

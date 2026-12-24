@@ -645,12 +645,16 @@ const world = struct {
 
     /// The editor's settings files, when a variable names one. A test build
     /// writes none of them unless the variable says where, so one coming in
-    /// from the shell would have every test of the shard share that file.
+    /// from the shell would have every test of the shard share that file. With
+    /// them where a coding agent keeps its own: a test's stand-in says who it is.
     const dropped = [_][]const u8{
         "ZIGAME_TRUSTED_PROJECTS",
         "ZIGAME_PERMISSIONS",
         "ZIGAME_EDITOR_SETTINGS",
         "ZIGAME_RECENT_PROJECTS",
+        "ZIGAME_AGENT_ACCOUNTS",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
     };
 
     /// Makes the world and sets the environment to it; returns the

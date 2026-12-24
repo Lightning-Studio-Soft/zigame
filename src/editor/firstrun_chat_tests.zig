@@ -10,6 +10,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
+const agent_card = @import("agent_card.zig");
 const agent_mod = @import("../agent/agent.zig");
 const stream = agent_mod.stream;
 const session_mod = @import("agent_session.zig");
@@ -28,7 +29,6 @@ const expectEqual = std.testing.expectEqual;
 const is_windows = builtin.os.tag == .windows;
 
 const scales = [_]f32{ 1, 1.75 };
-const claude_index = @backingInt(agent_mod.Provider.claude);
 
 // ─── A stand-in CLI (the shape `chat_turn_tests.zig` uses) ──────────────────
 
@@ -283,7 +283,7 @@ const Scratch = struct {
     }
 };
 
-test "after a sign-in error the next steps are Sign in and Check again, and Sign in opens the card's row" {
+test "after a sign-in error the next steps are Sign in and Look again, and Sign in starts it on the card" {
     for (scales) |scale| {
         var harness = try openHarness(scale, 560, 760);
         defer harness.deinit();
@@ -306,17 +306,17 @@ test "after a sign-in error the next steps are Sign in and Check again, and Sign
         try harness.settle(fixture, 4);
         try expect(fixture.pane.auth_error);
 
-        if (!fixture.chipsSay(&.{ "Sign in", "Check again" })) {
+        if (!fixture.chipsSay(&.{ "Sign in", "Look again" })) {
             fixture.printChips(scale, "after a sign-in error");
             return error.WrongNextSteps;
         }
         try expectLintClean(fixture, &harness, "signed out");
 
-        // Sign in: the card's row, on screen, armed for its confirming click.
+        // Sign in: one click, and the card in view has it. (This stand-in never ends one.)
         try fixture.clickTag(&harness, fixture.chipTag("Sign in") orelse return error.NoSignInChip);
         try harness.settle(fixture, 6);
-        try expect(fixture.pane.sign_in_armed_until[claude_index] > fixture.ctx.now);
-        try expect(try fixture.onScreen(&harness, chat_pane.setup_sign_in_tags[claude_index]));
+        try expect(fixture.pane.agent_card.stage(fixture.agent) == .signing_in);
+        try expect(try fixture.onScreen(&harness, agent_card.cancel_tag));
         try expectLintClean(fixture, &harness, "Sign in chip");
     }
 }

@@ -335,7 +335,7 @@
 5141595198	ops.package_ops_tests
 5091568421	gpu.surface_layout_render_tests
 5064638827	ops.art_style_ops_tests
-5011268483	editor.console_card_tests
+5011268483	agent.console_process_tests
 5010002338	editor.chat_composer_tests
 5000000000	ops.nav_report_ops_tests
 4968557542	editor.provider_picker_tests

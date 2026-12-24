@@ -2,6 +2,7 @@
 //! the pages that need no project, a change is saved at once, and what it
 //! covers is blurred. Drawn in the editor's two passes (`sheet_blur_tests.zig`).
 const std = @import("std");
+const builtin = @import("builtin");
 const dvui = @import("dvui");
 const theme_dvui = @import("theme_dvui.zig");
 const title_bar = @import("title_bar.zig");
@@ -14,6 +15,11 @@ const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const blur = @import("sheet_blur_tests.zig");
 const harness_mod = @import("pane_test_harness.zig");
+const accounts = @import("../agent/accounts.zig");
+const child_run = @import("../util/child_run.zig");
+const stand_ins = @import("../agent/setup_stand_ins.zig");
+const welcome_settings = @import("welcome_settings.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -234,4 +240,49 @@ test "welcome_settings: every page it has is whole and on its pixels, at 1.0 and
         }
     }
     try expectEqual(@as(usize, 0), wrong);
+}
+
+test "welcome_settings: the first screen goes without waiting for an agent that it still asks, and asks again when it stays" {
+    var computer = try stand_ins.StandIn.init();
+    defer computer.deinit();
+    // Two that note that somebody asked, and say nothing for a minute.
+    const windows = "@echo off\r\necho x>>\"%~dp0..\\asked\"\r\nping -n 60 127.0.0.1 >nul\r\n";
+    const posix = "#!/bin/sh\necho x >> \"$(dirname \"$0\")/../asked\"\nsleep 60\n";
+    const arena = computer.arena.allocator();
+    for ([_]@import("../agent/api.zig").Provider{ .claude, .codex }) |provider| {
+        try computer.write(try std.fmt.allocPrint(arena, "bin/{s}", .{stand_ins.nameOf(provider)}), if (builtin.os.tag == .windows) windows else posix);
+    }
+    const timesAsked = struct {
+        fn of(folder: std.Io.Dir) usize {
+            var buffer: [256]u8 = undefined;
+            const text = folder.readFile(io, "asked", &buffer) catch return 0;
+            return std.mem.countScalar(u8, text, 'x');
+        }
+    }.of;
+
+    // As the editor's window opens.
+    child_run.open();
+    defer child_run.reset();
+    var first: welcome_settings.Settings = .{};
+    defer first.deinit(allocator);
+    const page = &first.sheet.agent_page.accounts;
+    page.options = try computer.options();
+    page.test_place = accounts.Place{ .folder = try computer.join("settings"), .home = computer.path };
+    for (0..2) |round| {
+        page.show(allocator);
+        var patience: Patience = .start(io, "the first agent to be asked");
+        const before = timesAsked(computer.tmp.dir);
+        while (timesAsked(computer.tmp.dir) == before) {
+            _ = patience.due();
+            try io.sleep(.fromMilliseconds(5), .awake);
+        }
+        const asked = timesAsked(computer.tmp.dir);
+        first.endQuestions();
+        // Waiting would have come to the second agent, once the first one's time was up.
+        try expectEqual(asked, timesAsked(computer.tmp.dir));
+        try expectEqual(@as(usize, 0), child_run.count());
+        try expect(page.asked == null);
+        // The project that was picked did not open: the screen is still there.
+        if (round == 0) child_run.open();
+    }
 }

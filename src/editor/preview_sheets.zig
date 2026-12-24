@@ -60,6 +60,7 @@ pub fn closeSheets(self: *PreviewPane) void {
     if (self.camera_sheet.open) self.camera_sheet.renaming = null;
     if (self.publish_sheet.open) self.publish_sheet.close();
     if (self.merge_sheet.isOpen()) self.merge_sheet.close();
+    self.settings_sheet.closed();
     for (std.enums.values(Sheet)) |sheet| sheet.flag(self).* = false;
     self.input.listening = null;
 }
@@ -232,6 +233,7 @@ pub fn toggleSettings(self: *PreviewPane) void {
 }
 
 fn closeSettings(self: *PreviewPane) void {
+    self.settings_sheet.closed();
     self.settings_sheet.open = false;
     self.input.listening = null;
 }
@@ -693,6 +695,10 @@ pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             self.sign_in_request = true;
             closeSettings(self);
         },
+        .set_up_agent => |provider| {
+            self.set_up_request = provider;
+            closeSettings(self);
+        },
     }
 }
 
@@ -709,6 +715,14 @@ pub fn takeBlenderCardRequest(self: *PreviewPane) bool {
 pub fn takeSignInRequest(self: *PreviewPane) bool {
     const asked = self.sign_in_request;
     self.sign_in_request = false;
+    return asked;
+}
+
+/// Settings asked for the chat's setup card, for this agent; answered once,
+/// then cleared.
+pub fn takeSetUpRequest(self: *PreviewPane) ?settings_sheet_mod.Provider {
+    const asked = self.set_up_request;
+    self.set_up_request = null;
     return asked;
 }
 

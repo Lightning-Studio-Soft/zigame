@@ -20,14 +20,14 @@
 //! in `takeAnswer` until the frame loop answers with `answerPermission` /
 //! `answerQuestion`. `PendingAnswers` is that hand-off.
 const std = @import("std");
-const child_run = @import("../util/child_run.zig");
-const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const builtin = @import("builtin");
 const api = @import("api.zig");
+const launch = @import("launch.zig");
 const stream = @import("stream.zig");
 const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 const process_tree = @import("process_tree.zig");
+const secret_words = @import("../util/secret_words.zig");
 const models_mod = @import("models.zig");
 
 const Allocator = std.mem.Allocator;
@@ -156,19 +156,10 @@ pub fn compactWindowFor(asked: ?u32, inherited: *const std.process.Environ.Map, 
     return tokens;
 }
 
-/// The child's environment: everything in `inherited`, Windows' switch that
-/// keeps a cmd.exe shim from searching the working directory
-/// (`program_path.no_cwd_variable`) and, when `window` is set,
-/// `auto_compact_variable`. Caller deinits.
-pub fn childEnviron(allocator: Allocator, inherited: *const std.process.Environ.Map, window: ?u32) Allocator.Error!std.process.Environ.Map {
-    var environ = try inherited.clone(allocator);
-    errdefer environ.deinit();
-    if (is_windows) try environ.put(program_path.no_cwd_variable, "1");
-    if (window) |tokens| {
-        var text: [16]u8 = undefined;
-        try environ.put(auto_compact_variable, std.fmt.bufPrint(&text, "{d}", .{tokens}) catch unreachable);
-    }
-    return environ;
+/// Puts the editor's window where the CLI reads it.
+pub fn putWindow(environ: *launch.Environ, tokens: u32) Allocator.Error!void {
+    var text: [16]u8 = undefined;
+    try environ.put(auto_compact_variable, std.fmt.bufPrint(&text, "{d}", .{tokens}) catch unreachable);
 }
 
 /// The person's Claude Code settings file: `settings.json` in
@@ -181,19 +172,6 @@ pub fn userSettingsPath(allocator: Allocator, environ: *const std.process.Enviro
     const home = environ.get(if (is_windows) "USERPROFILE" else "HOME") orelse return null;
     if (home.len == 0) return null;
     return try std.fs.path.join(allocator, &.{ home, ".claude", "settings.json" });
-}
-
-/// This process's environment as a map — the PEB on Windows, libc's
-/// `environ` when linked — or null where library code cannot read it (POSIX
-/// without libc), when a child must simply inherit it. Caller deinits.
-pub fn processEnvironMap(allocator: Allocator) Allocator.Error!?std.process.Environ.Map {
-    const block: std.process.Environ = if (is_windows) .{ .block = .global } else if (builtin.link_libc) blk: {
-        var count: usize = 0;
-        while (std.c.environ[count] != null) : (count += 1) {}
-        const slice: [:null]const ?[*:0]const u8 = @ptrCast(std.c.environ[0..count :null]);
-        break :blk .{ .block = .{ .slice = slice } };
-    } else return null;
-    return block.createMap(allocator) catch return error.OutOfMemory;
 }
 
 pub const TakeError = error{
@@ -640,13 +618,12 @@ pub const ClaudeHost = struct {
         return argv.toOwnedSlice(arena);
     }
 
-    /// The argv `spawn` starts: `buildArgv` with the lanes' arguments
-    /// (`laneArgs`) before the dev's own `extra_args`.
+    /// The argv `spawn` starts: `buildArgv` with the arguments of the person's set-up, the
+    /// lanes' (`laneArgs`), then the dev's own `extra_args`.
     pub fn spawnArgv(arena: Allocator, config: api.SpawnConfig, session_id: []const u8, options: Options) Allocator.Error![]const []const u8 {
-        const lanes = options.lanes orelse return buildArgv(arena, config, session_id, options.extra_args);
-        const lane_args = try laneArgs(arena, lanes.hooks_url);
-        const extra = try std.mem.concat(arena, []const u8, &.{ lane_args, options.extra_args });
-        return buildArgv(arena, config, session_id, extra);
+        const lane_args: []const []const u8 = if (options.lanes) |lanes| try laneArgs(arena, lanes.hooks_url) else &.{};
+        const ours = try std.mem.concat(arena, []const u8, &.{ lane_args, options.extra_args });
+        return buildArgv(arena, config, session_id, try launch.sessionArguments(arena, config.set_up, ours));
     }
 
     /// **Lanes' arguments**: the
@@ -929,14 +906,10 @@ pub const ClaudeHost = struct {
         defer arena_state.deinit();
         const argv = try spawnArgv(arena_state.allocator(), config, session_id, self.options);
 
-        // A cmd.exe shim (npm's `claude.cmd`, `codex.cmd`) finds its bare `node` in the
-        // working directory first unless told not to (util/program_path.zig);
-        // and the window the editor asks for.
-        var child_environ = try self.startEnviron();
-        defer if (child_environ) |*map| map.deinit();
-        var child = child_run.start(self.io, .{
+        var environ = try self.startEnviron(config.set_up);
+        defer environ.deinit();
+        var child = launch.start(self.io, &environ, .{
             .argv = argv,
-            .environ_map = if (child_environ) |*map| map else null,
             .cwd = .{ .path = config.cwd },
             .stdin = .pipe,
             .stdout = .pipe,
@@ -1068,26 +1041,18 @@ pub const ClaudeHost = struct {
         return true;
     }
 
-    /// The environment the child starts with, or null to inherit this
-    /// process's unchanged (POSIX with nothing to add, or no way to read it).
-    fn startEnviron(self: *ClaudeHost) Allocator.Error!?std.process.Environ.Map {
-        var owned: ?std.process.Environ.Map = null;
-        defer if (owned) |*map| map.deinit();
-        const inherited: *const std.process.Environ.Map = if (self.options.environ) |given| given else blk: {
-            owned = try processEnvironMap(self.allocator) orelse {
-                if (self.options.auto_compact_tokens != null) log.info("no environment to read here; the CLI keeps its own auto-compact window", .{});
-                if (self.options.lanes != null) log.warn("no environment to read here; the lane hooks carry no token and are refused", .{});
-                return null;
-            };
-            break :blk &owned.?;
-        };
-        const user_settings = self.readUserSettings(inherited);
-        defer if (user_settings) |text| self.allocator.free(text);
-        const window = compactWindowFor(self.options.auto_compact_tokens, inherited, user_settings);
-        if (self.options.auto_compact_tokens != null and window == null) log.info("the person chose their own auto-compact window; the editor passes none", .{});
-        if (!is_windows and window == null and self.options.environ == null and self.options.lanes == null) return null;
-        var environ = try childEnviron(self.allocator, inherited, window);
+    /// What the child is given: `set_up`'s environment, the window the editor asks for, the
+    /// hooks' token.
+    fn startEnviron(self: *ClaudeHost, set_up: ?*const launch.SetUp) Allocator.Error!launch.Environ {
+        var environ = try launch.environ(self.allocator, self.options.environ, set_up);
         errdefer environ.deinit();
+        const user_settings = self.readUserSettings(&environ.map);
+        defer if (user_settings) |text| self.allocator.free(text);
+        if (compactWindowFor(self.options.auto_compact_tokens, &environ.map, user_settings)) |tokens| {
+            try putWindow(&environ, tokens);
+        } else if (self.options.auto_compact_tokens != null) {
+            log.info("the person chose their own auto-compact window; the editor passes none", .{});
+        }
         // The hooks' token: here only, never on the command line (`laneArgs`).
         if (self.options.lanes) |lanes| try environ.put(hooks_token_variable, lanes.token);
         return environ;
@@ -1486,6 +1451,8 @@ pub const ClaudeHost = struct {
             const at_delimiter = reader.interface.bufferedLen() > 0;
             if (at_delimiter) reader.interface.toss(1);
             if (!at_delimiter and streamed == 0) break;
+            // What the program was given to keep, it may print.
+            secret_words.hide(line.written());
             const text = std.mem.trimEnd(u8, line.written(), "\r");
             if (kind == .stdout and self.isCurrent(generation)) {
                 if (self.options.capture) |capture| {

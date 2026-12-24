@@ -188,6 +188,7 @@ const placed_in_editor = [_]Placed{
     .{ .key = "update_check", .place = .{ .page = .updates } },
     .{ .key = "tour_done", .place = .{ .elsewhere = "remembered, not chosen" } },
     .{ .key = "news_seen", .place = .{ .elsewhere = "remembered, not chosen" } },
+    .{ .key = "accounts_that_answer", .place = .{ .elsewhere = "remembered, not chosen" } },
 };
 
 fn placeFor(comptime placed: []const Placed, comptime key: []const u8) bool {

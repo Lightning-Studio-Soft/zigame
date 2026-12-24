@@ -84,17 +84,17 @@
 //! CLI is not pointed at it.
 const std = @import("std");
 const builtin = @import("builtin");
-const child_run = @import("../util/child_run.zig");
 const json_depth = @import("../util/json_depth.zig");
-const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const api = @import("api.zig");
 const claude = @import("claude.zig");
+const launch = @import("launch.zig");
 const turn_usage = @import("turn_usage.zig");
 const codex_hook = @import("codex_hook.zig");
 const codex_trust = @import("codex_trust.zig");
 const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 const process_tree = @import("process_tree.zig");
+const secret_words = @import("../util/secret_words.zig");
 const ProcessTree = process_tree.ProcessTree;
 
 const Allocator = std.mem.Allocator;
@@ -541,8 +541,11 @@ pub const CodexHost = struct {
         /// The auto-compact limit every turn of this session passes, decided
         /// at `spawn` (`compactLimitFor`); null passes none.
         auto_compact_tokens: ?u32 = null,
+        /// `api.SpawnConfig.set_up`: every turn is a start of its own.
+        set_up: ?*launch.SetUp = null,
 
         fn deinit(self: OwnedConfig, allocator: Allocator) void {
+            if (self.set_up) |set_up| set_up.release();
             allocator.free(self.executable);
             allocator.free(self.cwd);
             allocator.free(self.mcp_url);
@@ -599,7 +602,7 @@ pub const CodexHost = struct {
     /// Starts looking up the PermissionRequest hook's trust on a thread of its
     /// own (`codex app-server` answers in a fraction of a second; the frame
     /// loop never waits for it unless a turn is sent first).
-    fn startTrustLookup(self: *CodexHost, executable: []const u8, cwd: []const u8) void {
+    fn startTrustLookup(self: *CodexHost, executable: []const u8, cwd: []const u8, set_up: ?*launch.SetUp) void {
         const exe_copy = self.allocator.dupe(u8, executable) catch {
             self.trust_problem = "out of memory";
             return;
@@ -609,9 +612,11 @@ pub const CodexHost = struct {
             self.trust_problem = "out of memory";
             return;
         };
-        self.trust_thread = std.Thread.spawn(.{}, trustThreadMain, .{ self, exe_copy, cwd_copy }) catch {
+        const held = if (set_up) |one| one.retain() else null;
+        self.trust_thread = std.Thread.spawn(.{}, trustThreadMain, .{ self, exe_copy, cwd_copy, held }) catch {
             self.allocator.free(exe_copy);
             self.allocator.free(cwd_copy);
+            if (held) |one| one.release();
             self.trust_problem = "the trust lookup's thread did not start";
             return;
         };
@@ -621,15 +626,16 @@ pub const CodexHost = struct {
     /// spawned, waited for and killed by this thread alone (`codex_trust`).
     /// The answer is left in `trust_arg` / `trust_problem`, read only after
     /// `finishTrustLookup` joined it.
-    fn trustThreadMain(self: *CodexHost, executable: []u8, cwd: []u8) void {
+    fn trustThreadMain(self: *CodexHost, executable: []u8, cwd: []u8, set_up: ?*launch.SetUp) void {
         defer self.allocator.free(executable);
         defer self.allocator.free(cwd);
+        defer if (set_up) |one| one.release();
         var threaded: std.Io.Threaded = .init_single_threaded;
         threaded.allocator = self.allocator;
         blocking_io.inheritProcessEnviron(&threaded);
         defer threaded.deinit();
         const argv = [_][]const u8{ executable, "app-server", "-c", codex_hook.config_arg };
-        switch (codex_trust.lookup(self.allocator, threaded.io(), &argv, cwd, self.options.trust_timeout_ms)) {
+        switch (codex_trust.lookup(self.allocator, threaded.io(), &argv, cwd, set_up, self.options.trust_timeout_ms)) {
             .trust_arg => |arg| self.trust_arg = arg,
             .problem => |problem| self.trust_problem = problem,
         }
@@ -822,7 +828,11 @@ pub const CodexHost = struct {
         compact_limit: ?u32,
     ) Allocator.Error![]const []const u8 {
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(arena, &.{ config.executable, "exec", "--json", "--color", "never", "--skip-git-repo-check" });
+        // The person's stand before the command: Codex hands them on to either one, and what
+        // comes after them wins.
+        try argv.append(arena, config.executable);
+        try argv.appendSlice(arena, try launch.sessionArguments(arena, config.set_up, &.{}));
+        try argv.appendSlice(arena, &.{ "exec", "--json", "--color", "never", "--skip-git-repo-check" });
         // An untrusted folder: no project layer. Codex loads `.codex/` only for
         // a folder its user config trusts, and a `-c` override of that table
         // does not switch it off — not reading the user config does (measured);
@@ -890,7 +900,9 @@ pub const CodexHost = struct {
         compact_limit: ?u32,
     ) Allocator.Error![]const []const u8 {
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(arena, &.{ config.executable, "app-server" });
+        try argv.append(arena, config.executable);
+        try argv.appendSlice(arena, try launch.sessionArguments(arena, config.set_up, &.{}));
+        try argv.append(arena, "app-server");
         if (hook_trust_arg) |trust_arg| try argv.appendSlice(arena, &.{ "-c", codex_hook.config_arg, "-c", trust_arg });
         try argv.appendSlice(arena, &.{
             "-c",
@@ -971,14 +983,11 @@ pub const CodexHost = struct {
         return std.mem.concat(arena, []const u8, &.{ extra_args, &.{ "-c", lane_bearer_override } });
     }
 
-    /// The turn's environment: `program_path.childEnviron`'s, and for a
-    /// lane's session the process's own with `lane_token_variable` added.
-    /// Null inherits this process's as it is. Caller deinits.
-    pub fn turnEnviron(allocator: Allocator, lane_token: ?[]const u8) Allocator.Error!?std.process.Environ.Map {
-        const token = lane_token orelse return program_path.childEnviron(allocator);
-        var environ = (try program_path.childEnviron(allocator)) orelse program_path.readEnviron(allocator) catch return error.OutOfMemory;
+    /// The turn's environment: `set_up`'s, and for a lane's session its token. Caller deinits.
+    pub fn turnEnviron(allocator: Allocator, set_up: ?*const launch.SetUp, lane_token: ?[]const u8) Allocator.Error!launch.Environ {
+        var environ = try launch.environ(allocator, null, set_up);
         errdefer environ.deinit();
-        try environ.put(lane_token_variable, token);
+        if (lane_token) |token| try environ.put(lane_token_variable, token);
         return environ;
     }
 
@@ -1109,7 +1118,8 @@ pub const CodexHost = struct {
             .system_prompt_file = system_prompt_file,
             .permission_mode = config.permission_mode,
             .project_settings = config.project_settings,
-            .auto_compact_tokens = self.compactLimit(config.project_settings),
+            .auto_compact_tokens = self.compactLimit(config.project_settings, config.set_up),
+            .set_up = if (config.set_up) |set_up| set_up.retain() else null,
         };
 
         if (config.resume_session_id) |thread_id| {
@@ -1127,7 +1137,7 @@ pub const CodexHost = struct {
         self.clearTrust();
         self.approvals_wanted = config.approvals_via_mcp;
         self.hook_reported = false;
-        if (config.approvals_via_mcp) self.startTrustLookup(config.executable, config.cwd);
+        if (config.approvals_via_mcp) self.startTrustLookup(config.executable, config.cwd, config.set_up);
 
         self.session_open = true;
         self.turn_interrupted = false;
@@ -1138,10 +1148,10 @@ pub const CodexHost = struct {
 
     /// The limit this session's turns pass (`compactLimitFor` over the
     /// person's own `config.toml`, read once per session).
-    fn compactLimit(self: *CodexHost, project_settings: bool) ?u32 {
+    fn compactLimit(self: *CodexHost, project_settings: bool, set_up: ?*const launch.SetUp) ?u32 {
         const asked = self.options.auto_compact_tokens orelse return null;
         if (!project_settings) return asked;
-        const user_config = self.readUserConfig();
+        const user_config = self.readUserConfig(set_up);
         defer if (user_config) |text| self.allocator.free(text);
         const limit = compactLimitFor(asked, project_settings, user_config);
         if (limit == null) log.info("the person's config.toml sets {s}; the editor passes none", .{auto_compact_key});
@@ -1150,15 +1160,15 @@ pub const CodexHost = struct {
 
     /// The text of the person's `config.toml`, or null (none, an unreadable
     /// one, or a test build without `Options.user_config_path`).
-    fn readUserConfig(self: *CodexHost) ?[]u8 {
+    fn readUserConfig(self: *CodexHost, set_up: ?*const launch.SetUp) ?[]u8 {
         const found = if (self.options.user_config_path) |given|
             self.allocator.dupe(u8, given) catch return null
         else if (builtin.is_test)
             return null
         else blk: {
-            var environ = (claude.processEnvironMap(self.allocator) catch return null) orelse return null;
+            var environ = launch.environ(self.allocator, null, set_up) catch return null;
             defer environ.deinit();
-            break :blk (userConfigPath(self.allocator, &environ) catch return null) orelse return null;
+            break :blk (userConfigPath(self.allocator, &environ.map) catch return null) orelse return null;
         };
         defer self.allocator.free(found);
         return std.Io.Dir.cwd().readFileAlloc(self.io, found, self.allocator, .limited(max_user_config_bytes)) catch null;
@@ -1215,6 +1225,7 @@ pub const CodexHost = struct {
             .approvals_via_mcp = self.approvals_wanted,
             .effort = config.effort,
             .project_settings = config.project_settings,
+            .set_up = config.set_up,
         };
         // The hook's trust is known by now (the lookup is bounded).
         self.finishTrustLookup();
@@ -1236,13 +1247,10 @@ pub const CodexHost = struct {
         defer self.allocator.free(prompt);
         const opening = if (transport == .app_server) try appServerOpening(arena_state.allocator(), spawn_config, sandbox, self.session_id, hook_trust_arg != null) else "";
 
-        // A cmd.exe shim (npm's `claude.cmd`, `codex.cmd`) finds its bare `node` in the
-        // working directory first unless told not to (util/program_path.zig).
-        var child_environ = try turnEnviron(self.allocator, self.options.lane_token);
-        defer if (child_environ) |*map| map.deinit();
-        var child = child_run.start(self.io, .{
+        var environ = try turnEnviron(self.allocator, config.set_up, self.options.lane_token);
+        defer environ.deinit();
+        var child = launch.start(self.io, &environ, .{
             .argv = argv,
-            .environ_map = if (child_environ) |*map| map else null,
             .cwd = .{ .path = config.cwd },
             .stdin = .pipe,
             .stdout = .pipe,
@@ -1909,6 +1917,8 @@ pub const CodexHost = struct {
             const at_delimiter = reader.interface.bufferedLen() > 0;
             if (at_delimiter) reader.interface.toss(1);
             if (!at_delimiter and streamed == 0) break;
+            // What the program was given to keep, it may print.
+            secret_words.hide(line.written());
             const text = std.mem.trimEnd(u8, line.written(), "\r");
             if (kind == .stdout and self.isCurrent(generation)) {
                 if (self.options.capture) |capture| {
@@ -2511,6 +2521,7 @@ fn parseRpc(
         if (entry.text.items.len > 0 and part != entry.part) try entry.text.appendSlice(owner, "\n\n");
         entry.part = part;
         try entry.text.appendSlice(owner, piece);
+        secret_words.hideAdded(entry.text.items, piece.len);
         return appendThinking(allocator, out, item_id, entry.text.items);
     }
     if (std.mem.eql(u8, method, "item/started") or std.mem.eql(u8, method, "item/completed")) {

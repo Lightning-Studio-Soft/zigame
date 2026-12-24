@@ -13,6 +13,7 @@ const git_mod = @import("../history/git.zig");
 const lane_route = @import("../mcp/lane_route.zig");
 const agent_api = @import("../agent/api.zig");
 const codex = @import("../agent/codex.zig");
+const launch = @import("../agent/launch.zig");
 const stream = @import("../agent/stream.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -92,9 +93,9 @@ const NoWorkers = struct {
     }
 };
 
-/// A stand-in `codex`: each `exec` records its command line, folder, prompt
-/// and the lane token in its environment (as Codex reads it to send it) under
-/// `<dir>/<folder name>.*`, then prints `<dir>/<folder name>.out.jsonl` once
+/// A stand-in `codex`: each `exec` records its command line, folder, prompt,
+/// the account and the lane token in its environment (as Codex reads it to send
+/// it) under `<dir>/<folder name>.*`, then prints `<dir>/<folder name>.out.jsonl` once
 /// the test writes it (or sleeps until `<dir>/stop`, killed before then).
 fn writeStandIn(dir_path: []const u8) ![]u8 {
     var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{});
@@ -107,6 +108,7 @@ fn writeStandIn(dir_path: []const u8) ![]u8 {
         \\printf '%s\n' "$@" > "$dir/$lane.argv"
         \\printf '%s' "$PWD" > "$dir/$lane.cwd"
         \\printf '%s' "$ZIGAME_LANE_TOKEN" > "$dir/$lane.token"
+        \\printf '%s %s' "$CODEX_HOME" "$STAND_IN_ACCOUNT" > "$dir/$lane.account"
         \\cat > "$dir/$lane.part"
         \\mv "$dir/$lane.part" "$dir/$lane.prompt"
         \\out="$dir/$lane.out.jsonl"
@@ -346,6 +348,25 @@ test "a lane session runs Codex in its lane's folder with the lane's token in it
     const waited = try f.lanes.wait(f.arena(), "red-level", 0);
     try expect(std.mem.startsWith(u8, waited.text, "lane red-level: done"));
     try expectEqualStrings("No lane sessions are working or waiting to be read (lane_agent starts one).", (try f.lanes.wait(f.arena(), null, 0)).text);
+}
+
+test "a lane session runs with the account the main agent has" {
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    const folder = try std.fs.path.join(f.arena(), &.{ f.cli_dir, "codex-work" });
+    {
+        const work = try launch.SetUp.make(allocator, .{ .id = "codex-2", .agent = .codex, .name = "Work", .folder = folder, .variables = &.{.{ .name = "STAND_IN_ACCOUNT", .value = "work" }} }, null);
+        // The lanes hold it themselves: the chat may let go of it first.
+        defer work.release();
+        try f.lanes.setBase(.{ .executable = f.executable, .mcp_url = "http://127.0.0.1:9/mcp", .approvals_via_mcp = false, .set_up = work });
+    }
+    const reply = try f.lanes.start(f.arena(), .{ .description = "Red level", .prompt = "Make the level red." });
+    try expect(!reply.is_error);
+    try f.untilStarted("red-level");
+    try expectEqualStrings(try std.fmt.allocPrint(f.arena(), "{s} work", .{folder}), f.recorded("red-level", "account").?);
+    try f.cliFile("red-level.out.jsonl", try turnLines(f.arena(), "The level is red.", 20));
+    try f.untilEnded();
 }
 
 test "lane_agent says what to use when the main agent is not Codex, a session already working in a lane is not started twice, and a nameless one gets a lane of its own named from its task" {

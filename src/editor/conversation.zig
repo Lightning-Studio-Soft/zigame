@@ -11,7 +11,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const script_errors = @import("../scripting/errors.zig");
 const World = @import("../ecs/world.zig").World;
-const console_card = @import("console_card.zig");
+const console_card = @import("../agent/console_process.zig");
 const drawable_text = @import("drawable_text.zig");
 const follow_scroll = @import("follow_scroll.zig");
 const harness_cards = @import("harness_cards.zig");
@@ -19,6 +19,7 @@ const history_cards = @import("history_cards.zig");
 const change_summary = @import("../history/change_summary.zig");
 const ops_api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
+const secret_words = @import("../util/secret_words.zig");
 
 /// A script failure as the runtime recorded it (`src/scripting/errors.zig`).
 pub const ScriptError = script_errors.ScriptError;
@@ -395,8 +396,6 @@ pub const Checkpoint = struct {
 /// Sign in runs the whoami probe) without this module knowing about agent
 /// providers.
 pub const ConsolePurpose = enum {
-    install,
-    sign_in,
     /// `zigame blender <dir> setup` from the Set up Blender card.
     blender_setup,
     generic,
@@ -423,9 +422,6 @@ pub const Console = struct {
     /// Whether the output box still follows its newest line: until the person
     /// scrolls up in it, and again once they are back at its end.
     follow: follow_scroll.Follow = .{},
-    /// A sign-in card's code field (`\0`-terminated, as every `ds.textInput`
-    /// is): what the browser showed, sent to the child's stdin by Send.
-    code: [256]u8 = @splat(0),
 };
 
 // ─── Script failures → error cards ──────────────────────────────────────────
@@ -598,6 +594,7 @@ pub const Conversation = struct {
         const assistant = self.assistantAt(index) orelse return error.NotStreaming;
         if (assistant.buffer == null) return error.NotStreaming;
         try assistant.buffer.?.appendSlice(self.allocator, delta);
+        secret_words.hideAdded(assistant.buffer.?.items, delta.len);
         assistant.text = assistant.buffer.?.items;
         assistant.visible = assistant.text.len;
     }

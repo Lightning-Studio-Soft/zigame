@@ -15,6 +15,16 @@ const std = @import("std");
 pub const api = @import("api.zig");
 pub const discover = @import("discover.zig");
 pub const stream = @import("stream.zig");
+/// What one set-up of an agent holds, and why a field of it is refused.
+pub const account = @import("account.zig");
+/// Every way to sign in to each agent, and out.
+pub const ways = @import("ways.zig");
+/// The person's accounts on disk, and which one a project uses.
+pub const accounts = @import("accounts.zig");
+/// How every account stands on this computer.
+pub const account_look = @import("account_look.zig");
+/// The one place an agent's program is started from.
+pub const launch = @import("launch.zig");
 pub const claude = @import("claude.zig");
 pub const codex = @import("codex.zig");
 /// Codex's PermissionRequest hook: the config, the trust lookup, the reply.
@@ -31,6 +41,20 @@ pub const models = @import("models.zig");
 pub const state_file = @import("state_file.zig");
 pub const stdin_writer = @import("stdin_writer.zig");
 pub const process_tree = @import("process_tree.zig");
+/// What a person still has to do before an agent answers, and the words for it.
+pub const setup = @import("setup.zig");
+/// What each maker offers: which account, what it costs, how large it is.
+pub const setup_offers = @import("setup_offers.zig");
+/// What can go wrong on the way, each with a sentence and the next button.
+pub const setup_trouble = @import("setup_trouble.zig");
+/// The same in a terminal.
+pub const setup_report = @import("setup_report.zig");
+/// Runs the makers' own installers.
+pub const maker_install = @import("maker_install.zig");
+/// One command as a child process, its lines read as they come: an installer, a sign-in.
+pub const console_process = @import("console_process.zig");
+/// Who brought a program that is there: an update goes the same way.
+pub const installed_by = @import("installed_by.zig");
 pub const turbo = @import("turbo.zig");
 pub const turbo_run = @import("turbo_run.zig");
 pub const turbo_report = @import("turbo_report.zig");
@@ -177,4 +201,5 @@ pub const Host = union(Provider) {
 test {
     std.testing.refAllDecls(@This());
     _ = @import("host_open_files_tests.zig");
+    _ = @import("question_open_files_tests.zig");
 }

@@ -155,11 +155,11 @@ test "every step is about a feature of the list, in a few words and one or two s
 test "a step says what comes first to somebody without an agent, and its own words to everybody else" {
     const first = &tour_steps.basics()[0];
     try expectEqualStrings(first.text, first.words(.nothing));
-    try expect(std.mem.indexOf(u8, first.words(.install), "install one") != null);
+    try expect(std.mem.indexOf(u8, first.words(.install), "the card in the chat gets you one") != null);
     try expect(std.mem.indexOf(u8, first.words(.sign_in), "sign in") != null);
     try expect(std.mem.indexOf(u8, first.words(.restart), "Restart agent") != null);
     // Where the card is that does it.
-    for ([_][]const u8{ first.no_agent, first.signed_out }) |text| try expect(std.mem.endsWith(u8, text, "on the card in the chat."));
+    for ([_][]const u8{ first.no_agent, first.signed_out }) |text| try expect(std.mem.indexOf(u8, text, "the card in the chat") != null);
     // One with nothing of its own to say about it says what it always does.
     const tripo = tour_steps.stepFor(features.find("tripo").?, 0);
     try expectEqualStrings(tripo.text, tripo.words(.install));

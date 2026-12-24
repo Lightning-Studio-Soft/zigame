@@ -34,6 +34,8 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .new,
         .docs,
         .features,
+        .agent_setup,
+        .doctor,
         .update,
         .update_check,
         .runtimes,

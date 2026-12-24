@@ -162,7 +162,7 @@ fn basicSteps(comptime mod: []const u8) [6]Step {
             .feature = "describe",
             .title = "Say what you want",
             .text = "Type it here, like \"make the ball bounce\", and press Enter. The agent changes the game while you watch.",
-            .no_agent = "You say it here, like \"make the ball bounce\". First it needs an agent: install one on the card in the chat.",
+            .no_agent = "You say it here, like \"make the ball bounce\". First it needs an agent: the card in the chat gets you one.",
             .signed_out = "You say it here, like \"make the ball bounce\". First sign in to your agent, on the card in the chat.",
             .stopped = "You say it here, like \"make the ball bounce\". First start your agent again: press Restart agent.",
             .at = .chat_box,

@@ -1,11 +1,15 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const console_card = @import("console_card.zig");
-const ConsoleProcess = console_card.ConsoleProcess;
+const console_process = @import("console_process.zig");
+const discover = @import("discover.zig");
+const secret_words = @import("../util/secret_words.zig");
+const ConsoleProcess = console_process.ConsoleProcess;
 const bench = @import("../harness/bench.zig");
 const open_files = @import("../harness/open_files.zig");
 const stand_in = @import("../util/stand_in_testing.zig");
 const Patience = @import("../harness/patience.zig").Patience;
+const stand_ins = @import("setup_stand_ins.zig");
+const StandIn = stand_ins.StandIn;
 
 const testing = std.testing;
 const is_windows = builtin.os.tag == .windows;
@@ -21,7 +25,7 @@ fn waitUntilDone(process: *ConsoleProcess) void {
 }
 
 /// Poll `probe` until it answers (its thread's child ends by itself).
-fn waitForAnswer(probe: *console_card.Probe) console_card.ProbeAnswer {
+fn waitForAnswer(probe: *console_process.Probe) discover.SignInStatus {
     var patience: Patience = .start(testing.io, "the probe's answer");
     while (true) {
         if (probe.poll()) |answer| return answer;
@@ -40,7 +44,7 @@ test "a command that exits 0 reports its exit code and its output lines" {
     waitUntilDone(process);
 
     const info = process.snapshotStatus();
-    try testing.expectEqual(console_card.Status.exited, info.status);
+    try testing.expectEqual(console_process.Status.exited, info.status);
     try testing.expectEqual(@as(?i32, 0), info.exit_code);
 
     var buffer: [128]u8 = undefined;
@@ -69,10 +73,10 @@ test "a killed process reports as stopped, not exited" {
 
     try testing.expect(!process.isRunning());
     const info = process.snapshotStatus();
-    try testing.expectEqual(console_card.Status.stopped, info.status);
+    try testing.expectEqual(console_process.Status.stopped, info.status);
     // A second stop (destroy's own) must not panic or change the verdict.
     process.stop();
-    try testing.expectEqual(console_card.Status.stopped, process.snapshotStatus().status);
+    try testing.expectEqual(console_process.Status.stopped, process.snapshotStatus().status);
 }
 
 /// Starts a process that holds the command's output until `go` is written.
@@ -104,6 +108,21 @@ test "stopping an installer ends what it started too" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
     try std.Io.sleep(testing.io, .fromMilliseconds(300), .awake);
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "survived", .{}));
+}
+
+test "stopping an installer while it starts programs ends every one of them" {
+    if (is_windows) return error.SkipZigTest;
+    const starts_many = "echo ready; i=0; while [ $i -lt 100 ]; do sleep 60 & i=$((i + 1)); done; wait";
+    for (0..10) |_| {
+        // One that is missed holds the output for a minute. What its readers use is never
+        // freed then: not the allocator that counts.
+        const process = try ConsoleProcess.startWith(std.heap.page_allocator, &.{ "sh", "-c", starts_many }, ".", "install", .{ .whole_tree = true, .reader_exit_ms = 20_000 });
+        waitForFirstLine(process);
+        process.stop();
+        const one_was_missed = process.left_alone;
+        process.destroy();
+        try testing.expect(!one_was_missed);
+    }
 }
 
 test "stopping a sign-in never waits for what it opened, and leaves it running" {
@@ -147,7 +166,7 @@ test "a command that cannot even start reports failed_to_start with one explanat
     defer process.destroy();
 
     const info = process.snapshotStatus();
-    try testing.expectEqual(console_card.Status.failed_to_start, info.status);
+    try testing.expectEqual(console_process.Status.failed_to_start, info.status);
     try testing.expect(!process.isRunning());
     const snapshot = process.lockLines();
     defer snapshot.unlock();
@@ -182,12 +201,12 @@ test "a child that never sends a newline is cut into capped lines and stops clea
 
     process.stop();
     try testing.expect(!process.isRunning());
-    try testing.expectEqual(console_card.Status.stopped, process.snapshotStatus().status);
+    try testing.expectEqual(console_process.Status.stopped, process.snapshotStatus().status);
 
     const snapshot = process.lockLines();
     defer snapshot.unlock();
     for (0..snapshot.len()) |index| {
-        try testing.expect(snapshot.get(index).len <= console_card.max_line_len);
+        try testing.expect(snapshot.get(index).len <= console_process.max_line_len);
     }
 }
 
@@ -200,11 +219,11 @@ test "more than max_lines of output keeps only the newest, oldest first" {
     defer process.destroy();
     waitUntilDone(process);
 
-    try testing.expectEqual(console_card.Status.exited, process.snapshotStatus().status);
+    try testing.expectEqual(console_process.Status.exited, process.snapshotStatus().status);
 
     const snapshot = process.lockLines();
     defer snapshot.unlock();
-    try testing.expectEqual(@as(usize, console_card.max_lines), snapshot.len());
+    try testing.expectEqual(@as(usize, console_process.max_lines), snapshot.len());
     try testing.expect(snapshot.droppedCount() > 0);
     // "line 1" was dropped; "line 450" survived somewhere near the end.
     try testing.expect(!std.mem.eql(u8, snapshot.get(0), "line 1"));
@@ -215,48 +234,35 @@ test "more than max_lines of output keeps only the newest, oldest first" {
     try testing.expect(found_450);
 }
 
-test "a probe answers on its own thread; poll is a peek, not a wait" {
-    // The npm scan used to run inside the Install button's own click handler,
-    // and the sign-in status probe (a child process with a 20-second budget)
-    // inside the followup that runs right after the conversation is drawn.
-    // Both are questions the frame loop now ASKS and later POLLS.
-    const probe = try console_card.Probe.start(testing.allocator, .npm);
+test "a sign-in probe reports unknown for an executable that cannot run, and never errors" {
+    const probe = try console_process.Probe.start(testing.allocator, .claude, "zigame-test-does-not-exist-anywhere", null);
     defer probe.destroy();
 
-    // Whether npm is installed on this machine is not the point; that the
-    // answer arrives without the caller ever blocking is.
-    const answer = waitForAnswer(probe);
-    try testing.expect(answer == .npm);
+    try testing.expectEqual(discover.SignInStatus.unknown, waitForAnswer(probe));
     // Polling again is idempotent.
     try testing.expect(probe.poll() != null);
 }
 
-test "a sign-in probe reports unknown for an executable that cannot run, and never errors" {
-    const probe = try console_card.Probe.start(testing.allocator, .{ .sign_in = .{
-        .provider = .claude,
-        .executable = "zigame-test-does-not-exist-anywhere",
-    } });
-    defer probe.destroy();
-
-    try testing.expectEqual(console_card.ProbeAnswer{ .sign_in = .unknown }, waitForAnswer(probe));
-}
-
 test "a sign-in question leaves nothing open once it is answered" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const name = if (is_windows) "agent.cmd" else "agent";
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = if (is_windows) "@exit /b 1\r\n" else "#!/bin/sh\nexit 1\n" });
-    if (!is_windows) try tmp.dir.setFilePermissions(testing.io, name, @fromBackingInt(@intCast(0o755)), .{});
-    const agent = try tmp.dir.realPathFileAlloc(testing.io, name, testing.allocator);
-    defer testing.allocator.free(agent);
+    var computer = try StandIn.init();
+    defer computer.deinit();
+    try computer.put(.claude, .{ .version = "2.1.357 (Claude Code)" });
+    try computer.put(.claude, .{ .version = "", .broken = true, .folder = "broken" });
+    const arena = computer.arena.allocator();
+    const name = stand_ins.nameOf(.claude);
+    const Case = struct { executable: []const u8, answer: discover.SignInStatus };
     // Asked when a chat opens; the person may not have the agent at all.
-    for ([_][]const u8{ agent, "/no/such/agent" }) |executable| {
-        errdefer std.debug.print("{s}\n", .{executable});
-        try open_files.expectNoneKept(8, executable, struct {
-            fn ask(asked: []const u8) !void {
-                const probe = try console_card.Probe.start(testing.allocator, .{ .sign_in = .{ .provider = .claude, .executable = asked } });
+    for ([_]Case{
+        .{ .executable = try std.fs.path.join(arena, &.{ computer.bin, name }), .answer = .signed_in },
+        .{ .executable = try std.fs.path.join(arena, &.{ computer.path, "broken", name }), .answer = .unknown },
+        .{ .executable = "/no/such/agent", .answer = .unknown },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.executable});
+        try open_files.expectNoneKept(8, case, struct {
+            fn ask(asked: Case) !void {
+                const probe = try console_process.Probe.start(testing.allocator, .claude, asked.executable, null);
                 defer probe.destroy();
-                _ = waitForAnswer(probe);
+                try testing.expectEqual(asked.answer, waitForAnswer(probe));
             }
         }.ask);
     }
@@ -289,9 +295,9 @@ test "copyLines keeps the newest lines that fit and reports the rest as skipped"
     const process = try ConsoleProcess.start(testing.allocator, argv, ".", "three lines");
     defer process.destroy();
     waitUntilDone(process);
-    try testing.expectEqual(console_card.Status.exited, process.snapshotStatus().status);
+    try testing.expectEqual(console_process.Status.exited, process.snapshotStatus().status);
 
-    var spans: [console_card.max_lines]ConsoleProcess.LineSpan = undefined;
+    var spans: [console_process.max_lines]ConsoleProcess.LineSpan = undefined;
     var roomy: [4096]u8 = undefined;
     const all = process.copyLines(&roomy, &spans);
     try testing.expectEqual(@as(usize, 3), all.spans.len);
@@ -362,8 +368,25 @@ test "a link longer than a line is kept whole, joined from the pieces the reader
     const process = try ConsoleProcess.start(testing.allocator, argv, ".", "echo a long link");
     defer process.destroy();
     waitUntilDone(process);
-    var out: [console_card.max_link_bytes]u8 = undefined;
+    var out: [console_process.max_link_bytes]u8 = undefined;
     try testing.expectEqualStrings(link, process.linkText(&out));
+}
+
+test "a secret that stands across two lines, where the reader cut one, is in neither" {
+    const word = "made-up-token-of-a-person";
+    try secret_words.hold(word);
+    defer secret_words.letGo(word);
+    const before: [console_process.max_line_len - 10]u8 = @splat('x');
+    const command = "echo " ++ before ++ word ++ "-and-more";
+    const argv: []const []const u8 = if (is_windows) &.{ "cmd.exe", "/d", "/c", command } else &.{ "sh", "-c", command };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "echo a secret");
+    defer process.destroy();
+    waitUntilDone(process);
+    const snapshot = process.lockLines();
+    defer snapshot.unlock();
+    try testing.expectEqual(@as(usize, 2), snapshot.len());
+    try testing.expect(std.mem.endsWith(u8, snapshot.get(0), "x**********"));
+    try testing.expectEqualStrings("***************-and-more", snapshot.get(1));
 }
 
 test "a piped stdin takes a line (a pasted sign-in code); an ignored one refuses" {

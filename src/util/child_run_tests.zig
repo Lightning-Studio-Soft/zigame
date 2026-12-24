@@ -23,6 +23,8 @@ const StandIn = struct {
     cwd_len: usize = 0,
     /// Who may end it from another thread.
     handle: ?*child_run.Handle = null,
+    /// It goes on to start a hundred processes like that one (POSIX).
+    starts_many: bool = false,
 
     fn write(self: *StandIn) !void {
         const name = if (is_windows) "waits.cmd" else "waits";
@@ -30,7 +32,9 @@ const StandIn = struct {
             try self.tmp.dir.writeFile(io, .{ .sub_path = "waits.ps1", .data = "Set-Content -Path started -Value x\r\nwhile (-not (Test-Path -LiteralPath 'go')) { Start-Sleep -Milliseconds 50 }\r\nSet-Content -Path survived -Value x\r\n" });
             try self.tmp.dir.writeFile(io, .{ .sub_path = name, .data = "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0waits.ps1\"\r\n" });
         } else {
-            try self.tmp.dir.writeFile(io, .{ .sub_path = name, .data = "#!/bin/sh\n(echo > started; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\nwait\n" });
+            const first = "#!/bin/sh\n(echo > started; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\n";
+            const many = "i=0; while [ $i -lt 100 ]; do (while [ ! -e go ]; do sleep 0.05; done; echo > survived) & i=$((i + 1)); done\n";
+            try self.tmp.dir.writeFile(io, .{ .sub_path = name, .data = if (self.starts_many) first ++ many ++ "wait\n" else first ++ "wait\n" });
             try self.tmp.dir.setFilePermissions(io, name, @fromBackingInt(@intCast(0o755)), .{});
         }
         self.argv = .{self.path_buffer[0..try self.tmp.dir.realPathFile(io, name, &self.path_buffer)]};
@@ -94,6 +98,32 @@ test "closing the editor ends a program it asked something, with what that progr
     try std.Io.sleep(io, .fromMilliseconds(300), .awake);
     try expect(!stand_in.has("survived"));
     try testing.expectError(error.Canceled, stand_in.run());
+}
+
+test "closing the editor ends what a program is starting at that moment too" {
+    // A job object misses nobody (`agent/process_tree_tests.zig`).
+    if (is_windows) return error.SkipZigTest;
+    for (0..10) |_| {
+        var stand_in: StandIn = .{ .tmp = testing.tmpDir(.{}), .starts_many = true };
+        defer stand_in.tmp.cleanup();
+        try stand_in.write();
+        child_run.open();
+        defer child_run.reset();
+
+        var running: Running = .{ .stand_in = &stand_in };
+        const thread = try std.Thread.spawn(.{}, Running.main, .{&running});
+        var patience: Patience = .start(io, "the program to start");
+        while (!stand_in.has("started") or child_run.count() == 0) {
+            _ = patience.due();
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        child_run.endAll();
+        // Let go, a survivor writes `survived`, and until then it holds the output that
+        // the run reads to its end.
+        try stand_in.tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+        thread.join();
+        try expect(!stand_in.has("survived"));
+    }
 }
 
 test "whoever asked for a program ends it by its handle, with what it started and no other; ended first, it never starts" {

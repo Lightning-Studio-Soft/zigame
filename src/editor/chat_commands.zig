@@ -205,6 +205,10 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             self.sheet_request = .{ .which = .settings };
             break :blk "Settings: this computer's, and this project's.";
         },
+        .accounts => blk: {
+            self.sheet_request = .{ .which = .accounts };
+            break :blk "Your accounts with each agent, in Settings: sign in, sign out, add another.";
+        },
         .theme => blk: {
             self.sheet_request = .{ .which = .theme };
             break :blk "Game theme: choose a preset or edit colours, fonts and sizes.";
@@ -582,6 +586,7 @@ pub fn runSlash(self: *ChatPane, line: []const u8, confirmed: bool) bool {
             .publish_sheet => self.sheet_request = .{ .which = .publish },
             .permissions_page => self.sheet_request = .{ .which = .permissions },
             .blender_card => self.openBlenderCard(),
+            .agent_card => self.queue(.{ .agent_setup = .list }),
             .replay_elsewhere => |replay| self.replayElsewhere(replay.request, replay.frames) catch |err| log.err("could not show the replay: {s}", .{@errorName(err)}),
             .turn_off_bypass => turnOffBypass(self),
             .turbo => |name| if (std.ascii.eqlIgnoreCase(name, chat_turbo.off_word)) chat_turbo.turnOff(self) else {

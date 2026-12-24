@@ -5,6 +5,8 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
+const setup_report = @import("../agent/setup_report.zig");
+const agent_setup_words = @import("agent_setup_words.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_list_publish = @import("../package/engine_list_publish.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
@@ -197,6 +199,11 @@ pub const Command = enum {
     /// `zigame features [words]` — what zigame can do, or where one thing is and
     /// what it needs: the chat's `/help <words>`, in a terminal.
     features,
+    /// `zigame agent-setup [agent] [install | sign-in]` — the setup card's steps in
+    /// a terminal: which coding agents are here, what each costs, and getting one.
+    agent_setup,
+    /// `zigame doctor` — what this computer has of what zigame needs.
+    doctor,
     /// `zigame ui dump|lint|shots <dir>` — measure the editor's own layout
     /// headless (docs/TESTING.md → "The UI dump and lint"): the widget tree
     /// with rects and source lines, the rules over it, or a PNG per pane.
@@ -506,6 +513,9 @@ pub const PackagesAction = enum { ls, add, update, rm };
 /// (`project/features_page.zig`).
 pub const DocsWhat = enum { components, features };
 
+/// What `zigame agent-setup <agent>` may do.
+pub const SetupAction = agent_setup_words.Action;
+
 /// How `zigame ui dump` prints.
 pub const UiFormat = enum { tree, json };
 
@@ -570,6 +580,11 @@ pub const Invocation = struct {
     saves_action: ?SavesAction = null,
     /// `upgrade --try`: compare, and stop before taking it.
     try_only: bool = false,
+    /// `zigame agent-setup <agent> [action]`.
+    setup_agent: ?agent_api.Provider = null,
+    setup_action: ?SetupAction = null,
+    /// The words after it (`agent_setup_words.zig`).
+    setup_words: []const []const u8 = &.{},
     /// `zigame turbo <action>`.
     turbo_action: ?TurboAction = null,
     /// `zigame lanes <dir> <action>`.
@@ -1153,6 +1168,8 @@ pub const ParseError = error{
     UnknownBehaviourAction,
     UnknownSavesAction,
     UnknownTurboAction,
+    UnknownSetupAgent,
+    UnknownSetupAction,
     UnknownLanesAction,
     UnknownVarsAction,
     UnknownInputAction,
@@ -1183,10 +1200,27 @@ pub fn agentMaxTurns(invocation: Invocation) ?u32 {
 
 /// Parse `args` (without the program name).
 pub fn parse(args: []const []const u8) ParseError!Invocation {
+    if (setupWordsAt(args)) |at| {
+        const words = try parseWordsOf(args[0], args[0..at]);
+        var invocation = try dispatch(words);
+        invocation.setup_words = args[at..];
+        return invocation;
+    }
     // A bare `zigame --port 0` is the editor.
     const words = try parseWordsOf(if (args.len == 0 or std.mem.startsWith(u8, args[0], "-")) "editor" else args[0], args);
     if (words.command == .help or words.command == .version) return words;
     return dispatch(words);
+}
+
+/// Where the words of `zigame agent-setup <agent> <action>` begin that are its own to read;
+/// null for every other line, and for one that asks for help.
+fn setupWordsAt(args: []const []const u8) ?usize {
+    if (args.len < 2 or !std.mem.eql(u8, args[0], "agent-setup")) return null;
+    for (args) |arg| if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) return null;
+    if (std.mem.eql(u8, args[1], "accounts")) return 2;
+    if (args.len < 3) return null;
+    const action = std.meta.stringToEnum(SetupAction, args[2]) orelse return null;
+    return if (action.takesWords()) 3 else null;
 }
 
 /// **The words half of `parse`, with no command**: every `--flag` and
@@ -2270,6 +2304,18 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         },
         // The words are the question, quoted or not; none asks for everything.
         .features => invocation.rest_start = @min(found.len, 1),
+        .agent_setup => {
+            invocation.rest_start = @min(found.len, 3);
+            if (found.len > 3) return error.TooManyArguments;
+            if (found.len > 1 and std.mem.eql(u8, found[1], "accounts")) {
+                invocation.setup_action = .accounts;
+            } else if (found.len > 1) invocation.setup_agent = setup_report.providerOf(found[1]) orelse return error.UnknownSetupAgent;
+            if (found.len > 2) invocation.setup_action = std.meta.stringToEnum(SetupAction, found[2]) orelse return error.UnknownSetupAction;
+        },
+        .doctor => {
+            invocation.rest_start = @min(found.len, 1);
+            if (found.len > 1) return error.TooManyArguments;
+        },
         // `zigame ui <action> <dir>`: the action comes FIRST here, unlike
         // `asset`/`scene`, because "dump this project's chat pane" reads as a
         // verb on a project and there is no third form to confuse it with.
@@ -2360,6 +2406,8 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "publish-workflow")) return .publish_workflow;
     if (std.mem.eql(u8, name, "publish_workflow")) return null;
     if (std.mem.eql(u8, name, "agent-files")) return .agent_files;
+    if (std.mem.eql(u8, name, "agent-setup")) return .agent_setup;
+    if (std.mem.eql(u8, name, "agent_setup")) return null;
     if (std.mem.eql(u8, name, "play-look")) return .play_look;
     if (std.mem.eql(u8, name, "agent-model")) return .agent_model;
     if (std.mem.eql(u8, name, "agent_model")) return null;
@@ -3013,6 +3061,13 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame docs components [--out <file>]", .text = "Print the built-in component table: every component with its description and every field with its type, default and range, generated from the component metadata itself. --out <file> writes it back into that file between the generated markers (docs/PROJECT_FORMAT.md carries one, and a test fails when it has drifted)." },
     .{ .syntax = "zigame docs features [--out <file>]", .text = "Print what zigame can do as one page, docs/FEATURES.md: every feature with where to click and what it needs, and what people ask first. --out <file> writes the whole file. From the same list the agent answers from (src/project/features.zig)." },
     .{ .syntax = "zigame features [words]", .text = "What zigame can do. With words (`zigame features trailer`, quoted or not): where that is, what it needs and whether this computer has it, the same answer as /help in the chat. No project, no agent." },
+    .{ .syntax = "zigame agent-setup [claude|codex|antigravity|gemini] [--json]", .text = "Which coding agents are on this computer, and what comes next: the setup card in the chat, in a terminal. With an agent's name: whose it is, what it costs (with the day that was looked up), and what installing it would run. It only looks. No project." },
+    .{ .syntax = "zigame agent-setup <agent> install | sign-in", .text = "install runs the maker's own installer (claude.ai, chatgpt.com, antigravity.google), says how far it is, and finds the program without a new terminal; sign-in runs the agent's own sign-in, which opens the browser. Yours to run: no agent tool does either." },
+    .{ .syntax = "zigame agent-setup accounts [--json]", .text = "Every account of every agent that zigame knows on this computer, and how it stands: ready, not signed in, not installed, too old. A variable is named, never shown." },
+    .{ .syntax = "zigame agent-setup <agent> sign-in [--account <name>] [--way <way>] | sign-out [--account <name>]", .text = "Sign in to one of your accounts, or out of it, with the agent's own program. --way takes another way in than the usual one: a code on another device, an API key (asked for, never on the command line), a gateway. A wrong --way lists them." },
+    .{ .syntax = "zigame agent-setup <agent> add --name <name> | change --account <name> [--program <path>] [--folder <path>] [--arguments <line>] [--variable NAME=value] [--secret NAME] [--model <name>] [--without NAME]", .text = "Another account of an agent, or changes to one: your own program, its config folder (~ is your home), what it is started with, its variables and more models for the picker. --secret asks for the value, which nobody can read back. Several --variable, --secret, --model and --without may stand in one line. Yours alone, at a terminal." },
+    .{ .syntax = "zigame agent-setup <agent> remove --account <name> | use --account <name> [--project <dir>]", .text = "remove forgets the account and its secrets, never its folder. use picks the account a project works with; each keeps its own conversation." },
+    .{ .syntax = "zigame doctor [--json]", .text = "What this computer has of what zigame needs: a coding agent, Git, and what some features can use (Blender, ffmpeg), with what comes next. It changes nothing." },
     .{ .syntax = "zigame runtimes pin <tag|runtimes.json-url> [--out <file>]", .text = "Maintainers: read a release's runtimes.json (the release workflow attaches it; a tag means the engine's own GitHub release), download every runtime it names, check each one's size, sha256 and executable format, and print the pin -- or write it to --out, which is src/package/runtimes/<engine version>.json in the engine's tree (docs/PACKAGING.md)." },
     .{ .syntax = "zigame runtimes bundle [--out <dir>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor (docs/RELEASING.md step 7)." },
     .{ .syntax = "zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|macos-aarch64|all>]", .text = "The zigame runtimes this engine pins for packaging to another platform (docs/PACKAGING.md -> \"Cross-packaging\"): each target's size, whether it is this machine, cached or not downloaded, and the release it comes from. fetch downloads one (or all) into the per-user cache and verifies its size and sha256; a build does the same on demand." },
@@ -3182,6 +3237,8 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownBehaviourAction => "behaviour takes ls, on or off after the folder (`zigame behaviour .`, then `zigame behaviour . on <name>`)",
         error.UnknownSavesAction => "saves takes ls, keep <slot> or check after the folder (`zigame saves .`, then `zigame saves . keep slot1 --name v1`)",
         error.UnknownEngineAction => "engine takes ls [dir], fetch <version> or keep <dir> (`zigame engine fetch 1.0.0`)",
+        error.UnknownSetupAgent => "agent-setup knows claude, codex, antigravity and gemini (`zigame agent-setup codex`)",
+        error.UnknownSetupAction => "agent-setup does install, sign-in, sign-out, add, change, remove or use with an agent (`zigame agent-setup codex install`)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",

@@ -582,9 +582,22 @@ interrupt and no approval hook each broke an assumption the editor had been maki
 
 **Provider selection** (`src/editor/agent_session.zig`): `--agent`/`Options.provider` →
 `.zigame/agent.json`'s `provider` → `project.json`'s `agent.provider` (read as raw JSON;
-`project.Manifest` does not model the key) → Claude if installed → whichever CLI is. The
-recorded `provider` is what stops a resume crossing providers. The first-run card lists all
-four with their install commands, Claude first.
+`project.Manifest` does not model the key) → of the CLIs that work, the one used last on
+this computer. The recorded `provider` is what stops a resume crossing providers. Which CLIs
+are here, whether each works and what a person does next is `src/agent/setup.zig`'s one
+answer, looked up on a thread beside the window; the card in the chat (`src/editor/agent_card.zig`),
+`zigame agent-setup` and `zigame doctor` all ask it. `setup_offers.zig` is what each maker
+charges, `maker_install.zig` runs its installer, `setup_trouble.zig` has every failure's
+sentence and next step.
+
+**Accounts** (docs/EDITOR.md → "Your accounts"): `ways.zig` is every way into an agent, one table
+behind the card, Settings and the command line. `accounts.zig` keeps the person's accounts in their
+own folder, and `launch.zig` makes one a `SetUp`: the program, folder, variables and arguments an
+agent starts with. **Every start of an agent goes through `launch.zig`**, a status question and a
+sign-out too, or another account than the chosen one would run; `launch_tests.zig` looks through
+`src/` for one that does not. What a secret holds is hidden in every line a program prints, in the log
+and in a crash report (`util/secret_words.zig`). Which account a project uses is in the person's file by
+the project's path, never the project's own word: a cloned one could name an account otherwise.
 
 **Implemented:** `src/agent/` (the trait as `api.AgentHost`, the three adapters, the Claude
 stream parser, discovery) and `src/editor/agent_session.zig` (the editor's session:

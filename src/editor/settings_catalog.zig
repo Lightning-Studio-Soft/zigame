@@ -84,7 +84,7 @@ pub const Page = enum {
     pub fn title(self: Page) []const u8 {
         return switch (self) {
             .appearance => "Appearance",
-            .agent => "Agent",
+            .agent => "Coding agents",
             .permissions => "Permissions",
             .privacy => "Privacy",
             .updates => "Updates",
@@ -107,7 +107,7 @@ pub const Page = enum {
     pub fn about(self: Page) []const u8 {
         return switch (self) {
             .appearance => "How the editor looks. Changes apply at once.",
-            .agent => "The coding agent in the chat.",
+            .agent => "The coding agents on this computer, and your accounts with them. Which one a project works with is picked in its chat.",
             .permissions => "What the agent runs here without asking you, and what it may never run, whichever CLI asks. Kept for you on this computer, never in the project.",
             .privacy => "What this computer keeps, and the projects it trusts.",
             .updates => "How zigame itself is kept up to date.",
@@ -190,6 +190,7 @@ pub const Setting = enum {
     reduced_motion,
     tips,
 
+    accounts,
     compact_at,
     sign_in_again,
 
@@ -353,8 +354,9 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .reduced_motion = .{ .page = .appearance, .name = "Reduced motion", .help = "Sheets, menus and pages appear at once, without easing in or out.", .also = "animation accessibility" },
     .tips = .{ .page = .appearance, .name = "Tips", .help = "Now and then, a line about something zigame can do. Each comes once.", .also = "offers hints suggestions" },
 
+    .accounts = .{ .page = .agent, .name = "Accounts and sign-in", .also = "claude codex antigravity google gemini agent work account second login log in logout log out sign out api key token gateway router proxy bedrock vertex config folder program path environment variables claude_config_dir codex_home launch arguments models" },
     .compact_at = .{ .page = .agent, .name = "Compact the conversation at", .help = "Tokens, for Claude Code and Codex. Earlier keeps each turn smaller and cheaper; Auto leaves it to the CLI.", .also = "context window cost claude codex" },
-    .sign_in_again = .{ .page = .agent, .name = "Sign in again", .help = "For when you are signed out, or on another account.", .also = "account login log in claude codex gemini antigravity google" },
+    .sign_in_again = .{ .page = .agent, .name = "Sign in again", .help = "The agent in this project's chat, in the chat: for when it says you are signed out.", .also = "account login log in claude codex gemini antigravity google" },
 
     .always_allowed = .{ .page = .permissions, .name = "Always allowed", .also = "tools approve ask" },
     .always_denied = .{ .page = .permissions, .name = "Always denied", .also = "tools refuse block" },
@@ -653,6 +655,9 @@ test "a search finds a setting by its name, its help and the words people use fo
         .{ .text = "rebind", .first = .bindings },
         .{ .text = "tokens", .first = .compact_at },
         .{ .text = " grid ", .first = .snap_grid },
+        .{ .text = "antigravity", .first = .accounts },
+        .{ .text = "log out", .first = .accounts },
+        .{ .text = "gateway", .first = .accounts },
         // Words of two different places: the page's name and the setting's.
         .{ .text = "rendering bloom", .first = .bloom },
         .{ .text = "sharp", .first = .sharpness },
@@ -672,7 +677,6 @@ test "a search finds a setting by its name, its help and the words people use fo
         .{ .text = "aliasing", .first = .fxaa },
         .{ .text = "gravity", .first = .gravity },
         .{ .text = "tick rate", .first = .lockstep_rate },
-        .{ .text = "antigravity", .first = .sign_in_again },
     }) |case| {
         const found = find(case.text, .project);
         errdefer std.debug.print("\"{s}\" found {d} settings\n", .{ case.text, found.count });

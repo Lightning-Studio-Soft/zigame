@@ -5,6 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const claude = @import("claude.zig");
+const launch = @import("launch.zig");
 
 const ClaudeHost = claude.ClaudeHost;
 const testing = std.testing;
@@ -898,9 +899,9 @@ test "approving a plan tells the CLI to leave plan mode, alone or with Always al
 /// This process's environment without the window variable: a person who set
 /// none, whatever the shell running the tests says.
 fn personWithoutWindow() !std.process.Environ.Map {
-    var person = (try claude.processEnvironMap(testing.allocator)) orelse std.process.Environ.Map.init(testing.allocator);
-    _ = person.swapRemove(claude.auto_compact_variable);
-    return person;
+    var environ = try launch.environ(testing.allocator, null, null);
+    _ = environ.map.swapRemove(claude.auto_compact_variable);
+    return environ.map;
 }
 
 /// Spawns a stand-in CLI that prints the window it was started with on
@@ -995,14 +996,13 @@ test "the child's environment keeps everything the person had and adds the windo
     var person = try personWithoutWindow();
     defer person.deinit();
     try person.put("ZIGAME_TEST_KEPT", "yes");
-    var child = try claude.childEnviron(testing.allocator, &person, 300_000);
+    var child = try launch.environ(testing.allocator, &person, null);
     defer child.deinit();
-    try expectEqualStrings("300000", child.get(claude.auto_compact_variable).?);
-    try expectEqualStrings("yes", child.get("ZIGAME_TEST_KEPT").?);
-    if (is_windows) try expectEqualStrings("1", child.get("NoDefaultCurrentDirectoryInExePath").?);
-    var bare = try claude.childEnviron(testing.allocator, &person, null);
-    defer bare.deinit();
-    try expect(bare.get(claude.auto_compact_variable) == null);
+    try expect(child.map.get(claude.auto_compact_variable) == null);
+    try claude.putWindow(&child, 300_000);
+    try expectEqualStrings("300000", child.map.get(claude.auto_compact_variable).?);
+    try expectEqualStrings("yes", child.map.get("ZIGAME_TEST_KEPT").?);
+    if (is_windows) try expectEqualStrings("1", child.map.get("NoDefaultCurrentDirectoryInExePath").?);
 }
 
 test "the person's Claude Code settings file: CLAUDE_CONFIG_DIR, else .claude in their home" {

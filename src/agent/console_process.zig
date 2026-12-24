@@ -23,13 +23,16 @@
 //! never holds the frame.
 const std = @import("std");
 const builtin = @import("builtin");
-const discover = @import("../agent/discover.zig");
-const agent_api = @import("../agent/api.zig");
+const discover = @import("discover.zig");
+const agent_api = @import("api.zig");
+const launch = @import("launch.zig");
+const ways = @import("ways.zig");
 const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
+const secret_words = @import("../util/secret_words.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const StdinWriter = @import("../agent/stdin_writer.zig").StdinWriter;
-const process_tree = @import("../agent/process_tree.zig");
+const StdinWriter = @import("stdin_writer.zig").StdinWriter;
+const process_tree = @import("process_tree.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 
 const Allocator = std.mem.Allocator;
@@ -79,6 +82,12 @@ pub const StartOptions = struct {
     whole_tree: bool = false,
     /// The longest `stop` waits for its readers.
     reader_exit_ms: i64 = reader_exit_budget_ms,
+    /// The child's whole environment, in place of this process's own
+    /// (`agent/maker_install.zig` sends an installer's downloads to a folder of its run).
+    environ: ?*const std.process.Environ.Map = null,
+    /// A maker's sign-in: of the links it prints only one on this maker's own hosts is kept
+    /// (`agent/ways.zig`), and its code for a page on another device is.
+    maker: ?agent_api.Provider = null,
 };
 
 /// Where a console process is in its life.
@@ -167,6 +176,10 @@ pub const ConsoleProcess = struct {
     link_continues: bool = false,
     /// The link is whole: later output is not looked at.
     link_done: bool = false,
+    /// `StartOptions.maker`, and the code it printed.
+    maker: ?agent_api.Provider = null,
+    code_buffer: [ways.max_code_len]u8 = undefined,
+    code_len: usize = 0,
 
     /// Spawn `argv` in `cwd` with nothing on its stdin (`startWith`).
     pub fn start(allocator: Allocator, argv: []const []const u8, cwd: []const u8, display: []const u8) Allocator.Error!*ConsoleProcess {
@@ -187,6 +200,7 @@ pub const ConsoleProcess = struct {
             .io = undefined,
             .command = try allocator.dupe(u8, display),
             .reader_exit_ms = options.reader_exit_ms,
+            .maker = options.maker,
         };
         self.threaded.allocator = allocator;
         blocking_io.inheritProcessEnviron(&self.threaded);
@@ -208,13 +222,13 @@ pub const ConsoleProcess = struct {
         const resolved = try allocator.dupe([]const u8, argv);
         defer allocator.free(resolved);
         resolved[0] = program;
-        var environ = try program_path.childEnviron(allocator);
+        var environ: ?std.process.Environ.Map = if (options.environ == null) try program_path.childEnviron(allocator) else null;
         defer if (environ) |*map| map.deinit();
 
         var child = child_run.start(self.io, .{
             .argv = resolved,
             .cwd = .{ .path = cwd },
-            .environ_map = if (environ) |*map| map else null,
+            .environ_map = options.environ orelse if (environ) |*map| map else null,
             .stdin = if (options.stdin == .pipe) .pipe else .ignore,
             .stdout = .pipe,
             .stderr = .pipe,
@@ -268,7 +282,7 @@ pub const ConsoleProcess = struct {
         const message = std.fmt.bufPrint(&buffer, fmt, args) catch "could not start the process";
         self.status = .failed_to_start;
         self.end_ms = nowMs(self.io);
-        self.pushLine(message);
+        _ = self.pushLine(message, 0, false);
     }
 
     /// Stop the process (if running) and free everything, including the
@@ -403,6 +417,19 @@ pub const ConsoleProcess = struct {
         return .{ .status = self.status, .exit_code = self.exit_code, .elapsed_ms = end - self.start_ms };
     }
 
+    /// Whether the command, or something it started, has the file at `path`, a real path,
+    /// open now. Needs `StartOptions.whole_tree`.
+    pub fn hasOpen(self: *ConsoleProcess, path: []const u8) bool {
+        const child = if (self.child) |*one| one else return false;
+        const tree = if (self.tree) |*one| one else return false;
+        return tree.hasOpen(self.io, child, path);
+    }
+
+    /// The number the system knows the command by, while it runs.
+    pub fn pid(self: *const ConsoleProcess) ?u32 {
+        return process_tree.pidOf(if (self.child) |*child| child else return null);
+    }
+
     /// The command shown in the card's header.
     pub fn commandText(self: *const ConsoleProcess) []const u8 {
         return self.command;
@@ -441,6 +468,14 @@ pub const ConsoleProcess = struct {
         };
     }
 
+    /// `sendLine`, and nothing after it: the child reads to the end of its input (an
+    /// API key).
+    pub fn sendLast(self: *ConsoleProcess, text: []const u8) SendError!void {
+        try self.sendLine(text);
+        self.accepts_input = false;
+        if (self.stdin_writer) |writer| writer.close();
+    }
+
     /// The first link the output printed, copied into `out` ("" until one
     /// has; cut to `out`'s length).
     pub fn linkText(self: *ConsoleProcess, out: []u8) []const u8 {
@@ -473,7 +508,27 @@ pub const ConsoleProcess = struct {
         const count = @min(piece.len, room);
         @memcpy(self.link_buffer[self.link_len..][0..count], piece[0..count]);
         self.link_len += count;
-        if (!self.link_continues) self.link_done = true;
+        if (self.link_continues) return;
+        self.link_done = if (self.maker) |provider| ways.isMakersLink(provider, self.link_buffer[0..self.link_len]) else true;
+        if (!self.link_done) self.link_len = 0;
+    }
+
+    /// The code a maker's page on another device asks for, copied into `out` ("" until it
+    /// was printed).
+    pub fn codeText(self: *ConsoleProcess, out: []u8) []const u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const length = @min(self.code_len, out.len);
+        @memcpy(out[0..length], self.code_buffer[0..length]);
+        return out[0..length];
+    }
+
+    /// Under `mutex`.
+    fn noteCode(self: *ConsoleProcess, text: []const u8) void {
+        if (self.maker == null or self.code_len > 0) return;
+        const code = ways.deviceCode(text) orelse return;
+        @memcpy(self.code_buffer[0..code.len], code);
+        self.code_len = code.len;
     }
 
     /// Read access to the output lines, oldest first. Holds the lock: read
@@ -552,7 +607,9 @@ pub const ConsoleProcess = struct {
         return .{ .spans = spans[0..kept], .skipped = first, .dropped = self.dropped };
     }
 
-    fn pushLine(self: *ConsoleProcess, text: []const u8) void {
+    /// `missing`: how much of a secret word the line before broke off in stands at the start
+    /// of this one, and the same for the next when this one is `cut` (`secret_words.hideCut`).
+    fn pushLine(self: *ConsoleProcess, text: []const u8, missing: usize, cut: bool) usize {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const slot = (self.head + self.count) % max_lines;
@@ -566,6 +623,10 @@ pub const ConsoleProcess = struct {
         const len = @min(text.len, max_line_len);
         @memcpy(line.text[0..len], text[0..len]);
         line.len = @intCast(len);
+        const rest = secret_words.hideRest(line.text[0..len], missing);
+        if (cut and rest == 0) return secret_words.hideCut(line.text[0..len]);
+        secret_words.hide(line.text[0..len]);
+        return rest;
     }
 
     // ─── Reader threads ─────────────────────────────────────────────────
@@ -580,6 +641,7 @@ pub const ConsoleProcess = struct {
         // writer with no limit, so a child that printed forever without a
         // newline grew the heap for as long as it ran.
         var line_bytes: [max_line_len]u8 = undefined;
+        var missing: usize = 0;
         while (true) {
             var line: std.Io.Writer = .fixed(&line_bytes);
             var cut = false;
@@ -601,9 +663,10 @@ pub const ConsoleProcess = struct {
             if (at_delimiter) reader.interface.toss(1);
             if (!cut and !at_delimiter and streamed == 0) break;
             const text = std.mem.trimEnd(u8, line.buffered(), "\r");
-            self.pushLine(text);
+            missing = self.pushLine(text, missing, cut);
             self.mutex.lockUncancelable(self.io);
             self.noteLink(text, cut);
+            self.noteCode(text);
             self.mutex.unlock(self.io);
         }
         self.mutex.lockUncancelable(self.io);
@@ -670,31 +733,13 @@ fn isLinkEnd(byte: u8) bool {
 
 // ─── One-shot background questions ──────────────────────────────────────────
 
-/// What a `Probe` was asked.
-pub const ProbeRequest = union(enum) {
-    /// Is `npm` on this machine's PATH? (`discover.hasNpmOn` — a stat per
-    /// directory per candidate name.)
-    npm,
-    /// Is this provider signed in? (`discover.checkSignedIn` — a child process
-    /// with a 20-second budget.)
-    sign_in: struct { provider: agent_api.Provider, executable: []const u8 },
-};
-
-/// What it answered.
-pub const ProbeAnswer = union(enum) {
-    npm: bool,
-    sign_in: discover.SignInStatus,
-};
-
 /// One blocking question, asked on its own thread.
 ///
-/// Both questions this runs used to be asked straight from the draw path: the
-/// npm scan from the Install button's own click handler, and the sign-in probe
-/// — `std.process.run` with a **20-second** timeout — from the followup that
-/// runs right after the conversation is drawn. Either could freeze the window
-/// mid-frame. The rule is the same one `ConsoleProcess` follows: the frame loop
-/// starts the work and polls for it (`poll`, once per frame in
-/// `ChatPane.pumpAgent`); the draw path never spawns a process.
+/// Whether a provider is signed in (`discover.checkSignedIn`) is a child process with a
+/// **20-second** timeout, which could freeze the window mid-frame. The rule is the same
+/// one `ConsoleProcess` follows: the frame loop starts the work and polls for it
+/// (`poll`, once per frame in `ChatPane.pumpAgent`); the draw path never spawns a
+/// process.
 ///
 /// Same shape as `ConsoleProcess`: heap-allocated (`start`/`destroy`, the
 /// thread keeps this address), its own `std.Io.Threaded` because the process-
@@ -705,39 +750,41 @@ pub const Probe = struct {
     io: std.Io,
     mutex: std.Io.Mutex = .init,
     thread: ?std.Thread = null,
-    request: ProbeRequest,
-    /// Owned copy of `request.sign_in.executable` (the caller's discovery list
-    /// can be rebuilt while this runs).
+    provider: agent_api.Provider,
+    /// Owned copy (the caller's discovery list can be rebuilt while this runs).
     executable: []u8 = &.{},
-    answer: ?ProbeAnswer = null,
+    /// Whose account is asked about, held while this runs.
+    set_up: ?*launch.SetUp = null,
+    answer: ?discover.SignInStatus = null,
 
-    /// Ask `request` on a new thread. `OutOfMemory` or a thread that cannot be
+    /// Ask whether `provider`'s `executable` is signed in for the account of `set_up`
+    /// (null: the agent as it is found), on a new thread.
+    /// `OutOfMemory` or a thread that cannot be
     /// spawned is reported as `error.SpawnFailed`, so a caller can say so
     /// rather than silently never getting an answer.
-    pub fn start(allocator: Allocator, request: ProbeRequest) error{ OutOfMemory, SpawnFailed }!*Probe {
+    pub fn start(allocator: Allocator, provider: agent_api.Provider, executable: []const u8, set_up: ?*launch.SetUp) error{ OutOfMemory, SpawnFailed }!*Probe {
         const self = try allocator.create(Probe);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
             .threaded = .init_single_threaded,
             .io = undefined,
-            .request = request,
+            .provider = provider,
+            .set_up = set_up,
         };
         self.threaded.allocator = allocator;
         blocking_io.inheritProcessEnviron(&self.threaded);
         self.io = self.threaded.io();
-        switch (request) {
-            .npm => {},
-            .sign_in => |ask| self.executable = try allocator.dupe(u8, ask.executable),
-        }
+        self.executable = try allocator.dupe(u8, executable);
         errdefer allocator.free(self.executable);
         self.thread = std.Thread.spawn(.{}, run, .{self}) catch return error.SpawnFailed;
+        if (set_up) |one| _ = one.retain();
         return self;
     }
 
     /// The answer, or null while the probe is still running. Cheap enough to
     /// call every frame.
-    pub fn poll(self: *Probe) ?ProbeAnswer {
+    pub fn poll(self: *Probe) ?discover.SignInStatus {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         return self.answer;
@@ -754,17 +801,12 @@ pub const Probe = struct {
         }
         self.threaded.deinit();
         if (self.executable.len > 0) self.allocator.free(self.executable);
+        if (self.set_up) |one| one.release();
         self.allocator.destroy(self);
     }
 
     fn run(self: *Probe) void {
-        const answer: ProbeAnswer = switch (self.request) {
-            .npm => .{ .npm = discover.hasNpmOn(self.allocator, self.io) catch |err| blk: {
-                log.warn("npm check failed: {s}", .{@errorName(err)});
-                break :blk false;
-            } },
-            .sign_in => |ask| .{ .sign_in = discover.checkSignedIn(self.allocator, self.io, self.executable, ask.provider) },
-        };
+        const answer = discover.checkSignedIn(self.allocator, self.io, self.executable, self.provider, self.set_up);
         self.mutex.lockUncancelable(self.io);
         self.answer = answer;
         self.mutex.unlock(self.io);
@@ -772,5 +814,5 @@ pub const Probe = struct {
 };
 
 test {
-    _ = @import("console_card_tests.zig");
+    _ = @import("console_process_tests.zig");
 }

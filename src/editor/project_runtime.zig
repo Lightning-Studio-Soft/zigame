@@ -178,11 +178,13 @@ pub const ProjectRuntime = struct {
         // …and holds its controllers: a local match begins on the join screen.
         session.local_people = true;
 
-        // The agent host (discovery only; spawned once the MCP server is up).
+        // The agent host (not looked for yet: the setup card does that beside the
+        // window, and starts it once the MCP server is up).
         // Its `approve` bridge must exist before the server starts.
         const agent: ?*AgentSession = if (options.demo) null else AgentSession.create(allocator, &session.project, .{
             .max_turns = options.agent_max_turns,
             .skip_permissions = options.skip_permissions,
+            .look_first = options.say != null or options.turbo != null,
             .provider = if (options.agent) |name| std.meta.stringToEnum(agent_api.Provider, name) else null,
         }) catch |err| blk: {
             log.err("agent session not created: {s}", .{@errorName(err)});

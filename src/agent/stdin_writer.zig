@@ -17,7 +17,7 @@
 //! Every host that writes a child's stdin goes through it: the agent
 //! adapters (`claude.zig`, `codex.zig`, `gemini.zig`), the lane workers
 //! (`lanes/workers.zig`) and the chat's console cards
-//! (`editor/console_card.zig`).
+//! (`console_process.zig`).
 const std = @import("std");
 const builtin = @import("builtin");
 const log = @import("../util/log.zig").scoped(.agent);

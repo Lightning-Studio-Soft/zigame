@@ -31,9 +31,68 @@ pub fn gitExecutable(io: std.Io) error{ FileNotFound, OutOfMemory }![]const u8 {
     git_path_mutex.lockUncancelable(io);
     defer git_path_mutex.unlock(io);
     if (git_path) |known| return known;
-    const found = (try program_path.find(std.heap.page_allocator, io, "git")) orelse return error.FileNotFound;
+    const found = try locate(std.heap.page_allocator, io, .{}) orelse return error.FileNotFound;
     git_path = found;
     return found;
+}
+
+/// Where `locate` looks. Null fields are the process's own.
+pub const Where = struct {
+    /// `PATH`.
+    path: ?[]const u8 = null,
+    /// `ProgramFiles` and `LOCALAPPDATA` (Windows).
+    program_files: ?[]const u8 = null,
+    local_app_data: ?[]const u8 = null,
+    /// Where a test keeps a Mac's folders.
+    root: []const u8 = "",
+};
+
+/// **The Git that can be used here**, owned by the caller: the one on `PATH`, or on
+/// Windows the one in its installer's folder (an editor that was open while Git was
+/// installed keeps the `PATH` it was started with). Null without one, and for a Mac's
+/// stand-in: running that opens a window of Apple's that nobody asked for.
+pub fn locate(allocator: std.mem.Allocator, io: std.Io, where: Where) error{OutOfMemory}!?[]u8 {
+    const on_path = if (where.path) |path| try program_path.findIn(allocator, io, "git", path, null) else try program_path.find(allocator, io, "git");
+    if (on_path) |path| {
+        if (builtin.os.tag != .macos or try worksOnMac(allocator, io, path, where.root)) return path;
+        allocator.free(path);
+        return null;
+    }
+    if (builtin.os.tag != .windows) return null;
+    var environ = program_path.readEnviron(allocator) catch return error.OutOfMemory;
+    defer environ.deinit();
+    for ([_]?[]const u8{ where.program_files orelse environ.get("ProgramFiles"), where.local_app_data orelse environ.get("LOCALAPPDATA") }, [_][]const u8{ "Git\\cmd\\git.exe", "Programs\\Git\\cmd\\git.exe" }) |folder, below| {
+        const path = try std.fs.path.join(allocator, &.{ folder orelse continue, below });
+        if (isFile(io, path)) return path;
+        allocator.free(path);
+    }
+    return null;
+}
+
+/// Where a Mac has the git that its /usr/bin/git only stands in for: with Apple's
+/// developer tools, wherever those are.
+const mac_git = [_][]const u8{
+    "/Library/Developer/CommandLineTools/usr/bin/git",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+    "/var/db/xcode_select_link/usr/bin/git",
+};
+
+/// Whether the git at `path` is one. Every Mac has a /usr/bin/git: without the
+/// developer tools it only opens a window that asks to install them, so it is never
+/// started to find out. `root` is where a test keeps the Mac's folders.
+pub fn worksOnMac(allocator: std.mem.Allocator, io: std.Io, path: []const u8, root: []const u8) error{OutOfMemory}!bool {
+    if (!std.mem.startsWith(u8, path, root) or !std.mem.eql(u8, path[root.len..], "/usr/bin/git")) return true;
+    for (mac_git) |place| {
+        const real = try std.mem.concat(allocator, u8, &.{ root, place });
+        defer allocator.free(real);
+        if (isFile(io, real)) return true;
+    }
+    return false;
+}
+
+fn isFile(io: std.Io, path: []const u8) bool {
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+    return stat.kind != .directory;
 }
 
 /// The most a `git` call may print. A scene may be 64 MiB
