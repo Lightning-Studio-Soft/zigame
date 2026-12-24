@@ -17,6 +17,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
+const ds = @import("dvui_ds");
 const agent_mod = @import("../agent/agent.zig");
 const stream = agent_mod.stream;
 const session_mod = @import("agent_session.zig");
@@ -28,6 +29,7 @@ const permissions = @import("../project/permissions.zig");
 const chat_pane = @import("chat_pane.zig");
 const picker = @import("chat_model_picker.zig");
 const chat_composer = @import("chat_composer.zig");
+const prompt_chips = @import("prompt_chips.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
@@ -369,10 +371,18 @@ test "the agent picker lists the CLI's models and efforts, takes picks by real c
         try expect(fixture.pane.picker.open);
         try fixture.expectLintClean(&harness, "picker");
         if (scale == 1.75) {
-            // Twelve frames: the card's 100 ms fade-in is long over, and the
-            // caret is still in its first 500 ms on (24 caught it off).
-            try fixture.settle(&harness, 12);
-            try @import("input_sheet_tests.zig").blessTagged(&harness, fixture, "agent_picker@1.75", picker.tag, 4, &.{ "chat_model_picker.zig", "agent_picker.zig", "popover.zig" }, 0);
+            // Six frames: the card's 100 ms fade-in is over, and the caret stays in
+            // its first 500 ms on for both pictures.
+            try fixture.settle(&harness, 6);
+            // The same picture whatever the chat behind it shows.
+            for ([_]bool{ true, false }) |has_prompts| {
+                if (!has_prompts) {
+                    fixture.pane.example_prompts = .{};
+                    try fixture.settle(&harness, 2);
+                }
+                try expectEqual(has_prompts, try fixture.tagged(&harness, prompt_chips.chip_tags[0]));
+                try @import("input_sheet_tests.zig").blessPopover(&harness, fixture, "agent_picker@1.75", picker.tag, ds.tokens.current.radius_lg, &.{ "chat_model_picker.zig", "agent_picker.zig", "popover.zig" });
+            }
         }
 
         // Pick the third row: Default, fable, OPUS, …

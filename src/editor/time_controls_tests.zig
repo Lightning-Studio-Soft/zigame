@@ -10,6 +10,7 @@
 //! the steps per frame here exactly as it is live.
 const std = @import("std");
 const dvui = @import("dvui");
+const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const ops = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
@@ -251,7 +252,7 @@ test "the Speed menu's 0.25x runs a quarter of the frames, the chords walk the s
         if (scale == 1.75) {
             // …and looks the way it was reviewed (`tests/ui/time_menu@1.75.png`).
             try shell.settle(24);
-            try fixtures.blessTagged(opened.harness, shell, "time_menu@1.75", preview_pane.time_menu_tag, 8, &preview_pane.source_files, 0);
+            try fixtures.blessPopover(opened.harness, shell, "time_menu@1.75", preview_pane.time_menu_tag, ds.tokens.current.radius_md, &preview_pane.source_files);
         }
 
         // 0.25x: sixty frames of wall time are fifteen of game.

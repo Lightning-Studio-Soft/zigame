@@ -1684,6 +1684,7 @@ pub const ChatPane = struct {
     pub const drawFirstRun = chat_setup.drawFirstRun;
     pub const setupCardShown = chat_setup.setupCardShown;
     pub const setupNeeded = chat_setup.setupNeeded;
+    pub const promptsCome = chat_setup.promptsCome;
     pub const mayAnswer = chat_setup.mayAnswer;
     pub const useAgent = chat_setup.useAgent;
     pub const restartAgent = chat_setup.restartAgent;

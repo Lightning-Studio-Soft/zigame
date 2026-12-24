@@ -186,6 +186,11 @@ pub const AgentCard = struct {
     bring_into_view: bool = false,
     /// How tall it was when it was drawn last.
     height: f32 = 0,
+    /// Since when an empty chat waits with its prompts for the first look (`ChatPane.promptsCome`).
+    waits_since: ?f64 = null,
+    /// The prompts came before it was known who is ready: the line over them stays as tall
+    /// as any answer, so that they stay where they are (`drawReady`).
+    line_holds: bool = false,
     code: [1024]u8 = @splat(0),
     key: [4096]u8 = @splat(0),
     /// Where the clicks go in a test: its own folders, its stand-in installer.
@@ -1170,28 +1175,63 @@ pub fn goTo(pane: *ChatPane, text: []const u8, copy: bool) void {
     if (!copy) pane.convo.appendSystem("No browser opened from here. The address is on the clipboard: paste it into one.") catch {};
 }
 
+/// Said while zigame looks at the computer, in the place of who is ready.
+pub const looking_words = "Looking for your coding agent…";
+
 /// **The quiet line over an empty chat**: the agent that is used, and the other one
 /// that works as well, a click away. Answers that click. To a `newcomer` it also says
 /// what a request uses: true of a plan, a key that pays by use and a company's gateway.
-pub fn drawReady(card: *const AgentCard, agent: *const AgentSession, newcomer: bool) ?Provider {
-    if (!agent.available()) return null;
+/// While zigame looks for them it says that, in the same place and as tall as any answer
+/// from the first frame. The row stays so tall if it `has_prompts` under it by then.
+pub fn drawReady(card: *AgentCard, agent: *const AgentSession, newcomer: bool, has_prompts: bool) ?Provider {
+    if (!agent.looking and !agent.available()) return null;
+    if (agent.looking and has_prompts) card.line_holds = true;
     const theme = ds.tokens.current;
-    const other = otherThatWorks(card, agent.provider);
-    var buffer: [192]u8 = undefined;
-    var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .tag = ready_tag });
+    const other = if (agent.looking) null else otherThatWorks(card, agent.provider);
+    const tallest = if (agent.looking or card.line_holds) tallestLine(newcomer) else 0;
+    var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = layout.snapUp(@max(layout.control_height, tallest)) }, .tag = ready_tag });
     defer row.deinit();
     {
         var cell = if (other == null) dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 }) else wordsBeside(@src(), use_other_tag);
         defer cell.deinit();
-        say(@src(), if (newcomer and setup.tellsItsSignIn(agent.provider))
-            std.fmt.bufPrint(&buffer, "{s} is ready. Each request uses the account you have for it: a part of its plan, or money if you pay by use.", .{setup_offers.of(agent.provider).name}) catch ""
-        else
-            setup.readyWords(&buffer, agent.provider), .weak);
+        // The answer begins on the line on which it said that zigame looks.
+        var place = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = tallest } });
+        defer place.deinit();
+        var buffer: [192]u8 = undefined;
+        say(@src(), if (agent.looking) looking_words else readyLine(&buffer, agent.provider, newcomer), .weak);
     }
     const there = other orelse return null;
     var label: [96]u8 = undefined;
-    if (layout.button(@src(), std.fmt.bufPrint(&label, "Use {s}", .{setup_offers.of(there).name}) catch "", .ghost).gravityY(0.5).tag(use_other_tag).draw()) return there;
+    if (layout.button(@src(), useWords(&label, there), .ghost).gravityY(0.5).tag(use_other_tag).draw()) return there;
     return null;
+}
+
+fn readyLine(buffer: *[192]u8, provider: Provider, newcomer: bool) []const u8 {
+    if (!newcomer or !setup.tellsItsSignIn(provider)) return setup.readyWords(buffer, provider);
+    return std.fmt.bufPrint(buffer, "{s} is ready. Each request uses the account you have for it: a part of its plan, or money if you pay by use.", .{setup_offers.of(provider).name}) catch "";
+}
+
+fn useWords(buffer: *[96]u8, provider: Provider) []const u8 {
+    return std.fmt.bufPrint(buffer, "Use {s}", .{setup_offers.of(provider).name}) catch "";
+}
+
+/// How tall the line is with the longest that it can say, beside the widest button.
+fn tallestLine(newcomer: bool) f32 {
+    const theme = ds.tokens.current;
+    var button: f32 = 0;
+    for (agent_api.offered_providers) |provider| {
+        var label: [96]u8 = undefined;
+        button = @max(button, ds.fontBold(theme.font_size_sm).textSize(useWords(&label, provider)).w);
+    }
+    // The button's own insets and its border.
+    const taken = theme.space_sm + button + 2 * (theme.space_md + theme.border_width);
+    const room = dvui.parentGet().data().contentRect().w - taken;
+    var tallest: f32 = 0;
+    for (agent_api.offered_providers) |provider| {
+        var buffer: [192]u8 = undefined;
+        tallest = @max(tallest, theme_dvui.wordsHeight(readyLine(&buffer, provider, newcomer), ds.font(theme.font_size_md), room));
+    }
+    return tallest;
 }
 
 /// Of the other agents that work, the one used last.

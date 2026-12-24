@@ -2333,6 +2333,10 @@ the gap under the last card reads as a gap, in the surface's own colours.
 own rect** (an uncropped "chat" fixture would fail whenever the preview changed and say
 nothing about the chat). They are compared and recorded as every picture is ("Pictures" below).
 
+**A popover's or a menu's picture is that surface alone** (`blessPopover`: the agent picker,
+the bug menu, the Speed menu), without a margin and with its round corners cleared. Beside
+it is the pane it hangs over, and a chat that stands a line higher is no other picker.
+
 Three things make them reproducible, and all three were paid for:
 
 - **The harness clock is synthetic** (`Harness.fixed_clock`): dvui's own animations run on
