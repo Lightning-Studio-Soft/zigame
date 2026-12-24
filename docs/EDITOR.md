@@ -203,10 +203,10 @@ Any other agent that speaks MCP is not in the chat; it can work on a project thr
 
 ### Setting up an agent
 
-An agent that is on your computer and works is simply used: the chat says *Claude Code is ready*, and the
-first time also that each request uses the account you have for it: a part of its plan, or money if you
-pay by use. Where two work, zigame begins with the one you used last, and a button beside that line
-changes to the other.
+An agent that is on your computer and works is simply used: the chat says that it looks for one, and then
+in the same place *Claude Code is ready*. The first time it also says that each request uses the account
+you have for it: a part of its plan, or money if you pay by use. Where two work, zigame begins with the
+one you used last, and a button beside that line changes to the other.
 
 With none, a card in the chat asks which account you have: Claude, ChatGPT, Google or none of these. It
 then recommends one agent, with what its maker charges and the day that was looked up. From there it is

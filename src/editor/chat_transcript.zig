@@ -106,14 +106,15 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         // (Not under the trust card: nothing can be sent until it is answered.
         // Nor while an agent is still to be set up: there is nobody to send them to.)
         if (self.trust_prompt == null and !self.setupNeeded() and prompt_chips.shouldShow(self.hasUserMessage(), self.composerIsEmpty())) {
+            const has_prompts = self.promptsCome(ctx.now);
             // (Under the setup card the card alone says who is ready, and has the button.)
             const newcomer = if (self.settings_store) |store| !store.current.tour_done else false;
-            if (self.mode == .live and !self.setupCardShown()) if (agent_card.drawReady(&self.agent_card, self.mode.live, newcomer)) |other| self.queue(.{ .switch_provider = other });
-            switch (prompt_chips.draw(&self.example_prompts)) {
+            if (self.mode == .live and !self.setupCardShown()) if (agent_card.drawReady(&self.agent_card, self.mode.live, newcomer, has_prompts)) |other| self.queue(.{ .switch_provider = other });
+            if (has_prompts) switch (prompt_chips.draw(&self.example_prompts)) {
                 .none => {},
                 .prompt => |index| self.fillComposer(self.example_prompts.get(index)),
                 .features => self.sheet_request = .{ .which = .features },
-            }
+            };
         }
     }
     const padding = ds.paddingEach(if (above_drawn) theme.space_sm else 0, theme.space_md, theme.space_md, theme.space_md);

@@ -131,6 +131,23 @@ pub fn words(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Op
     _ = wordsAt(src, text, options);
 }
 
+/// How tall `words` sets `text` in `font`, without a padding, in a column `width` wide.
+pub fn wordsHeight(text: []const u8, font: dvui.Font, width: f32) f32 {
+    const space = font.textSize(" ").w;
+    var lines: f32 = 1;
+    var taken: f32 = 0;
+    var each = std.mem.tokenizeScalar(u8, text, ' ');
+    while (each.next()) |word| {
+        const wide = font.textSize(word).w;
+        if (taken > 0 and taken + space + wide > width) {
+            lines += 1;
+            taken = wide;
+        } else taken += wide + if (taken > 0) space else 0;
+    }
+    // dvui leaves the room between two lines out under the last one.
+    return (lines - 1) * font.lineHeight() + font.textHeight();
+}
+
 /// **The last line of a list that shows only its first rows**: how many it
 /// leaves out, and the way to them. `format` takes that count.
 pub fn leftOut(src: std.builtin.SourceLocation, comptime format: []const u8, count: usize) void {

@@ -60,6 +60,27 @@ pub fn setupNeeded(self: *const ChatPane) bool {
     return wantsCard(self, agent) and (self.auth_error or !self.agent_card.isBeside(agent));
 }
 
+/// How long an empty chat waits with its prompts for the first look at this computer, in
+/// seconds. Most are over by then; a program that hangs holds one up for much longer.
+pub const prompts_wait = 1.5;
+
+/// Whether an empty chat has its prompts by now. They come with the answer to the first
+/// look, for where there is no agent the setup card takes their place; and after
+/// `prompts_wait` without one. `now` is the frame's (`Context.now`).
+pub fn promptsCome(self: *ChatPane, now: f64) bool {
+    const agent = switch (self.mode) {
+        .live => |agent| agent,
+        .demo => return true,
+    };
+    const card = &self.agent_card;
+    if (!agent.looking or card.computer != null) return true;
+    const since = card.waits_since orelse now;
+    card.waits_since = since;
+    if (now - since >= prompts_wait) return true;
+    dvui.refresh(null, @src(), null);
+    return false;
+}
+
 /// Whether the agent may well answer although the setup card asks for its sign-in
 /// (`AgentCard.mayAnswer`): the chat box is as always then.
 pub fn mayAnswer(self: *const ChatPane) bool {

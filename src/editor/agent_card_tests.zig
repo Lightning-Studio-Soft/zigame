@@ -14,10 +14,12 @@ const sign_in_ways = @import("sign_in_ways.zig");
 const agent_mod = @import("../agent/agent.zig");
 const chat_composer = @import("chat_composer.zig");
 const chat_pane = @import("chat_pane.zig");
+const chat_setup = @import("chat_setup.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const ops = @import("../ops/ops.zig");
 const program_path = @import("../util/program_path.zig");
+const prompt_chips = @import("prompt_chips.zig");
 const session_mod = @import("agent_session.zig");
 const settings_mod = @import("settings.zig");
 const setup_offers = @import("../agent/setup_offers.zig");
@@ -70,6 +72,8 @@ pub const Fixture = struct {
     ring: bool = false,
     /// Where this person's accounts are kept.
     place: ?agent_mod.accounts.Place = null,
+    /// Off, the chat stands as it does while the first look at the computer is under way.
+    looks: bool = true,
 
     /// Takes `computer`. Heap-allocated: the pane keeps pointers into it.
     fn create(computer: StandIn, chosen: ?Provider) !*Fixture {
@@ -129,7 +133,7 @@ pub const Fixture = struct {
     }
 
     pub fn draw(self: *Fixture) void {
-        self.pane.pumpAgent();
+        if (self.looks) self.pane.pumpAgent();
         self.pane.draw(&self.ctx);
         if (self.ring) keyboard_focus.drawRing();
     }
@@ -247,6 +251,34 @@ pub const Fixture = struct {
         return dvui.tagGet(tag) != null;
     }
 
+    /// Where the tagged widget stood on the last frame, in physical pixels; null where there
+    /// is none.
+    fn placeOf(self: *Fixture, harness: *Harness, tag: []const u8) !?Place {
+        try harness.open();
+        defer harness.close() catch {};
+        defer self.draw();
+        const found = dvui.tagGet(tag) orelse return null;
+        return .{ .top = found.rect.y, .height = found.rect.h };
+    }
+
+    const Place = struct { top: f32, height: f32 };
+
+    /// Let the look at the computer run until its answer is on screen. The prompts stand
+    /// where they stood before, if they did, on every frame that has them.
+    fn answered(self: *Fixture, harness: *Harness, over: Wanted) !void {
+        const before = try self.placeOf(harness, prompt_chips.group_tag);
+        self.looks = true;
+        var patience: Patience = .start(io, "the first look at the computer");
+        while (!self.has(over)) {
+            if (before) |place| if (try self.placeOf(harness, prompt_chips.group_tag)) |now| try expectEqual(place, now);
+            // They come with the answer, and with a setup card not for one frame.
+            if (before == null) try expect(!try self.drawn(harness, prompt_chips.group_tag) or (over == .answers and !self.agent.looking));
+            _ = patience.due();
+            try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+        }
+        try harness.settle(self, 4);
+    }
+
     /// Type into the tagged field, then Enter.
     pub fn typeInto(self: *Fixture, harness: *Harness, tag: []const u8, text: []const u8) !void {
         try self.press(harness, tag);
@@ -288,6 +320,15 @@ pub const Fixture = struct {
         defer lint.dump.deinit();
         for (lint.dump.frame.widgets) |widget| if (std.mem.find(u8, widget.text, needle) != null) return true;
         return false;
+    }
+
+    /// Where the text with `needle` in it begins, in physical pixels.
+    fn topOfWords(self: *Fixture, harness: *Harness, needle: []const u8) !f32 {
+        var lint = try harness.lintUi(self, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        for (lint.dump.frame.widgets) |widget| if (std.mem.find(u8, widget.text, needle) != null) return widget.physical.y;
+        return error.NotSaid;
     }
 
     /// How many texts of the pane have `needle` in them.
@@ -448,6 +489,109 @@ test "agent card: one that works is simply used, and of two the one used last, w
         try expectEqual(.claude, fixture.agent.provider);
         try fixture.expectSays(&harness, &.{"Claude Code is ready."});
     }
+}
+
+test "agent card: an empty chat says from its first frame that zigame looks, and who is ready in the same place" {
+    const Case = struct { width: f32, scale: f32, newcomer: bool, agents: usize };
+    for ([_]Case{
+        .{ .width = column_width, .scale = 1.75, .newcomer = false, .agents = 2 },
+        .{ .width = column_width, .scale = 1, .newcomer = false, .agents = 1 },
+        // The longest answer, in the usual width and in the least, beside a button and without.
+        .{ .width = column_width, .scale = 1.75, .newcomer = true, .agents = 2 },
+        .{ .width = column_width, .scale = 1, .newcomer = true, .agents = 1 },
+        .{ .width = Shell.chat_min_width, .scale = 1.75, .newcomer = true, .agents = 2 },
+        .{ .width = Shell.chat_min_width, .scale = 1, .newcomer = true, .agents = 1 },
+    }) |case| for ([_]bool{ false, true }) |is_late| {
+        errdefer std.debug.print("{any}, late: {}\n", .{ case, is_late });
+        var harness = try openWide(case.width, column_height, case.scale);
+        defer harness.deinit();
+        harness.drawn = false;
+        const fixture = try Fixture.create(try .init(), null);
+        defer fixture.destroy();
+        fixture.settings.current.tour_done = !case.newcomer;
+        fixture.pane.settings_store = &fixture.settings;
+        for (offered[0..case.agents]) |one| try fixture.computer.put(one.provider, .{ .version = one.version });
+
+        // The look is under way: the line is there at once, and the prompts are not.
+        fixture.looks = false;
+        try harness.settle(fixture, 1);
+        try fixture.expectSays(&harness, &.{agent_card.looking_words});
+        try harness.settle(fixture, 3);
+        const line = (try fixture.placeOf(&harness, agent_card.ready_tag)) orelse return error.NoLine;
+        try expect(!try fixture.drawn(&harness, prompt_chips.group_tag));
+        fixture.ctx.now += chat_setup.prompts_wait - 0.1;
+        try harness.settle(fixture, 4);
+        try expect(!try fixture.drawn(&harness, prompt_chips.group_tag));
+
+        // It hangs: they come without it.
+        if (is_late) {
+            fixture.ctx.now += 0.2;
+            try harness.settle(fixture, 4);
+            try expect(try fixture.drawn(&harness, prompt_chips.group_tag));
+            try fixture.expectSays(&harness, &.{agent_card.looking_words});
+            try fixture.expectClean(&harness);
+        }
+        try expect(fixture.agent.looking);
+        try expectEqual(line, try fixture.placeOf(&harness, agent_card.ready_tag));
+        const words = try fixture.topOfWords(&harness, agent_card.looking_words);
+
+        try fixture.answered(&harness, .answers);
+        try fixture.expectSays(&harness, &.{ "Claude Code is ready.", if (case.agents > 1) "Use Codex" else "Ask anything" });
+        try expect(!try fixture.says(&harness, agent_card.looking_words));
+        try expect(try fixture.drawn(&harness, prompt_chips.group_tag));
+        try fixture.expectClean(&harness);
+        const after = (try fixture.placeOf(&harness, agent_card.ready_tag)) orelse return error.NoLine;
+        try std.testing.expectApproxEqAbs(words, try fixture.topOfWords(&harness, "Claude Code is ready."), 1);
+        // (In the least width a short answer leaves lines over: with nothing under it yet, they go.)
+        if (is_late or case.width == column_width) try expectEqual(line, after) else try expectEqual(line.top, after.top);
+    };
+}
+
+test "agent card: where there is no agent the setup card comes without a flash of prompts, and takes their place when it is late" {
+    for ([_]bool{ false, true }) |is_late| {
+        errdefer std.debug.print("late: {}\n", .{is_late});
+        var harness = try openHarness(1.75);
+        defer harness.deinit();
+        harness.drawn = false;
+        const fixture = try Fixture.create(try .init(), null);
+        defer fixture.destroy();
+        fixture.looks = false;
+        try harness.settle(fixture, 4);
+        try expect(try fixture.drawn(&harness, agent_card.ready_tag));
+        if (is_late) fixture.ctx.now += 2;
+        try harness.settle(fixture, 4);
+        try expectEqual(is_late, try fixture.drawn(&harness, prompt_chips.group_tag));
+        try fixture.answered(&harness, .{ .stage = .choose });
+        for ([_][]const u8{ prompt_chips.group_tag, agent_card.ready_tag }) |tag| try expect(!try fixture.drawn(&harness, tag));
+        try expect(try fixture.drawn(&harness, agent_card.card_tag));
+    }
+}
+
+test "agent card: while zigame looks it is said once, and what is written meanwhile is kept" {
+    var harness = try openHarness(1);
+    defer harness.deinit();
+    harness.drawn = false;
+    const fixture = try Fixture.create(try .init(), null);
+    defer fixture.destroy();
+    fixture.looks = false;
+    try harness.settle(fixture, 4);
+    // Over an empty chat the line says it, and the box invites as ever, without a model.
+    try expectEqual(1, try fixture.timesSaid(&harness, agent_card.looking_words));
+    try fixture.expectSays(&harness, &.{"Ask anything"});
+    try expect(!try fixture.drawn(&harness, chat_pane.model_pill_tag));
+    const words = "Make a red ball bounce";
+    try fixture.typeInto(&harness, chat_pane.composer_tag, words);
+    try fixture.expectSays(&harness, &.{ chat_composer.still_looking, words });
+    try expect(!fixture.pane.hasUserMessage());
+
+    // In a chat with a talk in it there is no such line: the box says it.
+    const talk = try Fixture.create(try .init(), null);
+    defer talk.destroy();
+    talk.looks = false;
+    try talk.pane.convo.appendUser(words);
+    try harness.settle(talk, 4);
+    try expect(!try talk.drawn(&harness, agent_card.ready_tag));
+    try expectEqual(1, try talk.timesSaid(&harness, agent_card.looking_words));
 }
 
 // ─── Every state has a next step ─────────────────────────────────────────────

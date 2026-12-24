@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const agent_card = @import("agent_card.zig");
+const prompt_chips = @import("prompt_chips.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
@@ -283,7 +284,8 @@ fn missingAgent(self: *ChatPane) ?agent_card.InTheBox {
         .demo => return null,
     };
     if (self.trust_prompt != null) return null;
-    if (agent.looking) return .{ .words = "Looking for your coding agent…" };
+    // Over an empty chat a line says it already (`agent_card.drawReady`).
+    if (agent.looking) return .{ .words = if (prompt_chips.shouldShow(self.hasUserMessage(), self.composerIsEmpty())) null else agent_card.looking_words };
     return if (self.setupNeeded()) self.agent_card.inTheBox(agent, self.mayAnswer()) else null;
 }
 

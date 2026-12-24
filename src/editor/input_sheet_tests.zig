@@ -607,6 +607,40 @@ pub fn blessTagged(
     own_files: []const []const u8,
     allowed: usize,
 ) !void {
+    return bless(harness, body, key, tag, .{ .margin = margin }, own_files, allowed);
+}
+
+/// **The same of a popover or a menu, alone.** It hangs over a pane, so what is beside
+/// it, and outside its round corners, is that pane: a line more in the chat is no other
+/// picker. `radius` is its corners', in logical pixels.
+pub fn blessPopover(
+    harness: *Harness,
+    body: anytype,
+    key: []const u8,
+    tag: []const u8,
+    radius: f32,
+    own_files: []const []const u8,
+) !void {
+    return bless(harness, body, key, tag, .{ .none = radius }, own_files, 0);
+}
+
+/// What a picture shows of what is around its surface.
+const Around = union(enum) {
+    /// This many logical pixels.
+    margin: f32,
+    /// Nothing, not even at its corners, which have this radius in logical pixels.
+    none: f32,
+};
+
+fn bless(
+    harness: *Harness,
+    body: anytype,
+    key: []const u8,
+    tag: []const u8,
+    around: Around,
+    own_files: []const []const u8,
+    allowed: usize,
+) !void {
     // With a real clock a fade or a caret's blink is wherever a busier
     // machine's frames left it (docs/TESTING.md → "The fixtures").
     if (!harness.fixed_clock) {
@@ -657,7 +691,10 @@ pub fn blessTagged(
     if (cut_words != 0) return error.WordsCut;
     const full = try harness.readback(allocator);
     defer allocator.free(full);
-    const pad = margin * harness.scale;
+    const pad = switch (around) {
+        .margin => |margin| margin * harness.scale,
+        .none => 0,
+    };
     var image = try cropShot(full, harness.width, harness.height, .{
         .x = found.rect.x - pad,
         .y = found.rect.y - pad,
@@ -665,8 +702,30 @@ pub fn blessTagged(
         .h = found.rect.h + 2 * pad,
     });
     defer image.deinit(allocator);
+    switch (around) {
+        .margin => {},
+        .none => |radius| clearCorners(image, radius * harness.scale),
+    }
 
     try reference_picture.expect(.ui, key, image.picture());
+}
+
+/// How far inside a round corner what is behind still shows, in physical pixels: the
+/// border and the fill under it both end softly there.
+const soft_rim: f32 = 4;
+
+/// Paint what is outside the round corners black, their rim with it. `radius` in physical
+/// pixels.
+fn clearCorners(image: ui_dump.Shot, radius: f32) void {
+    const side: u32 = @min(@as(u32, @intFromFloat(@ceil(radius))), @min(image.width, image.height) / 2);
+    for (0..side) |down| for (0..side) |across| {
+        const x = radius - (@as(f32, @floatFromInt(across)) + 0.5);
+        const y = radius - (@as(f32, @floatFromInt(down)) + 0.5);
+        if (@sqrt(x * x + y * y) <= radius - soft_rim) continue;
+        for ([_]usize{ down, image.height - 1 - down }) |row| for ([_]usize{ across, image.width - 1 - across }) |column| {
+            image.pixels[(row * image.width + column) * 4 ..][0..4].* = .{ 0, 0, 0, 255 };
+        };
+    };
 }
 
 /// Whether a widget's physical rect lies within a tagged surface's (half a

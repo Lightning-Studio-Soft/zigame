@@ -12,6 +12,7 @@
 //! 4. a narrow bar folds the chip into `⋯`, whose menu still opens it.
 const std = @import("std");
 const dvui = @import("dvui");
+const ds = @import("dvui_ds");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const preview_pane = @import("preview_pane.zig");
@@ -131,7 +132,7 @@ test "the bug chip opens the debug-draw menu, a row switches its layer, Esc clos
         // The menu as pixels, recorded with `ZIGAME_UI_FIXTURES=write`.
         if (scale == 1.75) {
             try run.settle(ui_dump.Run.settle_frames);
-            try @import("input_sheet_tests.zig").blessTagged(&run.harness, run.scene, "debug_menu@1.75", debug_menu.menu_tag, 8, &.{ "debug_menu.zig", "preview_pane.zig" }, 0);
+            try @import("input_sheet_tests.zig").blessPopover(&run.harness, run.scene, "debug_menu@1.75", debug_menu.menu_tag, ds.tokens.current.radius_md, &.{ "debug_menu.zig", "preview_pane.zig" });
         }
         // …and it clears the drawer-free area it hangs in (inside the picture).
         const menu = try taggedRect(&run.harness, debug_menu.menu_tag);
