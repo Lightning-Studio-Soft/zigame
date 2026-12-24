@@ -1,5 +1,5 @@
-//! **`zigame agent-setup [agent] [action]`** and **`zigame doctor`**: the
-//! setup card's own steps in a terminal, behind the same functions and with the same
+//! **`zigame agent-setup [agent | git] [action]`** and **`zigame doctor`**: the
+//! setup card's own steps, and the Git card's, in a terminal, behind the same functions and with the same
 //! words (`agent/setup.zig`, `agent/maker_install.zig`). Without a word more it only
 //! looks. `install` runs the maker's installer, because a person typed so: no agent tool
 //! reaches it. Signing in and out and the accounts are `agent_accounts_command.zig`'s.
@@ -9,11 +9,14 @@ const accounts = @import("../agent/accounts.zig");
 const agent_accounts_command = @import("agent_accounts_command.zig");
 const args_mod = @import("args.zig");
 const api = @import("../agent/api.zig");
+const child_run = @import("../util/child_run.zig");
 const ctrl_c = @import("../util/ctrl_c.zig");
 const features = @import("../project/features.zig");
-const program_path = @import("../util/program_path.zig");
+const git_process = @import("../util/git_process.zig");
 const maker_install = @import("../agent/maker_install.zig");
+const program_path = @import("../util/program_path.zig");
 const setup = @import("../agent/setup.zig");
+const setup_git = @import("../agent/setup_git.zig");
 const setup_offers = @import("../agent/setup_offers.zig");
 const setup_report = @import("../agent/setup_report.zig");
 const setup_trouble = @import("../agent/setup_trouble.zig");
@@ -31,6 +34,7 @@ pub const exit_failure: u8 = 1;
 pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const gpa = init.gpa;
     const provider = invocation.setup_agent;
+    if (isAboutGit(invocation)) return git(gpa, init.io, invocation.setup_action != null, .{}, out);
     if (invocation.setup_action) |action| switch (action) {
         .install => return install(gpa, init.io, provider.?, .{}, null, out),
         else => return aboutAccounts(gpa, init.io, action, provider, invocation.setup_words, out),
@@ -47,6 +51,11 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     }
     try setup_report.writeNext(out, &computer, provider);
     return exit_ok;
+}
+
+/// Whether Git's own steps answer. `--json` alone asks for the list, which has Git in it.
+pub fn isAboutGit(invocation: Invocation) bool {
+    return invocation.setup_git and (invocation.setup_action != null or !invocation.json);
 }
 
 /// The look at this computer, with what the person changed about an agent.
@@ -103,20 +112,7 @@ pub fn install(gpa: Allocator, io: std.Io, provider: api.Provider, options: make
     defer ctrl_c.end();
     const one = try maker_install.Install.start(gpa, io, provider, how);
     defer one.destroy();
-    var said_ms: i64 = 0;
-    const ended = while (true) {
-        if (ctrl_c.pressed()) one.cancel();
-        if (one.pump()) |ended| break ended;
-        const progress = one.progress();
-        if (progress.elapsed_ms - said_ms >= say_every_ms) {
-            said_ms = progress.elapsed_ms;
-            var words: [160]u8 = undefined;
-            try out.print("  {s}\n", .{progress.words(&words)});
-            try out.flush();
-        }
-        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
-    };
-    ctrl_c.end();
+    const ended = try toEnd(io, one, out);
 
     var computer = if (around) |where| try setup.look(gpa, io, where) else try lookHere(gpa, io);
     defer computer.deinit();
@@ -127,11 +123,7 @@ pub fn install(gpa: Allocator, io: std.Io, provider: api.Provider, options: make
         .failed => |trouble| if (trouble != .cancelled or agent.found.executable == null) {
             var about = computer.about(provider);
             one.tell(&about);
-            try setup_report.writeTrouble(out, &buffer, trouble, about);
-            // The maker's own words, for whoever can use them.
-            var said: [4096]u8 = undefined;
-            const words = std.mem.trim(u8, one.lastWords(&said), " \r\n\t");
-            if (words.len > 0 and trouble != .cancelled) try out.print("\nIts installer said:\n{s}\n", .{words});
+            try sayTrouble(one, trouble, about, out);
             return exit_failure;
         },
         .done => {},
@@ -143,6 +135,120 @@ pub fn install(gpa: Allocator, io: std.Io, provider: api.Provider, options: make
     if (agent.found.executable != null) try sayWhere(out, &computer, provider, "is installed");
     try setup_report.writeNext(out, &computer, provider);
     return if (agent.found.executable != null) exit_ok else exit_failure;
+}
+
+/// Say how far `one` is until it ends, each thing once. `ctrl_c` is followed since before
+/// it began, and no longer than it runs.
+fn toEnd(io: std.Io, one: *maker_install.Install, out: *Writer) !maker_install.Ended {
+    defer ctrl_c.end();
+    var said_ms: i64 = 0;
+    var said_buffer: [160]u8 = undefined;
+    var said: []const u8 = "";
+    while (true) {
+        if (ctrl_c.pressed()) one.cancel();
+        if (one.pump()) |ended| return ended;
+        const progress = one.progress();
+        if (progress.elapsed_ms - said_ms >= say_every_ms) {
+            said_ms = progress.elapsed_ms;
+            var buffer: [160]u8 = undefined;
+            const words = progress.words(&buffer);
+            if (!std.mem.eql(u8, words, said)) {
+                try out.print("  {s}\n", .{words});
+                try out.flush();
+                @memcpy(said_buffer[0..words.len], words);
+                said = said_buffer[0..words.len];
+            }
+        }
+        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
+    }
+}
+
+fn sayTrouble(one: *maker_install.Install, trouble: setup_trouble.Trouble, about: setup_trouble.About, out: *Writer) !void {
+    var buffer: [setup_trouble.max_sentence]u8 = undefined;
+    try setup_report.writeTrouble(out, &buffer, trouble, about);
+    // The maker's own words, for whoever can use them.
+    var said: [4096]u8 = undefined;
+    const words = std.mem.trim(u8, one.lastWords(&said), " \r\n\t");
+    if (words.len > 0 and trouble != .cancelled) try out.print("\nIts installer said:\n{s}\n", .{words});
+}
+
+/// What is around `git`: this computer, or a test's stand-in for it.
+pub const AroundGit = struct {
+    way: setup_git.Way = setup_git.way,
+    options: maker_install.Options = .{},
+    where: git_process.Where = .{},
+    proxy: ?program_path.Proxy = null,
+};
+
+/// **Git**, looked for and, with `brings`, brought: what the card about it does
+/// (`editor/git_card.zig`).
+pub fn git(gpa: Allocator, io: std.Io, brings: bool, around: AroundGit, out: *Writer) !u8 {
+    const way = around.way;
+    const options = around.options;
+    const where = around.where;
+    const by_script = try setup.learnHere(gpa, io, around.proxy);
+    var brings_new = false;
+    if (try git_process.locate(gpa, io, where)) |path| {
+        defer gpa.free(path);
+        const fault = setup_git.faultOf(gpa, io, path) orelse {
+            try out.print("Git is here: {s}\n", .{path});
+            return exit_ok;
+        };
+        var buffer: [setup_git.max_words]u8 = undefined;
+        brings_new = setup_git.isOurs(path);
+        try out.print("{s}\n  {s}\n", .{ fault.words(&buffer, way, brings_new, "run this again"), path });
+        if (!brings_new) return if (brings) exit_failure else exit_ok;
+    }
+    const typed = if (way == .command) try setup_git.command(gpa, io, where.path) else "";
+    if (!brings_new) try out.print("{s}\n", .{setup_git.lost});
+    try out.print("{s}\n", .{if (way == .command and typed.len == 0) setup_git.any_manager else setup_git.whatIsRun(way)});
+    if (typed.len > 0) try out.print("  {s}\n", .{typed});
+    if (!brings) {
+        if (way != .command) try out.writeAll("  zigame agent-setup git install\n");
+        return exit_ok;
+    }
+    try out.flush();
+    switch (way) {
+        // It asks for a password, so it is the person's to type.
+        .command => return exit_failure,
+        .apple => {
+            const refused = setup_git.askApple(gpa, io, options.argv orelse &setup_git.apple_command) catch {
+                var buffer: [setup_trouble.max_sentence]u8 = undefined;
+                try setup_report.writeTrouble(out, &buffer, .blocked, setup_git.about);
+                return exit_failure;
+            };
+            if (refused) |said| {
+                defer gpa.free(said);
+                try out.print("{s}\n  {s}\n", .{ setup_git.apple_refused, said });
+                return exit_failure;
+            }
+            try out.writeAll("Apple's window is open: press Install there. zigame finds Git once that is done.\n");
+            return exit_ok;
+        },
+        .install => {},
+    }
+    ctrl_c.follow();
+    defer ctrl_c.end();
+    const one = try maker_install.Install.startGit(gpa, io, options);
+    defer one.destroy();
+    const ended = try toEnd(io, one, out);
+    var about = setup_git.about;
+    about.proxy_by_script = by_script;
+    one.tell(&about);
+    switch (ended) {
+        .failed => |trouble| {
+            try sayTrouble(one, trouble, about, out);
+            return exit_failure;
+        },
+        .done => {},
+    }
+    const path = try git_process.locate(gpa, io, where) orelse {
+        try sayTrouble(one, .not_found_after, about, out);
+        return exit_failure;
+    };
+    defer gpa.free(path);
+    try out.print("Git is installed: {s}\nA game that was made without it gets a history with: zigame start-history <folder>\n", .{path});
+    return exit_ok;
 }
 
 fn sayWhere(out: *Writer, computer: *const setup.Computer, provider: api.Provider, how: []const u8) !void {

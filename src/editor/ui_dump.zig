@@ -1017,6 +1017,9 @@ pub const WelcomeScene = struct {
             .recent_file = no_recent_file,
             .location = fixed_location,
             .home = fixed_home,
+            // The page with the most on it. The first page of somebody who has opened
+            // nothing is one button (`welcome_first_tests.zig` measures it).
+            .page = .new_project,
         });
         sheet.shown_version = fixed_version;
         return .{

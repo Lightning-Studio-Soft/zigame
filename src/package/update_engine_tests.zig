@@ -24,11 +24,12 @@ fn stageWith(net: *FakeNet, install: *const engine.Install, overrides: struct {
     skip: []const u8 = "",
     app_check: ?engine.AppCheck = null,
     watch: ?*Watch = null,
+    io: std.Io = io,
 }) !engine.Staged {
     const public = try testing_support.testPublic(overrides.key_seed);
     return engine.stage(.{
         .allocator = allocator,
-        .io = io,
+        .io = overrides.io,
         .fetcher = net.fetcher(),
         .install = install,
         .public_key = &public,
@@ -414,6 +415,34 @@ test "a disk that fills during the download leaves nothing behind" {
     const staged = try stageWith(&net, &install, .{});
     try expectEqual(engine.Outcome.write_failed, staged.outcome);
     try expectNothingStaged(&install);
+}
+
+test "a disk that is full at any write of an update is what is said, and nothing stays" {
+    for (Kind.all) |kind| {
+        var fits: usize = 0;
+        while (true) : (fits += 1) {
+            errdefer std.debug.print("{s}, full after {d} writes\n", .{ @tagName(kind), fits });
+            var sandbox = try Sandbox.init();
+            defer sandbox.deinit();
+            var install = try testing_support.installed(&sandbox, kind, "1.1.0");
+            defer install.deinit(allocator);
+            var net: FakeNet = .{};
+            defer net.deinit();
+            try testing_support.serveRelease(&net, &sandbox, kind, "1.2.0", .{});
+            var app_check: testing_support.FakeAppCheck = .{};
+            var disk: testing_support.FullDisk = .{};
+            const staged = try stageWith(&net, &install, .{ .app_check = app_check.check(), .io = disk.set(fits) });
+            if (!testing_support.FullDisk.was_full) {
+                try expectEqual(engine.Outcome.staged, staged.outcome);
+                break;
+            }
+            // Not "the download does not hold zigame": it does.
+            try expectEqual(engine.Outcome.write_failed, staged.outcome);
+            try expectNothingStaged(&install);
+        }
+        // The download itself, the list beside it and the marker at least.
+        try expect(fits >= 3);
+    }
 }
 
 test "no network is reported and stages nothing" {

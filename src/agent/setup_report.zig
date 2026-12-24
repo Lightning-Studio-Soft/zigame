@@ -35,7 +35,7 @@ pub fn writeList(out: *Writer, computer: *const Computer) Writer.Error!void {
         if (agent.found.executable orelse agent.found.other_program) |path| try out.print(" ({s})", .{path});
         try out.writeAll("\n");
     }
-    try out.print("  {s:<16} {s}\n", .{ "Git", if (computer.git.works()) "ready" else "not installed" });
+    try out.print("  {s:<16} {s}\n", .{ "Git", if (computer.git.works()) "ready" else if (computer.git == .does_not_start) "does not start" else "not installed" });
 }
 
 /// What comes next, for `chosen` or for the computer as it is. Somebody who names an agent
@@ -63,7 +63,7 @@ pub fn writeNext(out: *Writer, computer: *const Computer, chosen: ?api.Provider)
             }
         },
     }
-    if (!computer.git.works()) try out.print("{s}\n", .{computer.git.words()});
+    if (!computer.git.works()) try out.print("{s}\n  zigame agent-setup git\n", .{computer.git.words()});
 }
 
 /// One agent that is not here: what it costs, what would be run, and the command.

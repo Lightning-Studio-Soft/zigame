@@ -25,7 +25,8 @@ commits; the next release lists the commits since that tag.
 
 #### The editor and the agent
 
-- **A tour that shows what zigame can do:** six bubbles on the first launch, then four short chapters: `/tour making`, `playing`, `agent` and `sharing`. Each step opens the real sheet or settings page and points at the real control. Nothing starts by itself.
+- **A first start without a form, and your agent set up in the chat:** **Make my first game** opens an empty world at once. An agent that works is used; without one a card asks which account you have, recommends an agent with its price, installs it with its maker's own installer and signs you in, and it says what to do when something goes wrong. Git comes the same way. `zigame agent-setup` and `zigame doctor` do it in a terminal.
+- **A tour that shows what zigame can do:** a few bubbles at your first launch, once your agent has answered, then four short chapters: `/tour making`, `playing`, `agent` and `sharing`. Each step opens the real sheet or settings page and points at the real control. Nothing starts by itself.
 - **What zigame can do, in one list:** `/features`, or the help button in the status strip, has every feature by area with a search, what it needs, and whether this computer has that. **Show me** points at it in the window, **Try it** puts a sentence for it in the chat box, and the agent's answers link to the same places.
 - **Tips, each once:** one line over the chat box when zigame can do more for what you are doing, such as a model from your own picture with Tripo. Settings → Appearance → **Tips** turns them off.
 - **What is new, after an update:** a card in the chat names the best of it, once.

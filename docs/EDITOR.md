@@ -34,18 +34,22 @@ your browser).
   path too long for that line loses its middle ("Creates /srv/…/games/Pong"), so the line stays
   one line and still ends in the new folder. **Examples** opens a copy of a finished example game
   in that same folder; the example itself never changes. Esc goes back to the recent list.
-- With nothing opened yet, it starts on New project with the keyboard in Name.
+- With nothing opened yet there is one button instead of the list, **Make my first game**, and Enter
+  is enough: an empty world opens in your projects folder, called "My First Game". The name can wait
+  (**Settings → Window → Title** changes it).
 
 A row that is removed or filtered out eases away, the rows below slide up, and the folded group
 and each page ease open; under **Reduced motion** (see "Motion") each change shows on one frame.
 
 ## The tour
 
-The first time a project is open, six bubbles show the window in under a minute: where to say what you
-want (the caret is there, so you can type at once), how to talk about a thing in the picture, Play, how
-to take back a step, and your agent; the last leads to
-[everything zigame can do](#what-zigame-can-do). `Enter` or `→` goes on, `←` goes back and `Esc`
-closes. It comes once; `/tour` shows it again.
+Six bubbles show the window in under a minute: where to say what you want, how to talk about a thing in
+the picture, Play, how to take back a step, and your agent; the last leads to
+[everything zigame can do](#what-zigame-can-do). At your first launch nothing else asks for attention
+before you have an agent and a first answer from it. Then the tour comes by itself, without the bubble
+about the chat box, and starts with the thing in your own picture; it comes too when you say **Later** to
+the card that sets an agent up. The caret stays in the chat box, so you can type at once. `Enter` or `→`
+goes on, `←` goes back and `Esc` closes. It comes once; `/tour` shows it again.
 
 With no agent on the computer, the steps about it say that one comes first and point to the card in
 the chat that installs one; they also say when yours has to be signed in to or started again. What you
@@ -71,8 +75,8 @@ and the tour steps aside.
 While the game plays, a menu is open or an action waits for its new key, the keys are theirs. A press
 on the bubble gives them back to the tour.
 
-Undo and the history need Git, a free program ([git-scm.com](https://git-scm.com)). In a project that
-has no history yet, the steps about them say what is missing.
+Undo and the history need Git, a free program. In a project that has no history yet, the steps about them
+say what is missing; [Setting up Git](#setting-up-git) has the rest.
 
 ## What zigame can do
 
@@ -199,8 +203,10 @@ Any other agent that speaks MCP is not in the chat; it can work on a project thr
 
 ### Setting up an agent
 
-An agent that is on your computer and works is simply used: the chat says *Claude Code is ready*. Where
-two work, zigame begins with the one you used last, and a button beside that line changes to the other.
+An agent that is on your computer and works is simply used: the chat says *Claude Code is ready*, and the
+first time also that each request uses the account you have for it: a part of its plan, or money if you
+pay by use. Where two work, zigame begins with the one you used last, and a button beside that line
+changes to the other.
 
 With none, a card in the chat asks which account you have: Claude, ChatGPT, Google or none of these. It
 then recommends one agent, with what its maker charges and the day that was looked up. From there it is
@@ -311,6 +317,27 @@ Gemini CLI has no installer of its own: it comes with npm, a part of Node.js. It
 it is signed in, so zigame begins with another agent where there is one. It signs in outside the
 editor: run `gemini` once in a terminal, or put `GEMINI_API_KEY=<your key>` in the file `.gemini/.env`
 in your home folder. Then press **Look again**.
+
+### Setting up Git
+
+zigame takes back what the agent did, and keeps a game's history, with Git, a free program. Without it
+everything else works. If your computer has none, a card comes once, when your agent is ready, and
+**Set up Git** in the history list brings it back:
+
+- **Windows:** **Install** loads Git for Windows' own small build (about 50 MB from GitHub), checks it, sees
+  that it starts, and only then puts it into zigame's folder. No administrator, and nothing else on the
+  computer changes. An install that breaks off or finds the disk full says so and leaves nothing behind.
+- **Mac:** **Install** opens Apple's own window for its developer tools, which have Git in them. The card
+  notices when they are there.
+- **Linux:** the card has your system's command to copy. Run it in a terminal, then press **Look again**.
+
+A Git that does not start, or that is too old for what zigame asked of it, is named on the same card, with
+where a newer one comes from. zigame uses all of what Git can do from version 2.26 (2020) on.
+
+Once Git is there, the history of the open game begins, without a restart. When its first checkpoint cannot
+be made, the card says why and has **Try again**. Any other game that was made without Git has **Start one**
+in its history list. In a terminal, `zigame agent-setup git` brings Git and `zigame start-history` begins a
+history.
 
 ## The preview
 
@@ -495,9 +522,9 @@ project to its own version of zigame, close this one the same way first.
 
 ## A newer zigame
 
-The editor never checks for a newer zigame until you say so. The first launch asks once, in the
-chat: **Check once a day** or **No thanks**. Closing or ignoring the question counts as no, and it
-is not asked again. Settings → Updates turns the daily check on or off later, and has
+The editor never checks for a newer zigame until you say so. The first launch after the tour asks once,
+in the chat: **Check once a day** or **No thanks**. Closing or ignoring the question counts as no, and
+it is not asked again. Settings → Updates turns the daily check on or off later, and has
 **Check for updates** (asks GitHub now, whatever the switch, and says "zigame 1.0.1 is out", "zigame
 1.0.0 is the newest" or "Couldn't reach GitHub") and **Release notes** (the latest release's page).
 `zigame update check` does the same from a terminal.

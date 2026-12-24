@@ -59,6 +59,7 @@ const Chat = struct {
             .versions => pane.update_question = up,
             .news => pane.news_card = if (up) .up else .none,
             .setup => pane.setup_open = up,
+            .git => pane.git_card.open = up,
             .blender => pane.blender_card.open = up,
             // It is there while a job of Tripo's runs, and asks nothing.
             .tripo => {},

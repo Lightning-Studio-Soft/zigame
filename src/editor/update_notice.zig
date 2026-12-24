@@ -246,6 +246,12 @@ pub var shared: Checker = .{};
 
 // ─── The question ────────────────────────────────────────────────────────────
 
+/// What the chat gets of the setting. Nobody is asked about versions at their first
+/// launch (`first_launch`: the tour is still to come): the next one asks.
+pub fn forChat(state: *engine_release.State, first_launch: bool) ?*engine_release.State {
+    return if (first_launch and state.choice == .not_asked) null else state;
+}
+
 /// The person's answer on the card.
 pub const Answer = enum { daily, no_thanks };
 

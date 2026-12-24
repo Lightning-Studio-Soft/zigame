@@ -94,6 +94,7 @@ const chat_history_strip = @import("chat_history_strip.zig");
 const chat_history_sheet = @import("chat_history_sheet.zig");
 const chat_transcript = @import("chat_transcript.zig");
 const agent_card = @import("agent_card.zig");
+const git_card = @import("git_card.zig");
 const chat_setup = @import("chat_setup.zig");
 const chat_history_cards = @import("chat_history_cards.zig");
 const chat_history_actions = @import("chat_history_actions.zig");
@@ -418,6 +419,8 @@ pub const Followup = union(enum) {
     restart,
     /// The setup card's buttons (`agent_card.zig`).
     agent_setup: agent_card.Click,
+    /// The card about Git, and the strip's button that brings it (`git_card.zig`).
+    git_setup: git_card.Click,
     /// The Set up Blender card's buttons.
     blender_install,
     blender_check_again,
@@ -480,7 +483,7 @@ pub const Followup = union(enum) {
     /// itself.
     pub fn movesToLiveEnd(self: Followup) bool {
         return switch (self) {
-            .agent_setup, .console_exited, .copy_error => false,
+            .agent_setup, .git_setup, .console_exited, .copy_error => false,
             // A file or a picture opened from a card the person scrolled to.
             .screenshot, .open_document, .document_action => false,
             .blender_check_again, .blender_close => false,
@@ -712,6 +715,9 @@ pub const ChatPane = struct {
     /// the reported tokens summed. Never the CLI's own conversation total,
     /// which also counts turns from before a resume.
     session_turns: u32 = 0,
+    /// A turn has ended well since this window opened: the first launch's tour waits
+    /// for that (`Tour.wait`).
+    has_answered: bool = false,
     session_cost_usd: f64 = 0,
     session_tokens: u64 = 0,
     /// The next-step chips after the last turn; empty once a turn is sent or
@@ -747,6 +753,8 @@ pub const ChatPane = struct {
     setup_step: ?agent_card.StageName = null,
     /// **The setup card** (`agent_card.zig`): from no agent to one that answers.
     agent_card: agent_card.AgentCard = .{},
+    /// **The card about Git** (`git_card.zig`), on a computer without it.
+    git_card: git_card.GitCard = .{},
     /// The CLI's last words before it ended: it does not know what it was asked.
     agent_too_old: bool = false,
     /// **The Set up Blender card**:
@@ -936,8 +944,8 @@ pub const ChatPane = struct {
     /// half-finished merge is a state the strip must NAME rather than draw an
     /// empty list for (`History.checkHealth`, docs/HISTORY.md → "Safety").
     history_problem: []const u8 = "",
-    /// The problem is that this project has no history, and one can begin
-    /// (`chat_history_sheet.drawNoHistory`).
+    /// The problem is that this project has no history and one can begin, or that
+    /// there is no Git that works (`chat_history_sheet.drawNoHistory`).
     history_missing: bool = false,
     /// Why the last try to begin one did not work, or "".
     history_start_problem: []const u8 = "",
@@ -1172,6 +1180,7 @@ pub const ChatPane = struct {
         self.trust_prompt = null;
         self.blender_card.deinit();
         self.agent_card.deinit();
+        self.git_card.deinit();
         self.thumbs.deinit();
         self.history_arena.deinit();
         self.side_arena.deinit();
@@ -1227,6 +1236,7 @@ pub const ChatPane = struct {
         }
         // The look at this computer, an installer, a sign-in under way.
         self.agent_card.pump(self, agent);
+        self.git_card.pump(self);
         // A CLI that just started (any of the doors above, or the shell's
         // own spawn): is it signed in? Asked off the frame, once per start.
         self.checkSignInAtStart(agent);

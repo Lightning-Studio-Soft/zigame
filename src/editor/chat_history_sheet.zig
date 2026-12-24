@@ -14,6 +14,7 @@ const search_field = @import("search_field.zig");
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const Context = @import("context.zig").Context;
 const chat_pane = @import("chat_pane.zig");
+const git_card = @import("git_card.zig");
 const ChatPane = chat_pane.ChatPane;
 const confirm_window_seconds = chat_pane.confirm_window_seconds;
 const thumb_row_min = chat_pane.thumb_row_min;
@@ -96,7 +97,7 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
         }
     }
 
-    if (self.history_missing) return self.drawNoHistory(chat_pane.history_start_tag);
+    if (self.history_missing) return self.drawNoHistory(.sheet);
 
     drawTabs(sheet);
 
@@ -143,35 +144,62 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
     }
 }
 
+/// Said while git makes the first checkpoint, on the card about Git too.
+pub const beginning_words = "Git is taking in every file of the project, which can take minutes for a big one. Go on working: Undo and checkpoints are there once it is done.";
+
 /// **A project without a history** (docs/HISTORY.md → "A project without a
 /// history"), in the place of its checkpoints: what one is good for, and the
 /// button that begins it. Nothing begins one by itself. While git takes the
 /// files in, what is going on in the button's place.
-pub fn drawNoHistory(self: *ChatPane, start_tag: []const u8) void {
+///
+/// Without a Git that works there is nothing to begin one with: what is wrong with it,
+/// and the way to the card that sets it up (`git_card.zig`).
+pub fn drawNoHistory(self: *ChatPane, at: enum { sheet, popover }) void {
     const theme = ds.tokens.current;
     var column = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
     defer column.deinit();
     const begins = self.session.history_start.busy();
-    theme_dvui.words(@src(), if (begins) "This project's history is beginning." else "This project has no history yet.", .{
-        .font = ds.fontMedium(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-    });
-    theme_dvui.words(@src(), if (begins)
-        "Git is taking in every file of the project, which can take minutes for a big one. Go on working: Undo and checkpoints are there once it is done."
-    else
-        "Start one, and everything that changes from then on can be undone and rolled back. What is in the project now is the first checkpoint.", .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-    });
+    const needs_git = !begins and git_card.GitCard.isNeeded(self);
+    if (needs_git) {
+        // It begins small, as every reason that may stand behind a colon (`historyProblemText`).
+        const small = self.history_problem;
+        const said = std.fmt.allocPrint(dvui.currentWindow().arena(), "{c}{s}", .{ std.ascii.toUpper(small[0]), small[1..] }) catch small;
+        theme_dvui.words(@src(), said, .{
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = theme_dvui.onGlass(.muted) },
+        });
+    } else {
+        theme_dvui.words(@src(), if (begins) "This project's history is beginning." else "This project has no history yet.", .{
+            .font = ds.fontMedium(theme.font_size_md),
+            .color_text = .{ .color = theme_dvui.onGlass(.primary) },
+        });
+        theme_dvui.words(@src(), if (begins)
+            beginning_words
+        else
+            "Start one, and everything that changes from then on can be undone and rolled back. What is in the project now is the first checkpoint.", .{
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = theme_dvui.onGlass(.muted) },
+        });
+    }
     if (!begins) {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
             .padding = .{ .x = layout.snap(layout.text_inset) },
         });
         defer row.deinit();
-        if (layout.button(@src(), "Start one", .filled).tag(start_tag).draw()) self.queue(.history_start);
+        if (needs_git) {
+            const tag = if (at == .sheet) git_card.sheet_tag else git_card.strip_tag;
+            if (layout.button(@src(), "Set up Git", .filled).tag(tag).draw()) {
+                self.history_popover_open = false;
+                self.sheet = null;
+                self.queue(.{ .git_setup = .show });
+            }
+        } else {
+            const tag = if (at == .sheet) chat_pane.history_start_tag else chat_pane.history_popover_start_tag;
+            if (layout.button(@src(), "Start one", .filled).tag(tag).draw()) self.queue(.history_start);
+        }
     }
-    if (self.history_start_problem.len > 0) theme_dvui.words(@src(), self.history_start_problem, .{
+    if (!needs_git and self.history_start_problem.len > 0) theme_dvui.words(@src(), self.history_start_problem, .{
         .font = ds.font(theme.font_size_md),
         .color_text = .{ .color = theme.onDangerSoft() },
     });

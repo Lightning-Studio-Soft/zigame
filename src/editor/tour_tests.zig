@@ -571,6 +571,30 @@ test "the tour starts for a person who never finished it, unless ZIGAME_TOUR say
     try expect(!tour.shouldStart(true, ""));
 }
 
+test "a first launch's tour waits, and comes at once in the scripted demo and with ZIGAME_TOUR=1" {
+    const cases = [_]struct { done: bool, env: ?[]const u8, scripted: bool, opens: bool, waits: bool }{
+        .{ .done = false, .env = null, .scripted = false, .opens = false, .waits = true },
+        .{ .done = false, .env = null, .scripted = true, .opens = true, .waits = false },
+        .{ .done = true, .env = "1", .scripted = false, .opens = true, .waits = false },
+        .{ .done = false, .env = "0", .scripted = false, .opens = false, .waits = false },
+        .{ .done = true, .env = null, .scripted = false, .opens = false, .waits = false },
+    };
+    for (cases, 0..) |case, index| {
+        errdefer std.debug.print("case {d}\n", .{index});
+        var walk: Tour = .{};
+        tour.open(&walk, case.done, case.env, case.scripted);
+        try expectEqual(case.opens, walk.isOpen());
+        try expectEqual(case.waits, walk.due);
+    }
+}
+
+test "the first launch's walk is the first tour from its second bubble on, with the caret in the chat box" {
+    const first = tour_steps.firstLaunch();
+    try expectEqual(tour_steps.basics().len - 1, first.len);
+    for (first, tour_steps.basics()[1..]) |step, same| try expectEqualStrings(same.title, step.title);
+    try expect(first[0].typing);
+}
+
 test "finishing or closing the tour is written to editor.json, and the next launch does not start it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

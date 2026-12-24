@@ -533,7 +533,7 @@ test "the ring draws whole for a stop inside its viewport, cut at the edge for o
     try std.testing.expectEqual(window, keyboard_focus.ringClip(.{ .x = 40, .y = 120, .w = 77, .h = 28 }, null, window).?);
 }
 
-test "a newcomer types the game's name the moment the welcome sheet opens" {
+test "the New project page opens with the keyboard in Name: typing names the game" {
     // The first-hour walk (2026-12-05): the sheet opened with the keyboard
     // nowhere — the first Tab went to the title bar, four more to Name.
     const walker = try Walker.initPane(.welcome);

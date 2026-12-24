@@ -1,5 +1,5 @@
 //! **Installs an agent with its maker's own installer**: the one function behind
-//! the card's Install button, `zigame agent-setup <agent> --install` and the check
+//! the card's Install button, `zigame agent-setup <agent> install` and the check
 //! on clean machines.
 //!
 //! What runs is what the maker's page says to run (`curl … | bash`, `irm … | iex`),
@@ -24,6 +24,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
+const setup_git = @import("setup_git.zig");
 const setup_offers = @import("setup_offers.zig");
 const setup_trouble = @import("setup_trouble.zig");
 const disk_room = @import("../util/disk_room.zig");
@@ -179,8 +180,8 @@ pub fn windowsLoad(comptime address: []const u8) []const u8 {
         \\  while (($why -isnot [Net.WebException]) -and $why.InnerException) {{ $why = $why.InnerException }}
         \\  Write-Output $why.Message
         \\  if ($why -isnot [Net.WebException]) {{
-        \\    $from_the_network = ($why -is [Net.Sockets.SocketException]) -or (($why -is [IO.IOException]) -and ($why.HResult -ne -2147024784))
-        \\    if (-not $from_the_network) {{ exit 1 }}
+        \\    if (-2147024784, -2147024857 -contains $why.HResult) {{ exit {d} }}
+        \\    if (($why -isnot [Net.Sockets.SocketException]) -and ($why -isnot [IO.IOException])) {{ exit 1 }}
         \\    if (Test-Path $file) {{ exit {d} }}
         \\    exit {d}
         \\  }}
@@ -191,7 +192,7 @@ pub fn windowsLoad(comptime address: []const u8) []const u8 {
         \\  exit {d}
         \\}}
         \\
-    , .{ address, Fetch.refused, Fetch.broke_off, Fetch.broke_off, Fetch.no_answer, Fetch.proxy, Fetch.refused, Fetch.not_trusted, Fetch.proxy, Fetch.broke_off, Fetch.no_answer });
+    , .{ address, Fetch.refused, Fetch.broke_off, Fetch.no_space, Fetch.broke_off, Fetch.no_answer, Fetch.proxy, Fetch.refused, Fetch.not_trusted, Fetch.proxy, Fetch.broke_off, Fetch.no_answer });
 }
 
 /// The command line that runs `text` in it.
@@ -249,8 +250,15 @@ const Place = struct {
     /// What its files are called at the beginning.
     prefix: []const u8,
     kind: Kind,
-    /// Its names end in the number of the process that wrote them.
-    by_number: bool = false,
+    /// How what this run writes here is told from what another program does.
+    ours: enum {
+        /// A process of the run was seen writing it (`Install.see`).
+        seen,
+        /// Its name ends in the number of the process that wrote it.
+        numbered,
+        /// Nobody but zigame writes here, and one install at a time (`Install.takeLock`).
+        all,
+    } = .seen,
 
     const Kind = enum {
         /// The download itself lies here while it comes: what is measured.
@@ -263,7 +271,47 @@ const Place = struct {
     };
 };
 
-fn places(provider: api.Provider) []const Place {
+/// What a run brings.
+pub const What = union(enum) {
+    /// This agent's program, by its maker's installer.
+    agent: api.Provider,
+    /// Git, on Windows (`setup_git.zig`).
+    git,
+
+    pub fn name(self: What) []const u8 {
+        return switch (self) {
+            .agent => |provider| setup_offers.of(provider).name,
+            .git => setup_git.about.name,
+        };
+    }
+
+    fn downloadMb(self: What) u64 {
+        return switch (self) {
+            .agent => |provider| setup_offers.of(provider).download_mb.here(),
+            .git => setup_git.build.download_mb,
+        };
+    }
+
+    fn needsFreeMb(self: What) u64 {
+        return switch (self) {
+            .agent => |provider| setup_offers.of(provider).needs_free_mb.here(),
+            .git => setup_git.needs_free_mb,
+        };
+    }
+
+    fn places(self: What) []const Place {
+        return switch (self) {
+            .agent => |provider| placesOf(provider),
+            .git => &.{
+                .{ .root = .scratch, .below = &.{}, .prefix = setup_git.archive_name, .kind = .download },
+                // It comes to its place whole, by one move.
+                .{ .root = .local_app_data, .below = &.{ "zigame", "tools" }, .prefix = setup_git.half_name, .kind = .unpacked, .ours = .all },
+            },
+        };
+    }
+};
+
+fn placesOf(provider: api.Provider) []const Place {
     return switch (provider) {
         .claude => &.{
             .{ .root = .home, .below = &.{ ".claude", "downloads" }, .prefix = "claude-", .kind = .download },
@@ -274,7 +322,7 @@ fn places(provider: api.Provider) []const Place {
         .codex => &.{
             // `TMPDIR` and `TEMP` point at the run's own folder.
             .{ .root = .scratch, .below = &.{}, .prefix = "", .kind = .download },
-            .{ .root = .codex_home, .below = &.{ "packages", "standalone", "releases" }, .prefix = ".staging.", .kind = .unpacked, .by_number = true },
+            .{ .root = .codex_home, .below = &.{ "packages", "standalone", "releases" }, .prefix = ".staging.", .kind = .unpacked, .ours = .numbered },
         },
         .antigravity => if (is_windows) &.{
             .{ .root = .local_app_data, .below = &.{ "antigravity", "staging" }, .prefix = "a", .kind = .download },
@@ -287,6 +335,16 @@ fn places(provider: api.Provider) []const Place {
         },
         .gemini => &.{},
     };
+}
+
+/// Where `what` ends up and is unpacked, but for the run's own folder.
+fn placePaths(arena: Allocator, what: What, homes: Homes) Allocator.Error![]const []const u8 {
+    var paths: std.ArrayList([]const u8) = .empty;
+    for (what.places()) |place| {
+        if (place.root == .scratch) continue;
+        try paths.append(arena, try placePath(arena, place, homes, "") orelse continue);
+    }
+    return paths.items;
 }
 
 fn placePath(arena: Allocator, place: Place, homes: Homes, scratch: []const u8) Allocator.Error!?[]const u8 {
@@ -329,19 +387,26 @@ const Watched = struct {
 
     fn isNew(self: *const Watched, name: []const u8) bool {
         if (!std.mem.startsWith(u8, name, self.place.prefix)) return false;
+        // An earlier run that was cut short left it: nobody else writes here.
+        if (self.place.ours == .all) return true;
         for (self.before) |old| if (std.mem.eql(u8, old, name)) return false;
         return true;
     }
 
     /// Whether the run of the process `number` wrote the new `name`.
     fn isOurs(self: *const Watched, name: []const u8, number: ?u32) bool {
-        if (self.place.by_number) {
-            const dot = std.mem.findScalarLast(u8, name, '.') orelse return false;
-            const writer = std.fmt.parseInt(u32, name[dot + 1 ..], 10) catch return false;
-            return if (number) |ours| writer == ours else false;
+        switch (self.place.ours) {
+            .all => return true,
+            .numbered => {
+                const dot = std.mem.findScalarLast(u8, name, '.') orelse return false;
+                const writer = std.fmt.parseInt(u32, name[dot + 1 ..], 10) catch return false;
+                return if (number) |ours| writer == ours else false;
+            },
+            .seen => {
+                for (self.ours.items) |known| if (std.mem.eql(u8, known, name)) return true;
+                return false;
+            },
         }
-        for (self.ours.items) |known| if (std.mem.eql(u8, known, name)) return true;
-        return false;
     }
 };
 
@@ -407,6 +472,8 @@ pub const Options = struct {
     needs_free_mb: ?u64 = null,
     /// Free room on the disk; null measures it.
     free_bytes: ?u64 = null,
+    /// What measures it, for a path that may not be there yet.
+    room: *const fn (Allocator, std.Io, []const u8) ?u64 = disk_room.freeFor,
     /// Where the run's own scratch folder goes; null is the system's temporary one.
     temp_dir: ?[]const u8 = null,
     /// The process environment; null is this process's own.
@@ -425,7 +492,7 @@ pub const There = struct {
 const look_every_ms = 250;
 
 /// What a program that stands aside is called meanwhile, after its own name.
-const aside_suffix = ".zigame-old";
+pub const aside_suffix = ".zigame-old";
 
 /// **One run of a maker's installer.** Made by `start`, asked every frame (or every
 /// quarter second by a command) with `pump`, ended by `cancel` or by itself. One
@@ -434,7 +501,7 @@ pub const Install = struct {
     allocator: Allocator,
     arena: std.heap.ArenaAllocator,
     io: std.Io,
-    provider: api.Provider,
+    what: What,
     process: ?*console_process.ConsoleProcess,
     watched: []Watched,
     scratch: []const u8,
@@ -446,7 +513,13 @@ pub const Install = struct {
     looked_ms: i64 = 0,
     moved_ms: i64,
     ended: ?Ended = null,
-    /// Room that was left where it goes when it began, in megabytes.
+    /// The room it has to have, in bytes, and what measures it.
+    needs: u64 = 0,
+    room: *const fn (Allocator, std.Io, []const u8) ?u64 = disk_room.freeFor,
+    /// The folders it writes to, there or not yet, but for its own (`scratch`).
+    into: []const []const u8 = &.{},
+    /// Room that was left where it goes, in megabytes: when it began, or at an end for want
+    /// of it. Null when that is not known, or when it would be enough again.
     free_mb: ?u64 = null,
     /// The number of its first process, and the largest thing it was seen writing on the
     /// way to a program.
@@ -466,20 +539,28 @@ pub const Install = struct {
     /// Start `provider`'s installer. A trouble that can be seen before anything runs
     /// (no installer, no room) ends the run at once, so there is always one to draw.
     pub fn start(allocator: Allocator, io: std.Io, provider: api.Provider, options: Options) Allocator.Error!*Install {
+        return begin(allocator, io, .{ .agent = provider }, options);
+    }
+
+    /// The same for Git, where zigame loads that itself (`setup_git.way`).
+    pub fn startGit(allocator: Allocator, io: std.Io, options: Options) Allocator.Error!*Install {
+        return begin(allocator, io, .git, options);
+    }
+
+    fn begin(allocator: Allocator, io: std.Io, what: What, options: Options) Allocator.Error!*Install {
         const self = try allocator.create(Install);
         errdefer allocator.destroy(self);
         const now = nowMs(io);
-        const offer = setup_offers.of(provider);
         self.* = .{
             .allocator = allocator,
             .arena = .init(allocator),
             .io = io,
-            .provider = provider,
+            .what = what,
             .process = null,
             .watched = &.{},
             .scratch = "",
             .home = "",
-            .expected = (options.expected_mb orelse offer.download_mb.here()) * 1000 * 1000,
+            .expected = (options.expected_mb orelse what.downloadMb()) * 1000 * 1000,
             .started_ms = now,
             .moved_ms = now,
         };
@@ -497,18 +578,20 @@ pub const Install = struct {
             self.ended = .{ .failed = .no_rights };
             return self;
         });
-        const one = recipe(provider);
+        const one = if (what == .agent) recipe(what.agent) else null;
         // Gemini CLI comes with npm alone, which comes with Node.js.
-        const npm = if (one == null) try program_path.findIn(arena, io, "npm", environ.get("PATH") orelse "", environ.get("PATHEXT")) else null;
-        if (one == null and npm == null) {
+        const npm = if (one == null and what == .agent) try program_path.findIn(arena, io, "npm", environ.get("PATH") orelse "", environ.get("PATHEXT")) else null;
+        if (one == null and npm == null and what == .agent) {
             self.ended = .{ .failed = .no_node };
             return self;
         }
 
-        const needs = (options.needs_free_mb orelse offer.needs_free_mb.here()) * 1000 * 1000;
-        if (options.free_bytes orelse disk_room.free(allocator, io, self.home)) |free| {
+        self.room = options.room;
+        self.needs = (options.needs_free_mb orelse what.needsFreeMb()) * 1000 * 1000;
+        self.into = try placePaths(arena, what, homes);
+        if (options.free_bytes orelse self.freeRoom()) |free| {
             self.free_mb = free / (1000 * 1000);
-            if (free < needs) {
+            if (free < self.needs) {
                 self.ended = .{ .failed = .no_space };
                 return self;
             }
@@ -525,16 +608,24 @@ pub const Install = struct {
             self.ended = .{ .failed = .no_rights };
             return self;
         };
-        const leaves_it = provider == .antigravity;
+        const leaves_it = what == .agent and what.agent == .antigravity;
         if (options.there) |there| if (leaves_it and !there.starts) try self.putAside(there.path);
         self.watched = try self.watch(homes);
+        // An older Git keeps its place until the new one has said its version (`setup_git`).
+        if (what == .git) if (homes.local_app_data) |folder| {
+            self.aside_for = try std.fs.path.join(arena, &.{ folder, "zigame", "tools", setup_git.place_name });
+        };
 
         var child_environ = try childEnviron(allocator, environ, self.scratch);
         defer child_environ.deinit();
         var argv: [max_argv][]const u8 = undefined;
         var text: CommandText = undefined;
         const updates_itself = leaves_it and options.there != null and options.there.?.starts;
-        const line = options.argv orelse if (npm) |program| blk: {
+        const line = options.argv orelse if (what == .git) setup_git.installLine(&argv) orelse {
+            self.dropScratch();
+            self.ended = .{ .failed = .no_system };
+            return self;
+        } else if (npm) |program| blk: {
             argv[0..4].* = .{ program, "install", "-g", npm_package };
             break :blk argv[0..4];
         } else if (updates_itself) blk: {
@@ -542,9 +633,9 @@ pub const Install = struct {
             break :blk argv[0..2];
         } else command(one.?, self.scratch, &argv, &text);
         self.wrapped = npm == null and !updates_itself;
-        self.process = try console_process.ConsoleProcess.startWith(allocator, line, self.home, if (updates_itself) "agy update" else if (one) |maker| maker.display else npm_command, .{ .environ = &child_environ, .whole_tree = true });
+        self.process = try console_process.ConsoleProcess.startWith(allocator, line, self.home, if (updates_itself) "agy update" else if (one) |maker| maker.display else if (what == .git) setup_git.build.url else npm_command, .{ .environ = &child_environ, .whole_tree = true });
         self.number = self.process.?.pid();
-        log.info("installing {s} with {s}", .{ offer.name, line[0] });
+        log.info("installing {s} with {s}", .{ what.name(), line[0] });
         return self;
     }
 
@@ -629,19 +720,51 @@ pub const Install = struct {
 
     fn fail(self: *Install, exit_code: i32) void {
         var said_buffer: [4096]u8 = undefined;
-        self.ended = .{
-            .failed = setup_trouble.ofFailure(.{
-                .exit_code = exit_code,
-                .script_began = !self.wrapped or self.hasBegun(),
-                // Before anything is taken away: what is short is short now.
-                .free_bytes = disk_room.free(self.allocator, self.io, self.home),
-                .arrived = self.arrived,
-                .expected = self.expected,
-                .said = self.lastWords(&said_buffer),
-            }),
-        };
-        log.warn("installing {s} failed: {s} (exit {d})", .{ setup_offers.of(self.provider).name, @tagName(self.ended.?.failed), exit_code });
+        // Before anything is taken away: what is short is short now. The run's own folder may
+        // be on another disk than the rest.
+        const there = self.freeRoom();
+        const own = self.room(self.allocator, self.io, self.scratch);
+        const trouble = setup_trouble.ofFailure(.{
+            .exit_code = exit_code,
+            .script_began = !self.wrapped or self.hasBegun(),
+            .all_ours = self.what == .git,
+            .free_bytes = if (there == null) own else @min(there.?, own orelse there.?),
+            .arrived = self.arrived,
+            .expected = self.expected,
+            .placing = self.placing,
+            .said = self.lastWords(&said_buffer),
+        });
         self.takeAway();
+        self.ended = .{ .failed = self.orNoSpace(trouble) };
+        log.warn("installing {s} failed: {s} (exit {d})", .{ self.what.name(), @tagName(self.ended.?.failed), exit_code });
+    }
+
+    /// `trouble`, or that the disk is full, by what is free now that its half is gone again. A
+    /// script that could not write says "permission" on a full disk too, or nothing, and has
+    /// tidied up before anybody looks. Too little room for another try is true in any case:
+    /// that one would say so before it began.
+    fn orNoSpace(self: *Install, trouble: Trouble) Trouble {
+        switch (trouble) {
+            .no_space, .no_rights, .unknown => {},
+            else => return trouble,
+        }
+        self.free_mb = null;
+        const free = self.freeRoom() orelse return trouble;
+        if (free >= self.needs) return trouble;
+        self.free_mb = free / (1000 * 1000);
+        return .no_space;
+    }
+
+    /// The least free room among the disks it goes to; an application's data and the home
+    /// folder can be two.
+    fn freeRoom(self: *const Install) ?u64 {
+        if (self.into.len == 0) return self.room(self.allocator, self.io, self.home);
+        var least: ?u64 = null;
+        for (self.into) |path| {
+            const free = self.room(self.allocator, self.io, path) orelse continue;
+            least = @min(least orelse free, free);
+        }
+        return least;
     }
 
     /// The end of what the installer printed, a line each, in its own words: they are for
@@ -677,7 +800,7 @@ pub const Install = struct {
     fn watch(self: *Install, homes: Homes) Allocator.Error![]Watched {
         const arena = self.arena.allocator();
         var list: std.ArrayList(Watched) = .empty;
-        for (places(self.provider)) |place| {
+        for (self.what.places()) |place| {
             const path = try placePath(arena, place, homes, self.scratch) orelse continue;
             var names: std.ArrayList([]const u8) = .empty;
             var full = false;
@@ -704,7 +827,7 @@ pub const Install = struct {
     fn see(self: *Install) void {
         const process = self.process orelse return;
         for (self.watched) |*watched| {
-            if (watched.full or watched.place.root == .scratch or watched.place.by_number) continue;
+            if (watched.full or watched.place.root == .scratch or watched.place.ours != .seen) continue;
             var dir = std.Io.Dir.openDirAbsolute(self.io, watched.path, .{ .iterate = true }) catch continue;
             defer dir.close(self.io);
             var entries = dir.iterate();
@@ -736,7 +859,7 @@ pub const Install = struct {
             // What grew was moved away: it was whole.
             if (!self.placing) self.moved_ms = now;
             self.placing = true;
-        } else if (self.arrived > 0 and self.arrived >= self.expected - self.expected / 10 and now - self.moved_ms > 2 * look_every_ms) {
+        } else if (self.arrived > 0 and setup_trouble.nearlyAll(self.arrived, self.expected) and now - self.moved_ms > 2 * look_every_ms) {
             self.placing = true;
         }
     }
@@ -843,7 +966,11 @@ pub const Install = struct {
     fn takeLock(self: *Install, temp: []const u8) Allocator.Error!bool {
         const arena = self.arena.allocator();
         // By the home folder: on a computer of several people the temporary folder is shared.
-        const name = try std.fmt.allocPrint(arena, "zigame-installing-{s}-{x}", .{ @tagName(self.provider), std.hash.Wyhash.hash(0, self.home) });
+        const tag = switch (self.what) {
+            .agent => |provider| @tagName(provider),
+            .git => "git",
+        };
+        const name = try std.fmt.allocPrint(arena, "zigame-installing-{s}-{x}", .{ tag, std.hash.Wyhash.hash(0, self.home) });
         const path = try std.fs.path.join(arena, &.{ temp, name });
         self.lock = shared_file.create(.cwd(), self.io, path, .{ .lock = .exclusive, .lock_nonblocking = true }) catch |err| {
             if (err == error.WouldBlock) return false;
@@ -879,9 +1006,11 @@ pub const Install = struct {
         self.aside_for = null;
         const old = std.mem.concat(self.allocator, u8, &.{ path, aside_suffix }) catch return;
         defer self.allocator.free(old);
+        // Git's script puts its old one aside itself, and only if there is one.
+        std.Io.Dir.cwd().access(self.io, old, .{}) catch return;
         const has_new = if (std.Io.Dir.cwd().statFile(self.io, path, .{})) |_| true else |_| false;
         if (has_new) {
-            std.Io.Dir.cwd().deleteFile(self.io, old) catch |err| log.debug("{s} stays: {s}", .{ old, @errorName(err) });
+            std.Io.Dir.cwd().deleteTree(self.io, old) catch |err| log.debug("{s} stays: {s}", .{ old, @errorName(err) });
         } else rename_running.rename(self.allocator, self.io, old, path) catch |err| log.warn("{s} is called {s} now: {s}", .{ path, old, @errorName(err) });
     }
 

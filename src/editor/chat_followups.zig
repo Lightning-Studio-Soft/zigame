@@ -193,6 +193,7 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
         .play_changes => |answer| try self.applyPlayChanges(answer.index, answer.keep),
         .restart => self.agent_card.startAgain(self, agent),
         .agent_setup => |click| try self.agent_card.apply(self, agent, click),
+        .git_setup => |click| try self.git_card.apply(self, click),
         .blender_install => try self.startBlenderSetup(),
         .blender_check_again => {
             self.blender_card.refresh(self.session, self.allocator);
@@ -583,6 +584,7 @@ pub fn applyDemo(self: *ChatPane, followup: Followup) !void {
         .toggle_plan_first,
         .restart,
         .agent_setup,
+        .git_setup,
         .blender_install,
         .blender_check_again,
         .blender_close,

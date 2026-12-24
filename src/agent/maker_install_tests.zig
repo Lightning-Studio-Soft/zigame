@@ -179,6 +179,77 @@ test "maker_install: too little room is said before anything is loaded" {
     try expect(!computer.exists("ran"));
 }
 
+/// Two disks: what lies below `small` is on the one with `on_small` bytes free, everything
+/// else on one with plenty.
+const TwoDisks = struct {
+    var small: []const u8 = "";
+    var on_small: u64 = 0;
+    const plenty = 200 * 1000 * 1000 * 1000;
+
+    fn room(_: std.mem.Allocator, _: std.Io, path: []const u8) ?u64 {
+        return if (std.mem.startsWith(u8, path, small)) on_small else plenty;
+    }
+};
+
+test "maker_install: the room that counts is the one of the disk it goes to" {
+    var computer = try StandIn.init();
+    defer computer.deinit();
+    var options = try optionsFor(&computer, try computer.installer("echo ran > \"$home_folder/ran\"", "Set-Content \"$home_folder\\ran\" ran"));
+    options.free_bytes = null;
+    options.room = TwoDisks.room;
+    options.needs_free_mb = null;
+    // Git goes below the local application data, and the home folder is on another disk.
+    options.homes.?.local_app_data = try computer.join("local");
+    TwoDisks.small = options.homes.?.local_app_data.?;
+    TwoDisks.on_small = 90 * 1000 * 1000;
+    {
+        const one = try Install.startGit(testing.allocator, io, options);
+        defer one.destroy();
+        try expectEqual(maker_install.Ended{ .failed = .no_space }, one.pump() orelse return error.ItRuns);
+        try expect(!computer.exists("ran"));
+        var about = @import("setup_git.zig").about;
+        one.tell(&about);
+        try expectEqual(@as(?u64, 90), about.free_mb);
+    }
+    // An agent goes to the home folder, whatever else is full.
+    const agent = try Install.start(testing.allocator, io, .claude, options);
+    defer agent.destroy();
+    try expectEqual(maker_install.Ended.done, try finish(agent));
+}
+
+test "maker_install: a disk that filled up is named, whatever the script made of it" {
+    const Case = struct { small: []const u8, left: u64, script: []const u8, ended: setup_trouble.Trouble, free_mb: ?u64 };
+    for ([_]Case{
+        // The temporary folder's own disk, full to the end: the download did not fit.
+        .{ .small = "temp", .left = 3, .script = "exit 1", .ended = .no_space, .free_mb = null },
+        // Antigravity's says "permission" of every program it could not write, and has tidied up
+        // before it ends. Another try would find too little room.
+        .{ .small = "", .left = 400, .script = "echo 'Write Error: Permission denied when attempting to write the binary'; exit 1", .ended = .no_space, .free_mb = 400 },
+        .{ .small = "", .left = 400, .script = "echo 'Extraction Error: Failed to extract binary from archive'; exit 1", .ended = .no_space, .free_mb = 400 },
+        // With room for another try it is what it says.
+        .{ .small = "", .left = 4000, .script = "echo 'Write Error: Permission denied when attempting to write the binary'; exit 1", .ended = .no_rights, .free_mb = null },
+        // It was full for a moment, and there is room again: no number that would look like enough.
+        .{ .small = "", .left = 4000, .script = "echo 'cp: error writing: No space left on device'; exit 1", .ended = .no_space, .free_mb = null },
+    }) |case| {
+        errdefer std.debug.print("{d} MB left, {s}\n", .{ case.left, case.script });
+        var computer = try StandIn.init();
+        defer computer.deinit();
+        var options = try optionsFor(&computer, try computer.installer(case.script, case.script));
+        options.free_bytes = null;
+        options.needs_free_mb = 1000;
+        options.room = TwoDisks.room;
+        TwoDisks.small = try computer.join(case.small);
+        TwoDisks.on_small = TwoDisks.plenty;
+        const one = try Install.start(testing.allocator, io, .antigravity, options);
+        defer one.destroy();
+        TwoDisks.on_small = case.left * 1000 * 1000;
+        try expectEqual(maker_install.Ended{ .failed = case.ended }, try finish(one));
+        var about = setup.aboutOffer(.antigravity);
+        one.tell(&about);
+        try expectEqual(case.free_mb, about.free_mb);
+    }
+}
+
 test "maker_install: Gemini CLI has no installer of its maker's, so it needs Node.js" {
     var computer = try StandIn.init();
     defer computer.deinit();

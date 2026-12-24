@@ -7,12 +7,12 @@
 const std = @import("std");
 const conversation = @import("conversation.zig");
 const history_cards = @import("history_cards.zig");
+const GitCard = @import("git_card.zig").GitCard;
 const Session = @import("../ops/ops.zig").Session;
 const history_background = @import("../ops/history_background.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const tip_line = @import("tip_line.zig");
-const ThisComputer = @import("../ops/this_computer.zig");
 const ChatPane = chat_pane.ChatPane;
 const ConfirmClick = chat_pane.ConfirmClick;
 const Followup = chat_pane.Followup;
@@ -117,18 +117,14 @@ pub fn rebuildHistory(self: *ChatPane) void {
     // reading it is a `git config` process of its own.
     // One more than is listed: it only tells whether there are older ones.
     const log_result = ops.history(self.allocator, .{ .limit = history_cards.list_limit + 1, .main_line = false }) catch |err| {
-        self.history_missing = err == error.NotARepository;
-        // A detached HEAD or a half-finished merge is a state to NAME, not
-        // an empty strip: the person can act on the words.
-        self.history_problem = whyNoHistory(err, ThisComputer.of(self.session).has(.git));
+        nameProblem(self, err);
         return;
     };
     defer log_result.deinit();
     if (log_result.head.len == 0) {
         // A repository with no commit in it: the same to a person.
-        self.history_missing = true;
-        self.history_problem = historyProblemText(error.NotARepository);
-    }
+        nameProblem(self, error.NotARepository);
+    } else self.git_card.fault = null;
     var listed = log_result;
     listed.checkpoints = listed.checkpoints[0..@min(listed.checkpoints.len, history_cards.list_limit)];
     self.history = history_cards.build(arena, listed, seconds) catch |err| {
@@ -136,6 +132,14 @@ pub fn rebuildHistory(self: *ChatPane) void {
         return;
     };
     self.history.older = log_result.checkpoints.len > listed.checkpoints.len;
+}
+
+/// A detached HEAD or a half-finished merge is a state to NAME, not an empty
+/// strip: the person can act on the words. So is a Git that is not there or
+/// does not work.
+fn nameProblem(self: *ChatPane, err: anyerror) void {
+    self.history_problem = self.git_card.whatIsWrong(self, err) orelse whyNoHistory(err, self.git_card.isHere(self));
+    self.history_missing = err == error.NotARepository or GitCard.isNeeded(self);
 }
 
 /// What every refusal comes from on a computer without git.
@@ -390,7 +394,7 @@ fn historyStarted(self: *ChatPane, begun: history_background.Jobs.Begun) !void {
 }
 
 /// Said under the button, which stays.
-fn historyDidNotStart(self: *ChatPane, err: anyerror) void {
+pub fn historyDidNotStart(self: *ChatPane, err: anyerror) void {
     self.history_start_problem = switch (err) {
         error.GitFailed => "Git could not make the first checkpoint (see the log drawer)",
         else => historyProblemText(err),

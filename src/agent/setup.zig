@@ -14,6 +14,7 @@ const discover = @import("discover.zig");
 const installed_by = @import("installed_by.zig");
 const launch = @import("launch.zig");
 const maker_install = @import("maker_install.zig");
+const setup_git = @import("setup_git.zig");
 const setup_offers = @import("setup_offers.zig");
 const setup_trouble = @import("setup_trouble.zig");
 const blocking_io = @import("../util/blocking_io.zig");
@@ -71,6 +72,8 @@ pub const Git = enum {
     missing,
     /// A Mac's stand-in, which only opens Apple's window that offers its developer tools.
     apple_offers,
+    /// It is here, and ends without its version (`setup_git.Fault`).
+    does_not_start,
 
     /// Whether it can be used.
     pub fn works(self: Git) bool {
@@ -81,7 +84,8 @@ pub const Git = enum {
     pub fn words(self: Git) []const u8 {
         return switch (self) {
             .here => "Git is here.",
-            .missing, .apple_offers => "Without Git, a free program, zigame cannot take back what the agent did and keeps no history. Everything else works.",
+            .missing, .apple_offers => setup_git.lost,
+            .does_not_start => "The Git on this computer does not start, so nothing can be taken back and there is no history.",
         };
     }
 };
@@ -358,10 +362,9 @@ pub fn optionsOf(environ: *const std.process.Environ.Map) Options {
 }
 
 fn lookForGit(allocator: Allocator, io: std.Io, env: discover.Env) Allocator.Error!Git {
-    if (try git_process.locate(allocator, io, .{ .path = env.path orelse "", .local_app_data = env.local_app_data })) |path| {
-        allocator.free(path);
-        return .here;
-    }
+    const where: git_process.Where = .{ .path = env.path orelse "", .local_app_data = env.local_app_data };
+    // An old one does most of what is asked of it, and is blamed where it does not.
+    if (setup_git.ask(allocator, io, where)) |git| return if (git.fault != null and git.fault.? == .does_not_start) .does_not_start else .here;
     return if (builtin.os.tag == .macos) .apple_offers else .missing;
 }
 

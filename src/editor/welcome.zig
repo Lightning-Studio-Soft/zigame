@@ -22,8 +22,9 @@
 //!    with **Open a copy**: a fresh project in the Location folder, numbered
 //!    when the name is taken, never the embedded original (`openExample`).
 //!
-//! The first page is New project when nothing was ever opened (a newcomer types
-//! the game's name at once), else Recent projects. Esc goes back to it.
+//! The first page is Recent projects. When nothing was ever opened it holds one button
+//! instead, "Make my first game" (`makeFirstGame`: no form, Enter is enough). Esc goes
+//! back to it.
 //!
 //! **It fits.** Nothing on a page grows the sheet: the list and the galleries
 //! take the height that is left and scroll inside it, so the actions and the
@@ -118,6 +119,7 @@ pub const tags = struct {
     pub const docs = "welcome-docs";
     pub const back = "welcome-back";
     pub const create = "welcome-create";
+    pub const first_game = "welcome-first-game";
     pub const browse_location = "welcome-browse-location";
     pub const offer = "welcome-offer";
     pub const path_field = "welcome-path";
@@ -335,8 +337,8 @@ pub const Options = struct {
     /// The folder picker and the browser. Null is the system's (nothing in a
     /// test build).
     desktop: ?Desktop = null,
-    /// The first page. Null: New project when nothing was ever opened, else
-    /// the recent list.
+    /// The first page. Null is the home page: the recent list, or the button that
+    /// makes a first game when nothing was ever opened.
     page: ?Page = null,
 };
 
@@ -409,6 +411,10 @@ pub const Welcome = struct {
     /// newcomer types the game's name at once (the first-hour walk,
     /// 2026-12-05), and when Create refused the name.
     focus_name: bool = false,
+    /// "Make my first game" takes the keyboard on the next frame: Enter is enough.
+    focus_first: bool = false,
+    /// Where "Make my first game" puts it, once looked up (`firstGame`).
+    first_game: ?Copy = null,
     /// The page column drawn this frame, and the sheet's height under the
     /// title bar: what `roomFor` measures against.
     page_id: dvui.Id = .zero,
@@ -462,11 +468,18 @@ pub const Welcome = struct {
             defer allocator.free(location);
             setBuffer(&sheet.location_buffer, location);
         }
-        sheet.page = options.page orelse if (sheet.rows.len == 0 and options.open_path == null) .new_project else .home;
+        sheet.page = options.page orelse .home;
         // With nothing that can be found, the ones that can't are all there is.
         sheet.show_gone = sheet.goneCount() > 0 and sheet.goneCount() == sheet.listedCount();
         sheet.focus_name = sheet.page == .new_project;
+        sheet.focus_first = sheet.isFirst();
         return sheet;
+    }
+
+    /// Whether nothing was ever opened here: the first page makes a game then, without
+    /// a form (`welcome_pages.drawFirst`).
+    pub fn isFirst(self: *const Welcome) bool {
+        return self.rows.len == 0;
     }
 
     pub fn deinit(self: *Welcome) void {
@@ -666,6 +679,39 @@ pub const Welcome = struct {
         const folder = self.fixed_folder orelse return;
         self.fixed_folder = null;
         if (std.fs.path.dirname(folder)) |parent| setBuffer(&self.location_buffer, parent);
+    }
+
+    /// **The first game, at one click**: an empty world called "My First Game" in the
+    /// projects folder ("My First Game 2" where that is taken), and it opens.
+    pub fn makeFirstGame(self: *Welcome) void {
+        const place = self.firstGame() orelse {
+            self.failAt(.create, "zigame has no folder to put it in: choose one with New project.", .{});
+            return;
+        };
+        var project = project_mod.Project.createWithOptions(self.allocator, place.path, "empty", place.name, self.create_options) catch |err| {
+            log.warn("the first game was not made at {s}: {s}", .{ place.path, @errorName(err) });
+            const folder = std.fs.path.dirname(place.path) orelse place.path;
+            switch (err) {
+                error.NoSpaceLeft => self.failAt(.create, "There is no room left on this disk. Make some, then try again.", .{}),
+                else => self.failAt(.create, "zigame could not write in {s}. Choose another folder with New project.", .{folder}),
+            }
+            return;
+        };
+        defer project.deinit();
+        log.info("made the first game at {s}", .{project.root});
+        trusted_projects.trustNewProject(self.allocator, self.io, project.root);
+        self.opened = self.own(project.root);
+        self.clearStatus();
+    }
+
+    /// Where `makeFirstGame` puts it, and what it is called. Owned by the sheet's arena;
+    /// looked up once.
+    pub fn firstGame(self: *Welcome) ?Copy {
+        if (self.first_game) |known| if (self.opened != null or !pathExists(self.io, known.path)) return known;
+        if (self.locationText().len == 0) return null;
+        const location = self.expand(self.locationText()) orelse return null;
+        self.first_game = self.freeCopy(location, "My First Game");
+        return self.first_game;
     }
 
     /// Create the project the form describes (template + `git init` + first
@@ -989,7 +1035,7 @@ pub const Welcome = struct {
     }
 
     /// Where a copy goes, and what it is called.
-    const Copy = struct {
+    pub const Copy = struct {
         name: []const u8,
         path: []const u8,
     };
@@ -1256,7 +1302,7 @@ pub const Welcome = struct {
         const alpha_before = dvui.alpha(entered(page_id));
         defer dvui.alphaSet(alpha_before);
         switch (self.page) {
-            .home => welcome_recent.drawRecentCard(self),
+            .home => if (self.isFirst()) welcome_pages.drawFirst(self) else welcome_recent.drawRecentCard(self),
             .new_project => welcome_pages.drawNewProject(self, column_width),
             .examples => welcome_pages.drawExamples(self),
         }
@@ -1350,12 +1396,14 @@ pub const Welcome = struct {
     fn drawActions(self: *Welcome, column_width: f32) void {
         const theme = ds.tokens.current;
         const icons = column_width >= icons_from;
+        // One filled button a page: on the first one that is the first game's.
+        const ways_in: ds.Variant = if (self.page == .home and self.isFirst()) .outlined else .filled;
         var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
         defer row.deinit();
-        if (action(@src(), "New project", "plus", ds.icons.plus, icons).variant(.filled).tag(tags.new_project).draw()) {
+        if (action(@src(), "New project", "plus", ds.icons.plus, icons).variant(ways_in).tag(tags.new_project).draw()) {
             self.goTo(.new_project);
         }
-        if (action(@src(), "Open folder…", "folder-open", ds.icons.folder_open, icons).variant(.filled).disabled(self.asking != null).tag(tags.open_folder).draw()) {
+        if (action(@src(), "Open folder…", "folder-open", ds.icons.folder_open, icons).variant(ways_in).disabled(self.asking != null).tag(tags.open_folder).draw()) {
             self.pick(.open);
         }
         if (action(@src(), "Examples", "gamepad", ds.icons.gamepad_2, icons).variant(.outlined).tag(tags.examples).draw()) {
@@ -1737,6 +1785,7 @@ test {
     _ = welcome_settings;
     _ = @import("welcome_tests.zig");
     _ = @import("welcome_fit_tests.zig");
+    _ = @import("welcome_first_tests.zig");
     _ = @import("recent_tests.zig");
     // The card is otherwise reached only through `game.zig`, which a filtered
     // run may never compile: named here, `-Dtest-filter=engine_card` runs it.

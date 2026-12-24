@@ -156,6 +156,22 @@ pub fn basics() []const Step {
 const basics_mac = basicSteps("Cmd");
 const basics_others = basicSteps("Ctrl");
 
+/// **The first launch's walk**: the first tour without its first bubble. It comes once
+/// the person has said what they want and got it (`Tour.wait`), so it begins with the
+/// thing they asked for, and the caret waits in the chat box for what they say of it.
+pub fn firstLaunch() []const Step {
+    return if (host_look.system == .macos) &first_mac else &first_others;
+}
+
+const first_mac = withoutTheFirst(basics_mac);
+const first_others = withoutTheFirst(basics_others);
+
+fn withoutTheFirst(comptime steps: [6]Step) [5]Step {
+    var rest = steps[1..].*;
+    rest[0].typing = true;
+    return rest;
+}
+
 fn basicSteps(comptime mod: []const u8) [6]Step {
     return .{
         .{
@@ -173,6 +189,7 @@ fn basicSteps(comptime mod: []const u8) [6]Step {
             .feature = "place",
             .title = "Click a thing, then talk about it",
             .text = "The agent knows what you selected: say \"make this one bigger\". Or drag its handles yourself.",
+            .no_agent = "Click it, then drag its handles to move, turn or grow it. For finished games to try that on, start zigame again and press Examples.",
             .at = .picture,
             .sides = &.{ .inside, .left },
         },
@@ -472,8 +489,10 @@ pub const Walk = struct {
 
 /// What somebody asked the tour for.
 pub const Request = union(enum) {
-    /// The window: the first launch's walk.
+    /// The window.
     basics,
+    /// The same without its first step, when it comes by itself (`firstLaunch`).
+    first_launch,
     chapter: *const Chapter,
     /// "Show me around" on a page of the list.
     area: features.Area,
@@ -494,6 +513,7 @@ pub const Request = union(enum) {
     pub fn count(self: Request) usize {
         return switch (self) {
             .basics => basics().len,
+            .first_launch => firstLaunch().len,
             .chapter => |chapter| chapter.steps.len,
             .area => |area| countOf(area),
             .feature => |feature| countFor(feature),
@@ -503,6 +523,7 @@ pub const Request = union(enum) {
     pub fn step(self: Request, index: usize) Step {
         return switch (self) {
             .basics => basics()[index],
+            .first_launch => firstLaunch()[index],
             .chapter => |chapter| chapter.steps[index],
             .area => |area| (About{ .area = area }).at(index).?.*,
             .feature => |feature| stepFor(feature, index),
@@ -512,7 +533,7 @@ pub const Request = union(enum) {
     /// What the bubble's caption calls it, or empty for the first tour.
     pub fn title(self: Request) []const u8 {
         return switch (self) {
-            .basics => "",
+            .basics, .first_launch => "",
             .chapter => |chapter| chapter.title,
             .area => |area| area.title(),
             .feature => |feature| feature.area.title(),

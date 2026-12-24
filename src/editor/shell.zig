@@ -53,6 +53,9 @@ pub const Shell = struct {
     /// when this user's `editor.json` says it was never finished or closed, and
     /// by `/tour` or the F1 sheet's button.
     tour: tour_mod.Tour = .{},
+    /// The tour was still to come when this window opened: one thing at a time, so
+    /// this run asks nothing else.
+    first_launch: bool = false,
 
     /// Logical pixels.
     pub const title_bar_height: f32 = title_bar.height;
@@ -114,7 +117,8 @@ pub const Shell = struct {
         if (@import("../ops/scene_guard.zig").openingNote(session, &note_buffer) orelse
             @import("../ops/engine_versions_ops.zig").openingNote(session, &note_buffer)) |note| self.preview.setNotice(note);
         // Once per person, not per project (`ZIGAME_TOUR=0|1` overrides).
-        if (tour_mod.shouldStart(store.current.tour_done, tour_mod.envValue())) self.tour.start();
+        tour_mod.open(&self.tour, store.current.tour_done, tour_mod.envValue(), agent == null);
+        self.first_launch = self.tour.due;
     }
 
     /// Save settings and release the panes.
@@ -171,10 +175,10 @@ pub const Shell = struct {
         const update_state = &self.settings.current.update_check;
         _ = update_notice.shared.poll(update_state, self.session.io);
         _ = update_notice.shared.startDaily(update_state, self.session.io);
-        self.chat.update_check = update_state;
+        self.chat.update_check = update_notice.forChat(update_state, self.first_launch);
         self.session.engine_update_host.state = update_state;
-        // The offers over the chat box; none while the tour is up.
-        self.chat.tip_watch.state = if (self.tour.isOpen()) null else &self.settings.current.tips;
+        // The offers over the chat box; none while the tour is up, or still to come.
+        self.chat.tip_watch.state = if (self.tour.isOpen() or self.tour.due) null else &self.settings.current.tips;
         // A finished overlay-bar recording becomes a chat card; the path is the
         // preview's until it is taken, and the chat copies what it keeps.
         if (self.preview.takeRecordingOffer()) |recording| {

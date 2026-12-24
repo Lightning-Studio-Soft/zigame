@@ -170,6 +170,87 @@ test "editor_send says that nothing was sent when there is no agent, and leaves 
     try expect(!editor.scene.chat.hasUserMessage());
 }
 
+// ─── When it comes ──────────────────────────────────────────────────────────
+
+/// A turn of the agent's that ended, well or not.
+fn turnEnded(ok: bool) agent_mod.Event {
+    return .{ .result = .{ .ok = ok, .text = if (ok) "Done" else "The model is overloaded", .num_turns = 1, .cost_usd = 0, .duration_ms = 9_000, .session_id = "first-launch" } };
+}
+
+test "at a first launch the tour waits for the agent's first answer, and begins with the person's own scene" {
+    for (tour_pane_tests.windows) |window| {
+        errdefer std.debug.print("in the {s} window\n", .{window.name});
+        const newcomer = try Newcomer.open(window, .sign_in);
+        defer newcomer.close();
+        const editor = newcomer.editor;
+        const chat = &editor.scene.chat;
+        const walk = editor.walk();
+        chat.setup_open = false;
+        newcomer.agent.status = .ready;
+        walk.wait();
+        try editor.frames(settle_frames);
+        try expect(!walk.isOpen());
+        // A turn that failed is no answer.
+        try chat.foldEventForTest(turnEnded(false));
+        try editor.frames(4);
+        try expect(!walk.isOpen());
+        // They are writing their next sentence already: it is not interrupted.
+        try editor.click(chat_pane.composer_tag);
+        try editor.typeText("and a blue one");
+        try chat.foldEventForTest(turnEnded(true));
+        try editor.frames(4);
+        try expect(!walk.isOpen());
+        @memset(&chat.composer_buffer, 0);
+        try editor.settleStep();
+        try expectEqualStrings("place", walk.step().?.feature);
+        var buffer: [96]u8 = undefined;
+        try expectEqualStrings("1 of 5 · Esc to close", walk.caption(&buffer));
+        try editor.picture("after-the-first-answer");
+        // What they say of the thing goes into the chat box, not into the bubble.
+        try editor.typeText("make it bigger");
+        try expectEqualStrings("make it bigger", editor.typedIn());
+        walk.dismiss();
+        try editor.frames(4);
+        try expect(editor.scene.tour_done and !walk.isOpen() and !walk.due);
+    }
+}
+
+test "somebody who says Later to the agent's card gets the tour then, and not before" {
+    for (tour_pane_tests.windows) |window| {
+        errdefer std.debug.print("in the {s} window\n", .{window.name});
+        const newcomer = try Newcomer.open(window, .agent);
+        defer newcomer.close();
+        const editor = newcomer.editor;
+        const walk = editor.walk();
+        walk.wait();
+        try editor.frames(settle_frames + 30);
+        try expectEqual(.choose, editor.scene.chat.agent_card.stage(newcomer.agent));
+        try expect(!walk.isOpen());
+        try editor.scene.chat.agent_card.apply(&editor.scene.chat, newcomer.agent, .later);
+        try editor.settleStep();
+        try expectEqualStrings("place", walk.step().?.feature);
+        try expect(try editor.bubbleSays("start zigame again and press Examples"));
+        try editor.picture("after-later");
+    }
+}
+
+test "asked for by hand, the whole tour comes at once, and the waiting one never after it" {
+    const newcomer = try Newcomer.open(tour_pane_tests.windows[0], .agent);
+    defer newcomer.close();
+    const editor = newcomer.editor;
+    const walk = editor.walk();
+    walk.wait();
+    try editor.frames(settle_frames);
+    try editor.click(help_menu.button_tag);
+    try editor.click(help_menu.Item.tour.tag());
+    try editor.settleStep();
+    try expectEqualStrings("describe", walk.step().?.feature);
+    walk.dismiss();
+    try editor.scene.chat.agent_card.apply(&editor.scene.chat, newcomer.agent, .later);
+    try editor.frames(30);
+    try expect(!walk.isOpen());
+}
+
 // ─── What waits for an answer ───────────────────────────────────────────────
 
 test "at a first launch no step's bubble is over the cards that wait, in any window" {

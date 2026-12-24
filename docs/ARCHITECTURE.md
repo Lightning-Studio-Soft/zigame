@@ -588,7 +588,8 @@ are here, whether each works and what a person does next is `src/agent/setup.zig
 answer, looked up on a thread beside the window; the card in the chat (`src/editor/agent_card.zig`),
 `zigame agent-setup` and `zigame doctor` all ask it. `setup_offers.zig` is what each maker
 charges, `maker_install.zig` runs its installer, `setup_trouble.zig` has every failure's
-sentence and next step.
+sentence and next step. Git comes the same way (`setup_git.zig`, `src/editor/git_card.zig`,
+`zigame agent-setup git`).
 
 **Accounts** (docs/EDITOR.md → "Your accounts"): `ways.zig` is every way into an agent, one table
 behind the card, Settings and the command line. `accounts.zig` keeps the person's accounts in their

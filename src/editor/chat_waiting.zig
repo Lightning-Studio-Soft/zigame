@@ -24,6 +24,8 @@ pub const Standing = enum {
     news,
     /// An agent has to be installed, or signed in to.
     setup,
+    /// Undo and the history need Git, and this computer has none.
+    git,
     /// Set up Blender, when something asked for it.
     blender,
     /// A model on its way from Tripo: how far it is. It asks nothing.
@@ -35,6 +37,7 @@ pub const Standing = enum {
             .versions => pane.update_question,
             .news => pane.news_card != .none,
             .setup => pane.setupCardShown(),
+            .git => pane.git_card.open,
             .blender => pane.blender_card.open,
             .tripo => false,
         };
