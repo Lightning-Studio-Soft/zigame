@@ -247,10 +247,11 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
         },
         .history => |filter| blk: {
             var sheet: HistorySheet = .{ .tab = .checkpoints };
-            theme_dvui.fillField(&sheet.filter, filter);
+            sheet.search.set(filter);
             self.sheet = sheet;
             if (self.history_problem.len > 0) break :blk self.history_problem;
-            break :blk try self.convo.ownFmt("History: {d} checkpoint{s} on {s}.", .{
+            break :blk try self.convo.ownFmt("History: {s}{d} checkpoint{s} on {s}.", .{
+                if (self.history.older) "the newest " else "",
                 self.history.rows.len,
                 if (self.history.rows.len == 1) "" else "s",
                 self.history.branch,

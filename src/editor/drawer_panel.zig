@@ -5,6 +5,7 @@
 //! dropdown and the Delete button. Methods of `InspectDrawer`, re-declared there.
 
 const std = @import("std");
+const search_field = @import("search_field.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
@@ -456,7 +457,13 @@ pub fn refreshPrefabInfo(self: *InspectDrawer, session: *Session, entity: ?Entit
 /// **The prefab card**, and what its buttons do: each one op and one
 /// direct edit, captioned in the words the card used.
 pub fn drawPrefabCard(self: *InspectDrawer, session: *Session, entity: Entity, info: *const prefab_mod.Info) void {
-    const drawn = prefab_card.draw(info, self.prefab_is_root, session.play_state != .stopped);
+    // Another entity's overrides are another list.
+    if (self.prefab_searched != entity) {
+        self.prefab_searched = entity;
+        self.prefab_search = .{ .opening = false };
+    }
+    if (self.prefab_search.focused and self.prefab_search.text().len > 0 and search_field.takeEscape()) _ = self.prefab_search.clear();
+    const drawn = prefab_card.draw(info, self.prefab_is_root, session.play_state != .stopped, &self.prefab_search);
     self.noteCard(drawn.rect);
     const root_name = session.world.getName(info.root) orelse "the instance";
     switch (drawn.action) {
@@ -886,6 +893,7 @@ pub fn fillAddChoices(self: *InspectDrawer, session: *Session, set: []const Enti
     var count: usize = 0;
     var seen_first = false;
     @memset(&self.add_behaviours, null);
+    @memset(&self.add_also, "");
     for (category_order) |category| {
         var wrote_heading = false;
         for (session.registry.allMetas()) |*meta| {
@@ -913,6 +921,7 @@ pub fn fillAddChoices(self: *InspectDrawer, session: *Session, set: []const Enti
             }
             self.add_names[count] = meta.name;
             self.add_tooltips[count] = meta.description;
+            self.add_also[count] = meta.also;
             self.add_headings[count] = false;
             self.add_metas[count] = meta;
             count += 1;
@@ -1024,7 +1033,14 @@ pub fn drawAddComponent(self: *InspectDrawer, session: *Session, entity: Entity)
         "Add component",
         true,
         add_component_tag,
-        .{ .tooltips = self.add_tooltips[0..count], .headings = self.add_headings[0..count] },
+        .{
+            .tooltips = self.add_tooltips[0..count],
+            .headings = self.add_headings[0..count],
+            .also = self.add_also[0..count],
+            .invitation = true,
+            .placeholder = "Search components",
+            .noun = "component",
+        },
     );
     cell.deinit();
     self.add_choice = choice;

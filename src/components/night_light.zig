@@ -35,4 +35,5 @@ pub const meta = component_meta.describe(NightLight, .{
     .name = "NightLight",
     .category = "Rendering",
     .description = "A lamp that comes on at dusk and goes off at dawn: it dims the Light and the glow of the mesh on its entity by where the sun stands.",
+    .also = "street lamp lantern evening dark automatic",
 }, &fields);

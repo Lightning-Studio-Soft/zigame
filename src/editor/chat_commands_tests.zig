@@ -21,7 +21,7 @@ const Command = enum {
             .features => if (preview.features_sheet.open) preview.features_sheet.text() else null,
             .input => if (preview.input.open) std.mem.sliceTo(&preview.input.filter, 0) else null,
             .assets => if (preview.assets.open) preview.assets.filterText() else null,
-            .history => if (editor.scene.chat.sheet) |*sheet| std.mem.sliceTo(&sheet.filter, 0) else null,
+            .history => if (editor.scene.chat.sheet) |*sheet| sheet.search.text() else null,
         };
     }
 };

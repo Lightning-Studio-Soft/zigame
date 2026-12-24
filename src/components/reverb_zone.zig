@@ -50,6 +50,7 @@ pub const meta = component_meta.describe(ReverbZone, .{
     .name = "ReverbZone",
     .category = "Audio",
     .description = "A room: while the listener stands in this box, world sounds (every bus but music and ui) ring with its reverb, fading in over Fade metres.",
+    .also = "echo cave hall",
 }, &fields);
 
 /// **How far inside the zone a point is**, 0 … 1: 0 outside (or on a face),

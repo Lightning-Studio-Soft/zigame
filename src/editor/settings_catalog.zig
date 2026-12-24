@@ -4,9 +4,42 @@
 //! The pages draw their rows from it (`settings_rows.zig`) and the search field
 //! reads it, so a setting that is on a page is one the search finds, under the
 //! words the page shows (docs/EDITOR.md → "Settings").
+//!
+//! ## A row for a key of `project.json`
+//!
+//! A setting that is one key of a block with a `get_…_settings` and a
+//! `set_…_settings` operation is a few lines, and none of them draws, checks or
+//! writes anything (`settings_keys.zig` does):
+//!
+//! 1. its name in `Setting`, beside its page's others;
+//! 2. its line in `table`, with the `key` it sets. The range is the model's own
+//!    constants, and what the search should find it by goes in `also`:
+//!
+//!        .air_quality = .{ .page = .rendering, .name = "Air quality", .help = "…", .also = "fog", .key = .{
+//!            .block = .rendering, .path = "air_quality", .absent = "auto", .control = .{ .choices = &.{ … } },
+//!        } },
+//!
+//! 3. its name among the page's keys, and where the page draws its card:
+//!    `_ = self.keys.row(@src(), &card, .air_quality);`
+//! 4. what its tool would be told for it, in `settings_keys_tests.zig`'s `cases`.
+//!
+//! A key the block does not have, a value it does not know and one of its values
+//! without a button do not compile, and a row without its line in 4 fails there.
+//!
+//! **A block that has no row yet** is a name in `Block`, its model and its two
+//! operations at the top of `settings_keys.zig`. **A page of its own** is a name
+//! in `Page` and a file like `performance_settings_page.zig`, which is nothing but
+//! such rows; `settings_sheet.zig` lists it in `drafted`, and the compiler asks for
+//! the rest.
 const std = @import("std");
 const ds = @import("dvui_ds");
 const behaviour = @import("../project/behaviour.zig");
+const list_find = @import("list_find.zig");
+const net = @import("../project/net_settings.zig");
+const perf = @import("../project/perf_settings.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
+const Resolution = rendering_settings.Resolution;
+const Textures = rendering_settings.Textures;
 
 /// Whose settings a page holds: the two groups of the side list.
 pub const Group = enum {
@@ -36,8 +69,10 @@ pub const Page = enum {
     window,
     metadata,
     rendering,
+    performance,
     physics,
     audio,
+    network,
     input,
     snap,
 
@@ -59,8 +94,10 @@ pub const Page = enum {
             .window => "Game window",
             .metadata => "Project details",
             .rendering => "Rendering",
+            .performance => "Performance",
             .physics => "Physics",
             .audio => "Audio",
+            .network => "Network",
             .input => "Input",
             .snap => "Snapping",
         };
@@ -79,9 +116,11 @@ pub const Page = enum {
             .signing => "This computer's certificates, for every project. No password is ever stored.",
             .window => "The game's window. Applies on the next run.",
             .metadata => "What the game's launch and its package say about it.",
-            .rendering => "Effects for cameras without their own, and memory for textures.",
+            .rendering => "How the scene is drawn, and memory for its textures. A camera's own effects win.",
+            .performance => "What the game should stay within, or you get a warning.",
             .physics => "Gravity and what collides with what. Apply while stopped.",
             .audio => "The mix you hear now, and the volumes the game starts with.",
+            .network => "How an online match behaves, for everybody in it. Apply between matches.",
             .input => "What each action answers to. A change counts at once.",
             .snap => "The steps a handle snaps to while you drag it.",
         };
@@ -102,8 +141,10 @@ pub const Page = enum {
             .window => "settings.window-tab",
             .metadata => "settings.metadata.open",
             .rendering => "settings.rendering-tab",
+            .performance => "settings.performance-tab",
             .physics => "settings.physics-tab",
             .audio => "settings.audio-tab",
+            .network => "settings.network-tab",
             .input => "settings.input-tab",
             .snap => "settings.snap.open",
         };
@@ -122,8 +163,10 @@ pub const Page = enum {
             .window => .namedIcon("settings_window", ds.icons.app_window),
             .metadata => .namedIcon("settings_metadata", ds.icons.info),
             .rendering => .namedIcon("settings_rendering", ds.icons.sparkles),
+            .performance => .namedIcon("settings_performance", ds.icons.gauge),
             .physics => .namedIcon("settings_physics", ds.icons.atom),
             .audio => .namedIcon("settings_audio", ds.icons.volume_2),
+            .network => .namedIcon("settings_network", ds.icons.network),
             .input => .namedIcon("settings_input", ds.icons.gamepad_2),
             .snap => .namedIcon("settings_snap", ds.icons.magnet),
         };
@@ -183,6 +226,15 @@ pub const Setting = enum {
     icon,
     kept_behaviour,
 
+    scene_size,
+    upscaler,
+    held_frame_rate,
+    least_scene_size,
+    most_scene_size,
+    sharpness,
+    air_quality,
+    cloud_quality,
+    weather_quality,
     effects,
     tone_mapping,
     exposure,
@@ -199,12 +251,25 @@ pub const Setting = enum {
     texture_budget,
     texture_streaming,
 
+    frame_budget,
+    memory_budget,
+    download_budget,
+    why_slow,
+
     physics_mode,
     gravity,
     collision_layers,
 
     preview_mix,
     starting_volumes,
+
+    lockstep_rate,
+    player_traffic,
+    told_distance,
+    told_by_sight,
+    fair_hits,
+    cover_time,
+    look_back,
 
     bindings,
     controllers,
@@ -226,6 +291,50 @@ pub const Info = struct {
     help: []const u8 = "",
     /// Other words a person looks for it by; never shown.
     also: []const u8 = "",
+    /// The key of `project.json` it sets, when it is that and nothing more.
+    key: ?Key = null,
+};
+
+/// **The one key of `project.json` a row sets** (`settings_keys.zig`).
+pub const Key = struct {
+    block: Block,
+    /// Its name in the block, through the objects on the way: "resolution.scale".
+    path: []const u8,
+    control: Control,
+    /// What the row shows of a file without the key, when that is not the value
+    /// the model gives it. Choosing it takes the key out of the file.
+    absent: ?[]const u8 = null,
+    /// The file has a share of 1, and the row says and takes hundredths: 0.67 is 67.
+    percent: bool = false,
+};
+
+/// A block of `project.json` that has a `get_…_settings` and a `set_…_settings`
+/// operation, by its name in the file.
+pub const Block = enum { rendering, perf, net };
+
+/// What sets a key.
+pub const Control = union(enum) {
+    /// A switch, for a key that is true or false.
+    toggle,
+    /// A few values side by side. One the file has and this list does not is
+    /// one more of them.
+    choices: []const Choice,
+    /// A number to type.
+    number: Number,
+};
+
+pub const Choice = struct {
+    /// As the file has it, or in hundredths (`Key.percent`).
+    value: []const u8,
+    label: []const u8,
+};
+
+pub const Number = struct {
+    /// The least and the most it may be, as the file has it.
+    least: f64,
+    most: f64,
+    /// What an empty field says, for a key that may be left out: "No limit".
+    empty: []const u8 = "",
 };
 
 const update_words = @import("update_notice.zig");
@@ -240,12 +349,12 @@ const kept_words = blk: {
 const table: std.EnumArray(Setting, Info) = .init(.{
     .interface_size = .{ .page = .appearance, .name = "Interface size", .help = "Type and controls together, from 80 to 200\u{a0}%.", .also = "scale zoom dpi font text bigger smaller" },
     .high_contrast = .{ .page = .appearance, .name = "High contrast", .help = "Every label and focus ring at WCAG AA.", .also = "theme accessibility colors colours" },
-    .reduced_transparency = .{ .page = .appearance, .name = "Reduced transparency", .help = "Turns the frosted blur off. Same tint, same hairline.", .also = "glass opaque accessibility" },
+    .reduced_transparency = .{ .page = .appearance, .name = "Reduced transparency", .help = "Turns the frosted blur off. Same tint, same hairline.", .also = "glass blur opaque accessibility" },
     .reduced_motion = .{ .page = .appearance, .name = "Reduced motion", .help = "Sheets, menus and pages appear at once, without easing in or out.", .also = "animation accessibility" },
     .tips = .{ .page = .appearance, .name = "Tips", .help = "Now and then, a line about something zigame can do. Each comes once.", .also = "offers hints suggestions" },
 
-    .compact_at = .{ .page = .agent, .name = "Compact the conversation at", .help = "Tokens. Earlier keeps each turn smaller and cheaper; Auto leaves it to the CLI.", .also = "context window cost claude codex" },
-    .sign_in_again = .{ .page = .agent, .name = "Sign in again", .help = "For when you are signed out, or on another account.", .also = "account login log in claude codex" },
+    .compact_at = .{ .page = .agent, .name = "Compact the conversation at", .help = "Tokens, for Claude Code and Codex. Earlier keeps each turn smaller and cheaper; Auto leaves it to the CLI.", .also = "context window cost claude codex" },
+    .sign_in_again = .{ .page = .agent, .name = "Sign in again", .help = "For when you are signed out, or on another account.", .also = "account login log in claude codex gemini antigravity google" },
 
     .always_allowed = .{ .page = .permissions, .name = "Always allowed", .also = "tools approve ask" },
     .always_denied = .{ .page = .permissions, .name = "Always denied", .also = "tools refuse block" },
@@ -280,6 +389,89 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .icon = .{ .page = .metadata, .name = "Icon", .help = "A square PNG in the project.", .also = "picture image" },
     .kept_behaviour = .{ .page = .metadata, .name = "Kept from an older zigame", .help = "What stays as it was before the game was upgraded, until you turn it on.", .also = kept_words },
 
+    .scene_size = .{ .page = .rendering, .name = "Size the scene is drawn at", .help = "Against the window's own. Smaller is faster: at 50\u{a0}% the graphics card draws a quarter of the pixels. Text and menus stay sharp.", .also = "resolution render scale upscale upscaling dlss fsr xess pixels fps faster slow blurry", .key = .{
+        .block = .rendering,
+        .path = "resolution.scale",
+        .percent = true,
+        .control = .{ .choices = &.{
+            .{ .value = "100", .label = "100\u{a0}%" },
+            .{ .value = "80", .label = "80\u{a0}%" },
+            .{ .value = "67", .label = "67\u{a0}%" },
+            .{ .value = "50", .label = "50\u{a0}%" },
+        } },
+    } },
+    // Left out, nothing is chosen: a file with none of these keys draws at the
+    // window's size, where "Over time" is a choice of its own.
+    .upscaler = .{ .page = .rendering, .name = "How a smaller scene fills the window", .help = "Over time brings back detail from the frames before and smooths edges, at 100\u{a0}% too. Frame by frame only enlarges, as a browser build always does.", .also = "upscale upscaler upscaling dlss fsr xess tsr taa temporal spatial resolution anti-aliasing blurry", .key = .{
+        .block = .rendering,
+        .path = "resolution.upscaler",
+        .absent = "",
+        .control = .{ .choices = &.{
+            .{ .value = "temporal", .label = "Over time" },
+            .{ .value = "spatial", .label = "Frame by frame" },
+        } },
+    } },
+    .held_frame_rate = .{ .page = .rendering, .name = "Frame rate to hold", .help = "The game's own window draws the scene smaller when the graphics card is late, and larger again when it has time. This preview and a browser build keep the size above.", .also = "fps dynamic resolution smooth stutter 60", .key = .{
+        .block = .rendering,
+        .path = "resolution.frame_rate",
+        .control = .{ .choices = &.{
+            .{ .value = "0", .label = "Off" },
+            .{ .value = "30", .label = "30" },
+            .{ .value = "60", .label = "60" },
+            .{ .value = "120", .label = "120" },
+        } },
+    } },
+    .least_scene_size = .{ .page = .rendering, .name = "Smallest size a player may choose (%)", .help = "On the game's own options screen. Holding a frame rate goes no lower either, unless the size above is lower.", .also = "resolution render scale minimum least", .key = .{
+        .block = .rendering,
+        .path = "resolution.min_scale",
+        .percent = true,
+        .control = .{ .number = .{ .least = Resolution.least_scale, .most = Resolution.most_scale } },
+    } },
+    .most_scene_size = .{ .page = .rendering, .name = "Largest size a player may choose (%)", .help = "Holding a frame rate goes no higher either, unless the size above is higher. Over 100\u{a0}% each pixel is the average of several, which is smoother and slower.", .also = "resolution render scale maximum most supersampling", .key = .{
+        .block = .rendering,
+        .path = "resolution.max_scale",
+        .percent = true,
+        .control = .{ .number = .{ .least = Resolution.least_scale, .most = Resolution.most_scale } },
+    } },
+    .sharpness = .{ .page = .rendering, .name = "Sharpness (%)", .help = "How much of what Over time softens is made crisp again. 0 leaves it soft.", .also = "sharpen blurry crisp upscale resolution", .key = .{
+        .block = .rendering,
+        .path = "resolution.sharpness",
+        .percent = true,
+        .control = .{ .number = .{ .least = 0, .most = 1 } },
+    } },
+    .air_quality = .{ .page = .rendering, .name = "Air quality", .help = "For scenes with Air on in their Environment: light shafts, mist and haze. Finer costs more; Auto goes by the graphics card.", .also = "fog volumetric god rays beams", .key = .{
+        .block = .rendering,
+        .path = "air_quality",
+        .absent = "auto",
+        .control = .{ .choices = &.{
+            .{ .value = "auto", .label = "Auto" },
+            .{ .value = "low", .label = "Low" },
+            .{ .value = "medium", .label = "Medium" },
+            .{ .value = "high", .label = "High" },
+        } },
+    } },
+    .cloud_quality = .{ .page = .rendering, .name = "Cloud quality", .help = "For scenes with Clouds. Finer costs more; Auto goes by the graphics card.", .also = "sky overcast weather", .key = .{
+        .block = .rendering,
+        .path = "cloud_quality",
+        .absent = "auto",
+        .control = .{ .choices = &.{
+            .{ .value = "auto", .label = "Auto" },
+            .{ .value = "low", .label = "Low" },
+            .{ .value = "medium", .label = "Medium" },
+            .{ .value = "high", .label = "High" },
+        } },
+    } },
+    .weather_quality = .{ .page = .rendering, .name = "Rain and snow quality", .help = "How many drops and flakes fall. Only High has puddles; Auto goes by the graphics card.", .also = "weather storm sand puddle", .key = .{
+        .block = .rendering,
+        .path = "weather_quality",
+        .absent = "auto",
+        .control = .{ .choices = &.{
+            .{ .value = "auto", .label = "Auto" },
+            .{ .value = "low", .label = "Low" },
+            .{ .value = "medium", .label = "Medium" },
+            .{ .value = "high", .label = "High" },
+        } },
+    } },
     .effects = .{ .page = .rendering, .name = "Enable effects", .also = "post processing" },
     .tone_mapping = .{ .page = .rendering, .name = "Tone mapping", .also = "aces reinhard hdr" },
     .exposure = .{ .page = .rendering, .name = "Exposure (EV)", .also = "brightness" },
@@ -293,8 +485,33 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .film_grain = .{ .page = .rendering, .name = "Film grain", .also = "noise" },
     .grain_seed = .{ .page = .rendering, .name = "Grain seed", .also = "noise" },
     .fxaa = .{ .page = .rendering, .name = "Anti-aliasing", .also = "fxaa jagged edges smoothing" },
-    .texture_budget = .{ .page = .rendering, .name = "Texture memory (MB)", .help = "Past it, a texture keeps only the detail the screen shows.", .also = "budget vram video graphics gpu megabytes" },
-    .texture_streaming = .{ .page = .rendering, .name = "Stream textures", .help = "Off, every texture is whole, whatever that takes.", .also = "streaming mip levels mipmaps vram graphics memory" },
+    .texture_budget = .{ .page = .rendering, .name = "Texture memory (MB)", .help = "Past it, a texture keeps only the detail the screen shows.", .also = "budget vram video graphics gpu megabytes", .key = .{
+        .block = .rendering,
+        .path = "textures.budget_mb",
+        .control = .{ .number = .{ .least = 1, .most = Textures.most_mb } },
+    } },
+    .texture_streaming = .{ .page = .rendering, .name = "Stream textures", .help = "Off, every texture is whole, whatever that takes.", .also = "streaming mip levels mipmaps vram graphics memory", .key = .{
+        .block = .rendering,
+        .path = "textures.streaming",
+        .control = .toggle,
+    } },
+
+    .frame_budget = .{ .page = .performance, .name = "How long a picture may take (ms)", .help = "A game that stays over it gets a warning in the chat, and a red line in the panel F3 opens.", .also = "budget frame time frame rate fps milliseconds slow lag 60 30", .key = .{
+        .block = .perf,
+        .path = "budget_ms",
+        .control = .{ .number = .{ .least = perf.min_budget_ms, .most = perf.max_budget_ms } },
+    } },
+    .memory_budget = .{ .page = .performance, .name = "Memory the game may hold (MB)", .help = "Its pictures, models, sounds and scripts together. Over it the chat names what holds the most.", .also = "budget limit ram vram textures", .key = .{
+        .block = .perf,
+        .path = "memory_budget_mb",
+        .control = .{ .number = .{ .least = perf.min_memory_budget_mb, .most = perf.max_memory_budget_mb, .empty = "No limit" } },
+    } },
+    .download_budget = .{ .page = .performance, .name = "What the download may weigh (MB)", .help = "The game's own files in a build. Over it every build and check names the largest.", .also = "budget limit file size package publish", .key = .{
+        .block = .perf,
+        .path = "download_budget_mb",
+        .control = .{ .number = .{ .least = perf.min_download_budget_mb, .most = perf.max_download_budget_mb, .empty = "No limit" } },
+    } },
+    .why_slow = .{ .page = .performance, .name = "Why is it slow?", .help = "What costs the most in the running game, down to the line of a script, and what helps. F3 opens it too.", .also = "performance profiler lag stutter fps frame rate bottleneck" },
 
     .physics_mode = .{ .page = .physics, .name = "Mode", .also = "2d 3d jolt box2d" },
     .gravity = .{ .page = .physics, .name = "Gravity (m/s²)", .also = "fall weight" },
@@ -302,6 +519,47 @@ const table: std.EnumArray(Setting, Info) = .init(.{
 
     .preview_mix = .{ .page = .audio, .name = "Preview mix", .help = "For this session only. The starting volumes say where each bus begins.", .also = "volume sound mute buses master music" },
     .starting_volumes = .{ .page = .audio, .name = "Starting volumes", .help = "1 is the file as recorded.", .also = "volume sound gain buses music" },
+
+    .lockstep_rate = .{ .page = .network, .name = "Input sent a second", .help = "In a lockstep match. Less often is less to send, and a press counts a little later.", .also = "tick rate hz online multiplayer bandwidth latency", .key = .{
+        .block = .net,
+        .path = "tick_rate",
+        .control = .{ .choices = &.{
+            .{ .value = "60", .label = "60" },
+            .{ .value = "30", .label = "30" },
+            .{ .value = "20", .label = "20" },
+            .{ .value = "15", .label = "15" },
+        } },
+    } },
+    .player_traffic = .{ .page = .network, .name = "Most sent to a player (bytes a second)", .help = "In a state-sync match. With more to tell, what matters most goes first.", .also = "online multiplayer bandwidth traffic data upload budget", .key = .{
+        .block = .net,
+        .path = "bytes_per_second",
+        .control = .{ .number = .{ .least = net.min_bytes_per_second, .most = net.max_bytes_per_second } },
+    } },
+    .told_distance = .{ .page = .network, .name = "How far a player hears of things (m)", .help = "In a state-sync match. What is farther away is not sent to them; 0 is everything.", .also = "online multiplayer relevance distance radius range", .key = .{
+        .block = .net,
+        .path = "relevance",
+        .control = .{ .number = .{ .least = 0, .most = net.max_relevance } },
+    } },
+    .told_by_sight = .{ .page = .network, .name = "Only what a player could see", .help = "In a state-sync match. What a wall hides is not sent, so no cheat can show it.", .also = "online multiplayer line of sight wallhack cheater hidden", .key = .{
+        .block = .net,
+        .path = "sight",
+        .control = .toggle,
+    } },
+    .fair_hits = .{ .page = .network, .name = "Fair hits", .help = "In a state-sync match. A player's shots and blades meet everybody where that player saw them.", .also = "online multiplayer lag compensation latency rewind shoot", .key = .{
+        .block = .net,
+        .path = "fair_hits",
+        .control = .toggle,
+    } },
+    .cover_time = .{ .page = .network, .name = "Safe behind cover after (ms)", .help = "With fair hits: hidden this long, a player is no longer hit where they were.", .also = "online multiplayer lag wall corner", .key = .{
+        .block = .net,
+        .path = "cover_ms",
+        .control = .{ .number = .{ .least = 0, .most = net.max_look_back_ms } },
+    } },
+    .look_back = .{ .page = .network, .name = "Farthest look back (ms)", .help = "How old what a player saw may be when their blow is judged. Auto is 500, and 700 with fair hits.", .also = "online multiplayer lag compensation rewind ping", .key = .{
+        .block = .net,
+        .path = "rewind_max_ms",
+        .control = .{ .number = .{ .least = 0, .most = net.max_look_back_ms, .empty = "Auto" } },
+    } },
 
     .bindings = .{ .page = .input, .name = "Actions and keys", .also = "bindings rebind controls keyboard mouse" },
     .controllers = .{ .page = .input, .name = "Controllers", .also = "gamepad joystick rumble" },
@@ -342,15 +600,15 @@ pub const Open = enum {
 };
 
 /// **The settings `text` finds**: every word of it is somewhere in the
-/// setting's name, help, page or other words, whatever the case. A name that
-/// starts with the text comes first, then a name that holds it, then the rest,
-/// each in the table's order. One that is not there with what is `open` is
-/// left out.
+/// setting's name, help or page, or begins one of its other words, as in every list
+/// (`list_find.zig`). A name that starts with the text comes first, then a name that
+/// holds it, then what is called so, then what only mentions it, each in the table's
+/// order. One that is not there with what is `open` is left out.
 pub fn find(text: []const u8, open: Open) Found {
     var found: Found = .{};
     const wanted = std.mem.trim(u8, text, " \t");
     if (wanted.len == 0) return found;
-    for ([_]Rank{ .name_starts, .name_holds, .elsewhere }) |rank| {
+    for (list_find.found_ranks) |rank| {
         for (std.enums.values(Setting)) |setting| {
             if (found.count == max_found) return found;
             if (!open.has(setting) or rankOf(setting.info(), wanted) != rank) continue;
@@ -361,18 +619,14 @@ pub fn find(text: []const u8, open: Open) Found {
     return found;
 }
 
-const Rank = enum { name_starts, name_holds, elsewhere, not_found };
-
-fn rankOf(info: Info, wanted: []const u8) Rank {
-    var words = std.mem.tokenizeAny(u8, wanted, " \t");
-    while (words.next()) |word| {
-        const texts = [_][]const u8{ info.name, info.help, info.also, info.page.title(), info.page.group().title() };
-        for (texts) |text| {
-            if (std.ascii.findIgnoreCase(text, word) != null) break;
-        } else return .not_found;
-    }
-    const at = std.ascii.findIgnoreCase(info.name, wanted) orelse return .elsewhere;
-    return if (at == 0) .name_starts else .name_holds;
+fn rankOf(info: Info, wanted: []const u8) list_find.Rank {
+    return list_find.rankOf(wanted, .{
+        .name = info.name,
+        .group = info.page.group().title(),
+        .about = info.help,
+        .also = info.also,
+        .place = info.page.title(),
+    });
 }
 
 test "every page has a setting the search finds, and its own tag" {
@@ -401,15 +655,53 @@ test "a search finds a setting by its name, its help and the words people use fo
         .{ .text = " grid ", .first = .snap_grid },
         // Words of two different places: the page's name and the setting's.
         .{ .text = "rendering bloom", .first = .bloom },
+        .{ .text = "sharp", .first = .sharpness },
+        .{ .text = "frame rate", .first = .held_frame_rate },
+        .{ .text = "fog quality", .first = .air_quality },
+        .{ .text = "memory", .first = .memory_budget },
+        .{ .text = "download size", .first = .download_budget },
+        .{ .text = "why slow", .first = .why_slow },
         .{ .text = "vram", .first = .texture_budget },
         .{ .text = "graphics memory", .first = .texture_budget },
         .{ .text = "stream", .first = .texture_streaming },
+        .{ .text = "cloud", .first = .cloud_quality },
+        .{ .text = "rain", .first = .weather_quality },
+        .{ .text = "cheat", .first = .told_by_sight },
+        .{ .text = "lag compensation", .first = .fair_hits },
+        .{ .text = "traffic", .first = .player_traffic },
+        .{ .text = "aliasing", .first = .fxaa },
+        .{ .text = "gravity", .first = .gravity },
+        .{ .text = "tick rate", .first = .lockstep_rate },
+        .{ .text = "antigravity", .first = .sign_in_again },
     }) |case| {
         const found = find(case.text, .project);
         errdefer std.debug.print("\"{s}\" found {d} settings\n", .{ case.text, found.count });
         try std.testing.expect(found.count > 0);
         try std.testing.expectEqual(case.first, found.settings[0]);
     }
+}
+
+test "a search finds what decides how fast a game is, by the words people have for it" {
+    const Case = struct { text: []const u8, among: []const Setting };
+    var missing: usize = 0;
+    for ([_]Case{
+        // The window's size is one too.
+        .{ .text = "resolution", .among = &.{ .window_size, .scene_size, .upscaler, .held_frame_rate, .least_scene_size, .most_scene_size } },
+        .{ .text = "upscale", .among = &.{ .scene_size, .upscaler, .sharpness } },
+        .{ .text = "DLSS", .among = &.{ .scene_size, .upscaler } },
+        .{ .text = "fps", .among = &.{ .scene_size, .held_frame_rate, .vsync, .frame_budget, .why_slow } },
+        .{ .text = "frame rate", .among = &.{ .held_frame_rate, .vsync, .frame_budget } },
+        .{ .text = "budget", .among = &.{ .frame_budget, .memory_budget, .download_budget } },
+        .{ .text = "slow", .among = &.{ .scene_size, .frame_budget, .why_slow } },
+    }) |case| {
+        const found = find(case.text, .project);
+        for (case.among) |setting| {
+            if (std.mem.indexOfScalar(Setting, found.slice(), setting) != null) continue;
+            std.debug.print("\"{s}\" does not find {t}\n", .{ case.text, setting });
+            missing += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), missing);
 }
 
 test "a search finds nothing for no words and for words no setting has, and before a project only the person's own settings" {

@@ -110,4 +110,5 @@ pub const meta = component_meta.describe(Panel, .{
     .name = "Panel",
     .category = "UI",
     .description = "A box on a screen: a background, a border and somewhere to put the other widgets, arranged absolutely or as a column or row.",
+    .also = "window menu container",
 }, &fields);

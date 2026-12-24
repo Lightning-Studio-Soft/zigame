@@ -91,6 +91,7 @@ pub const meta = component_meta.describe(MeshRenderer, .{
     .name = "MeshRenderer",
     .category = "Rendering",
     .description = "Renders a mesh with a material.",
+    .also = "model 3d object shape cube sphere visible",
 }, &fields);
 
 const std = @import("std");

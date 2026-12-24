@@ -973,9 +973,10 @@ zigame perf <dir> [--frames N | --replay R] [--scene S] [--render WxH] [--json]
 ```
 
 One answer for a person and for an agent: `zigame perf`, the `get_perf` tool and the **Why** page
-of the editor's performance panel are one op (`perfReport`, `ops/frame_report_ops.zig`). It begins
-with the verdict, then names what costs the most, on whom, and the next step (`/get_perf` in the chat
-is these sentences alone). The numbers come after that:
+of the editor's performance panel (`F3`, or `/settings` → Performance → **Why is it slow?**) are one
+op (`perfReport`, `ops/frame_report_ops.zig`). It begins with the verdict, then names what costs the
+most, on whom, and the next step (`/get_perf` in the chat is these sentences alone). The numbers come
+after that:
 
 ```
 Too slow: a frame takes 32.6 ms on the CPU, and 60 pictures a second leave 16.6 ms.
@@ -2282,8 +2283,10 @@ that each row starts below the one before it.
 `settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
 at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
 `.zig-cache/ui-review/settings/`. In the smallest window it holds that every page keeps room for a
-setting and that no word is broken inside (`ui_lint.wordsBroken`). Opened at any setting, as the
-search and the tour open it, a page shows that one from its first line, as much as there is room for.
+setting and that every word of it is whole, neither cut off nor broken inside
+(`ui_lint.wordsCut`, `ui_lint.wordsBroken`), what is scrolled out of sight too. Opened at any
+setting, as the search and the tour open it, a page shows that one from its first line, as much as
+there is room for.
 
 ### The blur under a sheet
 

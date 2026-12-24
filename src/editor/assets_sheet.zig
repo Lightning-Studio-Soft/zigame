@@ -25,6 +25,8 @@ const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 const asset_thumbs = @import("asset_thumbs.zig");
 
 const thumbnail = @import("thumbnail.zig");
@@ -41,6 +43,8 @@ const Allocator = std.mem.Allocator;
 pub const sheet_tag = "assets-sheet";
 /// The filter field's tag.
 pub const filter_tag = "assets-filter";
+/// The button that clears it.
+pub const filter_clear_tag = "assets-filter-clear";
 /// The row a keyboard cursor is on.
 pub const cursor_tag = "assets-cursor-row";
 /// What "Delete unused" asks before it does.
@@ -101,30 +105,19 @@ pub const Row = struct {
     }
 };
 
-/// **Does this row survive the filter?** Case-insensitive, over the whole
-/// project-relative path, so "tex" finds every texture and "crate" finds
+/// **Does this row survive the filter?** Every word of it, whatever the case, is in
+/// the project-relative path, so "tex" finds every texture and "crate" finds
 /// `assets/models/crate.glb` as well as `assets/textures/crate.png`.
 ///
 /// One special word: `unused` shows exactly the files nothing points at, which
-/// is the question the Delete button is about.
+/// is the question the Delete button is about; with more words, those of them.
 pub fn matches(row: *const Row, filter: []const u8) bool {
-    const query = std.mem.trim(u8, filter, " \t");
-    if (query.len == 0) return true;
-    if (std.ascii.eqlIgnoreCase(query, "unused")) return row.unused();
-    return containsIgnoreCase(row.path(), query);
-}
-
-/// ⚠ `std.ascii.indexOfIgnoreCase` is **gone** on this Zig master (only
-/// `eqlIgnoreCase` and `startsWithIgnoreCase` are left), so the one place the
-/// editor needs a case-insensitive substring search spells it out.
-fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len == 0) return true;
-    if (needle.len > haystack.len) return false;
-    var start: usize = 0;
-    while (start + needle.len <= haystack.len) : (start += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[start..][0..needle.len], needle)) return true;
+    var words = std.mem.tokenizeAny(u8, filter, " \t");
+    while (words.next()) |word| {
+        const fits = if (std.ascii.eqlIgnoreCase(word, "unused")) row.unused() else list_find.foundIn(word, &.{&.{row.path()}});
+        if (!fits) return false;
     }
-    return false;
+    return true;
 }
 
 /// How many rows survive `filter`.
@@ -257,8 +250,12 @@ pub const AssetsSheet = struct {
     /// Files `ops.listAssets` reported past `max_rows`.
     overflow: usize = 0,
     filter: [filter_bytes]u8 = @splat(0),
+    /// The sheet has just opened: the search asks for the keyboard.
+    focus_filter: bool = false,
     /// The keyboard cursor, an index into the FILTERED rows.
     cursor: usize = 0,
+    /// The cursor's row is brought into view this frame.
+    follow_cursor: bool = false,
     /// The Delete-unused confirmation is showing.
     confirming: bool = false,
     /// A line under the header: what the last verb did, or why it could not.
@@ -300,6 +297,7 @@ pub const AssetsSheet = struct {
         self.cursor = 0;
         self.notice_len = 0;
         theme_dvui.fillField(&self.filter, filter);
+        self.focus_filter = true;
         self.refresh(session, allocator);
     }
 
@@ -531,30 +529,15 @@ pub const AssetsSheet = struct {
             }
         }
 
-        {
-            // The field is wrapped so the row can carry a TAG: `ds.textInput`
-            // has no door for one, and a test that cannot find the filter
-            // cannot type into it.
-            var field = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .expand = .horizontal,
-                // A cell of exactly one control height: a text input's own
-                // height is its FONT's line box plus its padding, which is
-                // 28.17 logical here — a third of a physical pixel at 175 %,
-                // inherited by the list under it and by every row of the list
-                // (the trap `inspect_drawer.textFieldEx` documents).
-                .min_size_content = .{ .w = 0, .h = filter_cell_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = filter_cell_height },
-                .tag = filter_tag,
-            });
-            defer field.deinit();
-            // `_ =`: the design system's `draw()` reports Enter and focus now
-            // (dvui-ds `0c43a12`); this field wants neither.
-            _ = ds.textInput(@src(), &self.filter)
-                .size(.sm)
-                .placeholder("filter by name, folder or \"unused\"")
-                .expand(.horizontal)
-                .draw();
-        }
+        const typed = search_field.draw(@src(), &self.filter, .{
+            .tag = filter_tag,
+            .clear_tag = filter_clear_tag,
+            .placeholder = "Search by name, folder or \"unused\"",
+            .focus_now = self.focus_filter,
+            .walks = true,
+        });
+        if (typed.focused) self.focus_filter = false;
+        if (typed.changed) self.cursor = 0;
 
         if (self.notice_len > 0) {
             dvui.labelNoFmt(@src(), self.notice_text(), .{ .ellipsize = true }, .{
@@ -571,11 +554,15 @@ pub const AssetsSheet = struct {
 
         const filter = self.filterText();
         const count = visibleCount(self.visible(), filter);
-        if (count == 0) {
-            dvui.labelNoFmt(@src(), if (self.row_count == 0)
-                "Nothing in assets/ yet — drop a picture, model or sound on the picture."
-            else
-                "No file matches this filter.", .{}, .{
+        if (typed.steps != 0) self.cursor = moveCursor(self.cursor, count, typed.steps);
+        self.follow_cursor = typed.changed or typed.steps != 0;
+        if (typed.entered) {
+            if (visibleAt(self.visible(), filter, self.cursor)) |row| return .{ .select_users = row.path() };
+        }
+        if (count == 0 and self.row_count > 0) {
+            search_field.nothing(@src(), "file", filter);
+        } else if (count == 0) {
+            dvui.labelNoFmt(@src(), "Nothing in assets/ yet — drop a picture, model or sound on the picture.", .{}, .{
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.muted) },
                 .expand = .horizontal,
@@ -657,9 +644,12 @@ pub const AssetsSheet = struct {
             const key = event.evt.key;
             if (key.action == .up) continue;
             switch (key.code) {
+                // The words first, then the sheet.
                 .escape => {
                     event.handled = true;
-                    result = .close;
+                    if (self.filter[0] == 0) result = .close;
+                    self.filter = @splat(0);
+                    self.cursor = 0;
                 },
                 .down => {
                     event.handled = true;
@@ -744,6 +734,7 @@ pub const AssetsSheet = struct {
             .name = "assets-row-button",
         });
         defer line.deinit();
+        if (is_cursor and self.follow_cursor) dvui.scrollTo(.{ .screen_rect = line.data().borderRectScale().r });
         var hovered = false;
         const clicked = dvui.clicked(line.data(), .{ .hovered = &hovered });
 
@@ -915,12 +906,6 @@ const KeyResult = enum { close, take };
 /// ratio `asset_thumbs` renders.
 pub const thumb_slot_width: f32 = 48;
 pub const thumb_slot_height: f32 = 36;
-/// The filter's cell. A `ds.textInput` is 28.17 logical tall (its font's line
-/// box plus its padding) and carries a 4 px margin on each side, so a cell of
-/// 28 clips the text in half and one of 32 still cuts its descenders — seen in
-/// `tests/ui/assets_sheet@1.75.png` before this number was 40, which is whole
-/// at 1.0, 1.75 and 2.0 and leaves the field its own height.
-pub const filter_cell_height: f32 = 40;
 
 /// The row's own height. **On the 4 px grid and EVEN**, so a plate centred in
 /// it and an icon centred in the plate both land on whole physical pixels at

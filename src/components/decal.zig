@@ -83,4 +83,5 @@ pub const meta = component_meta.describe(Decal, .{
     .name = "Decal",
     .category = "Rendering",
     .description = "A picture projected down its box onto the opaque surfaces in it: scorch marks, posters, puddles.",
+    .also = "sticker blood bullet hole stain",
 }, &fields);

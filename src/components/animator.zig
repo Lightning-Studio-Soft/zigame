@@ -121,4 +121,5 @@ pub const meta = component_meta.describe(Animator, .{
     .name = "Animator",
     .category = "Animation",
     .description = "Plays a named glTF animation clip on a skinned mesh.",
+    .also = "animate animation walk run",
 }, &fields);

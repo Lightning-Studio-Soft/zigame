@@ -133,6 +133,11 @@ pub const Editor = struct {
     /// A click on what is tagged `name`.
     pub fn click(self: *Editor, name: []const u8) !void {
         const target = self.harness.window().tags.get(name) orelse return error.TagNotFound;
+        try self.clickAt(target.rect.center());
+    }
+
+    /// A click there, in physical pixels of the window.
+    pub fn clickAt(self: *Editor, at: dvui.Point.Physical) !void {
         const Click = struct {
             at: dvui.Point.Physical,
             fn send(input: @This(), harness: *harness_mod.Harness) !void {
@@ -141,7 +146,7 @@ pub const Editor = struct {
                 try harness.release();
             }
         };
-        try self.frameWith(Click{ .at = target.rect.center() });
+        try self.frameWith(Click{ .at = at });
         try self.frames(1);
     }
 

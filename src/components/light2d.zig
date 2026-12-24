@@ -57,4 +57,5 @@ pub const meta = component_meta.describe(Light2D, .{
     .name = "Light2D",
     .category = "Rendering",
     .description = "A light for sprites and tile maps; the first one turns 2D lighting on for the scene.",
+    .also = "lamp torch bright 2d",
 }, &fields);

@@ -6,6 +6,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
+const list_find = @import("list_find.zig");
+const long_list = @import("drawer_long_list.zig");
 const import_card = @import("import_card.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const scene_set = @import("../scene/scene_set.zig");
@@ -203,10 +205,26 @@ pub const EntryInfo = struct {
     /// choice — the greyed dash, dvui's placeholder — and any entry picked is a
     /// write, even the one the primary already has.
     mixed: bool = false,
+    /// The words people use for each entry that its name, its heading and its
+    /// tooltip lack (`ComponentMeta.also`). Only the search of a long list reads
+    /// them.
+    also: []const []const u8 = &.{},
+    /// Entry 0 is what the closed dropdown says ("Add component"), not a choice:
+    /// a long list leaves it out.
+    invitation: bool = false,
+    /// What a long list's search says while it is empty, and what it calls one
+    /// entry when nothing is left.
+    placeholder: []const u8 = "Search",
+    noun: []const u8 = "choice",
 
-    fn tooltipAt(self: EntryInfo, index: usize) []const u8 {
+    pub fn tooltipAt(self: EntryInfo, index: usize) []const u8 {
         if (index >= self.tooltips.len) return "";
         return self.tooltips[index];
+    }
+
+    pub fn alsoAt(self: EntryInfo, index: usize) []const u8 {
+        if (index >= self.also.len) return "";
+        return self.also[index];
     }
 
     pub fn isHeading(self: EntryInfo, index: usize) bool {
@@ -227,6 +245,10 @@ pub fn fieldDropdownTagged(
     return fieldDropdownRich(src, key, choice, entries, placeholder, inside_cell, tag, .{});
 }
 
+/// **The drawer's dropdown.** Up to ten choices open as dvui's menu; more than
+/// that open with a search on top of them (`drawer_long_list.zig`), which finds a
+/// choice by its name, its heading, its tooltip and `info.also`. An entry keeps
+/// its number, and so its `item_tags`, whatever is typed.
 pub fn fieldDropdownRich(
     src: std.builtin.SourceLocation,
     key: usize,
@@ -294,7 +316,13 @@ pub fn fieldDropdownRich(
     // What the dropdown shows, in the dump: the choice's name, or the dash.
     ui_dump.noteText(dropped.data().id.asU64(), if (info.mixed) mixed_text else entries[choice.*]);
     var picked = false;
-    if (dropped.dropped()) {
+    if (list_find.needed(long_list.choicesIn(entries, &info))) {
+        // Too many to read at a glance: the same list under a search.
+        if (long_list.draw(&dropped, choice.*, entries, &info)) |index| {
+            choice.* = index;
+            picked = true;
+        }
+    } else if (dropped.dropped()) {
         for (entries, 0..) |entry, index| {
             if (info.isHeading(index)) {
                 // A heading is not a choice: it is a caption between them, so

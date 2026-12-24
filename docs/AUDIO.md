@@ -163,7 +163,8 @@ object, for example `{"settings":{"buses":{"music":0.6,"ambience":0.8}}}`.
 Bus maps merge: omitted values stay, a `null` value removes a custom bus or
 restores a built-in's gain to 1. `{"buses":null}` resets all declarations and gains.
 Unrelated existing manifest/audio fields survive. Opening a project validates
-saved audio settings; direct file edits take effect when it is reopened.
+saved audio settings. A hand edit of the file counts at once, or at Stop while the game plays
+(docs/PROJECT_FORMAT.md → "Hot reload").
 
 ### The player's volumes — a `Setting` on the options screen
 

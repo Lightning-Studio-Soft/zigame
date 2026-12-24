@@ -226,6 +226,7 @@ pub const meta = component_meta.describe(Label, .{
     .name = "Label",
     .category = "UI",
     .description = "A line of HUD text drawn over the game view, optionally bold, outlined or shadowed; {name} shows a game variable. Pixels are at 1080p.",
+    .also = "text words score caption title",
 }, &fields);
 
 /// **Bind every label to the game's variables.** Runs once a frame (playing or

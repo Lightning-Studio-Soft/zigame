@@ -21,7 +21,7 @@ const features = @import("../project/features.zig");
 const layout = @import("layout.zig");
 const motion = @import("motion.zig");
 const chrome = @import("theme_dvui.zig");
-const drawer = @import("inspect_drawer.zig");
+const search_field = @import("search_field.zig");
 const rows = @import("settings_rows.zig");
 const feature_door = @import("feature_door.zig");
 const feature_find = @import("feature_find.zig");
@@ -45,6 +45,7 @@ const item_height: f32 = 28;
 pub const sheet_tag = "features-sheet";
 pub const close_tag = "features.close";
 pub const search_tag = "features.search";
+pub const search_clear_tag = "features.search.clear";
 pub const search_open_tag = "features.search.open";
 /// The features, which scroll.
 pub const list_tag = "features.list";
@@ -198,11 +199,17 @@ pub const FeaturesSheet = struct {
     /// The frames left in which the open one is brought into view.
     settling: u8 = 0,
     known: feature_needs.Known = .{},
-    query: [64]u8 = @splat(0),
+    query: [search_field.capacity]u8 = @splat(0),
+    /// The answer the keys are on, and whether they came to it this frame.
+    at: usize = 0,
+    arrived: bool = false,
+    steps: i32 = 0,
+    /// Enter was pressed in the field: that answer opens, or closes.
+    entered: bool = false,
     /// What was found for the words in `found_for`. A search reads the whole list,
     /// so it runs when the words change, not twice a frame.
     found: feature_find.Found = .{},
-    found_for: [64]u8 = @splat(0),
+    found_for: [search_field.capacity]u8 = @splat(0),
     /// A narrow sheet's search button was pressed: the field is up.
     field_open: bool = false,
     focus_field: bool = false,
@@ -212,9 +219,10 @@ pub const FeaturesSheet = struct {
     focus_page: ?usize = null,
 
     /// **Open it**, where it was left; with words, on what they find. What this
-    /// computer has is looked at now.
+    /// computer has is looked at now. The search has the keyboard.
     pub fn show(self: *FeaturesSheet, words: []const u8, session: ?*const Session) void {
         self.open = true;
+        self.focus_field = true;
         if (session) |live| self.known.look(live);
         if (words.len > 0) self.search(words);
     }
@@ -451,25 +459,20 @@ pub const FeaturesSheet = struct {
     }
 
     fn drawField(self: *FeaturesSheet) void {
-        const tall = fieldHeight();
-        const cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .h = tall },
-            .max_size_content = .{ .w = dvui.max_float_safe, .h = tall },
+        const answer = search_field.draw(@src(), &self.query, .{
             .tag = search_tag,
-        });
-        defer cell.deinit();
-        const before = self.query;
-        const result = drawer.textFieldEx(@src(), 0x6f40, &self.query, .{
-            .fill_cell = true,
-            .flush_cell = true,
+            .clear_tag = search_clear_tag,
             .placeholder = "Search: \"music\", \"online\"",
             .focus_now = self.focus_field,
+            .walks = self.searching(),
         });
-        if (result.focused) self.focus_field = false;
-        if (std.mem.eql(u8, &before, &self.query)) return;
+        if (answer.focused) self.focus_field = false;
+        if (answer.entered) self.entered = true;
+        self.steps = answer.steps;
+        if (!answer.changed) return;
         self.scroll = .{};
         self.opened = null;
+        self.at = 0;
     }
 
     // ─── The features at the right ──────────────────────────────────────
@@ -556,11 +559,17 @@ pub const FeaturesSheet = struct {
     fn drawRows(self: *FeaturesSheet, host: Host, seeking: bool) Outcome {
         var outcome: Outcome = .none;
         var shown: usize = 0;
+        const entered = self.entered;
+        self.entered = false;
         if (seeking) {
             const found = self.results();
+            self.arrived = self.steps != 0;
+            self.at = search_field.step(self.at, self.steps, found.len) orelse 0;
+            self.steps = 0;
+            if (entered and found.len > 0) self.toggle(found[self.at]);
             if (found.len == 0) {
                 var buffer: [160]u8 = undefined;
-                rows.paragraph(@src(), 2, std.fmt.bufPrint(&buffer, "Nothing here is called \"{s}\". Ask the agent: it knows more than this list.", .{self.text()}) catch "Nothing here is called that.", chrome.onGlass(.primary), null);
+                rows.paragraph(@src(), 2, std.fmt.bufPrint(&buffer, "Nothing here is called \"{s}\". Press Esc for the whole list, or ask the agent: it knows more.", .{self.text()}) catch "Nothing here is called that. Press Esc for the whole list.", chrome.onGlass(.primary), null);
                 return .none;
             }
             var card = rows.card(@src(), 0, null);
@@ -606,6 +615,7 @@ pub const FeaturesSheet = struct {
         });
         button.processEvents();
         button.drawBackground();
+        if (self.searching() and index == self.at) search_field.pointAt(button.data(), self.arrived);
         {
             const line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
             defer line.deinit();
@@ -635,15 +645,19 @@ pub const FeaturesSheet = struct {
         }
         const pressed = button.clicked();
         button.deinit();
-        if (pressed) {
-            self.opened = if (is_open) null else feature.key;
-            self.settling = if (is_open) 0 else rows.settling_frames;
-        }
+        if (pressed) self.toggle(feature);
         if (!is_open) return .none;
         const outcome = self.drawOpened(host, feature);
         // Its first frame is still as low as the closed one.
         rows.reach(&self.settling, group.data().borderRectScale().r, dvui.clipGet().h);
         return outcome;
+    }
+
+    /// Open `feature`'s row, or close it when it is the one that is open.
+    fn toggle(self: *FeaturesSheet, feature: *const Feature) void {
+        const is_open = if (self.opened) |key| std.mem.eql(u8, key, feature.key) else false;
+        self.opened = if (is_open) null else feature.key;
+        self.settling = if (is_open) 0 else rows.settling_frames;
     }
 
     /// How it is done, what it needs and its buttons.
@@ -728,7 +742,7 @@ fn firstLine(src: std.builtin.SourceLocation) FirstLine {
 
 /// The field's cell: the control and the margin `textFieldEx` keeps.
 fn fieldHeight() f32 {
-    return layout.snap(layout.control_height) + 2 * layout.snap(4);
+    return search_field.height();
 }
 
 /// The first sentence of `text`: what a closed row says.
@@ -743,7 +757,7 @@ pub fn firstSentence(text: []const u8) []const u8 {
 
 /// **Every file the sheet is drawn from**, by base name, for a check that asks
 /// whose a widget is.
-pub const source_files = [_][]const u8{ "features_sheet.zig", "settings_rows.zig" };
+pub const source_files = [_][]const u8{ "features_sheet.zig", "settings_rows.zig", "search_field.zig" };
 
 test {
     _ = @import("features_sheet_tests.zig");

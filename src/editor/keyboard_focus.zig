@@ -105,6 +105,14 @@ pub fn drawRing() void {
     });
 }
 
+/// **Ring `rect` for the stop `widget`**, once it has registered: a field that is
+/// drawn around its words has one edge, not a second one inside it.
+pub fn ringAround(widget: dvui.Id, rect: dvui.Rect.Physical) void {
+    for (dvui.currentWindow().tab_index.items) |*stop| {
+        if (stop.widgetId == widget) stop.rect = rect;
+    }
+}
+
 /// **Where the ring may draw**, from the stop's rect and the clip it was
 /// registered under (its scroll area's viewport). Fully inside that clip: the
 /// whole window, so the ring's stroke (which straddles the rect's edge) is

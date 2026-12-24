@@ -64,6 +64,7 @@ pub const meta = component_meta.describeWithRows(Health, .{
     .name = "Health",
     .category = "Behaviour",
     .description = "How much damage this can take. Emits hit and death, with an invulnerability window.",
+    .also = "hp life lives hit points die",
 }, &fields, &rows);
 
 /// Take `amount` off `victim`'s health because of `source`. Returns whether the

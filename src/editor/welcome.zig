@@ -122,6 +122,7 @@ pub const tags = struct {
     pub const offer = "welcome-offer";
     pub const path_field = "welcome-path";
     pub const search = "welcome-search";
+    pub const search_clear = "welcome-search-clear";
     pub const recent_list = "welcome-recent-list";
     pub const gone_toggle = "welcome-gone-toggle";
     pub const gone_remove_all = "welcome-gone-remove-all";
@@ -365,6 +366,10 @@ pub const Welcome = struct {
     location_buffer: [path_capacity]u8 = @splat(0),
     open_buffer: [path_capacity]u8 = @splat(0),
     search_buffer: [search_capacity]u8 = @splat(0),
+    /// The project the keys are on, counted through what the search leaves, and
+    /// whether they came to it this frame.
+    search_at: ?usize = null,
+    search_follow: bool = false,
     /// Index into `templates.all`.
     template: usize = 0,
     /// The New project page creates exactly this folder (an empty one the
@@ -738,10 +743,25 @@ pub const Welcome = struct {
         }
     }
 
-    /// Open the first row the search shows (Enter in the search field).
-    pub fn openFirstMatch(self: *Welcome) void {
-        for (self.rows, 0..) |row, index| {
-            if (row.found == .present and self.rowShown(index)) return self.openRecent(index);
+    /// How many projects that can be opened the search leaves.
+    pub fn foundCount(self: *const Welcome) usize {
+        var count: usize = 0;
+        for (self.rows, 0..) |row, index| count += @intFromBool(row.found == .present and self.rowShown(index));
+        return count;
+    }
+
+    /// Where row `index` is among them; null when it is not one.
+    pub fn foundPlace(self: *const Welcome, index: usize) ?usize {
+        if (index >= self.rows.len or self.rows[index].found != .present or !self.rowShown(index)) return null;
+        var place: usize = 0;
+        for (self.rows[0..index], 0..) |row, before| place += @intFromBool(row.found == .present and self.rowShown(before));
+        return place;
+    }
+
+    /// Open the one at `place` (Enter in the search field).
+    pub fn openFound(self: *Welcome, place: usize) void {
+        for (0..self.rows.len) |index| {
+            if (self.foundPlace(index) == place) return self.openRecent(index);
         }
     }
 
@@ -1127,8 +1147,10 @@ pub const Welcome = struct {
 
         // Esc goes back to the first page, taken before any widget draws
         // because a focused field would eat it. Tab is never taken.
-        // Settings has it first while it is up.
-        if (!self.settings.isOpen() and (self.page != .home or self.engine != null)) {
+        // Settings has it first while it is up. On the first page it forgets the
+        // words of the search.
+        const searched = self.search_buffer[0] != 0;
+        if (!self.settings.isOpen() and (self.page != .home or self.engine != null or searched)) {
             for (dvui.events()) |*event| {
                 if (event.handled or event.evt != .key) continue;
                 const key = event.evt.key;
@@ -1139,7 +1161,12 @@ pub const Welcome = struct {
                     card.deinit();
                     self.engine = null;
                     self.page_changed = true;
-                } else self.goTo(.home);
+                } else if (self.page != .home) {
+                    self.goTo(.home);
+                } else {
+                    self.search_buffer = @splat(0);
+                    self.search_at = null;
+                }
             }
         }
 

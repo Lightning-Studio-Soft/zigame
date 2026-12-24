@@ -312,7 +312,11 @@ pub const fieldEditKeySet = drawer_multi.fieldEditKeySet;
 // In `drawer_rules.zig`; re-declared here.
 pub const PaletteKind = drawer_rules.PaletteKind;
 pub const PaletteEntry = drawer_rules.PaletteEntry;
+const search_field = @import("search_field.zig");
 pub const palette = drawer_rules.palette;
+/// The search over it, and its clear button.
+pub const palette_search_tag = "palette.search";
+pub const palette_search_clear_tag = "palette.search.clear";
 pub const palette_json_bytes = drawer_rules.palette_json_bytes;
 pub const spawnJson = drawer_rules.spawnJson;
 pub const applyRowClick = drawer_rules.applyRowClick;
@@ -385,7 +389,7 @@ pub const entity_pick_limit = 4096;
 /// have, plus one group heading per category and the invitation at the top,
 /// then the Scripts group — the project's behaviours and every package's
 /// (`fillAddChoices`).
-pub const add_limit = 96 + 1 + max_listed_behaviours;
+pub const add_limit = 160 + 1 + max_listed_behaviours;
 
 /// **Behaviours the Add-component list offers**, the project's own
 /// `scripts/*.lua` and every package's (`packages/behaviours.zig`).
@@ -430,6 +434,8 @@ pub const header_close_tag = "inspect.close";
 pub const select_matches_tag = "tree.select_matches";
 /// The tree's filter field.
 pub const tree_filter_tag = "tree.filter";
+/// The clear button inside that field.
+pub const tree_filter_clear_tag = "tree.filter.clear";
 /// The alert on the tree row of the entity whose script failed first (docs/);
 /// one row carries it per frame.
 pub const tree_script_error_tag = "tree.script-error";
@@ -562,6 +568,9 @@ pub const InspectDrawer = struct {
     /// session's allocation count (docs/TESTING.md → "What is counted").
     prefab_info: ?prefab_mod.Info = null,
     prefab_is_root: bool = false,
+    /// The search over that card's overrides, and the entity they are of.
+    prefab_search: search_field.Search = .{ .opening = false },
+    prefab_searched: ?Entity = null,
     prefab_arena: ?std.heap.ArenaAllocator = null,
     /// The loaded scenes' names this frame, for the tree's scene headers.
     /// Borrowed from the session's scene set, which outlives the frame.
@@ -601,6 +610,9 @@ pub const InspectDrawer = struct {
     /// choices (`fillAddChoices`).
     add_tooltips: [add_limit][]const u8 = @splat(""),
     add_headings: [add_limit]bool = @splat(false),
+    /// The words people use for each entry that the rest lacks (`ComponentMeta.also`),
+    /// for the list's search.
+    add_also: [add_limit][]const u8 = @splat(""),
     add_metas: [add_limit]?*const ComponentMeta = @splat(null),
     /// Parallel to `add_names`: the `Script.path` a behaviour entry adds, or
     /// null for a component entry.
@@ -636,6 +648,9 @@ pub const InspectDrawer = struct {
     tree: SceneTree = .{},
     /// The add palette is showing instead of the tree.
     palette_open: bool = false,
+    palette_search: search_field.Search = .{},
+    /// The tree's filter had the keyboard as it was drawn last.
+    filter_focused: bool = false,
     /// The row whose name is being typed, and the buffer it is typed into.
     /// Separate from `name_buffer`, which belongs to the entity card below.
     rename_entity: ?Entity = null,
@@ -1181,9 +1196,12 @@ pub const InspectDrawer = struct {
         self.chrome = .{ .drawn = true, .drawer = panel.data().rectScale().r };
 
         self.drawHeader(session);
+        // Its field has the keyboard, so Esc never reaches the pane's own.
+        if (self.palette_open and self.palette_search.focused and self.palette_search.escaped()) self.palette_open = false;
         if (self.palette_open) {
             self.drawPalette(session);
         } else {
+            self.palette_search.reset();
             self.drawTree(ctx, session);
         }
         divider(@src());
@@ -1466,7 +1484,7 @@ const trimmed = drawer_widgets.trimmed;
 /// files its parts live in. A ui-dump widget or a lint finding is the drawer's
 /// when its `src_file` names one of them (`isOwnSource`), which is how the
 /// drawer's tests ask "is this mine?".
-pub const source_files = [_][]const u8{ "inspect_drawer.zig", "drawer_picking.zig", "drawer_fields.zig", "drawer_multi.zig", "drawer_rules.zig", "drawer_sections.zig", "drawer_layout.zig", "drawer_tree.zig", "drawer_panel.zig", "drawer_import.zig", "drawer_reactions.zig", "drawer_variations.zig", "drawer_field_rows.zig", "drawer_widgets.zig", "drawer_states.zig" };
+pub const source_files = [_][]const u8{ "inspect_drawer.zig", "drawer_picking.zig", "drawer_fields.zig", "drawer_multi.zig", "drawer_rules.zig", "drawer_sections.zig", "drawer_layout.zig", "drawer_tree.zig", "drawer_panel.zig", "drawer_import.zig", "drawer_reactions.zig", "drawer_variations.zig", "drawer_field_rows.zig", "drawer_widgets.zig", "drawer_states.zig", "drawer_long_list.zig", "search_field.zig" };
 
 /// Whether a ui-dump `src_file` (a base name, or a path) is one of the
 /// drawer's own files (`source_files`).

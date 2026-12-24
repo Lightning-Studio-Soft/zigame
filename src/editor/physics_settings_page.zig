@@ -8,6 +8,8 @@ const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
 const drawer = @import("inspect_drawer.zig");
 const rows = @import("settings_rows.zig");
+const list_find = @import("list_find.zig");
+const search_field = @import("search_field.zig");
 
 pub const gravity_tags = [_][]const u8{ "physics.gravity.x", "physics.gravity.y", "physics.gravity.z" };
 pub const layer_tags: [model.max_layers][]const u8 = blk: {
@@ -15,6 +17,9 @@ pub const layer_tags: [model.max_layers][]const u8 = blk: {
     for (&tags, 0..) |*tag, i| tag.* = std.fmt.comptimePrint("physics.layer.{d}", .{i});
     break :blk tags;
 };
+/// The search over the layers, and its clear button.
+pub const search_tag = "physics.search";
+pub const search_clear_tag = "physics.search.clear";
 pub const remove_tags: [model.max_layers][]const u8 = blk: {
     var tags: [model.max_layers][]const u8 = undefined;
     for (&tags, 0..) |*tag, i| tag.* = std.fmt.comptimePrint("physics.remove.{d}", .{i});
@@ -36,11 +41,15 @@ pub const Page = struct {
     count: usize = 1,
     collides: [model.max_layers][model.max_layers]bool = @splat(@splat(true)),
     collision_open: bool = false,
+    /// It does not ask for the keyboard: the arrow keys go through Settings' pages.
+    search: search_field.Search = .{ .opening = false },
+    left: search_field.Left(model.max_layers) = .{},
     scroll: dvui.ScrollInfo = .{},
     problem: []const u8 = "",
 
     pub fn show(self: *Page, session: *Session, allocator: std.mem.Allocator) void {
         self.problem = "";
+        self.search = .{ .opening = false };
         const bytes = session.ops().getPhysicsSettings(allocator) catch {
             self.problem = "Physics settings could not be read.";
             return;
@@ -74,7 +83,7 @@ pub const Page = struct {
         }
     }
 
-    fn name(self: *const Page, index: usize) []const u8 {
+    pub fn name(self: *const Page, index: usize) []const u8 {
         return std.mem.sliceTo(&self.names[index], 0);
     }
 
@@ -85,6 +94,8 @@ pub const Page = struct {
 
     fn add(self: *Page) void {
         if (self.count == model.max_layers) return;
+        // The new layer is seen, whatever was searched for.
+        _ = self.search.clear();
         var number: usize = 1;
         var buffer: [model.max_name_bytes + 1]u8 = @splat(0);
         while (true) : (number += 1) {
@@ -163,7 +174,7 @@ pub const Page = struct {
             const tall = layout.snapDown(@max(40, body_height));
             var viewport = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .min_size_content = .{ .h = tall }, .max_size_content = .{ .w = dvui.max_float_safe, .h = tall }, .tag = "physics.viewport" });
             defer viewport.deinit();
-            self.drawCollision();
+            self.drawCollision(tall < low_viewport and list_find.needed(self.count));
         } else {
             const body = rows.body(@src(), &self.scroll, body_height, "physics.viewport");
             defer body.end();
@@ -200,15 +211,38 @@ pub const Page = struct {
         return rows.applyButton(@src(), "Apply", "physics.apply", true) and self.apply(session, allocator);
     }
 
-    fn drawCollision(self: *Page) void {
+    fn drawSearch(self: *Page, in_row: bool) void {
+        self.search.draw(@src(), self.count, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search layers", .in_row = in_row });
+    }
+
+    /// `low`: room for little, so the search stands between the two buttons, and a
+    /// row of the grid is still seen.
+    fn drawCollision(self: *Page, low: bool) void {
         const theme = ds.tokens.current;
-        {
-            var navigation = rowBox(@src(), 0, layout.control_height);
-            defer navigation.deinit();
-            if (ds.button(@src(), "Back to physics").tag("physics.back").size(.sm).draw()) self.collision_open = false;
-            ds.spacer(@src());
-            if (ds.button(@src(), "Add layer").tag("physics.layer.add").disabled(self.count == model.max_layers).size(.sm).draw()) self.add();
+        if (low) {
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(layout.control_height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) } });
+            defer line.deinit();
+            if (smallButton(@src(), "back_to_physics", ds.icons.arrow_left, "Back to physics", "physics.back", false)) self.collision_open = false;
+            {
+                var middle = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+                defer middle.deinit();
+                self.drawSearch(true);
+            }
+            if (smallButton(@src(), "add_layer", ds.icons.plus, "Add layer", "physics.layer.add", self.count == model.max_layers)) self.add();
+        } else {
+            {
+                var navigation = rowBox(@src(), 0, layout.control_height);
+                defer navigation.deinit();
+                if (ds.button(@src(), "Back to physics").tag("physics.back").size(.sm).draw()) self.collision_open = false;
+                ds.spacer(@src());
+                if (ds.button(@src(), "Add layer").tag("physics.layer.add").disabled(self.count == model.max_layers).size(.sm).draw()) self.add();
+            }
+            self.drawSearch(false);
         }
+        const found = self.left.update(&self.search, self.count, self);
+        _ = self.search.settle(found);
+        // No row, and so no table either.
+        if (found == 0) return search_field.nothing(@src(), "layer", self.search.text());
         const surface = dvui.box(@src(), .{ .dir = .vertical }, .{
             .expand = .both,
             .background = true,
@@ -236,9 +270,13 @@ pub const Page = struct {
             }
         }
         var removed: ?usize = null;
+        var position: usize = 0;
         for (0..self.count) |i| {
+            if (!self.left.rows[i]) continue;
             var row = rowBox(@src(), i, layer_height);
             defer row.deinit();
+            self.search.mark(position, row.data());
+            position += 1;
             {
                 var name_cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .min_size_content = .{ .w = name_width, .h = layout.snap(layer_height) }, .max_size_content = .{ .w = name_width, .h = layout.snap(layer_height) } });
                 defer name_cell.deinit();
@@ -269,6 +307,19 @@ pub const Page = struct {
 /// A row of the table is a field's height, so the field, its number and its boxes
 /// share one centre line.
 const layer_height: f32 = layout.control_height + 8;
+
+/// Lower than this, and the search has no line of its own.
+const low_viewport: f32 = 200;
+
+/// A button of the low page: its glyph, and its words as a tooltip.
+fn smallButton(src: std.builtin.SourceLocation, comptime name: [:0]const u8, glyph: []const u8, words: []const u8, tag: []const u8, disabled: bool) bool {
+    var holder = dvui.box(src, .{}, .{ .gravity_y = 0.5 });
+    const area = holder.data().borderRectScale().r;
+    const pressed = ds.iconButton(@src(), name, glyph).tag(tag).variant(.ghost).size(.sm).disabled(disabled).draw();
+    ds.tooltip(@src(), area).text(words).draw();
+    holder.deinit();
+    return pressed;
+}
 
 fn rowBox(src: std.builtin.SourceLocation, index: usize, height: f32) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });

@@ -83,6 +83,7 @@ pub const meta = component_meta.describeWithRows(Shooter, .{
     .name = "Shooter",
     .category = "Behaviour",
     .description = "Fires copies of a Projectile on an input action or on a clock, at a fixed rate.",
+    .also = "gun weapon turret bullet",
 }, &fields, &rows);
 
 /// One frame of every shooter.

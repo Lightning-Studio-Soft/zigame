@@ -137,4 +137,5 @@ pub const meta = component_meta.describeWithRows(Button, .{
     .name = "Button",
     .category = "UI",
     .description = "A button on a screen: it emits click when it is pressed and focus when the focus lands on it, so a reaction row does the rest. Reachable by mouse, keyboard and gamepad.",
+    .also = "click menu press",
 }, &fields, &rows);

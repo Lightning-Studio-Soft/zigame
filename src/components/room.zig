@@ -71,6 +71,7 @@ pub const meta = component_meta.describe(Room, .{
     .name = "Room",
     .category = "Network",
     .description = "A box of the level whose replicated things are told only to the players in it, near it, or in a room it opens to. Everything outside every room is told everywhere.",
+    .also = "interest area zone hidden cheat wallhack",
 }, &fields);
 
 test "the names a room opens to are read one by one, blanks left out" {

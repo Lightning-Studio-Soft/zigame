@@ -97,4 +97,5 @@ pub const meta = component_meta.describe(Sprite, .{
     .name = "Sprite",
     .category = "Rendering",
     .description = "A flat, textured quad. Renders through its own alpha-blended pass, after opaque meshes and before particles.",
+    .also = "picture image 2d",
 }, &fields);

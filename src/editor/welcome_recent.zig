@@ -21,6 +21,7 @@ const recent = @import("recent.zig");
 const welcome = @import("welcome.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const search_field = @import("search_field.zig");
 
 const Welcome = welcome.Welcome;
 
@@ -33,9 +34,6 @@ const min_visible_rows: f32 = 2.5;
 const max_gone_rows: f32 = 3;
 /// Widest the search field gets.
 const search_width: f32 = 240;
-/// A text field's height at `md` (32) and the 4 px margin dvui's text entry
-/// keeps around it: what the title row is when it holds the search.
-const field_height: f32 = 32 + 2 * 4;
 
 /// **One row's height**: an `sm` control (the remove button) and a hair of
 /// padding above and below, so two hovered rows don't touch.
@@ -137,7 +135,7 @@ pub fn drawRecentCard(sheet: *Welcome) void {
         welcome.wrapped(@src(), 2, "None of the projects opened here before is where it was.", ds.font(theme.font_size_md), theme.text_muted);
     } else {
         var quoted: [welcome.search_capacity + 48]u8 = undefined;
-        const text = std.fmt.bufPrint(&quoted, "No recent project matches \u{201c}{s}\u{201d}.", .{sheet.searchText()}) catch "No recent project matches.";
+        const text = std.fmt.bufPrint(&quoted, "No recent project matches \u{201c}{s}\u{201d}. Press Esc to see them all.", .{sheet.searchText()}) catch "No recent project matches. Press Esc to see them all.";
         welcome.wrapped(@src(), 1, text, ds.font(theme.font_size_md), theme.text_muted);
     }
 
@@ -148,7 +146,7 @@ pub fn drawRecentCard(sheet: *Welcome) void {
 fn drawTitle(sheet: *Welcome, searching: bool) void {
     const theme = ds.tokens.current;
     const font = ds.fontSemibold(theme.font_size_lg);
-    const height = if (searching) field_height else layout.snapUp(font.textHeight());
+    const height = if (searching) search_field.height() else layout.snapUp(font.textHeight());
     var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_md }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = height },
@@ -166,11 +164,18 @@ fn drawTitle(sheet: *Welcome, searching: bool) void {
     var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .min_size_content = .{ .w = width, .h = 0 },
         .max_size_content = .{ .w = width, .h = dvui.max_float_safe },
-        .tag = welcome.tags.search,
     });
     defer cell.deinit();
-    const field = welcome.textField(@src(), 4, &sheet.search_buffer, "Search");
-    if (field.enter_pressed) sheet.openFirstMatch();
+    const answer = search_field.draw(@src(), &sheet.search_buffer, .{
+        .tag = welcome.tags.search,
+        .clear_tag = welcome.tags.search_clear,
+        .walks = true,
+    });
+    // The keys are on a row while there are words, and once an arrow is pressed.
+    if (answer.changed) sheet.search_at = if (sheet.searchText().len > 0) 0 else null;
+    sheet.search_at = search_field.step(sheet.search_at, answer.steps, sheet.foundCount());
+    sheet.search_follow = answer.changed or answer.steps != 0;
+    if (answer.entered) sheet.openFound(sheet.search_at orelse 0);
 }
 
 /// The one line the rows that can't be found fold into, and the box under it
@@ -276,6 +281,7 @@ fn drawRow(sheet: *Welcome, index: usize, live: bool) void {
         .color_fill = .{ .color = sheet.easeColor(id, "fill", fill) },
         .corners = dvui.CornerRect.round(theme.radius_md),
     });
+    if (live and !gone and sheet.search_at != null and sheet.search_at == sheet.foundPlace(index)) search_field.pointAt(box.data(), sheet.search_follow);
     if (live) dvui.tabIndexSet(box.data().id, null, box.data().borderRectScale().r);
 
     const name = if (row.entry.name.len > 0) row.entry.name else std.fs.path.basename(row.entry.path);

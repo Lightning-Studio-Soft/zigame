@@ -83,6 +83,7 @@ pub const meta = component_meta.describeWithRows(Trigger, .{
     .name = "Trigger",
     .category = "Behaviour",
     .description = "A box that emits enter, stay and exit for whatever is inside it, and runs its reactions.",
+    .also = "zone area sensor touch overlap",
 }, &fields, &rows);
 
 /// Update every trigger: emit `enter` for what arrived, `stay` for what is

@@ -425,6 +425,7 @@ test {
     _ = @import("editor/chat_turbo.zig");
     _ = @import("editor/closing_question.zig");
     _ = @import("editor/console_card.zig");
+    _ = @import("editor/drawer_long_list.zig");
     _ = @import("editor/drawer_states.zig");
     _ = @import("editor/environment_card.zig");
     _ = @import("editor/feature_doors_tests.zig");
@@ -440,6 +441,7 @@ test {
     _ = @import("editor/prefabs_sheet.zig");
     _ = @import("editor/preview_pane.zig");
     _ = @import("editor/scene_tree.zig");
+    _ = @import("editor/search_field.zig");
     _ = @import("editor/shortcuts.zig");
     _ = @import("editor/slash_commands.zig");
     _ = @import("editor/sound_sheet.zig");

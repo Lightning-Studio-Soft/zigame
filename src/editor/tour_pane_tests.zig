@@ -624,7 +624,8 @@ test "in the smallest window a bubble says less rather than hide its control bes
     const Less = @FieldType(tour.Tour, "less");
     const cases = [_]struct { key: []const u8, less: Less, alone: Less = .nothing }{
         .{ .key = "camera", .less = .nothing },
-        .{ .key = "shortcuts", .less = .quote },
+        .{ .key = "shortcuts", .less = .nothing },
+        .{ .key = "controls", .less = .quote },
         .{ .key = "physics", .less = .caption },
         .{ .key = "identity", .less = .caption },
         .{ .key = "import", .less = .words, .alone = .quote },

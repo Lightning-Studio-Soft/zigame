@@ -149,4 +149,5 @@ pub const meta = component_meta.describe(Tilemap, .{
     .name = "Tilemap",
     .category = "Rendering",
     .description = "A grid of tiles cut from one sheet, laid out in the entity's local XY plane.",
+    .also = "tiles 2d map level",
 }, &fields);
