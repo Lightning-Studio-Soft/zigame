@@ -532,6 +532,7 @@ pub const GeminiHost = struct {
         if (self.config) |config| config.deinit(self.allocator);
         if (self.reported_models) |*list| list.deinit();
         self.calls.deinit(self.allocator);
+        process_tree.awaitInTest(self.io, &self.holds);
         self.letGo();
     }
 

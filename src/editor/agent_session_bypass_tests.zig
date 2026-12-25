@@ -397,6 +397,33 @@ test "D49: Claude Code starts in bypassPermissions with the denied tools disallo
     try expect(argsSay(skips, "--permission-prompt-tool mcp__zigame__approve"));
 }
 
+test "Claude Code is told what is approved in a file of zigame's own, and on its command line where there is no folder for one" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const cli = try fixture.writeCli("settings-claude", init_line, false);
+    defer allocator.free(cli);
+    const live = try fixture.sessionOver(&fixture.project, .claude, cli, .{});
+    defer live.destroy();
+    const folder = try std.fs.path.join(allocator, &.{ fixture.base, "state" });
+    defer allocator.free(folder);
+
+    try live.setClaudeSettingsFolder(folder);
+    try live.spawn();
+    const filed = try argsOf(live);
+    defer allocator.free(filed);
+    try expect(argsSay(filed, "settings-1.json"));
+    try expect(!argsSay(filed, "--allowedTools"));
+
+    try live.setClaudeSettingsFolder(null);
+    try live.spawn();
+    const named = try argsOf(live);
+    defer allocator.free(named);
+    try expect(!argsSay(named, "settings-1.json"));
+    try expect(argsSay(named, "--allowedTools Read,Grep,Glob,Edit,Write,mcp__zigame__list_entities"));
+    // Nothing of the last start stays behind.
+    try testing.expectError(error.FileNotFound, fixture.tmp.dir.access(io, "state/settings-1.json", .{}));
+}
+
 test "D49: Codex runs each turn with full access and approvals never in bypass; an Explain turn stays in the read-only sandbox" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

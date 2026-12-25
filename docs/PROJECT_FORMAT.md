@@ -3005,6 +3005,15 @@ beside them is that turn. It is empty and stays there; delete it when you like.
 | `tripo.json` | `%APPDATA%\zigame\tripo.json` | `$XDG_CONFIG_HOME/zigame/tripo.json`, else `~/.config/zigame/tripo.json` | the person only: `zigame tripo key set|clear` (`tripo/key.zig`; `{"zigame_tripo": 1, "api_key": "…"}`, mode 0600 on POSIX). No tool reads or writes it, and its value is never printed; a test build reads no key but one its test names (`Session.tripo_host.key_file`) |
 | `agents.json`, `agent-secrets.json` | `%APPDATA%\zigame\agents.json` | `$XDG_CONFIG_HOME/zigame/agents.json`, else `~/.config/zigame/agents.json` | the person only: Settings → Coding agents, the setup card's **I have my own set-up**, `zigame agent-setup <agent> add`, `change`, `remove` and `use` (`agent/accounts.zig`; mode 0600 for the secrets on POSIX). Also which account each project uses. `ZIGAME_AGENT_ACCOUNTS=<folder>` points zigame at others; a test build never touches these |
 
+**Claude Code's settings** are the one file here that zigame writes for a program and takes away
+again: `settings-<port>.json` in `%LOCALAPPDATA%\zigame\claude\`, elsewhere
+`$XDG_STATE_HOME/zigame/claude/`, else `~/.local/state/zigame/claude/`
+(`agent/claude_settings.zig`; `ZIGAME_CLAUDE_SETTINGS=<folder>` names another). It has the tools
+Claude Code may use without asking and the address of the lanes' hooks, one file for each running
+editor, removed when that editor closes. They are not on the command line, because npm's
+`claude.cmd` starts nothing with one over 8,191 characters, and not in the project, because an
+agent's tools write there.
+
 **`recent.json`** is the list the welcome sheet shows (`editor/recent.zig`,
 `editor/user_paths.zig`):
 

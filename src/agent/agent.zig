@@ -26,6 +26,7 @@ pub const account_look = @import("account_look.zig");
 /// The one place an agent's program is started from.
 pub const launch = @import("launch.zig");
 pub const claude = @import("claude.zig");
+pub const claude_settings = @import("claude_settings.zig");
 pub const codex = @import("codex.zig");
 /// Codex's PermissionRequest hook: the config, the trust lookup, the reply.
 pub const codex_hook = @import("codex_hook.zig");

@@ -587,6 +587,7 @@ pub const CodexHost = struct {
         self.dropPendingPrompt();
         if (self.session_id) |session_id| self.allocator.free(session_id);
         if (self.config) |config| config.deinit(self.allocator);
+        process_tree.awaitInTest(self.io, &self.holds);
         self.letGo();
     }
 

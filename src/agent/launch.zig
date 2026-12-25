@@ -315,4 +315,5 @@ pub fn run(allocator: Allocator, io: std.Io, given: *const Environ, options: std
 test {
     _ = @import("launch_scan_tests.zig");
     _ = @import("launch_tests.zig");
+    _ = @import("start_line_tests.zig");
 }

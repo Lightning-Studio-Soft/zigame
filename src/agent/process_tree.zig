@@ -299,6 +299,14 @@ pub fn Orphan(comptime Host: type) type {
     };
 }
 
+/// **A host's end in a test waits for the children it gave up on**, a minute at most: the
+/// test's allocator is gone when the test is, and the thread that waits for such a child
+/// frees what came from it. A stand-in slow to end crashed the run so, on a busy Windows
+/// machine. The editor never waits here.
+pub fn awaitInTest(io: std.Io, holds: *const std.atomic.Value(u32)) void {
+    if (builtin.is_test) _ = awaitOrphans(io, holds, 60_000);
+}
+
 /// Whether every child `holds` counts has ended, waiting at most `limit_ms`
 /// (a test's, before the host is destroyed, so its allocator sees nothing
 /// left).

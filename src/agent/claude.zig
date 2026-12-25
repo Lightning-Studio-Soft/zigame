@@ -37,6 +37,7 @@ const log = @import("../util/log.zig").scoped(.agent);
 pub const permission_prompt_tool = "mcp__zigame__approve";
 /// The MCP server name the CLI sees (`mcp__zigame__*`).
 pub const mcp_server_name = "zigame";
+
 /// How long `stop` waits for the child to exit after closing stdin before it kills it.
 pub const stop_grace_ms: i64 = 5000;
 /// How long between two `mcp_status` requests while the CLI connects, and how
@@ -457,6 +458,7 @@ pub const ClaudeHost = struct {
         if (self.session_id) |session_id| self.allocator.free(session_id);
         self.forgetStartup();
         if (self.reported_models) |*list| list.deinit();
+        process_tree.awaitInTest(self.io, &self.holds);
         self.letGo();
     }
 
@@ -587,7 +589,9 @@ pub const ClaudeHost = struct {
         // CLI's workspace-trust dialog, and without this a cloned project's
         // `.claude/settings.json` hooks ran at spawn (measured).
         if (!config.project_settings) try argv.appendSlice(arena, &.{ "--setting-sources", "user" });
-        if (config.allowed_tools.len > 0) {
+        if (config.settings_file) |path| {
+            try argv.appendSlice(arena, &.{ "--settings", path });
+        } else if (config.allowed_tools.len > 0) {
             const joined = try std.mem.join(arena, ",", config.allowed_tools);
             try argv.appendSlice(arena, &.{ "--allowedTools", joined });
         }
@@ -621,54 +625,71 @@ pub const ClaudeHost = struct {
     /// The argv `spawn` starts: `buildArgv` with the arguments of the person's set-up, the
     /// lanes' (`laneArgs`), then the dev's own `extra_args`.
     pub fn spawnArgv(arena: Allocator, config: api.SpawnConfig, session_id: []const u8, options: Options) Allocator.Error![]const []const u8 {
-        const lane_args: []const []const u8 = if (options.lanes) |lanes| try laneArgs(arena, lanes.hooks_url) else &.{};
+        const lane_args: []const []const u8 = if (options.lanes) |lanes| try laneArgs(arena, if (config.settings_file == null) lanes.hooks_url else null) else &.{};
         const ours = try std.mem.concat(arena, []const u8, &.{ lane_args, options.extra_args });
         return buildArgv(arena, config, session_id, try launch.sessionArguments(arena, config.set_up, ours));
     }
 
     /// **Lanes' arguments**: the
-    /// subagents' own text in the stream, the hooks as `--settings` (a layer
-    /// over the person's own, whose hooks still run) and the `lane` type as
-    /// `--agents`, both inline JSON. The token is named, never written.
-    pub fn laneArgs(arena: Allocator, hooks_url: []const u8) Allocator.Error![]const []const u8 {
-        const args = try arena.alloc([]const u8, 5);
-        args[0] = "--forward-subagent-text";
-        args[1] = "--settings";
-        args[2] = try laneSettingsJson(arena, hooks_url);
-        args[3] = "--agents";
-        args[4] = try laneAgentsJson(arena);
-        return args;
+    /// subagents' own text in the stream, the `lane` type as `--agents`, and the
+    /// hooks as `--settings` (a layer over the person's own, whose hooks still
+    /// run), both inline JSON. `hooks_url` is null when the settings file has the
+    /// hooks. The token is named, never written.
+    pub fn laneArgs(arena: Allocator, hooks_url: ?[]const u8) Allocator.Error![]const []const u8 {
+        const args: []const []const u8 = &.{ "--forward-subagent-text", "--agents", try laneAgentsJson(arena) };
+        const url = hooks_url orelse return arena.dupe([]const u8, args);
+        return std.mem.concat(arena, []const u8, &.{ args, &.{ "--settings", try settingsJson(arena, &.{}, url) } });
     }
 
-    /// `{"hooks":{"WorktreeCreate":[…],"PreToolUse":[{"matcher":pre_tool_use_matcher,…}],"SubagentStop":[…],
-    /// "PostToolUseFailure":[{"matcher":"Agent",…}]}}`, each an HTTP hook to
+    /// `{"permissions":{"allow":["Read","mcp__zigame__spawn",…]},"hooks":{…}}`: what
+    /// `--allowedTools` and the lanes' inline `--settings` say on a command line, for the
+    /// file `claude_settings.zig` keeps. Claude Code takes its rules alike from both. The
+    /// same ones, name for name: never a pattern, which would let a tool run that a person
+    /// is asked about.
+    pub fn settingsJson(arena: Allocator, allowed_tools: []const []const u8, hooks_url: ?[]const u8) Allocator.Error![]u8 {
+        const Permissions = struct { allow: []const []const u8 };
+        return std.json.Stringify.valueAlloc(arena, .{
+            .permissions = @as(?Permissions, if (allowed_tools.len > 0) .{ .allow = allowed_tools } else null),
+            .hooks = @as(?LaneHooks, if (hooks_url) |url| try laneHooks(arena, url) else null),
+        }, .{ .emit_null_optional_fields = false });
+    }
+
+    const Hook = struct {
+        type: []const u8 = "http",
+        url: []const u8,
+        timeout: u32,
+        headers: std.json.ArrayHashMap([]const u8),
+        allowedEnvVars: []const []const u8 = &.{hooks_token_variable},
+    };
+    /// What an event starts; `matcher` narrows it to the tools it names.
+    const HookGroup = struct { matcher: ?[]const u8, hooks: []const Hook };
+    const LaneHooks = struct {
+        WorktreeCreate: []const HookGroup,
+        PreToolUse: []const HookGroup,
+        SubagentStop: []const HookGroup,
+        PostToolUseFailure: []const HookGroup,
+    };
+
+    /// `{"WorktreeCreate":[…],"PreToolUse":[{"matcher":pre_tool_use_matcher,…}],"SubagentStop":[…],
+    /// "PostToolUseFailure":[{"matcher":"Agent",…}]}`, each an HTTP hook to
     /// `<hooks_url><event>` with the token's header. `PreToolUse` sees the
     /// main agent's `Agent` call (a lane's task, its name) before
     /// `WorktreeCreate`, which names only the agent; `PostToolUseFailure`
     /// sees that call fail (`lanes/hooks.zig`).
-    pub fn laneSettingsJson(arena: Allocator, hooks_url: []const u8) Allocator.Error![]u8 {
-        const Hook = struct {
-            type: []const u8 = "http",
-            url: []const u8,
-            timeout: u32,
-            headers: std.json.ArrayHashMap([]const u8),
-            allowedEnvVars: []const []const u8 = &.{hooks_token_variable},
+    fn laneHooks(arena: Allocator, hooks_url: []const u8) Allocator.Error!LaneHooks {
+        return .{
+            .WorktreeCreate = try hookGroup(arena, hooks_url, "WorktreeCreate", null, worktree_hook_timeout_s),
+            .PreToolUse = try hookGroup(arena, hooks_url, "PreToolUse", pre_tool_use_matcher, tool_hook_timeout_s),
+            .SubagentStop = try hookGroup(arena, hooks_url, "SubagentStop", null, stop_hook_timeout_s),
+            .PostToolUseFailure = try hookGroup(arena, hooks_url, "PostToolUseFailure", "Agent", stop_hook_timeout_s),
         };
-        const Group = struct { hooks: []const Hook };
-        const Matched = struct { matcher: []const u8, hooks: []const Hook };
+    }
+
+    fn hookGroup(arena: Allocator, hooks_url: []const u8, event: []const u8, matcher: ?[]const u8, timeout: u32) Allocator.Error![]const HookGroup {
         var headers: std.json.ArrayHashMap([]const u8) = .{};
         try headers.map.put(arena, hooks_token_header, "$" ++ hooks_token_variable);
-        const url = struct {
-            fn of(a: Allocator, base: []const u8, event: []const u8) Allocator.Error![]const u8 {
-                return std.fmt.allocPrint(a, "{s}{s}", .{ base, event });
-            }
-        };
-        return std.json.Stringify.valueAlloc(arena, .{ .hooks = .{
-            .WorktreeCreate = &[_]Group{.{ .hooks = &.{.{ .url = try url.of(arena, hooks_url, "WorktreeCreate"), .timeout = worktree_hook_timeout_s, .headers = headers }} }},
-            .PreToolUse = &[_]Matched{.{ .matcher = pre_tool_use_matcher, .hooks = &.{.{ .url = try url.of(arena, hooks_url, "PreToolUse"), .timeout = tool_hook_timeout_s, .headers = headers }} }},
-            .SubagentStop = &[_]Group{.{ .hooks = &.{.{ .url = try url.of(arena, hooks_url, "SubagentStop"), .timeout = stop_hook_timeout_s, .headers = headers }} }},
-            .PostToolUseFailure = &[_]Matched{.{ .matcher = "Agent", .hooks = &.{.{ .url = try url.of(arena, hooks_url, "PostToolUseFailure"), .timeout = stop_hook_timeout_s, .headers = headers }} }},
-        } }, .{});
+        const hook: Hook = .{ .url = try std.mem.concat(arena, u8, &.{ hooks_url, event }), .timeout = timeout, .headers = headers };
+        return arena.dupe(HookGroup, &.{.{ .matcher = matcher, .hooks = try arena.dupe(Hook, &.{hook}) }});
     }
 
     /// `{"lane":{"description":…,"prompt":…,"isolation":"worktree","disallowedTools":[…]}}`.
