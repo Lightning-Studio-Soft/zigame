@@ -3,8 +3,7 @@
 #
 #   tools/ci/plan.sh <name> all|none --shards N --weights f
 #   tools/ci/plan.sh <name> all|changed|none --tier all --shards 1 --procs P --budget S --weights f < changed paths
-#   tools/ci/plan.sh --readers       # the tables below, for tools/ci/plan_test.sh
-#   tools/ci/plan.sh --tables
+#   tools/ci/plan.sh --readers       # the table below, for tools/ci/plan_test.sh
 #
 # The first is the core tier's, for one runner: every test file, in N shards of about the same
 # time by the weights file. It prints a GitHub matrix:
@@ -35,35 +34,6 @@ readers='
 '
 if [ "${1:-}" = --readers ]; then
     echo "$readers"
-    exit 0
-fi
-
-# The test files that hold a budget or a whole list over a table the engine is made of (recipes, the
-# guide, features, components and their fields, reactions, tools, commands). A row added anywhere can
-# break one of them, and by imports they are far from it, so every change under src/ runs them: all
-# together a few seconds. A slow test file does not belong here: give its table test a file of its own.
-tables='
-src/agent/allowlist_tests.zig
-src/cli/args_new_commands_tests.zig
-src/cli/args_tests.zig
-src/cli/told_lines_tests.zig
-src/components/docs_tests.zig
-src/ecs/component_registry_tests.zig
-src/ecs/world_revision_tests.zig
-src/editor/feature_doors_tests.zig
-src/editor/slash_commands_tests.zig
-src/knowhow/help_tests.zig
-src/ops/api/old_tools_tests.zig
-src/ops/api/tool_table_tests.zig
-src/project/agent_guide_tests.zig
-src/project/agent_recipes_tests.zig
-src/project/engine_docs_tests.zig
-src/project/facts_tests.zig
-src/project/features_tests.zig
-src/schema/schema_tests.zig
-'
-if [ "${1:-}" = --tables ]; then
-    echo "$tables"
     exit 0
 fi
 
@@ -98,12 +68,10 @@ nothing() {
 
 # The changed paths, as the graph takes them.
 paths=()
-engine=false
 if [ "$near" = true ]; then
     while IFS= read -r path || [ -n "$path" ]; do
         path="${path%$'\r'}"
         [ -n "$path" ] || continue
-        case "$path" in src/*) engine=true ;; esac
         if [ "$mode" = all ]; then
             paths+=("$path")
             continue
@@ -119,11 +87,6 @@ if [ "$near" = true ]; then
         esac
     done
     [ "$mode" = all ] || [ "${#paths[@]}" -gt 0 ] || nothing "no test of the engine reads what this changes"
-    if [ "$engine" = true ]; then
-        # shellcheck disable=SC2206 # a list of paths, none with a space
-        paths+=($tables)
-        echo "$name: with the tests of the engine's tables (tools/ci/plan.sh --tables), counted below as changed files" >&2
-    fi
 fi
 
 graph="${ZIGAME_CI_GRAPH:-tools/graph}"

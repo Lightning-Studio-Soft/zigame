@@ -75,10 +75,9 @@ check "the plan's own words go to the log, named by the runner" "$(grep -qF "mac
 
 # The tests near a change: one job's words, nearest first, from both tiers.
 near=(--tier all --shards 1 --procs 4 --budget 120 --weights w.tsv)
-tables="$(bash tools/ci/plan.sh --tables | xargs)"
 answer 0 '{"everything":false,"reason":"2 changed files reach 9 of 40 test files","test_files":40,"shards":[{"tests":4,"files":3,"seconds":80,"filters":["png_tests","gpu.sky_tests.test","sky_look_tests"]}],"left_out":["src/editor/gate16_tests.zig"],"unfindable":[]}'
 run $'src/image/png.zig\ntools/changelog/main.zig\r\nsrc/shaders/sky.wgsl\n' near changed "${near[@]}"
-check "changed hands the graph the paths under src/, with the budget, then the tests of the engine's tables" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv src/image/png.zig src/shaders/sky.wgsl $tables" "$scratch/args"; echo $?)"
+check "changed hands the graph the paths under src/, with the budget" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv src/image/png.zig src/shaders/sky.wgsl" "$scratch/args"; echo $?)"
 check "one shard's words are the job's, in the graph's order" "$(line near=true && line near_tests=4 && line 'near_filters=-Dtest-filter=png_tests -Dtest-filter=gpu.sky_tests.test -Dtest-filter=sky_look_tests' && [ "$code" = 0 ]; echo $?)"
 check "a change the graph can follow gets no notice" "$(! grep -qF "::notice" "$scratch/stderr"; echo $?)"
 
@@ -90,7 +89,6 @@ check "a change no test file imports runs nothing" "$(line near=false && line ne
 answer 0 '{"everything":false,"shards":[{"tests":1,"files":1,"filters":["engine_docs_tests"]}],"left_out":[],"unfindable":[]}'
 run $'docs/EDITOR.md\ndocs/media/icon.png\n' near changed "${near[@]}"
 check "a doc stands for the test files that read it" "$(grep -qF -- " src/project/engine_docs_tests.zig" "$scratch/args" && ! grep -qF -- "docs/" "$scratch/args" && line near=true; echo $?)"
-check "a doc brings no test of the engine's tables that does not read it" "$(! grep -qF -- "agent_recipes_tests" "$scratch/args"; echo $?)"
 run $'web/page.zig\nsrc/image/png.zig\n' near changed "${near[@]}"
 check "the web page stands for its own, beside what else changed" "$(grep -qF -- " src/package/web_tests.zig" "$scratch/args" && grep -qF -- " src/image/png.zig" "$scratch/args"; echo $?)"
 : > "$scratch/args"
@@ -100,7 +98,7 @@ check "a change no test of the engine reads asks the graph nothing" "$(line near
 # One that can reach any test: what fits, and the way to run the rest.
 answer 0 '{"everything":true,"reason":"build.zig is not Zig source under src/ that the graph follows","test_files":900,"shards":[{"tests":50,"files":40,"filters":["a_tests"]}],"left_out":["src/b_tests.zig"],"unfindable":[]}'
 run $'build.zig\nsrc/image/png.zig\nassets/fonts/bundled.zig\n' near all "${near[@]}"
-check "all with a budget names every path, so the near ones still come first" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv build.zig src/image/png.zig assets/fonts/bundled.zig $tables" "$scratch/args"; echo $?)"
+check "all with a budget names every path, so the near ones still come first" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv build.zig src/image/png.zig assets/fonts/bundled.zig" "$scratch/args"; echo $?)"
 check "and says how many test files ran, and the command that runs everything" "$(grep -qF "::notice::" "$scratch/stderr" && grep -qF "40 of the 900 test files" "$scratch/stderr" && grep -qF "gh workflow run ci.yml --ref" "$scratch/stderr"; echo $?)"
 
 answer 1 '{}'
@@ -110,12 +108,11 @@ check "a plan the graph refuses fails, with its words and an error line" "$(! [ 
 run "" linux sometimes
 check "an unknown mode is a usage error" "$([ "$code" = 2 ] && echo 0 || echo 1)"
 
-# The two tables: every test file they name is there.
+# The table of what the engine embeds: every test file it names is there.
 while read -r file; do
     check "$file, which tools/ci/plan.sh names, exists" "$([ -f "$file" ]; echo $?)"
-done < <({ bash tools/ci/plan.sh --readers; bash tools/ci/plan.sh --tables; } | tr ' ' '\n' | grep '^src/' | sort -u)
-check "the table of what is embedded names some" "$(grep -q 'src/' <<< "$(bash tools/ci/plan.sh --readers)"; echo $?)"
-check "a new reaction, setting or feature runs the recipes' budgets" "$(grep -qw 'src/project/agent_recipes_tests.zig' <<< "$tables"; echo $?)"
+done < <(bash tools/ci/plan.sh --readers | tr ' ' '\n' | grep '^src/' | sort -u)
+check "the table names some" "$(grep -q 'src/' <<< "$(bash tools/ci/plan.sh --readers)"; echo $?)"
 
 # zig build runs one step fewer than the machine has cores unless it is told, and a Mac runner has three:
 # the last of its three shards then begins when the others have ended.

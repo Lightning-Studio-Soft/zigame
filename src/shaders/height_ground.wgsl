@@ -379,7 +379,7 @@ fn fs_ground(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
         }
         color = air_over_shown(color, in.world_position);
     }
-    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), shaded.alpha);
+    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), probe_alpha(shaded, in.world_position));
 }
 
 @fragment
@@ -389,6 +389,9 @@ fn fs_ground_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_ground(surf);
+    if (PROBE_MARKS) {
+        return probe_marked(shaded, in.world_position);
+    }
     var color = shaded.color;
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);

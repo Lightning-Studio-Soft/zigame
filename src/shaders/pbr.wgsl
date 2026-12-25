@@ -830,6 +830,9 @@ struct Shaded {
 /// the specular half the prefiltered sky along the reflection vector times
 /// the BRDF table's scale and bias — so a metal reflects the sky instead of
 /// reading the flat `scene.ambient` grey.
+///
+/// A game's own shader that calls this where light bounces gets what arrives at
+/// the pixel it draws instead (`probe_ambient`).
 fn ambient_image_based(
     normal: vec3<f32>,
     view_dir: vec3<f32>,
@@ -838,14 +841,92 @@ fn ambient_image_based(
     roughness: f32,
     f0: vec3<f32>,
 ) -> vec3<f32> {
+    if (PROBE_LIT) {
+        return probe_ambient(probe_own_position, probe_own_face, normal, view_dir, albedo, metallic, roughness);
+    }
     let n_dot_v = max(dot(normal, view_dir), 0.0);
+    let reflected = reflect(-view_dir, normal);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
     let diffuse_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-    let diffuse = diffuse_weight * albedo * sh_irradiance(normal) * env.lighting.y;
     let brdf = env_brdf(n_dot_v, roughness);
-    let reflected = reflect(-view_dir, normal);
+    let diffuse = diffuse_weight * albedo * sh_irradiance(normal) * env.lighting.y;
     let specular = env_specular_sample(reflected, roughness) * (fresnel * brdf.x + brdf.y) * env.lighting.z;
     return diffuse + specular;
+}
+
+/// The pixel a game's own shader draws, for what doesn't ask where it is: how far it
+/// asks nearer (`probe_nearer`), where that is, and its normal without the normal map
+/// (`zg_surface` in custom_material.wgsl).
+var<private> probe_own_nearer: vec3<f32>;
+var<private> probe_own_position: vec3<f32>;
+var<private> probe_own_face: vec3<f32>;
+
+/// From a pixel at `position` to where it asks the probes: half of what it covers
+/// nearer to the eye, which is as wide as it is `across` and `down` to the next ones.
+/// With several samples to a pixel its middle may lie past the edge of what it shows,
+/// and where a ceiling ends at a wall that is inside the wall, or outdoors. On the way
+/// to the eye everything is open.
+fn probe_nearer(position: vec3<f32>, across: vec3<f32>, down: vec3<f32>) -> vec3<f32> {
+    let eye = scene.camera_pos - position;
+    return eye * min(0.5 * (length(across) + length(down)) / max(length(eye), 1.0e-4), 0.1);
+}
+
+/// With light probes (docs/RENDERING.md → "Bounced light"), what
+/// `ambient_image_based` is without: both halves are what really arrives at
+/// `position`, light that has bounced, and the sky only where it can be seen.
+/// `face` is the normal without the normal map.
+fn probe_ambient(
+    position: vec3<f32>,
+    face: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+) -> vec3<f32> {
+    // First what costs most, while there is little to keep in the meantime.
+    let around = probe_light(position, face, normal, probe_lean(normal * (2.0 * dot(normal, view_dir)) - view_dir, normal, roughness), roughness < PROBE_DULL, scene.camera_pos - position);
+    let table = env_brdf(max(dot(normal, view_dir), 0.0), roughness);
+    let base = mix(vec3<f32>(0.04), albedo, metallic);
+    // That a surface shines more seen from low down is in the table already: with
+    // the sky's Fresnel term it would count twice.
+    let matte = (vec3<f32>(1.0) - base) * (1.0 - metallic) * albedo * probe_matte(around, normal);
+    let shine = probe_mirror(around, reflect(-view_dir, normal), normal, roughness) * (base * table.x + table.y);
+    probe_note(matte, shine, roughness, around.seen);
+    return matte + shine;
+}
+
+/// How bright the light from all around is on this pixel's surface, and less of it where the
+/// probes have seen little: what they guess is dark already. A rough one shines by the same
+/// light as it is lit by, and seen from low down that is a lot of it.
+var<private> probe_bounced: f32;
+
+const PROBE_BRIGHT: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+fn probe_note(matte: vec3<f32>, shine: vec3<f32>, roughness: f32, seen: f32) {
+    if (PROBE_MARKS) {
+        probe_bounced = dot(matte + shine * probe_dull(roughness), PROBE_BRIGHT) * (0.5 + 0.5 * seen);
+    }
+}
+
+/// `shaded`, whose alpha is its `probe_bounced`, behind the fog and the air, as a picture
+/// with light in it still has it. In the alpha, which part of that has not bounced: 1
+/// where `light_contact.wgsl` is to leave it alone.
+fn probe_marked(shaded: Shaded, world_position: vec3<f32>) -> vec4<f32> {
+    let air = air_before(world_position);
+    let color = mix(shaded.color, env.fog_color.rgb, shaded.fog) * air.through + air.light;
+    if (shaded.unlit || env.probe_origin.w < 0.5) {
+        return vec4<f32>(color, 1.0);
+    }
+    let bounced = shaded.alpha * (1.0 - shaded.fog) * air.through;
+    return vec4<f32>(color, 1.0 - saturate(bounced / max(dot(color, PROBE_BRIGHT), 1.0e-6)));
+}
+
+fn probe_alpha(shaded: Shaded, world_position: vec3<f32>) -> f32 {
+    if (!PROBE_MARKS) {
+        return shaded.alpha;
+    }
+    return probe_marked(shaded, world_position).a;
 }
 
 /// What a pixel's material maps say, and the screen derivatives the tangent
@@ -1262,16 +1343,24 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     }
 
     // F0: base reflectance. Dielectrics = 0.04, metals = albedo color.
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    var f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
     // Ambient: the sky's image-based lighting when the scene has an
     // Environment, otherwise the flat term every scene had before one existed
     // (kept: `gpu/environment_render_tests.zig` holds five pictures of it).
     var color: vec3<f32>;
-    if (env_active()) {
-        color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
-    } else {
+    if (!env_active()) {
         color = albedo * scene.ambient * ao;
+    } else if (PROBE_LIT) {
+        let asks = in.world_position + probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+        color = probe_ambient(asks, geometric_normal, normal, view_dir, albedo, metallic, roughness) * ao;
+    } else {
+        color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
+    }
+    if (PROBE_LIT) {
+        // Again, so that the probes' loop doesn't hold it: three registers more
+        // there, and a graphics card shades fewer pixels at a time.
+        f0 = mix(vec3<f32>(0.04), albedo, metallic);
     }
 
     // Look up this fragment's cluster
@@ -1288,7 +1377,7 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     // a strength above 1 then survives the curve and reads as a glow.
     color += emissive;
 
-    return Shaded(color, alpha, false, fog);
+    return Shaded(color, select(alpha, probe_bounced * ao, PROBE_MARKS), false, fog);
 }
 
 // ─── Toon shading (docs/RENDERING.md -> "Toon shading") ──────────────────────
@@ -1603,7 +1692,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         color = air_over_shown(color, in.world_position);
     }
     color = air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position);
-    return vec4<f32>(color, shaded.alpha);
+    return vec4<f32>(color, probe_alpha(shaded, in.world_position));
 }
 
 // ─── Fragment Shader (HDR: feeds the post-processing composite pass) ──────
@@ -1622,6 +1711,9 @@ fn fs_main_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locatio
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade(surf);
+    if (PROBE_MARKS) {
+        return probe_marked(shaded, in.world_position);
+    }
     var color = shaded.color;
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);

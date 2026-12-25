@@ -68,6 +68,10 @@ fn zg_surface(in: VertexOut) -> Surface {
     s.screen_uv = in.clip_position.xy / vec2<f32>(scene.screen_width, scene.screen_height);
     s.clip_position = in.clip_position;
     s.receive_shadows = in.receive_shadows;
+    // `ambient_image_based` doesn't ask where it is (`probe_ambient`).
+    probe_own_nearer = probe_nearer(s.world_position, maps.dp_dx, maps.dp_dy);
+    probe_own_position = s.world_position + probe_own_nearer;
+    probe_own_face = s.normal;
     return s;
 }
 
@@ -118,8 +122,12 @@ fn direct_light(s: Surface) -> vec3<f32> {
 }
 
 /// The ambient light at `s`: the sky's irradiance with an Environment, the
-/// scene's flat ambient without one.
+/// scene's flat ambient without one, and what really arrives there from all
+/// around with bounced light on.
 fn ambient_light(s: Surface) -> vec3<f32> {
+    if (PROBE_LIT) {
+        return probe_matte(probe_light(s.world_position + probe_own_nearer, s.normal, s.normal, s.normal, false, scene.camera_pos - s.world_position), s.normal);
+    }
     if (env_active()) {
         return sh_irradiance(s.normal) * env.lighting.y;
     }
@@ -166,6 +174,12 @@ fn zg_occluder_fade(in: VertexOut) {
     }
 }
 
+/// A surface's own alpha, and 1 in a picture whose alpha says how much of the light has
+/// bounced (`probe_marked`): what a shader makes of its light nobody knows.
+fn zg_alpha(alpha: f32) -> f32 {
+    return select(alpha, 1.0, PROBE_LIT && env.probe_origin.w > 0.5);
+}
+
 /// The LDR target: the custom colour finished like a lit pixel.
 @fragment
 fn fs_custom(in: VertexOut) -> @location(0) vec4<f32> {
@@ -179,7 +193,7 @@ fn fs_custom(in: VertexOut) -> @location(0) vec4<f32> {
     }
     color = aces_filmic(air_over(color, in.world_position));
     color = pow(saturate(color), vec3<f32>(1.0 / 2.2));
-    return vec4<f32>(color, out.a);
+    return vec4<f32>(color, zg_alpha(out.a));
 }
 
 /// The HDR intermediate: linear radiance for the composite pass.
@@ -193,5 +207,5 @@ fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     if (fog > 0.0) {
         color = mix(color, env.fog_color.rgb, fog);
     }
-    return vec4<f32>(air_over(color, in.world_position), out.a);
+    return vec4<f32>(air_over(color, in.world_position), zg_alpha(out.a));
 }

@@ -339,7 +339,7 @@ fn fs_impostor(in: ImpostorOut) -> @location(0) vec4<f32> {
         color = air_over_shown(color, in.world_position);
     }
     color = pow(saturate(color), vec3<f32>(1.0 / 2.2));
-    return vec4<f32>(color, shaded.alpha);
+    return vec4<f32>(color, probe_alpha(shaded, in.world_position));
 }
 
 @fragment
@@ -354,6 +354,9 @@ fn fs_impostor_hdr(in: ImpostorOut) -> @location(0) vec4<f32> {
         look = impostor_look(in, cells);
     }
     let shaded = shade(impostor_surface(in, texel, look));
+    if (PROBE_MARKS) {
+        return probe_marked(shaded, in.world_position);
+    }
     var color = shaded.color;
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);

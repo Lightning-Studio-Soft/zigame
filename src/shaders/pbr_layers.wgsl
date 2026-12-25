@@ -373,18 +373,36 @@ fn shade_layers(in: VertexOut) -> Shaded {
             let bent = normalize(mix(grain_normal, normal, bend * bend * bend * bend));
             mirror = reflect(-view_dir, bent);
         }
-        var fresnel = f0 + (max(vec3<f32>(1.0 - roughness) * f90, f0) - f0) * pow5(saturate(1.0 - n_dot_v));
+        var fresnel = f0;
+        if (!PROBE_LIT) {
+            fresnel = f0 + (max(vec3<f32>(1.0 - roughness) * f90, f0) - f0) * pow5(saturate(1.0 - n_dot_v));
+        }
         if (LAYER_IRIDESCENCE) {
             fresnel = mix(fresnel, film_color, film);
         }
         let brdf = env_brdf(n_dot_v, roughness);
         reflected_share = fresnel * brdf.x + brdf.y * f90;
         diffuse_share = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-        ambient_diffuse = sh_irradiance(normal) * env.lighting.y;
-        ambient_behind = sh_irradiance(-normal) * env.lighting.y;
-        ambient_specular = env_specular_sample(mirror, roughness) * reflected_share * env.lighting.z;
-        if (LAYER_COAT) {
-            ambient_coat = env_specular_sample(reflect(-view_dir, coat_normal), coat_roughness) * env.lighting.z;
+        if (PROBE_LIT) {
+            // The light probes', as `probe_ambient` has it.
+            let asks = in.world_position + probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+            let around = probe_light(asks, geometric_normal, normal, probe_lean(mirror, normal, roughness), true, scene.camera_pos - in.world_position);
+            ambient_diffuse = probe_matte(around, normal);
+            ambient_specular = probe_mirror(around, mirror, normal, roughness) * reflected_share;
+            probe_note(albedo * diffuse_share * ambient_diffuse, ambient_specular, roughness, around.seen);
+            if (LAYER_DIFFUSE_TRANSMISSION) {
+                ambient_behind = probe_behind(in.world_position, geometric_normal, ambient_diffuse);
+            }
+            if (LAYER_COAT) {
+                ambient_coat = probe_mirror(around, reflect(-view_dir, coat_normal), coat_normal, coat_roughness);
+            }
+        } else {
+            ambient_diffuse = sh_irradiance(normal) * env.lighting.y;
+            ambient_behind = sh_irradiance(-normal) * env.lighting.y;
+            ambient_specular = env_specular_sample(mirror, roughness) * reflected_share * env.lighting.z;
+            if (LAYER_COAT) {
+                ambient_coat = env_specular_sample(reflect(-view_dir, coat_normal), coat_roughness) * env.lighting.z;
+            }
         }
     }
 
@@ -466,7 +484,7 @@ fn shade_layers(in: VertexOut) -> Shaded {
     if (LAYER_COAT) {
         color = color * (1.0 - coat_fresnel) + coat_light;
     }
-    return Shaded(color, alpha, false, fog);
+    return Shaded(color, select(alpha, probe_bounced * ao, PROBE_MARKS), false, fog);
 }
 
 /// The surface's axes along its u and up its picture, the way v falls: the
@@ -499,7 +517,7 @@ fn fs_layers(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(pow(saturate(aces_filmic(air_over(color, in.world_position))), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(pow(saturate(aces_filmic(air_over(color, in.world_position))), vec3<f32>(1.0 / 2.2)), probe_alpha(shaded, in.world_position));
 }
 
 @fragment
@@ -509,6 +527,9 @@ fn fs_layers_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_layers(surf);
+    if (PROBE_MARKS) {
+        return probe_marked(shaded, in.world_position);
+    }
     var color = shaded.color;
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);

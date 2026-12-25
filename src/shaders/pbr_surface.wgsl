@@ -678,6 +678,7 @@ fn see(in: VertexOut) -> Seen {
 /// that a light has to come past the heights.
 fn shade_surface(in: VertexOut) -> Shaded {
     let seen = see(in);
+    let asks = in.world_position + probe_nearer(in.world_position, dpdx(in.world_position), dpdy(in.world_position));
     // ONE `discard` for everything that is not drawn (see `shade_maps`).
     if ((LIT_HOLES || SURFACE_CUT) && seen.gone) {
         discard;
@@ -690,10 +691,12 @@ fn shade_surface(in: VertexOut) -> Shaded {
     let receives_shadows = in.receive_shadows > 0.5;
     let f0 = mix(vec3<f32>(0.04), seen.albedo, seen.metallic);
     var color: vec3<f32>;
-    if (env_active()) {
-        color = ambient_image_based(seen.normal, view_dir, seen.albedo, seen.metallic, seen.roughness, f0) * seen.occlusion;
-    } else {
+    if (!env_active()) {
         color = seen.albedo * scene.ambient * seen.occlusion;
+    } else if (PROBE_LIT) {
+        color = probe_ambient(asks, seen.mesh_normal, seen.normal, view_dir, seen.albedo, seen.metallic, seen.roughness) * seen.occlusion;
+    } else {
+        color = ambient_image_based(seen.normal, view_dir, seen.albedo, seen.metallic, seen.roughness, f0) * seen.occlusion;
     }
 
     let under = seen.landing.depth * (1.0 - seen.landing.height);
@@ -720,7 +723,7 @@ fn shade_surface(in: VertexOut) -> Shaded {
         color += contribution * light_shadow(light, light_idx, enters, seen.normal, receives_shadows);
     }
     color += seen.emissive;
-    return Shaded(color, seen.alpha, false, fog);
+    return Shaded(color, select(seen.alpha, probe_bounced * seen.occlusion, PROBE_MARKS), false, fog);
 }
 
 @fragment
@@ -740,7 +743,7 @@ fn fs_surface(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
     } else {
         color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog) * air.through + aces_filmic(air.light);
     }
-    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), shaded.alpha);
+    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), probe_alpha(shaded, in.world_position));
 }
 
 @fragment
@@ -750,6 +753,9 @@ fn fs_surface_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_surface(surf);
+    if (PROBE_MARKS) {
+        return probe_marked(shaded, in.world_position);
+    }
     let color = mix(shaded.color, env.fog_color.rgb, shaded.fog);
     return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }
