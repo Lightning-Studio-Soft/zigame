@@ -1,4 +1,5 @@
-//! `git_process`: a test's `git` reads none of the person's own settings.
+//! `git_process`: a test's `git` reads none of the person's own settings, and is looked for
+//! only where the test says.
 const std = @import("std");
 const builtin = @import("builtin");
 const git_process = @import("git_process.zig");
@@ -51,4 +52,22 @@ test "a test build's git reads no system config either: Xcode's sets init.defaul
     defer allocator.free(head.stdout);
     defer allocator.free(head.stderr);
     try std.testing.expectEqualStrings("master", std.mem.trim(u8, head.stdout, " \r\n"));
+}
+
+test "whoever names a PATH to look for Git on is told of no other Git of this computer" {
+    var environ: std.process.Environ.Map = .init(allocator);
+    defer environ.deinit();
+    try environ.put("ProgramFiles", "C:\\Program Files");
+    try environ.put("LOCALAPPDATA", "C:\\local");
+    const cases = [_]struct { where: git_process.Where, folders: [2]?[]const u8 }{
+        .{ .where = .{}, .folders = .{ "C:\\Program Files", "C:\\local" } },
+        .{ .where = .{ .path = "" }, .folders = .{ null, null } },
+        .{ .where = .{ .path = "C:\\bin" }, .folders = .{ null, null } },
+        .{ .where = .{ .path = "", .local_app_data = "D:\\a" }, .folders = .{ null, "D:\\a" } },
+        .{ .where = .{ .local_app_data = "D:\\a" }, .folders = .{ "C:\\Program Files", "D:\\a" } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("PATH: {?s}\n", .{case.where.path});
+        try std.testing.expectEqualDeep(case.folders, case.where.installFolders(&environ));
+    }
 }

@@ -207,15 +207,21 @@ test "texture_cook: a picture seen before is found without reading it, until its
     try std.testing.expectEqual(@as(usize, 3), disk.pictures);
 
     // Another picture of the same size, given the same time: its file changed
-    // all the same.
+    // all the same. The disk's clock may stand still for 16 ms, so it is written
+    // until the clock has gone on.
     const before = try place.tmp.dir.statFile(io, "assets/wall.png", .{});
     const bytes = try place.tmp.dir.readFileAlloc(io, "assets/wall.png", allocator, .unlimited);
     defer allocator.free(bytes);
-    try place.tmp.dir.writeFile(io, .{ .sub_path = "assets/wall.png", .data = bytes });
-    {
-        const file = try place.tmp.dir.openFile(io, "assets/wall.png", .{ .mode = .read_write });
-        defer file.close(io);
-        try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = before.mtime } });
+    for (0..1000) |_| {
+        try place.tmp.dir.writeFile(io, .{ .sub_path = "assets/wall.png", .data = bytes });
+        {
+            const file = try place.tmp.dir.openFile(io, "assets/wall.png", .{ .mode = .read_write });
+            defer file.close(io);
+            try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = before.mtime } });
+        }
+        const now = try place.tmp.dir.statFile(io, "assets/wall.png", .{});
+        if (now.ctime.nanoseconds != before.ctime.nanoseconds) break;
+        try io.sleep(.fromMilliseconds(1), .awake);
     }
     _ = try load(source, absolute);
     try std.testing.expectEqual(@as(usize, 4), disk.pictures);
