@@ -373,18 +373,35 @@ fn shade_layers(in: VertexOut) -> Shaded {
             let bent = normalize(mix(grain_normal, normal, bend * bend * bend * bend));
             mirror = reflect(-view_dir, bent);
         }
-        var fresnel = f0 + (max(vec3<f32>(1.0 - roughness) * f90, f0) - f0) * pow5(saturate(1.0 - n_dot_v));
+        var fresnel = f0;
+        if (!PROBE_LIT) {
+            fresnel = f0 + (max(vec3<f32>(1.0 - roughness) * f90, f0) - f0) * pow5(saturate(1.0 - n_dot_v));
+        }
         if (LAYER_IRIDESCENCE) {
             fresnel = mix(fresnel, film_color, film);
         }
         let brdf = env_brdf(n_dot_v, roughness);
         reflected_share = fresnel * brdf.x + brdf.y * f90;
         diffuse_share = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-        ambient_diffuse = sh_irradiance(normal) * env.lighting.y;
-        ambient_behind = sh_irradiance(-normal) * env.lighting.y;
-        ambient_specular = env_specular_sample(mirror, roughness) * reflected_share * env.lighting.z;
-        if (LAYER_COAT) {
-            ambient_coat = env_specular_sample(reflect(-view_dir, coat_normal), coat_roughness) * env.lighting.z;
+        if (PROBE_LIT) {
+            // The light probes', as `probe_ambient` has it.
+            let asks = in.world_position + probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+            let around = probe_light_here(asks, geometric_normal, normal, probe_lean(mirror, normal, roughness), true, scene.camera_pos - in.world_position);
+            ambient_diffuse = probe_matte(around, normal);
+            ambient_specular = probe_mirror(around, mirror, normal, roughness) * reflected_share;
+            if (LAYER_DIFFUSE_TRANSMISSION) {
+                ambient_behind = probe_behind(in.world_position, geometric_normal, ambient_diffuse);
+            }
+            if (LAYER_COAT) {
+                ambient_coat = probe_mirror(around, reflect(-view_dir, coat_normal), coat_normal, coat_roughness);
+            }
+        } else {
+            ambient_diffuse = sh_irradiance(normal) * env.lighting.y;
+            ambient_behind = sh_irradiance(-normal) * env.lighting.y;
+            ambient_specular = env_specular_sample(mirror, roughness) * reflected_share * env.lighting.z;
+            if (LAYER_COAT) {
+                ambient_coat = env_specular_sample(reflect(-view_dir, coat_normal), coat_roughness) * env.lighting.z;
+            }
         }
     }
 

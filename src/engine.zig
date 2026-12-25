@@ -492,6 +492,8 @@ test {
     _ = @import("gpu/world_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
     _ = @import("gpu/shadow_atlas.zig");
+    _ = @import("gpu/light_contact.zig");
+    _ = @import("gpu/light_picture.zig");
     _ = @import("gpu/shadow_contact.zig");
     _ = @import("gpu/shadow_cull.zig");
     _ = @import("gpu/small_particles.zig");
@@ -500,6 +502,14 @@ test {
     _ = @import("gpu/temporal_upscaler.zig");
     _ = @import("gpu/temporal_upscaler_tests.zig");
     _ = @import("gpu/velocity_pass.zig");
+    _ = @import("gpu/bounced_light.zig");
+    _ = @import("gpu/path_tracer.zig");
+    _ = @import("gpu/trace_collect.zig");
+    _ = @import("gpu/light_probes.zig");
+    _ = @import("gpu/trace_pool.zig");
+    _ = @import("gpu/trace_scene.zig");
+    _ = @import("gpu/trace_tiles.zig");
+    _ = @import("gpu/trace_visit.zig");
     _ = @import("gpu/world_camera.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");

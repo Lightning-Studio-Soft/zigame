@@ -43,8 +43,6 @@ pub const Env = struct {
     local_app_data: ?[]const u8 = null,
     /// `APPDATA` (Windows).
     app_data: ?[]const u8 = null,
-    /// `ProgramFiles` (Windows).
-    program_files: ?[]const u8 = null,
 };
 
 pub const Options = struct {

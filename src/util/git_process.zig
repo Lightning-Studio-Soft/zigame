@@ -44,9 +44,7 @@ pub fn forget(io: std.Io) void {
     git_path = null;
 }
 
-/// Where `locate` looks: at this computer as the process sees it, or, once a `path` is
-/// named, only in what is named here. So a test that names its own folders never finds the
-/// Git of the computer it runs on.
+/// Where `locate` looks. Null fields are the process's own.
 pub const Where = struct {
     /// `PATH`.
     path: ?[]const u8 = null,
@@ -55,12 +53,6 @@ pub const Where = struct {
     local_app_data: ?[]const u8 = null,
     /// Where a test keeps a Mac's folders.
     root: []const u8 = "",
-
-    /// Windows' `ProgramFiles` and `LOCALAPPDATA` to look in; `environ` is the process's.
-    pub fn installFolders(self: Where, environ: *const std.process.Environ.Map) [2]?[]const u8 {
-        if (self.path != null) return .{ self.program_files, self.local_app_data };
-        return .{ self.program_files orelse environ.get("ProgramFiles"), self.local_app_data orelse environ.get("LOCALAPPDATA") };
-    }
 };
 
 /// **The Git that can be used here**, owned by the caller: the one on `PATH`, or on
@@ -77,7 +69,8 @@ pub fn locate(allocator: std.mem.Allocator, io: std.Io, where: Where) error{OutO
     if (builtin.os.tag != .windows) return null;
     var environ = program_path.readEnviron(allocator) catch return error.OutOfMemory;
     defer environ.deinit();
-    const programs, const local = where.installFolders(&environ);
+    const programs = where.program_files orelse environ.get("ProgramFiles");
+    const local = where.local_app_data orelse environ.get("LOCALAPPDATA");
     // The person's own Git before the one zigame loaded (`agent/setup_git.zig`).
     for ([_]?[]const u8{ programs, local, local }, [_][]const u8{ "Git\\cmd\\git.exe", "Programs\\Git\\cmd\\git.exe", "zigame\\tools\\git\\cmd\\git.exe" }) |folder, below| {
         const path = try std.fs.path.join(allocator, &.{ folder orelse continue, below });

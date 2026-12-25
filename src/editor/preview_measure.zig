@@ -68,9 +68,10 @@ pub fn compileNs(_: *anyopaque) u64 {
     return pipeline_share.waitedNs();
 }
 
-/// Let go of what the measured pictures were drawn into: the live picture is
-/// next.
+/// Let go of what the measured pictures were drawn into and lit by: the live
+/// picture is next.
 pub fn release(self: *PreviewScene) void {
+    self.renderer.bounced.endMeasuring();
     if (self.measured) |*target| target.deinit();
     self.measured = null;
 }

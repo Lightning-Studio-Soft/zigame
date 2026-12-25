@@ -259,7 +259,7 @@ pub const Airs = struct {
     heat_layout: wgpu.WGPUBindGroupLayout = null,
     heat_pipelines: [2]wgpu.WGPUComputePipeline = @splat(null),
     light_layouts: [2]wgpu.WGPUBindGroupLayout = .{ null, null },
-    light_pipeline: wgpu.WGPUComputePipeline = null,
+    light_pass: effects_draw.LitPass = .{ .label = "effects air light", .source = light_source, .entry = "cs_light_box" },
     /// The scene, for what lies in the air; then its own.
     draw_layouts: [2]wgpu.WGPUBindGroupLayout = .{ null, null },
     draw_pipelines: effects_draw.TwoPipelines = .{},
@@ -311,7 +311,7 @@ pub const Airs = struct {
         self.solver.deinit();
         if (self.draw_layouts[0] != null) {
             for (self.heat_pipelines) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
-            pipeline_share.releaseComputePipeline(self.light_pipeline);
+            self.light_pass.deinit();
             for (self.light_layouts) |layout| pipeline_share.releaseBindGroupLayout(layout);
             pipeline_share.releaseBindGroupLayout(self.heat_layout);
             for (self.draw_layouts) |layout| pipeline_share.releaseBindGroupLayout(layout);
@@ -717,7 +717,6 @@ pub const Airs = struct {
             buffers.binding(2, stage, .volume),
             buffers.binding(3, stage, .volume_out),
         }) };
-        self.light_pipeline = buffers.computePipelines(self.device, "effects air light", light_source, &self.light_layouts, &.{"cs_light_box"})[0];
         self.draw_layouts = .{ effects_draw.SceneLight.airLayout(self.device), buffers.layoutOf(self.device, "effects air", &.{
             buffers.binding(0, fragment, .uniform),
             buffers.binding(1, vertex | fragment, .uniform),
@@ -727,6 +726,12 @@ pub const Airs = struct {
             buffers.binding(5, fragment, .depth),
             buffers.binding(6, fragment, .read),
         }) };
+    }
+
+    /// Make what lights a box, for a scene where light bounces or any other.
+    pub fn prepareLight(self: *Airs, bounces: bool) void {
+        self.prepare();
+        _ = self.light_pass.of(self.device, &self.light_layouts, bounces);
     }
 
     /// The world's light in every box, once its air is where it should be.
@@ -748,7 +753,7 @@ pub const Airs = struct {
             defer wgpu.wgpuBindGroupRelease(own_group);
             const pass = buffers.beginCompute(encoder, "effects air light");
             defer buffers.endCompute(pass);
-            wgpu.wgpuComputePassEncoderSetPipeline(pass, self.light_pipeline);
+            wgpu.wgpuComputePassEncoderSetPipeline(pass, self.light_pass.of(self.device, &self.light_layouts, scene.bounces));
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, scene_group, 0, null);
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, own_group, 0, null);
             const cells = kept.air.cells;

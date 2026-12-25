@@ -830,6 +830,9 @@ struct Shaded {
 /// the specular half the prefiltered sky along the reflection vector times
 /// the BRDF table's scale and bias — so a metal reflects the sky instead of
 /// reading the flat `scene.ambient` grey.
+///
+/// A game's own shader that calls this where light bounces gets what arrives at
+/// the pixel it draws instead (`probe_ambient`).
 fn ambient_image_based(
     normal: vec3<f32>,
     view_dir: vec3<f32>,
@@ -838,14 +841,125 @@ fn ambient_image_based(
     roughness: f32,
     f0: vec3<f32>,
 ) -> vec3<f32> {
+    if (PROBE_LIT) {
+        return probe_ambient(probe_own_position, probe_own_face, normal, view_dir, albedo, metallic, roughness);
+    }
     let n_dot_v = max(dot(normal, view_dir), 0.0);
+    let reflected = reflect(-view_dir, normal);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
     let diffuse_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-    let diffuse = diffuse_weight * albedo * sh_irradiance(normal) * env.lighting.y;
     let brdf = env_brdf(n_dot_v, roughness);
-    let reflected = reflect(-view_dir, normal);
+    let diffuse = diffuse_weight * albedo * sh_irradiance(normal) * env.lighting.y;
     let specular = env_specular_sample(reflected, roughness) * (fresnel * brdf.x + brdf.y) * env.lighting.z;
     return diffuse + specular;
+}
+
+/// The pixel a game's own shader draws, for what doesn't ask where it is: how far it
+/// asks nearer (`probe_nearer`), where that is, and its normal without the normal map
+/// (`zg_surface` in custom_material.wgsl).
+var<private> probe_own_nearer: vec3<f32>;
+var<private> probe_own_position: vec3<f32>;
+var<private> probe_own_face: vec3<f32>;
+
+/// From a pixel at `position` to where it asks the probes: half of what it covers
+/// nearer to the eye, which is as wide as it is `across` and `down` to the next ones.
+/// With several samples to a pixel its middle may lie past the edge of what it shows,
+/// and where a ceiling ends at a wall that is inside the wall, or outdoors. On the way
+/// to the eye everything is open.
+fn probe_nearer(position: vec3<f32>, across: vec3<f32>, down: vec3<f32>) -> vec3<f32> {
+    let eye = scene.camera_pos - position;
+    probe_look(eye, across, down);
+    return eye * min(0.5 * (length(across) + length(down)) / max(length(eye), 1.0e-4), 0.1);
+}
+
+/// Where in the picture this pixel is, in its pixels, and 1 over how far away what it shows
+/// is (`probe_open_line` in light_contact.wgsl): here, and how much more it is in the next one
+/// to the right and down.
+var<private> probe_pixel: vec2<f32>;
+var<private> probe_line: vec3<f32>;
+/// Whether it had to ask the probes itself.
+var<private> probe_asked: bool;
+
+/// Of the pixel whose surface is `eye` away from the camera and goes on by `across` and `down`.
+fn probe_look(eye: vec3<f32>, across: vec3<f32>, down: vec3<f32>) {
+    if (env.probe_picture.w <= 0.0) {
+        return;
+    }
+    let clip = scene.view_proj * vec4<f32>(scene.camera_pos - eye, 1.0);
+    probe_pixel = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * env.probe_picture.yz;
+    // The way the camera looks: what is farther along it is deeper.
+    let rows = transpose(scene.view_proj);
+    let flat = dot(rows[3].xyz, rows[3].xyz) == 0.0;
+    let forward = select(rows[3].xyz, normalize(rows[2].xyz), flat);
+    let metres = vec3<f32>(0.0, dot(across, forward), dot(down, forward)) - dot(eye, forward);
+    let line = select(1.0 / max(metres, vec3<f32>(1.0e-4)), metres, flat);
+    probe_line = vec3<f32>(line.x, line.yz - line.x);
+}
+
+/// The light that has bounced for the pixel `probe_look` was told of: from the picture of it
+/// (light_picture.wgsl), by the nearest four of its texels that show the same surface. Where
+/// none does, as in glass, or there is no picture, the probes are asked.
+fn probe_light_here(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: vec3<f32>, shiny: bool, back: vec3<f32>) -> ProbeLight {
+    if (env.probe_picture.w > 0.0) {
+        let sides = ceil(env.probe_picture.yz * 0.5);
+        let at = (probe_pixel - 0.5) * 0.5;
+        // As far off the pixel's plane as `probe_open_same` lets one be, and a thing's rim
+        // falls off by half a pixel.
+        let flat = scene.view_proj[0].w == 0.0 && scene.view_proj[1].w == 0.0 && scene.view_proj[2].w == 0.0;
+        let metres = select(1.0 / probe_line.x, probe_line.x, flat);
+        let by_line = select(metres * metres, 1.0, flat);
+        let room = 0.06 * env.probe_picture.w + 0.001 * metres + 0.5 * by_line * (abs(probe_line.y) + abs(probe_line.z));
+        var total = ProbeLight(vec4<f32>(0.0), vec4<f32>(0.0), 0.0, 1.0);
+        var weights = 0.0;
+        for (var corner = 0u; corner < 4u; corner++) {
+            let texel = clamp(floor(at) + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)), vec2<f32>(0.0), sides - 1.0);
+            let begins = vec2<i32>(texel + vec2<f32>(0.0, env.probe_picture.x));
+            let surface = textureLoad(env_brdf_lut, begins + vec2<i32>(0, i32(sides.y)), 0);
+            let off = surface.z - (probe_line.x + dot(probe_line.yz, texel * 2.0 + 0.5 - probe_pixel));
+            let there = normalize(probe_unfold(surface.xy));
+            let agrees = saturate(3.0 * dot(there, face) - 1.0);
+            let near = max(1.0 - abs(texel - at), vec2<f32>(0.0));
+            let weight = (near.x * near.y + 0.02) * agrees * saturate(1.5 - 1.5 * abs(off) * by_line / room);
+            if (weight > 0.0) {
+                let way = textureLoad(env_brdf_lut, begins + vec2<i32>(sides), 0).xyz;
+                total.matte += textureLoad(env_brdf_lut, begins, 0) * (weight * clamp(1.0 + dot(way, normal - there), 0.25, 3.0));
+                if (shiny) {
+                    total.mirror += textureLoad(env_brdf_lut, begins + vec2<i32>(i32(sides.x), 0), 0) * weight;
+                }
+                total.share += surface.w * weight;
+                weights += weight;
+            }
+        }
+        if (weights > 0.002) {
+            return ProbeLight(total.matte / weights, total.mirror / weights, total.share / weights, 1.0);
+        }
+    }
+    probe_asked = true;
+    return probe_light(position, face, normal, mirror, shiny, back);
+}
+
+/// With light probes (docs/RENDERING.md → "Bounced light"), what
+/// `ambient_image_based` is without: both halves are what really arrives at
+/// `position`, light that has bounced, and the sky only where it can be seen.
+/// `face` is the normal without the normal map.
+fn probe_ambient(
+    position: vec3<f32>,
+    face: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+) -> vec3<f32> {
+    // First what costs most, while there is little to keep in the meantime.
+    let around = probe_light_here(position, face, normal, probe_lean(normal * (2.0 * dot(normal, view_dir)) - view_dir, normal, roughness), roughness < PROBE_DULL, scene.camera_pos - position);
+    let table = env_brdf(max(dot(normal, view_dir), 0.0), roughness);
+    let base = mix(vec3<f32>(0.04), albedo, metallic);
+    // That a surface shines more seen from low down is in the table already: with
+    // the sky's Fresnel term it would count twice.
+    let matte = (vec3<f32>(1.0) - base) * (1.0 - metallic) * albedo * probe_matte(around, normal);
+    let shine = probe_mirror(around, reflect(-view_dir, normal), normal, roughness) * (base * table.x + table.y);
+    return matte + shine;
 }
 
 /// What a pixel's material maps say, and the screen derivatives the tangent
@@ -1262,16 +1376,24 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     }
 
     // F0: base reflectance. Dielectrics = 0.04, metals = albedo color.
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    var f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
     // Ambient: the sky's image-based lighting when the scene has an
     // Environment, otherwise the flat term every scene had before one existed
     // (kept: `gpu/environment_render_tests.zig` holds five pictures of it).
     var color: vec3<f32>;
-    if (env_active()) {
-        color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
-    } else {
+    if (!env_active()) {
         color = albedo * scene.ambient * ao;
+    } else if (PROBE_LIT) {
+        let asks = in.world_position + probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+        color = probe_ambient(asks, geometric_normal, normal, view_dir, albedo, metallic, roughness) * ao;
+    } else {
+        color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
+    }
+    if (PROBE_LIT) {
+        // Again, so that the probes' loop doesn't hold it: three registers more
+        // there, and a graphics card shades fewer pixels at a time.
+        f0 = mix(vec3<f32>(0.04), albedo, metallic);
     }
 
     // Look up this fragment's cluster

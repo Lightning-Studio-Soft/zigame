@@ -73,7 +73,7 @@ test "start-history on a computer without Git begins nothing, and says what it n
     // Whatever PATH says, zigame looks into the folder of Git's installer on Windows, and elsewhere
     // into those of a person's tools: a Git there can't be hidden.
     const tools = try std.mem.join(arena, ":", try program_path.launchDirs(arena, io, null));
-    if (try git_process.locate(arena, io, .{ .path = tools, .program_files = terminal.environ.get("ProgramFiles"), .local_app_data = terminal.game })) |_| return error.SkipZigTest;
+    if (try git_process.locate(arena, io, .{ .path = tools, .local_app_data = terminal.game })) |_| return error.SkipZigTest;
     try terminal.environ.put("PATH", terminal.game);
     try expectHas(try terminal.says("start-history", 1), "git-scm.com");
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "game/.git", .{}));

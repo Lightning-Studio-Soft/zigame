@@ -27,6 +27,7 @@ const gpu_types = @import("gpu_types.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
+const light_picture = @import("light_picture.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const velocity_pass = @import("velocity_pass.zig");
 const effects_ahead = @import("effects_ahead.zig");
@@ -43,6 +44,8 @@ const surface_format = @import("surface_format.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const sdf_compute = @import("../procgen/gpu/sdf_compute.zig");
 const mesh_compute = @import("../procgen/gpu/mesh_compute.zig");
+const texture_mod = @import("../assets/texture.zig");
+const trace_tiles = @import("trace_tiles.zig");
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
@@ -169,14 +172,19 @@ const Checker = struct {
     instance: wgpu.WGPUInstance,
     steps: usize = 0,
     failures: usize = 0,
+    began: std.Io.Timestamp = undefined,
 
-    fn open(self: *const Checker) void {
+    fn open(self: *Checker) void {
         self.recorder.count.store(0, .release);
+        self.began = .now(std.testing.io, .awake);
     }
 
     fn close(self: *Checker, comptime what: []const u8, args: anytype) void {
         wgpu.wgpuInstanceProcessEvents(self.instance);
         self.steps += 1;
+        // What the first use of it costs whoever plays on such a machine.
+        const took = self.began.durationTo(.now(std.testing.io, .awake)).toMilliseconds();
+        if (took >= 1000) std.debug.print("FXC: " ++ what ++ ": {d} ms\n", args ++ .{took});
         const errors = self.recorder.count.load(.acquire);
         if (errors == 0) return;
         self.failures += 1;
@@ -239,6 +247,79 @@ fn frameWorld(world: *World) !void {
     try world.setComponent(sparks, components.ParticleEmitter, .{ .simulation = .gpu, .rate = 60, .lifetime = 0.5, .max_particles = 64 });
 }
 
+/// What bounced light and the path tracer add: the surfaces that ask the
+/// probes, the pictures rays read, a frame of `world` in which the probes
+/// learn, and one made by following light's paths.
+fn checkBouncedLight(checker: *Checker, gpu: *const headless.HeadlessDevice, renderer: *world_renderer.WorldRenderer, world: *World, camera: world_renderer.EntityCamera) !void {
+    checker.open();
+    renderer.pipeline.useProbes(true);
+    checker.close("warmUp with light probes", .{});
+    for ([_]bool{ false, true }) |choice| {
+        // All the layers together have every line one of them has.
+        checker.open();
+        layered_pipeline.LayeredPipelines.prepare(&renderer.pipeline, &.{layeredDraw(.full)}, choice);
+        checker.close("layered pipeline with light probes, hdr {}", .{choice});
+        var worn = layeredDraw(.empty);
+        worn.surface = .full;
+        checker.open();
+        surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{worn}, choice);
+        checker.close("surface pipeline with light probes, hdr {}", .{choice});
+        checker.open();
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, choice, gpu.instance);
+        defer build.deinit();
+        checker.close("custom material with light probes, skinned {}", .{choice});
+        if (build.answer.problem()) |text| {
+            checker.failures += 1;
+            std.debug.print("FXC: custom material with light probes, skinned {}: {s}\n", .{ choice, text });
+        }
+    }
+    var reflections = post_reflections.Reflections.init(gpu.device, gpu.queue);
+    defer reflections.deinit();
+    const smooth = [_]gpu_types.InstanceData{std.mem.zeroes(gpu_types.InstanceData)};
+    for ([_]surface_pipeline.PartSet{ .empty, .full }) |parts| {
+        var mirror = layeredDraw(.empty);
+        mirror.surface = parts;
+        mirror.instance_count = 1;
+        checker.open();
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{mirror}, &smooth, 1, true);
+        checker.close("what a mirror with parts {any} shows with light probes", .{parts.bits.mask});
+    }
+    renderer.pipeline.useProbes(false);
+
+    checker.open();
+    var picture = texture_mod.Texture.init(gpu.device, gpu.queue, 2, 2, &@as([16]u8, @splat(255)), .srgb);
+    defer picture.deinit();
+    var tiles = trace_tiles.Tiles.init(allocator, gpu.device, gpu.queue, 16);
+    defer tiles.deinit();
+    _ = try tiles.tileOf(&picture);
+    tiles.bake();
+    checker.close("the pictures rays read", .{});
+
+    // As a window draws it: for a picture that is read back the probes learn
+    // until they rest, minutes of rays on WARP. The reflections' surfaces and
+    // the fog ask the probes too.
+    const surroundings = try world.createNamedEntity("Surroundings");
+    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .low, .air = true, .sky = .atmosphere, .atmosphere_model = .full });
+    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
+    var target = try world_renderer.ColorTarget.create(gpu.device, 96, 64);
+    defer target.deinit();
+    checker.open();
+    // The probes learn once the trees of what is around them are there.
+    var frames: usize = 0;
+    while (frames < 2000) : (frames += 1) {
+        try renderer.renderWithSettings(world, camera.camera(), &target, 0.25, .{});
+        if (renderer.bounced.live.?.probes.groups_traced > 0) break;
+    }
+    checker.close("a frame with bounced light, reflections and fog", .{});
+    try std.testing.expect(renderer.bounced.live.?.probes.groups_traced > 0);
+
+    world.getComponentMut(surroundings, components.Environment).?.bounced_light = .off;
+    checker.open();
+    renderer.path_traced = .{ .samples = 1 };
+    allocator.free(try headless.renderToPixels(allocator, renderer, gpu.instance, world, camera.camera(), 96, 64, 0.25, null));
+    checker.close("a path-traced picture", .{});
+}
+
 const custom_surface = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in) + in.emissive, in.alpha); }\n";
 const sphere_sdf = "fn sdf_distance(p: vec3f) -> f32 { return length(p) - 1.0; }\n";
 
@@ -260,15 +341,19 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
 
     // Every lit variant a draw can ask for, the second UV layout and the
     // occlusion map included (`warmUp` leaves those two to the first model
-    // that needs one) and those of a scene with a `Weather`, which no blended
-    // draw asks for. One at a time, so each failure names its variant.
-    // Three ways to be weathered, in the highest bits.
-    for (0..3 << 8) |bits| {
-        const variant: forward.LitVariant = @bitCast(@as(u10, @intCast(bits)));
+    // that needs one), with light probes and without, and those of a scene with
+    // a `Weather`, which no blended draw asks for. One at a time, so each failure
+    // names its variant. Three ways to be weathered, in the highest bits.
+    for (0..3 << 9) |bits| {
+        const variant: forward.LitVariant = @bitCast(@as(u11, @intCast(bits)));
         const weathered = variant.weather != .none;
         if (variant.translucent and (!variant.holes or weathered)) continue;
         // The maps' own switches change nothing the weather's code reads.
         if (weathered and variant.uv1 != variant.occlusion_map) continue;
+        // Nor what the probes add; and those two together are tried with what
+        // a scene in the weather draws most.
+        if (variant.probes and (variant.uv1 or variant.occlusion_map)) continue;
+        if (variant.probes and weathered and (!variant.holes or variant.double_sided or !variant.hdr)) continue;
         checker.open();
         renderer.pipeline.ensureLit(variant);
         checker.close("lit pipeline {any}", .{variant});
@@ -350,8 +435,11 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     defer copy.deinit();
     var decode = surface_present.Presenter.init(gpu.device, gpu.queue, .{ .surface_format = surface_format.bgra8_unorm_srgb, .route = .present_pass, .decode_srgb = true });
     defer decode.deinit();
-    var contact = shadow_contact.ContactPass.init(gpu.device, gpu.queue, surface_format.offscreen_format, renderer.pipeline.scene_bind_group_layout);
+    var contact = shadow_contact.ContactPass.init(gpu.device, gpu.queue, surface_format.offscreen_format);
     defer contact.deinit();
+    for ([_]bool{ false, true }) |probes| contact.ensure(renderer.pipeline.scene_bind_group_layout, probes);
+    var light = light_picture.LightPicture.init(gpu.device, gpu.queue);
+    defer light.deinit();
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
@@ -362,6 +450,8 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
             var needs: effects_ahead.Needs = .{};
             @field(needs, kind) = true;
             checker.open();
+            needs.make(&renderer.effect_draw, format);
+            needs.bounces = true;
             needs.make(&renderer.effect_draw, format);
             checker.close("effects, {s}, onto format {d}", .{ kind, format });
         }
@@ -455,6 +545,7 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     try kept_tests.drawThroughEveryPipeline(&renderer);
     checker.close("frames of kept draws, some of them hidden", .{});
 
+    try checkBouncedLight(&checker, &gpu, &renderer, &world, camera);
     // What falls, each way it is shown: with the scene, over a picture smoothed
     // over time, over one that was enlarged and over one that was rebuilt; as
     // light and as what the screen shows. And the ground it lies on.
