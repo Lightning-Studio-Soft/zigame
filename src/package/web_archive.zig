@@ -176,7 +176,7 @@ const Walk = struct {
         var iterator = dir.iterate();
         while (try iterator.next(io)) |entry| {
             if (bundle.isSkipped(entry.name, depth)) {
-                bundle.noteLeftBehind(self.source_path[0..self.source_len], entry.name);
+                bundle.noteLeftBehind(self.source_path[0..self.source_len], entry.name, depth);
                 continue;
             }
             const archive_restore = self.archive_len;

@@ -83,6 +83,9 @@ pub const skipped_top_level = [_][]const u8{
     ".antigravity",
 };
 
+/// Those of them whose names a game may have given a folder of its own.
+const maybe_the_games = [_][]const u8{ "_agents", "_agent" };
+
 /// Entries skipped at every depth (a nested cache or repository is never game data).
 pub const skipped_anywhere = [_][]const u8{ ".zigame", ".git" };
 
@@ -974,7 +977,7 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
     var iterator = source.iterate();
     while (try iterator.next(io)) |entry| {
         if (isSkipped(entry.name, depth)) {
-            noteLeftBehind(copier.currentPath(), entry.name);
+            noteLeftBehind(copier.currentPath(), entry.name, depth);
             continue;
         }
         const restore = copier.path_len;
@@ -1010,6 +1013,7 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
 /// Whether a build leaves this project entry behind. The folder and the
 /// browser's `game.tar` (`web_archive.zig`) both ask here, so they never differ.
 pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
+    if (isEnv(entry_name)) return true;
     const extension = std.fs.path.extension(entry_name);
     for (skipped_extensions) |skipped| {
         if (std.ascii.eqlIgnoreCase(extension, skipped)) return true;
@@ -1021,7 +1025,6 @@ pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
         }
         return true;
     }
-    if (isEnv(entry_name)) return true;
     for (skipped_anywhere) |skipped| {
         if (pathEql(entry_name, skipped)) return true;
     }
@@ -1044,10 +1047,24 @@ pub fn isEnv(entry_name: []const u8) bool {
     return true;
 }
 
-/// Says that this entry of `folder` stays behind when it is a `.env`: a game that reads it does
-/// not find it in its build.
-pub fn noteLeftBehind(folder: []const u8, entry_name: []const u8) void {
-    if (isEnv(entry_name)) log.info("left out of the game: {s}/{s}, it can hold keys (a game that reads it needs a file of another name)", .{ folder, entry_name });
+/// Why this entry stays behind, when the game itself may need it and would not
+/// find it in its build; null for the rest of what `isSkipped` names.
+pub fn whyLeftBehind(entry_name: []const u8, depth: usize) ?[]const u8 {
+    if (isEnv(entry_name)) return "it can hold keys (a game that reads it needs a file of another name)";
+    if (depth != 0) return null;
+    for (maybe_the_games) |name| {
+        if (pathEql(entry_name, name)) return "coding agents keep their settings in a folder of this name, and those can hold keys (what the game needs goes into a folder of another name)";
+    }
+    return null;
+}
+
+/// Says that this entry of `folder` stays behind, when the game may need it. That
+/// a `.env` does is as it should be, and no warning.
+pub fn noteLeftBehind(folder: []const u8, entry_name: []const u8, depth: usize) void {
+    const why = whyLeftBehind(entry_name, depth) orelse return;
+    const words = "left out of the game: {s}{c}{s}: {s}";
+    const about = .{ folder, std.fs.path.sep, entry_name, why };
+    if (isEnv(entry_name)) log.info(words, about) else log.warn(words, about);
 }
 
 /// Copy one file into `directory` under `file_name`; returns its size.
