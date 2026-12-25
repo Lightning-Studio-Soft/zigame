@@ -4,6 +4,7 @@ const library_mod = @import("library.zig");
 const settings_mod = @import("settings.zig");
 const format = @import("format.zig");
 const curve = @import("curve.zig");
+const log = @import("../util/log.zig");
 const Library = library_mod.Library;
 const testing = std.testing;
 
@@ -134,4 +135,25 @@ test "effects: what the particles of an effect play is read with it" {
     try testing.expectEqual(@as(u32, 4), chain.entries.count());
     try testing.expect(chain.get("link11") != null);
     try testing.expectEqual(@as(u32, 5), chain.entries.count());
+}
+
+test "effects: whoever asks quietly first does not keep the log from saying why one will not play" {
+    var folder = testing.tmpDir(.{});
+    defer folder.cleanup();
+    try folder.dir.createDirPath(testing.io, "effects");
+    try folder.dir.writeFile(testing.io, .{ .sub_path = "effects/bad.effect.json", .data = "{\"emitters\": [{\"name\": \"a\", \"rat\": 3}]}" });
+    const root = try folder.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var library = Library.init(testing.allocator, root);
+    defer library.deinit();
+    var line: [512]u8 = undefined;
+    _ = log.last.take(&line);
+    // The drawer shows a row that names it, picture after picture.
+    for (0..3) |_| try testing.expect(library.getQuietly("bad") == null);
+    try testing.expectEqualStrings("", log.last.take(&line));
+    // The game plays it: told now, and once.
+    try testing.expect(library.get("bad") == null);
+    try testing.expect(std.mem.find(u8, log.last.take(&line), "did you mean `rate`") != null);
+    try testing.expect(library.get("bad") == null);
+    try testing.expectEqualStrings("", log.last.take(&line));
 }

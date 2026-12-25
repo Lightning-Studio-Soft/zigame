@@ -1252,9 +1252,10 @@ fn checkReactionRow(
 /// called, and a person fixing one wants to be told about the other.
 pub const max_row_problems: usize = 2;
 
-/// Longest sentence `RowProblem.write` produces (a 47-byte target quoted inside
-/// the longest wording, with room to spare).
-pub const max_problem_bytes: usize = 192;
+/// Room for the longest sentence `RowProblem.write` produces: a value of 127
+/// bytes quoted inside a wording that lists the ready patterns, or a target of
+/// 47 bytes quoted twice. A caller whose buffer is too small says nothing at all.
+pub const max_problem_bytes: usize = 512;
 
 /// **What is wrong with one reaction row.** A predicate — "loads \"x\", which
 /// does not exist" — with no subject in front of it, so both callers can say
@@ -1398,6 +1399,9 @@ pub const RowContext = struct {
     registry: *const ComponentRegistry,
     world: *const World,
     variables: ?*const components.Variables = null,
+    /// The scene declares none and may be a level, which plays with the start
+    /// scene's: no variable's name is judged then.
+    variables_elsewhere: bool = false,
     /// The game's level list (the start scene's), for a `start_level` row's
     /// target; null judges no level name.
     levels: ?*const components.Levels = null,
@@ -1443,7 +1447,7 @@ pub fn diagnoseReactionRow(
                 out[count] = .{ .severity = .err, .kind = .no_variable, .action = row.do };
                 return count + 1;
             }
-            const known = if (ctx.variables) |table| table.get(target) != null else false;
+            const known = if (ctx.variables) |table| table.get(target) != null else ctx.variables_elsewhere;
             if (!known) {
                 out[count] = .{ .severity = .err, .kind = .unknown_variable, .action = row.do, .subject = target };
                 count += 1;

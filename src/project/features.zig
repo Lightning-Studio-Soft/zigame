@@ -981,7 +981,7 @@ fn rows(comptime keys: Keys) []const Feature {
             .name = "Explosions, fire, smoke and magic",
             .area = .look,
             .what = "Blasts, flames, smoke, spells, portals, hits, falling leaves and snow. Each is one file with its flames, its light, its sound and its shake. Forty are ready, and a sentence makes another.",
-            .how = "Ask for one, or type /make_effect and a sentence. By hand: Add component, Effects, Effect; write fire as its effect.",
+            .how = "Ask for one, or type /make_effect and a sentence. By hand: + (Add an entity) in the drawer, then Effect: a fire that burns at once, until its Effect field names another.",
             .needs = &.{.agent},
             .ask = "Put a campfire in the clearing, and sparks where the sword hits metal.",
             .also = "particle particles effect effects vfx explosion explosions explode blast fire flame smoke spark sparks rain raining snow snowing dust leaves magic spell heal portal campfire torch fireworks trail trails lightning storm glowing",

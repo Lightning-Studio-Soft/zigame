@@ -11,6 +11,7 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
+const small_copies = @import("small_copies_render_tests.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const png = @import("../image/png.zig");
@@ -97,7 +98,7 @@ fn holesIn(pixels: []const u8, width: usize, height: usize) usize {
     return holes;
 }
 
-test "hillside_render: no sky shows through the hill, in the passage or where it meets the grass" {
+test "hillside_render: no sky shows through the hill, in the passage or where it meets the grass, and its rock is sharp near by" {
     var drawn: Drawn = undefined;
     try drawn.init(.{});
     defer drawn.deinit();
@@ -125,6 +126,52 @@ test "hillside_render: no sky shows through the hill, in the passage or where it
         if (holes > 0) std.debug.print("{s}: {d} pixels of sky under the hill\n", .{ look.name, holes });
         try std.testing.expectEqual(@as(usize, 0), holes);
     }
+    try rockNearBy(&drawn);
+}
+
+/// The passage's floor and its wall from near by, and a shallow bowl dug into the
+/// turf of a land without rows, whose rim goes from one into the other, in a smooth
+/// picture with smooth bumps: no pixel is read from a far too small copy.
+fn rockNearBy(drawn: *Drawn) !void {
+    // (`height_ground_tests.zig` says why a software GPU cannot tell.)
+    if ((try headless.sharedDevice()).software) return;
+    const session = drawn.scene.session;
+    for ([_][]const u8{ "assets/calm.png", "assets/calm_lean.png" }, [_][]u8{ try small_copies.painted(small_copies.calmColors), try small_copies.painted(small_copies.calmLean) }) |path, bytes| {
+        defer allocator.free(bytes);
+        try session.project.writeFile(path, bytes);
+    }
+    const rock = "assets/materials/calm.json";
+    try session.project.writeFile(rock, "{\"roughness\":1,\"base_color_texture\":\"assets/calm.png\",\"normal_texture\":\"assets/calm_lean.png\"}");
+    session.world.getComponentMut(drawn.scene.land, components.TerrainMaterials).?.materials[1].setMaterial(rock);
+    session.world.getComponentMut(drawn.scene.cave, components.TerrainVolume).?.setMaterial(rock);
+    const sky = session.world.entitiesWith(components.Environment)[0];
+    session.world.getComponentMut(sky, components.Environment).?.sky_color = .{ 1, 1, 1, 1 };
+    session.world.getComponentMut(sky, components.Environment).?.ambient_intensity = 1;
+    const width = 480;
+    var wrong: usize = 0;
+    for ([_]Look{
+        .{ .name = "rock-floor", .eye = .{ 5.8, 2.6, 54 }, .target = .{ 5.9, 0.4, 54.3 } },
+        // Where the picture goes from one side of the rock over to another.
+        .{ .name = "rock-wall", .eye = .{ 4.9, 2.4, 54.3 }, .target = .{ 3, 2.6, 55 } },
+        .{ .name = "bowl", .eye = .{ -19.5, 3, -2.4 }, .target = .{ -19.8, 0, -3.2 } },
+    }) |look| {
+        if (std.mem.eql(u8, look.name, "bowl")) {
+            const land = drawn.scene.land;
+            session.world.getComponentMut(land, components.TerrainMaterials).?.* = .{};
+            session.world.getComponentMut(land, components.Terrain).?.setMaterial("assets/calm.png");
+            var turf = components.MaterialComponent{ .roughness = 1, .uv_scale = .{ 128, 128, 0, 0 } };
+            turf.setNormalTexture("assets/calm_lean.png");
+            try session.world.setComponent(land, components.MaterialComponent, turf);
+            _ = try procgen_ops.edit(session, .{ .entity = drawn.scene.cave, .op = .dig, .center = .{ -19.8, 2.6, -3.2 }, .radius = 3 });
+        }
+        const pixels = try drawn.draw(look, width, 320);
+        defer allocator.free(pixels);
+        try keep("check-", look.name, pixels, width, 320);
+        const count = small_copies.standOut(pixels, width, 24);
+        if (count > 0) std.debug.print("{s}: {d} pixels stand out\n", .{ look.name, count });
+        wrong += count;
+    }
+    try std.testing.expectEqual(@as(usize, 0), wrong);
 }
 
 /// With `ZIGAME_HILLSIDE_PNG_DIR` set, a picture is written there to look at.

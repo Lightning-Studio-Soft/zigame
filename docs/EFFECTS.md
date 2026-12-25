@@ -42,6 +42,10 @@ A name is looked up in the project first (`effects/<name>.effect.json`, folders 
 `traps/spikes`), then in [the ready set](#the-ready-set) every project has. So `fire` plays in a new
 project with no file at all, and a file called `fire` takes its place everywhere at once.
 
+By hand, `+` at the top of the drawer ("Add an entity") has **Effect**: a fire that burns at once, until its
+`Effect` field names another. A reaction's **play effect** starts one when something happens, and the row says
+under itself what `zigame check` would: a name nobody has, or a setting the effect does not know.
+
 ## Making one
 
 ```

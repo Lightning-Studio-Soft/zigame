@@ -21,10 +21,11 @@
 //!
 //! 3. its name among the page's keys, and where the page draws its card:
 //!    `_ = self.keys.row(@src(), &card, .air_quality);`
-//! 4. what its tool would be told for it, in `settings_keys_tests.zig`'s `cases`.
+//! 4. what its tool would be told for it, in `settings_key_cases.zig`.
 //!
 //! A key the block does not have, a value it does not know and one of its values
-//! without a button do not compile, and a row without its line in 4 fails there.
+//! without a button do not compile, and a row without its line in 4 fails
+//! `settings_table_tests.zig`.
 //!
 //! **A block that has no row yet** is a name in `Block`, its model and its two
 //! operations at the top of `settings_keys.zig`. **A page of its own** is a name

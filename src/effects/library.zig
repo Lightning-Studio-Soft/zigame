@@ -160,13 +160,16 @@ pub const Variant = struct {
 
 var next_id: std.atomic.Value(u32) = .init(1);
 
+/// Why an effect cannot be had, and whether the log says so already.
+const Failure = struct { why: []const u8, told: bool };
+
 pub const Library = struct {
     allocator: Allocator,
     /// The project's folder; empty has no files, only the ready set.
     root: []const u8 = "",
     entries: std.StringHashMapUnmanaged(*Entry) = .empty,
     /// Names that would not read and why, so each is told once.
-    failed: std.StringHashMapUnmanaged([]const u8) = .empty,
+    failed: std.StringHashMapUnmanaged(Failure) = .empty,
     variants: std.ArrayList(*Variant) = .empty,
     clock: u64 = 0,
     /// Moves when a file changed: what playing effects look at to start anew.
@@ -209,12 +212,17 @@ pub const Library = struct {
     /// is none or it will not read (`whyNot` says why).
     pub fn get(self: *Library, name: []const u8) ?*Entry {
         if (self.entries.get(name)) |entry| return entry;
-        if (name.len == 0 or self.failed.contains(name)) return null;
+        if (name.len == 0) return null;
+        if (self.failed.getPtr(name)) |failure| {
+            self.tell(name, failure);
+            return null;
+        }
         var why: format.Diag = .{};
         const entry = self.load(name, &why) catch |err| {
             if (err == error.OutOfMemory) return null;
-            if (!self.quiet and (self.root.len > 0 or err == error.InvalidEffect)) log.warn("effect {s}: {s}", .{ name, why.message() });
-            self.noteFailure(name, why.message());
+            // (Outside a project there is no file to miss.)
+            self.noteFailure(name, why.message(), self.root.len == 0 and err != error.InvalidEffect);
+            if (self.failed.getPtr(name)) |failure| self.tell(name, failure);
             return null;
         };
         self.entries.put(self.allocator, entry.name, entry) catch {
@@ -250,7 +258,7 @@ pub const Library = struct {
     }
 
     /// `get`, and a file that will not read is not told in the log: the check
-    /// has its own way of saying so.
+    /// and the drawer have their own way of saying so. `get` still tells it.
     pub fn getQuietly(self: *Library, name: []const u8) ?*Entry {
         const told = self.quiet;
         self.quiet = true;
@@ -267,7 +275,7 @@ pub const Library = struct {
 
     /// Why `name` cannot be had, after `get` said so.
     pub fn whyNot(self: *const Library, name: []const u8) []const u8 {
-        return self.failed.get(name) orelse "there is no such effect";
+        return if (self.failed.get(name)) |failure| failure.why else "there is no such effect";
     }
 
     /// Whether `name` has a file that `get` could not read, which is another
@@ -359,13 +367,21 @@ pub const Library = struct {
         return @as(f32, @floatFromInt(steps)) * params.step_seconds;
     }
 
-    fn noteFailure(self: *Library, name: []const u8, why: []const u8) void {
+    /// Say in the log why `name` cannot be had, once: whoever asked first may
+    /// have asked quietly, as the drawer does of a reaction it shows.
+    fn tell(self: *const Library, name: []const u8, failure: *Failure) void {
+        if (self.quiet or failure.told) return;
+        failure.told = true;
+        log.warn("effect {s}: {s}", .{ name, failure.why });
+    }
+
+    fn noteFailure(self: *Library, name: []const u8, why: []const u8, told: bool) void {
         const key = self.allocator.dupe(u8, name) catch return;
         const reason = self.allocator.dupe(u8, why) catch {
             self.allocator.free(key);
             return;
         };
-        self.failed.put(self.allocator, key, reason) catch {
+        self.failed.put(self.allocator, key, .{ .why = reason, .told = told }) catch {
             self.allocator.free(key);
             self.allocator.free(reason);
         };
@@ -382,7 +398,7 @@ pub const Library = struct {
         }
         if (self.failed.fetchRemove(name)) |removed| {
             self.allocator.free(removed.key);
-            self.allocator.free(removed.value);
+            self.allocator.free(removed.value.why);
         }
     }
 
@@ -408,7 +424,7 @@ pub const Library = struct {
         var failures = self.failed.iterator();
         while (failures.next()) |failure| {
             self.allocator.free(failure.key_ptr.*);
-            self.allocator.free(failure.value_ptr.*);
+            self.allocator.free(failure.value_ptr.why);
         }
         self.failed.clearRetainingCapacity();
     }

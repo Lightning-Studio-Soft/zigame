@@ -1524,6 +1524,7 @@ test {
     _ = @import("drawer_small_window_tests.zig");
     _ = @import("drawer_width_tests.zig");
     _ = @import("drawer_grid_tests.zig");
+    _ = @import("drawer_effect_tests.zig");
     // …and every number box in it, swept with `ui_lint.clipped` at all three
     // scales: a box is never narrower than its value.
     _ = @import("drawer_number_width_tests.zig");

@@ -5834,12 +5834,20 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   model that faded between two detail levels had 600 black pixels on an M5. One `discard` that asks
   both is right on every card (`detail_render_tests.zig`, "the levels of a varnished model share the
   pixels too"). No other GPU shows it, so run a change to a shader that throws pixels away on a Mac.
-- ⚠ **An Apple GPU reads a picture wrongly beside a pixel that has ended early**, also with
-  `textureSampleGrad`, which is told its slopes. The effects' `shade` returned where nothing is left
-  of a puff, before it read the puff's picture; in the pixels beside those an M5 then read it as if
-  from a far too small copy, and grey dots lay along the foot of the smoke and past its rim. Read
-  first and end after, or branch on what is the same all over the triangle (`effects_draw.wgsl`;
-  `effects_ball_tests.zig` fails on a Mac without it, and on no other GPU).
+- ⚠ **Slopes and branches: an Apple GPU can read a picture from a far too small copy**, a grey dot,
+  also with `textureSampleGrad`, which is told its slopes. The driver works a slope (`dpdx`, `dpdy`
+  and what is made of them) out inside the branch that uses it, where the pixels beside it may be
+  missing. On an M5 this happens when every use of the slope lies in ONE branch on the pixel, that
+  branch reads a picture, and the slopes are not simply those of the coordinate it reads. An early
+  `return` is such a branch for all that comes after it: the effects' `shade` ended where nothing was
+  left of a puff, and grey dots lay along the foot of the smoke. It is right when the slope is used
+  outside the branch as well, in two branches or in a loop, after a `discard`, and when it is no
+  derivative (`decals_lit.wgsl` works its own out from the depths). `||` in the condition and
+  `select` over the slopes do not mend it. So read first and end after, or branch on what is the same
+  all over the triangle. No scan of the text can tell the one from the other: the pictures do, on a
+  Mac and on no other GPU. `effects_ball_tests.zig` holds it for effects,
+  `small_copies_render_tests.zig` for every kind of surface, `height_ground_tests.zig` for the ground;
+  a new way to read a picture on a surface gets its line there.
 - ⚠ **Direct3D 12's FXC refuses WGSL that every other backend takes.** On Direct3D 12 wgpu
   compiles each pipeline's HLSL with FXC (`d3dcompiler_47`) on a machine without
   `dxcompiler.dll`, and a pipeline FXC refuses is an uncaptured error that ends the process.

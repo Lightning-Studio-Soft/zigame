@@ -39,9 +39,10 @@ if [ "${1:-}" = --readers ]; then
 fi
 
 # The test files that hold a budget or a whole list over a table the engine is made of (recipes, the
-# guide, features, components and their fields, reactions, tools, commands). A row added anywhere can
-# break one of them, and by imports they are far from it, so every change under src/ runs them: all
-# together a few seconds. A slow test file does not belong here: give its table test a file of its own.
+# guide, features, components and their fields, reactions, settings, tools, commands). A row added
+# anywhere can break one of them, and by imports they are far from it, so every change under src/ runs
+# them: all together a few seconds. A slow test file does not belong here: give its table test a file
+# of its own.
 tables='
 src/agent/allowlist_tests.zig
 src/cli/args_new_commands_tests.zig
@@ -51,6 +52,7 @@ src/components/docs_tests.zig
 src/ecs/component_registry_tests.zig
 src/ecs/world_revision_tests.zig
 src/editor/feature_doors_tests.zig
+src/editor/settings_table_tests.zig
 src/editor/slash_commands_tests.zig
 src/knowhow/help_tests.zig
 src/ops/api/old_tools_tests.zig
