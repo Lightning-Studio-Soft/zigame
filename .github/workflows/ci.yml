@@ -706,6 +706,8 @@ jobs:
   # One per system: red when `changes` did not finish or any job of it failed or was cancelled, green
   # when each passed or had nothing to do. Windows' and the Mac's run when their jobs do; `main`
   # requires Linux's and Windows', and a required check that was skipped counts as passed.
+  # They take the results alone, never `toJSON(needs)`: that holds the outputs of `changes` too, among them
+  # each system's lists of tests, and Linux starts no program with a variable of 128 KB or more.
   ubuntu-latest:
     name: ubuntu-latest
     needs: [changes, near, linux, core-linux, gpu-linux, fuzz]
@@ -719,10 +721,11 @@ jobs:
     steps:
       - name: Every Linux job passed or had nothing to do
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
+          echo "changes: $CHANGES, and every job this one waits for: $RESULTS"
+          [ "$CHANGES" = success ] && ! tr ' ' '\n' <<< "$RESULTS" | grep -vxE 'success|skipped'
 
       # A release workflow that names an action which is not allowed here starts no job, so it can't say so
       # itself, and nothing else on a pull request shows it. It is asked last: the trial has begun by then.
@@ -744,10 +747,11 @@ jobs:
     steps:
       - name: Every Windows job passed or had nothing to do
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
+          echo "changes: $CHANGES, and every job this one waits for: $RESULTS"
+          [ "$CHANGES" = success ] && ! tr ' ' '\n' <<< "$RESULTS" | grep -vxE 'success|skipped'
 
   macos-latest:
     name: macos-latest
@@ -758,7 +762,8 @@ jobs:
     steps:
       - name: Every Mac job passed or had nothing to do
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
+          echo "changes: $CHANGES, and every job this one waits for: $RESULTS"
+          [ "$CHANGES" = success ] && ! tr ' ' '\n' <<< "$RESULTS" | grep -vxE 'success|skipped'

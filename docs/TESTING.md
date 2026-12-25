@@ -3481,7 +3481,9 @@ It needs Mesa's Vulkan drivers (`mesa-vulkan-drivers` on Debian and Ubuntu). On 
 passes when every job of its system passed or had nothing to do, and fails when `changes` did
 not finish or any of them failed. A pull request has no Windows job, so `windows-latest` is skipped
 there, which GitHub counts as passed. `macos-latest` is the same for the Mac's jobs; `main` does not
-require it. A new push to a pull request cancels its running CI; no other run is ever cancelled.
+require it. They are given the results alone: the outputs of `changes` hold each system's lists of
+tests, longer together than one variable may be on Linux (`bash tools/ci/closing_jobs_test.sh`).
+A new push to a pull request cancels its running CI; no other run is ever cancelled.
 
 **A compile error fails once.** Every job fetches the packages in a step of its own
 (`.github/actions/zig-setup`), and every `zig build` goes through `tools/ci/retry.sh`, which

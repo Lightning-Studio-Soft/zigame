@@ -356,13 +356,14 @@ pub fn optionsOf(environ: *const std.process.Environ.Map) Options {
             .home = environ.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME"),
             .local_app_data = environ.get("LOCALAPPDATA"),
             .app_data = environ.get("APPDATA"),
+            .program_files = environ.get("ProgramFiles"),
         },
         .homes = .of(environ),
     };
 }
 
 fn lookForGit(allocator: Allocator, io: std.Io, env: discover.Env) Allocator.Error!Git {
-    const where: git_process.Where = .{ .path = env.path orelse "", .local_app_data = env.local_app_data };
+    const where: git_process.Where = .{ .path = env.path orelse "", .program_files = env.program_files, .local_app_data = env.local_app_data };
     // An old one does most of what is asked of it, and is blamed where it does not.
     if (setup_git.ask(allocator, io, where)) |git| return if (git.fault != null and git.fault.? == .does_not_start) .does_not_start else .here;
     return if (builtin.os.tag == .macos) .apple_offers else .missing;
