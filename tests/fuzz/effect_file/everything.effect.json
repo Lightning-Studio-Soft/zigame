@@ -1,0 +1,23 @@
+{
+  "about": "A seed that names nearly every part and field once.",
+  "length": 1.5, "loop": true, "warm": 0.5, "size": 1.2, "speed": 0.8, "far": 90, "importance": "high", "target": [0, 1, -4],
+  "settings": [
+    { "name": "color", "color": "#ff7a1a", "drives": ["one.color", "lamp.color"] },
+    { "name": "strength", "number": 1, "least": 0, "most": 8, "drives": ["one.rate", "one.forces.gusts.strength", "one.shape.radius", "two.parent.count", "box.pours.0.fuel"] }
+  ],
+  "emitters": [
+    { "name": "one", "rate": 40, "burst": 3, "burst_every": 0.4, "per_metre": 6, "life": [0.3, 0.9], "shape": { "kind": "ring", "radius": 0.4, "arc": 270 }, "speed": [1, 3], "spread": 30, "outward": 0.4, "drag": 0.5, "gravity": 0.3,
+      "forces": [ { "name": "gusts", "kind": "wind", "to": [2, 0, 0] }, { "kind": "vortex", "strength": 3, "lift": 1 }, { "kind": "pull", "strength": 4, "toward": "target" }, { "strength": 2, "scale": 0.6 } ],
+      "collide": "ground", "on_hit": "bounce", "sprite": "smoke", "size": [0.1, 0.4], "size_over_life": [0, 1, 0.5], "stretch": 0.03, "turn": [0, 360], "spin": [-90, 90], "color": ["#ffffff00", "#ff7a1a", "#00000000"], "vary": 0.2, "lit": 1, "soft": 0.3 },
+    { "name": "two", "parent": { "emitter": "one", "on": "death", "count": 2 }, "life": 0.4, "speed": 2, "spread": 180, "sprite": "spark", "color": "#ffe0a0", "glow": 6, "blend": "additive", "trail": 0.2 },
+    { "name": "bits", "where": "target", "burst": 4, "life": 0.8, "speed": 3, "spread": 60, "gravity": 1, "draw": "mesh", "mesh": "cube", "size": 0.1, "collide": "ground", "plays": { "effect": "hit_stone", "on": "hit", "size": [0.5, 1.5], "most": 4 }, "by_speed": { "speed": [0.5, 4], "size": [0.6, 1.2] } }
+  ],
+  "beams": [ { "name": "arc", "to": [0, 2, 0], "toward": "target", "jagged": 0.4, "strands": 2, "branches": 3, "width": 0.1, "color": "#a0c0ff", "glow": 4 } ],
+  "ribbons": [ { "name": "trail", "from": [0, 0, 0], "to": [0, 1, 0], "lasts": 1, "color": ["#ffffff", "#ffffff00"] } ],
+  "fluids": [ { "name": "box", "size": [1, 2, 1], "cells": 24, "pours": [ { "radius": 0.2, "fuel": 4, "smoke": 1 } ] } ],
+  "lights": [ { "name": "lamp", "color": "#ffb060", "strength": 5, "range": 6 } ],
+  "decals": [ { "name": "stain", "sprite": "scorch", "size": 1, "stays": 2, "fade_out": 1 } ],
+  "sounds": [ { "name": "hiss", "clip": "made:fizz", "volume": 0.4, "loop": true } ],
+  "shakes": [ { "name": "jolt", "strength": 0.2, "lasts": 0.3 } ],
+  "screens": [ { "name": "flash", "lasts": 0.1, "flash": 0.4 } ]
+}

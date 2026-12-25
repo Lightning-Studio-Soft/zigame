@@ -1,0 +1,124 @@
+{
+  "about": "A standing portal: a slow whirl of light in a burning ring, sparks that spin off its rim, and a low hum.",
+  "length": 6,
+  "loop": true,
+  "warm": 3,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the rift.",
+      "color": "#2a8cff",
+      "drives": ["whirl.color", "deep.color", "ring.color", "halo.color", "sparks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How bright and lively it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["sparks.rate", "ring.glow", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "deep",
+      "rate": 1,
+      "life": 3,
+      "offset": [0, 1.3, 0],
+      "space": "effect",
+      "facing": "front",
+      "size": 2.5,
+      "color": ["#061a4000", "#061a40f0", "#061a40f0", "#061a4000"],
+      "glow": 0.8
+    },
+    {
+      "name": "whirl",
+      "rate": 1.4,
+      "life": 3,
+      "offset": [0, 1.3, 0.02],
+      "space": "effect",
+      "sprite": "swirl",
+      "facing": "front",
+      "size": 2.35,
+      "size_over_life": [1.05, 0.9],
+      "turn": [0, 360],
+      "spin": [70, 110],
+      "color": ["#2a8cff00", "#2a8cff80", "#5aa4ff70", "#2a8cff00"],
+      "glow": 1.7,
+      "blend": "additive"
+    },
+    {
+      "name": "halo",
+      "rate": 2,
+      "life": 1.6,
+      "offset": [0, 1.3, -0.05],
+      "space": "effect",
+      "sprite": "ring",
+      "facing": "front",
+      "size": [2.6, 2.75],
+      "color": ["#2a8cff00", "#2a8cff90", "#2a8cff00"],
+      "glow": 2.4,
+      "blend": "additive"
+    },
+    {
+      "name": "ring",
+      "rate": 190,
+      "life": [0.5, 0.9],
+      "offset": [0, 1.3, 0],
+      "shape": { "kind": "ring", "radius": 1.2 },
+      "direction": [0, 0, 1],
+      "space": "effect",
+      "forces": [
+        { "kind": "vortex", "strength": 2.2, "grip": 6, "at": [0, 1.3, 0], "axis": [0, 0, 1] },
+        { "strength": 1.6, "scale": 0.4 }
+      ],
+      "sprite": "glow",
+      "size": [0.05, 0.1],
+      "size_over_life": [0.3, 1, 0],
+      "stretch": 0.1,
+      "color": ["#d8ecff", "#5aa8ff", "#2a8cff00"],
+      "glow": 5,
+      "blend": "additive"
+    },
+    {
+      "name": "sparks",
+      "rate": 26,
+      "life": [0.6, 1.3],
+      "offset": [0, 1.3, 0],
+      "shape": { "kind": "ring", "radius": 1.22 },
+      "direction": [0, 0, 1],
+      "speed": [0.4, 1.4],
+      "outward": 0.8,
+      "gravity": 0.15,
+      "drag": 0.6,
+      "forces": [
+        { "kind": "vortex", "strength": 2.4, "grip": 2.5, "at": [0, 1.3, 0], "axis": [0, 0, 1] }
+      ],
+      "sprite": "spark",
+      "size": [0.03, 0.05],
+      "stretch": 0.06,
+      "color": ["#ffffff", "#7ab8ff", "#2a8cff00"],
+      "glow": 9,
+      "blend": "additive"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "offset": [0, 1.3, 0.4],
+      "color": "#4a9cff",
+      "strength": 6,
+      "range": 7,
+      "flicker": 0.12,
+      "flicker_speed": 3
+    }
+  ],
+  "sounds": [
+    {
+      "name": "hum",
+      "clip": "made:hum",
+      "volume": 0.4,
+      "reach": 14,
+      "loop": true
+    }
+  ]
+}

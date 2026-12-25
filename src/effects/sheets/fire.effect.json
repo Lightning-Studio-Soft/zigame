@@ -1,0 +1,57 @@
+{
+  "about": "The picture `fire`: a steady flame that goes round.",
+  "length": 2.2,
+  "loop": true,
+  "warm": 1.6,
+  "fluids": [
+    {
+      "name": "flames",
+      "cells": 128,
+      "floor": false,
+      "pours": [
+        {
+          "place": [-0.24, 0.29, 0.02],
+          "radius": 0.1,
+          "fuel": 11,
+          "ragged": 3,
+          "rags": 0.14,
+          "flicker": 6
+        },
+        {
+          "place": [-0.07, 0.17, -0.09],
+          "radius": 0.14,
+          "fuel": 17,
+          "ragged": 3,
+          "rags": 0.14,
+          "flicker": 5
+        },
+        {
+          "place": [0.11, 0.19, 0.1],
+          "radius": 0.13,
+          "fuel": 16,
+          "ragged": 3,
+          "rags": 0.14,
+          "flicker": 7
+        },
+        {
+          "place": [0.25, 0.31, -0.03],
+          "radius": 0.09,
+          "fuel": 10,
+          "ragged": 3,
+          "rags": 0.14,
+          "flicker": 6
+        }
+      ],
+      "lift": 22,
+      "burning": 4,
+      "burn_smoke": 0.05,
+      "burn_room": 0.2,
+      "cooling": 10,
+      "fading": 2,
+      "swirl": 10,
+      "stir": 16,
+      "stir_size": 0.24,
+      "color": "#444444"
+    }
+  ]
+}

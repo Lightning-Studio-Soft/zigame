@@ -66,6 +66,7 @@ fn since(moment: ?u64, tick: u64) bool {
 /// silent at once and released later.
 pub fn letGo(self: *AudioEngine, what: What) void {
     const tick = self.tickNow() orelse return release(self, what);
+    if (what == .one_shot and what.one_shot.goesByItself()) return release(self, what);
     if (self.kept.items.len >= most) {
         const oldest = for (self.kept.items, 0..) |*item, index| {
             if (!item.waits) break index;

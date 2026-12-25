@@ -61,6 +61,9 @@ pub const animation = @import("animation/animation.zig");
 
 /// The `ParticleEmitter` CPU simulation and its `tick`/`burst` system (docs/RENDERING.md → "Particles").
 pub const particles = @import("particles/particles.zig");
+/// Effects, each one a file: emitters, beams, lights, decals, sounds, shake and
+/// screen effects on one time line (docs/EFFECTS.md).
+pub const effects = @import("effects/effects.zig");
 
 /// The fighting kit (roadmap Phase 24, docs/FIGHTING.md): motion inputs, frame
 /// data from `*.moves.json`, the integer two-fighter match, training mode.
@@ -218,7 +221,8 @@ pub const image = struct {
     /// Grey at its own depth: a `Terrain`'s 16-bit height map.
     pub const png_gray = @import("image/png_gray.zig");
     pub const jpeg = @import("image/jpeg.zig");
-    /// A picture written as a JPEG: the frames of a recording's video.
+    /// A picture written as a JPEG: the frames of a recording's video, and the
+    /// sheets of smoke and fire inside the engine.
     pub const jpeg_encode = @import("image/jpeg_encode.zig");
     /// Either of the two, by its bytes: what every texture goes through.
     pub const picture = @import("image/picture.zig");
@@ -397,6 +401,8 @@ test {
     // Where each particle emitter goes among the sorted translucent meshes:
     // pure — docs/RENDERING.md -> "Transparency".
     _ = @import("gpu/transparency.zig");
+    // Which effects stand behind one of those: pure as well.
+    _ = @import("gpu/effects_behind.zig");
     // The CPU occlusion buffer behind occlusion culling: pure.
     _ = @import("gpu/occlusion.zig");
     // Which meshes the game camera fades because they stand between it and
@@ -505,6 +511,8 @@ test {
     _ = @import("project/story_check.zig");
     // …and for the input actions its switches and films wait for.
     _ = @import("project/action_check.zig");
+    // `check` for effect files and the `Effect`s that play them.
+    _ = @import("project/effects_check.zig");
     _ = @import("util/nearest_name.zig");
     // Where a text too long for its place is cut.
     _ = @import("util/letters.zig");
@@ -797,6 +805,11 @@ test {
     _ = @import("terrain/opening.zig");
     _ = @import("terrain/ground_rules.zig");
     _ = @import("terrain/scatter.zig");
+    _ = @import("effects/six_way.zig");
+    _ = @import("cli/effect_args.zig");
+    _ = @import("ops/effect_ops.zig");
+    _ = @import("ops/effect_file_ops.zig");
+    _ = @import("scripting/effects_lua.zig");
     _ = nav;
     _ = navmesh;
     _ = cloth;

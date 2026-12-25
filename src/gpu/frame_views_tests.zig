@@ -17,6 +17,7 @@ const World = @import("../ecs/world.zig").World;
 const headless = @import("headless.zig");
 const frame_views = @import("frame_views.zig");
 const Shot = @import("frame_view_reading.zig").Shot;
+const Studio = @import("effects_studio.zig").Studio;
 const world_renderer = @import("world_renderer.zig");
 const Yard = @import("texture_stream_render_tests.zig").Yard;
 
@@ -571,6 +572,86 @@ test "frame views: with none asked for, the picture is the one it was and nothin
         try std.testing.expectEqualSlices(u8, before, after);
         try expect(rig.renderer.views.made == null);
     }
+}
+
+/// Six puffs on one another, `away` metres behind the middle of the stage and a
+/// metre above its floor.
+fn pile(comptime away: []const u8) []const u8 {
+    return
+    \\{"length": 4, "emitters": [{"name": "puffs", "rate": 0, "burst": 6, "life": 4, "size": 4, "shape": {"kind": "point"}, "speed": 0,
+    \\  "color": "#40352c", "sprite": "soft", "offset": [0, 1,
+    ++ " -" ++ away ++ "]}]}";
+}
+
+/// What lies over the middle of a picture of what plays in `studio`.
+fn layersOf(studio: *Studio) !f16 {
+    const side = 480;
+    allocator.free(try studio.picture(side, side));
+    const numbers = try headless.readbackTexture(allocator, studio.device.instance, studio.device.device, studio.device.queue, studio.renderer.views.numbers().?, side, side, frame_views.numbers_pixel_bytes);
+    defer allocator.free(numbers);
+    return std.mem.bytesAsSlice([4]f16, numbers)[side / 2 * side + side / 2][0];
+}
+
+test "frame views: overdraw counts what effects draw, and at half the resolution for a quarter" {
+    var studio: Studio = try .init(.day);
+    defer studio.deinit();
+    const own = &studio.renderer.effect_draw;
+    studio.renderer.views.shown = .overdraw;
+    const bare = try layersOf(&studio);
+    try expect(bare >= 1);
+    own.halving = .never;
+    try studio.put("pile", pile("0"));
+    _ = try studio.play(&.{ .name = "pile" });
+    studio.run(10);
+    try expectEqual(bare + 6, try layersOf(&studio));
+    own.halving = .always;
+    try expectEqual(bare + 1.5, try layersOf(&studio));
+    try expect(own.halves);
+    own.halving = .never;
+    // A beam across them, and fire that is worked out in a box round them.
+    try studio.put("ray",
+        \\{"length": 4, "beams": [{"name": "ray", "toward": "place", "from": [-1.9, 1, 0], "to": [2.1, 1, 0], "color": "#40ff60", "width": 0.4}]}
+    );
+    _ = try studio.play(&.{ .name = "ray" });
+    studio.run(10);
+    try expectEqual(bare + 7, try layersOf(&studio));
+    try studio.put("flames",
+        \\{"length": 4, "fluids": [{"name": "flames", "size": [1.6, 2.4, 1.6], "cells": 24, "pours": [{"radius": 0.3, "fuel": 14}]}]}
+    );
+    _ = try studio.play(&.{ .name = "flames" });
+    studio.run(10);
+    try expectEqual(bare + 8, try layersOf(&studio));
+    // Behind the wall nothing of it is shaded.
+    try studio.put("hidden", pile("6"));
+    _ = try studio.play(&.{ .name = "hidden" });
+    studio.run(10);
+    try expectEqual(bare + 8, try layersOf(&studio));
+    // And no view keeps what counted them.
+    // And of nothing that turns to the camera, large as it is: not of the ball
+    // it stands for either, however near the wall that ball comes. (The wall's
+    // back is four metres behind the stage's middle.)
+    const hidden = [_][2][]const u8{
+        .{ "glow", "\"emitters\": [{\"name\": \"one\", \"burst\": 1, \"life\": 9, \"speed\": 0, \"offset\": [0, 1, -4.4], \"size\": 3, \"sprite\": \"glow\", \"blend\": \"additive\"}]" },
+        .{ "puff", "\"emitters\": [{\"name\": \"one\", \"burst\": 1, \"life\": 9, \"speed\": 0, \"offset\": [0, 1, -4.4], \"size\": 3, \"sprite\": \"soft\"}]" },
+        .{ "beam", "\"beams\": [{\"name\": \"one\", \"toward\": \"place\", \"from\": [-2, 1, -4.4], \"to\": [2, 1, -4.4], \"width\": 2}]" },
+    };
+    for ([_]@TypeOf(own.halving){ .never, .always }) |halving| {
+        own.halving = halving;
+        studio.system.clear();
+        const without = try layersOf(&studio);
+        for (hidden) |one| {
+            errdefer std.debug.print("a {s}, {t} drawn in half as many pixels\n", .{ one[0], halving });
+            var text: [512]u8 = undefined;
+            try studio.put(one[0], try std.fmt.bufPrint(&text, "{{\"length\": 9, {s}}}", .{one[1]}));
+            studio.system.clear();
+            _ = try studio.play(&.{ .name = one[0] });
+            studio.run(10);
+            try expectEqual(without, try layersOf(&studio));
+        }
+    }
+    studio.renderer.views.shown = .none;
+    allocator.free(try studio.picture(size, size));
+    try expect(studio.renderer.views.made == null);
 }
 
 /// Its maps in metres, and larger far off.

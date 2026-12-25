@@ -57,10 +57,13 @@ const talks_dir = "talks";
 const quests_dir = "quests";
 /// Directory Lua behaviour lives in.
 pub const scripts_dir = "scripts";
+/// Directory effect files live in (docs/EFFECTS.md).
+pub const effects_dir = "effects";
 
 /// Where JSON that names assets is, `assets/` itself among them: a material, a
-/// state graph and a moveset are files there.
-const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", cue_file.folder, timelines_dir, talks_dir, quests_dir, asset_path.assets_dir, "data", "snapshots", "packages" };
+/// state graph and a moveset are files there. An effect names its pictures, its
+/// sounds and the models it throws.
+const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, effects_dir, "ui", cue_file.folder, timelines_dir, talks_dir, quests_dir, asset_path.assets_dir, "data", "snapshots", "packages" };
 
 /// Where code is that is no Lua, and what it ends in.
 const code_dirs = [_]struct { []const u8, []const u8 }{ .{ "src", ".zig" }, .{ "tools", ".py" }, .{ art.folder, ".py" } };

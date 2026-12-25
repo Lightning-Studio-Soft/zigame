@@ -6,13 +6,17 @@ const std = @import("std");
 const audio = @import("../audio/audio.zig");
 const climb = @import("../animation/climb_fixture.zig");
 const components = @import("../components/mod.zig");
+const effect_ops = @import("../ops/effect_ops.zig");
+const effects = @import("../effects/effects.zig");
 const input_frame = @import("input_frame.zig");
 const math = @import("../math/vec.zig");
 const ops_mod = @import("../ops/ops.zig");
+const ragdoll_control = @import("../physics/ragdoll_control.zig");
 const sim_harness = @import("sim_harness.zig");
 const state_snapshot = @import("state_snapshot.zig");
 const test_project = @import("state_sync_test_project.zig");
 
+const Entity = @import("../ecs/sparse_set.zig").Entity;
 const InputFrame = input_frame.InputFrame;
 const Session = ops_mod.Session;
 const State = components.ragdoll_mod.State;
@@ -294,4 +298,89 @@ test "what a character's fall plays, stops and hits is heard once in a rollback 
     try expectEqual(ends[0].cries, ends[1].cries);
     try expectEqual(ends[0].shots, ends[1].shots);
     try expectEqual(ends[0].hums, ends[1].hums);
+}
+
+/// Where `flame` is, and the highest and the lowest of the last `steps` places it
+/// remembers: its trail is drawn through those.
+const Trail = struct { at: [3]f32, top: f32, low: f32 };
+
+fn trailOf(session: *Session, flame: effects.Handle, steps: u32) !Trail {
+    const instance = session.effects.find(flame) orelse return error.NoEffect;
+    var trail = Trail{ .at = instance.place.position, .top = instance.place.position[1], .low = instance.place.position[1] };
+    for (instance.steps -| steps..instance.steps) |step| {
+        const height = instance.trackAt(@intCast(step)).place[1];
+        trail.top = @max(trail.top, height);
+        trail.low = @min(trail.low, height);
+    }
+    return trail;
+}
+
+test "an effect on the hand of somebody who falls goes down with it, its trail too, and is up again when the fall is taken back" {
+    var project = try createWith("function on_update() end\n");
+    defer project.deinit();
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.ops().setPlayState(.playing);
+    try state_snapshot.begin(session);
+    try session.ops().step(20);
+    const who = session.findEntityByName("VictimModel") orelse return error.NoSuchCharacter;
+    effect_ops.playEvent(&session.world, who, "effect:fire@RightHand");
+    const flame = session.effects.instances.items[0].handle;
+    try session.ops().step(20);
+    const stood = try trailOf(session, flame, 15);
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+
+    const character = ragdoll_control.of(&session.world, &session.animation_library, who) orelse return error.NoBody;
+    try expect(ragdoll_control.fall(&session.world, session.physics.?, &character, .{ .impulse = math.vec3(10, 0, -90) }));
+    for (0..45) |_| {
+        try session.ops().step(1);
+        try expectEqual(State.limp, (try stateOf(session, "VictimModel")).state);
+        // The body the simulation has is there, not only the clip's hand.
+        const at = (try trailOf(session, flame, 1)).at;
+        var there: [8]Entity = undefined;
+        const met = session.physics.?.overlapSphere(math.vec3(at[0], at[1], at[2]), 0.1, .{}, &there);
+        errdefer std.debug.print("\nnobody's body is at the flame, {any}\n", .{at});
+        try expect(std.mem.indexOfScalar(Entity, there[0..met], session.world.getParent(who).?) != null);
+    }
+    const fell = try trailOf(session, flame, 60);
+    std.debug.print("\n[flame in hand] {d:.2} m up on its feet, {d:.2} lying; its trail from {d:.2} to {d:.2}\n", .{ stood.at[1], fell.at[1], fell.top, fell.low });
+    try expect(fell.at[1] < stood.low - 0.4 and fell.low <= fell.at[1] and fell.top >= stood.low);
+
+    try snapshot.restore(session);
+    try expectEqual(stood, try trailOf(session, flame, 15));
+    try session.ops().step(10);
+    try expect((try trailOf(session, flame, 25)).low > stood.low - 0.1);
+}
+
+test "an effect that stands on a body is, when a rollback takes that body back, where it is again, and so is all it remembers" {
+    var project = try test_project.createWith(.{ .players = 2, .crates = 0, .dropper = false, .extra = &.{
+        .{ .name = "Barrel", .json = "{\"Transform\":{\"position\":[0,3,-4]},\"RigidBody\":{\"motion\":\"dynamic\",\"mass\":1},\"Collider\":{\"shape\":\"box\",\"size\":[0.25,0.25,0.25]},\"Effect\":{\"effect\":\"fire\"}}" },
+    } });
+    defer project.deinit();
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.ops().setPlayState(.playing);
+    try state_snapshot.begin(session);
+    try session.ops().step(10);
+    const barrel = session.findEntityByName("Barrel") orelse return error.NoSuchBody;
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+    // What it remembers of the 30 steps that follow: as nothing touches the barrel,
+    // as it is shot away, and as nothing does once more.
+    var remembered: [3][30][4]f32 = undefined;
+    for (&remembered, [_]bool{ false, true, false }, 0..) |*places, shot, turn| {
+        if (turn > 0) try snapshot.restore(session);
+        try expectEqual([_]f32{ 0, 0 }, [_]f32{ session.effects.findOwned(barrel).?.place.position[0], session.world.getComponent(barrel, components.Transform).?.position[0] });
+        if (shot) try expect(session.physics.?.applyImpulse(barrel, math.vec3(5, 0, 0)));
+        try session.ops().step(30);
+        const flame = session.effects.findOwned(barrel) orelse return error.NoEffect;
+        const body_at = session.world.getComponent(barrel, components.Transform).?.position;
+        try expectEqual([3]f32{ body_at[0], body_at[1], body_at[2] }, flame.place.position);
+        for (places, flame.steps - 30..) |*place, step| place.* = flame.trackAt(@intCast(step)).place;
+    }
+    try expect(remembered[1][29][0] > 0.5);
+    try expectEqual(remembered[0], remembered[2]);
 }

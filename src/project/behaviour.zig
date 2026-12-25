@@ -184,6 +184,13 @@ pub const table = [_]Change{
         .now = "zigame.physics.overlap_sphere and overlap_box look at every body there is in the place",
         .before = "zigame.physics.overlap_sphere and overlap_box look at the first 256 bodies in the place, by their numbers, so in a fuller one some are not found",
     },
+    .{
+        .name = "animations_play_effects",
+        .title = "Animation events play effects",
+        .since = "1.1.0",
+        .now = "an event of an animation called effect:dust or effect:dust@foot.L plays that effect, and the game's scripts hear it as any other",
+        .before = "an event of an animation plays nothing whatever it is called: only the game's scripts and reactions hear it",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -207,6 +214,7 @@ pub const Set = struct {
     screens_leave_matches_alone: bool = true,
     plant_every_leg: bool = true,
     overlaps_find_all: bool = true,
+    animations_play_effects: bool = true,
 };
 
 comptime {

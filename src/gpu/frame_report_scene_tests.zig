@@ -152,6 +152,50 @@ test "a real run names a texture nobody shrank first" {
     try testing.expectEqual(@as(?u32, floor), dearest.entity);
 }
 
+test "a real run tells an effect by its file, and none of its passes by itself" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    for ([_]i32{ -2, 0, 2 }) |across| {
+        var components: [120]u8 = undefined;
+        _ = try scene.spawn("Chimney", try std.fmt.bufPrint(&components, "{{\"Transform\":{{\"position\":[{d},0,0]}},\"Effect\":{{\"effect\":\"smoke\"}}}}", .{across}));
+    }
+    const width = pictureWidth(&scene);
+    // On a card as slow as this one may be there is room for none of them, and
+    // it says so.
+    try scene.session.ops().setPerfSettings("{\"effects_ms\":0.01}");
+    const crowded = try ask(&scene, 6, width, width / 16 * 9);
+    defer crowded.deinit();
+    const left_out = for (crowded.report.findings) |*finding| {
+        if (finding.side == .gpu and std.mem.startsWith(u8, finding.name, "effects")) break finding;
+    } else return error.NoEffect;
+    try testing.expect(std.mem.endsWith(u8, left_out.what, " Effects may take 0.01 ms, so all 3 are left out."));
+    // With no limit all of them are in the picture, whatever they take.
+    try scene.session.ops().setPerfSettings("{\"effects_ms\":0}");
+    const answer = try ask(&scene, 30, width, width / 16 * 9);
+    defer answer.deinit();
+    const found = &answer.report;
+    const smoke = for (found.findings) |*finding| {
+        if (finding.side == .gpu and finding.kind == .effect_file) break finding;
+    } else return error.NoEffect;
+    try testing.expectEqualStrings("smoke", smoke.name);
+    try testing.expect(std.mem.indexOf(u8, smoke.what, "3 of them are in the picture") != null);
+    for (found.findings) |*finding| try testing.expect(finding.kind != .pass or !std.mem.startsWith(u8, finding.name, "effects"));
+    // And what the processor does for them is told apart from the rest.
+    const expected = [_][2][]const u8{ .{ "drawing", "drawing the effects" }, .{ "particles", "effects" } };
+    for (expected) |one| {
+        const system = for (found.systems) |*row| {
+            if (std.mem.eql(u8, row.name, one[0])) break row;
+        } else return error.NoSuchSystem;
+        for (system.rows) |*row| {
+            if (std.mem.eql(u8, row.name, one[1])) break;
+        } else {
+            for (system.rows) |*row| std.debug.print("  {s}: {s}\n", .{ system.name, row.name });
+            return error.NoSuchRow;
+        }
+    }
+}
+
 test "a real run names the depth in a surface first" {
     var scene = try Scene.init();
     defer scene.deinit();

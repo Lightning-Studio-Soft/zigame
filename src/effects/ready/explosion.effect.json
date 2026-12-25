@@ -1,0 +1,186 @@
+{
+  "about": "An explosion: a flash, a ball of fire that turns to smoke, sparks, flying pieces, a scorched floor and a shaken camera.",
+  "length": 0.6,
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the fire, the sparks and the light.",
+      "color": "#ff7a1a",
+      "drives": ["fire.heat", "sparks.color", "light.color", "flash.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How many sparks and pieces fly, and how hard the camera shakes.",
+      "number": 1,
+      "most": 4,
+      "drives": ["sparks.burst", "debris.burst", "light.strength", "shake.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "ring",
+      "burst": 1,
+      "life": 0.4,
+      "offset": [0, 0.08, 0],
+      "sprite": "wave",
+      "facing": "up",
+      "size": 11,
+      "size_over_life": [0.05, 0.75, 1],
+      "color": ["#d8c8b070", "#d8c8b000"],
+      "glow": 0.8,
+      "distort": 0.5
+    },
+    {
+      "name": "dust",
+      "burst": 22,
+      "life": [1.1, 2],
+      "offset": [0, 0.35, 0],
+      "shape": { "kind": "ring", "radius": 0.6 },
+      "speed": [5, 8],
+      "outward": 1,
+      "drag": 3,
+      "drift": 0.4,
+      "sprite": "smoke",
+      "size": [1.2, 1.9],
+      "size_over_life": [0.5, 1.4],
+      "turn": [0, 360],
+      "spin": [-30, 30],
+      "color": ["#a89c8c90", "#a89c8c80", "#a89c8c00"],
+      "lit": 1,
+      "soft": 0.4
+    },
+    {
+      "name": "smoke",
+      "at": 0.35,
+      "burst": 11,
+      "life": [2, 3],
+      "offset": [0, 1.35, 0],
+      "shape": { "kind": "sphere", "radius": 1.05 },
+      "speed": [0.3, 1],
+      "outward": 0.3,
+      "gravity": -0.05,
+      "drag": 0.8,
+      "drift": 0.3,
+      "sprite": "smoke",
+      "size": [2.3, 3.4],
+      "size_over_life": [0.7, 1.25],
+      "turn": [0, 360],
+      "spin": [-14, 14],
+      "color": ["#5a534c00", "#5a534cc0", "#625c5598", "#625c5500"],
+      "lit": 1,
+      "soft": 0.5
+    },
+    {
+      "name": "fire",
+      "burst": 6,
+      "life": [1.1, 1.7],
+      "offset": [0, 1.5, 0],
+      "shape": { "kind": "sphere" },
+      "speed": [0.8, 2.4],
+      "outward": 1,
+      "gravity": -0.08,
+      "drag": 2,
+      "drift": 0.1,
+      "sprite": "blast",
+      "size": [3.4, 4.6],
+      "size_over_life": [0.9, 1.15],
+      "turn": [0, 360],
+      "spin": [-10, 10],
+      "color": "#5a5450",
+      "heat": ["#18030000", "#a01c02", "#ff5a0a", "#ffb03c", "#fff0c8"],
+      "glow": 4,
+      "lit": 1,
+      "soft": 1.2
+    },
+    {
+      "name": "debris",
+      "burst": [10, 14],
+      "life": [1.2, 2],
+      "offset": [0, 0.3, 0],
+      "shape": { "kind": "sphere", "radius": 0.3 },
+      "speed": [5, 11],
+      "spread": 65,
+      "gravity": 1,
+      "collide": "ground",
+      "bounce": 0.3,
+      "draw": "mesh",
+      "size": [0.06, 0.18],
+      "size_over_life": [1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-700, 700],
+      "color": "#4c443c",
+      "mesh": "cube"
+    },
+    {
+      "name": "sparks",
+      "burst": 90,
+      "life": [0.5, 1.3],
+      "offset": [0, 0.6, 0],
+      "shape": { "kind": "sphere", "radius": 0.2 },
+      "speed": [5, 15],
+      "spread": 90,
+      "gravity": 0.8,
+      "drag": 1.6,
+      "drift": 0.15,
+      "collide": "ground",
+      "sprite": "spark",
+      "size": [0.05, 0.09],
+      "stretch": 0.05,
+      "color": ["#fff0c0", "#ffa03c", "#e0320000"],
+      "glow": 14,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "burst": 1,
+      "life": 0.12,
+      "offset": [0, 1.5, 0],
+      "sprite": "flare",
+      "size": 8,
+      "size_over_life": [0.7, 1],
+      "turn": [0, 360],
+      "color": ["#fff2d8", "#ffb45000"],
+      "glow": 12,
+      "blend": "additive",
+      "nearer": 1
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 0.9,
+      "offset": [0, 1.4, 0],
+      "color": ["#ffe0b0", "#ff7a28", "#ff5010"],
+      "strength": 60,
+      "strength_over_time": [1, 0.45, 0.15, 0],
+      "range": 16
+    }
+  ],
+  "decals": [
+    {
+      "name": "scorch",
+      "stays": 14,
+      "fade_out": 4,
+      "size": [3.6, 4.4],
+      "color": "#0c0a08e0"
+    }
+  ],
+  "sounds": [
+    {
+      "name": "boom",
+      "clip": "made:explosion",
+      "volume": [0.9, 1],
+      "pitch": [0.85, 1.05],
+      "reach": 90
+    }
+  ],
+  "shakes": [
+    {
+      "name": "shake",
+      "lasts": 0.6,
+      "strength": 0.35,
+      "reach": 30
+    }
+  ]
+}

@@ -21,6 +21,9 @@ pub const Alpha = enum {
     straight,
     /// Colour already multiplied by alpha (what dvui's textures take).
     premultiplied,
+    /// Four numbers that have nothing to do with each other (a sheet whose
+    /// fourth is heat): each averaged by itself.
+    apart,
 };
 
 /// What `fit` refuses.
@@ -56,10 +59,38 @@ pub fn fit(
     height: u32,
     output: Alpha,
 ) Error![]u8 {
+    return into(allocator, source, source_width, source_height, width, height, .fitted, output);
+}
+
+/// `source` made exactly `width` x `height`, its shape given up; the rest as
+/// `fit`.
+pub fn stretch(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    output: Alpha,
+) Error![]u8 {
+    return into(allocator, source, source_width, source_height, width, height, .whole, output);
+}
+
+fn into(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    covers: enum { fitted, whole },
+    output: Alpha,
+) Error![]u8 {
     if (source_width == 0 or source_height == 0 or width == 0 or height == 0) return error.EmptyImage;
     if (source.len / 4 / source_width < source_height) return error.ShortImage;
 
-    const drawn = fittedSize(source_width, source_height, width, height);
+    const size = fittedSize(source_width, source_height, width, height);
+    const drawn: @TypeOf(size) = if (covers == .fitted) size else .{ .width = width, .height = height };
     const left = (width - drawn.width) / 2;
     const top = (height - drawn.height) / 2;
 
@@ -79,7 +110,8 @@ pub fn fit(
             for (columns.weights(column), 0..) |weight, offset| {
                 const pixel = line[(first + offset) * 4 ..][0..4];
                 const alpha = @as(f32, @floatFromInt(pixel[3])) / 255.0;
-                inline for (0..3) |lane| sum[lane] += weight * alpha * @as(f32, @floatFromInt(pixel[lane])) / 255.0;
+                const share = if (output == .apart) weight else weight * alpha;
+                inline for (0..3) |lane| sum[lane] += share * @as(f32, @floatFromInt(pixel[lane])) / 255.0;
                 sum[3] += weight * alpha;
             }
             across[row * drawn.width + column] = sum;
@@ -103,6 +135,7 @@ pub fn fit(
             inline for (0..3) |lane| {
                 const colour = switch (output) {
                     .premultiplied => @min(sum[lane], alpha),
+                    .apart => sum[lane],
                     .straight => if (alpha > 0) sum[lane] / alpha else 0,
                 };
                 out[target + lane] = toByte(colour);

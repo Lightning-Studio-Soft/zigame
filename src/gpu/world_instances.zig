@@ -51,11 +51,14 @@ const ResolvedMaterial = world_materials.ResolvedMaterial;
 /// instance is laid out only after the sort (`flushTranslucent`), so equal
 /// neighbours in the sorted order sit side by side and merge into one
 /// instanced draw (docs/RENDERING.md → "Transparency"). Never moved by the
-/// sort — 280 bytes each; `DepthKey`s are sorted instead.
+/// sort — about 300 bytes each; `DepthKey`s are sorted instead.
 pub const PendingDraw = struct {
     draw: forward.DrawCommand,
     instance: InstanceData,
     depth: f32,
+    /// The box all of it is in, in its own frame; null when it may be
+    /// anywhere. Which effects are behind it goes by that.
+    bounds: ?culling.Box,
 
     /// Whether `next`, right after `self` in the sorted order, can join its
     /// instanced draw: the same mesh, material and pipeline variant, and no
@@ -84,7 +87,7 @@ pub const PendingDraw = struct {
 };
 
 /// What the translucent sort moves: a pending draw's depth and its index, 8
-/// bytes, so sorting four hundred panes never shuffles their 280-byte draws
+/// bytes, so sorting four hundred panes never shuffles their draws
 /// (the particle collector learned the same: docs/RENDERING.md → "Particles"
 /// → "Cost"). Equal depths keep the order they were collected in — what the
 /// stable sort of whole draws gave.
@@ -242,6 +245,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     // (docs/EDITOR.md -> "Spawners"); nothing in the world.
     try world_spawner_ghosts.collect(self, world, camera_pos);
     try self.collectMeshParticles(world, camera_pos);
+    try self.effect_draw.addDebris(self, camera_pos);
     // A crowd's units are meshes too: one instanced draw per crowd
     // (docs/SCALE.md → "Drawing"), until Phase 25 part 2's GPU-driven path.
     try self.collectCrowds(world);
@@ -550,14 +554,15 @@ fn movesByItself(asset: *const asset_cache.MeshAsset, fragment: ?[]const u8) boo
 }
 
 /// Where every translucent draw goes this frame (docs/RENDERING.md →
-/// "Transparency"): plan the emitters among the sorted translucent
-/// meshes, lay the meshes out (merged runs never spanning a point where
-/// an emitter is drawn), and put the emitter draws in the plan's order.
+/// "Transparency"): plan the emitters and the effects among the sorted
+/// translucent meshes, lay the meshes out (merged runs never spanning a
+/// point where one of those is drawn), and put the emitter draws in the
+/// plan's order.
 /// Everything it returns lives in `arena`.
 pub fn planTranslucent(self: *WorldRenderer, arena: std.mem.Allocator) !transparency.Plan {
     const mesh_depths = try arena.alloc(f32, self.translucent_order.items.len);
     for (self.translucent_order.items, mesh_depths) |index, *depth| depth.* = self.translucent.items[index].depth;
-    const result = try transparency.plan(arena, mesh_depths, self.particle_depths.items);
+    const result = try transparency.planWith(arena, mesh_depths, self.particle_depths.items, try self.effect_draw.placeAmong(self, arena));
     try self.flushTranslucent(result.breaks);
     // The emitters in drawing order: every step and the after-sprites
     // range index this reordered list.
@@ -572,7 +577,7 @@ pub fn planTranslucent(self: *WorldRenderer, arena: std.mem.Allocator) !transpar
 /// into one instanced draw (docs/RENDERING.md → "Transparency"). A GPU
 /// blends the instances of one draw in instance order, so a merged run is
 /// the same pixels as one draw each — only fewer calls. A run never
-/// crosses a `break` (an item an emitter is drawn just before).
+/// crosses a `break` (an item an emitter or an effect is drawn just before).
 pub fn flushTranslucent(self: *WorldRenderer, breaks: []const u32) !void {
     const pending = self.translucent.items;
     const order = self.translucent_order.items;
@@ -1112,7 +1117,7 @@ pub fn pushDrawWithin(
         return visibility;
     }
     const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
-    try self.translucent.append(self.allocator, .{ .draw = command, .instance = instance, .depth = math.length3(origin - camera_pos)[0] });
+    try self.translucent.append(self.allocator, .{ .draw = command, .instance = instance, .depth = math.length3(origin - camera_pos)[0], .bounds = within orelse mesh_bounds });
     return visibility;
 }
 

@@ -139,6 +139,7 @@ const placement = [_]struct { path: []const u8, group: Group }{
     .{ .path = "docs/CLOTH.md", .group = .making_games },
     .{ .path = "docs/AUDIO.md", .group = .making_games },
     .{ .path = "docs/RENDERING.md", .group = .making_games },
+    .{ .path = "docs/EFFECTS.md", .group = .making_games },
     .{ .path = "docs/FIGHTING.md", .group = .making_games },
     .{ .path = "docs/EDITOR.md", .group = .editor },
     .{ .path = "docs/HISTORY.md", .group = .editor },

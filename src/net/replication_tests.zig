@@ -197,6 +197,47 @@ test "a component the host took away goes away, and a text change travels" {
     try expect(client.getComponent(copy, components.MeshRenderer) == null);
 }
 
+test "an effect sent by its `playing` alone brings the number of its starts, and the client knows whose word it is" {
+    var reg = try registry();
+    defer reg.deinit();
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("Transform.position, Effect.playing");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    // Behind Transform's four: whether it is there, `playing`, `starts`.
+    try expectEqual(@as(usize, 7), layout.slots.len);
+    try expectEqualStrings("playing", layout.slots[5].descriptor.?.name);
+    try expectEqualStrings("starts", layout.slots[6].descriptor.?.name);
+    try expect(layout.effect_playing and !layout.effect_age);
+
+    var host = World.init(allocator);
+    defer host.deinit();
+    const door = try host.createNamedEntity("Door");
+    try host.setComponent(door, Transform, .{ .position = math.vec3(1, 0, 0) });
+    var knock = components.Effect{ .starts = 7 };
+    knock.setEffect("hit_stone");
+    try host.setComponent(door, components.Effect, knock);
+    var first = try replication.capture(allocator, &layout, &host, door, null, .{});
+    defer first.deinit(allocator);
+    // Hit again while the last one still plays: only the number tells.
+    host.getComponentMut(door, components.Effect).?.starts = 8;
+    var second = try replication.capture(allocator, &layout, &host, door, null, .{});
+    defer second.deinit(allocator);
+    try expectEqual(first.values[5], second.values[5]);
+
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Door");
+    try client.setComponent(copy, components.Effect, knock);
+    try expect(!client.getComponent(copy, components.Effect).?.told.by_host);
+    try replication.apply(&client, &layout, copy, &first, .{});
+    try replication.apply(&client, &layout, copy, &second, .{});
+    const told = client.getComponent(copy, components.Effect).?;
+    try expect(told.told.by_host and !told.told.with_age and told.playing);
+    try expectEqual(@as(u8, 8), told.starts);
+    try expectEqual(@as(u8, 8), told.told.starts);
+}
+
 test "a damaged stream is Truncated or Malformed, never a crash" {
     var reg = try registry();
     defer reg.deinit();

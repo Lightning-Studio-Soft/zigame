@@ -61,9 +61,16 @@ fn expectExactly(files: []const [2][]const u8, rows: []const u8, expected: []con
 const good = "{ \"effect\": \"prefabs/sparks.json\", \"sound\": \"assets/hit.wav\", \"animation\": \"Flinch\", \"layer\": \"Upper\" }";
 
 test "a cue that plays raises nothing, by its name, in a folder, as a sound and as a prefab" {
-    try expectExactly(&.{ .{ "cues/hit.cue.json", good }, .{ "cues/doors/slam.cue.json", "{ \"sound\": \"assets/hit.wav\" }" } },
+    try expectExactly(&.{
+        .{ "cues/hit.cue.json", good },
+        .{ "cues/doors/slam.cue.json", "{ \"sound\": \"assets/hit.wav\" }" },
+        .{ "cues/blast.cue.json", "{ \"effect\": \"explosion\" }" },
+        .{ "cues/own.cue.json", "{ \"effect\": \"boss/puff\" }" },
+        .{ "effects/boss/puff.effect.json", "{\"length\": 0.5, \"emitters\": [{\"name\": \"bits\", \"burst\": 6, \"life\": 0.5}]}" },
+    },
         \\[{"on": "enter", "do": "cue", "target": "hit", "value": "other"}, {"on": "exit", "do": "cue", "target": "doors/slam"},
-        \\ {"on": "enter", "do": "cue", "target": "assets/hit.wav"}, {"on": "enter", "do": "cue", "target": "prefabs/sparks.json"}]
+        \\ {"on": "enter", "do": "cue", "target": "assets/hit.wav"}, {"on": "enter", "do": "cue", "target": "prefabs/sparks.json"},
+        \\ {"on": "enter", "do": "cue", "target": "effects/boss/puff.effect.json"}]
     , &.{});
 }
 
@@ -91,6 +98,7 @@ test "a cue file that would play nothing is named, with the line" {
         .{ "cues/c_empty.cue.json", "{}" },
         .{ "cues/d_gone.cue.json", "{\n  \"life\": 2,\n  \"effect\": \"prefabs/smoke.json\",\n  \"sound\": \"assets/nope.wav\"\n}" },
         .{ "cues/e_model.cue.json", "{ \"effect\": \"assets/sparks.glb\" }" },
+        .{ "cues/e_typo.cue.json", "{\n  \"effect\": \"expolsion\"\n}" },
         .{ "cues/f_layer.cue.json", "{ \"sound\": \"assets/hit.wav\", \"layer\": \"Upper\" }" },
     }, "[]", &.{
         .{ .severity = .err, .path = "cues/a_typo.cue.json", .message = "Cue has no field \"effekt\"" },
@@ -99,6 +107,7 @@ test "a cue file that would play nothing is named, with the line" {
         .{ .severity = .err, .path = "cues/d_gone.cue.json", .line = 3, .message = "effect \"prefabs/smoke.json\" does not exist" },
         .{ .severity = .err, .path = "cues/d_gone.cue.json", .line = 4, .message = "sound \"assets/nope.wav\" does not exist" },
         .{ .severity = .err, .path = "cues/e_model.cue.json", .message = "effect is a prefab" },
+        .{ .severity = .err, .path = "cues/e_typo.cue.json", .line = 2, .message = "no effects/expolsion.effect.json, and no ready effect" },
         .{ .severity = .warn, .path = "cues/f_layer.cue.json", .message = "no animation to play" },
     });
 }

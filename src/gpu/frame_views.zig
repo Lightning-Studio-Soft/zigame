@@ -21,6 +21,7 @@ const gltf = @import("../assets/gltf.zig");
 const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
 const crowd_draw = @import("crowd_draw.zig");
 const culling = @import("culling.zig");
+const effects_draw = @import("effects_draw.zig");
 const forward = @import("forward_pipeline.zig");
 const gpu_types = @import("gpu_types.zig");
 const particle_pipeline = @import("particle_pipeline.zig");
@@ -304,6 +305,8 @@ pub const Pass = struct {
     queue: wgpu.WGPUQueue,
     sized: ?Sized = null,
     pipelines: std.AutoHashMapUnmanaged(Key, wgpu.WGPURenderPipeline) = .empty,
+    /// What counts the pixels of effects.
+    effects: effects_draw.Counting = .{ .format = numbers_format },
     /// The numbers' colours, and the boxes over them.
     picture: ?wgpu.WGPURenderPipeline = null,
     boxes: ?wgpu.WGPURenderPipeline = null,
@@ -335,6 +338,7 @@ pub const Pass = struct {
         var made = self.pipelines.valueIterator();
         while (made.next()) |pipeline| pipeline_share.releaseRenderPipeline(pipeline.*);
         self.pipelines.deinit(self.allocator);
+        self.effects.deinit();
         if (self.picture) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         if (self.boxes) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         pipeline_share.releaseBindGroupLayout(self.colors_layout);
@@ -631,6 +635,8 @@ const Recorder = struct {
         }
         try self.sprites(.count, .add_over);
         try self.particles();
+        // Last: they stand in lists of their own, with a layout of their own.
+        renderer.effect_draw.countPixels(self.pass, &self.owner.effects);
     }
 
     fn use(self: *Recorder, key: Key) error{OutOfMemory}!void {

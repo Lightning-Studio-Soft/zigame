@@ -45,6 +45,7 @@ const recipe = @import("../sound_design/recipe.zig");
 const art = @import("../blender/art.zig");
 const package_json = @import("../packages/package_json.zig");
 const tripo = @import("../tripo/job.zig");
+const effect_format = @import("../effects/format.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -98,6 +99,13 @@ const machine_file =
     \\}
 ;
 
+const effect_file =
+    \\{
+    \\  "length": 0.4,
+    \\  "emitters": [{ "name": "sparks", "burst": 12, "life": 0.3 }]
+    \\}
+;
+
 const rows = [_]Row{
     row(.project, "1.0.0/every_component/project.json", "collision", readProject),
     row(.scene, "1.0.0/every_component/scenes/main.json", "entities", readScene),
@@ -126,6 +134,8 @@ const rows = [_]Row{
     row(.package, "1.0.0/platformer/packages/coins/package.json", "description", readPackage),
     row(.tripo_job, "files/1.0.0/tripo_job.json", "task_id", readTripoJob),
     row(.tripo_budget, "files/1.0.0/tripo_budget.json", "credits", readTripoBudget),
+    // Nor effects.
+    .{ .which = .effect, .own = effect_file, .member = "emitters", .step = renamed("emitters"), .read = readEffect },
 };
 
 // ─── Each format's reader, and its writer where it has one ─────────────────
@@ -328,6 +338,11 @@ fn readTripoBudget(arena: Allocator, bytes: []const u8) ![]const u8 {
         .credits => |named| tripo.renderBudget(arena, named),
         .unread => error.NotRead,
     };
+}
+
+fn readEffect(arena: Allocator, bytes: []const u8) ![]const u8 {
+    var diag: effect_format.Diag = .{};
+    return effect_format.stringify(arena, try effect_format.parse(arena, bytes, &diag));
 }
 
 // ─── The files ─────────────────────────────────────────────────────────────

@@ -254,6 +254,7 @@ pub const Setting = enum {
 
     frame_budget,
     memory_budget,
+    effects_budget,
     download_budget,
     why_slow,
 
@@ -508,6 +509,11 @@ const table: std.EnumArray(Setting, Info) = .init(.{
         .path = "memory_budget_mb",
         .control = .{ .number = .{ .least = perf.min_memory_budget_mb, .most = perf.max_memory_budget_mb, .empty = "No limit" } },
     } },
+    .effects_budget = .{ .page = .performance, .name = "What effects may take (ms)", .help = "Of the graphics card's time for one picture. Over it, fires and explosions are drawn with fewer particles.", .also = "budget limit smoke fire vfx gpu", .key = .{
+        .block = .perf,
+        .path = "effects_ms",
+        .control = .{ .number = .{ .least = 0, .most = perf.max_budget_ms, .empty = "A quarter" } },
+    } },
     .download_budget = .{ .page = .performance, .name = "What the download may weigh (MB)", .help = "The game's own files in a build. Over it every build and check names the largest.", .also = "budget limit file size package publish", .key = .{
         .block = .perf,
         .path = "download_budget_mb",
@@ -695,7 +701,7 @@ test "a search finds what decides how fast a game is, by the words people have f
         .{ .text = "DLSS", .among = &.{ .scene_size, .upscaler } },
         .{ .text = "fps", .among = &.{ .scene_size, .held_frame_rate, .vsync, .frame_budget, .why_slow } },
         .{ .text = "frame rate", .among = &.{ .held_frame_rate, .vsync, .frame_budget } },
-        .{ .text = "budget", .among = &.{ .frame_budget, .memory_budget, .download_budget } },
+        .{ .text = "budget", .among = &.{ .frame_budget, .memory_budget, .effects_budget, .download_budget } },
         .{ .text = "slow", .among = &.{ .scene_size, .frame_budget, .why_slow } },
     }) |case| {
         const found = find(case.text, .project);

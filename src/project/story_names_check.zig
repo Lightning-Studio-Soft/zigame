@@ -129,8 +129,8 @@ pub const Judge = struct {
         for (file.effects) |*row| {
             const where = momentOf(&buffer, file, "effect", row.at);
             const body = (try self.who(where, row.entity)) orelse continue;
-            if (body.world.hasComponent(body.entity, components.ParticleEmitter)) continue;
-            try self.tell(.err, row.entity, "{s}: \"{s}\" has no ParticleEmitter to turn on", .{ where, row.entity });
+            if (body.world.hasComponent(body.entity, components.ParticleEmitter) or body.world.hasComponent(body.entity, components.Effect)) continue;
+            try self.tell(.err, row.entity, "{s}: \"{s}\" has no Effect or ParticleEmitter to turn on", .{ where, row.entity });
         }
         for (file.events) |*row| _ = try self.who(momentOf(&buffer, file, "event", row.at), row.entity);
         for (file.screens) |*row| try self.screen(momentOf(&buffer, file, "screen", row.at), row.screen);

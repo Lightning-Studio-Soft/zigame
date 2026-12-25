@@ -84,6 +84,7 @@ const Family = enum {
     timeline,
     talk,
     quest,
+    effect,
     other,
 
     fn of(path: []const u8) Family {
@@ -95,6 +96,7 @@ const Family = enum {
         if (std.mem.startsWith(u8, path, "timelines/")) return .timeline;
         if (std.mem.startsWith(u8, path, "talks/")) return .talk;
         if (std.mem.startsWith(u8, path, "quests/")) return .quest;
+        if (std.mem.startsWith(u8, path, "effects/")) return .effect;
         return .other;
     }
 
@@ -109,6 +111,7 @@ const Family = enum {
             .timeline => if (many) "time lines" else "time line",
             .talk => if (many) "conversations" else "conversation",
             .quest => if (many) "quests" else "quest",
+            .effect => if (many) "effects" else "effect",
             .other => if (many) "files" else "file",
         };
     }

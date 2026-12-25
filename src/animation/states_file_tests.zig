@@ -2,6 +2,7 @@
 //! once, and read afresh when it changes.
 const std = @import("std");
 const library_mod = @import("library.zig");
+const log = @import("../util/log.zig");
 const puppet = @import("puppet_fixture.zig");
 const hero_json = @import("states_tests.zig").hero_json;
 
@@ -42,4 +43,24 @@ test "states file: a missing, broken or escaping file is no machine, and stays n
     try testing.expect(library.machine("assets/broken.json") == null);
     library.invalidate("assets/broken.json");
     try testing.expectEqual(@as(usize, 0), library.machine("assets/broken.json").?.stateList().len);
+}
+
+test "states file: an event with too long a name is told in the log, and the character has the rest of its machine" {
+    var project = try puppet.PuppetProject.init();
+    defer project.deinit();
+    const long: [96]u8 = @splat('m');
+    const text = try std.fmt.allocPrint(testing.allocator,
+        \\{{"states": [{{"name": "Idle", "clip": "Stand"}}], "events": [{{"state": "Idle", "name": "step"}}, {{"state": "Idle", "name": "{s}"}}, {{"state": "Idle", "name": "{s}"}}]}}
+    , .{ &long, &long });
+    defer testing.allocator.free(text);
+    try project.tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/hero.states.json", .data = text });
+    var library = library_mod.Library.init(testing.allocator);
+    defer library.deinit();
+    library.setRoot(project.root());
+    var line: [512]u8 = undefined;
+    _ = log.last.take(&line);
+    const machine = library.machine("assets/hero.states.json").?;
+    try testing.expectEqual(@as(usize, 1), machine.stateList().len);
+    try testing.expectEqual(@as(usize, 1), machine.eventList().len);
+    try testing.expectEqualStrings("assets/hero.states.json: event 2 (\"" ++ long ++ "\") is left out: its name is 96 letters long, and the most is 95 (1 more is too)", log.last.take(&line));
 }

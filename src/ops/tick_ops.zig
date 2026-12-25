@@ -25,6 +25,7 @@ const particles = @import("../particles/particles.zig");
 const fighting = @import("../fighting/fighting.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const effect_ops = @import("effect_ops.zig");
 const cue_ops = @import("cue_ops.zig");
 const harness = @import("../harness/harness.zig");
 const events_mod = harness.events;
@@ -82,6 +83,7 @@ pub fn tick(self: *Session, dt: f32) void {
         // are in the preview before Play, and a drawer edit remakes them.
         crowd_ops.sync(self);
         cloth_ops.syncStopped(self);
+        effect_ops.syncStopped(self, self.play_state == .stopped);
         return;
     }
     tickSystems(self, dt);
@@ -228,6 +230,7 @@ pub fn shownNanoseconds(self: *const Session, shown: ?smooth_motion.Presentation
 ///      `zigame.particles.burst` call from this frame's `on_update` is
 ///      already reflected when the renderer reads the world — and after
 ///      physics, so `collision: physics` casts against this step's bodies.
+///      Then the effects (docs/EFFECTS.md), whose particles nobody moves here.
 ///   8. `Spinner`, so a data-only animation always wins over physics for
 ///      the entity it is on.
 ///   9. audio last of all: every `Transform` this frame is final by then,
@@ -245,6 +248,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // only: nothing in the step below sees it.
     if (self.present_smoothly) self.motion.beginStep(&self.world);
     self.cloths.again = self.resimulating;
+    effect_ops.enter(self);
     // 0. Injected input first, so a press queued by `inject_input`, a test
     //    or a replay is down for the whole of the frame it was meant for
     //    (docs/TESTING.md: "input lands on the next stepped frame").
@@ -430,6 +434,12 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     }
     cue_ops.keepPlaces(self);
     if (!world_frozen) particles.tickWith(&self.world, script_ops.particleHooks(self), dt);
+    // Effects after all that moves: one on a hand is where the hand is.
+    if (!world_frozen) {
+        const began = timing.begin(self.effects.instances.items.len != 0 or self.world.entitiesWith(components.Effect).len != 0);
+        effect_ops.tick(self, dt);
+        timing.end(.effects, "", began);
+    }
     // A big world stays near zero for 32-bit floats: once everything
     // has moved, the floating origin re-centres on the focus (docs/
     // PROCGEN.md -> "The floating origin").

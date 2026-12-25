@@ -1,0 +1,33 @@
+{
+  "about": "The picture `smoke`: a puff that is blown out, rolls and thins.",
+  "length": 2.6,
+  "warm": 0.2,
+  "fluids": [
+    {
+      "name": "puff",
+      "size": [4.8, 4.8, 4.8],
+      "cells": 112,
+      "floor": false,
+      "pours": [
+        {
+          "lasts": 0.25,
+          "place": [0, 1.9, 0],
+          "radius": 0.9,
+          "heat": 5,
+          "smoke": 12,
+          "outward": 1.8,
+          "ragged": 0.7,
+          "rags": 0.32
+        }
+      ],
+      "lift": 7,
+      "cooling": 2,
+      "fading": 0.22,
+      "swirl": 7,
+      "stir": 7,
+      "stir_size": 0.38,
+      "color": "#ffffff",
+      "thick": 3.4
+    }
+  ]
+}

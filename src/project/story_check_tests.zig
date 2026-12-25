@@ -207,7 +207,7 @@ test "check: what a time line names wrong is told with when it is, and the neare
         \\error timelines/intro.timeline.json: the clip at 1 s plays "Idle", and "Gate" has no Animator, nor has a child of it
         \\error timelines/intro.timeline.json: the sound at 2 s: there is no "assets/gate.wav"
         \\error timelines/intro.timeline.json: the sound at 3 s: "../gate.wav" leaves the project (..)
-        \\error timelines/intro.timeline.json: the effect at 2 s: "Gate" has no ParticleEmitter to turn on
+        \\error timelines/intro.timeline.json: the effect at 2 s: "Gate" has no Effect or ParticleEmitter to turn on
         \\error timelines/intro.timeline.json: the screen at 2 s is "mapp", which the scene's Screens does not list (did you mean "map"?)
         \\error timelines/intro.timeline.json: the line at 2 s names "coin", which scenes/main.json declares no variable for (did you mean "coins"?)
         \\error timelines/intro.timeline.json: the conversation at 4 s is "guard": nobody with a Talk is called that, and there is no such file

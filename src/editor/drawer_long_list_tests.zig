@@ -348,6 +348,9 @@ test "Add component: what people call a thing finds it first" {
         .{ .words = "ladder", .first = "NavLink" },
         .{ .words = "mud", .first = "NavArea" },
         .{ .words = "walkable", .first = "NavMesh" },
+        .{ .words = "fire", .first = "Effect" },
+        .{ .words = "explosion", .first = "Effect" },
+        .{ .words = "smoke", .first = "Effect" },
     };
     for (cases) |case| {
         errdefer std.debug.print("\"{s}\" does not find {s} first\n", .{ case.words, case.first });

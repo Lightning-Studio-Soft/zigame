@@ -1,0 +1,114 @@
+{
+  "about": "A ball of fire that flies: a white-hot heart, flames that stream off it, sparks and a trail of smoke.",
+  "length": 2,
+  "loop": true,
+  "warm": 0.3,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the fire.",
+      "color": "#ff7a1a",
+      "drives": ["heart.color", "flames.heat", "sparks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How fierce it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["flames.glow", "sparks.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "smoke",
+      "rate": 10,
+      "per_metre": 1.4,
+      "life": [0.9, 1.6],
+      "shape": { "kind": "sphere", "radius": 0.08 },
+      "speed": [0.1, 0.4],
+      "spread": 180,
+      "gravity": -0.05,
+      "drift": 0.3,
+      "sprite": "smoke",
+      "size": [0.5, 0.8],
+      "size_over_life": [0.6, 1.8],
+      "turn": [0, 360],
+      "spin": [-30, 30],
+      "color": ["#5a544c00", "#5a544c90", "#6a645c60", "#6a645c00"],
+      "lit": 1,
+      "soft": 0.2
+    },
+    {
+      "name": "flames",
+      "rate": 20,
+      "per_metre": 4,
+      "life": [0.35, 0.65],
+      "shape": { "kind": "sphere", "radius": 0.1 },
+      "speed": [0.2, 0.8],
+      "spread": 180,
+      "inherit": 0.35,
+      "gravity": -0.12,
+      "sprite": "blast",
+      "size": [0.75, 1.05],
+      "size_over_life": [1, 0.9, 0.5],
+      "turn": [0, 360],
+      "spin": [-60, 60],
+      "color": "#000000",
+      "heat": ["#20040000", "#b02002", "#ff5a0a", "#ffa830", "#ffe0a0"],
+      "heat_over_life": [1, 0.9, 0.5, 0],
+      "glow": 4,
+      "blend": "additive"
+    },
+    {
+      "name": "sparks",
+      "rate": 20,
+      "per_metre": 3,
+      "life": [0.4, 1],
+      "shape": { "kind": "sphere", "radius": 0.12 },
+      "speed": [0.6, 2.4],
+      "spread": 180,
+      "inherit": 0.3,
+      "gravity": 0.35,
+      "drag": 1,
+      "drift": 0.3,
+      "sprite": "glow",
+      "size": [0.025, 0.05],
+      "stretch": 0.03,
+      "color": ["#ffe0a0", "#ff8020", "#d0300000"],
+      "glow": 10,
+      "blend": "additive"
+    },
+    {
+      "name": "heart",
+      "rate": 26,
+      "life": 0.12,
+      "space": "effect",
+      "sprite": "glow",
+      "size": [0.62, 0.78],
+      "color": ["#ffd89000", "#ffc870d0", "#ff902000"],
+      "glow": 4.5,
+      "blend": "additive",
+      "nearer": 0.15
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "color": "#ff9040",
+      "strength": 7,
+      "range": 8,
+      "flicker": 0.25,
+      "flicker_speed": 12
+    }
+  ],
+  "sounds": [
+    {
+      "name": "roar",
+      "clip": "made:crackle",
+      "volume": 0.6,
+      "pitch": 0.8,
+      "reach": 24,
+      "loop": true
+    }
+  ]
+}

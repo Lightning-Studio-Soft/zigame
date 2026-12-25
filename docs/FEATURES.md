@@ -321,12 +321,12 @@ Bloom, colour grading, dark corners, film grain, smooth edges and more, for the 
 - **Where:** Settings → Rendering has them for the whole game. A camera can have its own.
 - **Say:** “Give the night scenes a soft glow and colder colours.”
 
-### Explosions, fire, smoke and snow
+### Explosions, fire, smoke and magic
 
-Thousands of small things that burst, drift and fade: sparks, rain, leaves, dust. [Read more](RENDERING.md#particles)
+Blasts, flames, smoke, spells, portals, hits, falling leaves and snow. Each is one file with its flames, its light, its sound and its shake. Forty are ready, and a sentence makes another. *New in 1.1.* [Read more](EFFECTS.md#making-one)
 
-- **Where:** Ask for one. By hand: Add component, Effects, ParticleEmitter; its numbers are in the drawer.
-- **Say:** “Put smoke over the chimney, and sparks where the sword hits.”
+- **Where:** Ask for one, or type `/make_effect` and a sentence. By hand: Add component, Effects, Effect; write fire as its effect.
+- **Say:** “Put a campfire in the clearing, and sparks where the sword hits metal.”
 
 ### An effect, a sound and a move in one cue
 
@@ -794,7 +794,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; and 18 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; and 19 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

@@ -101,6 +101,8 @@ pub const platform_tools = @import("platform_tools.zig");
 pub const workflow = @import("workflow.zig");
 /// `game.tar`: the web build's copy of the game, in the single-file payload's layout.
 pub const web_archive = @import("web_archive.zig");
+/// The engine's pictures a browser game takes along for its effects.
+pub const web_pictures = @import("web_pictures.zig");
 /// `zigame build --web`: the page, the web game module and game.tar, zipped for itch.io.
 pub const web = @import("web.zig");
 
@@ -145,6 +147,7 @@ test {
     _ = @import("console_log_tests.zig");
     _ = @import("deb_tests.zig");
     _ = @import("web_archive_tests.zig");
+    _ = @import("web_pictures_tests.zig");
     _ = @import("web_tests.zig");
     _ = @import("web_wasm_tests.zig");
     // Native code in a bundle (D30 (9)).

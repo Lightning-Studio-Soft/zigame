@@ -638,6 +638,8 @@ pub const auto_approved_mutators = [_][]const u8{
     // A time line's file, and one in the running game (docs/STORY.md).
     "set_timeline",
     "play_timeline",
+    "make_effect",
+    "bake_effect",
     "make_body",
     "pose_bones",
     "borrow_clips",

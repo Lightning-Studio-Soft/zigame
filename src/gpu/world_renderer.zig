@@ -100,6 +100,7 @@ const crowd_draw_mod = @import("crowd_draw.zig");
 const particle_pipeline_mod = @import("particle_pipeline.zig");
 const small_particles_mod = @import("small_particles.zig");
 const gpu_particles_mod = @import("gpu_particles.zig");
+const world_effects = @import("world_effects.zig");
 const sprite_pipeline_mod = @import("sprite_pipeline.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
@@ -523,6 +524,8 @@ pub const WorldRenderer = struct {
     /// GPU-simulated emitters (docs/RENDERING.md → "Particles" → "GPU
     /// simulation"): their buffers, stepped by a compute pass each frame.
     gpu_particles: gpu_particles_mod.GpuParticles,
+    /// The effects that play (docs/EFFECTS.md → "How it runs").
+    effect_draw: world_effects.WorldEffects,
     /// Draws the last frame made by sorting particles across emitters (0 when
     /// every emitter kept its own run) — `crossSortedParticleDraws`.
     particle_cross_sorted_draws: u32 = 0,
@@ -1001,6 +1004,7 @@ pub const WorldRenderer = struct {
             .strip_buffer = strip_buffer,
             .strip_capacity = initial_strip_capacity,
             .gpu_particles = gpu_particles_mod.GpuParticles.init(allocator, device, queue),
+            .effect_draw = world_effects.WorldEffects.init(allocator, device, queue),
             .sprite_pipeline = sprite_pipeline,
             .sprite_instance_buffer = sprite_instance_buffer,
             .sprite_instance_capacity = initial_instance_capacity,
@@ -1062,6 +1066,7 @@ pub const WorldRenderer = struct {
         self.strip_vertices.deinit(self.allocator);
         wgpu.wgpuBufferRelease(self.strip_buffer);
         self.gpu_particles.deinit();
+        self.effect_draw.deinit();
         self.particle_pipeline.deinit();
         self.sprite_instances.deinit(self.allocator);
         self.sprite_draws.deinit(self.allocator);
@@ -1173,6 +1178,7 @@ pub const WorldRenderer = struct {
         self.assets.invalidate(path);
         // The HDRI an `Environment` is lit by is an asset too.
         self.environment_maps.invalidate(path);
+        self.effect_draw.pictures.fileChanged(path);
         // A custom material's shader and a LUT are read by this renderer
         // itself: a changed file is recompiled or reloaded on the next frame.
         var buffer: [asset_path.max_path_len]u8 = undefined;
@@ -1407,6 +1413,10 @@ pub const WorldRenderer = struct {
         self.builder.reset();
         _ = self.builder.setCamera(scene_camera);
         try self.collectLights(arena, world);
+        // Which effects this camera sees, and the lights they throw.
+        const finding_effects = self.work.begin(world_effects.WorldEffects.anyIn(world));
+        try self.effect_draw.begin(self, arena, world, camera, scene_camera);
+        self.work.end(.drawn_effects, finding_effects);
         _ = self.builder.setAmbient(0.18).setTime(time).setScreen(width_f, height_f);
         var data = (try self.builder.build(arena)) orelse return;
         data.uniforms.mip_bias = size.textureBias() + (if (age > 0) temporal_upscaler_mod.texture_bias else 0);
@@ -1633,8 +1643,9 @@ pub const WorldRenderer = struct {
         // with glass and no intermediate is drawn on one, then shown.
         const glass = self.sees_through and !self.capturing;
         const glass_format = self.pipeline.surface_format;
-        const glass_screen = glass and !hdr and !apart;
-        if (glass_screen) color_view = self.pipeline.layered.screenView(self.device, self.queue, glass_format, target.width, target.height);
+        // So does an effect that bends or tints it (docs/EFFECTS.md).
+        const on_screen = (glass or self.effect_draw.needsCopy()) and !hdr and !apart;
+        if (on_screen) color_view = self.pipeline.layered.screenView(self.device, self.queue, glass_format, target.width, target.height);
         // A crowd (or a baked model) no longer in the world gives its buffers back.
         self.crowd_draw.endFrame();
         // Particles are collected BEFORE any translucent draw: an emitter
@@ -1785,10 +1796,10 @@ pub const WorldRenderer = struct {
             self.pipeline.renderSeeThrough(picture_view, self.draws.items[0..self.opaque_count], hdr);
         }
 
-        // The translucent meshes, back to front, with every emitter that
-        // stands behind one of them drawn in its place among them
-        // (docs/RENDERING.md → "Transparency"). A scene with no pane behind
-        // an emitter draws them all, in one pass, before the sprites.
+        // The translucent meshes, back to front, with every emitter and every
+        // effect that stands behind one of them drawn in its place among them
+        // (docs/RENDERING.md → "Transparency"). A scene with no pane before
+        // one draws them all, in one pass, before the sprites.
         self.translucent_passes = 0;
         if (!one_pass) for (steps) |step| switch (step) {
             .meshes => |range| {
@@ -1796,6 +1807,11 @@ pub const WorldRenderer = struct {
                 self.translucent_passes += 1;
             },
             .particles => |range| self.renderParticles(picture_view, range, hdr, false),
+            .effects => |layer| {
+                const drawing = self.work.begin(true);
+                try self.effect_draw.draw(self, picture_view, hdr, layer, leaves_small);
+                self.work.end(.drawn_effects, drawing);
+            },
         };
         if (reflects.translucent) picture_view = self.reflectTranslucent(picture_view, post_params.?.ssr_max_roughness);
 
@@ -1840,6 +1856,11 @@ pub const WorldRenderer = struct {
         // every translucent mesh, which in most scenes is all of them.
         // The small ones go onto the whole picture (`leaves_small`).
         self.renderParticles(picture_view, translucent_plan.after_sprites, hdr, leaves_small);
+        // Effects, sorted among themselves (docs/EFFECTS.md → "How it runs"):
+        // those with no glass or water before them.
+        const drawing_effects = self.work.begin(world_effects.WorldEffects.anyIn(world));
+        try self.effect_draw.draw(self, picture_view, hdr, self.effect_draw.layers - 1, leaves_small);
+        self.work.end(.drawn_effects, drawing_effects);
         // Rain and snow, nearer than nearly all of that, unless this is a
         // picture that is still to be smoothed, rebuilt or made larger.
         if (shows_drops == .scene) world_downfall.show(self, picture_view, hdr);
@@ -1851,7 +1872,7 @@ pub const WorldRenderer = struct {
         // same target the HUD overlay and the screenshot path read next, so
         // both see the post-processed picture (docs/RENDERING.md →
         // "Post-processing").
-        if (glass_screen) self.pipeline.layered.showScreen(self.device, self.queue, target.view);
+        if (on_screen) self.pipeline.layered.showScreen(self.device, self.queue, target.view);
         // Where everything was on the last frame, for the effects and the
         // picture rebuilt over time (docs/RENDERING.md → "Motion vectors").
         var velocity_view: ?wgpu.WGPUTextureView = null;
@@ -1924,6 +1945,7 @@ pub const WorldRenderer = struct {
         };
         if (!hdr and apart) self.showSized(&sizing, target.view);
         if (!hdr and leaves_small) self.renderSmallParticles(target.view, false, translucent_plan.after_sprites, size, jitter);
+        if (!hdr) self.effect_draw.drawSmall(self, target.view, false, size, jitter);
         if (!hdr and shows_drops == .whole) world_downfall.show(self, target.view, false);
         if (post_params) |params| {
             // Screen-space effects first (SSAO), over the scene's HDR; the
@@ -1962,6 +1984,7 @@ pub const WorldRenderer = struct {
                 source = self.lightSized(&sizing);
             }
             if (leaves_small) self.renderSmallParticles(source, true, translucent_plan.after_sprites, size, jitter);
+            self.effect_draw.drawSmall(self, source, true, size, jitter);
             if (shows_drops == .whole) world_downfall.show(self, source, true);
             if (rebuilds and params.motion_blur > 0) {
                 if (self.shown_effects == null) self.shown_effects = post_effects_mod.PostEffects.init(self.device, self.queue);
@@ -2159,7 +2182,7 @@ pub const WorldRenderer = struct {
     /// Whether this frame draws anything that leaves neither a depth nor a motion
     /// vector: blended meshes, glass, particles, rain (`layer_change.zig`).
     fn drawsLayers(self: *const WorldRenderer) bool {
-        return self.draws.items.len > self.opaque_count or self.sees_through or self.particle_draws.items.len > 0 or world_downfall.falls(self);
+        return self.draws.items.len > self.opaque_count or self.sees_through or self.particle_draws.items.len > 0 or self.effect_draw.any() or world_downfall.falls(self);
     }
 
     /// Every path that appends an instance must append its previous model too,

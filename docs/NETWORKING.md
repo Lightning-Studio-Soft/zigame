@@ -429,7 +429,12 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   crowd lives outside the ECS, so the world's bytes alone left a taken-back frame's units
   walking on (until 2026-10-01). Restore syncs the crowds to the restored world first, then
   puts the rows back. The bytes grow with the units: a crowd of thousands rolls back, a swarm
-  of 250,000 is a lockstep game (docs/SCALE.md).
+  of 250,000 is a lockstep game (docs/SCALE.md);
+- **what plays** (`effects/rewind.zig`): of every effect its record (which, where, since when,
+  its settings), never a particle. So `zigame.effects.playing` and `count` answer in a frame
+  that runs again what they answered the first time, and what only a wrong guess had started is
+  gone. The eye and the ear are not taken back: what the frames start again goes on from what is
+  on the screen, and its sound is heard once (docs/EFFECTS.md → "Online").
 
 The mixer is not in it, and keeps what the last ticks did instead: a sound that a tick started before
 it was taken back goes on when the tick asks for it again, and stops when it does not. One that it
@@ -531,6 +536,10 @@ A component (category *Network*) that puts an entity into the shared state:
 scene has them, or as they were when the thing was told of, and hears of no change after that
 (`player:set("Script", { speed = 9 })`). Make such a change in an action ("Predicted actions"),
 which the player's own machine runs too, or keep the number in a component and name that.
+
+An entity's `Effect` is best sent as `Effect.playing` when it ends by itself: 45 bytes a hit for the ready
+`hit_stone`. The number of its starts goes along, so everybody sees and hears a hit that comes while the
+last one's mark is still there: docs/EFFECTS.md → "Online".
 
 Nothing is written per component: `replication.zig` builds a **layout** — one slot per
 field, lane or row field — from the registry's own `FieldDescriptor`s, and the descriptor
@@ -936,8 +945,8 @@ player}`; it returns `false` and a reason to refuse, and anything else is yes.
 spawned and what was destroyed, as it was before the action, bodies' motion and what pushed them,
 how a character stands or lies and what rocked it (docs/PHYSICS.md → "A character that falls"),
 gravity, the time scale, the mixer's levels, game variables, the script's `self`, its globals and
-the locals its functions share, timers, listeners, events not yet delivered, and the sounds it
-began. The reaction rows that answer what it said — `zigame.emit`, a variable it wrote — run in the
+the locals its functions share, timers, listeners, events not yet delivered, and the sounds and
+effects it began. The reaction rows that answer what it said — `zigame.emit`, a variable it wrote — run in the
 action, on every machine, and are a part of it; what they ask the program for (another scene or
 level, a save, another match, the end of the game) a prediction leaves to the host. Refused by the
 handler itself, the game is bit for bit as if nobody had asked, but for this: bodies it made or broke have
@@ -948,13 +957,14 @@ something has set it since. Whatever has the id of something the action made or 
 another thing, and is left alone.
 
 What stays: a save, a message and a change of scene that the handler itself asks for; a planet that was
-dug, a crowd's agents, a screen that was opened and a sound that was stopped, which no journal is
-kept of; when the host refuses it later, a push on a character it doesn't send (`Ragdoll` not in a
-`Replicated`'s fields); some of what the script itself holds when that is over 4,096 values (the log
-says so) or its memory is full; and what scripts did after it: one that listened (`zigame.on`) for an
-event of the action hears of it in the tick after, and the script of a thing it made runs from then
-on. A burst of particles or a shake of the camera goes its way too: it is for the eye. Ask for all of
-these when `action_confirmed` comes (`action_refused` brings the `reason`; both carry `name`, `number`, `slot`, `target` and `player`).
+dug, a crowd's agents, a screen that was opened, a sound or an effect that was stopped, which no
+journal is kept of; when the host refuses it later, a push on a character it doesn't send (`Ragdoll`
+not in a `Replicated`'s fields); some of what the script itself holds when that is over 4,096 values
+(the log says so) or its memory is full; and what scripts did after it: one that listened
+(`zigame.on`) for an event of the action hears of it in the tick after, and the script of a thing it
+made runs from then on. A burst of particles or a shake of the camera goes its way too: it is for the
+eye. Ask for all of these when `action_confirmed` comes (`action_refused` brings the `reason`; both
+carry `name`, `number`, `slot`, `target` and `player`).
 
 A script that holds much pays for it with each of its actions, for what it holds is written down first:
 4 µs on the client that asks when that is 30 values, 0.1 ms for 1,000 and 0.2 ms for 4,000, and half of
@@ -1061,10 +1071,11 @@ with what seed, and every machine makes the rest itself. `cues/<name>.cue.json` 
 is made of (every field: docs/PROJECT_FORMAT.md → "Cues"):
 
 ```json
-{ "effect": "prefabs/sparks.json", "life": 0.5,
-  "sound": "assets/hit.wav", "pitch_spread": 0.1,
+{ "effect": "hit_metal", "sound": "assets/hit.wav", "pitch_spread": 0.1,
   "animation": "Flinch", "layer": "Upper" }
 ```
+
+Its `effect` is an effect by its name (docs/EFFECTS.md) or a prefab (`prefabs/sparks.json`).
 
 | to play one | |
 | --- | --- |
@@ -1072,11 +1083,11 @@ is made of (every field: docs/PROJECT_FORMAT.md → "Cues"):
 | a reaction row | `{"on":"hit","do":"cue","target":"hit"}` — about this entity, or `"value":"other"` |
 | the agent | the `play_cue` tool, in the running game |
 
-The name is a cue's, or the path of a sound or a prefab for one that is only that. A cue changes
-nothing a rule reads: of the prefab only what is seen and heard is kept (no body, no script, no
-rule, no camera), it is gone after `life` seconds, an effect has 64 entities at most, and all of
-them together 256. Whoever wants to know that one was played listens: `zigame.on("cue", function(cue) … end)`
-has its name, place and seed.
+The name is a cue's, or the path of a sound, a prefab or an effect file for one that is only that. A
+cue changes nothing a rule reads: of a prefab only what is seen and heard is kept (no body, no script,
+no rule, no camera), it is gone after `life` seconds (an effect by its name that ends by itself plays to
+its end), one has 64 entities at most, and all of them together 256. Whoever wants to know that one was
+played listens: `zigame.on("cue", function(cue) … end)` has its name, place and seed.
 
 | where | what a cue does |
 | --- | --- |
@@ -1099,9 +1110,9 @@ has its name, place and seed.
   same inputs, so every machine plays every cue, one `to` somebody else as well. What only one
   player should see or hear there, that player's machine asks for: `if zigame.net.local_slot() == 3
   then …`, in what changes no rule.
-- **The dice.** A particle's seed and a sound's pitch follow from the cue's seed, and the seed from
-  the tick, the name and the entity (or from the action), so every screen shows the same burst
-  and only a seed the script chose itself is sent.
+- **The dice.** The seed of an effect and of a particle and the pitch of a sound follow from the cue's
+  seed, and that from the tick, the name and the entity (or from the action), so every screen shows the
+  same burst and only a seed the script chose itself is sent.
 - **A refused action takes its cues back**: the effect goes, the sound stops, and what the host
   refused is sent to nobody.
 - **A cue is a moment.** One that began before a player joined is not shown to them; what lasts (a

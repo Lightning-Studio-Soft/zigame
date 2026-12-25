@@ -1,0 +1,138 @@
+{
+  "about": "A nova: a ring of force bursts outwards along the ground, throws up dust and bends the air.",
+  "length": 0.5,
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the force.",
+      "color": "#50c8ff",
+      "drives": ["wave.color", "echo.color", "streaks.color", "flash.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much it throws up and shakes.",
+      "number": 1,
+      "most": 4,
+      "drives": ["streaks.burst", "dust.burst", "shake.strength", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "dust",
+      "burst": 30,
+      "life": [0.9, 1.7],
+      "offset": [0, 0.3, 0],
+      "shape": { "kind": "ring", "radius": 0.8 },
+      "speed": [8, 11],
+      "outward": 1,
+      "drag": 2.8,
+      "sprite": "smoke",
+      "size": [0.9, 1.5],
+      "size_over_life": [0.5, 1.5],
+      "turn": [0, 360],
+      "spin": [-30, 30],
+      "color": ["#b0a89c70", "#b0a89c60", "#b0a89c00"],
+      "lit": 1,
+      "soft": 0.4
+    },
+    {
+      "name": "bend",
+      "burst": 1,
+      "life": 0.55,
+      "offset": [0, 0.12, 0],
+      "sprite": "wave",
+      "facing": "up",
+      "size": 10,
+      "size_over_life": [0.08, 0.75, 1],
+      "color": ["#ffffff", "#ffffff00"],
+      "distort": 1
+    },
+    {
+      "name": "wave",
+      "burst": 1,
+      "life": 0.55,
+      "offset": [0, 0.1, 0],
+      "sprite": "wave",
+      "facing": "up",
+      "size": 10,
+      "size_over_life": [0.08, 0.75, 1],
+      "color": ["#d8f4ff", "#50c8ffc0", "#50c8ff00"],
+      "glow": 3.2,
+      "blend": "additive"
+    },
+    {
+      "name": "echo",
+      "at": 0.1,
+      "burst": 1,
+      "life": 0.5,
+      "offset": [0, 0.08, 0],
+      "sprite": "ring",
+      "facing": "up",
+      "size": 7,
+      "size_over_life": [0.1, 0.8, 1],
+      "color": ["#a8e4ff90", "#50c8ff00"],
+      "glow": 2,
+      "blend": "additive"
+    },
+    {
+      "name": "streaks",
+      "burst": 70,
+      "life": [0.35, 0.8],
+      "offset": [0, 0.25, 0],
+      "shape": { "kind": "ring" },
+      "speed": [8, 15],
+      "outward": 0.92,
+      "gravity": 0.3,
+      "drag": 3,
+      "sprite": "spark",
+      "size": [0.05, 0.09],
+      "stretch": 0.05,
+      "color": ["#ffffff", "#8cdcff", "#50c8ff00"],
+      "glow": 8,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "burst": 1,
+      "life": 0.16,
+      "offset": [0, 0.5, 0],
+      "sprite": "flare",
+      "size": 4.5,
+      "size_over_life": [0.5, 1],
+      "turn": [0, 360],
+      "color": ["#f0fbff", "#50c8ff00"],
+      "glow": 8,
+      "blend": "additive",
+      "nearer": 0.6
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 0.7,
+      "offset": [0, 1, 0],
+      "color": "#78d4ff",
+      "strength": 24,
+      "strength_over_time": [1, 0.4, 0],
+      "range": 11
+    }
+  ],
+  "sounds": [
+    {
+      "name": "boom",
+      "clip": "made:explosion",
+      "volume": 0.7,
+      "pitch": [1.2, 1.35],
+      "reach": 50
+    }
+  ],
+  "shakes": [
+    {
+      "name": "shake",
+      "lasts": 0.4,
+      "strength": 0.16,
+      "reach": 18
+    }
+  ]
+}

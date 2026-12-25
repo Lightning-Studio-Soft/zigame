@@ -440,6 +440,7 @@ test "what runs inside a system's slice is timed for itself, and only where ther
     _ = try fixture.spawn("Flag", "{\"Transform\":{},\"Cloth\":{\"cols\":4,\"rows\":4}}");
     _ = try fixture.spawn("Score", "{\"Transform\":{},\"Label\":{\"text\":\"0\"}}");
     _ = try fixture.spawn("Guard", "{\"Transform\":{},\"NavAgent\":{\"points\":[{\"position\":[4,0,4]}]}}");
+    _ = try fixture.spawn("Hearth", "{\"Transform\":{},\"Effect\":{\"effect\":\"fire\"}}");
     try session.ops().setPlayState(.playing);
     try session.ops().step(3);
     var timed: std.EnumSet(harness.parts.Kind) = .empty;
@@ -448,7 +449,7 @@ test "what runs inside a system's slice is timed for itself, and only where ther
         timed.insert(part.kind);
         try testing.expect(session.parts.ms(part) >= 1);
     }
-    try testing.expectEqual(std.EnumSet(harness.parts.Kind).initMany(&.{ .fights, .movers, .navigation, .spinners, .cloth, .texts }), timed);
+    try testing.expectEqual(std.EnumSet(harness.parts.Kind).initMany(&.{ .fights, .movers, .navigation, .effects, .spinners, .cloth, .texts }), timed);
 
     // The report has the fights by their name, with whose they are.
     const answer = try session.ops().perfReport(allocator, .{ .only_look = true });
@@ -459,4 +460,25 @@ test "what runs inside a system's slice is timed for itself, and only where ther
     } else return error.NoFights;
     try expectSays(fights.what, "The fights take ");
     try expectSays(fights.what, " ms a frame: 1 FightStage, all of Ring.");
+}
+
+test "the effects that play are told by their files" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    fixture.card.look_ns = std.time.ns_per_ms;
+    fixture.card.session = session;
+    for ([_][]const u8{ "Hearth", "Torch" }) |name| _ = try fixture.spawn(name, "{\"Transform\":{},\"Effect\":{\"effect\":\"fire\"}}");
+    _ = try fixture.spawn("Chimney", "{\"Transform\":{},\"Effect\":{\"effect\":\"smoke\"}}");
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(3);
+    const answer = try session.ops().perfReport(allocator, .{ .only_look = true });
+    defer answer.deinit();
+    errdefer say("effects", &answer.report);
+    const effects = for (answer.report.findings) |*finding| {
+        if (finding.kind == .effect_file) break finding;
+    } else return error.NoEffects;
+    try expectSays(effects.what, "The effects take ");
+    try expectSays(effects.what, " ms a frame: 3 effects, the most of fire (2).");
+    try expectSays(effects.next, "Play fewer of fire at once");
 }

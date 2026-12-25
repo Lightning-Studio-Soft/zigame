@@ -1,0 +1,123 @@
+{
+  "about": "A meteor: one burning rock falls out of the sky with fire and smoke behind it, and explodes where the effect is.",
+  "length": 0.1,
+  "far": 250,
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of its fire, and of the fire of its explosion.",
+      "color": "#ff7a1a",
+      "drives": ["heart.color", "rock.color", "flames.heat", "sparks.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How hard it strikes: what the explosion throws about, and how the camera shakes.",
+      "number": 1,
+      "most": 4
+    }
+  ],
+  "emitters": [
+    {
+      "name": "smoke",
+      "parent": { "emitter": "rock", "on": "alive", "rate": 40 },
+      "life": [1.4, 2.4],
+      "speed": [0.1, 0.6],
+      "spread": 180,
+      "inherit": 0.05,
+      "gravity": -0.03,
+      "drift": 0.3,
+      "sprite": "smoke",
+      "size": [1, 1.6],
+      "size_over_life": [0.5, 1.9],
+      "turn": [0, 360],
+      "spin": [-30, 30],
+      "color": ["#4a444000", "#4a4440a0", "#5a544c60", "#5a544c00"],
+      "lit": 1,
+      "soft": 0.4
+    },
+    {
+      "name": "rock",
+      "burst": 1,
+      "plays": { "effect": "explosion", "size": 1.7 },
+      "life": 1.5,
+      "offset": [-6, 15, -4],
+      "direction": [6, -15, 4],
+      "speed": 20,
+      "collide": "ground",
+      "on_hit": "die",
+      "draw": "mesh",
+      "size": 1.1,
+      "size_over_life": [0, 1, 1, 1, 1, 1, 1, 1],
+      "turn": [0, 360],
+      "spin": [-300, 300],
+      "color": "#5a2410",
+      "glow": 5,
+      "mesh": "sphere"
+    },
+    {
+      "name": "flames",
+      "parent": { "emitter": "rock", "on": "alive", "rate": 90 },
+      "life": [0.3, 0.6],
+      "shape": { "kind": "sphere", "radius": 0.2 },
+      "speed": [0.4, 1.6],
+      "spread": 180,
+      "inherit": 0.3,
+      "sprite": "blast",
+      "size": [1.5, 2.1],
+      "size_over_life": [1, 0.9, 0.4],
+      "turn": [0, 360],
+      "spin": [-60, 60],
+      "color": "#000000",
+      "heat": ["#20040000", "#b02002", "#ff5a0a", "#ffa830", "#ffe0a0"],
+      "heat_over_life": [1, 0.9, 0.5, 0],
+      "glow": 4,
+      "blend": "additive"
+    },
+    {
+      "name": "sparks",
+      "parent": { "emitter": "rock", "on": "alive", "rate": 70 },
+      "life": [0.4, 1.1],
+      "shape": { "kind": "sphere", "radius": 0.4 },
+      "speed": [1, 4],
+      "spread": 180,
+      "inherit": 0.2,
+      "gravity": 0.5,
+      "drag": 1,
+      "drift": 0.3,
+      "sprite": "glow",
+      "size": [0.05, 0.1],
+      "stretch": 0.03,
+      "color": ["#ffe0a0", "#ff8020", "#d0300000"],
+      "glow": 10,
+      "blend": "additive"
+    },
+    {
+      "name": "heart",
+      "burst": 1,
+      "life": 1.5,
+      "offset": [-6, 15, -4],
+      "direction": [6, -15, 4],
+      "speed": 20,
+      "collide": "ground",
+      "on_hit": "die",
+      "sprite": "glow",
+      "size": 3,
+      "size_over_life": [0, 1, 1, 1, 1, 1, 1, 1],
+      "color": "#ff9a40c0",
+      "glow": 4,
+      "blend": "additive",
+      "nearer": 0.6,
+      "light": { "strength": 26, "range": 18, "one_in": 1 }
+    }
+  ],
+  "sounds": [
+    {
+      "name": "rumble",
+      "clip": "made:explosion",
+      "volume": 0.3,
+      "pitch": [0.4, 0.5],
+      "reach": 120
+    }
+  ]
+}

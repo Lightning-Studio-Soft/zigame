@@ -1,0 +1,169 @@
+{
+  "about": "A fuel tank goes up: one great ball of fire that flows, rolls into itself and chokes in black smoke.",
+  "length": 4.5,
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the fire, the sparks and the light.",
+      "color": "#ff7a1a",
+      "drives": ["ball.flame", "far_ball.heat", "sparks.color", "light.color", "flash.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How many sparks fly, how bright it is and how hard the camera shakes.",
+      "number": 1,
+      "most": 4,
+      "drives": ["sparks.burst", "light.strength", "shake.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "far_ball",
+      "burst": 5,
+      "life": [2.9, 3.5],
+      "offset": [0, 1.2, 0],
+      "shape": { "kind": "sphere", "radius": 0.6 },
+      "speed": [0.8, 2],
+      "outward": 1,
+      "gravity": -0.08,
+      "drag": 2,
+      "drift": 0.1,
+      "sprite": "blast",
+      "size": [3.9, 5],
+      "size_over_life": [0.8, 1.05, 1.25],
+      "turn": [0, 360],
+      "spin": [-10, 10],
+      "color": "#4a4744",
+      "heat": ["#14030000", "#801a02", "#e44a08", "#ff952a", "#ffdc90"],
+      "heat_over_life": [0.85, 0.85, 0.05, 0, 0, 0],
+      "glow": 1.7,
+      "lit": 1,
+      "soft": 0.2
+    },
+    {
+      "name": "ring",
+      "burst": 1,
+      "life": 0.45,
+      "offset": [0, 0.08, 0],
+      "sprite": "wave",
+      "facing": "up",
+      "size": 13,
+      "size_over_life": [0.05, 0.75, 1],
+      "color": ["#d8c8b070", "#d8c8b000"],
+      "glow": 0.8,
+      "distort": 0.5
+    },
+    {
+      "name": "sparks",
+      "burst": 70,
+      "life": [0.6, 1.5],
+      "offset": [0, 0.8, 0],
+      "shape": { "kind": "sphere", "radius": 0.3 },
+      "speed": [6, 16],
+      "spread": 90,
+      "gravity": 0.8,
+      "drag": 1.6,
+      "drift": 0.15,
+      "collide": "ground",
+      "sprite": "spark",
+      "size": [0.05, 0.09],
+      "stretch": 0.05,
+      "color": ["#fff0c0", "#ffa03c", "#e0320000"],
+      "glow": 14,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "burst": 1,
+      "life": 0.12,
+      "offset": [0, 1.1, 0],
+      "sprite": "flare",
+      "size": 9,
+      "size_over_life": [0.7, 1],
+      "turn": [0, 360],
+      "color": ["#fff2d8", "#ffb45000"],
+      "glow": 12,
+      "blend": "additive",
+      "nearer": 1
+    }
+  ],
+  "fluids": [
+    {
+      "name": "ball",
+      "size": [6, 6.4, 6],
+      "cells": 112,
+      "pours": [
+        {
+          "lasts": 0.08,
+          "place": [0, 1, 0],
+          "radius": 0.62,
+          "fuel": 40,
+          "outward": 6,
+          "ragged": 0.8,
+          "rags": 0.26
+        },
+        {
+          "lasts": 0.12,
+          "place": [0, 1, 0],
+          "radius": 0.8,
+          "smoke": 22,
+          "outward": 6,
+          "ragged": 1.1,
+          "rags": 0.17
+        }
+      ],
+      "lift": 7,
+      "burning": 2.2,
+      "burn_heat": 1.8,
+      "burn_smoke": 2.4,
+      "burn_room": 0.8,
+      "cooling": 5,
+      "fading": 0.5,
+      "swirl": 12,
+      "stir": 16,
+      "drift": 0.5,
+      "color": "#4a4744",
+      "thick": 8,
+      "flame": ["#140300", "#801a02", "#e44a08", "#ff952a", "#ffcf74"],
+      "instead": "far_ball"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 1.4,
+      "offset": [0, 1.8, 0],
+      "color": ["#ffe0b0", "#ff7a28", "#ff5010"],
+      "strength": 60,
+      "strength_over_time": [1, 0.55, 0.25, 0],
+      "range": 18
+    }
+  ],
+  "decals": [
+    {
+      "name": "scorch",
+      "stays": 14,
+      "fade_out": 4,
+      "size": [4.4, 5.2],
+      "color": "#0c0a08e0"
+    }
+  ],
+  "sounds": [
+    {
+      "name": "boom",
+      "clip": "made:explosion",
+      "volume": [0.9, 1],
+      "pitch": [0.7, 0.85],
+      "reach": 110
+    }
+  ],
+  "shakes": [
+    {
+      "name": "shake",
+      "lasts": 0.8,
+      "strength": 0.4,
+      "reach": 36
+    }
+  ]
+}

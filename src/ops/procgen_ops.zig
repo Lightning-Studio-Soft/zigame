@@ -310,13 +310,21 @@ fn followOrigin(session: *Session, cells: floating_origin.Cells, cell: f32) void
     // The gusts stay where they are over the land.
     weather_rules.shiftOrigin(&session.world, floating_origin.shifted(0, cells[0], cell), floating_origin.shifted(0, cells[2], cell));
     cue_ops.shiftOrigin(session, cells, cell);
+    // A save has where they were counted from: a rollback puts them back itself.
+    session.effects.shiftOrigin(offsetOf(cells, cell));
     shiftUnsaved(session, cells, cell);
+}
+
+/// How far everything moved, in metres.
+fn offsetOf(cells: floating_origin.Cells, cell: f32) [3]f32 {
+    var offset: [3]f32 = undefined;
+    for (&offset, cells) |*moved, count| moved.* = floating_origin.shifted(0, count, cell);
+    return offset;
 }
 
 /// Of that, what a rollback's save does not have (`originWentBack`).
 fn shiftUnsaved(session: *Session, cells: floating_origin.Cells, cell: f32) void {
-    var offset: [3]f32 = undefined;
-    for (&offset, cells) |*moved, count| moved.* = floating_origin.shifted(0, count, cell);
+    const offset = offsetOf(cells, cell);
     if (session.cloths.instances.count() > 0) session.cloths.shiftOrigin(offset);
     if (session.audio) |sound| sound.shiftOrigin(math.vec3(offset[0], offset[1], offset[2]));
     // The host's focus (the camera it last drew from) moved with the world,

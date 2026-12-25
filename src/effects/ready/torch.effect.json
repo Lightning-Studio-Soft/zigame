@@ -1,0 +1,100 @@
+{
+  "about": "The flame of a torch or a candle: one small, restless flame and the light it throws.",
+  "length": 4,
+  "loop": true,
+  "warm": 2,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the flame and its light.",
+      "color": "#ff8a2a",
+      "drives": ["flame.heat", "sparks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How bright it burns.",
+      "number": 1,
+      "most": 4,
+      "drives": ["flame.glow", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "smoke",
+      "rate": 2.5,
+      "life": [1.2, 1.8],
+      "offset": [0, 0.5, 0],
+      "speed": [0.5, 0.8],
+      "spread": 6,
+      "drift": 0.3,
+      "forces": [
+        { "strength": 0.6, "scale": 0.8 }
+      ],
+      "sprite": "smoke",
+      "size": [0.25, 0.4],
+      "size_over_life": [0.5, 1.6],
+      "turn": [0, 360],
+      "color": ["#5a544c00", "#5a544c48", "#5a544c00"],
+      "lit": 1
+    },
+    {
+      "name": "flame",
+      "rate": 3,
+      "life": [1.1, 1.6],
+      "offset": [0, 0.24, 0],
+      "shape": { "radius": 0.02 },
+      "inherit": 0.6,
+      "space": "effect",
+      "drift": 0.8,
+      "sprite": "fire",
+      "sheet": { "columns": 8, "rows": 8, "play": "loop", "fps": 36 },
+      "size": [0.54, 0.66],
+      "size_over_life": [0.9, 1, 0.95],
+      "aspect": 0.5,
+      "color": ["#33302e00", "#33302e60", "#33302e60", "#33302e00"],
+      "heat": ["#20040000", "#9a1a02", "#f8540a", "#ff9c2c", "#ffd488"],
+      "heat_over_life": [0, 1, 1, 0],
+      "glow": 3.2,
+      "soft": 0.06
+    },
+    {
+      "name": "sparks",
+      "rate": 3,
+      "life": [0.5, 1.1],
+      "offset": [0, 0.2, 0],
+      "shape": { "kind": "sphere", "radius": 0.04 },
+      "speed": [0.5, 1.2],
+      "spread": 20,
+      "drag": 0.6,
+      "drift": 0.4,
+      "forces": [
+        { "strength": 4, "scale": 0.3, "speed": 1 }
+      ],
+      "sprite": "glow",
+      "size": [0.012, 0.025],
+      "color": ["#ffd28c", "#ff781e", "#c81e0000"],
+      "glow": 8,
+      "blend": "additive"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "offset": [0, 0.3, 0],
+      "color": "#ff9a46",
+      "strength": 3,
+      "range": 7,
+      "flicker": 0.25,
+      "flicker_speed": 7
+    }
+  ],
+  "sounds": [
+    {
+      "name": "crackle",
+      "clip": "made:crackle",
+      "volume": 0.25,
+      "reach": 8,
+      "loop": true
+    }
+  ]
+}

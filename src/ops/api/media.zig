@@ -188,7 +188,7 @@ pub const PlaySoundRequest = struct {
 /// A cue played in the running game (docs/NETWORKING.md → "Cues"), as a
 /// script's `zigame.cue` plays one.
 pub const PlayCueRequest = struct {
-    /// `hit` for `cues/hit.cue.json`, or the path of a sound or a prefab.
+    /// `hit` for `cues/hit.cue.json`, or the path of a sound, a prefab or an effect file.
     name: []const u8,
     /// Whom it is about: it is played there, and its clip is theirs.
     entity: ?Entity = null,

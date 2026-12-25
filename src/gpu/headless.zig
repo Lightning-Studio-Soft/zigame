@@ -28,6 +28,7 @@ const ColorTarget = world_renderer.ColorTarget;
 const adapter_class = @import("adapter_class.zig");
 const log = @import("../util/log.zig").scoped(.headless);
 const gpu_errors = @import("gpu_errors.zig");
+const effects_bake = @import("effects_bake.zig");
 const submit = @import("submit.zig");
 
 /// Bytes-per-row alignment wgpu requires for texture→buffer copies.
@@ -744,7 +745,13 @@ pub const SessionRenderer = struct {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory, .compileNs = compileNs };
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .bakeFlow = bakeFlow, .describeFrame = describeFrame, .describeMemory = describeMemory, .compileNs = compileNs };
+
+    /// `zigame effect <project> bake` (docs/EFFECTS.md → "Baking a sheet").
+    fn bakeFlow(ctx: *anyopaque, allocator: std.mem.Allocator, flow: *const effects_bake.Flow, how: *const effects_bake.How) anyerror!effects_bake.Sheet {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        return effects_bake.bake(allocator, self.world.device, self.world.queue, self.device.instance, flow, how);
+    }
 
     /// What a play test's clock leaves out (`harness/test_runner.zig`).
     fn compileNs(_: *anyopaque) u64 {

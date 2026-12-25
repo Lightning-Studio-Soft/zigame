@@ -264,3 +264,52 @@ test "what an action says is taken back with its sounds when the refusal comes" 
     try expectEqual(@as(usize, 1), lines.slice().len);
     try std.testing.expectEqualStrings("[rain]", lines.slice()[0].text());
 }
+
+test "the effects an action's script starts go with it, at once or when the refusal comes, and no other does" {
+    const caster =
+        \\function on_start(self)
+        \\  for name, answer in pairs({ cast = true, cast_no = false }) do
+        \\    zigame.net.on_action(name, function()
+        \\      zigame.effects.play("fire", { 0, 1, 0 })
+        \\      zigame.effects.play("smoke", { 1, 1, 0 })
+        \\      return answer, "no"
+        \\    end)
+        \\  end
+        \\end
+    ;
+    var made = try test_project.createWith(.{ .players = 1, .dropper = false, .files = &.{.{ "scripts/player.lua", caster }} });
+    defer made.deinit();
+    const session = try Session.open(allocator, std.testing.io, made.root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(5);
+    const effects = &session.effects;
+    const before = effects.play(&.{ .name = "torch" }).?;
+    const starts = effects.starts;
+
+    // It says no itself: nobody can tell that it ran.
+    {
+        var undo = action_undo.Undo.init(allocator);
+        defer undo.deinit(session);
+        const action = actions.Action{ .name = actions.Name.of("cast_no"), .slot = 1, .number = 1, .tick = 5 };
+        try expect(action_ops.attempt(session, &action, .{ .predicted = true }, &undo).? == .refused);
+        try expectEqual(@as(u32, 1), effects.count());
+        try expectEqual(@as(usize, 1), effects.instances.items.len);
+        try expectEqual(starts, effects.starts);
+    }
+    // The host says no half a second later.
+    var undo = action_undo.Undo.init(allocator);
+    defer undo.deinit(session);
+    const action = actions.Action{ .name = actions.Name.of("cast"), .slot = 1, .number = 2, .tick = 5 };
+    try expect(action_ops.attempt(session, &action, .{ .predicted = true }, &undo).? == .done);
+    undo.keep(session);
+    try expect(!undo.isEmpty());
+    try expectEqual(@as(u32, 3), effects.count());
+    try session.ops().step(20);
+    const since = effects.play(&.{ .name = "torch" }).?;
+    try session.ops().step(10);
+    undo.takeBackLater(session, null);
+    try expectEqual(@as(u32, 2), effects.count());
+    try expect(effects.playing(before) and effects.playing(since));
+}

@@ -46,13 +46,16 @@ test "a wrong cue file says which key is wrong" {
     try expect(std.mem.indexOf(u8, diag.message(), "life") != null);
 }
 
-test "an effect is a prefab of the project's or of a package's, and no file elsewhere" {
-    for ([_][]const u8{ "prefabs/sparks.json", "prefabs/fx/sparks.json", "packages/fx/prefabs/burst.json" }) |path| try expect(cue_file.isEffect(path));
+test "an effect is a prefab of the project's or of a package's, or an effect by its name, and no file elsewhere" {
+    for ([_][]const u8{ "prefabs/sparks.json", "prefabs/fx/sparks.json", "packages/fx/prefabs/burst.json" }) |path| try expectEqual(cue_file.Look.prefab, cue_file.lookOf(path));
+    for ([_][]const u8{ "explosion", "boss/slam", "effects/slam.effect.json" }) |name| try expectEqual(cue_file.Look.effect, cue_file.lookOf(name));
     for ([_][]const u8{
         "",                                   "prefabs/sparks.glb",       "assets/prefabs/sparks.json",
         "packages/prefabs/sparks.json",       "packages/fx/a.json",       "prefabs/../sparks.json",
-        "packages/fx/prefabs/../../old.json", "/tmp/prefabs/sparks.json",
-    }) |path| try expect(!cue_file.isEffect(path));
+        "packages/fx/prefabs/../../old.json", "/tmp/prefabs/sparks.json", "effects/slam.json",
+        "effects/../slam.effect.json",        "/tmp/slam.effect.json",    "assets\\slam",
+        &@as([96]u8, @splat('x')),
+    }) |path| try expectEqual(cue_file.Look.neither, cue_file.lookOf(path));
 }
 
 test "a name is a cue's, a sound's or a prefab's" {
@@ -60,6 +63,7 @@ test "a name is a cue's, a sound's or a prefab's" {
     try expectEqual(cue_file.Kind.file, cue_file.kindOf("cues/hit.cue.json"));
     try expectEqual(cue_file.Kind.sound, cue_file.kindOf("assets/hit.WAV"));
     try expectEqual(cue_file.Kind.prefab, cue_file.kindOf("prefabs/sparks.json"));
+    try expectEqual(cue_file.Kind.prefab, cue_file.kindOf("effects/slam.effect.json"));
     var buffer: cue_file.PathBuffer = undefined;
     try expectEqualStrings("cues/hit.cue.json", cue_file.pathOf(&buffer, "hit").?);
     try expectEqualStrings("cues/big/boom.cue.json", cue_file.pathOf(&buffer, "big/boom").?);

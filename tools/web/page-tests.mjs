@@ -503,6 +503,9 @@ await test("serve.mjs: a path stays under its root, .git is not served, a bad UR
     assert.equal(await get("/game/project.json"), 200);
     assert.equal(await get("/game/..%2fmygame-private%2fsecret.txt"), 404);
     assert.equal(await get("/game/.git/config"), 404);
+    // The engine's moving pictures, which its browser build leaves to the game; nothing else from there.
+    assert.equal(await get("/game/assets/.zigame/smoke.six.jpg"), 200);
+    assert.equal(await get("/game/assets/.zigame/agent.json"), 404);
     assert.equal(await get("/%"), 400);
     assert.equal(await get("/game/project.json"), 200); // still up after the bad URL
     assert.equal(await get("/game/project.json", "evil.example:80"), 403);

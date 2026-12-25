@@ -1,0 +1,93 @@
+{
+  "about": "Stone or concrete that is hit: chips fly off, a puff of grey dust hangs in the air and a crack stays.",
+  "length": 0.2,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the stone.",
+      "color": "#a8a298",
+      "drives": ["dust.color", "jet.color", "chips.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much breaks off.",
+      "number": 1,
+      "most": 4,
+      "drives": ["chips.burst", "dust.burst", "jet.burst"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "dust",
+      "burst": 7,
+      "life": [0.8, 1.5],
+      "shape": { "kind": "sphere", "radius": 0.08 },
+      "speed": [0.7, 2],
+      "spread": 65,
+      "gravity": 0.03,
+      "drag": 2.6,
+      "drift": 0.4,
+      "sprite": "smoke",
+      "size": [0.55, 0.95],
+      "size_over_life": [0.5, 1.4],
+      "turn": [0, 360],
+      "spin": [-30, 30],
+      "color": ["#a8a298d0", "#a8a29890", "#a8a29800"],
+      "lit": 1,
+      "soft": 0.2
+    },
+    {
+      "name": "jet",
+      "burst": 9,
+      "life": [0.25, 0.5],
+      "speed": [3, 6.5],
+      "spread": 26,
+      "drag": 6,
+      "sprite": "dust",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.2, 0.36],
+      "size_over_life": [0.6, 1.6],
+      "stretch": 0.03,
+      "color": ["#a8a298e0", "#a8a29800"],
+      "lit": 1
+    },
+    {
+      "name": "chips",
+      "burst": [12, 18],
+      "life": [0.8, 1.6],
+      "shape": { "kind": "sphere", "radius": 0.05 },
+      "speed": [2, 6],
+      "spread": 58,
+      "gravity": 1,
+      "collide": "ground",
+      "draw": "mesh",
+      "size": [0.025, 0.08],
+      "size_over_life": [1, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-900, 900],
+      "color": "#a8a298",
+      "vary": 0.4,
+      "mesh": "cube"
+    }
+  ],
+  "decals": [
+    {
+      "name": "crack",
+      "stays": 12,
+      "fade_out": 3,
+      "sprite": "crack",
+      "size": [0.5, 0.75],
+      "depth": 0.25,
+      "color": "#0c0a08d8"
+    }
+  ],
+  "sounds": [
+    {
+      "name": "crunch",
+      "clip": "made:hit",
+      "volume": 0.8,
+      "pitch": [0.7, 0.85],
+      "reach": 35
+    }
+  ]
+}

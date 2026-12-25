@@ -18,6 +18,8 @@ const Settings = @import("../project/rendering_settings.zig").Settings;
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
 const Transform = @import("../math/transform.zig").Transform;
+const effects = @import("../effects/system.zig");
+const effect_format = @import("../effects/format.zig");
 
 const parts = @import("../harness/parts.zig");
 const bench = @import("../harness/bench.zig");
@@ -349,6 +351,45 @@ test "what grows on a ground is a row, though none of it is an entity" {
     // It stands on ground that has a row: the barrel is not told it either.
     try testing.expectEqual(crate_triangles, (try find(&picture, "Barrel")).triangles);
     try testing.expectEqual(rig.renderer.frameStats().triangles, trianglesIn(&picture));
+}
+
+test "what effects throw is one row, solid and clear, and casts under that name" {
+    var rig: Rig = try .init(.{ 0, 3, 12 }, .{ 0, 1, 0 });
+    defer rig.deinit();
+    try rig.sun();
+    // Nothing is there that casts: nobody is told to cast the most.
+    try testing.expectEqual(null, (try rig.look()).caster);
+
+    var system: effects.System = .init(allocator, "");
+    defer system.deinit();
+    var why: effect_format.Diag = .{};
+    errdefer std.debug.print("{s}\n", .{why.message()});
+    _ = try system.library.put("shards",
+        \\{"length": 4, "emitters": [
+        \\  {"name": "solid", "burst": 24, "life": 4, "draw": "mesh", "mesh": "sphere", "size": 0.5, "shape": {"kind": "sphere", "radius": 2}, "offset": [0, 1, 0], "speed": 0},
+        \\  {"name": "clear", "burst": 12, "life": 4, "draw": "mesh", "mesh": "sphere", "size": 0.5, "shape": {"kind": "sphere", "radius": 2}, "offset": [0, 1, 0], "speed": 0, "color": "#ffffff80"}]}
+    , &why);
+    rig.world.effects = &system;
+    _ = system.play(&.{ .name = "shards" }) orelse return error.NothingPlays;
+    for (0..4) |_| {
+        system.tick(&.{}, 1.0 / 60.0);
+        system.enter(system.frame + 1, false);
+    }
+    const alone = try rig.look();
+    const shards = try find(&alone, "what effects throw");
+    try testing.expectEqual(report.Sort.thrown, shards.sort);
+    try testing.expectEqual(null, shards.who.entity);
+    // All there is, and none of it grows anywhere.
+    try testing.expectEqual(1, alone.drawn.len);
+    try testing.expectEqual(rig.renderer.frameStats().triangles, shards.triangles);
+    try testing.expectEqualStrings("what effects throw", alone.caster.?.name);
+    // The clear ones, a third of them, cast nothing.
+    try testing.expect(alone.casting_triangles < shards.triangles and 2 * alone.casting_triangles > shards.triangles);
+    // A crate among them has only its own.
+    try rig.crate("Barrel", .{ 4, 0, 0 });
+    const together = try rig.look();
+    try testing.expectEqual(crate_triangles, (try find(&together, "Barrel")).triangles);
+    try testing.expectEqual(shards.triangles, (try find(&together, "what effects throw")).triangles);
 }
 
 test "whatever else the processor makes for a picture has a time of its own, and models and lights have none" {

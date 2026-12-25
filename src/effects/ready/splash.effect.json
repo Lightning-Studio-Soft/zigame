@@ -1,0 +1,139 @@
+{
+  "about": "Something falls into water: a crown of drops, a jet in the middle, foam and rings that run out over the surface.",
+  "length": 0.6,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the water.",
+      "color": "#cfe8f5",
+      "drives": ["mist.color", "crown.color", "jet.color", "drops.color", "rings.color", "foam.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much water flies up.",
+      "number": 1,
+      "most": 4,
+      "drives": ["crown.burst", "jet.burst", "drops.burst"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "foam",
+      "burst": 1,
+      "life": 1.3,
+      "offset": [0, 0.03, 0],
+      "sprite": "dust",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "facing": "up",
+      "size": 1.7,
+      "size_over_life": [0.4, 0.9, 1.1],
+      "turn": [0, 360],
+      "color": ["#ffffffd0", "#ffffff70", "#ffffff00"],
+      "lit": 0.8
+    },
+    {
+      "name": "rings",
+      "lasts": 0.7,
+      "burst": 1,
+      "burst_every": 0.22,
+      "life": [1.1, 1.5],
+      "offset": [0, 0.02, 0],
+      "sprite": "ring",
+      "facing": "up",
+      "size": 3.6,
+      "size_over_life": [0.12, 0.7, 1],
+      "color": ["#ffffffb0", "#cfe8f560", "#cfe8f500"],
+      "lit": 0.8
+    },
+    {
+      "name": "mist",
+      "burst": 8,
+      "life": [0.5, 1],
+      "offset": [0, 0.15, 0],
+      "shape": { "kind": "disc", "radius": 0.25 },
+      "speed": [0.8, 2.2],
+      "spread": 45,
+      "gravity": 0.15,
+      "drag": 2,
+      "sprite": "smoke",
+      "size": [0.6, 1],
+      "size_over_life": [0.5, 1.4],
+      "turn": [0, 360],
+      "color": ["#eef8ff90", "#eef8ff60", "#eef8ff00"],
+      "lit": 0.9,
+      "soft": 0.3
+    },
+    {
+      "name": "crown",
+      "burst": [50, 64],
+      "life": [0.6, 1],
+      "offset": [0, 0.05, 0],
+      "shape": { "kind": "ring", "radius": 0.28 },
+      "speed": [2.4, 4.4],
+      "spread": 16,
+      "outward": 0.34,
+      "gravity": 1,
+      "sprite": "drop",
+      "size": [0.05, 0.12],
+      "size_over_life": [1, 0.8, 0.3],
+      "stretch": 0.05,
+      "color": ["#ffffffe8", "#cfe8f5d0"],
+      "vary": 0.2,
+      "lit": 0.6
+    },
+    {
+      "name": "jet",
+      "at": 0.12,
+      "burst": [18, 24],
+      "life": [0.7, 1.1],
+      "offset": [0, 0.05, 0],
+      "shape": { "kind": "disc", "radius": 0.07 },
+      "speed": [2.6, 5.6],
+      "spread": 5,
+      "gravity": 1,
+      "sprite": "drop",
+      "size": [0.06, 0.14],
+      "size_over_life": [1, 0.9, 0.4],
+      "stretch": 0.05,
+      "color": ["#ffffffe8", "#cfe8f5d0"],
+      "lit": 0.6
+    },
+    {
+      "name": "drops",
+      "burst": [26, 34],
+      "life": [0.6, 1.3],
+      "offset": [0, 0.05, 0],
+      "speed": [2, 5.5],
+      "spread": 55,
+      "gravity": 1,
+      "collide": "ground",
+      "on_hit": "die",
+      "sprite": "drop",
+      "size": [0.025, 0.06],
+      "stretch": 0.03,
+      "color": "#e8f6ffe0",
+      "lit": 0.6
+    },
+    {
+      "name": "plops",
+      "parent": { "emitter": "drops", "on": "hit", "count": 1 },
+      "life": [0.4, 0.7],
+      "offset": [0, 0.02, 0],
+      "sprite": "ring",
+      "facing": "up",
+      "size": [0.3, 0.5],
+      "size_over_life": [0.2, 1],
+      "color": ["#ffffff80", "#ffffff00"],
+      "lit": 0.8
+    }
+  ],
+  "sounds": [
+    {
+      "name": "splash",
+      "clip": "made:fizz",
+      "volume": 0.7,
+      "pitch": [0.6, 0.75],
+      "reach": 30
+    }
+  ]
+}

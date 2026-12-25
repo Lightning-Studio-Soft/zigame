@@ -45,7 +45,7 @@ its last. Whatever is on a row (`ease`, `blend`, `fade`) says how the picture ge
 | `clips` | a character plays a clip | `entity`, `clip`, `layer`, `fade`, `speed`, `loop`, `from` |
 | `sounds` | a sound, once | `sound`, `volume`, `pitch`, `bus`, `entity` (heard from there) |
 | `music` | music from here on; none for silence | `music`, `volume`, `fade`, `for` |
-| `effects` | a particle emitter is on for a while | `entity`, `for`, `burst` |
+| `effects` | an `Effect` or a particle emitter is on for a while | `entity`, `for`, `burst` |
 | `events` | the game is told | `event`, `number`, `entity` |
 | `shakes` | the picture shakes and settles | `strength` (metres), `for` |
 | `screens` | a screen of the project is up | `screen`, `for` |
@@ -107,6 +107,13 @@ names, or to a 2D character's `SpriteAnimator`. It fades in from the clip before
 over the row's `fade`: the `fade` the character has of their own stays as it is.
 A character with `AnimationStates` is played by the time line while its clip is on,
 and goes back to its own states afterwards.
+
+### Effects
+
+A row of `effects` turns on the `Effect` of its entity ([EFFECTS.md](EFFECTS.md)) or its `ParticleEmitter`,
+and off again after `for` seconds or with the film. With `"for": 0, "burst": 1` an `Effect` plays once, to
+its own end, whatever becomes of the film. A blast at a place of its own is an event of the film, and a
+reaction row that answers it with `play_effect`.
 
 ### Somebody who falls
 
@@ -685,7 +692,7 @@ whoever comes from it may come into any scene.
 | it looks at | and finds |
 | --- | --- |
 | names | nobody in the scene is called that: a warning, since a script may make them later |
-| cameras, clips, effects | one with no `Camera`, no `Animator`, no such clip or layer, no `ParticleEmitter` |
+| cameras, clips, effects | one with no `Camera`, no `Animator`, no such clip or layer, no `Effect` and no `ParticleEmitter` |
 | who plays it | a time line with shots on something that is seen, run into or has a `Camera` of its own: it is the film's camera, and goes where each shot is seen from |
 | `field` and `value` | no such component, field, row or field of the script; a value of another kind or out of range; somebody who falls and has no key that says they stood before |
 | files | a sound, a voice, a prefab or an inner file that is not there; a screen the scene's `Screens` does not list |

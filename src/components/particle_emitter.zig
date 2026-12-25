@@ -292,5 +292,5 @@ pub const meta = component_meta.describe(ParticleEmitter, .{
     .name = "ParticleEmitter",
     .category = "Effects",
     .description = "A CPU particle fountain or burst. Runtime particles are not saved with the scene.",
-    .also = "fire smoke sparks explosion rain snow dust",
+    .also = "rain snow dust",
 }, &fields);

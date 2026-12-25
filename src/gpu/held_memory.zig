@@ -18,6 +18,7 @@ const frame_report = @import("../harness/frame_report.zig");
 const report = @import("../harness/memory_report.zig");
 const forward = @import("forward_pipeline.zig");
 const kept_gather = @import("kept_gather.zig");
+const passes = @import("passes.zig");
 const screen_pass = @import("screen_pass.zig");
 const HudOverlay = @import("hud_dvui.zig").HudOverlay;
 const ModelViews = @import("model_views.zig").ModelViews;
@@ -317,6 +318,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     // What was not counted above.
     try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture, screen });
     try effects(list, renderer);
+    try effectFiles(list, renderer);
     try sky(list, renderer);
     try crowdParts(list, renderer);
     try list.use("the built-in shapes", &renderer.meshes);
@@ -327,11 +329,13 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
         while (morphs.next()) |morph| bodies += try list.bytesOf(.{ morph.buffer, morph.rest });
     }
     try list.usedBy("poses and faces", bodies);
-    if (renderer.frame_clock.timers) |timers| {
-        var bytes = try list.bytesOf(timers.resolve);
-        for (timers.readbacks) |*readback| bytes += try list.bytesOf(readback.buffer);
-        try list.usedBy("the timing of the passes", bytes);
-    }
+    // The effects time their own passes where no host does.
+    var timing: u64 = 0;
+    for ([_]*const passes.FrameClock{ &renderer.frame_clock, &renderer.effect_draw.meter.clock }) |clock| if (clock.timers) |timers| {
+        timing += try list.bytesOf(timers.resolve);
+        for (timers.readbacks) |*readback| timing += try list.bytesOf(readback.buffer);
+    };
+    try list.usedBy("the timing of the passes", timing);
     try small(list, renderer);
 }
 
@@ -419,6 +423,38 @@ fn effects(list: *List, renderer: *WorldRenderer) Error!void {
     }
     const overlay = &renderer.overlay;
     try list.use("lines over the picture", .{ overlay.uniform_buffer, overlay.vertex_buffer, overlay.surface.multisampled, overlay.surface.resolved });
+}
+
+/// What the effect files play with (docs/EFFECTS.md). How much of it there is
+/// goes by the picture that had the most.
+fn effectFiles(list: *List, renderer: *WorldRenderer) Error!void {
+    const made = &renderer.effect_draw;
+    const moved = &made.simulation;
+    const drawn = &made.drawing;
+    const sheets = &made.pictures;
+    const half = &made.half;
+    try list.use("the particles of the effects", .{
+        moved.particles.handle,   moved.emitters.handle,     moved.steps.handle,       moved.blocks.handle,       moved.tables.handle,
+        moved.points.handle,      moved.view.handle,         moved.runs.handle,        moved.no_depth,            drawn.shows.handle,
+        drawn.blocks.handle,      drawn.drawn.handle,        drawn.entries.handle,     drawn.entries_back.handle, drawn.counts.handle,
+        drawn.sums.handle,        drawn.arguments.handle,    drawn.rounds.handle,      drawn.look.handle,         drawn.clouds.list.handle,
+        made.strips.lines.handle, made.strips.pieces.handle, made.strips.smoke.handle,
+    });
+    try list.use("the pictures of the effects", .{ &sheets.small, &sheets.large, &sheets.marks });
+    try list.use("what the effects draw into", .{
+        &made.screen.behind,        &made.screen.offsets, made.screen.veils.handle, &made.facing.sheet,
+        &half.picture,              &half.depth,          &half.facing,             half.look.handle,
+        made.small.uniforms.handle,
+    });
+    var air: u64 = 0;
+    for (made.airs.kept) |slot| if (slot) |box| {
+        const cells = &box.air;
+        air += try list.bytesOf(.{
+            &cells.air,                &cells.stuff,    cells.pressure.handle, cells.crowding.handle, cells.params.handle,
+            cells.level_params.handle, box.data.handle, box.heat.handle,
+        });
+    };
+    try list.usedBy("the live smoke and fire of the effects", air);
 }
 
 /// The rows of `gpu/air.zig`: a picture of the scene, a screenshot and a

@@ -86,6 +86,7 @@ const cases = [_]Case{
     .{ .setting = .look_back, .value = "650", .patch = "{\"rewind_max_ms\":650}" },
     .{ .setting = .frame_budget, .value = "33.3", .patch = "{\"budget_ms\":33.3}" },
     .{ .setting = .memory_budget, .value = "512", .patch = "{\"memory_budget_mb\":512}" },
+    .{ .setting = .effects_budget, .value = "4.5", .patch = "{\"effects_ms\":4.5}" },
     .{ .setting = .download_budget, .value = "0.5", .patch = "{\"download_budget_mb\":0.5}" },
 
     // What a key is when it is left out leaves it out.
@@ -622,6 +623,7 @@ test "settings_keys: a number the file cannot have says which row and why, and n
         .{ .setting = .frame_budget, .value = "", .says = "How long a picture may take (ms): enter a number." },
         .{ .setting = .memory_budget, .value = "lots", .says = "Memory the game may hold (MB): enter a number." },
         .{ .setting = .memory_budget, .value = "5", .says = "Memory the game may hold (MB): use 16 to 262144." },
+        .{ .setting = .effects_budget, .value = "-1", .says = "What effects may take (ms): use 0 to 1000." },
         .{ .setting = .download_budget, .value = "0", .says = "What the download may weigh (MB): use 0.1 to 262144." },
         .{ .setting = .player_traffic, .value = "2999", .says = "Most sent to a player (bytes a second): use 3000 to 35000." },
         .{ .setting = .player_traffic, .value = "", .says = "Most sent to a player (bytes a second): enter a whole number." },
@@ -984,6 +986,9 @@ test "settings_keys: every number typed is saved as it was meant or refused, and
         .{ .setting = .memory_budget, .text = "512 MB", .file = null },
         .{ .setting = .memory_budget, .text = "nan", .file = null },
         .{ .setting = .memory_budget, .text = "1e30", .file = null },
+        .{ .setting = .effects_budget, .text = "0", .file = "{\"effects_ms\":0}" },
+        .{ .setting = .effects_budget, .text = "1000", .file = "{\"effects_ms\":1000}" },
+        .{ .setting = .effects_budget, .text = "1000.1", .file = null },
         .{ .setting = .download_budget, .text = "0.1", .file = "{\"download_budget_mb\":0.1}" },
         .{ .setting = .download_budget, .text = "262144", .file = "{\"download_budget_mb\":262144}" },
         .{ .setting = .download_budget, .text = "0.05", .file = null },

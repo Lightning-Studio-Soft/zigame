@@ -124,7 +124,7 @@ pub fn collectMeshParticles(self: *WorldRenderer, world: *const World, camera_po
                 const material = ResolvedMaterial{ .params = params, .maps = .{ .base_color = texture }, .filter = filter };
                 const matrix = math.mul(part.transform, placement);
                 if (translucent) {
-                    _ = try self.pushDraw(part.buffer, matrix, matrix, material, .{}, false, camera_pos, null, 0, null);
+                    _ = try self.pushDrawWithin(part.buffer, matrix, matrix, material, .{}, false, camera_pos, null, 0, part.box, null);
                     continue;
                 }
                 try self.instances.append(self.allocator, InstanceData.fromMatrixWithFlags(matrix, material.params, .{}));
@@ -165,6 +165,7 @@ pub fn collectMeshParticles(self: *WorldRenderer, world: *const World, camera_po
 const MeshPart = struct {
     buffer: *const forward.MeshBuffer,
     transform: Mat,
+    box: ?culling.Box,
 };
 
 /// A list of `MeshPart`s: the one primitive in `inline_part`, or every
@@ -179,7 +180,7 @@ const MeshParts = struct {
 pub fn meshParticleParts(self: *WorldRenderer, mesh: []const u8, inline_part: *[1]MeshPart) !?MeshParts {
     const name = if (mesh.len == 0) "cube" else mesh;
     if (Primitive.fromName(name)) |primitive| {
-        inline_part[0] = .{ .buffer = try self.meshBuffer(primitive), .transform = math.identity() };
+        inline_part[0] = .{ .buffer = try self.meshBuffer(primitive), .transform = math.identity(), .box = self.mesh_bounds[@backingInt(primitive)] };
         return .{ .items = inline_part };
     }
     if (!asset_path.isAssetRef(name)) {
@@ -197,7 +198,7 @@ pub fn meshParticleParts(self: *WorldRenderer, mesh: []const u8, inline_part: *[
         if (ref.fragment) |fragment| {
             if (!std.mem.eql(u8, primitive.name, fragment)) continue;
         }
-        try parts.append(arena, .{ .buffer = buffer, .transform = primitive.transform });
+        try parts.append(arena, .{ .buffer = buffer, .transform = primitive.transform, .box = try self.primitiveBounds(primitive) });
     }
     if (parts.items.len == 0) return null;
     return .{ .items = parts.items };

@@ -27,6 +27,7 @@ const serialization = @import("../scene/serialization.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const sync = @import("state_sync.zig");
 const client_mod = @import("state_sync_client.zig");
+const placed = @import("../effects/placed.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 
 const log = @import("../util/log.zig").scoped(.net);
@@ -473,6 +474,8 @@ pub const ClientRoster = struct {
             for (here[0 .. count + 1]) |entity| entity_remap.entity(world, &session.registry, entity, &ids, .keep) catch {};
         }
 
+        // How old its effect is now, only this message says.
+        if (remote.layout.effect_playing) placed.tell(world, local, true);
         const slot = sync.ownerSlot(world, local);
         const owned = slot == client.local_slot;
         remote.mode = if (owned) .owned else .proxy;

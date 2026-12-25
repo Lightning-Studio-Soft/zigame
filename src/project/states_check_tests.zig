@@ -14,6 +14,10 @@ const Project = project_mod.Project;
 const allocator = std.testing.allocator;
 const machine_path = "assets/animations/hero.states.json";
 
+/// The version the project was made with, as `project.json` has it; null is
+/// this one.
+var made_with: ?[]const u8 = null;
+
 /// What `zigame check` says about a project whose puppet runs `machine`
 /// (null: no file) from `states` (the AnimationStates JSON).
 fn checkMachine(machine: ?[]const u8, states: []const u8) ![]validate.Diagnostic {
@@ -28,6 +32,7 @@ fn checkMachine(machine: ?[]const u8, states: []const u8) ![]validate.Diagnostic
     const glb = try puppet.puppetGlb(allocator);
     defer allocator.free(glb);
     try project.writeFile("assets/puppet.glb", glb);
+    if (made_with) |engine| try project.setManifestKey(allocator, "engine", engine);
     if (machine) |text| try project.writeFile(machine_path, text);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
@@ -128,4 +133,41 @@ test "check: no machine named, a file that is not there, and one that does not r
     try expectExactly("{\"parameters\": [{\"name\": \"time\"}], \"states\": [{\"name\": \"Idle\", \"clip\": \"Stand\"}]}", hero_states, &.{
         .{ .severity = .err, .path = machine_path, .message = "a parameter may not be called \"time\": time, progress and finished are the machine's own words" },
     });
+}
+
+/// 110 letters, and there is room for 95.
+const long_event = "effect:magic/a_name_somebody_wrote_to_say_everything_there_is_to_say_about_this_blow@mixamorig:RightHandThumb4";
+
+test "check: an event that plays an effect or names a bone that is not there, and one with too long a name" {
+    var text = try allocator.dupe(u8, hero_json);
+    defer allocator.free(text);
+    for ([_][2][]const u8{
+        .{ "\"name\": \"step\"", "\"name\": \"effect:dsut@Foot\"" },
+        .{ "\"name\": \"hit\"", "\"name\": \"effect:hit_stone@Hnd\"" },
+        .{ "\"name\": \"takeoff\"", "\"name\": \"" ++ long_event ++ "\"" },
+    }) |edit| {
+        const next = try std.mem.replaceOwned(u8, allocator, text, edit[0], edit[1]);
+        allocator.free(text);
+        text = next;
+    }
+    // The bone is asked of the model, once for the two who share it.
+    try expectExactly(text, hero_states, &.{
+        .{ .severity = .err, .path = machine_path, .message = "event 3 (\"" ++ long_event[0..96] ++ "...\") is left out: its name is 110 letters long, and the most is 95" },
+        .{ .severity = .warn, .path = machine_path, .message = "event 1: plays \"dsut\", and there is no such effect; did you mean \"dust\"?" },
+        .{ .severity = .warn, .path = "scenes/main.json", .message = "\"Hero\" (id 1): event 2 of assets/animations/hero.states.json plays \"hit_stone\" on the bone \"Hnd\", which assets/puppet.glb does not have (did you mean \"Hand\"?); it plays at the character's own place" },
+    });
+}
+
+test "check: an event a game made with 1.0 calls effect:whatever is its own, and nothing is said of it" {
+    const text = try std.mem.replaceOwned(u8, allocator, hero_json, "\"name\": \"hit\"", "\"name\": \"effect:mine@Hnd\"");
+    defer allocator.free(text);
+    made_with = "\"1.0.0\"";
+    defer made_with = null;
+    try expectExactly(text, hero_states, &.{});
+}
+
+test "check: events that play effects that are there, on bones the model has, raise nothing" {
+    const text = try std.mem.replaceOwned(u8, allocator, hero_json, "\"name\": \"hit\"", "\"name\": \"effect:hit_stone@Hand\"");
+    defer allocator.free(text);
+    try expectExactly(text, hero_states, &.{});
 }

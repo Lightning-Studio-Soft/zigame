@@ -19,6 +19,7 @@ const editor_settings = @import("../project/editor_settings.zig");
 const behaviour = @import("../project/behaviour.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const effect_ops = @import("effect_ops.zig");
 const join_ops = @import("join_ops.zig");
 const lost_pad_ops = @import("lost_pad_ops.zig");
 const player_ops = @import("player_ops.zig");
@@ -136,6 +137,7 @@ fn beginRun(self: *Session) void {
     self.actions.from_components = behaves.clients_act_at_once;
     self.bus.hears_written = behaves.hear_script_variables;
     self.bus.tells_day = behaves.day_events;
+    self.effects.events_play = behaves.animations_play_effects;
     self.window_has_scale = behaves.slow_motion_in_window;
     self.even_look = behaves.even_mouse_look;
     procgen_ops.tellSky(self);
@@ -244,6 +246,7 @@ fn restoreSnapshot(self: *Session) api.Error!void {
     // same seed, so the digest after Stop is the digest before Play.
     crowd_ops.sync(self);
     cloth_ops.syncStopped(self);
+    effect_ops.syncStopped(self, true);
     screen_ops.endPlay(self);
 }
 

@@ -94,6 +94,7 @@ measuring). `.claude/rules/zig-conventions.md` loads for any `.zig` file. Skills
 - physics: docs/PHYSICS.md; cloth: docs/CLOTH.md; audio: docs/AUDIO.md; fighting kit: docs/FIGHTING.md
 - scenes on a time line, film cameras, conversations, quests: docs/STORY.md
 - rendering, shadows, post, animation, particles, swapchain, capture: docs/RENDERING.md; HUD: docs/HUD.md
+- effects (fire, smoke, magic, hits: one file each): docs/EFFECTS.md
 - a game's screens, theme, strings: docs/UI.md; the editor's own UI: src/editor/CLAUDE.md
 - the player's own controls, prompts, controllers, accessibility: docs/CONTROLS.md
 - assets, import, kits, the Blender pipeline: docs/ASSETS.md

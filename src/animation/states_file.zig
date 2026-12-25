@@ -105,6 +105,7 @@ fn load(allocator: Allocator, root: []const u8, path: []const u8) LoadError!*Mac
         if (err != error.OutOfMemory) log.warn("{s}: {s}", .{ path, diag.message() });
         return err;
     };
+    if (diag.left_out.count > 0) log.warn("{s}: {f}", .{ path, &diag.left_out });
     return machine;
 }
 

@@ -337,6 +337,7 @@ test "an exported game behaves as its project does, on the desktop and in a brow
         .screens_leave_matches_alone = false,
         .plant_every_leg = false,
         .overlaps_find_all = false,
+        .animations_play_effects = false,
     };
     try expectEqual(wanted, behaviour.of(project.manifest()));
 

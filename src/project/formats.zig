@@ -46,6 +46,7 @@ pub const Which = enum {
     package,
     tripo_job,
     tripo_budget,
+    effect,
 };
 
 /// When a file of the format says its number.
@@ -92,6 +93,7 @@ pub const table = [_]Format{
     .{ .which = .package, .one = "a package", .member = "zigame_package", .says = .from_two },
     .{ .which = .tripo_job, .one = "a Tripo job", .member = "zigame_tripo_job", .says = .always },
     .{ .which = .tripo_budget, .one = "a Tripo budget", .member = "zigame_tripo_budget", .says = .from_two },
+    .{ .which = .effect, .one = "an effect", .member = "zigame_effect", .says = .from_two },
 };
 
 /// One change to what a format's files say.
@@ -475,6 +477,7 @@ const places = [_]Place{
     .{ .which = .progress, .path = "saves/progress.json" },
     .{ .which = .save, .under = "saves/", .ends = ".json" },
     .{ .which = .replay, .ends = ".replay" },
+    .{ .which = .effect, .under = "effects/", .ends = ".effect.json" },
     .{ .which = .import_settings, .under = "assets/", .ends = ".import.json" },
     .{ .which = .recipe, .under = "assets/", .ends = ".recipe.json" },
     .{ .which = .moves, .under = "assets/", .ends = ".moves.json" },

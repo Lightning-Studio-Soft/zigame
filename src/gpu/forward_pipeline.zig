@@ -625,6 +625,8 @@ pub const ForwardPipeline = struct {
     material_sampler: wgpu.WGPUSampler,
     /// The sampler a `Sprite`/`Tilemap` asks for with `filter = "nearest"`.
     material_sampler_nearest: wgpu.WGPUSampler,
+    /// The sampler of the marks that effects leave (`Filter.lying`).
+    material_sampler_lying: wgpu.WGPUSampler,
     /// 1×1 fallbacks for the unbound slots of a material.
     white_texture: texture_mod.Texture,
     flat_normal_texture: texture_mod.Texture,
@@ -931,6 +933,7 @@ pub const ForwardPipeline = struct {
         const material_bind_group_layout = pipeline_share.bindGroupLayout(device, &material_bgl_desc);
         const material_sampler = texture_mod.createSampler(device, .linear);
         const material_sampler_nearest = texture_mod.createSampler(device, .nearest);
+        const material_sampler_lying = texture_mod.createSampler(device, .lying);
         // White works for base colour, metallic-roughness and emissive alike: all
         // three are multiplied in, and 255 reads as 1.0 through either format.
         const white_texture = texture_mod.Texture.solid(device, queue, .{ 255, 255, 255, 255 }, .linear);
@@ -939,6 +942,7 @@ pub const ForwardPipeline = struct {
             .layout = material_bind_group_layout,
             .sampler = material_sampler,
             .sampler_nearest = material_sampler_nearest,
+            .sampler_lying = material_sampler_lying,
             .white = white_texture.view,
             .flat_normal = flat_normal_texture.view,
         };
@@ -996,6 +1000,7 @@ pub const ForwardPipeline = struct {
             .material_bind_group_layout = material_bind_group_layout,
             .material_sampler = material_sampler,
             .material_sampler_nearest = material_sampler_nearest,
+            .material_sampler_lying = material_sampler_lying,
             .white_texture = white_texture,
             .flat_normal_texture = flat_normal_texture,
             .default_material_bind_group = default_material_bind_group,
@@ -1387,6 +1392,7 @@ pub const ForwardPipeline = struct {
             .layout = self.material_bind_group_layout,
             .sampler = self.material_sampler,
             .sampler_nearest = self.material_sampler_nearest,
+            .sampler_lying = self.material_sampler_lying,
             .white = self.white_texture.view,
             .flat_normal = self.flat_normal_texture.view,
         };
@@ -2154,6 +2160,7 @@ pub const ForwardPipeline = struct {
         self.flat_normal_texture.deinit();
         wgpu.wgpuSamplerRelease(self.material_sampler);
         wgpu.wgpuSamplerRelease(self.material_sampler_nearest);
+        wgpu.wgpuSamplerRelease(self.material_sampler_lying);
         pipeline_share.releaseBindGroupLayout(self.material_bind_group_layout);
         wgpu.wgpuBindGroupRelease(self.scene_bind_group);
         pipeline_share.releaseBindGroupLayout(self.scene_bind_group_layout);

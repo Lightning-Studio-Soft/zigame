@@ -18,7 +18,7 @@ pub const Outcome = enum { none, saved, why_slow };
 /// Opens the panel at what costs the most.
 pub const why_tag = "performance.why";
 
-const Keys = settings_keys.Keys(.perf, &.{ .frame_budget, .memory_budget, .download_budget });
+const Keys = settings_keys.Keys(.perf, &.{ .frame_budget, .memory_budget, .effects_budget, .download_budget });
 
 pub const Page = struct {
     keys: Keys = .{},
@@ -38,6 +38,7 @@ pub const Page = struct {
                 defer card.end();
                 self.frameTime(&card);
                 _ = self.keys.row(@src(), &card, .memory_budget);
+                _ = self.keys.row(@src(), &card, .effects_budget);
                 _ = self.keys.row(@src(), &card, .download_budget);
             }
             var card = rows.card(@src(), 1, null);

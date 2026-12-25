@@ -33,6 +33,7 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const args = @import("../cli/args.zig");
+const effect_args = @import("../cli/effect_args.zig");
 const mcp_tools = @import("../mcp/tools.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -170,6 +171,19 @@ pub const Option = enum {
     merge_files,
     merge_entities,
     components,
+    // Those of an effect (`cli/effect_args.zig`).
+    like,
+    set,
+    light,
+    motion,
+    lift,
+    fluid,
+    cells,
+    side,
+    start,
+    replace,
+    no_strip,
+    simple,
 
     /// The flag as a person types it.
     pub fn flag(self: Option) []const u8 {
@@ -289,6 +303,9 @@ pub const Option = enum {
             .merge_files => "--files",
             .merge_entities => "--entities",
             .components => "--components",
+            .cells => "--sheet",
+            .no_strip => "--no-strip",
+            inline .like, .set, .light, .motion, .lift, .fluid, .side, .start, .replace, .simple => |own| "--" ++ @tagName(own),
         };
     }
 
@@ -411,6 +428,8 @@ pub const Option = enum {
             .merge_files => invocation.merge_files != null,
             .merge_entities => invocation.merge_entities != null,
             .components => invocation.components != null,
+            .cells => invocation.effect.given(.sheet),
+            inline .like, .set, .light, .motion, .lift, .fluid, .side, .start, .replace, .no_strip, .simple => |own| invocation.effect.given(@field(effect_args.Flag, @tagName(own))),
         };
     }
 };
@@ -806,6 +825,11 @@ pub const commands = [_]Command{
     .{ .name = "make_sound", .tool = "make_sound", .usage = "/make_sound <preset> [--seed N] [--params {json}] [--out assets/sounds/x.wav] [--from assets/sounds/x.wav] [--preview]", .positionals = &.{"preset"}, .options = &.{ opt(.seed, "seed"), opt(.params, "params"), opt(.out, "path"), opt(.from, "from"), opt(.preview, "preview") }, .checkpoint = .never },
     .{ .name = "make_music", .tool = "make_music", .usage = "/make_music [mood] [--key K] [--tempo N] [--bars N] [--intro N] [--instruments melody,bass,pads,drums,arpeggio] [--lead W] [--seed N] [--volume V] [--params {json}] [--out assets/music/x.wav] [--from assets/music/x.wav] [--preview]", .positionals = &.{"mood"}, .options = &.{ opt(.music_key, "key"), opt(.tempo, "tempo"), opt(.bars, "bars"), opt(.intro_bars, "intro_bars"), opt(.instruments, "instruments"), opt(.lead, "lead"), opt(.seed, "seed"), opt(.volume, "volume"), opt(.params, "params"), opt(.out, "path"), opt(.from, "from"), opt(.preview, "preview") }, .checkpoint = .never },
     .{ .name = "make_texture", .tool = "make_texture", .usage = "/make_texture <dot|star|ring|gradient|puff> [size] [{\"color\":[1,0.8,0.2],\"softness\":0,\"points\":5}] [--seed N] [--out assets/textures/x.png]", .help = "Draw a small PNG (a particle's texture, a glow, a sparkle) under assets/textures/, credited as made for this game (make_texture).", .positionals = &.{ "shape", "size" }, .required = 1, .options = &.{ opt(.seed, "seed"), opt(.out, "path") }, .checkpoint = .never },
+    // ─── Effect files (docs/EFFECTS.md) ───────────────────────────────
+    .{ .name = "effects", .tool = "effects", .usage = "/effects [name]", .help = "List the effects this project can play, or read one (effects).", .positionals = &.{"name"} },
+    .{ .name = "make_effect", .tool = "make_effect", .usage = "/make_effect <what it looks like, in a sentence> [--name N] [--like fire] [--set \"size=2\"] [--replace] [--no-strip]", .help = "Make an effect file from a sentence and draw it as a strip of pictures (make_effect).", .positionals = &.{"words"}, .required = 1, .rest = true, .options = &.{ opt(.name, "name"), opt(.like, "like"), opt(.set, "settings"), opt(.replace, "replace"), opt(.no_strip, "strip") }, .checkpoint = .never },
+    .{ .name = "effect_strip", .tool = "effect_strip", .usage = "/effect_strip <name> [--set \"size=2\"] [--frames N] [--seconds S] [--size WxH] [--light night] [--motion swing] [--lift M] [--seed N] [--simple]", .help = "Draw an effect from its start to its end as a strip of pictures (effect_strip).", .positionals = &.{"name"}, .required = 1, .options = &.{ opt(.set, "settings"), opt(.frames, "frames"), opt(.seconds, "seconds"), opt(.size, "size"), opt(.light, "light"), opt(.motion, "motion"), opt(.lift, "lift"), opt(.seed, "seed"), opt(.simple, "simple") } },
+    .{ .name = "bake_effect", .tool = "bake_effect", .usage = "/bake_effect <name> [--fluid F] [--sheet 8x8] [--side 128] [--start S] [--seconds S] [--out assets/effects/x.six.jpg]", .help = "Turn an effect's simulated smoke or fire into a sheet of frames (bake_effect).", .positionals = &.{"name"}, .required = 1, .options = &.{ opt(.fluid, "fluid"), opt(.cells, "columns"), opt(.side, "side"), opt(.start, "from"), opt(.seconds, "seconds"), opt(.out, "out") }, .checkpoint = .never },
 
     // ─── Scenes on a time line (docs/STORY.md) ────────────────────────────
     .{ .name = "get_timeline", .tool = "get_timeline", .usage = "/get_timeline [intro] [{\"at\":2.5}]", .positionals = &.{"name"} },
@@ -1322,7 +1346,21 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         .at => .{ .string = invocation.at.? },
         .parent => .{ .integer = invocation.parent.? },
         .name => .{ .string = invocation.name.? },
-        .standing, .invert, .compare, .write_baseline, .force, .sign, .background, .remove, .preview, .with_body => .{ .bool = true },
+        .standing, .invert, .compare, .write_baseline, .force, .sign, .background, .remove, .preview, .replace, .simple, .with_body => .{ .bool = true },
+        .no_strip => .{ .bool = false },
+        .like => .{ .string = invocation.effect.like.? },
+        .set => .{ .string = try invocation.effect.settings(arena) },
+        .light => .{ .string = invocation.effect.light.? },
+        .motion => .{ .string = invocation.effect.motion.? },
+        .lift => .{ .float = invocation.effect.lift.? },
+        .fluid => .{ .string = invocation.effect.fluid.? },
+        .cells => {
+            try arguments.put(arena, "columns", .{ .integer = invocation.effect.columns.? });
+            try arguments.put(arena, "rows", .{ .integer = invocation.effect.rows.? });
+            return;
+        },
+        .side => .{ .integer = invocation.effect.side.? },
+        .start => .{ .float = invocation.effect.start.? },
         .music_key => .{ .string = invocation.music_key.? },
         .tempo => .{ .float = invocation.tempo.? },
         .bars => .{ .integer = invocation.bars.? },
@@ -2166,6 +2204,7 @@ fn cap(arena: Allocator, text: []const u8) ![]const u8 {
 
 test {
     _ = @import("slash_commands_tests.zig");
+    _ = @import("slash_effects_tests.zig");
     _ = @import("slash_dispatch_tests.zig");
     _ = @import("slash_entity_batch_tests.zig");
     // What the person always allows, from the chat.

@@ -1,0 +1,112 @@
+{
+  "about": "Fireworks: rockets climb with a tail of sparks and burst into slow, falling stars.",
+  "length": 5,
+  "loop": true,
+  "far": 400,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the stars.",
+      "color": "#ffb830",
+      "drives": ["stars.color", "glitter.color", "burst.color", "shine.color"]
+    },
+    {
+      "name": "amount",
+      "about": "How many rockets go up.",
+      "number": 1,
+      "most": 6,
+      "drives": ["rockets.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "rockets",
+      "rate": 1,
+      "burst": 1,
+      "life": [1, 1.3],
+      "shape": { "kind": "disc", "radius": 4 },
+      "speed": [11, 14],
+      "spread": 7,
+      "gravity": 0.45,
+      "sprite": "glow",
+      "size": 0.3,
+      "color": ["#fff0d0", "#ffd890"],
+      "glow": 9,
+      "blend": "additive"
+    },
+    {
+      "name": "tails",
+      "parent": { "emitter": "rockets", "on": "alive", "rate": 70 },
+      "life": [0.3, 0.7],
+      "speed": [0.2, 0.9],
+      "spread": 180,
+      "gravity": 0.3,
+      "sprite": "glow",
+      "size": [0.08, 0.15],
+      "size_over_life": [1, 0],
+      "color": ["#ffd890", "#ff802000"],
+      "glow": 7,
+      "blend": "additive"
+    },
+    {
+      "name": "burst",
+      "parent": { "emitter": "rockets", "count": 1 },
+      "life": 0.22,
+      "sprite": "flare",
+      "size": 7,
+      "size_over_life": [1, 0.6],
+      "turn": [0, 360],
+      "color": ["#fff8e8", "#ffb83000"],
+      "glow": 8,
+      "blend": "additive"
+    },
+    {
+      "name": "shine",
+      "parent": { "emitter": "rockets", "count": 1 },
+      "life": 0.9,
+      "size": 13,
+      "color": ["#ffb83050", "#ffb83000"],
+      "blend": "additive"
+    },
+    {
+      "name": "stars",
+      "parent": { "emitter": "rockets", "count": 130 },
+      "life": [1.2, 2],
+      "speed": [7, 8.4],
+      "spread": 180,
+      "gravity": 0.14,
+      "drag": 1.4,
+      "sprite": "glow",
+      "size": [0.17, 0.26],
+      "size_over_life": [1, 0.9, 0.4],
+      "stretch": 0.06,
+      "color": ["#fff4d8", "#ffb830", "#ffb830", "#ff700000"],
+      "glow": 9,
+      "blend": "additive"
+    },
+    {
+      "name": "glitter",
+      "parent": { "emitter": "stars", "count": 1 },
+      "life": [0.3, 0.9],
+      "speed": [0.1, 0.5],
+      "spread": 180,
+      "gravity": 0.1,
+      "sprite": "star",
+      "size": [0.25, 0.45],
+      "size_over_life": [0, 1, 0.2, 0.9, 0],
+      "color": ["#ffffff", "#ffb830"],
+      "glow": 8,
+      "blend": "additive"
+    }
+  ],
+  "sounds": [
+    {
+      "name": "bang",
+      "at": 1.2,
+      "clip": "made:explosion",
+      "volume": 0.5,
+      "pitch": [1.3, 1.6],
+      "reach": 300
+    }
+  ]
+}

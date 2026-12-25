@@ -13,6 +13,7 @@ const scene_ops = @import("scene_ops.zig");
 const pad_ops = @import("pad_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const audio_ops = @import("audio_ops.zig");
+const effect_ops = @import("effect_ops.zig");
 const input_ops = @import("input_ops.zig");
 const cue_ops = @import("cue_ops.zig");
 const question_ops = @import("question_ops.zig");
@@ -113,6 +114,7 @@ pub fn behaviourContext(self: *Session) reactions_mod.Context {
         .sound = .{ .ctx = self, .call = audio_ops.playReactionSound },
         .rumble = .{ .ctx = self, .call = input_ops.reactionRumble },
         .pad_light = .{ .ctx = self, .call = pad_ops.reactionLight },
+        .effect = .{ .ctx = self, .call = effect_ops.playReaction },
         .cue = .{ .ctx = self, .call = cue_ops.playRow },
         .music_started = .{ .ctx = self, .call = audio_ops.noteMusicStarted },
         .input = .{
@@ -192,6 +194,7 @@ fn noteAnimationEvent(ctx: *anyopaque, entity: Entity, name: []const u8, state: 
     // queued for THIS frame would be swept by the next `beginFrame` unheard.
     self.bus.emitNextFrame(ev);
     if (self.scripts) |scripts| scripts.queueAnimationEvent(entity, name, state, layer);
+    effect_ops.playEvent(&self.world, entity, name);
     // The state graph lists the last few (docs/EDITOR.md → "The state graph").
     const steps = if (self.world.getComponent(entity, components.AnimationStates)) |states| states.steps else 0;
     self.animation_events.note(entity, self.runs, steps, name, state, layer orelse "");

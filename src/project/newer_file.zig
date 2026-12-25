@@ -75,7 +75,7 @@ fn isListed(path: []const u8) bool {
 /// Whether the game itself is made of such files.
 fn isPlayed(which: formats.Which) bool {
     return switch (which) {
-        .project, .scene, .strings, .credits, .material, .machine, .moves, .generator, .tiles, .edits, .import_settings, .package => true,
+        .project, .scene, .strings, .credits, .material, .machine, .moves, .generator, .tiles, .edits, .import_settings, .package, .effect => true,
         .snapshot, .save, .progress, .replay, .baseline, .prompts, .recipe, .art_export, .tripo_job, .tripo_budget => false,
     };
 }

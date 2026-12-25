@@ -722,6 +722,8 @@ pub const ClientActions = struct {
     /// there: its script says no farewell.
     fn neverWas(session: *Session, entity: Entity) void {
         letScriptGo(session, entity);
+        // (Of what has gone in the game, the smoke would hang on a while.)
+        if (session.effects.findOwned(entity)) |instance| session.effects.stopInstance(instance, .now);
         procgen_ops.destroyWithGround(session, entity);
     }
 

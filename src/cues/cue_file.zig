@@ -11,12 +11,16 @@
 //! }
 //! ```
 //!
-//! A sound or a prefab can be named in a cue's place, for one that is only
-//! that.
+//! Its effect is a prefab, or an effect by its name (docs/EFFECTS.md):
+//! `"effect": "explosion"`.
+//!
+//! A sound, a prefab or an effect file can be named in a cue's place, for one
+//! that is only that.
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const effect_library = @import("../effects/library.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log = @import("../util/log.zig").scoped(.cues);
 
@@ -37,11 +41,12 @@ const max_path_len: usize = 127;
 const max_word_len: usize = 63;
 
 pub const Cue = struct {
-    /// A prefab put at the place, for its look alone: no body, no script and
-    /// no rule of it works. Empty: nothing.
+    /// An effect by its name, or a prefab put at the place for its look alone:
+    /// no body, no script and no rule of it works (`lookOf`). Empty: nothing.
     effect: [max_path_len + 1]u8 = @splat(0),
     effect_len: u8 = 0,
-    /// Seconds the effect stays.
+    /// Seconds the effect stays; an effect by its name that ends by itself
+    /// always plays to its end.
     life: f32 = 2,
     /// The effect rides on the entity the cue is about.
     follow: bool = false,
@@ -101,8 +106,8 @@ pub const Cue = struct {
 };
 
 const fields = [_]FieldDescriptor{
-    .{ .name = "effect", .display_name = "Effect", .field_type = .string, .len_field = "effect_len", .tooltip = "A prefab put at the place for its look alone: prefabs/sparks.json." },
-    .{ .name = "life", .display_name = "Life", .field_type = .float, .min = 0.05, .max = 600, .speed = 0.1, .tooltip = "Seconds the effect stays." },
+    .{ .name = "effect", .display_name = "Effect", .field_type = .string, .len_field = "effect_len", .tooltip = "An effect by its name (explosion), or a prefab put at the place for its look alone (prefabs/sparks.json)." },
+    .{ .name = "life", .display_name = "Life", .field_type = .float, .min = 0.05, .max = 600, .speed = 0.1, .tooltip = "Seconds the effect stays. One that ends by itself plays to its end." },
     .{ .name = "follow", .display_name = "Follow", .field_type = .bool, .tooltip = "The effect rides on the entity the cue is about." },
     .{ .name = "sound", .display_name = "Sound", .field_type = .string, .len_field = "sound_len", .tooltip = "A sound file: assets/hit.wav." },
     .{ .name = "volume", .display_name = "Volume", .field_type = .float, .min = 0, .max = 4, .speed = 0.01, .tooltip = "1 is the file as recorded." },
@@ -170,6 +175,7 @@ pub const Kind = enum {
     /// A file under `cues/`, by its name or its path.
     file,
     sound,
+    /// A prefab, or an effect file.
     prefab,
 };
 
@@ -180,9 +186,25 @@ pub fn kindOf(name: []const u8) Kind {
     return .file;
 }
 
-/// Whether `path` can be a cue's effect: a prefab of the project's, or of one of
-/// its packages.
-pub fn isEffect(path: []const u8) bool {
+/// What a cue's `effect` names.
+pub const Look = enum {
+    /// A prefab of the project's, or of one of its packages.
+    prefab,
+    /// An effect: `explosion`, `boss/slam`, `effects/slam.effect.json`.
+    effect,
+    /// Nothing a cue can show.
+    neither,
+};
+
+pub fn lookOf(name: []const u8) Look {
+    if (isPrefab(name)) return .prefab;
+    if (name.len == 0 or name.len > max_name_len or std.mem.indexOf(u8, name, "..") != null or name[0] == '/') return .neither;
+    if (std.mem.endsWith(u8, name, effect_library.extension)) return .effect;
+    // Anything else with a dot in it is a file of another kind.
+    return if (std.mem.indexOfAny(u8, name, ".\\:") == null) .effect else .neither;
+}
+
+fn isPrefab(path: []const u8) bool {
     if (!std.mem.endsWith(u8, path, ".json") or std.mem.indexOf(u8, path, "..") != null) return false;
     if (std.mem.startsWith(u8, path, "prefabs/")) return true;
     if (!std.mem.startsWith(u8, path, "packages/")) return false;

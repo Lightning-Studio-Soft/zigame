@@ -153,14 +153,16 @@ pub fn gameCameraAt(world: *const World, presentation: ?smooth_motion.Presentati
     const film = film_lens.of(world, entity);
     if (film) |lens| transform = lens.shownAt(transform, share, if (presentation) |between| between.alphaOf(world, entity) else 1);
     var seen = EntityCamera.fromTransform(transform, cam);
-    const lens = film orelse return seen;
-    seen.lens = lens;
-    // A film's zoom is drawn between two steps as its travel is.
-    if (presentation) |between| switch (cam.mode) {
-        .perspective => seen.fov_y = math.toRadians(std.math.clamp(lens.before + (cam.fov - lens.before) * between.alpha, 1.0, 179.0)),
-        .orthographic => seen.ortho_size = lens.before + (cam.ortho_size - lens.before) * between.alpha,
-    };
-    return seen;
+    if (film) |lens| {
+        seen.lens = lens;
+        // A film's zoom is drawn between two steps as its travel is.
+        if (presentation) |between| switch (cam.mode) {
+            .perspective => seen.fov_y = math.toRadians(std.math.clamp(lens.before + (cam.fov - lens.before) * between.alpha, 1.0, 179.0)),
+            .orthographic => seen.ortho_size = lens.before + (cam.ortho_size - lens.before) * between.alpha,
+        };
+    }
+    // An effect near it may shake the picture (docs/EFFECTS.md -> "Shakes").
+    return @import("world_effects.zig").shaken(seen, world, presentation);
 }
 
 /// The camera whose look the picture has when `camera` is the active one, its

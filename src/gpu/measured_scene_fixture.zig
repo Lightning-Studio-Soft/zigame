@@ -85,6 +85,9 @@ pub const Scene = struct {
             .{ "Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}" },
             .{ "Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}" },
             .{ "Torch", "{\"Transform\":{\"position\":[1,3,0]},\"Light\":{\"kind\":\"spot\",\"cast_shadows\":true}}" },
+            .{ "Fire", "{\"Transform\":{},\"Effect\":{\"effect\":\"bonfire\"}}" },
+            .{ "Blast", "{\"Transform\":{\"position\":[2,0,0]},\"Effect\":{\"effect\":\"explosion\"}}" },
+            .{ "Storm", "{\"Transform\":{\"position\":[-2,0,0]},\"Effect\":{\"effect\":\"lightning\"}}" },
             .{ "Score", "{\"Label\":{\"text\":\"1,200\"}}" },
             .{ "Mist", "{\"Transform\":{},\"FogVolume\":{}}" },
             // Far behind all of that, something behind a wall, for a view's boxes.
@@ -98,6 +101,8 @@ pub const Scene = struct {
         const camera = @import("../ui/bindings.zig").findByName(&scene.session.world, "Camera").?;
         try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true,\"lut\":\"assets/warm.cube\"}" });
         try scene.session.ops().setComponent(.{ .entity = try scene.weather(), .component = "Environment", .fields_json = "{\"sky\":\"atmosphere\",\"atmosphere_model\":\"full\",\"air\":true}" });
+        // However long this card takes, the fire's box of air is drawn.
+        try scene.session.ops().setPerfSettings("{\"effects_ms\":0}");
 
         try scene.session.ops().setPlayState(.playing);
         return scene;

@@ -318,11 +318,11 @@ pub const Music = struct {
     pub const about = .{ .music = "the file; left out, the music stops", .@"for" = "how long; until the next row when left out", .fade = "seconds it takes to come in" };
 };
 
-/// An entity's particles, on for a while.
+/// An entity's effect or particles, on for a while.
 pub const Effect = struct {
     at: f64 = 0,
     @"for": ?f64 = null,
-    /// An entity with a `ParticleEmitter`.
+    /// An entity with an `Effect` or a `ParticleEmitter`.
     entity: []const u8 = "",
     /// This many particles at once when it starts.
     burst: u32 = 0,
@@ -330,7 +330,7 @@ pub const Effect = struct {
     pub const required = [_][]const u8{"entity"};
     pub const times = .{ "at", "for" };
     pub const ranges = .{ .at = .{ 0, max_time }, .@"for" = .{ 0, max_time }, .burst = .{ 0, 10_000 } };
-    pub const about = .{ .entity = "an entity with a ParticleEmitter", .@"for" = "how long it emits; to the end when left out, 0 with burst for the burst alone", .burst = "this many particles at once when it starts" };
+    pub const about = .{ .entity = "an entity with an Effect or a ParticleEmitter", .@"for" = "how long it is on; to the end when left out, 0 with burst for the burst alone", .burst = "this many particles at once when it starts; with for 0 an Effect plays once from its start, to its own end" };
 };
 
 /// Something the game is told.

@@ -651,3 +651,96 @@ test "an effect that lives in a package plays" {
     try game.play(.{ .name = "packed", .at = math.vec3(0, 1, 0) });
     try expectEqual(before + 1, game.session.world.entityCount());
 }
+
+// ─── An effect by its name ──────────────────────────────────────────────────
+
+/// The newest entity that plays an effect.
+fn playingOne(game: *Game) !Entity {
+    var newest: ?Entity = null;
+    for (game.effects()) |entity| {
+        if (game.session.world.hasComponent(entity, components.Effect)) newest = @max(newest orelse 0, entity);
+    }
+    return newest orelse error.NothingPlays;
+}
+
+test "a cue may name an effect: it plays where the cue is, as large as it says, with the cue's dice, and to its end" {
+    var game = try Game.start();
+    defer game.deinit();
+    const session = game.session;
+    const world = &session.world;
+    try game.write("effects/puff.effect.json", "{\"length\": 0.25, \"emitters\": [{\"name\": \"bits\", \"burst\": 6, \"life\": 0.25}]}");
+    // Shorter than the effect: what is told to go only then would stop halfway.
+    try game.write("cues/blast.cue.json", "{ \"effect\": \"puff\", \"life\": 0.1 }");
+    try game.write("cues/burn.cue.json", "{ \"effect\": \"fire\", \"life\": 0.5, \"follow\": true }");
+    const before = world.entityCount();
+
+    try game.play(.{ .name = "blast", .at = math.vec3(3, 1, -2), .scale = 2, .seed = 7 });
+    try expectEqual(before + 1, world.entityCount());
+    const blast = try playingOne(&game);
+    try expectEqualStrings("cue blast", world.getName(blast).?);
+    const first_seed = world.getComponent(blast, components.Effect).?.seed;
+    try expect(first_seed > 0);
+    try game.step(2);
+    const instance = session.effects.findOwned(blast) orelse return error.NothingPlays;
+    try expectEqualStrings("puff", instance.variant.name());
+    try expectEqual(@as(f32, 2), instance.size);
+    try expectEqual([3]f32{ 3, 1, -2 }, instance.place.position);
+    // A quarter of a second in, half of what it lasts: it is there, whole.
+    try game.step(13);
+    try expect(session.effects.findOwned(blast) != null);
+    try game.step(20);
+    try expectEqual(@as(u32, 0), session.effects.count());
+    try game.step(40);
+    try expectEqual(before, world.entityCount());
+
+    // The same dice look the same, and others do not.
+    try game.play(.{ .name = "blast", .at = math.vec3(0, 1, 0), .seed = 7 });
+    try expectEqual(first_seed, world.getComponent(try playingOne(&game), components.Effect).?.seed);
+    try game.play(.{ .name = "blast", .at = math.vec3(0, 1, 0), .seed = 8 });
+    try expect(world.getComponent(try playingOne(&game), components.Effect).?.seed != first_seed);
+    try game.step(80);
+
+    // One that has no end burns as long as the cue says, and rides along.
+    try game.play(.{ .name = "burn", .entity = game.player });
+    const burn = try playingOne(&game);
+    try expectEqual(@as(?Entity, game.player), world.getParent(burn));
+    try game.step(20);
+    try expect(session.effects.findOwned(burn) != null);
+    try game.step(20);
+    try expect(session.effects.findOwned(burn) == null);
+    try expectEqual(before, world.entityCount());
+
+    // An effect file by its path is a cue of that alone.
+    try game.play(.{ .name = "effects/puff.effect.json", .at = math.vec3(0, 1, 0) });
+    try expectEqual(before + 1, world.entityCount());
+}
+
+test "a cue whose effect is not there makes nothing, and plays the rest" {
+    var game = try Game.start();
+    defer game.deinit();
+    try game.write("cues/typo.cue.json", "{ \"effect\": \"expolsion\", \"sound\": \"blip.wav\" }");
+    const before = game.session.world.entityCount();
+    try game.play(.{ .name = "typo", .at = math.vec3(0, 1, 0) });
+    try expectEqual(before, game.session.world.entityCount());
+    try expectEqual(@as(usize, 1), game.session.audio.?.oneShotCount());
+}
+
+test "two games see the same effect in a cue's prefab, as large as the cue says" {
+    var seeds: [2]i32 = undefined;
+    for (&seeds, 0..) |*seed, number| {
+        var game = try Game.start();
+        defer game.deinit();
+        const world = &game.session.world;
+        // The one has made more things than the other: no id is the same.
+        for (0..number * 3) |_| _ = try world.createEntity();
+        try game.write("prefabs/burst.json", "{ \"zigame_scene\": 1, \"entities\": [ { \"id\": 0, \"name\": \"Burst\", \"components\": { \"Transform\": {}, \"Effect\": { \"effect\": \"explosion\", \"offset\": [0, 1, 0] } } } ] }");
+        try game.write("cues/burst.cue.json", "{ \"effect\": \"prefabs/burst.json\" }");
+        try game.play(.{ .name = "burst", .at = math.vec3(0, 1, 0), .scale = 3, .seed = 21 });
+        const effect = world.getComponent(try playingOne(&game), components.Effect).?;
+        try expectEqual(@as(f32, 3), effect.size);
+        try expectEqual(@as(f32, 3), effect.offset[1]);
+        seed.* = effect.seed;
+    }
+    try expect(seeds[0] > 0);
+    try expectEqual(seeds[0], seeds[1]);
+}

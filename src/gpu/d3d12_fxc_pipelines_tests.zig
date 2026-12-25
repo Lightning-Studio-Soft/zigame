@@ -29,6 +29,8 @@ const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const velocity_pass = @import("velocity_pass.zig");
+const effects_ahead = @import("effects_ahead.zig");
+const post_pipeline = @import("post_pipeline.zig");
 const mesh_velocity = @import("mesh_velocity.zig");
 const small_particles = @import("small_particles.zig");
 const layer_change = @import("layer_change.zig");
@@ -353,6 +355,17 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
+
+    // What the effects have, kind by kind, onto a picture and onto light.
+    inline for (comptime std.meta.fieldNames(effects_ahead.Needs)) |kind| {
+        for ([_]wgpu.WGPUTextureFormat{ surface_format.offscreen_format, post_pipeline.hdr_format }) |format| {
+            var needs: effects_ahead.Needs = .{};
+            @field(needs, kind) = true;
+            checker.open();
+            needs.make(&renderer.effect_draw, format);
+            checker.close("effects, {s}, onto format {d}", .{ kind, format });
+        }
+    }
 
     // What the reflections and the decals ask of the surfaces under them: of a
     // plain one, of each part alone and of all of them.

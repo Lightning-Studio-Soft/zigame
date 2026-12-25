@@ -17,6 +17,7 @@
 //! `game/` holds (`bundle.isSkipped`): the workshop entries (`.zigame/`, `.git/`, `dist/`,
 //! `.claude/`, the agent files), signing certificates, `.blend` sources and players' sample saves
 //! (`tests/saves/`) stay behind, and a nested `.zigame/` or `.git/` is never even entered.
+//! Added to it are the pictures the browser's engine leaves to the game (`web_pictures.zig`).
 const std = @import("std");
 const archive = @import("archive.zig");
 const bundle = @import("bundle.zig");
@@ -45,7 +46,12 @@ pub const Options = struct {
     /// (the web folder and its zip) when `--out` points inside the project somewhere other
     /// than `dist/`. A path that does not exist yet is simply never met.
     exclude: []const []const u8 = &.{},
+    /// What the game gets that its project does not hold.
+    added: []const Added = &.{},
 };
+
+/// A file of the engine's for the game: where it goes in the project, and its bytes.
+pub const Added = struct { path: []const u8, bytes: []const u8 };
 
 /// What `write` produced.
 pub const Result = struct {
@@ -71,6 +77,8 @@ const Planned = struct {
     /// `game/<relative path>`, `/`-separated.
     path: []u8,
     size: u64,
+    /// The engine's, not a file of the project.
+    bytes: ?[]const u8 = null,
 
     fn lessThan(_: void, left: Planned, right: Planned) bool {
         return std.mem.lessThan(u8, left.path, right.path);
@@ -103,6 +111,11 @@ pub fn write(options: Options) !Result {
     try walk.appendPath(game_prefix);
     try walk.appendSource(project_abs);
     try walk.collect(project, 0);
+    for (options.added) |file| {
+        const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ game_prefix, file.path });
+        errdefer allocator.free(path);
+        try planned.append(allocator, .{ .path = path, .size = file.bytes.len, .bytes = file.bytes });
+    }
     std.mem.sort(Planned, planned.items, {}, Planned.lessThan);
 
     var out_file = try Dir.cwd().createFile(io, options.out_path, .{});
@@ -120,6 +133,10 @@ pub fn write(options: Options) !Result {
     const read_buffer = try allocator.alloc(u8, 64 * 1024);
     defer allocator.free(read_buffer);
     for (planned.items) |entry| {
+        if (entry.bytes) |bytes| {
+            try tar.writeBytes(entry.path, bytes, false);
+            continue;
+        }
         var file = try project.openFile(io, entry.path[game_prefix.len + 1 ..], .{});
         defer file.close(io);
         var reader = file.reader(io, read_buffer);

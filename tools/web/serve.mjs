@@ -24,6 +24,16 @@ const contentTypes = {
   ".wav": "audio/wav", ".ogg": "audio/ogg", ".ttf": "font/ttf", ".otf": "font/otf",
 };
 
+/**
+ * The engine's moving pictures (smoke, fire, a blast), which its browser build leaves to the
+ * game: `zigame build --web` packs the ones a game needs, and here each is served where it
+ * would be (`src/effects/sheets.zig`), by its path in the project.
+ */
+export function enginePictures() {
+  const folder = path.join(repoRoot, "src", "effects", "sheets");
+  return Object.fromEntries(fs.readdirSync(folder).filter((name) => name.endsWith(".six.jpg")).map((name) => [`assets/.zigame/${name}`, path.join(folder, name)]));
+}
+
 /** Every file of `project` a game may read, relative with `/` (no .git, no .zigame). */
 export function listProject(project) {
   const out = [];
@@ -59,6 +69,7 @@ export function serveGame({ project, wasm = path.join(repoRoot, "zig-out", "web"
   const webRoot = path.join(repoRoot, "web");
   const projectRoot = path.resolve(project);
   const fonts = fontsDir();
+  const pictures = enginePictures();
   const roots = { ...extraRoots, "/game/": projectRoot, ...(fonts ? { "/fonts/": fonts } : {}), "/": webRoot };
   const server = http.createServer((request, response) => {
     // A dev server on 127.0.0.1 is still reachable from every page the person has open:
@@ -76,8 +87,9 @@ export function serveGame({ project, wasm = path.join(repoRoot, "zig-out", "web"
     if (url === "/game/files.json") {
       response.setHeader("content-type", "application/json");
       response.setHeader("cache-control", "no-store");
-      return response.end(JSON.stringify(listProject(projectRoot)));
+      return response.end(JSON.stringify([...listProject(projectRoot), ...Object.keys(pictures)].sort()));
     }
+    if (url.startsWith("/game/") && Object.hasOwn(pictures, url.slice("/game/".length))) return send(response, pictures[url.slice("/game/".length)]);
     const prefix = Object.keys(roots).find((candidate) => url.startsWith(candidate));
     if (!prefix) return missing(response);
     const relative = url.slice(prefix.length) || "index.html";

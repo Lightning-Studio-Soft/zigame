@@ -1,14 +1,14 @@
 //! **What one action did, and how to take it back** (docs/NETWORKING.md →
 //! "Predicted actions"; `action_ops.zig` makes and uses them).
 //!
-//! While an action's handler runs, whatever it does passes one of five doors,
+//! While an action's handler runs, whatever it does passes one of six doors,
 //! and each writes down what it needs to go back: the World
 //! (`ecs/world_journal.zig`), how a body moves (`PhysicsWorld.watch`), its
-//! script (`scripting/action_calls.zig`), the mixer (the handles it gave out)
-//! and the event bus (how long its queues were). A force for the next step
-//! waits here until the handler has said yes, and what a script turns that is
-//! no component (gravity, the time scale, the mixer's levels) is read before
-//! and after (`Dials`).
+//! script (`scripting/action_calls.zig`), the mixer (the handles it gave out),
+//! the effects (their numbers) and the event bus (how long its queues were). A
+//! force for the next step waits here until the handler has said yes, and what
+//! a script turns that is no component (gravity, the time scale, the mixer's
+//! levels) is read before and after (`Dials`).
 //!
 //! Two ways back. **At once** (`takeBackNow`), when the handler itself said no:
 //! nothing else happened in between, so everything is exactly as it was.
@@ -18,8 +18,8 @@
 //!
 //! What left the process cannot come back: a saved game, a message to another
 //! player, a scene change. Nor does what no journal is kept of: a planet dug,
-//! a crowd, a screen, a sound that was playing before. A handler asks for those
-//! in the tick after (`action_confirmed`).
+//! a crowd, a screen, a sound or an effect that was playing before. A handler
+//! asks for those in the tick after (`action_confirmed`).
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const core = @import("../core.zig");
@@ -58,6 +58,11 @@ pub const Undo = struct {
     /// past one.
     first_sound: u32 = 0,
     past_sound: u32 = 0,
+    /// Effects a script of it started (`zigame.effects.play`): those after the
+    /// first number, up to the last. And how many the frame had named before.
+    first_effect: u64 = 0,
+    last_effect: u64 = 0,
+    effect_starts: u32 = 0,
     /// The words that came up with it (`runtime/subtitles.zig`): the runs after
     /// the first, up to the last.
     words_before: u32 = 0,
@@ -123,6 +128,9 @@ pub const Undo = struct {
         self.dials = .read(session);
         self.left = self.dials;
         if (session.audio) |sound| self.first_sound = sound.next_handle;
+        self.first_effect = session.effects.last_serial;
+        self.last_effect = self.first_effect;
+        self.effect_starts = session.effects.starts;
         self.words_before = session.subtitles.now.runs;
         self.words_after = self.words_before;
         self.queued = session.bus.queue.items.len;
@@ -147,6 +155,7 @@ pub const Undo = struct {
         self.world = null;
         if (session.physics) |simulation| simulation.watch = null;
         self.past_sound = if (session.audio) |sound| sound.next_handle else self.first_sound;
+        self.last_effect = session.effects.last_serial;
         self.words_after = session.subtitles.now.runs;
     }
 
@@ -201,6 +210,8 @@ pub const Undo = struct {
         self.pushes.clearRetainingCapacity();
         self.dials.putBack(session, &.read(session));
         self.stopSounds(session);
+        session.effects.forgetSince(self.first_effect, self.effect_starts);
+        self.last_effect = self.first_effect;
         session.cues.takeBackTo(self.cues);
         session.bus.queue.items.len = @min(self.queued, session.bus.queue.items.len);
         session.bus.next.items.len = @min(self.queued_next, session.bus.next.items.len);
@@ -255,12 +266,12 @@ pub const Undo = struct {
     /// Whether nothing would come back.
     pub fn isEmpty(self: *const Undo) bool {
         return self.journal.isEmpty() and self.bodies.items.len == 0 and self.memory == null and self.first_sound == self.past_sound and
-            self.words_before == self.words_after and std.meta.eql(self.dials, self.left);
+            self.first_effect == self.last_effect and self.words_before == self.words_after and std.meta.eql(self.dials, self.left);
     }
 
     /// **Only what the action did goes**, whatever has happened since: its
     /// changes to components, bodies, the dials and its script, the sounds
-    /// still playing.
+    /// and the effects still playing.
     /// `skip` names what somebody else puts right. The entities it made and
     /// destroyed are the caller's (`journal.spawned`, `journal.reviveRemoved`).
     pub fn takeBackLater(self: *Undo, session: *Session, skip: ?WorldJournal.Skip) void {
@@ -272,6 +283,8 @@ pub const Undo = struct {
             self.memory = null;
         }
         self.stopSounds(session);
+        session.effects.takeBack(self.first_effect, self.last_effect);
+        self.last_effect = self.first_effect;
     }
 
     fn takeBackMotion(self: *Undo, session: *Session, skip: ?WorldJournal.Skip) void {

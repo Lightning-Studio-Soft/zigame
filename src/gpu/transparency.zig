@@ -25,7 +25,12 @@
 //!   scene with no translucent mesh, and one whose depth is not a number.
 //!
 //! So a scene without a translucent mesh behind an emitter draws in exactly
-//! the order it always did. Core tier: indices and depths, no GPU.
+//! the order it always did.
+//!
+//! What plays as an effect (docs/EFFECTS.md) is drawn after all of that, but
+//! for those a pane or water lies before: `effects_behind.zig` finds them and
+//! says which mesh each layer of them goes ahead of. Core tier: indices and
+//! depths, no GPU.
 const std = @import("std");
 
 /// One step of the translucent part of a frame, in drawing order.
@@ -34,6 +39,8 @@ pub const Step = union(enum) {
     meshes: Range,
     /// Emitters `Plan.emitter_order[start..end]`.
     particles: Range,
+    /// The effects of this layer.
+    effects: u32,
 };
 
 /// A half-open range of indices.
@@ -51,8 +58,9 @@ pub const Plan = struct {
     /// Emitters drawn after the sprite pass (`emitter_order[range]`) — every
     /// emitter nearer than every translucent mesh.
     after_sprites: Range,
-    /// Mesh items that must START a draw of their own: an emitter is drawn
-    /// just before each, so an instanced run of equal meshes may not span it.
+    /// Mesh items that must START a draw of their own: an emitter or a layer
+    /// of effects is drawn just before each, so an instanced run of equal
+    /// meshes may not span it.
     breaks: []u32,
 
     pub fn deinit(self: *Plan, allocator: std.mem.Allocator) void {
@@ -80,6 +88,13 @@ pub fn slotOf(mesh_depths: []const f32, depth: f32) u32 {
 /// depths (`mesh_depths`, farthest first) and each emitter's depth (in the
 /// world's order). Caller frees with `Plan.deinit`.
 pub fn plan(allocator: std.mem.Allocator, mesh_depths: []const f32, emitter_depths: []const f32) error{OutOfMemory}!Plan {
+    return planWith(allocator, mesh_depths, emitter_depths, &.{});
+}
+
+/// `plan` with effects in it: layer `n` of them is drawn just before mesh
+/// `effect_slots[n]`, which are in drawing order and each there once. The
+/// layer after those is not in the plan: it is drawn when all of this is.
+pub fn planWith(allocator: std.mem.Allocator, mesh_depths: []const f32, emitter_depths: []const f32, effect_slots: []const u32) error{OutOfMemory}!Plan {
     const mesh_count: u32 = @intCast(mesh_depths.len);
     const slots = try allocator.alloc(u32, emitter_depths.len);
     defer allocator.free(slots);
@@ -102,17 +117,22 @@ pub fn plan(allocator: std.mem.Allocator, mesh_depths: []const f32, emitter_dept
 
     var item: u32 = 0;
     var next_emitter: u32 = 0;
+    var layer: u32 = 0;
     const emitter_count: u32 = @intCast(order.len);
     while (item < mesh_count) {
-        // The emitters that go before this mesh item.
+        // The emitters that go before this mesh item, then the effects.
+        const steps_before = steps.items.len;
         const group_start = next_emitter;
         while (next_emitter < emitter_count and slots[order[next_emitter]] == item) next_emitter += 1;
-        if (next_emitter > group_start) {
-            try steps.append(allocator, .{ .particles = .{ .start = group_start, .end = next_emitter } });
-            if (item > 0) try breaks.append(allocator, item);
+        if (next_emitter > group_start) try steps.append(allocator, .{ .particles = .{ .start = group_start, .end = next_emitter } });
+        if (layer < effect_slots.len and effect_slots[layer] == item) {
+            try steps.append(allocator, .{ .effects = layer });
+            layer += 1;
         }
-        // Then the meshes up to the next emitter's slot.
-        const until = if (next_emitter < emitter_count) @min(slots[order[next_emitter]], mesh_count) else mesh_count;
+        if (item > 0 and steps.items.len > steps_before) try breaks.append(allocator, item);
+        // Then the meshes up to where the next of those goes.
+        var until = if (next_emitter < emitter_count) @min(slots[order[next_emitter]], mesh_count) else mesh_count;
+        if (layer < effect_slots.len) until = @min(until, effect_slots[layer]);
         try steps.append(allocator, .{ .meshes = .{ .start = item, .end = until } });
         item = until;
     }

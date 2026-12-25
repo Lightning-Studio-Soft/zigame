@@ -108,8 +108,8 @@ pub const Options = struct {
     /// twin (`ops/art_ops.zig`). `ui/` holds the game's screens (docs/UI.md):
     /// a shown screen rebuilds from its file (`ops/hot_reload_ops.zig`), and so
     /// do the lists that show a table of `data/`. `timelines/`, `talks/` and `quests/`
-    /// hold its stories (docs/STORY.md).
-    subdirs: []const []const u8 = &.{ "scenes", "prefabs", "assets", "scripts", "src", "packages", "tools", "art", "ui", "cues", "data", "timelines", "talks", "quests" },
+    /// hold its stories (docs/STORY.md), `effects/` its effect files (docs/EFFECTS.md).
+    subdirs: []const []const u8 = &.{ "scenes", "prefabs", "assets", "scripts", "src", "packages", "tools", "art", "ui", "cues", "data", "timelines", "talks", "quests", "effects" },
     /// Files directly under the root to watch too, by name — a project's own
     /// settings (`project_root_files`): `project.json` (the theme, the input
     /// map, every setting) and `strings.json`. Reported as their bare name.

@@ -974,7 +974,8 @@ faces under `fonts/`, the game module `zigame.wasm` (the engine built for `wasm3
 `zig build web`, found by `--wasm`, `ZIGAME_WEB_WASM`, or `web/zigame.wasm` beside the zigame
 binary's folder) and `game.tar` — the project in the single-file payload's format and layout
 (`zigame-launch.json` first, then `game/…`, sorted, times zeroed; `src/package/web_archive.zig`),
-carrying exactly what a folder bundle's `game/` carries. `<out>/<Name>-web.zip` is that folder
+carrying exactly what a folder bundle's `game/` carries, and the engine's pictures of smoke and fire its
+effects need (docs/EFFECTS.md → "In a browser"). `<out>/<Name>-web.zip` is that folder
 with `index.html` at the zip's root — itch.io's rule for an HTML5 upload, which a folder
 bundle's zip (under `<Name>/`) would break.
 `THIRD_PARTY_NOTICES.md` and `zigame-LICENSE.txt` sit beside the page in both ("Licences and

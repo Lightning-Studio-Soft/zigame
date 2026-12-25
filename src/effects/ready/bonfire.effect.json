@@ -1,0 +1,123 @@
+{
+  "about": "A bonfire whose flames flow: they roll, lick and tear off as real ones do, over sparks and a restless light.",
+  "length": 4,
+  "loop": true,
+  "warm": 3,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the flames, the sparks and the light.",
+      "color": "#ff7a1a",
+      "drives": ["flames.flame", "far_flames.heat", "sparks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How fiercely it burns.",
+      "number": 1,
+      "most": 2,
+      "drives": ["flames.burn_heat", "far_flames.rate", "sparks.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "far_flames",
+      "rate": 3.4,
+      "life": [1.3, 1.9],
+      "offset": [0, 0.88, 0],
+      "shape": { "kind": "disc", "radius": 0.24 },
+      "speed": [0.02, 0.08],
+      "space": "effect",
+      "drift": 1,
+      "sprite": "fire",
+      "sheet": { "columns": 8, "rows": 8, "play": "loop", "fps": 29 },
+      "size": [2.25, 2.75],
+      "size_over_life": [0.85, 1, 0.95],
+      "aspect": 0.56,
+      "color": ["#33302e00", "#33302e80", "#33302e80", "#33302e00"],
+      "heat": ["#20040000", "#a81c02", "#f0500a", "#ff9a2a", "#ffcf80"],
+      "heat_over_life": [0, 0.9, 0.9, 0],
+      "glow": 1.7,
+      "soft": 0.2
+    },
+    {
+      "name": "sparks",
+      "rate": 22,
+      "life": [1, 2.4],
+      "offset": [0, 0.5, 0],
+      "shape": { "kind": "disc", "radius": 0.4 },
+      "speed": [1.4, 3.2],
+      "spread": 14,
+      "drag": 0.5,
+      "drift": 0.4,
+      "forces": [
+        { "strength": 7, "scale": 0.6, "speed": 1 }
+      ],
+      "sprite": "glow",
+      "size": [0.03, 0.06],
+      "stretch": 0.02,
+      "color": ["#ffd28c", "#ff781e", "#c81e0000"],
+      "glow": 9,
+      "blend": "additive"
+    },
+    {
+      "name": "heat",
+      "rate": 5,
+      "life": [0.7, 1.1],
+      "offset": [0, 1.9, 0],
+      "shape": { "kind": "disc", "radius": 0.3 },
+      "speed": [1.4, 2],
+      "size": [1.1, 1.6],
+      "color": ["#ffffff00", "#ffffff60", "#ffffff00"],
+      "distort": 0.25
+    }
+  ],
+  "fluids": [
+    {
+      "name": "flames",
+      "size": [2, 3.2, 2],
+      "cells": 96,
+      "pours": [
+        {
+          "place": [0, 0.12, 0],
+          "radius": 0.42,
+          "disc": true,
+          "fuel": 16,
+          "ragged": 1.2,
+          "rags": 0.22,
+          "flicker": 5
+        }
+      ],
+      "lift": 13,
+      "burn_smoke": 0.12,
+      "burn_room": 0.3,
+      "cooling": 4.2,
+      "fading": 1.1,
+      "swirl": 8,
+      "stir": 12,
+      "drift": 1,
+      "color": "#55504a",
+      "thick": 5,
+      "instead": "far_flames"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "offset": [0, 1, 0],
+      "color": "#ff9a46",
+      "strength": 8,
+      "range": 10,
+      "flicker": 0.35
+    }
+  ],
+  "sounds": [
+    {
+      "name": "crackle",
+      "clip": "made:crackle",
+      "volume": 0.8,
+      "pitch": 0.85,
+      "reach": 24,
+      "loop": true
+    }
+  ]
+}

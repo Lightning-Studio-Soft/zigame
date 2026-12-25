@@ -200,6 +200,11 @@ pub const World = struct {
     /// What whoever looks at this world has asked of its picture
     /// (`viewer.zig`): only the hosts' renderers read it.
     viewer: viewer_mod.Viewer = .{},
+    /// The `effects.System` that plays this world's effects, put here by the
+    /// session that ticks it: what a renderer draws, and what plays one by
+    /// name (`effects.play`). Null in a world nobody ticks; never saved,
+    /// hashed or sent.
+    effects: ?*anyopaque = null,
     /// **Who writes down what the world held before each write**, while a
     /// predicted action runs (`world_journal.zig`), so it can be taken back;
     /// null the rest of the time. Every writing call below tells it first.

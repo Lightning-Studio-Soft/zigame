@@ -45,6 +45,7 @@ wfc 5000
 
 # slower: a scene, an archive, a model
 credits 2000
+effect_file 2000
 format_steps 2000
 ktx2 2000
 meshopt 2000

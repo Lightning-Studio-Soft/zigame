@@ -46,6 +46,7 @@ pub const shipped = [_][]const u8{
     "CONTROLS.md", // the player's own keys, prompts, controllers, options for everybody
     "ASSETS.md", // import, kits, the Blender pipeline
     "RENDERING.md",
+    "EFFECTS.md", // fire, smoke, magic, hits: an effect is one file
     "PHYSICS.md",
     "CLOTH.md",
     "STORY.md", // scenes on a time line

@@ -1,0 +1,144 @@
+{
+  "about": "Confetti: bright paper in five colours shoots up and flutters down.",
+  "length": 0.3,
+  "settings": [
+    {
+      "name": "amount",
+      "about": "How much paper there is.",
+      "number": 1,
+      "most": 6,
+      "drives": ["red.burst", "yellow.burst", "green.burst", "blue.burst", "pink.burst"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "red",
+      "burst": 30,
+      "life": [2.6, 4.2],
+      "shape": { "kind": "disc", "radius": 0.12 },
+      "speed": [4, 8.5],
+      "spread": 20,
+      "gravity": 0.28,
+      "drag": 1.7,
+      "forces": [
+        { "strength": 3.5, "scale": 0.9, "speed": 0.8 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "sprite": "shard",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.13, 0.2],
+      "size_over_life": [1, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-500, 500],
+      "color": "#ff3048",
+      "vary": 0.2,
+      "lit": 0.7
+    },
+    {
+      "name": "yellow",
+      "burst": 30,
+      "life": [2.6, 4.2],
+      "shape": { "kind": "disc", "radius": 0.12 },
+      "speed": [4, 8.5],
+      "spread": 20,
+      "gravity": 0.28,
+      "drag": 1.7,
+      "forces": [
+        { "strength": 3.5, "scale": 0.9, "speed": 0.8 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "sprite": "shard",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.13, 0.2],
+      "size_over_life": [1, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-500, 500],
+      "color": "#ffc818",
+      "vary": 0.2,
+      "lit": 0.7
+    },
+    {
+      "name": "green",
+      "burst": 30,
+      "life": [2.6, 4.2],
+      "shape": { "kind": "disc", "radius": 0.12 },
+      "speed": [4, 8.5],
+      "spread": 20,
+      "gravity": 0.28,
+      "drag": 1.7,
+      "forces": [
+        { "strength": 3.5, "scale": 0.9, "speed": 0.8 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "sprite": "shard",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.13, 0.2],
+      "size_over_life": [1, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-500, 500],
+      "color": "#28d060",
+      "vary": 0.2,
+      "lit": 0.7
+    },
+    {
+      "name": "blue",
+      "burst": 30,
+      "life": [2.6, 4.2],
+      "shape": { "kind": "disc", "radius": 0.12 },
+      "speed": [4, 8.5],
+      "spread": 20,
+      "gravity": 0.28,
+      "drag": 1.7,
+      "forces": [
+        { "strength": 3.5, "scale": 0.9, "speed": 0.8 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "sprite": "shard",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.13, 0.2],
+      "size_over_life": [1, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-500, 500],
+      "color": "#2888ff",
+      "vary": 0.2,
+      "lit": 0.7
+    },
+    {
+      "name": "pink",
+      "burst": 30,
+      "life": [2.6, 4.2],
+      "shape": { "kind": "disc", "radius": 0.12 },
+      "speed": [4, 8.5],
+      "spread": 20,
+      "gravity": 0.28,
+      "drag": 1.7,
+      "forces": [
+        { "strength": 3.5, "scale": 0.9, "speed": 0.8 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "sprite": "shard",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.13, 0.2],
+      "size_over_life": [1, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-500, 500],
+      "color": "#e040e0",
+      "vary": 0.2,
+      "lit": 0.7
+    }
+  ],
+  "sounds": [
+    {
+      "name": "pop",
+      "clip": "made:blip",
+      "volume": 0.7,
+      "pitch": [0.6, 0.7],
+      "reach": 30
+    }
+  ]
+}

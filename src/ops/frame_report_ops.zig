@@ -510,6 +510,9 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
     }
     shareModels(&facts, picture.drawn);
     facts.emitters = try emitterFacts(arena, session, facts.passes);
+    facts.effect_files = try effectFacts(arena, session, facts.passes);
+    const effects = &session.effects.costs;
+    facts.effects_held = .{ .budget_ms = effects.budget_ms, .share = effects.level, .left_out = effects.left_out };
     if (components.camera_mod.activeEntity(&session.world)) |camera| {
         if (session.world.getComponent(camera, components.PostProcess) != null) {
             facts.post_process = .{ .entity = camera, .name = try nameOf(arena, &session.world, camera) };
@@ -726,6 +729,24 @@ fn emitterFacts(arena: Allocator, session: *const Session, passes: []const repor
     return out.items;
 }
 
+/// The effect files of the last picture, each with its share of the passes
+/// that moved and drew them all: what it takes by the effects' own reckoning
+/// (`effects/budget.zig`), which knows each one's particles, pixels and air.
+fn effectFacts(arena: Allocator, session: *const Session, passes: []const report.Pass) error{OutOfMemory}![]const report.EffectFile {
+    const costs = &session.effects.costs;
+    var drawn_ms: f64 = 0;
+    for (passes) |*pass| if (words.workOf(pass.name) == .effect_files) {
+        drawn_ms += pass.ms;
+    };
+    var out: std.ArrayList(report.EffectFile) = .empty;
+    for (costs.slice()) |*row| try out.append(arena, .{
+        .name = try arena.dupe(u8, row.slice()),
+        .copies = row.count,
+        .ms = if (costs.ms > 0) drawn_ms * row.ms / costs.ms else 0,
+    });
+    return out.items;
+}
+
 /// Particles alive, or as many as there can be when the GPU keeps them.
 fn particlesOf(world: *const World, entity: Entity) u32 {
     const emitter = world.getComponent(entity, components.ParticleEmitter) orelse return 0;
@@ -844,6 +865,9 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
             const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
             if (probe.realtime) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
+        .effects, .drawn_effects => for (session.effects.instances.items) |instance| {
+            if (!instance.over) try tally.addFile(instance.variant.name());
+        },
         .air => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
         // What comes in is told by how much of it there is.
         .native, .texts, .saving, .loading => {},
@@ -865,6 +889,17 @@ const Tally = struct {
         }
         slot.value_ptr.* = .{ .entity = entity, .name = try self.arena.dupe(u8, name), .copies = count };
         slot.key_ptr.* = report.stemOf(slot.value_ptr.name);
+    }
+
+    /// One more that plays the file `name`: "hit_2" is not "hit".
+    fn addFile(self: *Tally, name: []const u8) error{OutOfMemory}!void {
+        const slot = try self.rows.getOrPut(self.arena, name);
+        if (slot.found_existing) {
+            slot.value_ptr.copies += 1;
+            return;
+        }
+        slot.key_ptr.* = try self.arena.dupe(u8, name);
+        slot.value_ptr.* = .{ .name = slot.key_ptr.* };
     }
 
     /// The same, one row for each.

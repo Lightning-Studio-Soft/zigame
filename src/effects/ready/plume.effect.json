@@ -1,0 +1,73 @@
+{
+  "about": "A plume of thick smoke that flows: it billows up from something that smoulders, and the light falls into its folds.",
+  "length": 4,
+  "loop": true,
+  "warm": 3.5,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the smoke.",
+      "color": "#aaa59e",
+      "drives": ["smoke.color", "far_smoke.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How thick it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["smoke.thick", "far_smoke.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "far_smoke",
+      "rate": 22,
+      "life": [1.6, 2.2],
+      "offset": [0, 0.12, 0],
+      "shape": { "kind": "disc", "radius": 0.1 },
+      "speed": [2.5, 3.1],
+      "spread": 5,
+      "drag": 0.35,
+      "drift": 0.3,
+      "forces": [
+        { "strength": 1.2, "scale": 1.4 }
+      ],
+      "sprite": "smoke",
+      "size": [1.3, 1.7],
+      "size_over_life": [0.5, 0.85, 1.3],
+      "turn": [0, 360],
+      "spin": [-14, 14],
+      "color": ["#a59b8dc0", "#a59b8d", "#a59b8df0", "#a59b8dc0", "#a59b8d00"],
+      "lit": 1,
+      "soft": 0.2
+    }
+  ],
+  "fluids": [
+    {
+      "name": "smoke",
+      "size": [3.6, 5, 3.6],
+      "cells": 104,
+      "pours": [
+        {
+          "place": [0, 0.25, 0],
+          "radius": 0.27,
+          "heat": 15,
+          "smoke": 18,
+          "speed": [0, 3, 0],
+          "ragged": 0.9,
+          "rags": 0.2
+        }
+      ],
+      "lift": 10,
+      "sink": 0.3,
+      "cooling": 0.75,
+      "fading": 0.35,
+      "swirl": 8,
+      "stir": 7,
+      "stir_size": 0.4,
+      "drift": 3,
+      "color": "#aaa59e",
+      "instead": "far_smoke"
+    }
+  ]
+}

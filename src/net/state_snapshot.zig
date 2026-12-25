@@ -6,10 +6,11 @@
 //! listeners, queued events, `math.random`), the events waiting for the next
 //! frame's reaction rows, which scenes are loaded and the level being played
 //! (`gameflow_ops.Moment`), the words on the screen (`subtitle_ops.Moment`:
-//! for the eye, but gone with the tick that said them), and every crowd's
-//! rows and clock (`crowd.Crowds.serialize`: a crowd lives outside the ECS, so
-//! the world's bytes alone left a taken-back frame's units walking on until
-//! 2026-10-01).
+//! for the eye, but gone with the tick that said them), every crowd's rows
+//! and clock (`crowd.Crowds.serialize`: a crowd lives outside the ECS, so the
+//! world's bytes alone left a taken-back frame's units walking on until
+//! 2026-10-01), and the effects that play (`effects/rewind.zig`: a script asks
+//! whether one still does; their particles, which nobody can ask about, go on).
 //! Rollback takes one every tick and
 //! puts one back when a remote input turns out to differ from the guess.
 //!
@@ -43,6 +44,7 @@ const world_snapshot = @import("../ecs/world_snapshot.zig");
 const scripting = @import("../scripting/scripting.zig");
 const input_snapshot = @import("../scripting/input.zig");
 const harness = @import("../harness/harness.zig");
+const effects = @import("../effects/effects.zig");
 const event_bus = @import("../components/event_bus.zig");
 const action_ops = @import("../ops/action_ops.zig");
 const physics = @import("../physics/physics.zig");
@@ -122,6 +124,8 @@ pub const StateSnapshot = struct {
     film_sounds: []story_ops.Stories.Sounding = &.{},
     /// What this frame said and the next frame's reaction rows hear.
     waiting: []event_bus.Event = &.{},
+    /// Every effect that plays, but for its particles.
+    effects: effects.rewind.Saved = .{},
     /// The number each slot's next action takes: it is in its seed.
     next_actions: [action_ops.max_slots]u32 = @splat(1),
     /// How many cues had been played.
@@ -186,6 +190,8 @@ pub const StateSnapshot = struct {
         errdefer if (self.crowds) |crowd_bytes| allocator.free(crowd_bytes);
         self.waiting = try allocator.dupe(event_bus.Event, session.bus.waiting());
         errdefer allocator.free(self.waiting);
+        self.effects = try effects.rewind.save(&session.effects, &session.world, allocator);
+        errdefer self.effects.deinit(allocator);
         var slot: u8 = 1;
         while (slot <= input_snapshot.max_players) : (slot += 1) {
             self.inputs[slot - 1] = if (session.playerInput(slot)) |live| live.* else .{};
@@ -237,11 +243,13 @@ pub const StateSnapshot = struct {
         }
         if (self.agents) |saved| nav_rewind.forget(&session.nav, saved);
         allocator.free(self.waiting);
+        self.effects.deinit(allocator);
         allocator.destroy(self);
     }
 
     /// Put the session back as captured: the world first (the scripts and the
-    /// crowds find their entities in it) and the scenes it is made of, then the
+    /// crowds find their entities in it), then what plays on those and the
+    /// scenes it is made of, then the
     /// scripts, the crowds' rows, then the counters and inputs.
     pub fn restore(self: *const StateSnapshot, session: *Session) RestoreError!void {
         const origin = floating_origin.placeOf(&session.world);
@@ -249,6 +257,9 @@ pub const StateSnapshot = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Malformed,
         };
+        // Before anything else is made in it: an id that is handed out from
+        // here on is another entity's.
+        try effects.rewind.restore(&session.effects, &self.effects, &session.world);
         try gameflow_ops.goBack(session, &self.level);
         try subtitle_ops.goBack(session, &self.words);
         try session.screens.goBack(&self.screens);
@@ -302,10 +313,10 @@ pub const StateSnapshot = struct {
     }
 
     /// Bytes the capture holds (the world's, the scripts', the crowds', the
-    /// agents' and the simulation's).
+    /// agents', the effects' and the simulation's).
     pub fn bytes(self: *const StateSnapshot) usize {
         return self.world.len() + (if (self.lua) |lua| lua.len() else 0) + (if (self.crowds) |crowd_bytes| crowd_bytes.len else 0) +
-            std.mem.sliceAsBytes(self.waiting).len + (if (self.agents) |*saved| saved.bytes() else 0) + self.physicsBytes();
+            std.mem.sliceAsBytes(self.waiting).len + (if (self.agents) |*saved| saved.bytes() else 0) + self.effects.len() + self.physicsBytes();
     }
 
     /// Of those, the simulation's.

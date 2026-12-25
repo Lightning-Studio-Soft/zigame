@@ -28,6 +28,7 @@ const input_frame_mod = @import("input_frame.zig");
 const state_snapshot = @import("state_snapshot.zig");
 const state_sync = @import("state_sync.zig");
 const net_settings = @import("../project/net_settings.zig");
+const placed = @import("../effects/placed.zig");
 const screen_ops = @import("../ops/screen_ops.zig");
 const log = @import("../util/log.zig").scoped(.net);
 
@@ -194,7 +195,10 @@ pub const Driver = struct {
             .rollback => |*model| model.deinit(),
             .state_sync => |*end| switch (end.*) {
                 .host => |*sync_host| sync_host.deinit(),
-                .client => |*sync_client| sync_client.deinit(session),
+                .client => |*sync_client| {
+                    placed.forgetHost(&session.effects, &session.world);
+                    sync_client.deinit(session);
+                },
             },
         }
         self.* = undefined;

@@ -312,6 +312,7 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     if (parts.contains(.perf)) {
         session.perf.budget_ms = perf_ops.budgetOf(project);
         session.perf.memory_budget_bytes = perf_ops.memoryBudgetOf(project);
+        session.effects.budget_ms = perf_ops.effectsBudgetOf(project);
     }
     if (parts.contains(.net) and session.net_live != null) {
         log.info("project.json: the net settings changed during a live match; every peer keeps the rate it started with, the next match plays the new one", .{});
@@ -633,6 +634,8 @@ fn modelCameToo(self: *Session, changes: []const watcher_mod.Change, source: []c
 }
 
 fn applyChange(self: *Session, change: watcher_mod.Change) void {
+    // Any script, prefab, cue or machine may name an effect now that it did not.
+    if (std.mem.endsWith(u8, change.path, ".lua") or std.mem.endsWith(u8, change.path, ".json")) self.effects.lookAgain();
     if (isOpenScene(self, change.path)) {
         switch (change.kind) {
             .deleted => ops_log.warn("{s}: scene file deleted on disk; the loaded world is kept", .{change.path}),
@@ -679,6 +682,10 @@ fn applyChange(self: *Session, change: watcher_mod.Change) void {
         // A package's files are a script, a prefab or an asset like
         // any other; which one is the folder under `packages/<name>/`.
         onPackageFileChanged(self, change);
+    } else if (self.effects.library.fileChanged(change.path)) {
+        // An effect's file: what plays it takes the new one up in the next
+        // tick, at the moment it is at (docs/EFFECTS.md → "While you edit").
+        ops_log.info("effect {s}: {s}", .{ @tagName(change.kind), change.path });
     } else if (std.mem.startsWith(u8, change.path, "tools/")) {
         // Project tools re-read their files by digest on the next list or
         // call; nothing is loaded here, where no one asked.
@@ -747,6 +754,7 @@ fn onPackageFileChanged(self: *Session, change: watcher_mod.Change) void {
     } else if (story_ops.isStoryFile(inner)) {
         story_ops.onFileChanged(self, change.path, change.kind);
     } else {
+        _ = self.effects.library.fileChanged(change.path);
         ops_log.info("package file {s}: {s}", .{ @tagName(change.kind), change.path });
     }
 }

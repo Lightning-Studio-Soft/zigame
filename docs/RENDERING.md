@@ -48,7 +48,7 @@ through it, so what the agent renders is what the human sees.
 **What the player chose for their own eyes** (docs/CONTROLS.md) is read from the world's
 `viewer` (`ecs/viewer.zig`: `shake`, `flash`, `text`), which is no component: never saved,
 sent or in a digest. `shake` is the share of a camera's shake that is shown, `flash` the share
-of a hit's flash and of an impact frame, `text` how much larger every `Label` is. A change of
+of a hit's flash, an impact frame and an effect's, `text` how much larger every `Label` is. A change of
 colours comes last, after the screens (`gpu/color_pass.zig`, from the end of
 `gpu/screen_overlay.draw`): one pass over the finished picture, one matrix in linear light.
 With every option at its default that pass does not exist and the bytes are the same. It is for
@@ -564,6 +564,7 @@ things moving among 100,000 still ones, 3 ms when both ends were whole snapshots
 | skinned poses | each `Animator`'s clocks (time, a cross-fade's time and progress) recorded at both ends of the step; the pose is sampled between them (`Presentation.animator`), so legs move as evenly as the body at 144 Hz; an `AnimationLayers` row's the same, each row by itself (`Presentation.layers`) |
 | a character that fell (`Ragdoll`) | its body's two poses, each carried to where the entity is drawn, then blended (`Presentation.body`), so it doesn't jump when its capsule comes back to it; a body the game moved a metre or more in one step is drawn where it is |
 | billboard particles | moved back along their velocity by the part of the step not yet shown, a particle born after that moment not yet drawn (`smooth_motion.particleAt`) |
+| an effect | its place, its clock and what it is aimed at, as they were at the moment shown; its particles moved back along their velocity (`effects/parts.zig`'s `Moment`) |
 | **not** | a `BlendTree`'s own phase, ribbons and trails, mesh particles, GPU particles, crowds, a `Label` with `world` on (a name tag: `ui/world_label.zig` places it from the last step through the stateless door), the debug draw (it shows the simulation's own colliders), the editor's gizmo and selection outline — each still moves once a step |
 
 **Only a host's live frame.** The editor's preview (`PreviewScene.render`), `zigame run` and a
@@ -759,9 +760,9 @@ MB for the whole program), and it doesn't grow while the scene stays the same.
 **What is collected for every frame, as ever:** a mesh that changes by itself (posed or morphed,
 flashing, fading for the camera or from one detail level to the next, one with an active `FaceShading`
 or an `Outline` that has a width, a model still loading), and what the renderer builds itself:
-terrain, water, cloth, streamed chunks, mesh particles and crowds. They are sorted in among the kept
-ones, so a crate that flashes stays in its batch. What grows on the ground is kept in a table of its
-own ("What grows on the ground").
+terrain, water, cloth, streamed chunks, mesh particles, the pieces an effect throws and crowds. They
+are sorted in among the kept ones, so a crate that flashes stays in its batch. What grows on the
+ground is kept in a table of its own ("What grows on the ground").
 
 **The frame.** The boxes are looked at eight at a time, on the job pool from 16,384 on: in view, wanted
 for a shadow alone, or neither, and how far away. What is picked is put in the order `flushOpaque`
@@ -945,8 +946,8 @@ average that falls, by a sixth to a fifth.)
 
 **What is drawn all the same.** A hidden mesh still goes into the shadow maps, for its shadow may fall
 where the camera looks, and that is most of what is left of the street's frame. Blended and skinned
-meshes, sprites and particles are not tested, and a reflection probe's capture hides nothing. A morphed
-mesh is hidden only when the box around the shape it has now is.
+meshes, sprites, particles and effects are not tested, and a reflection probe's capture hides nothing.
+A morphed mesh is hidden only when the box around the shape it has now is.
 
 **Crowds** are tested against the same pyramid (docs/SCALE.md → "Occlusion"). Motion vectors are held to the
 main pass's own depth, so what is hidden there has none to draw; those of a project without a
@@ -1661,7 +1662,8 @@ memoizes the bind group by the four texture views, so identical materials across
 of entities cost one bind-group creation, not one per entity.
 
 **Mipmaps.** Every material texture is mipped to 1x1 when it loads, on the CPU, and the
-smooth sampler filters trilinearly across the chain (`assets/texture.zig`). CPU rather than
+smooth sampler filters trilinearly across the chain (`assets/texture.zig`). The marks that
+effects leave are read by one that follows the slant of a floor besides (`Filter.lying`). CPU rather than
 a GPU blit chain because a texture is loaded outside any command encoder — a GPU chain needs
 a pipeline, a shader and one render pass per level plus a submit in the middle of an asset
 load — the pixels are already decoded on the CPU, and the thing that actually matters,
@@ -1734,7 +1736,7 @@ small surface costs its share of these.
 picture so far (`LayeredPipelines.takeBehind`), each level of it half the one before for rough
 glass. So:
 
-- It shows what is opaque behind it, sprites, particles and other glass left out.
+- It shows what is opaque behind it, sprites, particles, effects and other glass left out.
 - It writes depth and casts an ordinary shadow. Light does not come through it: that is
   `diffuse_transmission`.
 - Keep `alpha` at 1. Below it, the pane is also blended over the picture it already shows.
@@ -1909,14 +1911,16 @@ decals, onto the opaque depth          DecalPipeline.render ("Decals")
 glass, over a copy of the picture      ForwardPipeline.renderSeeThrough ("Surface layers")
 translucent meshes, back to front,     ForwardPipeline.renderTranslucent(...) per run of meshes,
   each emitter BEHIND a pane           ParticlePipeline.render(...) per run of emitters
-  drawn in its place among them        (gpu/transparency.zig's plan)
+  drawn in its place among them,       (gpu/transparency.zig's plan)
+  and each effect behind one           WorldEffects.draw(..., layer) (gpu/effects_behind.zig)
 sprites                                SpritePipeline.render
 every other emitter                    ParticlePipeline.render
+every other effect                     WorldEffects.draw, the last layer
 ```
 
 **Translucent meshes ride the main pass** — after every opaque draw, as they always did —
 unless something must be drawn between the two: a decal (it reads the opaque depth, and must
-land under the glass) or an emitter behind a pane. Then they get passes of their own
+land under the glass), or an emitter or an effect behind a pane. Then they get passes of their own
 (`renderTranslucent`: colour and depth loaded, never cleared), with the same pipelines and bind
 groups, so a translucent draw is the same pixels either way (`WorldRenderer.translucent_passes`
 counts the extra passes: 0 for glass alone, 1 with a decal). **Equal neighbours merge**:
@@ -1928,7 +1932,7 @@ the ground where they were 41, and a row whose neighbours alternate
 between two meshes (41 draws, nothing to merge) draw the same bytes whatever order their
 entities were made in (`transparency_render_tests.zig`, which makes the first frame's cubes
 unable to share a draw and compares the two). A skinned draw never merges (its joints are its own).
-The sort moves 8-byte `DepthKey`s (depth, index), never the 280-byte pending draws: sorting
+The sort moves 8-byte `DepthKey`s (depth, index), never the pending draws of some 300 bytes: sorting
 the draws themselves made a 400-pane frame 0.25 ms SLOWER in Debug than the 400 separate
 draws it replaced; with keys it is back under them. `zigame bench --render 1280x720` on 400
 panes of one material: **401 draw calls → 2**.
@@ -1948,11 +1952,19 @@ centre of its particles), a GPU-simulated emitter (its entity's position) and a 
   system's own cross-emitter sorting ("Particles"), not this;
 - an emitter nearer than every translucent mesh (every emitter, in a scene with none) is drawn
   after the sprites, as it always was; a depth that is not a number counts as nearest;
-- a merged run of meshes is split where an emitter goes inside it (`Plan.breaks`).
+- a merged run of meshes is split where an emitter or a layer of effects goes inside it (`Plan.breaks`).
 
 A scene with no translucent mesh behind an emitter therefore draws exactly the passes it
 drew before (the five hash-pinned scenes did not move). **Cost:** one extra render pass per
 point where an emitter is interleaved — none in the common case.
+
+**Effects** (docs/EFFECTS.md → "How it runs") are placed by what is met first, not by distance:
+the middle of a lake says nothing of a fire on its shore. `gpu/effects_behind.zig` (core tier)
+looks from the camera at where most of an effect is, along a few lines, and asks of each
+translucent mesh's box whether the line goes through it on the way there. Everything that plays is
+simulated and sorted once; what has the same first pane before it is one layer, drawn just ahead of
+that pane, at most six of them. With no pane before an effect there is one, and the picture is drawn
+exactly as it was. The clear pieces an effect throws are among the meshes and cut nothing.
 
 **Left:** sprites stay a queue of their own between the meshes and the remaining emitters
 (a billboard sprite in a 3D scene is not sorted among translucent meshes by distance); an
@@ -2252,7 +2264,10 @@ clip is the one already playing keeps the clip's clock. The machine never writes
 `weight`. A trigger stays set until a transition reads it, then it is spent; a state's events
 whose time falls in the step reach scripts as `animation_event` (`ev.entity`, `ev.name`,
 `ev.state`, `ev.layer` for a layer's) and the event bus by that name (a `script_event` row of
-the trace). A transition taken during a fade fades from the state it was
+the trace). A name has room for 95 plain letters, for an effect and the bone it moves with
+(`effect:slash@mixamorig:RightHand`; docs/EFFECTS.md → "Playing one"), and a reaction row goes by its
+first 31. An event with a longer name is left out, which the log and `zigame check` say; the rest of the
+machine plays. A transition taken during a fade fades from the state it was
 entering.
 
 *State.* Each layer's row (`layer`, `state`, `time`, and a running transition's `from`,
@@ -2691,6 +2706,8 @@ optional PNG or JPEG texture (empty draws a procedurally generated soft round do
 The component is authored settings only; it is deliberately small and has nothing
 particle-shaped in it. For another shape — a spark's star, a shockwave's ring, a smoke puff —
 `make_texture` draws the PNG in the project, free and credited (docs/ASSETS.md → "Made assets").
+An effect of several parts on one time line (emitters with forces, lights, beams, marks, sounds,
+smoke that flows) is one file, played by name: docs/EFFECTS.md. This section is the component's.
 
 ### The simulation (`src/particles/`)
 
@@ -3558,8 +3575,9 @@ gusts have come; when the floating origin moves the world it moves with it, so n
 digit is not the same on every machine.
 
 It blows on every `Cloth`, on top of the cloth's own `wind`, and carries particles that have `drag`, smoke and
-leaves, on both simulations. What a `TerrainScatter` grows leans and sways with it ("What grows on the
-ground"). On the component, or the rule, `weather_wind` is the share it takes: 0 is indoors.
+leaves, on both simulations. An effect's smoke and sparks go with it as far as their file says, and its
+flames lean (`drift`, docs/EFFECTS.md → "Forces"). What a `TerrainScatter` grows leans and sways with it ("What grows
+on the ground"). On the component, or the rule, `weather_wind` is the share it takes: 0 is indoors.
 
 **Setting it:** `set_environment` with `{"weather": {"kind": "rain", "blend_seconds": 10}}`, `zigame weather
 <dir> set rain --in 10`, or `/weather rain --in 10` in the chat.
@@ -4681,7 +4699,9 @@ place). The scene's camera — only the main, sprite and particle passes; the
 shadow fit, the motion vectors, the effects and the editor's gizmo overlay keep the true one —
 is shifted by a sub-pixel offset every frame (`gpu/taa_jitter.zig`: Halton (2, 3), eight
 offsets, applied to the projection so it works for orthographic cameras too;
-`JitteredCamera`). `fs_taa` then reprojects last frame's result along the motion vector of
+`JitteredCamera`). What an effect file draws goes through the shifted camera as well, or what
+lies on a floor far away would be under it in some frames. `fs_taa` then reprojects last frame's
+result along the motion vector of
 the nearest-depth pixel of the 3×3 (so an edge moves with the object in front), clamps it to
 the colour range of this frame's 3×3 neighbourhood (a ghost — what the history holds and this
 frame cannot — is cut off), and blends in 10 % of this frame, comparing and blending in
@@ -5392,7 +5412,7 @@ surface turns away so that you see what you are looking at.
 
 | View | The colour of a pixel | What to do where it is dear |
 | --- | --- | --- |
-| `overdraw` | how many times it is drawn: meshes, sprites and particles over one another | fewer or smaller particles, fewer see-through layers |
+| `overdraw` | how many times it is drawn: meshes, sprites, particles and effects over one another | fewer or smaller particles, fewer see-through layers |
 | `lights` | how many lights reach it | a shorter `range`, or fewer lights there |
 | `detail` | the detail level its model is drawn at; red is a model of 5,000 triangles or more that has none | its detail levels on ("Level of detail"), or a `Lod` |
 | `shadows` | the triangles that its mesh, with all its copies, adds to the shadow maps this frame draws: what stands still is kept in them ("Kept shadow maps") and adds none | `cast_shadows` off, or fewer lights that cast a shadow |
@@ -5431,12 +5451,15 @@ thick fog hides nothing in one. `debug_draw/views.zig` has every name, colour an
 It has the window's size at any `scale` ("Render scale"), and none of the shift by a part of a pixel that
 tells the frames of a rebuilt picture (or TAA's) apart: in the editor a view of a still scene stands still.
 ⚠ A new vertex stage in the frame needs its line in `frame_views.Stage`, or what it draws is missing
-from every view; `frame_views_tests.zig` draws one of each kind.
+from every view; `frame_views_tests.zig` draws one of each kind. What effects draw comes from lists on
+the graphics card, with vertex stages of its own: `world_effects.countPixels` draws it once more.
 
 **What is counted.**
 
 - `overdraw` counts what the graphics card shades, in the order the frame draws it: a mesh behind one
-  that is drawn already is not. The holes of a cut-out are: they are shaded and thrown away.
+  that is drawn already is not. The holes of a cut-out are: they are shaded and thrown away. Of effects
+  it counts particles, beams, ribbons and boxes of smoke, for a quarter where they are drawn at half
+  the resolution (docs/EFFECTS.md), and not the hot air that bends what is behind it.
 - In the other views the nearest thing gives the colour, a see-through one too.
 - `lights` counts the lights whose `range` and cone reach the pixel, the sun among them. A scene without
   a light has the renderer's own sun.
@@ -5811,6 +5834,12 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   model that faded between two detail levels had 600 black pixels on an M5. One `discard` that asks
   both is right on every card (`detail_render_tests.zig`, "the levels of a varnished model share the
   pixels too"). No other GPU shows it, so run a change to a shader that throws pixels away on a Mac.
+- ⚠ **An Apple GPU reads a picture wrongly beside a pixel that has ended early**, also with
+  `textureSampleGrad`, which is told its slopes. The effects' `shade` returned where nothing is left
+  of a puff, before it read the puff's picture; in the pixels beside those an M5 then read it as if
+  from a far too small copy, and grey dots lay along the foot of the smoke and past its rim. Read
+  first and end after, or branch on what is the same all over the triangle (`effects_draw.wgsl`;
+  `effects_ball_tests.zig` fails on a Mac without it, and on no other GPU).
 - ⚠ **Direct3D 12's FXC refuses WGSL that every other backend takes.** On Direct3D 12 wgpu
   compiles each pipeline's HLSL with FXC (`d3dcompiler_47`) on a machine without
   `dxcompiler.dll`, and a pipeline FXC refuses is an uncaptured error that ends the process.
@@ -5821,10 +5850,11 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   `switch`, and a `switch` that calls functions with a `switch` of their own ("no storage type for
   block output"): an `if` in its place compiles. And each call that goes over the lights costs
   it time: a custom shader with six took 50 s. `gpu/d3d12_fxc_pipelines_tests.zig` builds every
-  lit, layered and custom variant, the passes a frame builds on first use, one frame with an
-  outline, a crowd and GPU particles, each view of what a picture costs over one of everything
-  there is to draw, and a few frames of kept draws with some hidden, on a Direct3D 12 device that
-  compiles with FXC (Windows only; WARP will do).
+  lit, layered and custom variant, the passes a frame builds on first use, everything an effect is
+  drawn with (`effects_ahead.Needs`, kind by kind), one frame with an outline, a crowd and GPU
+  particles, each view of what a picture costs over one of everything there is to draw, and a few
+  frames of kept draws with some hidden, on a Direct3D 12 device that compiles with FXC (Windows
+  only; WARP will do).
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

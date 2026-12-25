@@ -206,6 +206,8 @@ pub const Sort = enum {
     /// Things nobody placed: what grows on a ground, and whatever else has no
     /// entity of its own.
     scattered,
+    /// The pieces effects throw (`"draw": "mesh"`, docs/EFFECTS.md).
+    thrown,
 };
 
 /// Everything drawn alike: the copies of one mesh in one material, or what
@@ -328,6 +330,28 @@ pub const Emitter = struct {
     how: How = .share,
 };
 
+/// An effect file that is in the picture (docs/EFFECTS.md), with all that play
+/// it: who started one is not known, and its file is what to change.
+pub const EffectFile = struct {
+    /// `bonfire`, of `effects/bonfire.effect.json` or of the ready set.
+    name: []const u8,
+    copies: u32 = 1,
+    /// Moving and drawing them, on the GPU: their share of the effects' passes.
+    ms: f64 = 0,
+    how: How = .share,
+};
+
+/// How effects are kept within what they may take (docs/EFFECTS.md →
+/// "Budgets"): a picture without room for all of them has less of each.
+pub const EffectsHeld = struct {
+    /// Milliseconds of the GPU all of them may take; 0 is no limit.
+    budget_ms: f64 = 0,
+    /// How much of what they ask for is drawn, 0 to 1.
+    share: f64 = 1,
+    /// Those there was no room for at all.
+    left_out: u32 = 0,
+};
+
 /// A frame, or a few right after each other, that took much longer than the
 /// ones before (`frame_history.Hitch`), in words.
 pub const Hitch = struct {
@@ -432,6 +456,8 @@ pub const Facts = struct {
     decals: []const Decals = &.{},
     under_decals: u64 = 0,
     emitters: []const Emitter = &.{},
+    effect_files: []const EffectFile = &.{},
+    effects_held: EffectsHeld = .{},
     /// The entity whose PostProcess the picture has.
     post_process: Named = .{},
     /// Whose Environment the scene is drawn in.
@@ -488,7 +514,10 @@ pub const Kind = enum {
     depth,
     /// What a `SurfaceWear` puts on one.
     wear,
+    /// One over the whole picture, of a PostProcess: `bloom`.
     effect,
+    /// One of the project's effect files or of the ready set: `bonfire`.
+    effect_file,
     pass,
     /// How many pixels the scene is drawn with (`rendering.resolution`).
     resolution,
@@ -787,6 +816,7 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .texts => .ui,
             .saving => .saving,
             .movers, .navigation, .spinners => .behaviours,
+            .effects, .drawn_effects => .effect_file,
             .drawn_particles => .particles,
             .waves => .water,
             .drawn_ground => .ground,
@@ -919,7 +949,7 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
         if (drawn.sort != .model and blamed == .mesh) {
             try findings.append(arena, .{
                 .kind = switch (drawn.sort) {
-                    .model, .scattered => .mesh,
+                    .model, .scattered, .thrown => .mesh,
                     .planet, .terrain => .ground,
                     .water => .water,
                     .cloth => .cloth,
@@ -949,6 +979,15 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
         .name = emitter.who.name,
         .what = try words.emitterWhat(arena, emitter),
         .next = try words.emitterNext(arena, emitter),
+    });
+    for (facts.effect_files) |*file| if (file.ms > 0) try findings.append(arena, .{
+        .kind = .effect_file,
+        .side = .gpu,
+        .ms = file.ms,
+        .how = file.how,
+        .name = file.name,
+        .what = try words.effectFileWhat(arena, file, facts),
+        .next = try words.effectFileNext(arena, file),
     });
     for (facts.decals) |*decals| if (decals.ms > 0) try findings.append(arena, .{
         .kind = .decals,
@@ -988,18 +1027,25 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .next = try words.effectNext(arena, effect, on),
         });
     }
+    // The effects' files have a pass for every step of their work.
+    var effects: Pass = .{ .name = "effects", .ms = 0 };
     for (facts.passes) |*pass| {
         if (ownedByOthers(facts, pass.name)) continue;
-        const under = std.mem.eql(u8, pass.name, words.under_decals);
-        try findings.append(arena, .{
-            .kind = if (under) .decals else .pass,
-            .side = .gpu,
-            .ms = pass.ms,
-            .name = pass.name,
-            .what = try words.passWhat(arena, pass, facts),
-            .next = if (under) try words.underDecalsNext(arena, facts.decals) else try words.passNext(arena, pass.name, facts.passes),
-        });
+        if (words.workOf(pass.name) == .effect_files) effects.ms += pass.ms else try addPass(arena, facts, findings, pass);
     }
+    if (effects.ms > 0) try addPass(arena, facts, findings, &effects);
+}
+
+fn addPass(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Finding), pass: *const Pass) error{OutOfMemory}!void {
+    const under = std.mem.eql(u8, pass.name, words.under_decals);
+    try findings.append(arena, .{
+        .kind = if (under) .decals else .pass,
+        .side = .gpu,
+        .ms = pass.ms,
+        .name = pass.name,
+        .what = try words.passWhat(arena, pass, facts),
+        .next = if (under) try words.underDecalsNext(arena, facts.decals) else try words.passNext(arena, pass.name, facts.passes),
+    });
 }
 
 /// Who holds the room, as the memory's own report has it; where nobody
@@ -1078,8 +1124,8 @@ fn ownsScene(facts: *const Facts) bool {
     return false;
 }
 
-/// Whether a light, a model, an emitter, a decal or an effect already answers
-/// for a pass.
+/// Whether a light, a model, an emitter, an effect file, a decal or an effect
+/// over the whole picture already answers for a pass.
 fn ownedByOthers(facts: *const Facts, name: []const u8) bool {
     for (&words.effects) |*effect| if (effect.drew(name, facts.passes)) return true;
     if (std.mem.eql(u8, name, words.lamp_shadows_pass)) return false;
@@ -1090,6 +1136,9 @@ fn ownedByOthers(facts: *const Facts, name: []const u8) bool {
         .models => ownsScene(facts),
         .particles => for (facts.emitters) |*emitter| {
             if (emitter.ms > 0) break true;
+        } else false,
+        .effect_files => for (facts.effect_files) |*file| {
+            if (file.ms > 0) break true;
         } else false,
         .decals => for (facts.decals) |*decals| {
             if (decals.ms > 0) break true;
@@ -1192,6 +1241,7 @@ fn passRows(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const Ro
             .shadows => try lightRows(arena, facts.lights),
             .models => try drawnRows(arena, facts),
             .particles => try emitterRows(arena, facts.emitters),
+            .effect_files => try effectFileRows(arena, facts.effect_files),
             .decals => try decalRows(arena, facts.decals),
             .other => unreachable,
         };
@@ -1236,6 +1286,16 @@ fn emitterRows(arena: Allocator, emitters: []const Emitter) error{OutOfMemory}![
         .ms = if (emitter.ms > 0) emitter.ms else null,
         .how = emitter.how,
         .note = try words.countNote(arena, .particles, emitter.alive),
+    });
+    return topRows(rows.items);
+}
+
+fn effectFileRows(arena: Allocator, files: []const EffectFile) error{OutOfMemory}![]const Row {
+    var rows: std.ArrayList(Row) = .empty;
+    for (files) |*file| try rows.append(arena, .{
+        .name = try words.whoShort(arena, &.{ .name = file.name, .copies = file.copies }),
+        .ms = if (file.ms > 0) file.ms else null,
+        .how = file.how,
     });
     return topRows(rows.items);
 }

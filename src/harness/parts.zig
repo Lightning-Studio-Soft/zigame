@@ -35,12 +35,18 @@ pub const Kind = enum {
     /// A saved game being written.
     saving,
     cloth,
+    /// Everything an effect file plays (docs/EFFECTS.md), seen or not.
+    effects,
     /// Things that only turn (`Spinner`).
     spinners,
     // Of a picture, from here on.
     /// Those the processor moves: each one turned to the camera, sorted and
     /// sent, with the trails and the ribbons.
     drawn_particles,
+    /// What the effects of the picture are made ready with: which it shows,
+    /// the lights they throw, their beams and ribbons. The graphics card does
+    /// the rest of them.
+    drawn_effects,
     /// The waves of a `Water`, point by point.
     waves,
     /// Which pieces of the ground a picture has, and what grows on them.
@@ -68,9 +74,9 @@ pub const Kind = enum {
             .native, .fights => .behaviours,
             .ground, .movers, .navigation => .physics,
             .texts, .saving => .animation,
-            .cloth => .particles,
+            .cloth, .effects => .particles,
             .spinners => .audio,
-            .drawn_particles, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes, .air, .loading => .render,
+            .drawn_particles, .drawn_effects, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes, .air, .loading => .render,
         };
     }
 };
