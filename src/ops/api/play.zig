@@ -8,6 +8,7 @@ const std = @import("std");
 const api = @import("../api.zig");
 const TextureUse = @import("../../harness/perf.zig").TextureUse;
 
+const EffectCosts = @import("../../effects/budget.zig").Costs;
 const Entity = api.Entity;
 const Error = api.Error;
 const CameraChoice = api.CameraChoice;
@@ -514,6 +515,8 @@ pub const BenchResult = struct {
     /// The rendered frames' GPU time, pass by pass; null when nothing
     /// rendered or the GPU cannot time a pass.
     gpu: ?GpuTimes = null,
+    /// What the effects of the last render took of it, by name.
+    effects: EffectCosts = .{},
     /// Triangles the last render drew; 0 when nothing rendered.
     triangles: u64 = 0,
     /// What the renderer held on the GPU then: textures with their mips, and
@@ -634,6 +637,9 @@ pub const PerfResult = struct {
     /// The GPU's time, pass by pass, since Play; null until something timed
     /// a frame (the editor does while the perf overlay is open).
     gpu: ?GpuTimes = null,
+    /// What the effects of the last picture took of it, by name
+    /// (docs/EFFECTS.md → "Budgets").
+    effects: EffectCosts = .{},
     /// Every warning since the last Stop or scene load, oldest first.
     warnings: []const PerfWarning,
     /// The crowds' GPU-driven counts (docs/SCALE.md → "Drawing"), a frame

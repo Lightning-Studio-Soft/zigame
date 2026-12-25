@@ -786,6 +786,7 @@ test "frame report: each thing made for a picture says what to do about it, with
     const several = [_]report.Named{ .{ .entity = 7, .name = "Home" }, .{ .entity = 8, .name = "Moon" } };
     const expected = [_]struct { parts.Kind, []const u8, []const u8 }{
         .{ .drawn_particles, "Drawing the particles takes 9.0 ms of the CPU a frame: 12,000 particles, all of Home.", "`max_particles`" },
+        .{ .drawn_effects, "Drawing the effects takes 9.0 ms of the CPU a frame: 12,000 effects, all of Home.", "a smaller `far`" },
         .{ .waves, "The waves of the water take 9.0 ms of the CPU a frame: 12,000 points, all of Home.", "`resolution`" },
         .{ .drawn_ground, "Drawing the ground takes 9.0 ms of the CPU a frame: there are 12,000 grounds, and which of them takes the most was not measured.", "`draw_distance`" },
         .{ .drawn_cloth, "Drawing the cloth takes 9.0 ms of the CPU a frame: 12,000 Cloths, all of Home.", "is sent again for every picture it is in." },
@@ -813,6 +814,103 @@ test "frame report: each thing made for a picture says what to do about it, with
     // What comes from the disk is nobody's (`frame_report_surface_tests.zig`).
     told.insert(.loading);
     for (std.enums.values(parts.Kind)) |kind| if (kind.system() == .render) try testing.expect(told.contains(kind));
+}
+
+test "frame report: effects are told by their files, each with all that play it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "effects", .ms = 11 }, .{ .name = "effects simulation", .ms = 4 }, .{ .name = "effects half", .ms = 3 }, .{ .name = "main", .ms = 3 } };
+    var facts: report.Facts = .{
+        .budget_ms = 16.6,
+        .tick_ms = 4,
+        .gpu_ms = 21,
+        .systems = &.{.{ .system = .particles, .ms = 3 }},
+        .parts = &.{.{ .kind = .effects, .ms = 2.5, .named = &.{ .{ .name = "hit_2", .copies = 30 }, .{ .name = "bonfire", .copies = 4 } } }},
+        .effect_files = &.{ .{ .name = "hit_2", .ms = 6 }, .{ .name = "bonfire", .copies = 4, .ms = 12 } },
+        .passes = &passes,
+    };
+    {
+        const found = try report.judge(arena, &facts);
+        const said = [_][2][]const u8{
+            .{ "The effect bonfire takes about 12.0 ms of the GPU a frame: 4 of them are in the picture.", "Have fewer of bonfire in the picture at once, or lower `rate`, `burst` or `size` of the emitters of bonfire; `perf.effects_ms` is what all effects together may take." },
+            .{ "The effect hit_2 takes about 6.0 ms of the GPU a frame.", "Lower `rate`, `burst` or `size` of the emitters of hit_2; `perf.effects_ms` is what all effects together may take." },
+        };
+        for (found.findings[0..said.len], said) |*finding, expected| {
+            try testing.expectEqual(report.Kind.effect_file, finding.kind);
+            try testing.expectEqualStrings(expected[0], finding.what);
+            try testing.expectEqualStrings(expected[1], finding.next);
+        }
+        const worked_on = for (found.findings) |*finding| {
+            if (finding.kind == .effect_file and finding.side == .cpu) break finding;
+        } else return error.NotTold;
+        try testing.expectEqualStrings("The effects take 2.5 ms a frame: 34 effects, the most of hit_2 (30).", worked_on.what);
+        try testing.expectEqualStrings("Play fewer of hit_2 at once: each one is worked on every frame, seen or not.", worked_on.next);
+        // None of their passes is told a second time by its own name, and the
+        // files are under the dearest of them.
+        for (found.findings) |*finding| try testing.expect(finding.kind != .pass or !std.mem.startsWith(u8, finding.name, "effects"));
+        try testing.expectEqualStrings("effects", found.passes[0].name);
+        try testing.expectEqual(2, found.passes[0].rows.len);
+        try testing.expectEqualStrings("bonfire x 4", found.passes[0].rows[0].name);
+        try testing.expectEqualStrings("hit_2", found.passes[0].rows[1].name);
+        for (found.passes[1..]) |*row| try testing.expectEqual(0, row.rows.len);
+    }
+    // Nobody has timed the files yet: what their passes take is told once.
+    facts.effect_files = &.{.{ .name = "bonfire" }};
+    const found = try report.judge(arena, &facts);
+    try testing.expectEqualStrings("Moving and drawing the effects takes 18.0 ms of the GPU a frame.", found.culprit().?.what);
+    try testing.expectEqualStrings("Have fewer effects in the picture at once, or lower `rate`, `burst` or `size` in their files.", found.culprit().?.next);
+    var told: usize = 0;
+    for (found.findings) |*finding| told += @intFromBool(std.mem.indexOf(u8, finding.what, "drawing the effects") != null);
+    try testing.expectEqual(1, told);
+}
+
+test "frame report: what effects throw is told as theirs, and not to grow less" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const pieces = report.Named{ .name = "what effects throw" };
+    const found = try report.judge(arena, &.{
+        .budget_ms = 1,
+        .gpu_ms = 4,
+        .drawn = &.{.{ .who = pieces, .sort = .thrown, .ms = 2.4, .how = .share, .triangles = 57_600 }},
+        .lights = &.{.{ .who = .{ .entity = 1, .name = "Sun" }, .kind = .sun, .ms = 1.2, .shadow_ms = 1.2, .shadow_pictures = 3, .shadow_triangles = 115_200, .caster = pieces }},
+    });
+    const first = found.culprit().?;
+    try testing.expectEqualStrings("What effects throw takes about 2.4 ms of the GPU a frame: 57,600 triangles.", first.what);
+    try testing.expectEqualStrings("Throw fewer pieces: lower `rate` or `burst` of the emitters whose `draw` is mesh, or give them a `mesh` with fewer triangles.", first.next);
+    try testing.expectEqualStrings("The light Sun takes 1.2 ms of the GPU a frame: its shadow is drawn again every frame, 3 pictures with 115,200 triangles in all, the most of what effects throw.", found.findings[1].what);
+}
+
+test "frame report: effects a picture has no room for are told with what they may take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const files = [_]report.EffectFile{ .{ .name = "hit_2", .ms = 1.2 }, .{ .name = "bonfire", .copies = 4, .ms = 3 } };
+    const all_of_it = "The effect bonfire takes about 3.0 ms of the GPU a frame: 4 of them are in the picture.";
+    const cases = [_]struct { report.EffectsHeld, []const report.EffectFile, []const u8 }{
+        .{ .{}, &files, all_of_it },
+        .{ .{ .budget_ms = 4.2 }, &files, all_of_it },
+        .{ .{ .budget_ms = 4.2, .share = 0.4 }, &files, all_of_it ++ " Effects may take 4.2 ms, so they are drawn at 40 %." },
+        .{ .{ .budget_ms = 4.2, .share = 0.4, .left_out = 1 }, &files, all_of_it ++ " Effects may take 4.2 ms, so they are drawn at 40 % and 1 is left out." },
+        .{ .{ .budget_ms = 4.2, .left_out = 2 }, &files, all_of_it ++ " Effects may take 4.2 ms, so 2 are left out." },
+        // None is in the picture, and so none has a name here.
+        .{ .{ .budget_ms = 0.25, .share = 0, .left_out = 3 }, &.{}, "Moving and drawing the effects takes 4.2 ms of the GPU a frame. Effects may take 0.25 ms, so all 3 are left out." },
+        .{ .{ .budget_ms = 0.25, .share = 0, .left_out = 1 }, &.{}, "Moving and drawing the effects takes 4.2 ms of the GPU a frame. Effects may take 0.25 ms, so 1 is left out." },
+    };
+    for (cases) |case| {
+        const held, const drawn, const expected = case;
+        const found = try report.judge(arena, &.{
+            .budget_ms = 1,
+            .gpu_ms = 4.2,
+            .effect_files = drawn,
+            .effects_held = held,
+            .passes = &.{ .{ .name = "effects", .ms = 3 }, .{ .name = "effects light", .ms = 1.2 } },
+        });
+        try testing.expectEqualStrings(expected, found.culprit().?.what);
+        // It is said once, by the dearest of them.
+        if (drawn.len != 0) try testing.expectEqualStrings("The effect hit_2 takes about 1.2 ms of the GPU a frame.", found.findings[1].what);
+    }
 }
 
 test "frame report: a run that found no line does not send its reader to a run" {

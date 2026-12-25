@@ -115,6 +115,9 @@ pub const Frame = struct {
     span_ns: ?u64 = null,
     /// Passes run, all names together.
     count: u32 = 0,
+    /// Which of the frames its timers timed it is, from 1: an answer comes a
+    /// few frames late (`passes.timedFrame`).
+    number: u64 = 0,
 
     /// A pass the GPU gave no time for has a null `ns`.
     pub fn add(self: *Frame, name: Name, time: ?u64, fragments: u64) void {

@@ -11,7 +11,10 @@ const hierarchy = @import("../scene/hierarchy.zig");
 const prefab = @import("../scene/prefab.zig");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
+const asset_path = @import("../assets/asset_path.zig");
 const asset_usage = @import("../assets/usage.zig");
+const effect_library = @import("../effects/library.zig");
+const effects_check = @import("effects_check.zig");
 
 const Project = project_mod.Project;
 
@@ -50,19 +53,22 @@ fn one(allocator: std.mem.Allocator, collector: anytype, project: *const Project
     };
     if (cue.isEmpty()) return collector.add(.warn, path, null, "plays nothing: give it an effect, a sound, an animation or a trigger", .{});
     const effect = cue.getEffect();
-    if (effect.len > 0) {
-        if (!cue_file.isEffect(effect)) {
-            try collector.add(.err, path, lineOf(text, "effect"), "effect is a prefab (prefabs/<name>.json, or a package's), not \"{s}\"", .{effect});
-        } else if (!project.exists(effect)) {
+    if (effect.len > 0) switch (cue_file.lookOf(effect)) {
+        .neither => try collector.add(.err, path, lineOf(text, "effect"), "effect is a prefab (prefabs/<name>.json, or a package's) or an effect's name (explosion), not \"{s}\"", .{effect}),
+        .prefab => if (!project.exists(effect)) {
             try collector.add(.err, path, lineOf(text, "effect"), "its effect \"{s}\" does not exist", .{effect});
-        } else try effectOf(collector, library, path, effect, lineOf(text, "effect"));
-    }
+        } else try effectOf(collector, library, path, effect, lineOf(text, "effect")),
+        .effect => if (!effects_check.exists(project, effect)) {
+            var buffer: [asset_path.max_path_len]u8 = undefined;
+            try collector.add(.err, path, lineOf(text, "effect"), "its effect \"{s}\" is not there: no {s}, and no ready effect of that name", .{ effect, effect_library.pathOf(effect, &buffer) orelse effect });
+        },
+    };
     const sound = cue.getSound();
     if (sound.len > 0 and !project.exists(sound)) try collector.add(.err, path, lineOf(text, "sound"), "its sound \"{s}\" does not exist", .{sound});
     if (cue.animation_len == 0 and cue.layer_len > 0) try collector.add(.warn, path, lineOf(text, "layer"), "names the layer \"{s}\" and no animation to play on it", .{cue.getLayer()});
 }
 
-/// What is in an effect that is there.
+/// What is in a prefab that is there.
 fn effectOf(collector: anytype, library: *prefab.Library, path: []const u8, effect: []const u8, line: ?u32) error{OutOfMemory}!void {
     var diag = serialization.Diag{};
     // A prefab that does not load is named by the prefabs' own check.

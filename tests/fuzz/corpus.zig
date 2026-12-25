@@ -350,6 +350,15 @@ pub const folders = [_]Folder{
         seed("animation_states", "refused-state-for-states.states.json"),
         seed("animation_states", "wrong-names.states.json"),
     } },
+    .{ .target = "effect_file", .seeds = &.{
+        seed("effect_file", "blast.effect.json"),
+        seed("effect_file", "everything.effect.json"),
+        seed("effect_file", "fire.effect.json"),
+        seed("effect_file", "fireworks.effect.json"),
+        seed("effect_file", "lightning.effect.json"),
+        seed("effect_file", "refused-own-parent.effect.json"),
+        seed("effect_file", "slash.effect.json"),
+    } },
     .{ .target = "skeleton_body", .seeds = &.{
         seed("skeleton_body", "every-mistake.body.json"),
         seed("skeleton_body", "person.body.json"),

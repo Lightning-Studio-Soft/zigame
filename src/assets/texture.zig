@@ -57,10 +57,13 @@ pub const flat_normal_pixel = [4]u8{ 128, 128, 255, 255 };
 
 /// How a material's textures are sampled. Every mesh/particle draw uses
 /// `linear`; `Sprite`/`Tilemap` (`docs/RENDERING.md` → "Sprites and
-/// tilemaps") can ask for `nearest` to keep pixel art crisp at any scale.
+/// tilemaps") can ask for `nearest` to keep pixel art crisp at any scale. The
+/// marks an effect leaves lie on floors that are seen almost edge on, where
+/// `linear` smears them sideways: `lying` reads such a picture along the slant.
 pub const Filter = enum(u8) {
     linear = 0,
     nearest = 1,
+    lying = 2,
 };
 
 /// How many mip levels a `width` x `height` texture has when the chain is
@@ -321,13 +324,15 @@ pub const MaterialMaps = struct {
 };
 
 /// What every material bind group needs from the pipeline: the group-1 layout,
-/// the two samplers and the two fallback views.
+/// the samplers and the two fallback views.
 pub const MaterialContext = struct {
     layout: wgpu.WGPUBindGroupLayout,
     /// Bound when `Filter.linear` is requested (every mesh/particle draw).
     sampler: wgpu.WGPUSampler,
     /// Bound when `Filter.nearest` is requested (pixel-art sprites/tilemaps).
     sampler_nearest: wgpu.WGPUSampler = null,
+    /// Bound when `Filter.lying` is requested (the marks effects leave).
+    sampler_lying: wgpu.WGPUSampler = null,
     /// 1×1 white — the neutral base colour, metallic-roughness and emissive map.
     white: wgpu.WGPUTextureView,
     /// 1×1 (0, 0, 1) — the neutral tangent-space normal.
@@ -338,6 +343,7 @@ pub const MaterialContext = struct {
         return switch (filter) {
             .linear => self.sampler,
             .nearest => self.sampler_nearest,
+            .lying => self.sampler_lying,
         };
     }
 };
@@ -392,12 +398,13 @@ pub fn createSampler(device: wgpu.WGPUDevice, filter: Filter) wgpu.WGPUSampler {
     // gets away with, so cast explicitly (each branch's value is comptime-known
     // and always in range: 1 or 2).
     const mode: c_uint = switch (filter) {
-        .linear => @intCast(wgpu.WGPUFilterMode_Linear),
+        .linear, .lying => @intCast(wgpu.WGPUFilterMode_Linear),
         .nearest => @intCast(wgpu.WGPUFilterMode_Nearest),
     };
     const label = switch (filter) {
         .linear => "material_sampler",
         .nearest => "material_sampler_nearest",
+        .lying => "material_sampler_lying",
     };
     const desc = wgpu.WGPUSamplerDescriptor{
         .nextInChain = null,
@@ -410,13 +417,13 @@ pub fn createSampler(device: wgpu.WGPUDevice, filter: Filter) wgpu.WGPUSampler {
         // Trilinear for the smooth sampler: without it a mipped texture pops
         // between levels. Pixel art keeps its hard edges between levels too.
         .mipmapFilter = switch (filter) {
-            .linear => @as(c_uint, @intCast(wgpu.WGPUMipmapFilterMode_Linear)),
+            .linear, .lying => @as(c_uint, @intCast(wgpu.WGPUMipmapFilterMode_Linear)),
             .nearest => @as(c_uint, @intCast(wgpu.WGPUMipmapFilterMode_Nearest)),
         },
         .lodMinClamp = 0.0,
         .lodMaxClamp = 32.0,
         .compare = wgpu.WGPUCompareFunction_Undefined,
-        .maxAnisotropy = 1,
+        .maxAnisotropy = if (filter == .lying) 8 else 1,
     };
     return wgpu.wgpuDeviceCreateSampler(device, &desc);
 }

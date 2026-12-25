@@ -303,7 +303,7 @@ test "frame report: what has a name of its own is not counted for the models it 
         errdefer std.debug.print("{s} is a model's, and lit\n", .{pass});
         try testing.expect(!words.hasOwnName(pass) and words.isLit(pass));
     }
-    for ([_][]const u8{ "sun_shadow", "point_shadow", "particles", "decals" }) |pass| {
+    for ([_][]const u8{ "sun_shadow", "point_shadow", "particles", "effects", "decals" }) |pass| {
         errdefer std.debug.print("{s} has a name of its own, and is lit\n", .{pass});
         try testing.expect(words.hasOwnName(pass) and words.isLit(pass));
     }

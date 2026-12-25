@@ -1,0 +1,136 @@
+{
+  "about": "A spell being cast: motes of light are drawn into the hand, it flashes, and glitter drifts away.",
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the magic.",
+      "color": "#6a5cff",
+      "drives": ["motes.color", "glow.color", "burst.color", "sparkles.color", "ring.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much of it there is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["motes.rate", "sparkles.burst", "burst.burst", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "glow",
+      "lasts": 0.5,
+      "rate": 30,
+      "life": 0.18,
+      "space": "effect",
+      "sprite": "glow",
+      "size": 0.9,
+      "size_over_life": [0.6, 1],
+      "color": ["#6a5cff00", "#6a5cff90", "#6a5cff00"],
+      "glow": 2.5,
+      "blend": "additive"
+    },
+    {
+      "name": "motes",
+      "lasts": 0.45,
+      "rate": 130,
+      "life": [0.35, 0.55],
+      "shape": { "kind": "shell", "radius": 1.1 },
+      "forces": [
+        { "name": "gather", "kind": "pull", "strength": 26, "arrive": 0.08 },
+        { "kind": "vortex", "strength": 3, "grip": 3, "axis": [0.3, 1, 0.2] }
+      ],
+      "sprite": "glow",
+      "size": [0.05, 0.1],
+      "size_over_life": [0.3, 1, 0.8],
+      "stretch": 0.05,
+      "color": ["#6a5cff00", "#8a7cff", "#d8d2ff"],
+      "glow": 7,
+      "blend": "additive"
+    },
+    {
+      "name": "ring",
+      "at": 0.5,
+      "burst": 1,
+      "life": 0.35,
+      "sprite": "ring",
+      "size": 2.6,
+      "size_over_life": [0.1, 0.75, 1],
+      "color": ["#a89effc0", "#6a5cff00"],
+      "glow": 2.4,
+      "blend": "additive"
+    },
+    {
+      "name": "burst",
+      "at": 0.5,
+      "burst": 34,
+      "life": [0.25, 0.5],
+      "shape": { "kind": "sphere", "radius": 0.08 },
+      "speed": [3, 7],
+      "outward": 1,
+      "drag": 5,
+      "sprite": "spark",
+      "size": [0.05, 0.08],
+      "stretch": 0.06,
+      "color": ["#ffffff", "#8a7cff", "#6a5cff00"],
+      "glow": 9,
+      "blend": "additive"
+    },
+    {
+      "name": "sparkles",
+      "at": 0.5,
+      "burst": 40,
+      "life": [0.7, 1.6],
+      "shape": { "kind": "sphere", "radius": 0.2 },
+      "speed": [0.6, 2.4],
+      "outward": 1,
+      "gravity": 0.06,
+      "drag": 2.2,
+      "forces": [
+        { "strength": 1.6, "scale": 0.7 }
+      ],
+      "sprite": "star",
+      "size": [0.06, 0.16],
+      "size_over_life": [0, 1, 0.5, 0.9, 0],
+      "turn": [0, 90],
+      "spin": [-90, 90],
+      "color": ["#ffffff", "#a89cff", "#6a5cff"],
+      "glow": 6,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "at": 0.5,
+      "burst": 1,
+      "life": 0.16,
+      "sprite": "flare",
+      "size": 1.9,
+      "size_over_life": [0.6, 1],
+      "turn": [0, 360],
+      "color": ["#f0ecff", "#8a7cff00"],
+      "glow": 7,
+      "blend": "additive",
+      "nearer": 0.2
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 1,
+      "color": "#8a7cff",
+      "strength": 7,
+      "strength_over_time": [0, 0.35, 0.6, 1, 0.4, 0.15, 0],
+      "range": 7
+    }
+  ],
+  "sounds": [
+    {
+      "name": "cast",
+      "at": 0.05,
+      "clip": "made:magic",
+      "volume": 0.8,
+      "pitch": [0.95, 1.08],
+      "reach": 30
+    }
+  ]
+}

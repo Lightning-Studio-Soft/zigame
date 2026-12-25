@@ -107,5 +107,7 @@ test "an empty picture or slot is refused rather than divided by zero" {
     const source = [_]u8{ 1, 2, 3, 4 };
     try testing.expectError(error.EmptyImage, resample.fit(allocator, &source, 0, 1, 4, 4, .straight));
     try testing.expectError(error.EmptyImage, resample.fit(allocator, &source, 1, 1, 0, 4, .straight));
+    try testing.expectError(error.EmptyImage, resample.stretch(allocator, &source, 1, 1, 0, 4, .apart));
+    try testing.expectError(error.EmptyImage, resample.stretch(allocator, &source, 0, 1, 4, 4, .apart));
     try testing.expectError(error.ShortImage, resample.fit(allocator, &source, 2, 2, 4, 4, .straight));
 }

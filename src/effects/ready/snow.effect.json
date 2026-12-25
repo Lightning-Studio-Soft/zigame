@@ -1,0 +1,66 @@
+{
+  "about": "Snow: large, soft flakes that drift down and lie for a moment.",
+  "length": 6,
+  "loop": true,
+  "warm": 9,
+  "settings": [
+    {
+      "name": "amount",
+      "about": "How thick it falls: 0.3 a few flakes, 4 a blizzard.",
+      "number": 1,
+      "most": 8,
+      "drives": ["flakes.rate", "far.rate"]
+    },
+    {
+      "name": "wind",
+      "about": "How hard it blows from the side.",
+      "number": 1,
+      "most": 12,
+      "drives": ["flakes.forces.wind.strength", "far.forces.wind.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "far",
+      "rate": 260,
+      "life": [6, 8],
+      "offset": [0, 7, 0],
+      "shape": { "kind": "box", "size": [24, 1, 24] },
+      "direction": [0, -1, 0],
+      "speed": [0.8, 1.2],
+      "drift": 1.5,
+      "forces": [
+        { "name": "wind", "kind": "wind", "grip": 1.2, "to": [0.4, -1, 0.1] },
+        { "strength": 1.2, "scale": 1.6, "speed": 0.4 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "size": [0.025, 0.05],
+      "color": ["#ffffff00", "#ffffffd0", "#ffffffd0"],
+      "lit": 0.8
+    },
+    {
+      "name": "flakes",
+      "rate": 110,
+      "life": [6.5, 9],
+      "offset": [0, 7, 0],
+      "shape": { "kind": "box", "size": [16, 1, 16] },
+      "direction": [0, -1, 0],
+      "speed": [0.7, 1.1],
+      "drift": 1.5,
+      "forces": [
+        { "name": "wind", "kind": "wind", "grip": 1.2, "to": [0.4, -0.95, 0.1] },
+        { "strength": 1.6 }
+      ],
+      "collide": "ground",
+      "on_hit": "stick",
+      "sprite": "flake",
+      "size": [0.05, 0.1],
+      "size_over_life": [1, 1, 1, 1, 0.6],
+      "turn": [0, 360],
+      "spin": [-60, 60],
+      "color": ["#ffffff00", "#ffffff", "#ffffff", "#ffffff"],
+      "lit": 0.8
+    }
+  ]
+}

@@ -26,6 +26,7 @@ const field_access = @import("../ecs/field_access.zig");
 const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const components = @import("../components/mod.zig");
+const placed = @import("../effects/placed.zig");
 const quantize = @import("quantize.zig");
 
 const Allocator = std.mem.Allocator;
@@ -204,6 +205,10 @@ pub const Layout = struct {
     table_count: usize = 0,
     /// How many slots are texts.
     text_slots: usize = 0,
+    /// `Effect.playing` is sent, and `Effect.age`: a client starts the effects
+    /// the host does (`apply`).
+    effect_playing: bool = false,
+    effect_age: bool = false,
     /// The spec it was built from, as a number (two layouts with one key are one).
     key: u64 = 0,
 
@@ -295,8 +300,9 @@ pub fn layoutKey(replicated: *const Replicated) u64 {
     return hasher.final();
 }
 
-/// **The layout `replicated` describes**, against `registry`. `problem`, when
-/// given, receives the name that could not be found.
+/// **The layout `replicated` describes**, against `registry`: a field named
+/// alone brings those that are sent with it (`FieldDescriptor.sent_with`).
+/// `problem`, when given, receives the name that could not be found.
 pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, replicated: *const Replicated, problem: ?*[]const u8) BuildError!Layout {
     var slots: std.ArrayList(Slot) = .empty;
     errdefer slots.deinit(allocator);
@@ -347,9 +353,13 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
             if (!entry.all) {
                 var named = false;
                 for (entry.names[0..entry.count]) |name| {
-                    if (std.mem.eql(u8, name, descriptor.name)) named = true;
+                    if (std.mem.eql(u8, name, descriptor.name) or std.mem.eql(u8, name, descriptor.sent_with)) named = true;
                 }
                 if (!named) continue;
+            }
+            if (std.mem.eql(u8, entry.meta.name, "Effect")) {
+                if (std.mem.eql(u8, descriptor.name, "playing")) layout.effect_playing = true;
+                if (std.mem.eql(u8, descriptor.name, "age")) layout.effect_age = true;
             }
             const is_transform = std.mem.eql(u8, entry.meta.name, "Transform");
             if (is_transform and std.mem.eql(u8, descriptor.name, "position")) layout.position = slots.items.len;
@@ -1020,7 +1030,8 @@ pub fn copySent(layout: *const Layout, meta: *const ComponentMeta, from: [*]cons
 /// **Put a record into `world`** on `entity` (this world's): each component
 /// named added or removed as the record says, each field written — blended
 /// toward `options.toward` where the codec blends, carried forward at the
-/// record's velocity by `options.extrapolate_seconds`.
+/// record's velocity by `options.extrapolate_seconds`. An effect starts here
+/// when the host says so (`effects/placed.zig`).
 pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *const Record, options: ApplyOptions) error{OutOfMemory}!void {
     var present = true;
     var row_goes_on = false;
@@ -1100,6 +1111,7 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
             else => {},
         }
     }
+    if (layout.effect_playing) placed.tell(world, entity, layout.effect_age);
 }
 
 /// An `Animator`'s or an `AnimationLayers` row's clock, one of an

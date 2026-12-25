@@ -1,0 +1,86 @@
+{
+  "about": "A force field: a round shield of six-sided cells that shimmers, with a bright rim and light that runs over it.",
+  "length": 4,
+  "loop": true,
+  "warm": 1,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the field.",
+      "color": "#30b0ff",
+      "drives": ["cells.color", "rim.color", "glints.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How bright it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["cells.glow", "rim.glow", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "cells",
+      "rate": 1.5,
+      "life": 1.6,
+      "offset": [0, 1, 0],
+      "space": "effect",
+      "sprite": "hexes",
+      "size": 2.6,
+      "size_over_life": [0.98, 1, 1.02],
+      "color": ["#30b0ff00", "#30b0ff90", "#30b0ff00"],
+      "glow": 1.6,
+      "blend": "additive",
+      "soft": 0.5
+    },
+    {
+      "name": "rim",
+      "rate": 2,
+      "life": 1.2,
+      "offset": [0, 1, 0],
+      "space": "effect",
+      "sprite": "ring",
+      "size": 2.75,
+      "color": ["#30b0ff00", "#70ccffb0", "#30b0ff00"],
+      "glow": 1.7,
+      "blend": "additive",
+      "soft": 0.5
+    },
+    {
+      "name": "glints",
+      "rate": 34,
+      "life": [0.4, 0.8],
+      "offset": [0, 1, 0],
+      "shape": { "kind": "shell", "radius": 1.28 },
+      "space": "effect",
+      "sprite": "glow",
+      "facing": "out",
+      "size": [0.1, 0.24],
+      "size_over_life": [0, 1, 0],
+      "color": ["#c0e8ff", "#30b0ff00"],
+      "glow": 4,
+      "blend": "additive"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "offset": [0, 1, 0],
+      "color": "#50b8ff",
+      "strength": 2.5,
+      "range": 5,
+      "flicker": 0.15,
+      "flicker_speed": 4
+    }
+  ],
+  "sounds": [
+    {
+      "name": "hum",
+      "clip": "made:hum",
+      "volume": 0.25,
+      "pitch": 1.2,
+      "reach": 10,
+      "loop": true
+    }
+  ]
+}

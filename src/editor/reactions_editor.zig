@@ -338,6 +338,7 @@ pub fn writeAction(writer: *std.Io.Writer, row: *const Row) std.Io.Writer.Error!
         .type_text => try writer.print("type \"{s}\"", .{value}),
         .type_key => try writer.print("press {s} in the field", .{value}),
         .ask => try writer.print("ask \"{s}\"", .{value}),
+        .play_effect => if (target.len == 0) try writer.writeAll("play its own effect") else try writer.print("play the {s} effect", .{target}),
         .play_timeline, .stop_timeline, .skip_timeline => {
             const verb = @tagName(row.do)[0..4];
             if (target.len == 0) try writer.print("{s} its time line", .{verb}) else try writer.print("{s} the time line {s}", .{ verb, target });

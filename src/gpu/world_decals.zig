@@ -165,14 +165,61 @@ const Key = struct {
     }
 };
 
-/// Every `Decal` the camera can see becomes one instance, in landing order, in
-/// runs that are drawn by one call.
+/// A mark that is nobody's `Decal`: one an effect has left (docs/EFFECTS.md →
+/// "Decals").
+pub const Left = struct {
+    /// Its box in the world, with its size in it.
+    box: Mat,
+    color: Vec,
+    texture: ?*const texture_mod.Texture,
+    /// It darkens what it lies on; else it is painted over it.
+    darkens: bool,
+};
+
+/// Over what the scene itself has on its floor.
+const mark_order: i32 = 1 << 20;
+
+/// The marks of a frame, as they are left.
+pub const Marked = struct {
+    renderer: *WorldRenderer,
+    entries: *std.ArrayList(Entry),
+    arena: std.mem.Allocator,
+    /// Behind every `Decal` of the world, in the order they come.
+    place: u32,
+
+    pub fn add(self: *Marked, mark: *const Left) !void {
+        const renderer = self.renderer;
+        defer self.place += 1;
+        if (!inView(renderer, mark.box)) {
+            renderer.cull_stats.decals +|= 1;
+            return;
+        }
+        const maps = texture_mod.MaterialMaps{ .base_color = mark.texture };
+        askMaps(renderer, &maps, mark.box, .{ 1, 1 }, true);
+        try self.entries.append(self.arena, .{
+            .instance = .init(mark.box, zm.inverse(mark.box), mark.color, 0.7),
+            .owner = null,
+            .order = mark_order,
+            .place = self.place,
+            .look = .{
+                .material_bind_group = renderer.assets.nearGroup(maps, .lying),
+                .scene_bind_group = null,
+                .blend = if (mark.darkens) .multiply else .alpha,
+                .lit = false,
+            },
+        });
+        if (decal_cover.Cells.of(unit, math.mul(mark.box, renderer.decal_plan.view_proj))) |cells| renderer.decal_plan.any.add(cells);
+    }
+};
+
+/// Every `Decal` the camera can see and every mark an effect has left becomes
+/// one instance, in landing order, in runs that are drawn by one call.
 pub fn planDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
     self.decal_instances.clearRetainingCapacity();
     self.decal_draws.clearRetainingCapacity();
     self.decal_plan.begin();
     const decals = world.entitiesWith(components.Decal);
-    if (decals.len == 0) return;
+    if (decals.len == 0 and !self.effect_draw.hasMarks()) return;
     const began = self.work.begin(true);
     defer self.work.end(.decals, began);
     var entries: std.ArrayList(Entry) = .empty;
@@ -181,6 +228,8 @@ pub fn planDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const 
         const decal = world.getComponent(entity, components.Decal) orelse continue;
         if (entryOf(self, world, entity, @intCast(index), decal, camera_pos)) |entry| entries.appendAssumeCapacity(entry);
     }
+    var marked = Marked{ .renderer = self, .entries = &entries, .arena = arena, .place = @intCast(decals.len) };
+    try self.effect_draw.addMarks(&marked);
     if (entries.items.len == 0) return;
     self.decal_plan.seen = true;
     try numberOwners(self, arena, world, entries.items);

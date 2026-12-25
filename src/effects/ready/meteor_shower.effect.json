@@ -1,0 +1,32 @@
+{
+  "about": "A meteor shower: burning rocks streak out of the sky one after another and explode where they land.",
+  "length": 4,
+  "loop": true,
+  "far": 300,
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of their fire.",
+      "color": "#ff7a1a"
+    },
+    {
+      "name": "amount",
+      "about": "How many come down.",
+      "number": 1,
+      "most": 6,
+      "drives": ["sky.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "sky",
+      "rate": 1.4,
+      "burst": 1,
+      "plays": { "effect": "meteor", "on": "birth", "size": [0.5, 0.9], "most": 16 },
+      "life": 0.05,
+      "shape": { "kind": "disc", "radius": 9 },
+      "size": 0
+    }
+  ]
+}

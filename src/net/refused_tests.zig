@@ -100,6 +100,11 @@ const script = playerScript(
     \\  handle("loot", function() zigame.world.spawn_prefab("prefabs/Loot.json", fell(1):get("Transform").position) end)
     \\  handle("shout", function() zigame.emit("shouted") end)
     \\  handle("pay", function() zigame.vars.add("mana", -10) end)
+    \\  handle("flash", function() zigame.world.spawn_prefab("prefabs/Flash.json", { x = 2, y = 5, z = 0 }) end)
+    \\  handle("cast", function()
+    \\    zigame.effects.play("smoke", { 2, 1, 0 })
+    \\    zigame.world.spawn_prefab("prefabs/Torch.json", { x = 2, y = 5, z = 0 })
+    \\  end)
 );
 
 /// Each machine's own: nobody is told of it. The last five are counted in
@@ -120,6 +125,10 @@ const files = [_][2][]const u8{
     prefab("Spark", "\"Lifetime\":{\"seconds\":0.05}"),
     prefab("Flag", "\"MeshRenderer\":{\"mesh\":\"cube\"},\"Replicated\":{}"),
     prefab("Banner", "\"MeshRenderer\":{\"mesh\":\"cube\"}"),
+    prefab("Flash", "\"Effect\":{\"effect\":\"flash\"},\"Replicated\":{\"fields\":\"Effect.playing\"}"),
+    prefab("Torch", "\"Effect\":{\"effect\":\"fire\"}"),
+    // Over before the host's word of it can be here.
+    .{ "effects/flash.effect.json", "{\"length\": 0.05, \"emitters\": [{\"name\": \"bits\", \"burst\": 6, \"life\": 0.05}]}" },
     prefab("Loot", "\"MeshRenderer\":{\"mesh\":\"cube\"},\"Collider\":{\"shape\":\"box\",\"size\":[0.1,0.1,0.1]},\"Replicated\":{}"),
 };
 
@@ -208,6 +217,37 @@ test "what a refused action made goes, and whoever has its id by then stays" {
         try expectEqual(@as(usize, 1), count(stage.client, next[1]));
         try expectEqual(@as(usize, 1), count(stage.match.host, next[1]));
     }
+}
+
+test "a flash an action makes is seen once by its player, however soon it is over, and once by the host" {
+    var stage = try Stage.begin(&.{}, &.{});
+    defer stage.deinit();
+    for (1..4) |shots| {
+        try stage.act("flash");
+        try stage.settle();
+        try expectEqual(@as(u64, shots), stage.client.effects.unscripted_starts);
+        try expectEqual(@as(u64, shots), stage.match.host.effects.unscripted_starts);
+    }
+    try expectEqual(@as(u64, 0), stage.refused());
+}
+
+test "what burns for a refused action, played by its script or on what it made, is gone in the next picture" {
+    var stage = try Stage.begin(&.{}, &.{});
+    defer stage.deinit();
+    try stage.act("cast_no");
+    stage.match.run(3);
+    try expectEqual(@as(u32, 2), stage.client.effects.count());
+    for (0..60) |_| {
+        if (stage.refused() == 1) break;
+        stage.match.run(1);
+    } else return error.NoAnswer;
+    try expectEqual(@as(u32, 0), stage.client.effects.count());
+    try expectEqual(@as(u32, 0), stage.match.host.effects.count());
+    // The host does it too: it burns on.
+    try stage.act("cast");
+    try stage.settle();
+    try expectEqual(@as(u32, 2), stage.client.effects.count());
+    try expectEqual(@as(u32, 2), stage.match.host.effects.count());
 }
 
 test "an action is about the one its player saw, here and on the host, and never about the next on its id" {

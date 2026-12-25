@@ -1,0 +1,104 @@
+{
+  "about": "The muzzle flash of a gun, fired forwards: a burst of flame, a few sparks and a wisp of smoke.",
+  "length": 0.1,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the flash.",
+      "color": "#ffb050",
+      "drives": ["flash.color", "tongue.color", "sparks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much smoke and how many sparks it gives.",
+      "number": 1,
+      "most": 4,
+      "drives": ["smoke.burst", "sparks.burst", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "smoke",
+      "burst": 5,
+      "life": [0.5, 1],
+      "offset": [0, 0, -0.15],
+      "direction": [0, 0, -1],
+      "speed": [0.8, 2.8],
+      "spread": 14,
+      "gravity": -0.04,
+      "drag": 4,
+      "drift": 0.4,
+      "sprite": "smoke",
+      "size": [0.22, 0.36],
+      "size_over_life": [0.5, 1.9],
+      "turn": [0, 360],
+      "spin": [-40, 40],
+      "color": ["#b0aca400", "#b0aca488", "#b0aca400"],
+      "lit": 1
+    },
+    {
+      "name": "tongue",
+      "burst": 3,
+      "life": [0.05, 0.075],
+      "offset": [0, 0, -0.1],
+      "direction": [0, 0, -1],
+      "speed": [6, 9],
+      "space": "effect",
+      "sprite": "glow",
+      "size": [0.12, 0.17],
+      "stretch": 0.05,
+      "color": ["#fff2d0", "#ffb050"],
+      "glow": 13,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "burst": 1,
+      "life": 0.055,
+      "offset": [0, 0, -0.12],
+      "space": "effect",
+      "sprite": "flare",
+      "size": [0.55, 0.8],
+      "turn": [0, 360],
+      "color": ["#fff4dc", "#ffa040"],
+      "glow": 10,
+      "blend": "additive"
+    },
+    {
+      "name": "sparks",
+      "burst": [5, 10],
+      "life": [0.12, 0.35],
+      "offset": [0, 0, -0.15],
+      "direction": [0, 0, -1],
+      "speed": [5, 13],
+      "spread": 20,
+      "gravity": 0.5,
+      "drag": 2,
+      "sprite": "spark",
+      "size": [0.012, 0.022],
+      "stretch": 0.03,
+      "color": ["#fff0c8", "#ffa040", "#ff601000"],
+      "glow": 11,
+      "blend": "additive"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 0.08,
+      "offset": [0, 0, -0.3],
+      "color": "#ffc070",
+      "strength": 14,
+      "strength_over_time": [1, 0.4]
+    }
+  ],
+  "sounds": [
+    {
+      "name": "shot",
+      "clip": "made:shoot",
+      "volume": 0.9,
+      "pitch": [0.94, 1.06],
+      "reach": 70
+    }
+  ]
+}

@@ -72,6 +72,32 @@ test "emitters in one slot keep the world's order; a mesh between two reorders t
     try std.testing.expectEqual(transparency.Range{ .start = 2, .end = 3 }, result.after_sprites);
 }
 
+test "layers of effects go just before their meshes, after the emitters there, and split the runs" {
+    const depths = [_]f32{ 10, 8, 6, 4 };
+    // One emitter where a layer goes too, and one where none does.
+    var result = try transparency.planWith(allocator, &depths, &.{ 7, 5 }, &.{ 0, 2 });
+    defer result.deinit(allocator);
+    try expectSteps(&.{
+        .{ .effects = 0 },
+        .{ .meshes = .{ .start = 0, .end = 2 } },
+        .{ .particles = .{ .start = 0, .end = 1 } },
+        .{ .effects = 1 },
+        .{ .meshes = .{ .start = 2, .end = 3 } },
+        .{ .particles = .{ .start = 1, .end = 2 } },
+        .{ .meshes = .{ .start = 3, .end = 4 } },
+    }, result.before_sprites);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, result.breaks);
+    // One layer only, and no emitter at all.
+    var alone = try transparency.planWith(allocator, &depths, &.{}, &.{3});
+    defer alone.deinit(allocator);
+    try expectSteps(&.{
+        .{ .meshes = .{ .start = 0, .end = 3 } },
+        .{ .effects = 0 },
+        .{ .meshes = .{ .start = 3, .end = 4 } },
+    }, alone.before_sprites);
+    try std.testing.expectEqualSlices(u32, &.{3}, alone.breaks);
+}
+
 test "a tie goes after the mesh, as the old order had it; a NaN depth goes after the sprites" {
     try std.testing.expectEqual(@as(u32, 2), transparency.slotOf(&.{ 10, 6, 3 }, 6));
     try std.testing.expectEqual(@as(u32, 3), transparency.slotOf(&.{ 10, 6, 3 }, std.math.nan(f32)));

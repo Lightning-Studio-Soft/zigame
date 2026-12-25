@@ -333,21 +333,27 @@ overlay draws its budget line red and a sustained breach becomes a warning card 
 (docs/TESTING.md → "The perf monitor"). Optional:
 
 ```json
-"perf": { "budget_ms": 33.3, "memory_budget_mb": 1024, "download_budget_mb": 100 }
+"perf": { "budget_ms": 33.3, "memory_budget_mb": 1024, "effects_ms": 6, "download_budget_mb": 100 }
 ```
 
 | Field | Meaning | Default | Accepted |
 | --- | --- | --- | --- |
 | `budget_ms` | one frame's budget, milliseconds | `16.6` (60 Hz) | 1 … 1000 |
 | `memory_budget_mb` | the **memory budget**: megabytes the game may hold — GPU textures, meshes, the ECS, the Lua heap and decoded audio together | none (memory held to nothing) | 16 … 262144, or `null` |
+| `effects_ms` | what the **effects** of one picture may take of the graphics card's time, milliseconds | a quarter of `budget_ms` | 0 … 1000 (0: no limit), or `null` |
 | `download_budget_mb` | the **download budget**: megabytes the game's own files may take in a build | none (they are held to nothing) | 0.1 … 262144, or `null` |
+
+The others only warn. `effects_ms` is kept: when a picture's effects would take longer, they are
+drawn with fewer particles, the far, the small and the unimportant first (docs/EFFECTS.md →
+"Budgets"). It changes nothing but the picture: the game plays the same.
 
 The memory budget works like the frame one: the overlay's memory line goes red while the
 game is over it, and 45 of the last 60 frames over raises ONE warning (latched until the
 window recovers) that names the category holding the most (`memory went over the 1024.0 MB
 budget on 45 of the last 60 frames (1212.0 MB, GPU textures 1100.0 MB)`).
 
-**A bench holds a run to all three** (docs/TESTING.md → "Against the project's budgets").
+**A bench holds a run to the frame, the memory and the download** (docs/TESTING.md → "Against the
+project's budgets").
 
 ONE number, not one per system: the display sets it (33.3 for a 30 Hz game, 8.3 for 120
 Hz), and which system took the time is what the warning answers. The game makes 60 steps a
@@ -705,7 +711,7 @@ kinds say theirs from 2 on.
 | Tripo job | `zigame_tripo_job` |
 | bench baseline, tile set, terrain edits | `zigame_bench_baseline`, `version`, `version`; may be left out |
 | `project.json`, `strings.json` (and `strings.<tag>.json`), `prompts.json`, `credits.json`, a package's `package.json` | `zigame_project`, `zigame_strings`, `zigame_prompts`, `zigame_credits`, `zigame_package`; from 2 on |
-| material, state machine, a fighter's moves, generator graph, sound recipe | `zigame_material`, `zigame_states`, `zigame_moves`, `zigame_generator`, `zigame_recipe`; from 2 on |
+| material, effect, state machine, a fighter's moves, generator graph, sound recipe | `zigame_material`, `zigame_effect`, `zigame_states`, `zigame_moves`, `zigame_generator`, `zigame_recipe`; from 2 on |
 | `*.import.json`, art export, Tripo budget | `zigame_import`, `zigame_export`, `zigame_tripo_budget`; from 2 on |
 
 What zigame makes again by itself (`.zigame/`) and what it keeps for you outside a project, such as
@@ -813,6 +819,7 @@ it can't use in the block: a name nobody has, a version that is none. The projec
 | `screens_leave_matches_alone` (1.1.0) | in a match in lockstep or rollback a button's reactions change no value of the game, only their own screen (docs/UI.md → "Values") | they change the game's values on that player's machine alone, so the match goes apart |
 | `plant_every_leg` (1.1.0) | `FootIk` plants the foot of a leg whose bones the model's file mirrors or gives as matrices, as it does any other (docs/RENDERING.md → "Mirrored bones") | a mirrored leg bends the wrong way, and one given as matrices stays as the clip has it |
 | `overlaps_find_all` (1.1.0) | `zigame.physics.overlap_sphere` and `overlap_box` look at every body in the place | in 3D they look at the first 256 bodies in the place, by their numbers, so in a fuller one some are not found |
+| `animations_play_effects` (1.1.0) | an animation's event called `effect:dust`, or `effect:dust@foot.L`, plays that effect (docs/EFFECTS.md → "Playing one"), and scripts hear it as any other | such an event plays nothing; only scripts and reactions hear it |
 
 **`screens_draw_as_written`** is six things, all of them how a screen looks:
 
@@ -1045,6 +1052,7 @@ components`; a test fails when the table has drifted).
 | `Quests` | How far each quest is: quests/<name>.quest.json says what its steps wait for. One per scene; saved with the game, and on the screen by itself. | `tracked` string "" — The quest the tracker shows: the one that was started last, unless the game says otherwise.<br>`tracker` bool true — Show the tracked quest and its steps on the engine's own screen. A game with a screen called tracker gets that one filled instead.<br>`quests` up to 64 Quest rows — The quests of this scene. One whose file says when it starts by itself has to be listed; any other gets its row when it is started. |
 | `Ragdoll` | On a skinned model: rays hit its bones, a push rocks a part, a hard one knocks it limp, and it gets up where it lies. | `body` string "" — The physics body's file, assets/<model>.body.json. Empty: the one beside the model, or one fitted as it loads (make_body saves it, to correct by hand).<br>`state` enum `animated` — animated plays the clips; limp falls and lies as a body does; getting_up rises from where it lies and plays on.<br>`knock_down` number 2 (0…1000) — The push that knocks it over, as the speed in m/s it gives the whole body (2 is a hard shove). A weaker one only rocks the part it hits. 0: no push knocks it over.<br>`get_up_after` number 0 (0…3600) — Seconds it lies still before it gets up by itself. 0: it lies there until it is told to.<br>`from_back` string "" — The clip that gets up from its back. Empty: it rises without one.<br>`from_front` string "" — The clip that gets up from its belly or face.<br>`from_left` string "" — The clip that gets up from its left side. Empty: the nearer of back and front.<br>`from_right` string "" — The clip that gets up from its right side. Empty: the nearer of back and front.<br>`blend` number 0.4 (0…10) — Seconds from the pose it lies in to the get-up clip's (more when a limb has far to go), and from the clip's end to what plays after.<br>`recover` number 0.6 (0…10) — Seconds a pushed part takes to come back into the clip. A shorter one is a smaller swing.<br>`rock` number 1 (0…10) — How far a push that doesn't knock it over rocks what it hits: 0 not at all, 1 as its weight says, 2 as from twice the push.<br>`loose` string "" — Bones that hang loose while the clips play, each with all below it: LeftUpperArm, or Tail 0.5 for one held half. Set or cleared at any time.<br>`stiffness` number 0.1 (0…2) — How much of a part's weight its joint still holds while limp: 0 is a rag, 0.1 a sleeper, 1 stands stiff.<br>`hit_shapes` bool true — While it is animated, rays hit its parts (and say which bone) in place of its capsule. Off: they hit the capsule, and nothing is spent on it.<br>`mass` number 0 (0…1000000) — What the whole body weighs, in kg. 0: what its file says.<br>`layer` string "" — The collision layer it falls on, by name. Empty: its capsule's or collider's. Declared in project.json under collision.<br>`time` number 0 (0…3600) — Seconds in this state; once it lies still, the seconds until it did. Kept by the engine.<br>`side` enum `back` — The side it lies on. Kept by the engine.<br>`settled` bool false — Limp and lying still. Kept by the engine.<br>`position` vec3 [0,0,0] — Where its pelvis is, in the world, while it is not animated. Kept by the engine.<br>`rotation` vec4 [0,0,0,1] — How its pelvis is turned, in the world. Kept by the engine.<br>`puts` int 0 (0…255) — How often the game has put it elsewhere while it lay or got up, counted round from 0 to 255. Kept by the engine.<br>`pushes` int 0 (0…255) — How many pushes have rocked it, counted round from 0 to 255. Kept by the engine.<br>`pushed_part` int 0 (0…31) — The part the last of them hit. Kept by the engine.<br>`push` vec3 [0,0,0] — How hard, in kg m/s, in the world. Kept by the engine.<br>`joints` up to 32 Joint rows — How the parts are bent: the ones that carry it while it falls, all of them at rest. Kept by the engine. |
 | `PosedBones` | Turns bones of a skinned character, over what its clips do or added to it: a head that looks aside, a stoop, a raised arm. | `enabled` bool true — Off plays the clips untouched.<br>`bones` up to 32 Bone rows — The bones that are turned: up to 32. A later row turns what the rows above it made. |
+| `Effect` | Plays an effect: fire, smoke, magic, a portal, a weapon's trail. The effect is a file, effects/<name>.effect.json, or one of the engine's ready set (docs/EFFECTS.md). | `effect` string "" — Which effect: `fire` is effects/fire.effect.json of the project, or the engine's ready one of that name.<br>`playing` bool true — Whether it plays. One that ends by itself turns this off; turning it on plays it again.<br>`size` number 1 (0.001…1000) — How large it is: 2 is twice as large in every way.<br>`speed` number 1 (0…32) — How fast its time runs: 0.5 is slow motion, 0 holds it still.<br>`strength` number 1 (0…100) — How strong it is, when its file has a `strength` setting: 2 is twice as much.<br>`color` color [1,1,1,0] — Its main colour, when its file has a `color` setting. Alpha 0 keeps the file's own.<br>`offset` vec3 [0,0,0] — Where it is on this entity, in metres, turned with it.<br>`target` entity none — What a beam ends at and a pull draws towards. Empty is the place its file names.<br>`weather_wind` number 1 (0…1) — How much of the scene's Weather wind carries its smoke and leans its flames. 0 is indoors.<br>`seed` int 0 (0…2147483647) — Its dice: two with the same seed look the same. 0 gives each entity its own, new ones every time.<br>`age` number 0 (0…1000000) — Seconds an effect that ends by itself has played. Set by the engine; write 0 to start it again.<br>`starts` int 0 (0…255) — Which of its starts this is, and after 255 from 0 again. Set by the engine, and sent with Playing: so every player sees a hit that comes while the last one is still fading.<br>`settings` up to 8 Setting rows — What this copy changes of the effect's file, by the names the file declares. |
 <!-- /generated -->
 
 The authoritative list is `.zigame/schema/components/<Name>.json` in any opened project, or
@@ -1100,7 +1108,8 @@ more is a script, and a script subscribes to the very same events with
 | `add_to_variable` | the variable's name | how much (default 1) |
 | `set_variable` | the variable's name | a number, `true`/`false`, or a word |
 | `play_sound` | a sound file under `assets/` | volume (default 1) |
-| `cue` | a cue's name, or the path of a sound or a prefab: seen and heard on every machine of a match ("Cues") | who it is about: empty (this entity) or `other` (the one the event names: who was hit, who came in) |
+| `cue` | a cue's name, or the path of a sound, a prefab or an effect file: seen and heard on every machine of a match ("Cues") | who it is about: empty (this entity) or `other` (the one the event names: who was hit, who came in) |
+| `play_effect` | an effect's name (docs/EFFECTS.md), played where this entity is; empty plays this entity's own `Effect` again | its settings: `size=2 color=#66ccff` |
 | `show_text` | the name of an entity with a `Label`, or of a screen's `Text` | the line to show |
 | `load_scene` | a scene file | how: empty or `replace`, `additive`, `unload`, or `swap` (load it and unload the scene this row's entity is in) — "Several scenes at once" |
 | `emit_event` | the event's name, at most 31 bytes: a script that listens for a longer one hears nothing (`zigame check` says so) | a number carried with it. On a screen only the widget's own rows hear it; a script hears the press by itself, as `ui_click` (UI.md → "A button that tells a script something") |
@@ -1565,8 +1574,8 @@ would cost hundreds (docs/NETWORKING.md → "Cues").
 
 | Key | |
 | --- | --- |
-| `effect` | a prefab, the project's or a package's, put at the place, turned to the surface when there is one. Only what is for the eye and the ear is kept of it: meshes, particles, trails, lights, sounds, a `Mover`, a `Label`; no body, script or camera, and no rule: what a `Mover`'s rows would start when it arrives does not start |
-| `life` | seconds until it is gone (0.05 to 600, default 2); a part with a shorter `Lifetime` goes when that ends |
+| `effect` | an effect by its name (`explosion`, `boss/slam`: docs/EFFECTS.md), or a prefab, the project's or a package's. It is put at the place, turned to the surface when there is one. Of a prefab only what is for the eye and the ear is kept: meshes, particles, effects, trails, lights, sounds, a `Mover`, a `Label`; no body, script or camera, and no rule: what a `Mover`'s rows would start when it arrives does not start |
+| `life` | seconds until it is gone (0.05 to 600, default 2); a part with a shorter `Lifetime` goes when that ends, and an effect by its name that ends by itself plays to its end |
 | `follow` | it rides on the entity the cue is about, and stays where it was when that is gone |
 | `sound` | a sound file, heard from the place, or everywhere alike with `flat` |
 | `volume`, `pitch`, `bus` | as in `AudioSource`; an empty bus is `sfx` |
@@ -1581,8 +1590,8 @@ would cost hundreds (docs/NETWORKING.md → "Cues").
 - **A lamp in an effect stands in the middle of whoever the cue is about**, and their own body hides
   all its light while it casts shadows: give that `Light` `"cast_shadows": false`, or raise it on a
   child of the effect. `zigame check` says so.
-- **A cue that is only one thing needs no file**: `assets/hit.wav` or `prefabs/sparks.json` in the
-  name's place is a cue of that alone.
+- **A cue that is only one thing needs no file**: `assets/hit.wav`, `prefabs/sparks.json` or
+  `effects/slam.effect.json` in the name's place is a cue of that alone.
 - An effect is made of entities of the running game with names of their own. They are never saved, and
   Stop takes them all. One effect has 64 at most: a cue with a bigger one is not played, and says
   so. All the effects together have 256: the oldest go to make room for a new one.

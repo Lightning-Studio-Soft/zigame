@@ -204,6 +204,12 @@ fn runBuildWeb(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         try out.print("  {s}  {s}  (from {s})\n", .{ package.web.module_file, package.bundle.humanSize(&module_size, result.module_bytes), module });
     }
     try out.print("  {s}  {d} files, {s}\n", .{ package.web_archive.file_name, result.archive.files, package.bundle.humanSize(&archive_size, result.archive.archive_bytes) });
+    if (result.pictures.count() > 0) {
+        // What a browser's engine leaves to the game (docs/EFFECTS.md -> "In a browser").
+        try out.writeAll("    of it the pictures its effects need: ");
+        try package.web_pictures.describe(result.pictures, out);
+        try out.writeByte('\n');
+    }
     if (result.zip_path) |zip| {
         var zip_size: [32]u8 = undefined;
         try out.print("zip: {s}  {s}  (index.html at its root: itch.io's HTML5 upload)\n", .{ zip, package.bundle.humanSize(&zip_size, result.zip_bytes) });

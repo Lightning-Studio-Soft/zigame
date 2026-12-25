@@ -25,6 +25,9 @@ const Walk = frame_costs.Walk;
 const fewest_scattered = 500;
 const least_scattered_share = 50;
 
+/// The pieces of all effects together: they belong to no entity.
+const thrown_name = "what effects throw";
+
 const Whose = struct { sort: report.Sort, entity: Entity };
 
 /// Where a buffer belongs, and the box of what is in it, in its entity's own
@@ -53,7 +56,7 @@ const Row = struct {
 pub const Found = struct {
     drawn: []const report.Drawn = &.{},
     /// Who of them throws the largest shadow, and with how many triangles.
-    caster: report.Named = .{},
+    caster: ?report.Named = null,
     casting: u64 = 0,
 };
 
@@ -66,9 +69,16 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
     var found: std.AutoArrayHashMapUnmanaged(Whose, Drawn) = .empty;
     var unowned: u64 = 0;
     var all: u64 = 0;
+    var pieces: Drawn = .{};
+    const thrown = &self.effect_draw.thrown;
     for (self.draws.items) |*draw| {
         const triangles = trianglesOf(draw);
         if (!draw.shadow_only) all += triangles;
+        if (draw.instance_buffer == self.instance_buffer and draw.instance_offset >= thrown.first and draw.instance_offset < thrown.end) {
+            pieces.triangles += triangles;
+            pieces.casting += triangles;
+            continue;
+        }
         const owner: Owner = if (draw.indirect) |indirect|
             .{ .whose = .{ .sort = .crowd, .entity = crowdOf(walk, indirect) orelse continue } }
         else
@@ -127,8 +137,20 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
         most.casting = row.casting;
         most.caster = row.drawn.who;
     }
-    const scattered = unowned -| of_models;
-    if (scattered >= fewest_scattered and scattered * least_scattered_share >= all) try out.append(arena, .{
+    const clear = @min(thrown.clear_triangles, unowned);
+    pieces.triangles += clear;
+    if (worthRow(pieces.triangles, all)) try out.append(arena, .{
+        .who = .{ .name = thrown_name },
+        .sort = .thrown,
+        .triangles = pieces.triangles,
+        .ms = 0,
+    });
+    if (pieces.casting > most.casting) {
+        most.casting = pieces.casting;
+        most.caster = .{ .name = thrown_name };
+    }
+    const scattered = unowned - clear -| of_models;
+    if (worthRow(scattered, all)) try out.append(arena, .{
         .who = try growsOn(walk),
         .sort = .scattered,
         .triangles = scattered,
@@ -136,6 +158,11 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
     });
     most.drawn = out.items;
     return most;
+}
+
+/// Whether so many triangles without an entity, of `all`, are told.
+fn worthRow(triangles: u64, all: u64) bool {
+    return triangles >= fewest_scattered and triangles * least_scattered_share >= all;
 }
 
 fn ownersOf(walk: *const Walk) !std.AutoHashMapUnmanaged(usize, Owner) {
@@ -250,7 +277,7 @@ fn nameless(sort: report.Sort) []const u8 {
         .water => "water without a name",
         .cloth => "a cloth without a name",
         .crowd => "a crowd without a name",
-        .model, .scattered => "",
+        .model, .scattered, .thrown => "",
     };
 }
 

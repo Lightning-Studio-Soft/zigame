@@ -469,6 +469,54 @@ test "a film that is stopped puts out its own effects, with another one beside i
     try testing.expect(!set.world.getComponent(emitter, components.ParticleEmitter).?.playing);
 }
 
+test "an effect file's component is on for its row and goes off with it, and one started alone plays to its own end" {
+    var set: Set = undefined;
+    try set.init(
+        \\{ "length": 6, "effects": [ { "at": 1, "for": 1, "entity": "Fire" }, { "at": 1, "entity": "Flash" },
+        \\  { "at": 1, "for": 0, "burst": 1, "entity": "Blast" } ] }
+    );
+    defer set.deinit();
+    const fire = try set.put("Fire", .{ 0, 0, 0 });
+    const flash = try set.put("Flash", .{ 0, 0, 0 });
+    const blast = try set.put("Blast", .{ 0, 0, 0 });
+    for ([_]u32{ fire, flash, blast }) |entity| try set.world.setComponent(entity, components.Effect, .{});
+    const plays = struct {
+        fn plays(world: *World, entity: u32) bool {
+            return world.getComponent(entity, components.Effect).?.playing;
+        }
+    }.plays;
+    // Off until their moment, on at it.
+    try set.steps(30);
+    for ([_]u32{ fire, flash, blast }) |entity| try testing.expect(!plays(&set.world, entity));
+    try set.steps(40);
+    for ([_]u32{ fire, flash, blast }) |entity| try testing.expect(plays(&set.world, entity));
+    try testing.expectEqual(@as(f32, 0), set.world.getComponent(flash, components.Effect).?.age);
+    // One that is over turns itself off (`effects/placed.zig`), and stays off.
+    set.world.getComponentMut(flash, components.Effect).?.playing = false;
+    try set.steps(40);
+    try testing.expect(plays(&set.world, fire) and !plays(&set.world, flash));
+    try set.steps(20);
+    try testing.expect(!plays(&set.world, fire));
+    // A film that ends takes away what it holds, and leaves what plays by itself.
+    set.world.getComponentMut(flash, components.Effect).?.restart();
+    set.line().state = .stopped;
+    try set.steps(2);
+    try testing.expect(!plays(&set.world, flash) and plays(&set.world, blast));
+}
+
+test "who jumps into a film finds an explosion as old as it would be" {
+    var set: Set = undefined;
+    try set.init("{ \"length\": 6, \"effects\": [ { \"at\": 1, \"entity\": \"Blast\" } ] }");
+    defer set.deinit();
+    const blast = try set.put("Blast", .{ 0, 0, 0 });
+    try set.world.setComponent(blast, components.Effect, .{ .playing = false });
+    set.line().time = 2.5;
+    try set.steps(2);
+    const now = set.world.getComponent(blast, components.Effect).?;
+    try testing.expect(now.playing);
+    try testing.expectApproxEqAbs(@as(f32, 1.5), now.age, 0.05);
+}
+
 test "a loop goes round, a time line set to play again starts again, and one can run backwards" {
     var set: Set = undefined;
     try set.init("{ \"length\": 0.5, \"events\": [ { \"at\": 0, \"event\": \"tick\" }, { \"at\": 0.25, \"event\": \"tock\" } ] }");

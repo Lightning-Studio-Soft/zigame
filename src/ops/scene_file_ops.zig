@@ -14,6 +14,7 @@ const scene_guard = @import("scene_guard.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const effect_ops = @import("effect_ops.zig");
 const play_ops = @import("play_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const physics_ops = @import("physics_ops.zig");
@@ -117,6 +118,7 @@ pub fn adoptWorld(self: *Session, fresh: World) void {
     // digest as one frame later (docs/SCALE.md).
     crowd_ops.sync(self);
     cloth_ops.syncStopped(self);
+    effect_ops.syncStopped(self, true);
     // A screen belongs to the scene that lists it, so a new world means a
     // new stack: everything up comes down, and whatever this scene says
     // comes up on start goes up (docs/UI.md -> "Screens").

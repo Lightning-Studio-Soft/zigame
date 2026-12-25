@@ -1,0 +1,118 @@
+{
+  "about": "An electric shock that jumps from here to its target: crackling arcs, a glow in the hand and sparks where it lands.",
+  "length": 0.4,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the arc.",
+      "color": "#60b8ff",
+      "drives": ["glare.color", "arcs.color", "hand.color", "hit.color", "sparks.color", "light.color", "glow.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much of it there is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["arcs.width", "sparks.burst", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "hand",
+      "lasts": 0.3,
+      "rate": 30,
+      "life": 0.1,
+      "space": "effect",
+      "sprite": "glow",
+      "size": [0.4, 0.6],
+      "color": ["#c8e8ff", "#60b8ff00"],
+      "glow": 5,
+      "blend": "additive"
+    },
+    {
+      "name": "hit",
+      "lasts": 0.3,
+      "rate": 26,
+      "life": 0.1,
+      "where": "target",
+      "sprite": "flare",
+      "size": [0.8, 1.4],
+      "turn": [0, 360],
+      "color": ["#ffffff", "#60b8ff00"],
+      "glow": 7,
+      "blend": "additive",
+      "nearer": 0.2
+    },
+    {
+      "name": "sparks",
+      "burst": 26,
+      "life": [0.3, 0.8],
+      "where": "target",
+      "speed": [2, 6],
+      "spread": 180,
+      "gravity": 0.8,
+      "drag": 1,
+      "sprite": "spark",
+      "size": [0.03, 0.05],
+      "stretch": 0.05,
+      "color": ["#ffffff", "#90ccff", "#60b8ff00"],
+      "glow": 10,
+      "blend": "additive"
+    }
+  ],
+  "beams": [
+    {
+      "name": "glare",
+      "width": 0.4,
+      "color": "#60b8ff40",
+      "fade_over_time": [1, 0.8, 0],
+      "glow": 2.2,
+      "jagged": 0.09,
+      "strikes": 20
+    },
+    {
+      "name": "arcs",
+      "strands": 3,
+      "width": 0.06,
+      "color": "#c8e8ff",
+      "fade_over_time": [1, 0.9, 0],
+      "glow": 13,
+      "jagged": 0.13,
+      "kinks": 20,
+      "strikes": 20,
+      "branches": 3
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "where": "target",
+      "color": "#80c4ff",
+      "strength": 14,
+      "strength_over_time": [1, 0.5, 0.9, 0],
+      "range": 7
+    },
+    {
+      "name": "glow",
+      "color": "#80c4ff",
+      "strength": 6,
+      "strength_over_time": [1, 0.6, 0.9, 0],
+      "range": 4
+    }
+  ],
+  "sounds": [
+    {
+      "name": "zap",
+      "clip": "made:laser",
+      "volume": 0.6,
+      "pitch": [0.6, 0.75],
+      "reach": 30
+    },
+    {
+      "name": "crackle",
+      "clip": "made:fizz",
+      "volume": 0.6,
+      "reach": 25
+    }
+  ]
+}

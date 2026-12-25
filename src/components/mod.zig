@@ -151,6 +151,7 @@ pub const talk_mod = @import("talk.zig");
 pub const quests_mod = @import("quests.zig");
 pub const ragdoll_mod = @import("ragdoll.zig");
 pub const posed_bones_mod = @import("posed_bones.zig");
+pub const effect_mod = @import("effect.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -408,6 +409,8 @@ pub const RagdollSide = ragdoll_mod.Side;
 pub const PosedBones = posed_bones_mod.PosedBones;
 pub const PosedBone = posed_bones_mod.Bone;
 pub const BoneMode = posed_bones_mod.BoneMode;
+/// An effect file this entity plays (docs/EFFECTS.md).
+pub const Effect = effect_mod.Effect;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -556,6 +559,7 @@ pub const talk_meta = talk_mod.meta;
 pub const quests_meta = quests_mod.meta;
 pub const ragdoll_meta = ragdoll_mod.meta;
 pub const posed_bones_meta = posed_bones_mod.meta;
+pub const effect_meta = effect_mod.meta;
 
 /// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
 /// a component of its own by one of those names, and one may have any that came
@@ -696,6 +700,7 @@ pub const builtin_metas = [_]ComponentMeta{
     quests_meta,
     ragdoll_meta,
     posed_bones_meta,
+    effect_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -825,4 +830,5 @@ test {
     _ = @import("quests.zig");
     _ = @import("ragdoll.zig");
     _ = @import("posed_bones.zig");
+    _ = @import("effect.zig");
 }

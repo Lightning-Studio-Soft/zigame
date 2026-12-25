@@ -24,6 +24,7 @@ const graph = @import("../procgen/graph.zig");
 const wfc = @import("../procgen/wfc.zig");
 const recipe = @import("../sound_design/recipe.zig");
 const package_json = @import("../packages/package_json.zig");
+const effect_format = @import("../effects/format.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -75,6 +76,7 @@ const places = [_]Place{
     .{ .which = .package, .path = "packages/kept/package.json", .tell = readPackage },
     .{ .which = .tripo_job, .path = "art/tripo/kept/job.json", .tell = pollJob, .also = listJobs, .write = recordAJob },
     .{ .which = .tripo_budget, .path = "art/tripo/budget.json", .tell = listJobs, .write = setABudget },
+    .{ .which = .effect, .path = "effects/kept.effect.json", .tell = parsed(effect_format.Diag, effect_format.parse), .also = showEffect, .write = makeAnEffect },
 };
 
 // ─── Who writes it ─────────────────────────────────────────────────────────
@@ -153,6 +155,12 @@ fn recordAJob(session: *Session, path: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     if (try tripo_ops.writeOrSay(session, arena.allocator(), path, "{}")) |_| return error.NotWritten;
+}
+
+fn makeAnEffect(session: *Session, path: []const u8) !void {
+    _ = path;
+    const made = try session.ops().makeEffect(allocator, .{ .name = "kept", .like = "hit", .replace = true, .strip = false, .checkpoint = false });
+    defer made.deinit();
 }
 
 fn setABudget(session: *Session, path: []const u8) !void {
@@ -303,6 +311,11 @@ fn exportModel(arena: Allocator, session: *Session, path: []const u8) ![]const u
     const blend = path[0 .. path.len - ".export.json".len];
     try session.project.writeFile(blend, "BLENDER-v502");
     return (try session.ops().blenderExport(arena, .{ .file = blend })).refused;
+}
+
+fn showEffect(arena: Allocator, session: *Session, path: []const u8) ![]const u8 {
+    _ = path;
+    return (try session.ops().effects(arena, .{ .name = "kept" })).refused;
 }
 
 fn readPackage(arena: Allocator, session: *Session, path: []const u8) ![]const u8 {

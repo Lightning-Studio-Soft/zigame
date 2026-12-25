@@ -693,7 +693,7 @@ fn pushBlended(self: *WorldRenderer, row: u32, camera_pos: Vec) !void {
         }
     };
     const origin = math.vec3(instance.model_c3[0], instance.model_c3[1], instance.model_c3[2]);
-    try self.translucent.append(self.allocator, .{ .draw = draw, .instance = instance, .depth = math.length3(origin - camera_pos)[0] });
+    try self.translucent.append(self.allocator, .{ .draw = draw, .instance = instance, .depth = math.length3(origin - camera_pos)[0], .bounds = rows.items(.making)[row].bounds });
 }
 
 /// A row between two of its detail levels: two draws of the frame's own, each

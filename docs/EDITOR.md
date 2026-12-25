@@ -672,9 +672,11 @@ its own. These are the project's values: what a player chose in the game's optio
 At its end is how much of the graphics card's memory textures may take (docs/ASSETS.md → "Streamed
 textures").
 
-**Performance** says how long a picture may take, how much memory the game may hold and what its
-download may weigh. A game that is over one of them is warned about. Memory and download may be left
-empty, which is no limit. **Why is it slow?** opens the panel of `F3` on what costs the most.
+**Performance** says how long a picture may take, how much of that its effects may, how much memory the
+game may hold and what its download may weigh. A game that is over one of them is warned about; effects
+are drawn with fewer particles instead (docs/EFFECTS.md → "Budgets"). Memory and download may be left
+empty, which is no limit; empty for effects is a quarter of the picture's time. **Why is it slow?**
+opens the panel of `F3` on what costs the most.
 
 **Network** says how an online match behaves: how often input is sent, how much one player is sent and
 told of, and whether hits count where a player saw them (docs/PROJECT_FORMAT.md → "Network").

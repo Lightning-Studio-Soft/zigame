@@ -1,0 +1,123 @@
+{
+  "about": "A whirl of stars round a dark eye that draws them in: white where they are fastest, deep violet at the rim.",
+  "length": 4,
+  "loop": true,
+  "warm": 4,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the whirl.",
+      "color": "#5a8cff",
+      "drives": ["stars.by_speed.color", "haze.by_speed.color", "rim.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How many stars it holds and how bright it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["stars.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "haze",
+      "rate": 46,
+      "life": [2.6, 3.4],
+      "offset": [0, 1.4, 0],
+      "shape": { "kind": "disc", "radius": 2, "inner": 0.6 },
+      "direction": [0, 1, 0.35],
+      "space": "effect",
+      "drag": 3,
+      "forces": [
+        { "kind": "vortex", "strength": 6, "grip": 8, "at": [0, 1.4, 0], "axis": [0, 1, 0.35], "radius": 2.6, "inward": 1 },
+        { "kind": "pull", "strength": 0, "at": [0, 1.4, 0], "arrive": 1 }
+      ],
+      "size": [0.6, 1],
+      "color": ["#ffffff00", "#ffffff18", "#ffffff18", "#ffffff00"],
+      "glow": 0.7,
+      "by_speed": {
+        "speed": [0.4, 5],
+        "color": ["#7a28d8", "#5a5cff", "#5a9cff", "#a8d0ff"]
+      },
+      "blend": "additive",
+      "soft": 0.3
+    },
+    {
+      "name": "stars",
+      "rate": 4200,
+      "life": [3, 4],
+      "offset": [0, 1.4, 0],
+      "shape": { "kind": "disc", "radius": 2.3, "inner": 0.3 },
+      "direction": [0, 1, 0.35],
+      "space": "effect",
+      "drag": 3,
+      "forces": [
+        { "kind": "vortex", "strength": 6, "grip": 8, "at": [0, 1.4, 0], "axis": [0, 1, 0.35], "radius": 2.6, "inward": 1.4 },
+        { "strength": 0.5, "scale": 0.6 },
+        { "kind": "pull", "strength": 0, "at": [0, 1.4, 0], "arrive": 0.5 }
+      ],
+      "sprite": "glow",
+      "size": [0.018, 0.045],
+      "stretch": 0.014,
+      "color": [[0, "#ffffff00"], [0.12, "#ffffff"], [0.85, "#ffffff"], [1, "#ffffff00"]],
+      "vary": 0.5,
+      "glow": 5,
+      "by_speed": {
+        "speed": [0.4, 5],
+        "size": [0.8, 1.2],
+        "color": ["#b02cff", "#6a4cff", "#5aa8ff", "#ffffff"],
+        "glow": [0.35, 1.3]
+      },
+      "blend": "additive"
+    },
+    {
+      "name": "rim",
+      "rate": 420,
+      "life": [0.7, 1.1],
+      "offset": [0, 1.4, 0],
+      "shape": { "kind": "ring", "radius": 0.58, "inner": 0.05 },
+      "direction": [0, 1, 0.35],
+      "space": "effect",
+      "forces": [
+        { "kind": "vortex", "strength": 6, "grip": 20, "at": [0, 1.4, 0], "axis": [0, 1, 0.35] }
+      ],
+      "sprite": "glow",
+      "size": [0.02, 0.045],
+      "stretch": 0.02,
+      "color": ["#8fb8ff00", "#dce8ff", "#ffffff", "#8fb8ff00"],
+      "glow": 4,
+      "blend": "additive"
+    },
+    {
+      "name": "eye",
+      "rate": 1,
+      "life": 3,
+      "offset": [0, 1.4, 0],
+      "space": "effect",
+      "size": 1.5,
+      "color": ["#00000000", "#000000", "#000000", "#00000000"],
+      "nearer": -0.4
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "offset": [0, 1.6, 0],
+      "color": "#6a9cff",
+      "strength": 7,
+      "range": 7,
+      "flicker": 0.1,
+      "flicker_speed": 3
+    }
+  ],
+  "sounds": [
+    {
+      "name": "hum",
+      "clip": "made:hum",
+      "volume": 0.45,
+      "pitch": 0.7,
+      "reach": 16,
+      "loop": true
+    }
+  ]
+}

@@ -22,6 +22,7 @@ pub const folders = [_]struct { dir: []const u8, extension: []const u8 }{
     .{ .dir = timeline_file.folder, .extension = timeline_file.extension },
     .{ .dir = talk_file.folder, .extension = talk_file.extension },
     .{ .dir = quest_file.folder, .extension = quest_file.extension },
+    .{ .dir = "effects", .extension = ".effect.json" },
 };
 
 /// The most files one question reads, and the largest one.
@@ -40,6 +41,7 @@ pub fn file(arena: Allocator, path: []const u8, contents: []const u8) error{OutO
     inline for (.{ .{ timeline_file, "time line" }, .{ talk_file, "conversation" }, .{ quest_file, "quest" } }) |kind| {
         if (std.mem.endsWith(u8, path, kind[0].extension)) return try story(arena, path, path.len - kind[0].extension.len, value, kind[1]);
     }
+    if (std.mem.startsWith(u8, path, "effects/")) return try effect(arena, path, value);
     var found: Contents = .{};
     try found.read(arena, value, 0);
     const what: []const u8 = if (std.mem.startsWith(u8, path, "prefabs/")) "prefab" else if (std.mem.startsWith(u8, path, "ui/")) "screen" else "scene";
@@ -94,6 +96,25 @@ fn tell(arena: Allocator, value: Value, wanted: bool, told: *std.StringArrayHash
         },
         else => {},
     }
+}
+
+/// An effect by what its file says it looks like, and what a game sets of it.
+fn effect(arena: Allocator, path: []const u8, value: Value) error{OutOfMemory}!?Entry {
+    if (value != .object) return null;
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(arena, "effect");
+    if (value.object.get("about")) |about| if (about == .string) try text.print(arena, ": {s}", .{about.string});
+    if (value.object.get("settings")) |settings| if (settings == .array and settings.array.items.len > 0) {
+        try text.appendSlice(arena, "; settings");
+        for (settings.array.items, 0..) |setting, index| {
+            if (index == max_named) break;
+            const name = if (setting == .object) setting.object.get("name") orelse continue else continue;
+            if (name == .string) try text.print(arena, "{s} {s}", .{ if (index == 0) "" else ",", name.string });
+        }
+    };
+    const file_name = std.fs.path.basename(path);
+    const bare = if (std.mem.endsWith(u8, file_name, ".effect.json")) file_name[0 .. file_name.len - ".effect.json".len] else file_name;
+    return .{ .kind = .project_file, .names = try arena.dupe([]const u8, &.{ path, bare }), .text = text.items, .path = path };
 }
 
 /// Entities an answer names of a scene.

@@ -32,6 +32,13 @@ pub fn budgetOf(project: *const project_mod.Project) f64 {
     return settings.budget_ms;
 }
 
+/// What effects may take of the graphics card's time in one picture, in
+/// milliseconds; 0 is no limit.
+pub fn effectsBudgetOf(project: *const project_mod.Project) f32 {
+    const settings: perf_settings.Settings = project.manifest().perf orelse .{};
+    return @floatCast(settings.effectsMs());
+}
+
 /// The memory budget `project.json` names, in bytes; 0 when it names none.
 pub fn memoryBudgetOf(project: *const project_mod.Project) u64 {
     const settings = project.manifest().perf orelse return 0;
@@ -254,6 +261,7 @@ pub fn getPerf(session: *const Session, allocator: Allocator) api.Error!api.Perf
         .memory_budget_bytes = monitor.memory_budget_bytes,
         .memory_over_frames = monitor.memoryOverInWindow(),
         .gpu = try gpu_times.collect(allocator, &session.gpu_timings),
+        .effects = session.effects.costs,
         .warnings = warnings,
         .crowd_meshes = session.render_stats.crowd_meshes,
         .crowd_lod_meshes = session.render_stats.crowd_lod_meshes,
@@ -351,6 +359,7 @@ pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
     };
     session.perf.budget_ms = settings.budget_ms;
     session.perf.memory_budget_bytes = perf.mbToBytes(settings.memory_budget_mb orelse 0);
+    session.effects.budget_ms = @floatCast(settings.effectsMs());
     log.info("budgets saved to {s}", .{manifest_mod.file_name});
 }
 

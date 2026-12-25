@@ -49,6 +49,7 @@ const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
 const api_spawners = @import("api/spawners.zig");
 const api_timelines = @import("api/timelines.zig");
+const api_effects = @import("api/effects.zig");
 const api_remove_file = @import("api/remove_file.zig");
 const api_upgrade = @import("api/upgrade.zig");
 const tool_table = @import("api/tool_table.zig");
@@ -190,6 +191,17 @@ pub const TimelineStripRequest = api_timelines.TimelineStripRequest;
 pub const PlayTimelineRequest = api_timelines.PlayTimelineRequest;
 pub const max_strip_pictures = api_timelines.max_strip_pictures;
 pub const max_strip_side = api_timelines.max_strip_side;
+// Effect files: what there is, a new one, a strip of pictures, a baked sheet.
+pub const EffectsRequest = api_effects.EffectsRequest;
+pub const EffectRow = api_effects.EffectRow;
+pub const EffectsReport = api_effects.EffectsReport;
+pub const MakeEffectRequest = api_effects.MakeEffectRequest;
+pub const MadeEffect = api_effects.MadeEffect;
+pub const EffectStripRequest = api_effects.EffectStripRequest;
+pub const EffectStripFrame = api_effects.EffectStripFrame;
+pub const EffectStrip = api_effects.EffectStrip;
+pub const BakeEffectRequest = api_effects.BakeEffectRequest;
+pub const BakedEffect = api_effects.BakedEffect;
 pub const ImportResult = api_media.ImportResult;
 pub const AssetSummary = api_media.AssetSummary;
 pub const RemoveAssetRequest = api_media.RemoveAssetRequest;
@@ -929,6 +941,22 @@ fn timelineUnsupported(comptime Request: type) fn (*anyopaque, std.mem.Allocator
     }.answer;
 }
 
+fn effectsUnsupported(_: *anyopaque, _: std.mem.Allocator, _: EffectsRequest) Error!EffectsReport {
+    return error.NotSupported;
+}
+
+fn makeEffectUnsupported(_: *anyopaque, _: std.mem.Allocator, _: MakeEffectRequest) Error!MadeEffect {
+    return error.NotSupported;
+}
+
+fn effectStripUnsupported(_: *anyopaque, _: std.mem.Allocator, _: EffectStripRequest) Error!EffectStrip {
+    return error.NotSupported;
+}
+
+fn bakeEffectUnsupported(_: *anyopaque, _: std.mem.Allocator, _: BakeEffectRequest) Error!BakedEffect {
+    return error.NotSupported;
+}
+
 /// The interface. `ctx` is the implementation's state; results allocated with the
 /// passed allocator are owned by the caller (free with `freeSlice`-style helpers on
 /// the implementation, or an arena).
@@ -1422,6 +1450,11 @@ pub const Ops = struct {
         timelineStrip: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: TimelineStripRequest) Error!TimelineAnswer = timelineUnsupported(TimelineStripRequest),
         /// Play, hold and move one in the running game.
         playTimeline: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayTimelineRequest) Error!TimelineAnswer = timelineUnsupported(PlayTimelineRequest),
+        // ─── Effect files (`effect_file_ops.zig`) ─────────────────────────
+        effects: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: EffectsRequest) Error!EffectsReport = effectsUnsupported,
+        makeEffect: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MakeEffectRequest) Error!MadeEffect = makeEffectUnsupported,
+        effectStrip: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: EffectStripRequest) Error!EffectStrip = effectStripUnsupported,
+        bakeEffect: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BakeEffectRequest) Error!BakedEffect = bakeEffectUnsupported,
         // ─── Lanes (`lane_ops.zig`) ─────────────────
         /// A copy of the project at `.claude/worktrees/<name>`, and its worker.
         laneNew: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: LaneNewRequest) Error!LaneAnswer = laneNewUnsupported,
@@ -2592,6 +2625,26 @@ pub const Ops = struct {
     }
     pub fn playTimeline(self: Ops, allocator: std.mem.Allocator, request: PlayTimelineRequest) Error!TimelineAnswer {
         return self.vtable.playTimeline(self.ctx, allocator, request);
+    }
+    /// Every effect there is, or one with its file (docs/EFFECTS.md). Free
+    /// with `deinit`.
+    pub fn effects(self: Ops, allocator: std.mem.Allocator, request: EffectsRequest) Error!EffectsReport {
+        return self.vtable.effects(self.ctx, allocator, request);
+    }
+    /// A new effect file from a sentence, from another effect or from its own
+    /// text (docs/EFFECTS.md → "Making one"). Free with `deinit`.
+    pub fn makeEffect(self: Ops, allocator: std.mem.Allocator, request: MakeEffectRequest) Error!MadeEffect {
+        return self.vtable.makeEffect(self.ctx, allocator, request);
+    }
+    /// Pictures of one effect from its start to its end, on one sheet
+    /// (docs/EFFECTS.md → "Looking at one"). Free with `deinit`.
+    pub fn effectStrip(self: Ops, allocator: std.mem.Allocator, request: EffectStripRequest) Error!EffectStrip {
+        return self.vtable.effectStrip(self.ctx, allocator, request);
+    }
+    /// An effect's simulated smoke or fire as a sheet of frames
+    /// (docs/EFFECTS.md → "Baking a sheet"). Free with `deinit`.
+    pub fn bakeEffect(self: Ops, allocator: std.mem.Allocator, request: BakeEffectRequest) Error!BakedEffect {
+        return self.vtable.bakeEffect(self.ctx, allocator, request);
     }
     pub fn laneNew(self: Ops, allocator: std.mem.Allocator, request: LaneNewRequest) Error!LaneAnswer {
         return self.vtable.laneNew(self.ctx, allocator, request);

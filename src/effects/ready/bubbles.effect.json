@@ -1,0 +1,62 @@
+{
+  "about": "Bubbles that wobble upwards and burst with a tiny ring.",
+  "length": 4,
+  "loop": true,
+  "warm": 3,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The tint of the bubbles.",
+      "color": "#a8e4ff",
+      "drives": ["bubbles.color", "fizz.color", "pops.color"]
+    },
+    {
+      "name": "amount",
+      "about": "How many there are.",
+      "number": 1,
+      "most": 8,
+      "drives": ["bubbles.rate", "fizz.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "fizz",
+      "rate": 26,
+      "life": [1, 2],
+      "shape": { "kind": "disc" },
+      "speed": [0.5, 1.1],
+      "forces": [
+        { "strength": 2.4, "scale": 0.3, "speed": 1 }
+      ],
+      "sprite": "bubble",
+      "size": [0.02, 0.05],
+      "color": ["#a8e4ff00", "#d8f4ffc0", "#d8f4ffc0"],
+      "glow": 1.2
+    },
+    {
+      "name": "bubbles",
+      "rate": 9,
+      "life": [1.8, 3],
+      "shape": { "kind": "disc" },
+      "speed": [0.35, 0.75],
+      "forces": [
+        { "strength": 1.6, "scale": 0.5, "speed": 0.7 }
+      ],
+      "sprite": "bubble",
+      "size": [0.09, 0.26],
+      "size_over_life": [0.2, 1, 1.06, 1.1],
+      "color": ["#a8e4ff00", "#c8f0ffe0", "#c8f0ffe0"],
+      "glow": 1.3
+    },
+    {
+      "name": "pops",
+      "parent": { "emitter": "bubbles", "count": 1 },
+      "life": 0.16,
+      "sprite": "ring",
+      "size": 0.34,
+      "size_over_life": [0.6, 1],
+      "color": ["#e8fbffc0", "#a8e4ff00"],
+      "glow": 1.4
+    }
+  ]
+}

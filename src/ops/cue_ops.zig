@@ -8,7 +8,8 @@
 //! share: a state-sync match sends its name, its place and its seed
 //! (`net/cues.zig`) and every machine makes the rest itself.
 //!
-//! - **The effect** is an entity made from a prefab with only what is seen and
+//! - **The effect** is an entity that plays an effect by its name
+//!   (docs/EFFECTS.md), or one made from a prefab with only what is seen and
 //!   heard kept. It is in the world like anything else, so a rollback and a
 //!   refused action (`action_undo.zig`) take it back with no code of their own.
 //! - **The sound** is a one-shot of the mixer, its pitch rolled from the seed.
@@ -29,6 +30,7 @@ const components = @import("../components/mod.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const actions = @import("../net/actions.zig");
 const cue_file = @import("../cues/cue_file.zig");
+const effect_component = @import("../components/effect.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const math = @import("../math/vec.zig");
@@ -45,6 +47,11 @@ const World = core.ecs.World;
 const Vec = math.Vec;
 const Cue = cue_file.Cue;
 
+comptime {
+    // Every name a cue may give fits into the component.
+    std.debug.assert(cue_file.max_name_len < effect_component.name_capacity);
+}
+
 /// The most entities of effects alive at once: the oldest effects go to make
 /// room, so a fight that never stops costs the same after an hour.
 pub const max_effects: usize = 256;
@@ -56,7 +63,7 @@ pub const recent_len: usize = 128;
 
 /// What to play.
 pub const Request = struct {
-    /// A cue's name, or the path of a sound or a prefab.
+    /// A cue's name, or the path of a sound, a prefab or an effect file.
     name: []const u8,
     /// Whom it is about: it is played where that is, and its animation is theirs.
     entity: ?Entity = null,
@@ -269,7 +276,7 @@ fn sayPlayed(self: *Session, cue: *const Cue, played: *const Played, writer: *st
     var parts: usize = 0;
     for (self.world.componentsWith(Effect)) |effect| parts += @intFromBool(effect.number == played.number);
     try writer.print("{s}:", .{played.name.slice()});
-    if (parts > 0) try writer.print(" {s} ({d} {s} for {d} s),", .{ cue.getEffect(), parts, if (parts == 1) "entity" else "entities", cue.life });
+    if (parts > 0) try writer.print(" {s} ({d} {s} for {d} s),", .{ cue.getEffect(), parts, if (parts == 1) "entity" else "entities", @round(lifeOf(self, cue) * 100) / 100 });
     if (cue.sound_len > 0) try writer.print(" {s} on {s},", .{ cue.getSound(), if (cue.bus_len > 0) cue.getBus() else "sfx" });
     if (cue.animation_len > 0) try writer.print(" the clip {s},", .{cue.getAnimation()});
     if (cue.trigger_len > 0) try writer.print(" the trigger {s},", .{cue.getTrigger()});
@@ -339,10 +346,24 @@ fn judge(self: *Session, request: *const Request) Refusal!*const Cue {
 /// How many entities the effect of `cue` is made of. 0: it has none, or one
 /// that cannot be read, which `startEffect` says.
 fn partsOf(self: *Session, cue: *const Cue) usize {
-    if (!cue_file.isEffect(cue.getEffect())) return 0;
+    switch (cue_file.lookOf(cue.getEffect())) {
+        .neither => return 0,
+        .effect => return @intFromBool(self.effects.library.get(cue.getEffect()) != null),
+        .prefab => {},
+    }
     var diag = serialization.Diag{};
     const effect = self.prefabs.base(cue.getEffect(), &diag) catch return 0;
     return effect.world.entityCount();
+}
+
+/// Seconds the effect of `cue` stays: an effect that ends by itself plays to
+/// its end.
+fn lifeOf(self: *Session, cue: *const Cue) f32 {
+    if (cue_file.lookOf(cue.getEffect()) != .effect) return cue.life;
+    const entry = self.effects.library.get(cue.getEffect()) orelse return cue.life;
+    const whole = (entry.lasts orelse return cue.life) - entry.definition.warm;
+    const speed = entry.definition.speed;
+    return if (speed > 0) @max(cue.life, whole / speed) else cue.life;
 }
 
 fn reasonOf(refusal: Refusal) []const u8 {
@@ -351,7 +372,7 @@ fn reasonOf(refusal: Refusal) []const u8 {
         error.NoSuchPlayer => "no such player",
         error.EntityGone => "its entity is gone",
         error.NotFinite => "a place, a direction and a scale are finite numbers, the scale above 0",
-        error.NoSuchCue => "no cue of that name can be read (cues/<name>.cue.json, a sound or a prefab)",
+        error.NoSuchCue => "no cue of that name can be read (cues/<name>.cue.json, a sound, a prefab or an effect file)",
         error.TooManyParts => std.fmt.comptimePrint("its effect has more than {d} entities", .{max_parts}),
     };
 }
@@ -446,30 +467,45 @@ fn show(self: *Session, cue: *const Cue, played: *const Played) void {
 /// **The one place a cue's effect starts.**
 fn startEffect(self: *Session, cue: *const Cue, played: *const Played) void {
     const path = cue.getEffect();
-    if (!cue_file.isEffect(path)) {
-        return warnOnce(self, "cue \"{s}\": its effect is a prefab (prefabs/<name>.json), not \"{s}\"", .{ played.name.slice(), path });
+    const look = cue_file.lookOf(path);
+    if (look == .neither) {
+        return warnOnce(self, "cue \"{s}\": its effect is a prefab (prefabs/<name>.json) or an effect's name (explosion), not \"{s}\"", .{ played.name.slice(), path });
     }
     const parts = partsOf(self, cue);
     if (parts > max_parts) return warnOnce(self, "cue \"{s}\": {s} has {d} entities, and an effect {d} at most", .{ played.name.slice(), path, parts, max_parts });
+    if (look == .effect and parts == 0) return warnOnce(self, "cue \"{s}\": {s}: {s}", .{ played.name.slice(), path, self.effects.library.whyNot(path) });
     const world = &self.world;
     makeRoom(self, parts);
     var diag = serialization.Diag{};
     var name_buffer: [48]u8 = undefined;
     const name = std.fmt.bufPrint(&name_buffer, "cue {s}", .{played.name.slice()[0..@min(played.name.slice().len, 40)]}) catch "cue";
-    const root = prefab_mod.instantiate(self.allocator, &self.prefabs, world, path, null, name, &diag) catch |err| {
+    const made: anyerror!Entity = if (look == .effect) makePlaying(world, path, name) else prefab_mod.instantiate(self.allocator, &self.prefabs, world, path, null, name, &diag);
+    const root = made catch |err| {
         return warnOnce(self, "cue \"{s}\": {s}: {s}", .{ played.name.slice(), path, if (diag.message().len > 0) diag.message() else @errorName(err) });
     };
     art_style_ops.styleNew(self, root, null);
-    const count = dress(self, root, cue, played);
+    const count = dress(self, root, lifeOf(self, cue), played);
     place(self, root, cue, played);
     if (played.entity) |entity| scene_ops.claimLikeTree(self, root, entity);
     if (count == 0) world.destroyEntity(root);
 }
 
+/// An entity that plays the effect called `effect_name`.
+fn makePlaying(world: *World, effect_name: []const u8, name: []const u8) !Entity {
+    const entity = try world.createEntity();
+    errdefer world.destroyEntity(entity);
+    try world.setName(entity, name);
+    var effect: components.Effect = .{};
+    effect.setEffect(effect_name);
+    try world.setComponent(entity, components.Transform, .{});
+    try world.setComponent(entity, components.Effect, effect);
+    return entity;
+}
+
 /// Keep what is seen and heard of an instance, for `life` seconds, its dice
 /// thrown with the cue's seed. Answers how many entities it has, which are no
 /// more than `max_parts`.
-fn dress(self: *Session, root: Entity, cue: *const Cue, played: *const Played) u32 {
+fn dress(self: *Session, root: Entity, life: f32, played: *const Played) u32 {
     const world = &self.world;
     var parts: [max_parts]Entity = undefined;
     var count: usize = 1;
@@ -483,7 +519,7 @@ fn dress(self: *Session, root: Entity, cue: *const Cue, played: *const Played) u
             count += 1;
         }
         // A part that goes sooner still does; none stays longer.
-        const own = if (world.getComponent(entity, components.Lifetime)) |lifetime| lifetime.seconds else cue.life;
+        const own = if (world.getComponent(entity, components.Lifetime)) |lifetime| lifetime.seconds else life;
         for (self.registry.allMetas()) |*meta| {
             const bytes = world.getComponentByMetaMut(entity, meta) orelse continue;
             if (!isForShow(meta)) {
@@ -496,7 +532,13 @@ fn dress(self: *Session, root: Entity, cue: *const Cue, played: *const Played) u
         if (world.getComponentMut(entity, components.ParticleEmitter)) |emitter| {
             emitter.seed = fold(played.seed, emitter.seed, @intCast(index)) | 1;
         }
-        world.setComponent(entity, components.Lifetime, .{ .seconds = @min(own, cue.life) }) catch {};
+        if (world.getComponentMut(entity, components.Effect)) |effect| {
+            effect.seed = @intCast(fold(played.seed, @bitCast(effect.seed), @intCast(index)) | 1);
+            // An effect goes by its own size, not by its entity's.
+            effect.size *= played.scale;
+            effect.offset *= @splat(played.scale);
+        }
+        world.setComponent(entity, components.Lifetime, .{ .seconds = @min(own, life) }) catch {};
         world.setComponent(entity, Effect, .{ .number = played.number }) catch {};
     }
     return @intCast(count);

@@ -36,6 +36,7 @@ const build_tools = @import("build_tools.zig");
 const package_tools = @import("package_tools.zig");
 const authoring_tools = @import("authoring_tools.zig");
 const timeline_tools = @import("timeline_tools.zig");
+const effect_tools = @import("effect_tools.zig");
 const lane_tools = @import("lane_tools.zig");
 const merge_lane_tool = @import("merge_lane_tool.zig");
 pub const lane_route = @import("lane_route.zig");
@@ -723,6 +724,10 @@ const ToolName = enum {
     set_timeline,
     timeline_strip,
     play_timeline,
+    effects,
+    make_effect,
+    effect_strip,
+    bake_effect,
     lane_new,
     lane_ls,
     lane_stop,
@@ -1166,6 +1171,10 @@ fn callTool(
         .set_timeline => try timeline_tools.setTimeline(ctx, args, out),
         .timeline_strip => try timeline_tools.timelineStrip(ctx, args, out),
         .play_timeline => try timeline_tools.playTimeline(ctx, args, out),
+        .effects => try effect_tools.effects(ctx, args, out),
+        .make_effect => try effect_tools.makeEffect(ctx, args, out),
+        .effect_strip => try effect_tools.effectStrip(ctx, args, out),
+        .bake_effect => try effect_tools.bakeEffect(ctx, args, out),
         .lane_new => try lane_tools.laneNew(ctx, args, out),
         .lane_ls => try lane_tools.laneLs(ctx, out),
         .lane_stop => try lane_tools.laneStop(ctx, args, out),

@@ -141,7 +141,7 @@ pub const Action = enum(u8) {
     /// "The light").
     pad_light = 25,
     /// Play a cue (docs/NETWORKING.md -> "Cues"): `target` is its name, or the
-    /// path of a sound or a prefab; `value` whom it is about: empty, this
+    /// path of a sound, a prefab or an effect file; `value` whom it is about: empty, this
     /// row's entity, or `other`, whoever the event is about besides. In a
     /// match every machine that should see it plays it.
     cue = 26,
@@ -174,6 +174,11 @@ pub const Action = enum(u8) {
     /// Start a quest (docs/STORY.md): `target` is its file's name (`harbour` is
     /// `quests/harbour.quest.json`). One that is on, or over, stays as it is.
     start_quest = 35,
+    /// Play an effect where this row's entity is (docs/EFFECTS.md): `target`
+    /// is its name (`explosion`), `value` its settings (`size=2 color=#ff8800`).
+    /// An empty `target` starts the entity's own `Effect` component again.
+    /// Numbered by its place: one more than the action above it.
+    play_effect,
 };
 
 /// Whether a row that does this names a component in its `target`.
@@ -314,7 +319,7 @@ pub const Row = struct {
 const row_fields = [_]FieldDescriptor{
     .{ .name = "on", .display_name = "On", .field_type = .enum_field, .tooltip = "Which event runs this row: enter, exit, stay, hit, timer, death, collect, variable or custom; on a screen click, focus, select, activate, change, submit, link, menu, yes or no." },
     .{ .name = "event", .display_name = "Event", .field_type = .string, .len_field = "event_len", .tooltip = "For custom, the event name to match; for variable, which variable. Empty matches any." },
-    .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, ask (yes or no), quit_game, rumble, start_level, complete_level, leave_level or cue." },
+    .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, ask (yes or no), quit_game, rumble, start_level, complete_level, leave_level, cue or play_effect." },
     .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .names = .reaction_target, .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
     .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .names = .reaction_value, .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
 };
@@ -428,6 +433,13 @@ pub const CueHook = struct {
 pub const RumbleHook = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, world: *const World, entity: Entity, value: []const u8) void,
+};
+
+/// Play an effect for a `play_effect` row (`ops/effect_ops.zig`). A hook for
+/// the same reason `Sound` is one. Null in a context with no session.
+pub const EffectHook = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, world: *World, entity: Entity, name: []const u8, settings: []const u8) void,
 };
 
 /// Types into a `TextField` of the screen whose world it is: a text, or a key by its name.
@@ -568,6 +580,8 @@ pub const Context = struct {
     typist: ?TypeHook = null,
     /// Optional: asks the player a question (`ask`).
     asker: ?AskHook = null,
+    /// Optional: play an effect (a `play_effect` row).
+    effect: ?EffectHook = null,
     /// Optional: a `Music` track started (the trace's `audio_play` row).
     music_started: ?MusicStarted = null,
     /// Optional: which input actions are down (`Shooter`, `Switch`).
@@ -1130,6 +1144,7 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row, said: []const u8
         .enter_context, .leave_context => switchContext(ctx, event, row, row.do == .enter_context),
         .type_text, .type_key => if (ctx.typist) |hook| hook.call(hook.ctx, ctx.world, row.getTarget(), row.getValue(), row.do == .type_key),
         .ask => if (ctx.asker) |hook| hook.call(hook.ctx, ctx.world, event.source, event.row, row.getTarget(), said),
+        .play_effect => if (ctx.effect) |hook| hook.call(hook.ctx, ctx.world, event.source, row.getTarget(), row.getValue()),
         .play_timeline, .stop_timeline, .skip_timeline => timeline(ctx, event, row),
         .start_talk, .stop_talk => talk(ctx, event, row),
         .start_quest => {

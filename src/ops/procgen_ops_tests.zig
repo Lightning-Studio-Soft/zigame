@@ -771,6 +771,21 @@ test "the floating origin re-centres a playing world on its camera, keeps a fall
     try expectEqual(@as(f32, 3000), session.world.getComponent(camera, components.Transform).?.position[0]);
 }
 
+test "effects: a fire that burns stays over the land when the origin moves" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+    try ops.setComponent(.{ .entity = camera, .component = "Transform", .fields_json = "{\"position\":[3000,2,0]}" });
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = "{\"FloatingOrigin\":{}}" });
+    try ops.setPlayState(.playing);
+    const fire = session.effects.play(&.{ .name = "fire", .place = .{ .position = .{ 3005, 0, 4 } } }) orelse return error.NothingPlays;
+    try ops.step(10);
+    try expectEqual(@as(u32, 1), @import("../procgen/floating_origin.zig").stateOf(&session.world).?.shifts);
+    try expectEqual([3]f32{ 3005 - 3072, 0, 4 }, session.effects.find(fire).?.place.position);
+}
+
 /// Whose game it is, for a row of `project/behaviour.zig`: a new one's, one of 1.0.0 as it is, and
 /// the same with the row turned on.
 const Whose = struct {

@@ -414,7 +414,7 @@ test "upgrade chain: each step runs its migrations in order and names exactly th
     try expectEqual(upgrade.Change.How.added, steps[1].changed[0].how);
     try expectEqualStrings("project.json", steps[1].changed[1].path);
     try expectEqual(3, steps[1].did.len);
-    try expectEqualStrings("the project still behaves as on zigame 1.0.0: strict_save_keys, keep_new_variables, online_menus, host_runs_every_scene, clients_act_at_once, hear_script_variables, slow_motion_in_window, day_events, scenes_follow_origin, saves_follow_origin, even_mouse_look, sky_follows_origin, spin_follows_origin, ground_made_anew, screens_draw_as_written, speak_translations, screens_leave_matches_alone, plant_every_leg, overlaps_find_all", steps[1].did[2]);
+    try expectEqualStrings("the project still behaves as on zigame 1.0.0: strict_save_keys, keep_new_variables, online_menus, host_runs_every_scene, clients_act_at_once, hear_script_variables, slow_motion_in_window, day_events, scenes_follow_origin, saves_follow_origin, even_mouse_look, sky_follows_origin, spin_follows_origin, ground_made_anew, screens_draw_as_written, speak_translations, screens_leave_matches_alone, plant_every_leg, overlaps_find_all, animations_play_effects", steps[1].did[2]);
 
     const manifest = try std.json.parseFromSliceLeaky(std.json.Value, arena, try readText(arena, root, "project.json"), .{});
     try expectEqualStrings("1.1.0", manifest.object.get("engine").?.string);

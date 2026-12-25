@@ -1,0 +1,70 @@
+{
+  "about": "Dust kicked up from the ground: a low ring of it rolls outwards, for landings, stomps and skids.",
+  "length": 0.2,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the ground.",
+      "color": "#c0ae93",
+      "drives": ["puffs.color", "grit.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much of it there is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["puffs.burst", "grit.burst"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "puffs",
+      "burst": 34,
+      "life": [0.7, 1.3],
+      "offset": [0, 0.2, 0],
+      "shape": { "kind": "ring", "radius": 0.3 },
+      "speed": [1.2, 3.6],
+      "outward": 0.95,
+      "gravity": -0.02,
+      "drag": 3.2,
+      "drift": 0.5,
+      "sprite": "smoke",
+      "size": [0.4, 0.75],
+      "size_over_life": [0.4, 1, 1.7],
+      "turn": [0, 360],
+      "spin": [-40, 40],
+      "color": ["#c0ae9390", "#c0ae93c8", "#c0ae9380", "#c0ae9300"],
+      "vary": 0.12,
+      "lit": 1,
+      "soft": 0.2
+    },
+    {
+      "name": "grit",
+      "burst": 16,
+      "life": [0.35, 0.7],
+      "offset": [0, 0.05, 0],
+      "shape": { "kind": "ring", "radius": 0.25 },
+      "speed": [1.5, 3.6],
+      "spread": 24,
+      "outward": 0.6,
+      "gravity": 1,
+      "collide": "ground",
+      "sprite": "dust",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.02, 0.05],
+      "turn": [0, 360],
+      "color": "#a08a68",
+      "vary": 0.4,
+      "lit": 1
+    }
+  ],
+  "sounds": [
+    {
+      "name": "land",
+      "clip": "made:land",
+      "volume": 0.6,
+      "pitch": [0.9, 1.1],
+      "reach": 20
+    }
+  ]
+}

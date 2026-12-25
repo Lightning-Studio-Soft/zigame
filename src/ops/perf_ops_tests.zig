@@ -311,6 +311,47 @@ test "the budget is a project.json setting the live monitor takes at once" {
     try std.testing.expectApproxEqAbs(@as(f64, 8.3), reopened.perf.budget_ms, 1e-9);
 }
 
+test "what effects may take is a quarter of the frame until the project names it, live and after a reopen" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    const effects = &fixture.session.effects;
+    try std.testing.expectApproxEqAbs(@as(f32, 4.15), effects.budget_ms, 1e-5);
+    try ops.setPerfSettings("{\"budget_ms\":8}");
+    try expectEqual(@as(f32, 2), effects.budget_ms);
+    try ops.setPerfSettings("{\"effects_ms\":6}");
+    try expectEqual(@as(f32, 6), effects.budget_ms);
+    // The frame's own budget is another number, and stays.
+    try expectEqual(@as(f64, 8), fixture.session.perf.budget_ms);
+    try expectError(error.InvalidField, ops.setPerfSettings("{\"effects_ms\":-1}"));
+    try expectEqual(@as(f32, 6), effects.budget_ms);
+    {
+        const reopened = try Session.open(allocator, std.testing.io, fixture.root);
+        defer reopened.deinit();
+        try expectEqual(@as(f32, 6), reopened.effects.budget_ms);
+    }
+    try ops.setPerfSettings("{\"effects_ms\":0}");
+    try expectEqual(@as(f32, 0), effects.budget_ms);
+    try ops.setPerfSettings("{\"effects_ms\":null}");
+    try expectEqual(@as(f32, 2), effects.budget_ms);
+}
+
+test "get_perf answers what each effect in the last picture takes" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const none = try fixture.perfNow();
+    defer Session.freePerfResult(allocator, none);
+    try expect(!none.effects.any());
+    fixture.session.effects.costs.count("bonfire", 1.5);
+    fixture.session.effects.costs.count("bonfire", 0.5);
+    const some = try fixture.perfNow();
+    defer Session.freePerfResult(allocator, some);
+    try expectEqual(@as(f32, 2), some.effects.ms);
+    try expectEqual(@as(usize, 1), some.effects.slice().len);
+    try expectEqualStrings("bonfire", some.effects.slice()[0].slice());
+    try expectEqual(@as(u32, 2), some.effects.slice()[0].count);
+}
+
 test "a bench and a play-test run measure frames without filling the overlay or warning" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

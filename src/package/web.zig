@@ -29,6 +29,7 @@
 const std = @import("std");
 const page = @import("web_page");
 const web_archive = @import("web_archive.zig");
+const web_pictures = @import("web_pictures.zig");
 const bundle = @import("bundle.zig");
 const launch_mod = @import("launch.zig");
 const name_mod = @import("name.zig");
@@ -161,6 +162,8 @@ pub const Result = struct {
     fonts: usize = 0,
     /// `game.tar`: its files (the launch file included) and size.
     archive: web_archive.Result,
+    /// The engine's moving pictures in it, which the project's effects may need.
+    pictures: web_pictures.Set,
     /// Files and bytes in the web folder.
     total_files: usize,
     total_bytes: u64,
@@ -499,6 +502,8 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         excluded[1] = path;
         excluded_len = 2;
     }
+    const pictures = try web_pictures.neededBy(allocator, io, project.root);
+    var added: [web_pictures.Set.bit_length]web_archive.Added = undefined;
     const archived = try web_archive.write(.{
         .allocator = allocator,
         .io = io,
@@ -506,6 +511,7 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         .launch_json = launch_json,
         .out_path = archive_path,
         .exclude = excluded[0..excluded_len],
+        .added = web_pictures.filesOf(pictures, &added),
     });
     try out_folder.finish(io, root);
 
@@ -527,6 +533,7 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         .page_bytes = page_bytes,
         .fonts = fonts.len,
         .archive = archived,
+        .pictures = pictures,
         .total_files = options.page.len + fonts.len + 2 + written.files,
         .total_bytes = page_bytes + module.len + archived.archive_bytes + written.bytes,
         .native_linked = linked != null,

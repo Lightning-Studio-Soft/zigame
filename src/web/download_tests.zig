@@ -16,6 +16,7 @@ const notices = @import("../package/notices.zig");
 const scripts = @import("../blender/scripts.zig");
 const templates = @import("../project/templates.zig");
 const tripo = @import("../tripo/mod.zig");
+const sheets = @import("../effects/sheets.zig");
 const web = @import("../package/web.zig");
 
 /// The bytes of everything only an editor, a build or an agent reads.
@@ -37,6 +38,16 @@ fn filesBytes(files: []const templates.File) usize {
     var total: usize = 0;
     for (files) |file| total += file.contents.len;
     return total;
+}
+
+test "effects: a browser build carries none of their moving pictures: a game brings those it needs" {
+    var bytes: usize = 0;
+    for (&sheets.all) |*sheet| bytes += sheet.file.len;
+    if (builtin.cpu.arch.isWasm()) {
+        try std.testing.expectEqual(@as(usize, 0), bytes);
+    } else {
+        try std.testing.expect(bytes > 1_000_000);
+    }
 }
 
 /// The bytes of every answer about zigame itself, with the words it is found by.

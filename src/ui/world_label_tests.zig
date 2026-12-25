@@ -3,6 +3,7 @@ const world_label = @import("world_label.zig");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
+const effects = @import("../effects/effects.zig");
 
 const World = world_mod.World;
 const allocator = std.testing.allocator;
@@ -103,6 +104,32 @@ test "a tag shakes as little as the picture does, and what a script asks for wit
     try expectEqual(still.x, world_label.place(world, tagged, 1280, 720).?.x);
     // A script's answer is the same on every machine.
     try expectEqual(whole.x, world_label.projectPoint(world, point, 1280, 720).?.x);
+}
+
+test "a tag shakes with the blast that shakes the picture, and what a script asks for does not" {
+    var built = try scene();
+    defer built.world.deinit();
+    const world = &built.world;
+    var system: effects.System = .init(allocator, "");
+    defer system.deinit();
+    var why: effects.format.Diag = .{};
+    _ = try system.library.put("blast",
+        \\{"length": 1, "shakes": [{"name": "throw", "strength": 0.4, "lasts": 1, "reach": 30}]}
+    , &why);
+    world.effects = &system;
+    const point = math.Vec{ 0.5, 0.5, 0, 1 };
+    const tagged = try world.createEntity();
+    try world.setComponent(tagged, components.Transform, .{ .position = point });
+    const still = world_label.place(world, tagged, 1280, 720).?;
+    _ = system.play(&.{ .name = "blast", .seed = 5 }).?;
+    for (0..3) |_| system.tick(&.{}, 1.0 / 60.0);
+    const thrown = world_label.place(world, tagged, 1280, 720).?;
+    try expect(@abs(thrown.x - still.x) + @abs(thrown.y - still.y) > 5);
+    // A script's answer is the same on every machine.
+    try expectEqual(still.x, world_label.projectPoint(world, point, 1280, 720).?.x);
+    // Whoever looks wants none of it: the tag stands where the picture does.
+    world.viewer.shake = 0;
+    try expectEqual(still, world_label.place(world, tagged, 1280, 720).?);
 }
 
 test "an orthographic camera places a tag too" {

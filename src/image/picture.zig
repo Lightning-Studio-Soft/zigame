@@ -51,6 +51,23 @@ pub fn formatOf(bytes: []const u8) ?Format {
     return null;
 }
 
+/// How wide and how high a picture file says it is. Its head is read and
+/// nothing is decoded, so a picture too large to open can still be told so.
+pub fn sizeOf(bytes: []const u8) DecodeError![2]u32 {
+    switch (formatOf(bytes) orelse return error.UnknownFormat) {
+        .png => {
+            var chunks = try png.ChunkIterator.init(bytes);
+            const head = (try chunks.next()) orelse return error.BadChunk;
+            if (!std.mem.eql(u8, &head.kind, "IHDR") or head.data.len != 13) return error.BadChunk;
+            return .{ std.mem.readInt(u32, head.data[0..4], .big), std.mem.readInt(u32, head.data[4..8], .big) };
+        },
+        .jpeg => {
+            const info = try jpeg.readInfo(bytes);
+            return .{ info.width, info.height };
+        },
+    }
+}
+
 /// Decode a picture file image into RGBA8. Caller owns the result
 /// (`Image.deinit`).
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) DecodeError!Image {

@@ -200,6 +200,9 @@ pub fn componentEntry(arena: Allocator, meta: *const component_meta.ComponentMet
 }
 
 fn writeField(arena: Allocator, names: *std.ArrayList(u8), also: *std.ArrayList(u8), field: *const component_meta.FieldDescriptor) error{OutOfMemory}!void {
+    // What the engine sets and sends along with another field is nothing
+    // anybody asks for: an effect's `starts` answered "from the start".
+    if (field.sent_with.len > 0) return;
     try names.print(arena, "{s} ", .{field.name});
     try also.print(arena, "{s} ", .{field.tooltip});
     for (field.enum_names) |variant| try also.print(arena, "{s} ", .{variant});
@@ -337,7 +340,7 @@ const Reader = struct {
         } else false) return;
         const kind: entry_mod.Kind = kind: {
             if (names.len == 0) break :kind .doc;
-            if (isLuaName(names[0])) break :kind .lua;
+            if (self.isLuaName(names[0])) break :kind .lua;
             if (std.mem.startsWith(u8, names[0], "t.")) break :kind .play_test;
             if (self.events) break :kind .event;
             break :kind .doc;
@@ -394,13 +397,16 @@ const Reader = struct {
         }
         return names.items;
     }
-};
 
-fn isLuaName(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, "zigame.") or std.mem.startsWith(u8, name, "self.") or
-        std.mem.startsWith(u8, name, "self:") or std.mem.startsWith(u8, name, "on_") or
-        std.mem.startsWith(u8, name, "math.");
-}
+    /// Whether a row is of Lua. A script's own functions (`on_start`) are in
+    /// the scripting reference; elsewhere a field may be called that too, as
+    /// `on_hit` of an effect is.
+    fn isLuaName(self: *const Reader, name: []const u8) bool {
+        if (std.mem.startsWith(u8, name, "on_")) return std.mem.endsWith(u8, self.path, "/SCRIPTING.md");
+        return std.mem.startsWith(u8, name, "zigame.") or std.mem.startsWith(u8, name, "self.") or
+            std.mem.startsWith(u8, name, "self:") or std.mem.startsWith(u8, name, "math.");
+    }
+};
 
 /// Where the cell that starts at `from` ends: the next `|` that is not
 /// escaped and not inside code marks.
@@ -470,4 +476,22 @@ test "a doc's rows, items and paragraphs are entries with their heading and line
     try std.testing.expectEqual(@as(usize, 1), lists.blocks.items.len);
     try expectEqualStrings("zigame.physics.jump(self, 5)\n", lists.blocks.items[0].text);
     try std.testing.expectEqual(@as(u32, 18), lists.blocks.items[0].line);
+}
+
+test "a field whose name begins with on_ is no Lua function outside the scripting reference" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const table =
+        \\| Field | What it does |
+        \\| --- | --- |
+        \\| `on_hit` | bounce, stick or die |
+        \\
+    ;
+    var lists: Lists = .{};
+    try readDoc(arena, &lists, ".zigame/docs/EFFECTS.md", table);
+    try readDoc(arena, &lists, ".zigame/SCRIPTING.md", table);
+    try std.testing.expectEqual(@as(usize, 2), lists.entries.items.len);
+    try std.testing.expectEqual(entry_mod.Kind.doc, lists.entries.items[0].kind);
+    try std.testing.expectEqual(entry_mod.Kind.lua, lists.entries.items[1].kind);
 }

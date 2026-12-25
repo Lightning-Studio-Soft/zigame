@@ -123,6 +123,11 @@ src/
 │                       Kai are the art pipeline's: `src/templates/afterimage/art/` (fighter.py + <name>.json) rebuilds them, afterimage_tests.zig holds every
 │                       clip the moves files name to the .glb (docs/ASSETS.md)
 ├── particles/          the CPU particle simulation (core tier): pool.zig (the hidden `Pool`), system.zig (`tickWith` + a raycast hook: collision, sub-emitters), ribbon.zig (ribbon/trail strips); `simulation: gpu` is gpu/gpu_particles.zig, outside the world; docs/RENDERING.md → "Particles"
+├── effects/            an effect as one file (docs/EFFECTS.md; core tier): definition.zig + format.zig (every field with its limits, read and written),
+│                       compile.zig (a file to numbers), instance.zig + system.zig (what plays: the Session's side table, `effects.play`), sim.zig (the
+│                       particles' step on the processor, the same as the shader's), budget.zig (what a picture may take), words.zig (a sentence to a file),
+│                       ready/ (the built-in effects) and sheets/ (the moving pictures, baked by gpu/effects_bake.zig). gpu/world_effects.zig draws all that
+│                       plays, with one gpu/effects_*.zig for each kind of thing
 ├── crowd/              the crowd: units.zig (SoA rows, slot+generation ids, the cell-order reorder), flow_field.zig (the eikonal
 │                       distance by fast marching over cost cells and a continuous direction per cell — never eight lanes; a blocked target cell is a source; rebuilt
 │                       on change), footprint.zig (a collider's shape on the ground: obstacle cells, a target's AREA, an attackable's reach), spatial_hash.zig (the
@@ -404,6 +409,10 @@ animation        each AnimationStates machine steps and chooses the clips; Anima
                  each AnimationLayers row's clock and fade advance; then each LimbIk limb
                  reaches, plants or steps and the body follows it
 particles        emitters simulate
+effects          every effect that plays takes its step (docs/EFFECTS.md → "How it
+                 runs"), after all that moves: one on a hand is where the hand is.
+                 What it starts, lights and sounds; its particles move on the
+                 graphics card, and only where they are drawn
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
 film             a time line's camera looks at where everybody is by now, and what its

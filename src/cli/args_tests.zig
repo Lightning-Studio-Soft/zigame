@@ -1213,6 +1213,7 @@ test "vars reads and writes the game's variables, and docs prints the component 
     try expect(docs.dir == null);
     const written_docs = try parse(&.{ "docs", "components", "--out", "docs/PROJECT_FORMAT.md" });
     try expectEqualStrings("docs/PROJECT_FORMAT.md", written_docs.out.?);
+    try expectEqual(args.DocsWhat.effects, (try parse(&.{ "docs", "effects" })).docs_what.?);
     try expectEqual(args.DocsWhat.features, (try parse(&.{ "docs", "features" })).docs_what.?);
     try expectError(error.UnknownDocsWhat, parse(&.{ "docs", "everything" }));
     try expectError(error.MissingArgument, parse(&.{"docs"}));

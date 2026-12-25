@@ -3,6 +3,7 @@
 //! subcommand's description from `api.tools` where the command is one of the
 //! tools, so the CLI and MCP doors describe themselves with the same words.
 const std = @import("std");
+const effect_args = @import("effect_args.zig");
 const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
 const setup_report = @import("../agent/setup_report.zig");
@@ -109,6 +110,9 @@ pub const Command = enum {
     /// scene on a time line: read, changed, and looked at (docs/STORY.md →
     /// "From the command line and the agent").
     timeline,
+    /// `zigame effect <dir> ls|show|make|strip|check|bake|sprites` — effect
+    /// files (docs/EFFECTS.md): `effect_commands.zig`.
+    effect,
     /// `zigame remove-file <dir> <path>` — one file nothing uses, out of the
     /// project (the `remove_file` op, docs/PROJECT_FORMAT.md → "Removing a file").
     remove_file,
@@ -204,8 +208,9 @@ pub const Command = enum {
     colorblind,
     /// `zigame docs components` — print the generated built-in component table
     /// (the one `docs/PROJECT_FORMAT.md` carries), or write it back into a file
-    /// between the generated markers with `--out <file>`. `zigame docs features`
-    /// prints or writes `docs/FEATURES.md`, the whole page.
+    /// between the generated markers with `--out <file>`. `zigame docs
+    /// effects` does the same for the effect file (`docs/EFFECTS.md`), and
+    /// `zigame docs features` prints or writes `docs/FEATURES.md`, the whole page.
     docs,
     /// `zigame features [words]` — what zigame can do, or where one thing is and
     /// what it needs: the chat's `/help <words>`, in a terminal.
@@ -525,9 +530,10 @@ pub const PackagesAction = enum { ls, add, update, rm };
 
 /// `zigame docs <what>`: what the engine writes about itself. The built-in
 /// component table every component's own `description`/`tooltip`s generate
-/// (`components/docs.zig`), and the page on everything zigame can do
-/// (`project/features_page.zig`).
-pub const DocsWhat = enum { components, features };
+/// (`components/docs.zig`), the page on everything zigame can do
+/// (`project/features_page.zig`), and the tables of the effect file
+/// (`effects/reference.zig`).
+pub const DocsWhat = enum { components, features, effects };
 
 /// What `zigame agent-setup <agent>` may do.
 pub const SetupAction = agent_setup_words.Action;
@@ -647,6 +653,9 @@ pub const Invocation = struct {
     network_action: ?NetworkAction = null,
     crowd_action: ?CrowdAction = null,
     cloth_action: ?ClothAction = null,
+    effect_action: ?effect_args.Action = null,
+    /// What only `effect` takes.
+    effect: effect_args.Options = .{},
     animation_action: ?AnimationAction = null,
     nav_action: ?NavAction = null,
     nav: NavOptions = .{},
@@ -1195,6 +1204,7 @@ pub const ParseError = error{
     MissingPort,
     UnknownCrowdAction,
     UnknownClothAction,
+    UnknownEffectAction,
     UnknownAnimationAction,
     UnknownNavAction,
     UnknownBodyAction,
@@ -1264,7 +1274,10 @@ pub fn parse(args: []const []const u8) ParseError!Invocation {
     // A bare `zigame --port 0` is the editor.
     const words = try parseWordsOf(if (args.len == 0 or std.mem.startsWith(u8, args[0], "-")) "editor" else args[0], args);
     if (words.command == .help or words.command == .version) return words;
-    return dispatch(words);
+    const invocation = try dispatch(words);
+    // A flag of `zigame effect` is no option of any other command.
+    if (!invocation.effect.fit(invocation.effect_action)) return error.UnknownOption;
+    return invocation;
 }
 
 /// Where the words of `zigame agent-setup <agent> <action>` begin that are its own to read;
@@ -1370,7 +1383,7 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.json = true;
             continue;
         }
-        if (std.mem.eql(u8, arg, "--sheet")) {
+        if (std.mem.eql(u8, arg, "--sheet") and !effect_args.sheetHasValue(command, args[index + 1 ..])) {
             invocation.sheet = true;
             continue;
         }
@@ -1496,6 +1509,7 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.upload = true;
             continue;
         }
+        if (invocation.effect.takeSwitch(arg)) continue;
         if (std.mem.eql(u8, arg, "--no-upload")) {
             invocation.no_upload = true;
             continue;
@@ -2220,6 +2234,15 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 2;
             try checkArity(found.len - 2, .{ .min = 1, .max = 2 });
         },
+        .effect => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(effect_args.Action, found[2]) orelse return error.UnknownEffectAction;
+            invocation.effect_action = action;
+            invocation.rest_start = 3;
+            const arity = effect_args.arityOf(action);
+            try checkArity(found.len - 3, .{ .min = arity.min, .max = arity.max });
+        },
         // `zigame vat <dir> <model> [--clips A,B] [--fps N]`, `zigame remove-file <dir> <path>`.
         .vat, .remove_file => {
             if (found.len < 3) return error.MissingArgument;
@@ -2915,7 +2938,7 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
         if (!(seconds >= 0 and seconds <= 3600)) return error.InvalidOptionValue;
         invocation.in_seconds = seconds;
-    } else if (!try invocation.nav.take(key, value)) {
+    } else if (!try invocation.nav.take(key, value) and !try invocation.effect.take(key, value)) {
         return error.UnknownOption;
     }
 }
@@ -3036,6 +3059,12 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame vat <dir> <model> [--clips A,B] [--fps N] [--json]", .tool = "bake_vat" },
     .{ .syntax = "zigame sfx <dir> [preset] [--seed N] [--params <json-object>] [--out assets/sounds/x.wav] [--from assets/sounds/x.wav] [--json]", .tool = "make_sound" },
     .{ .syntax = "zigame texture <dir> <dot|star|ring|gradient|puff> [size] [--params <json-object>] [--seed N] [--out assets/x.png] [--json]", .tool = "make_texture" },
+    .{ .syntax = "zigame effect <dir> ls | show <name> [--json]", .tool = "effects" },
+    .{ .syntax = "zigame effect <dir> make \"<one sentence>\" [--name N] [--like fire] [--set \"size=2 color=#3388ff\"] [--file whole.json] [--replace] [--no-strip] [--json]", .tool = "make_effect" },
+    .{ .syntax = "zigame effect <dir> strip <name> [--set \"size=2\"] [--frames N] [--seconds S] [--size WxH] [--light auto|day|dusk|night] [--motion still|swing|fly] [--lift M] [--seed N] [--simple] [--out .zigame/x.png] [--json]", .tool = "effect_strip" },
+    .{ .syntax = "zigame effect <dir> bake <name> [--fluid F] [--sheet 8x8] [--side 128] [--start S] [--seconds S] [--out assets/effects/x.six.jpg] [--json]", .tool = "bake_effect" },
+    .{ .syntax = "zigame effect <dir> check [name] [--json]", .text = "Read every effect file and open every picture it names, and say what is wrong, as `zigame check` does. Exit 1 when one cannot be played as it is written." },
+    .{ .syntax = "zigame effect <dir> sprites [--json]", .text = "List the pictures an effect can use without a file: dots, sparks, rings, runes, smoke, fire." },
     .{ .syntax = "zigame music <dir> [mood] [--key K] [--tempo N] [--bars N] [--intro N] [--instruments melody,bass,pads,drums,arpeggio] [--lead W] [--seed N] [--volume V] [--params <json-object>] [--out assets/music/x.wav] [--from assets/music/x.wav] [--json]", .tool = "make_music" },
     .{ .syntax = "zigame scene <dir> ls", .tool = "list_entities" },
     .{ .syntax = "zigame scene <dir> get <id>", .tool = "get_entity" },
@@ -3163,7 +3192,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame signing ls [--json] | set <json-object> | test [--json]", .text = "Code signing on THIS machine, never in a project: the setup lives in your own config directory (%APPDATA%\\zigame\\signing.json, ~/.config/zigame/signing.json). `set` merges {\"windows\":{\"thumbprint\":\"<40 hex>\"}} (a certificate in your store), or {\"windows\":{\"pfx\":\"C:\\\\certs\\\\studio.pfx\",\"pfx_password_env\":\"STUDIO_PFX_PASSWORD\"}} (the password stays in that variable), and/or {\"macos\":{\"identity\":\"Developer ID Application: ...\",\"notary_profile\":\"<xcrun notarytool store-credentials profile>\"}}; null resets a field or removes a platform. `zigame build` then signs what it makes, after the single file's payload is appended; unset, the build says what players will see instead. `ls` shows what is set up, whether a build would sign now, and what SmartScreen and Gatekeeper do to unsigned games; `test` signs a scratch program with the setup and verifies it (signtool verify /pa, codesign --verify): passed, untrusted (a certificate this computer does not trust), failed with the tool's words, not_set_up or not_here; exit 1 unless it passed (docs/PACKAGING.md -> \"Signing and what players see\"). The Settings sheet's Code signing page is the same setup and Test." },
     .{ .syntax = "zigame perf <dir> [--frames N] [--replay in.replay] [--frame N] [--scene s] [--render WxH] [--json]", .text = "Why is it slow? The answer comes first: whether a frame fits the budget, what costs the most (the script with its entity and line, the light, the model, its texture or material, the effect) and what to change; then what is next, and every system and GPU pass with what is under it. Plays the game headless for N frames (300 when unset: five seconds) or a recording, goes back to its slowest second, and draws that moment with and without each suspect. A game that is fast and still stutters is told so, with what happened in the frames it stopped at (a level loaded, a shader made, a garbage collection); --frame N opens one of them. The picture is 1920x1080, or the recording's. Changes nothing in the project." },
     .{ .syntax = "zigame perf <dir> --memory [--frames N | --replay in.replay] [--scene s] [--render WxH] [--json]", .text = "What holds the memory? Plays the saved scene in a session nobody sees (600 frames unless you say; --replay plays a recording) and looks at what is kept near the start, half way and at the end: every texture, model, sound, script and collision shape by its file, on the graphics card and in RAM, the entities by their name, and what the renderer keeps for itself. The answer comes first: whether it grew at every look or passes perf.memory_budget_mb, the file or the script's own table that is behind it, and what to change if it should have stopped by then." },
-    .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it), and download_budget_mb, the megabytes the game's own files may take in a build, which check and a build warn past (none when unset; null removes it). A bench holds a run to all three. The overlay's warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
+    .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it), effects_ms, the milliseconds of the graphics card's time all effects in a picture may take, kept by drawing them with fewer particles (a quarter of budget_ms when unset; 0 is no limit), and download_budget_mb, the megabytes the game's own files may take in a build, which check and a build warn past (none when unset; null removes it). A bench holds a run to the frame, the memory and the download. The overlay's warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
     .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net; null resets one). Lockstep's tick_rate: how many times a second it exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz). State sync's relevance (how many metres from a client's player a Replicated thing is told at all; 0, everywhere, when unset), sight (true: only what that player could see is told) and bytes_per_second (the most one client is sent; 30000 when unset, 3000 to 35000). Every peer must agree, and the game identity covers project.json, so peers on different settings never meet; refused while a match is live." },
     .{ .syntax = "zigame metadata <dir> ls | set <json-object>", .text = "Read or save game version, author and icon. Partial patches preserve unrelated fields; null resets. Icons are square PNG files under assets/, 16 to 4096 pixels, validated before saving. Saved metadata applies to the next game launch and package." },
     .{ .syntax = "zigame camera <dir> ls [--json]", .tool = "list_camera_bookmarks" },
@@ -3192,6 +3221,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame subtitles <dir> place bottom|top", .text = "Where on the window the words are" },
     .{ .syntax = "zigame colorblind <dir> <picture.png> [see=protan|deutan|tritan] [helped] [out=<seen.png>] [--json]", .tool = "check_colorblind" },
     .{ .syntax = "zigame docs components [--out <file>]", .text = "Print the built-in component table: every component with its description and every field with its type, default and range, generated from the component metadata itself. --out <file> writes it back into that file between the generated markers (docs/PROJECT_FORMAT.md carries one, and a test fails when it has drifted)." },
+    .{ .syntax = "zigame docs effects [--out <file>]", .text = "Print every block and field of an effect file with its type, default and range, the built-in pictures and sounds and the ready effects, generated from what the parser reads. --out docs/EFFECTS.md writes it back between the generated markers." },
     .{ .syntax = "zigame docs features [--out <file>]", .text = "Print what zigame can do as one page, docs/FEATURES.md: every feature with where to click and what it needs, and what people ask first. --out <file> writes the whole file. From the same list the agent answers from (src/project/features.zig)." },
     .{ .syntax = "zigame features [words]", .text = "What zigame can do. With words (`zigame features trailer`, quoted or not): where that is, what it needs and whether this computer has it, the same answer as /help in the chat. No project, no agent." },
     .{ .syntax = "zigame agent-setup [claude|codex|antigravity|gemini] [--json]", .text = "Which coding agents are on this computer, and what comes next: the setup card in the chat, in a terminal. With an agent's name: whose it is, what it costs (with the day that was looked up), and what installing it would run. It only looks. No project." },
@@ -3356,6 +3386,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.MissingPort => "net join needs the host's port after its address (`zigame net join . 192.168.0.20:4242`): it is 4242 unless the host chose another, and `zigame net host` prints it",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
+        error.UnknownEffectAction => "effect action must be ls, show, make, strip, check, bake or sprites (`zigame effect . ls`)",
         error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
         error.UnknownNavAction => "nav action must be report or route (`zigame nav . report`, `zigame nav . route 3 10,0,4`)",
         error.UnknownBodyAction => "body action must be make or show (`zigame body . make assets/hero.glb`)",
@@ -3366,7 +3397,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownFighterAction => "fighter action must be frames (`zigame fighter . frames assets/fighters/rei.moves.json`)",
         error.UnknownTimelineAction => "timeline action must be ls, show, fields, shots, set, add, rm, strip or play (`zigame timeline . strip intro`)",
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
-        error.UnknownDocsWhat => "docs takes one subject, components or features (`zigame docs components`)",
+        error.UnknownDocsWhat => "docs takes one subject: components, features or effects (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
         error.UnknownUpdateAction => "update takes check, apply, rollback, channel, new-key, sign or sign-engines (`zigame update check`: is a newer zigame out?)",
         error.UnknownUpgradeAction => "upgrade takes again, report, take or leave after the folder (`zigame upgrade . --try`, then `zigame upgrade . take`)",

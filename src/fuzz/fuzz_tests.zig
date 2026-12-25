@@ -663,6 +663,12 @@ test "fuzz: animation_states, corpus mode" {
 test "fuzz: animation_states, coverage-guided" {
     try coverageGuided("animation_states");
 }
+test "fuzz: effect_file, corpus mode" {
+    try corpusMode("effect_file");
+}
+test "fuzz: effect_file, coverage-guided" {
+    try coverageGuided("effect_file");
+}
 test "fuzz: cue, corpus mode" {
     try corpusMode("cue");
 }

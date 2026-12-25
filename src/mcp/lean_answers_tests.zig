@@ -598,6 +598,48 @@ test "logs answers the newest lines within the budget, repeats folded, and older
     try expect(contains(everything.text, "spawned wave 0:"));
 }
 
+test "effects answers the ready ones and a project's own as a page of few words, and every one through offset, a filter or its name" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    var folder = try std.Io.Dir.cwd().openDir(std.testing.io, fixture.root, .{});
+    defer folder.close(std.testing.io);
+    try folder.createDirPath(std.testing.io, "effects");
+    for (0..90) |number| {
+        const file = try std.fmt.allocPrint(fixture.arena(), "effects/spell_{d:0>2}.effect.json", .{number});
+        try folder.writeFile(std.testing.io, .{ .sub_path = file, .data = "{\"about\": \"A spell of the tower: a ring that opens over the floor, with embers. It ends by itself.\", \"length\": 1, \"emitters\": [{\"name\": \"embers\", \"burst\": 9}]}" });
+    }
+    const lean = try fixture.call("effects", "{}");
+    try holdsBudget("effects", lean.text, answer_budget.ceiling);
+    try expect(contains(lean.text, "spell_00 (own file): A spell of the tower\n") and contains(lean.text, "then the ready ones"));
+
+    // Page after page, each effect once, and the ready ones after them.
+    var seen: usize = 0;
+    var fires: usize = 0;
+    var next: usize = 0;
+    for (0..20) |_| {
+        const page = try fixture.call("effects", try std.fmt.allocPrint(fixture.arena(), "{{\"offset\":{d}}}", .{next}));
+        try holdsBudget("effects", page.text, answer_budget.ceiling);
+        const before = seen;
+        for (0..90) |number| {
+            if (contains_quiet(page.text, try std.fmt.allocPrint(fixture.arena(), "spell_{d:0>2} (own file): A spell of the tower\n", .{number}))) seen += 1;
+        }
+        fires += @intFromBool(contains_quiet(page.text, "\nfire: A camp fire"));
+        const at = std.mem.indexOf(u8, page.text, "offset=") orelse break;
+        const digits = std.mem.sliceTo(page.text[at + "offset=".len ..], ' ');
+        next = try std.fmt.parseInt(usize, digits, 10);
+        try expect(seen > before or next < 90);
+    }
+    try expectEqual(@as(usize, 90), seen);
+    try expectEqual(@as(usize, 1), fires);
+
+    const some = try fixture.call("effects", "{\"filter\":\"SPELL_1\"}");
+    try expect(contains(some.text, "spell_10 (own file)") and contains(some.text, "spell_19 (own file)"));
+    try expect(!contains_quiet(some.text, "spell_20") and !contains_quiet(some.text, "offset="));
+    try expect(contains((try fixture.call("effects", "{\"filter\":\"no such thing\"}")).text, "No effect has `no such thing`"));
+    const one = try fixture.call("effects", "{\"name\":\"spell_07\"}");
+    try expect(contains(one.text, "It ends by itself.") and contains(one.text, "\"burst\": 9"));
+}
+
 test "get_art_style answers each look's name, label and summary and the project's own style, and what each writes on request" {
     // Fox run 5 (2026-10-18): 10,322 characters of every style's full
     // settings, read before the first question only to name three looks.

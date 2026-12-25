@@ -14,6 +14,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const states_machine = @import("../animation/states_machine.zig");
 const png = @import("../image/png.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -180,6 +181,7 @@ fn fail(comptime what: []const u8, detail: []const u8, mapped: api.Error) api.Er
 pub const EventLog = struct {
     pub const capacity: usize = 32;
     const name_capacity = components.animation_states_mod.name_capacity;
+    const event_capacity = states_machine.event_capacity;
 
     pub const Note = struct {
         entity: Entity = 0,
@@ -187,7 +189,7 @@ pub const EventLog = struct {
         run: u32 = 0,
         /// The character's `AnimationStates.steps` when it was told.
         step: u32 = 0,
-        name: [name_capacity]u8 = @splat(0),
+        name: [event_capacity]u8 = @splat(0),
         name_len: u8 = 0,
         state: [name_capacity]u8 = @splat(0),
         state_len: u8 = 0,

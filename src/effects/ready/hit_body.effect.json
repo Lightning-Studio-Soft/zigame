@@ -1,0 +1,89 @@
+{
+  "about": "A body that is wounded: a spray of blood drops, a fine mist and spots on the ground.",
+  "length": 0.2,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the blood: green or black for a monster.",
+      "color": "#a00c0c",
+      "drives": ["mist.color", "spray.color", "drops.color", "spots.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much there is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["spray.burst", "drops.burst"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "mist",
+      "burst": 5,
+      "life": [0.3, 0.6],
+      "shape": { "kind": "sphere", "radius": 0.06 },
+      "speed": [0.8, 2.4],
+      "spread": 50,
+      "drag": 4,
+      "sprite": "smoke",
+      "size": [0.3, 0.55],
+      "size_over_life": [0.5, 1.4],
+      "turn": [0, 360],
+      "color": ["#a00c0ca8", "#a00c0c00"],
+      "lit": 0.6
+    },
+    {
+      "name": "spray",
+      "burst": [20, 28],
+      "life": [0.25, 0.5],
+      "speed": [2, 6],
+      "spread": 38,
+      "gravity": 0.9,
+      "drag": 2,
+      "sprite": "drop",
+      "size": [0.05, 0.1],
+      "size_over_life": [1, 0.6],
+      "stretch": 0.035,
+      "color": ["#c01414", "#a00c0cd0", "#a00c0c00"],
+      "lit": 0.6
+    },
+    {
+      "name": "drops",
+      "burst": [14, 20],
+      "life": [0.7, 1.3],
+      "speed": [1.5, 5],
+      "spread": 58,
+      "gravity": 1,
+      "collide": "ground",
+      "on_hit": "die",
+      "sprite": "drop",
+      "size": [0.03, 0.06],
+      "stretch": 0.02,
+      "color": "#a00c0c",
+      "lit": 0.6
+    },
+    {
+      "name": "spots",
+      "parent": { "emitter": "drops", "on": "hit", "count": 1 },
+      "life": [2.5, 4],
+      "offset": [0, 0.012, 0],
+      "sprite": "dust",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "facing": "up",
+      "size": [0.08, 0.2],
+      "size_over_life": [0.7, 1, 1, 1],
+      "turn": [0, 360],
+      "color": ["#80080af0", "#70060ae0", "#60060800"],
+      "lit": 0.8
+    }
+  ],
+  "sounds": [
+    {
+      "name": "blow",
+      "clip": "made:hurt",
+      "volume": 0.6,
+      "pitch": [0.8, 1],
+      "reach": 25
+    }
+  ]
+}

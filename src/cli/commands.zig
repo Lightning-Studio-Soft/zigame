@@ -35,6 +35,7 @@ const updater_window = @import("../updater/window.zig");
 const mcp = @import("../mcp/server.zig");
 const components = @import("../components/mod.zig");
 const component_docs = @import("../components/docs.zig");
+const effect_docs = @import("../effects/reference.zig");
 const engine_version = @import("../version.zig");
 const shell_word = @import("../util/shell_word.zig");
 const package_commands = @import("package_commands.zig");
@@ -244,6 +245,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .music => return game_commands.runMusic(init, invocation, out),
         .texture => return game_commands.runTexture(init, invocation, out),
         .timeline => return @import("timeline_command.zig").run(init, invocation, out),
+        .effect => return @import("effect_commands.zig").run(init, invocation, out),
         .remove_file => return asset_commands.runRemoveFile(init, invocation, out),
         .scene => return scene_commands.runScene(init, invocation, out),
         .mcp => return runMcp(init, invocation, out),
@@ -340,13 +342,16 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     }
 }
 
-/// `zigame docs components [--out <file>]` — the built-in component table, from
-/// the component metadata this binary carries (`components/docs.zig`). No
-/// project and no session: it is documentation of the ENGINE, not of a game.
-/// `zigame docs features` is the page on what zigame can do.
+/// `zigame docs components|effects [--out <file>]` — the built-in component
+/// table, from the component metadata this binary carries
+/// (`components/docs.zig`), or the effect file's tables, from the declarations
+/// its parser reads (`effects/reference.zig`). No project and no session: it
+/// is documentation of the ENGINE, not of a game. `zigame docs features` is
+/// the page on what zigame can do.
 fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     if (invocation.docs_what == .features) return features_command.writePage(init, invocation, out);
-    const table = try component_docs.componentTable(init.gpa, &components.builtin_metas);
+    const of_effects = invocation.docs_what == .effects;
+    const table = if (of_effects) try effect_docs.blockText(init.gpa) else try component_docs.componentTable(init.gpa, &components.builtin_metas);
     defer init.gpa.free(table);
     const path = invocation.out orelse {
         try out.writeAll(table);
@@ -358,8 +363,8 @@ fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         return 1;
     };
     defer init.gpa.free(existing);
-    const updated = (try component_docs.replaceBlock(init.gpa, existing, table)) orelse {
-        try out.print("zigame: {s} has no generated block ({s} ... {s})\n", .{ path, component_docs.begin_marker, component_docs.end_marker });
+    const updated = (if (of_effects) try effect_docs.replaceBlock(init.gpa, existing, table) else try component_docs.replaceBlock(init.gpa, existing, table)) orelse {
+        try out.print("zigame: {s} has no generated block ({s} ... {s})\n", .{ path, if (of_effects) effect_docs.begin_marker else component_docs.begin_marker, component_docs.end_marker });
         return 1;
     };
     defer init.gpa.free(updated);
@@ -371,7 +376,7 @@ fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         try out.print("zigame: cannot write {s} ({s})\n", .{ path, @errorName(err) });
         return 1;
     };
-    try out.print("{s}: component table updated ({d} components)\n", .{ path, components.builtin_metas.len });
+    if (of_effects) try out.print("{s}: effect tables updated\n", .{path}) else try out.print("{s}: component table updated ({d} components)\n", .{ path, components.builtin_metas.len });
     return 0;
 }
 

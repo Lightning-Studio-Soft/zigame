@@ -1,0 +1,44 @@
+{
+  "about": "The picture `blast`: a ball of fire in a crust of soot that turns to smoke.",
+  "length": 1.8,
+  "warm": 0.05,
+  "fluids": [
+    {
+      "name": "ball",
+      "size": [5.6, 5.6, 5.6],
+      "cells": 120,
+      "floor": false,
+      "pours": [
+        {
+          "lasts": 0.08,
+          "place": [0, 2.3, 0],
+          "radius": 0.62,
+          "fuel": 40,
+          "outward": 6,
+          "ragged": 0.8,
+          "rags": 0.26
+        },
+        {
+          "lasts": 0.12,
+          "place": [0, 2.3, 0],
+          "radius": 0.8,
+          "smoke": 22,
+          "outward": 6,
+          "ragged": 1.1,
+          "rags": 0.17
+        }
+      ],
+      "lift": 6,
+      "burning": 4,
+      "burn_heat": 1.8,
+      "burn_smoke": 0.4,
+      "burn_room": 0.8,
+      "cooling": 3.6,
+      "fading": 0.3,
+      "swirl": 8,
+      "stir": 9,
+      "color": "#4a4744",
+      "thick": 5
+    }
+  ]
+}

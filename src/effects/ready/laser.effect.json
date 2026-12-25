@@ -1,0 +1,120 @@
+{
+  "about": "A laser: a steady beam from here to its target, with a hot spot and sparks where it burns in.",
+  "length": 4,
+  "loop": true,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the beam.",
+      "color": "#ff2a20",
+      "drives": ["glare.color", "beam.color", "mouth.color", "spot.color", "sparks.color", "light.color", "glow.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How strong the beam is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["glare.width", "beam.width", "sparks.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "mouth",
+      "rate": 30,
+      "life": 0.1,
+      "space": "effect",
+      "sprite": "glow",
+      "size": [0.4, 0.55],
+      "color": ["#ff605000", "#ff9088", "#ff2a2000"],
+      "glow": 5,
+      "blend": "additive"
+    },
+    {
+      "name": "smoke",
+      "rate": 9,
+      "life": [0.7, 1.2],
+      "where": "target",
+      "speed": [0.3, 0.7],
+      "spread": 40,
+      "gravity": -0.05,
+      "sprite": "smoke",
+      "size": [0.25, 0.45],
+      "size_over_life": [0.5, 1.7],
+      "turn": [0, 360],
+      "color": ["#8a868000", "#8a868080", "#8a868000"],
+      "lit": 1
+    },
+    {
+      "name": "spot",
+      "rate": 34,
+      "life": 0.09,
+      "where": "target",
+      "space": "effect",
+      "sprite": "flare",
+      "size": [0.7, 1.1],
+      "turn": [0, 360],
+      "color": ["#ffd8d0", "#ff503cb0"],
+      "glow": 8,
+      "blend": "additive",
+      "nearer": 0.2
+    },
+    {
+      "name": "sparks",
+      "rate": 90,
+      "life": [0.25, 0.7],
+      "where": "target",
+      "shape": { "radius": 0.03 },
+      "speed": [2, 6.5],
+      "spread": 180,
+      "gravity": 0.9,
+      "drag": 1,
+      "sprite": "spark",
+      "size": [0.025, 0.045],
+      "stretch": 0.05,
+      "color": ["#fff0e8", "#ff7050", "#ff2a2000"],
+      "glow": 11,
+      "blend": "additive"
+    }
+  ],
+  "beams": [
+    {
+      "name": "glare",
+      "width": 0.34,
+      "color": "#ff2a2050",
+      "glow": 2.4
+    },
+    {
+      "name": "beam",
+      "width": 0.085,
+      "color": "#ff9088",
+      "glow": 11
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "where": "target",
+      "color": "#ff4a38",
+      "strength": 6,
+      "range": 5,
+      "flicker": 0.3,
+      "flicker_speed": 24
+    },
+    {
+      "name": "glow",
+      "color": "#ff4a38",
+      "strength": 2,
+      "range": 3
+    }
+  ],
+  "sounds": [
+    {
+      "name": "hum",
+      "clip": "made:hum",
+      "volume": 0.5,
+      "pitch": 1.9,
+      "reach": 25,
+      "loop": true
+    }
+  ]
+}

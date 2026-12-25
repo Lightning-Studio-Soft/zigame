@@ -1,7 +1,8 @@
 //! **A picture written as a JPEG**: baseline, 4:2:0, the standard Huffman
 //! tables — what every viewer, and every player's Motion JPEG decoder, reads.
 //! The engine writes one per frame of a recording's video (`video/avi.zig`);
-//! `jpeg.zig` reads them back.
+//! `jpeg.zig` reads them back. `encodeChannels` writes the other kind: three
+//! channels that hold numbers and not colours, each on its own.
 //!
 //! Written from the format's own description (ITU-T T.81): colours to YCbCr,
 //! the two colour planes at half size, an 8x8 cosine transform (Arai, Agui and
@@ -204,15 +205,80 @@ pub const Encoder = struct {
             @intCast(self.height >> 8), @intCast(self.height & 0xFF), @intCast(self.width >> 8), @intCast(self.width & 0xFF),
             3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, // Y twice as fine both ways.
         });
-        for ([_]TableSpec{ dc_luma, ac_luma, dc_chroma, ac_chroma }, [_]u8{ 0x00, 0x10, 0x01, 0x11 }) |spec, slot| {
-            const length = 2 + 1 + 16 + spec.symbols.len;
-            out.appendSliceAssumeCapacity(&.{ 0xFF, 0xC4, 0, @intCast(length), slot });
-            out.appendSliceAssumeCapacity(&spec.counts);
-            out.appendSliceAssumeCapacity(spec.symbols);
-        }
+        for ([_]TableSpec{ dc_luma, ac_luma, dc_chroma, ac_chroma }, [_]u8{ 0x00, 0x10, 0x01, 0x11 }) |spec, slot| writeTable(&spec, slot, out);
         out.appendSliceAssumeCapacity(&.{ 0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0 });
     }
 };
+
+/// A Huffman table as `slot`, in room there is.
+fn writeTable(spec: *const TableSpec, slot: u8, out: *std.ArrayList(u8)) void {
+    const length = 2 + 1 + 16 + spec.symbols.len;
+    out.appendSliceAssumeCapacity(&.{ 0xFF, 0xC4, 0, @intCast(length), slot });
+    out.appendSliceAssumeCapacity(&spec.counts);
+    out.appendSliceAssumeCapacity(spec.symbols);
+}
+
+/// The first three channels of `rgba` as a JPEG in which none is mixed into
+/// another and each is as fine as the picture: for a sheet whose channels hold
+/// numbers (how much light comes out of smoke on each side). Adobe's marker
+/// says so, and every reader knows it. The caller frees it.
+pub fn encodeChannels(allocator: Allocator, width: u32, height: u32, rgba: []const u8, quality: u8) Error![]u8 {
+    if (width == 0 or height == 0 or width > 65_535 or height > 65_535) return error.InvalidSize;
+    if (rgba.len / 4 / width < height) return error.ShortImage;
+    const steps: Steps = .of(&luma_steps, quality);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.ensureUnusedCapacity(allocator, 1024);
+    out.appendSliceAssumeCapacity(&.{
+        0xFF, 0xD8, // Start of image.
+        0xFF, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0, // Three channels as they are.
+        0xFF, 0xDB, 0, 67, 0,
+    });
+    for (zigzag) |natural| out.appendAssumeCapacity(steps.bytes[natural]);
+    out.appendSliceAssumeCapacity(&.{
+        0xFF,                  0xC0,                    0,                    17,                     8, // Baseline, eight bits.
+        @intCast(height >> 8), @intCast(height & 0xFF), @intCast(width >> 8), @intCast(width & 0xFF), 3,
+        'R',                   0x11,                    0,                    'G',                    0x11,
+        0,                     'B',                     0x11,                 0,
+    });
+    writeTable(&dc_luma, 0x00, &out);
+    writeTable(&ac_luma, 0x10, &out);
+    out.appendSliceAssumeCapacity(&.{ 0xFF, 0xDA, 0, 12, 3, 'R', 0, 'G', 0, 'B', 0, 0, 63, 0 });
+
+    var bits: BitWriter = .{};
+    var previous = [3]i32{ 0, 0, 0 };
+    var top: u32 = 0;
+    while (top < height) : (top += 8) {
+        var left: u32 = 0;
+        while (left < width) : (left += 8) {
+            try out.ensureUnusedCapacity(allocator, 3 * 64 * 8);
+            for (&previous, 0..) |*before, channel| {
+                var block = blockOf(rgba, width, height, left, top, channel);
+                writeBlock(&block, &steps, before, &dc_luma_codes, &ac_luma_codes, &bits, &out);
+            }
+        }
+    }
+    try out.ensureUnusedCapacity(allocator, 32);
+    bits.finish(&out);
+    out.appendSliceAssumeCapacity(&.{ 0xFF, 0xD9 });
+    return out.toOwnedSlice(allocator);
+}
+
+/// Eight by eight numbers of one channel. Past the picture's edge the last one
+/// is repeated.
+fn blockOf(rgba: []const u8, width: u32, height: u32, left: u32, top: u32, channel: usize) Block {
+    var block: Block = undefined;
+    for (&block, 0..) |*lanes, line| {
+        const start = @as(usize, @min(top + @as(u32, @intCast(line)), height - 1)) * width;
+        var values: [8]f32 = undefined;
+        for (&values, 0..) |*value, lane| {
+            const at = start + @min(left + @as(u32, @intCast(lane)), width - 1);
+            value.* = @as(f32, @floatFromInt(rgba[at * 4 + channel])) - 128;
+        }
+        lanes.* = values;
+    }
+    return block;
+}
 
 /// Sixteen by sixteen pixels as the six blocks the file holds for them. Past
 /// the picture's edge the last pixel is repeated.

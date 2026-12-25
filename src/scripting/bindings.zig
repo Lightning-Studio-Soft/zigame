@@ -443,6 +443,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     pushReadOnlyProxy(lua);
     lua.setField(-2, "particles");
 
+    // Effects by name (docs/EFFECTS.md): `effects_lua.zig`.
+    @import("effects_lua.zig").pushTable(lua);
+    pushReadOnlyProxy(lua);
+    lua.setField(-2, "effects");
+
     // The crowd (docs/SCALE.md): its settings are the `Crowd` component, its
     // units are rows a script reaches through these — what a turret, an
     // explosion and a wave counter ask.

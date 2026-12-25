@@ -49,6 +49,7 @@ pub const engine_release = @import("targets/engine_release.zig");
 pub const engine_list = @import("targets/engine_list.zig");
 pub const height_map = @import("targets/height_map.zig");
 pub const animation_states = @import("targets/animation_states.zig");
+pub const effect_file = @import("targets/effect_file.zig");
 pub const old_names = @import("targets/old_names.zig");
 pub const old_script = @import("targets/old_script.zig");
 pub const old_script_play = @import("targets/old_script_play.zig");
@@ -112,6 +113,7 @@ pub const all = [_]*const fuzz.Target{
     &engine_list.target,
     &height_map.target,
     &animation_states.target,
+    &effect_file.target,
     &old_names.target,
     &old_script.target,
     &old_script_play.target,

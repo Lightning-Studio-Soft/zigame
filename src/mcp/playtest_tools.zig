@@ -759,6 +759,7 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.objectField("render_ms_per_frame");
         try json.write(result.render_ms_per_frame);
         try gpu_times.writeField(&json, result.gpu);
+        try result.effects.writeField(&json);
         try json.objectField("triangles");
         try json.write(result.triangles);
         try json.objectField("gpu_texture_bytes");
@@ -1087,6 +1088,7 @@ fn writePerfNumbers(json: *Stringify, arena: std.mem.Allocator, result: *const a
         try json.objectField("cheaper_passes");
         try json.write(cheaper);
     }
+    try result.effects.writeField(json);
     try json.objectField("systems");
     try json.beginObject();
     for (result.systems) |system| {

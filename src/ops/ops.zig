@@ -80,6 +80,7 @@ const texture_ops = @import("texture_ops.zig");
 const timeline_ops = @import("timeline_ops.zig");
 const timeline_strip_ops = @import("timeline_strip_ops.zig");
 const open_scenes = @import("open_scenes.zig");
+const effect_file_ops = @import("effect_file_ops.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const credits_mod = @import("../assets/credits.zig");
 const art_ops = @import("art_ops.zig");
@@ -148,6 +149,7 @@ const crowd_ops = @import("crowd_ops.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
 const navmesh_mod = @import("../nav/navmesh.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const effect_ops = @import("effect_ops.zig");
 const animation_states_ops = @import("animation_states_ops.zig");
 const animation_graph_ops = @import("animation_graph_ops.zig");
 const limb_ik_ops = @import("limb_ik_ops.zig");
@@ -185,6 +187,7 @@ const guards_mod = harness.guards;
 const golden_mod = harness.golden;
 const test_runner = harness.test_runner;
 const perf_mod = harness.perf;
+const effects_mod = @import("../effects/effects.zig");
 const perf_ops = @import("perf_ops.zig");
 const frame_report_ops = @import("frame_report_ops.zig");
 const memory_report_ops = @import("memory_report_ops.zig");
@@ -246,6 +249,11 @@ pub const Renderer = struct {
         /// Answers the renderer's counts; the caller times it. Null: the
         /// backend cannot, and such a bench answers `NotSupported`.
         renderFrame: ?*const fn (ctx: *anyopaque, session: *Session, width: u32, height: u32) anyerror!perf_mod.RenderStats = null,
+        /// Run a box of smoke or fire and draw it frame by frame, for a sheet
+        /// (`bake_effect`, docs/EFFECTS.md → "Baking a sheet"). Null: baking is
+        /// for a terminal.
+        bakeFlow: ?*const fn (ctx: *anyopaque, allocator: Allocator, flow: *const effects_mod.flow.Flow, how: *const effects_mod.bake.How) anyerror!effects_mod.bake.Sheet = null,
+
         /// What the last frame of `session` (`renderFrame`, or the host's own)
         /// was made of, for the frame report: its lights, its models by mesh
         /// and material, its textures (docs/TESTING.md → "Why is it slow?").
@@ -689,6 +697,11 @@ pub const Session = struct {
     /// this machine's screen and in its speakers. Nothing of it is state: the
     /// `Timeline` components are.
     stories: story_ops.Stories = undefined,
+    /// Every effect that plays (docs/EFFECTS.md): the project's effect files,
+    /// what the `Effect` components, the scripts and the reaction rows started
+    /// of them, stepped with the world and reset with it. Presentation: no
+    /// part of `stateDigest`, never saved, never sent.
+    effects: effects_mod.System,
     /// Bumped by every `play_from_here` that played, whichever door called
     /// it: the editor's preview follows it to the game's camera
     /// (`PreviewPane.followPlayFromHere`), so the agent's call shows what
@@ -1206,6 +1219,7 @@ pub const Session = struct {
             .crowds = undefined,
             .nav = undefined,
             .cloths = undefined,
+            .effects = undefined,
             .event_log = event_log,
             .seed = project.manifest().seed orelse default_seed,
             .input_map = readInputMap(allocator, &project),
@@ -1274,6 +1288,8 @@ pub const Session = struct {
         // The pool's threads make tiles and ways in memory of their own.
         self.nav = .init(self.allocator, self.host_allocator);
         self.stories = story_ops.Stories.init(self.allocator, self.project.root);
+        self.effects = .init(self.allocator, self.project.root);
+        self.effects.budget_ms = perf_ops.effectsBudgetOf(&self.project);
         // Audio is optional the same way. A device only when the host is one
         // a person listens to (`audioModeFor`), and a device that will not
         // open leaves the session silent rather than without a mixer.
@@ -1507,6 +1523,7 @@ pub const Session = struct {
         self.crowds.deinit();
         self.cloths.deinit();
         self.stories.deinit();
+        self.effects.deinit();
         if (self.audio) |sound| sound.destroy();
         if (self.snapshot) |snapshot| allocator.free(snapshot);
         self.dropSceneSetSnapshot();
@@ -2044,6 +2061,10 @@ pub const Session = struct {
         .setTimeline = timeline_ops.opSetTimeline,
         .timelineStrip = timeline_strip_ops.opTimelineStrip,
         .playTimeline = timeline_ops.opPlayTimeline,
+        .effects = effect_file_ops.opEffects,
+        .makeEffect = effect_file_ops.opMakeEffect,
+        .effectStrip = effect_file_ops.opEffectStrip,
+        .bakeEffect = effect_file_ops.opBakeEffect,
         .laneNew = lane_ops.opLaneNew,
         .laneLs = lane_ops.opLaneLs,
         .laneStop = lane_ops.opLaneStop,

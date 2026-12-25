@@ -24,6 +24,7 @@ const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const fight_camera = @import("../fighting/camera.zig");
 const film_lens = @import("../story/film_lens.zig");
+const shaking = @import("../effects/shaking.zig");
 
 pub const World = world_mod.World;
 pub const Entity = sparse_set.Entity;
@@ -174,7 +175,12 @@ pub fn place(world: *const World, entity: Entity, width: u32, height: u32) ?Plac
         transform.position[2] + offset[2],
         1,
     };
-    const camera = cameraWith(world, world.viewer.shake) orelse return null;
+    var camera = cameraWith(world, world.viewer.shake) orelse return null;
+    // An effect near it may shake the picture (docs/EFFECTS.md -> "Shakes").
+    if (shaking.stand(world, camera.position, camera.forward, camera.up, 0)) |thrown| {
+        camera.position = thrown.position;
+        camera.up = thrown.up;
+    }
     return project(camera, point, width, height);
 }
 

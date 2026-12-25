@@ -293,6 +293,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `AnimationStates` | `machine` (a `.states.json` under `assets/`) + a `parameters` table (`name`, `value`) and a `layers` table (`layer`, `state`, `time`, a running transition's `from`, `from_time`, `fade`, `fade_time`) the engine writes — the character's half of a state machine; set a parameter with `zigame.animation.set_param`, docs/RENDERING.md → "Animation" → "State machines" |
 | `LimbIk` | a `limbs` table of up to 8 (`name`, `bone` (the end bone), `bends`, `mode` (`"free"`/`"reach"`/`"find"`), `target`, `normal`, `cast`, `weight`, `fade`, `pole`, `sole`, `pad`, `turn`, `bend`, `limits`, `fingers` (`"Index1, Middle1"`), `curl`, `grip`, `plant`, `step`, `step_time`, `step_height`, `radius`, and the state `planted`, `goal`, `stand_in`…), `body`, `body_reach`, `body_speed`, `look_bones` (`"Neck 30, Head 50"`), `look_target`, `look_entity`, `look_weight`, `enabled` — hands and feet that reach and hold, the head that looks; change a limb with `zigame.animation.reach`, `find`, `plant`, `release` or `set_limb`, docs/RENDERING.md → "Animation" → "Limb IK" |
 | `PosedBones` | a `bones` table of up to 32 (`bone`, `mode` (`"over"`/`"add"`), `turn` (degrees), `move` (metres), `weight`, and the state `left`, `leaves`…), `enabled` — bones turned by hand over the clips; change one with `zigame.animation.turn_bone` or `release_bone`, docs/RENDERING.md → "Animation" → "Bones turned by hand" |
+| `Effect` | `effect` (string), `playing` (bool), `size`, `speed`, `strength`, `color` (color, alpha 0 keeps the file's), `offset` (vec3), `target` (entity), `weather_wind` (0 to 1), `seed` (int), `age`, `starts` (int), `settings` (rows: `name`, `value`, `color`) — an effect from a file, docs/EFFECTS.md |
 | `ParticleEmitter` | `rate`, `burst` (int), `lifetime`, `lifetime_jitter`, `speed`, `speed_jitter`, `direction` (vec3), `spread_deg`, `gravity` (vec3), `drag`, `size_start`, `size_end`, `color_start`/`color_end` (colors), `shape` (`"point"`/`"sphere"`/`"box"`), `shape_size` (vec3), `local_space`, `looping`, `playing` (bools), `max_particles` (int), `blend` (`"alpha"`/`"additive"`), `texture` (string), `seed` (int), `rotation_deg`, `rotation_jitter_deg`, `spin_deg`, `spin_jitter_deg`, `sub_emitter` (entity), `sub_emit_on` (`"death"`/`"collision"`), `sub_emit_count` (int), `collision` (`"none"`/`"ground"`/`"physics"`), `ground_height`, `bounce`, `friction`, `die_on_collision` (bool), `render` (`"billboard"`/`"mesh"`/`"ribbon"`/`"trail"`), `mesh` (string), `spin_axis` (vec3), `trail_seconds`, `simulation` (`"cpu"`/`"gpu"`) — a particle fountain/burst, docs/RENDERING.md → "Particles" |
 | `Sprite` | `texture` (string), `size`/`pivot` (vec2), `color`, `flip_x`/`flip_y` (bools), `frame` (int), `frames` (vec2), `layer` (int), `billboard` (bool), `filter` (`"linear"`/`"nearest"`) — a flat textured quad, docs/RENDERING.md → "Sprites and tilemaps" |
 | `Tilemap` | `tileset` (string), `tile_size` (vec2), `columns`/`width`/`height` (int), `cell_size` (vec2), `layer` (int), `map` (string), `filter` (`"linear"`/`"nearest"`) — a grid of tiles cut from one sheet, docs/RENDERING.md → "Sprites and tilemaps" |
@@ -1161,8 +1162,8 @@ call.
 | `zigame.cue(name, { … })` | with `at` (a place), `entity`, `normal` (which way its effect points), `seed`, `scale`, `to` (one player's slot) |
 | `zigame.on("cue", fn)` | one was played on this machine: `{name, at, seed, scale}`, with `entity` and `normal` when it had them |
 
-The answer is the cue's number, or `nil` and why it was not played. `name` may be a sound's or a
-prefab's path, for a cue of that alone.
+The answer is the cue's number, or `nil` and why it was not played. `name` may be the path of a
+sound, a prefab or an effect file, for a cue of that alone.
 
 ```lua
 zigame.on("collision", function(event)
@@ -1300,6 +1301,57 @@ Runtime particles are not scene data — a `ParticleEmitter`'s live particles re
 and on a scene reload, same as physics bodies and script state, and are never written to the
 saved scene file. The full reference, including the simulation model and the GPU billboard
 pipeline, is `docs/RENDERING.md` → "Particles".
+
+## Effects
+
+An effect (fire, an explosion, a slash) is a file, `effects/<name>.effect.json`, or one of the
+engine's ready set (docs/EFFECTS.md). An entity can carry one in its `Effect` component, and a script
+turns it on like any other field: `self:set("Effect", { playing = true })`. What happens at a moment
+and belongs to nobody (a hit, a blast) is played by name:
+
+| | |
+| --- | --- |
+| `zigame.effects.play(name [, where] [, opts])` | play a fire, an explosion, smoke, sparks, a torch, any effect by its name, and get its handle. `where` is an entity (it moves with it) or a place `{x, y, z}` |
+| `zigame.effects.stop(handle [, now])` | what lives finishes; with `now` it is gone at once |
+| `zigame.effects.set(handle, setting, value)` | change a setting while it plays; or `set(handle, { strength = 2, color = "#66ccff" })`. `target` is one too, and `nil` puts it back to the file's |
+| `zigame.effects.move(handle, place [, opts])` | put it elsewhere; `normal`, `facing` or `rotation` in `opts` turns it |
+| `zigame.effects.seek(handle, seconds)` | jump to a moment of it |
+| `zigame.effects.playing(handle)` | whether it still plays |
+| `zigame.effects.count()` | how many play |
+| `zigame.effects.list()` | the names there are: the project's files and the ready set |
+| `zigame.effects.load(name, ...)` | read them now, so the first of each to play does not stop the picture for a moment. Only for names that come from a variable: one written in a `play` call is read as the script loads |
+| `zigame.effects.shake_share([share])`, `zigame.effects.flash_share([share])` | how much of either effects do, `0` (none) to `1`: the game's own say, on top of the player's options of those names (docs/CONTROLS.md), which effects follow by themselves. Answers what it is; it stays until the game closes |
+| `zigame.effects.simple([on])` | `true` draws effects the simple way, for a small graphics card (docs/EFFECTS.md -> "In a browser"): no flowing smoke, nothing that bends, fewer lights. A browser starts that way. Answers whether they are |
+
+The `opts` of `play`, all of them optional:
+
+| | |
+| --- | --- |
+| `at`, `entity`, `bone` | a place; the entity it moves with; a bone of that entity, by name |
+| `offset` | metres from the entity or the bone, turned with it |
+| `normal` | the way out of the surface it hit: its up points there |
+| `facing`, `rotation` | the way it looks (`{x, y, z}`), or a quaternion `{x, y, z, w}` |
+| `target` | an entity or a place |
+| `size`, `speed`, `seed`, `from` | twice as large; twice as fast; its dice; seconds it has already played |
+| `weather_wind` | how much of the weather's wind it is in: 1, or 0 for indoors |
+| any setting of the file | a number, `"#rrggbb"`, or `{r, g, b}` |
+
+```lua
+function on_start(self)
+  self.state.aura = zigame.effects.play("fire", self, { bone = "hand.R", color = "#8a5cff" })
+end
+
+local function shoot(from, direction)
+  local hit = zigame.physics.raycast(from, direction, 60)
+  if hit then zigame.effects.play("fire", { at = hit.point, normal = hit.normal, size = 0.3 }) end
+end
+```
+
+A name or a setting that does not exist is an error that names the nearest real one. The answers
+(`playing`, `count`, the handles) follow from the script's own calls and the effect's length, never
+from a camera, and a frame that runs again after a rollback gets the answers it got the first time. So a
+game played over the network may use them; the particles themselves are only drawn, and are the same on
+every machine.
 
 ## Navigation
 

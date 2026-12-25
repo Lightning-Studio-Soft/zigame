@@ -1,0 +1,93 @@
+{
+  "about": "A tornado: a tall, turning funnel of dust with things that fly round it.",
+  "length": 5,
+  "loop": true,
+  "warm": 4,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the dust.",
+      "color": "#a89a84",
+      "drives": ["funnel.color", "foot.color", "debris.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How thick it is and how much it carries.",
+      "number": 1,
+      "most": 4,
+      "drives": ["funnel.rate", "debris.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "foot",
+      "rate": 16,
+      "life": [1, 1.7],
+      "offset": [0, 0.3, 0],
+      "shape": { "kind": "ring", "radius": 0.7 },
+      "speed": [0.6, 1.4],
+      "outward": 0.8,
+      "forces": [
+        { "kind": "vortex", "strength": 5, "lift": 0.4 }
+      ],
+      "sprite": "smoke",
+      "size": [1, 1.6],
+      "size_over_life": [0.6, 1.4],
+      "turn": [0, 360],
+      "spin": [-40, 40],
+      "color": ["#a89a8400", "#a89a8490", "#a89a8400"],
+      "lit": 1,
+      "soft": 0.5
+    },
+    {
+      "name": "funnel",
+      "rate": 80,
+      "life": [2.6, 3.4],
+      "offset": [0, 0.1, 0],
+      "shape": { "kind": "ring", "radius": 0.28 },
+      "speed": [0.2, 0.5],
+      "forces": [
+        { "kind": "vortex", "strength": 6.5, "grip": 6, "inward": -0.24, "lift": 2.1, "over_life": [0.75, 1, 1.25] },
+        { "strength": 1.2, "scale": 1.2 }
+      ],
+      "sprite": "smoke",
+      "size": [0.8, 1.1],
+      "size_over_life": [0.45, 1, 1.7, 2.4],
+      "turn": [0, 360],
+      "spin": [-80, -20],
+      "color": ["#a89a8400", "#a89a84d0", "#a89a84c0", "#a89a8400"],
+      "vary": 0.12,
+      "lit": 1,
+      "soft": 0.4
+    },
+    {
+      "name": "debris",
+      "rate": 9,
+      "life": [2, 3.2],
+      "offset": [0, 0.3, 0],
+      "shape": { "kind": "ring", "radius": 0.8 },
+      "forces": [
+        { "kind": "vortex", "strength": 6, "grip": 3, "inward": -0.35, "lift": 1.8 },
+        { "strength": 6, "scale": 0.8, "speed": 1 }
+      ],
+      "draw": "mesh",
+      "size": [0.06, 0.2],
+      "size_over_life": [0, 1, 1, 0],
+      "turn": [0, 360],
+      "spin": [-600, 600],
+      "color": "#5c5044",
+      "vary": 0.4,
+      "mesh": "cube"
+    }
+  ],
+  "sounds": [
+    {
+      "name": "howl",
+      "clip": "made:wind",
+      "volume": 0.9,
+      "pitch": 0.8,
+      "reach": 70,
+      "loop": true
+    }
+  ]
+}

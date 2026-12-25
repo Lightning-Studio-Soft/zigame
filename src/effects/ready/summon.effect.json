@@ -1,0 +1,173 @@
+{
+  "about": "A summoning: a circle of signs burns itself into the ground, runes rise from it, and a pillar of light calls something here.",
+  "length": 3,
+  "importance": "high",
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the ritual.",
+      "color": "#b040ff",
+      "drives": ["circle.color", "inner.color", "runes.color", "pillar.color", "motes.color", "flash.color", "wave.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much of it there is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["runes.rate", "motes.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "circle",
+      "burst": 1,
+      "life": 3.2,
+      "offset": [0, 0.05, 0],
+      "space": "effect",
+      "sprite": "circle",
+      "facing": "up",
+      "size": 4,
+      "size_over_life": [0.7, 1, 1, 1, 1],
+      "spin": 24,
+      "color": ["#b040ff00", "#b040ff", "#c878ff", "#b040ffe0", "#b040ff00"],
+      "glow": 3,
+      "blend": "additive"
+    },
+    {
+      "name": "inner",
+      "at": 0.3,
+      "burst": 1,
+      "life": 3,
+      "offset": [0, 0.07, 0],
+      "space": "effect",
+      "sprite": "circle",
+      "facing": "up",
+      "size": 2.1,
+      "size_over_life": [0.5, 1, 1, 1],
+      "spin": -40,
+      "color": ["#b040ff00", "#d898ffd0", "#b040ffb0", "#b040ff00"],
+      "glow": 2.4,
+      "blend": "additive"
+    },
+    {
+      "name": "runes",
+      "at": 0.4,
+      "lasts": 2.2,
+      "rate": 13,
+      "life": [1.1, 1.8],
+      "offset": [0, 0.15, 0],
+      "shape": { "kind": "ring", "radius": 1.7 },
+      "speed": [0.5, 0.9],
+      "space": "effect",
+      "forces": [
+        { "kind": "vortex", "strength": 0.9, "grip": 3 }
+      ],
+      "sprite": "rune",
+      "sheet": { "columns": 4, "rows": 4, "play": "random" },
+      "size": [0.34, 0.5],
+      "size_over_life": [0.5, 1, 1, 0.7],
+      "color": ["#b040ff00", "#d890ff", "#b040ff", "#b040ff00"],
+      "glow": 2.6,
+      "blend": "additive"
+    },
+    {
+      "name": "motes",
+      "at": 0.5,
+      "lasts": 2.2,
+      "rate": 60,
+      "life": [0.8, 1.5],
+      "shape": { "kind": "disc", "radius": 1.9 },
+      "speed": [0.6, 1.8],
+      "forces": [
+        { "kind": "vortex", "strength": 1.4, "grip": 2, "inward": 0.6 }
+      ],
+      "sprite": "glow",
+      "size": [0.03, 0.07],
+      "size_over_life": [0, 1, 0],
+      "color": ["#f0d8ff", "#b040ff"],
+      "glow": 7,
+      "blend": "additive"
+    },
+    {
+      "name": "pillar",
+      "at": 2,
+      "burst": 7,
+      "life": [0.7, 1.1],
+      "offset": [0, 2.2, 0],
+      "shape": { "kind": "disc", "radius": 0.35 },
+      "space": "effect",
+      "size": [5, 6.5],
+      "size_over_life": [0.8, 1, 1.05],
+      "aspect": 0.09,
+      "color": ["#f0d8ff00", "#d090ffa0", "#b040ff00"],
+      "glow": 3,
+      "blend": "additive"
+    },
+    {
+      "name": "wave",
+      "at": 2.05,
+      "burst": 1,
+      "life": 0.5,
+      "offset": [0, 0.09, 0],
+      "sprite": "wave",
+      "facing": "up",
+      "size": 6.5,
+      "size_over_life": [0.15, 0.8, 1],
+      "color": ["#e0b0ffc0", "#b040ff00"],
+      "glow": 2.5,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "at": 2,
+      "burst": 1,
+      "life": 0.25,
+      "offset": [0, 0.8, 0],
+      "sprite": "flare",
+      "size": 4,
+      "size_over_life": [0.6, 1],
+      "turn": [0, 360],
+      "color": ["#fff4ff", "#c878ff00"],
+      "glow": 7,
+      "blend": "additive",
+      "nearer": 0.5
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 3.1,
+      "offset": [0, 0.8, 0],
+      "color": "#b860ff",
+      "strength": 9,
+      "strength_over_time": [0, 0.3, 0.4, 0.45, 1, 0.35, 0],
+      "range": 9,
+      "flicker": 0.1
+    }
+  ],
+  "sounds": [
+    {
+      "name": "chant",
+      "clip": "made:portal",
+      "volume": 0.6,
+      "reach": 30
+    },
+    {
+      "name": "arrival",
+      "at": 2,
+      "clip": "made:magic",
+      "volume": 0.9,
+      "pitch": 0.7,
+      "reach": 45
+    }
+  ],
+  "shakes": [
+    {
+      "name": "shake",
+      "at": 2,
+      "lasts": 0.4,
+      "strength": 0.06,
+      "reach": 14
+    }
+  ]
+}

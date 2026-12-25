@@ -45,6 +45,16 @@ const resolve_waits = !builtin.os.tag.isDarwin();
 /// need no pointer handed down through every pipeline.
 threadlocal var current: ?*PassTimers = null;
 
+/// The frame whose passes this thread times now: the number its times will
+/// carry (`gpu_timings.Frame.number`), and the newest times its timers have.
+pub const Timed = struct { number: u64, newest: *const gpu_timings.Frame };
+
+/// Null when this thread times no passes now.
+pub fn timedFrame() ?Timed {
+    if (comptime !native) return null;
+    return if (current) |timers| .{ .number = timers.frame.number, .newest = &timers.latest_frame } else null;
+}
+
 /// Whether the passes this thread begins are being timed.
 pub fn isTiming() bool {
     return current != null;
@@ -226,6 +236,7 @@ const Recorded = struct {
     counted: u32 = 0,
     /// Queries whose two stamps are only a part of what their name ran.
     partial: std.StaticBitSet(max_slots) = .empty,
+    number: u64 = 0,
     /// The caller's own number for the frame (`FrameClock.mark`).
     mark: u32 = 0,
 };
@@ -342,6 +353,7 @@ pub const PassTimers = struct {
         self.frame.used = 0;
         self.frame.counted = 0;
         self.frame.partial = .empty;
+        self.frame.number += 1;
         self.frame.mark = 0;
         self.counting = null;
         self.lights = .{};
@@ -456,6 +468,7 @@ pub const PassTimers = struct {
             if (readback.frame.owners[slot]) |owner| frame.addOwned(owner, time, counts[0]);
         }
         frame.span_ns = if (timed < readback.frame.used) null else self.toNs(gpu_timings.covered(spans[0..timed]));
+        frame.number = readback.frame.number;
         self.latest_frame = frame;
         self.latest_mark = readback.frame.mark;
         self.fresh = true;

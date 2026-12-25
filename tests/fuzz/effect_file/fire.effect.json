@@ -1,0 +1,100 @@
+{
+  "about": "A camp fire: licking flames, sparks that drift up, thin smoke and a warm, restless light.",
+  "length": 4,
+  "loop": true,
+  "warm": 3,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the flames, the sparks and the light.",
+      "color": "#ff7a1a",
+      "drives": ["flames.heat", "sparks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How fiercely it burns.",
+      "number": 1,
+      "most": 4,
+      "drives": ["flames.rate", "sparks.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "smoke",
+      "rate": 4,
+      "life": [2.2, 3.2],
+      "offset": [0, 1.3, 0],
+      "shape": { "kind": "disc", "radius": 0.12 },
+      "speed": [0.9, 1.3],
+      "spread": 8,
+      "forces": [
+        { "strength": 0.8, "scale": 1.3 }
+      ],
+      "sprite": "smoke",
+      "size": [0.8, 1.2],
+      "size_over_life": [0.6, 1.6],
+      "turn": [0, 360],
+      "spin": [-15, 15],
+      "color": ["#6a645c00", "#6a645c60", "#746e6640", "#7a746c00"],
+      "lit": 1,
+      "soft": 0.3
+    },
+    {
+      "name": "flames",
+      "rate": 3.4,
+      "life": [1.3, 1.9],
+      "offset": [0, 0.66, 0],
+      "shape": { "kind": "disc", "radius": 0.1 },
+      "speed": [0.02, 0.08],
+      "space": "effect",
+      "sprite": "fire",
+      "sheet": { "columns": 8, "rows": 8, "play": "loop", "fps": 29 },
+      "size": [1.35, 1.75],
+      "size_over_life": [0.85, 1, 0.95],
+      "aspect": 0.67,
+      "color": ["#33302e00", "#33302e80", "#33302e80", "#33302e00"],
+      "heat": ["#20040000", "#a81c02", "#ff5a0a", "#ffa030", "#ffd890"],
+      "heat_over_life": [0, 1, 1, 0],
+      "glow": 3.2,
+      "soft": 0.1
+    },
+    {
+      "name": "sparks",
+      "rate": 12,
+      "life": [0.9, 2.1],
+      "offset": [0, 0.4, 0],
+      "shape": { "kind": "disc", "radius": 0.2 },
+      "speed": [0.9, 2.2],
+      "spread": 16,
+      "drag": 0.5,
+      "forces": [
+        { "strength": 6, "scale": 0.5, "speed": 1 }
+      ],
+      "sprite": "glow",
+      "size": [0.03, 0.06],
+      "stretch": 0.02,
+      "color": ["#ffd28c", "#ff781e", "#c81e0000"],
+      "glow": 9,
+      "blend": "additive"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "offset": [0, 0.8, 0],
+      "color": "#ff9a46",
+      "strength": 5,
+      "range": 8,
+      "flicker": 0.3
+    }
+  ],
+  "sounds": [
+    {
+      "name": "crackle",
+      "clip": "made:crackle",
+      "volume": 0.6,
+      "reach": 16,
+      "loop": true
+    }
+  ]
+}

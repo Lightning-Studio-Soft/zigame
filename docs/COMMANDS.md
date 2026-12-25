@@ -170,6 +170,7 @@ zig-out/bin/zigame permissions <dir> add|deny <tool> [--all-projects]   # your o
 zig-out/bin/zigame permissions <dir> bypass on|off   # skip EVERY permission prompt in this project (dangerous): trusted projects only,
                                                # kept per user (never in the project), says what will run unasked; off asks again
 zig-out/bin/zigame docs components [--out <file>]            # the component reference, generated from the registry
+zig-out/bin/zigame docs effects [--out <file>]               # every field of an effect file, generated from its parser
 zig-out/bin/zigame docs features [--out docs/FEATURES.md]    # what zigame can do, as a page; a test says when the list has moved on
 zig-out/bin/zigame features [words]                          # what zigame can do; with words (`zigame features photo to 3d`, no quotes needed)
                                                # where that is, what it needs and whether this computer has it: the chat's `/help <words>`,
@@ -474,6 +475,23 @@ zig-out/bin/zigame timeline <dir> strip <name> [second]... [--frames N] [--size 
                                                # play it in a copy of the scene and put pictures of it on one sheet, with who is in each and
                                                # what the game heard (timeline_strip); `play <name>` says the same without pictures
                                                # docs/STORY.md -> "From the command line and the agent"
+zig-out/bin/zigame effect <dir> ls | show <name> [--json]
+                                               # the effects a project can play, its own and the ready ones, and one of them with its whole
+                                               # file (effects) — docs/EFFECTS.md
+zig-out/bin/zigame effect <dir> make "<one sentence>" [--name N] [--like fire] [--set "size=2 color=#3388ff"] [--file whole.json] [--replace] [--no-strip] [--json]
+                                               # a new effects/<name>.effect.json from one sentence (make_effect, /make_effect): the nearest
+                                               # ready effect, or --like, changed as the words say, or the whole file given; answers what it
+                                               # changed and which words it had no use for, one checkpoint, and draws a strip of it. A name out
+                                               # of the words is never one of the ready set (fire_2); --name fire takes its place
+zig-out/bin/zigame effect <dir> strip <name> [--set "size=2"] [--frames N] [--seconds S] [--size WxH] [--light auto|day|dusk|night] [--motion still|swing|fly] [--lift M] [--seed N] [--simple] [--out .zigame/x.png] [--json]
+                                               # an effect from its start to its end as a row of pictures on one PNG (effect_strip), with what
+                                               # stands out in its numbers: nothing shows, faint, burnt out to white; --simple draws it as a
+                                               # browser does
+zig-out/bin/zigame effect <dir> bake <name> [--fluid F] [--sheet 8x8] [--side 128] [--start S] [--seconds S] [--out assets/effects/x.six.jpg] [--json]
+                                               # one of its fluids, smoke or fire that flows, as a sheet of frames (bake_effect)
+zig-out/bin/zigame effect <dir> check [name] [--json] | sprites [--json]
+                                               # what is wrong with the effect files and their pictures, as `zigame check` says it (exit 1 when
+                                               # one cannot be played as it is written); the built-in pictures
 zig-out/bin/zigame music <dir> [mood] [--key Am] [--tempo N] [--bars N] [--intro N] [--instruments melody,bass,pads,drums,arpeggio] [--lead W] [--seed N] [--volume V] [--params <json>] [--out P] [--from P] [--json]
                                                # a looping track (make_music): in key, on the beat, an intro then a seamless loop whose
                                                # loop_start is in its import sidecar so Music loops past the intro; stereo WAV + recipe + credit
@@ -532,8 +550,12 @@ zig-out/bin/zigame perf <dir> ls|set <json-object>          # the budgets (proje
                                                # game being played to it (docs/TESTING.md -> "The perf monitor").
                                                # memory_budget_mb is the memory's (GPU textures, meshes, ECS, Lua heap, decoded
                                                # audio together; none by default), warned about the same way.
+                                               # effects_ms is what a picture's effects may take of the graphics card's time
+                                               # (a quarter of the frame by default, 0 is no limit): kept by drawing fewer of
+                                               # their particles (docs/EFFECTS.md -> "Budgets").
                                                # download_budget_mb is what the game's own files may take in a build (none by
-                                               # default), which check and a build warn past. A bench holds a run to all three
+                                               # default), which check and a build warn past. A bench holds a run to the frame,
+                                               # the memory and the download
 zig-out/bin/zigame network <dir> ls|set <json-object>       # how the game plays over the network (project.json net): tick_rate, lockstep's
                                                # ticks a second (60 by default; 30, 20, 15 send fewer frames while the game still
                                                # steps at 60 Hz); for state sync relevance (metres a thing is told from, 0 everywhere),

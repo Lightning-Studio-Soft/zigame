@@ -424,6 +424,7 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
         .triangles = if (render_size != null) self.render_stats.triangles else 0,
         .texture_bytes = if (render_size != null) self.render_stats.texture_bytes else 0,
         .mesh_bytes = if (render_size != null) self.render_stats.mesh_bytes else 0,
+        .effects = if (render_size != null) self.effects.costs else .{},
         .textures = if (render_size != null) self.render_stats.textures else null,
         .runs = runs,
         .other_programs_ms = eachOf(others_ns_best, frames),

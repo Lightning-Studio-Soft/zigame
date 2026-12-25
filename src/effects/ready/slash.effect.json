@@ -1,0 +1,72 @@
+{
+  "about": "The bright trail of a swung blade, with a few sparks off its tip. Put it on the hand or the weapon that swings.",
+  "length": 0.45,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the trail.",
+      "color": "#7cc8ff",
+      "drives": ["trail.color", "edge.color", "sparks.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How bright it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["trail.glow", "edge.glow", "sparks.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "sparks",
+      "at": 0.05,
+      "lasts": 0.3,
+      "per_metre": 9,
+      "life": [0.2, 0.5],
+      "offset": [0, 1.1, 0],
+      "speed": [0.3, 1.4],
+      "spread": 180,
+      "inherit": 0.25,
+      "drag": 2,
+      "sprite": "glow",
+      "size": [0.02, 0.045],
+      "stretch": 0.03,
+      "color": ["#ffffff", "#7cc8ff", "#7cc8ff00"],
+      "glow": 7,
+      "blend": "additive"
+    }
+  ],
+  "ribbons": [
+    {
+      "name": "trail",
+      "from": [0, 0.15, 0],
+      "to": [0, 1.15, 0],
+      "seconds": 0.2,
+      "width_over_age": [1, 0.9, 0.55],
+      "color": ["#c8e8ffd0", "#7cc8ff90", "#7cc8ff00"],
+      "glow": 2.2,
+      "smooth": 6
+    },
+    {
+      "name": "edge",
+      "from": [0, 1.02, 0],
+      "to": [0, 1.16, 0],
+      "seconds": 0.16,
+      "width_over_age": [1, 0.6, 0.2],
+      "color": ["#ffffff", "#b8e2ffc0", "#7cc8ff00"],
+      "glow": 6,
+      "sprite": "beam",
+      "smooth": 6
+    }
+  ],
+  "sounds": [
+    {
+      "name": "whoosh",
+      "at": 0.05,
+      "clip": "made:jump",
+      "volume": 0.4,
+      "pitch": [0.55, 0.65],
+      "reach": 20
+    }
+  ]
+}

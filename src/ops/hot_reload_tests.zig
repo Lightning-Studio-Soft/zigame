@@ -367,6 +367,11 @@ test "audio buses and the frame budget edited by hand reach the mixer and the pe
     fixture.sync();
     try expectEqual(@as(?f32, 0.25), fixture.session.audio.?.busVolume("ambience"));
     try expectEqual(@as(f64, 8), fixture.session.perf.budget_ms);
+    // Effects follow it: a quarter of the frame, until the file says more.
+    try expectEqual(@as(f32, 2), fixture.session.effects.budget_ms);
+    try fixture.setManifestKeyByHand("perf", "{\"budget_ms\":8,\"effects_ms\":5}");
+    fixture.sync();
+    try expectEqual(@as(f32, 5), fixture.session.effects.budget_ms);
 }
 
 test "a broken project.json changes nothing and is one error line that names its line" {

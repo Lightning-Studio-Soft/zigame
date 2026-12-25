@@ -494,6 +494,7 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         try json.objectField("render_ms_per_frame");
         try json.write(result.render_ms_per_frame);
         try gpu_times.writeField(&json, result.gpu);
+        try result.effects.writeField(&json);
         try json.objectField("fps");
         try json.write(if (cost_ms > 0) 1000 / cost_ms else 0);
         try json.objectField("systems");
@@ -568,6 +569,11 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             }
         } else if (invocation.render_width != null) {
             try out.writeAll("  GPU          this GPU cannot time its passes\n");
+        }
+        if (result.effects.any()) {
+            try out.writeAll("  ");
+            try result.effects.write(out);
+            try out.print(" ({d:.1} M pixels, {d:.0} particles, {d:.0} k cells of air)\n", .{ result.effects.work.pixels / 1e6, result.effects.work.particles, result.effects.work.cells / 1e3 });
         }
         try out.print("  allocations  {d:.1} per frame\n", .{result.allocations_per_frame});
         try out.print("  script mem   {d:.1} blocks per frame\n", .{result.script_blocks_per_frame});

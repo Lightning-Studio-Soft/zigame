@@ -932,6 +932,7 @@ test {
     _ = @import("gate28_tests.zig");
     _ = @import("arena_tests.zig");
     _ = @import("many_actions_net_tests.zig");
+    _ = @import("effects_net_tests.zig");
     _ = @import("screen_match_tests.zig");
     _ = @import("screen_match_ways_tests.zig");
     _ = @import("nav_net_tests.zig");

@@ -22,6 +22,18 @@ test "a picture is decoded by what it is, whatever it is called" {
     try std.testing.expectError(error.UnknownFormat, picture.decode(allocator, ""));
 }
 
+test "how large a picture is stands in its head, and nothing past it is read" {
+    try std.testing.expectEqual([2]u32{ 2, 2 }, try picture.sizeOf(seed("png", "rgb-2x2.png")));
+    try std.testing.expectEqual([2]u32{ 35, 27 }, try picture.sizeOf(seed("jpeg", "420-35x27.jpg")));
+    // One cut off after its head still says it, and cannot be opened.
+    const head = seed("png", "rgb-2x2.png")[0..33];
+    try std.testing.expectEqual([2]u32{ 2, 2 }, try picture.sizeOf(head));
+    try std.testing.expectError(error.BadChunk, picture.decode(allocator, head));
+    try std.testing.expectError(error.BadChunk, picture.sizeOf(head[0..20]));
+    try std.testing.expectError(error.BadChunk, picture.sizeOf(head[0..8]));
+    try std.testing.expectError(error.UnknownFormat, picture.sizeOf("GIF89a"));
+}
+
 test "isPicturePath knows the three extensions in any case" {
     for ([_][]const u8{ "a.png", "a.JPG", "assets/textures/a.jpeg" }) |path| try std.testing.expect(picture.isPicturePath(path));
     for ([_][]const u8{ "a.webp", "a.jpg.txt", "jpg", "" }) |path| try std.testing.expect(!picture.isPicturePath(path));

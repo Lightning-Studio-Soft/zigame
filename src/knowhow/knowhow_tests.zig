@@ -83,6 +83,30 @@ pub const mined = [_]Mined{
     .{ .ask = "respawn the player at a checkpoint", .hits = &.{ "Respawn", "Checkpoint", "SaveTrigger" } },
 };
 
+/// Where every effect starts: the component, the call, the two tools and the list of the ready ones.
+const effect_answers = [_][]const u8{ "Effect", "zigame.effects.play", "make_effect", "effects", "The ready set" };
+
+/// What an effect is for, in the words of somebody who does not know that
+/// there are any.
+const of_effects = [_]Mined{
+    .{ .ask = "a campfire with smoke", .hits = &effect_answers },
+    .{ .ask = "set the house on fire", .hits = &effect_answers },
+    // (What falls from the sky over all of a scene is the weather's.)
+    .{ .ask = "a cloud that rains", .hits = &(effect_answers ++ .{"Weather"}) },
+    .{ .ask = "a snow globe", .hits = &(effect_answers ++ .{"Weather"}) },
+    .{ .ask = "a big explosion", .hits = &effect_answers },
+    .{ .ask = "sparks when a sword hits metal", .hits = &effect_answers },
+    .{ .ask = "dust when the player lands", .hits = &effect_answers },
+    .{ .ask = "a glowing magic portal", .hits = &effect_answers },
+    .{ .ask = "a spell that heals", .hits = &effect_answers },
+    .{ .ask = "lightning strikes a tree", .hits = &effect_answers },
+    .{ .ask = "a torch on a wall", .hits = &effect_answers },
+    .{ .ask = "a trail behind a sword", .hits = &effect_answers },
+    .{ .ask = "blood when an enemy is hit", .hits = &effect_answers },
+    .{ .ask = "play an effect from a script", .hits = &.{"zigame.effects.play"} },
+    .{ .ask = "a visual effect from a description", .hits = &.{"make_effect"} },
+};
+
 /// Not from a recorded run: what a person asks of a first game, in words the
 /// engine does not use.
 pub const plain = [_]Mined{
@@ -238,7 +262,7 @@ test "how_to: a question agents took to the guides has its answer in the first t
     var found = try Found.init();
     defer found.deinit();
     var missed: usize = 0;
-    for (mined ++ plain ++ on_screens) |question| {
+    for (mined ++ plain ++ of_effects ++ on_screens) |question| {
         const hits = try found.top(question.ask);
         const hit = for (hits) |candidate| {
             if (isHit(candidate.entry, question.hits)) break true;
@@ -460,4 +484,36 @@ test "how_to: a family lists its functions, a field answers itself, and the same
         try testing.expectEqualStrings(text, try answer.write(arena, found.engine, &.{}, .{ .about = case.ask }));
     }
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "how_to: what is asked of something else does not lead to the effects" {
+    var found = try Found.init();
+    defer found.deinit();
+    const asks = [_][]const u8{
+        // `[, options]` in a signature answered it: "one hand" also stands for an option.
+        "play the game with one hand",
+        "play the game from the start",
+        "play the last level again",
+        "play a sound when a door opens",
+        "play music in the menu",
+        "play an animation when the player jumps",
+        "play a cut scene",
+        "play with two players",
+        // An effect has a colour, a size and a speed as well.
+        "change the color of an object",
+        "change the colour of a wall",
+        "make the enemy bigger",
+        "make the player faster",
+        "aim at the enemy",
+        "aim by tilting the controller",
+    };
+    var wrong: usize = 0;
+    for (asks) |ask| for (try found.top(ask)) |hit| {
+        if (!isHit(hit.entry, &effect_answers) and !std.mem.startsWith(u8, hit.entry.name(), "zigame.effects.")) continue;
+        wrong += 1;
+        std.debug.print("\"{s}\" got [{s} {s} {d:.1}]\n", .{ ask, hit.entry.kind.label(), hit.entry.name(), hit.score });
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
+    // What sets how much effects may shake must not be taken for what shakes.
+    try testing.expectEqualStrings("zigame.camera.shake", (try found.top("make the screen shake"))[0].entry.name());
 }

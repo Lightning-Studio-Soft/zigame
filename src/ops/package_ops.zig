@@ -501,7 +501,7 @@ pub fn remove(session: *Session, allocator: Allocator, request: api.RemovePackag
 fn findUses(session: *Session, name: []const u8, out: *std.ArrayList([]u8)) error{OutOfMemory}!void {
     var needle_buffer: [packages.package_json.max_name_len + 16]u8 = undefined;
     const needle = std.fmt.bufPrint(&needle_buffer, "packages/{s}/", .{name}) catch unreachable;
-    const folders = [_][]const u8{ "scenes", "ui", "prefabs", "cues", "timelines", "talks", "quests" };
+    const folders = [_][]const u8{ "scenes", "ui", "prefabs", "cues", "effects", "timelines", "talks", "quests" };
     for (folders) |folder| try scanFolder(session, folder, needle, out);
     // Another package's prefab may place this one's.
     var report = try packages.verify.inspect(session.allocator, session.io, session.project.root, session.project.manifest().packages);

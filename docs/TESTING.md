@@ -538,7 +538,8 @@ A ring of what the game did, with frame numbers. Kinds:
 `budget` · `test_assert` · `rumble` · `pad` (a controller's triggers and its light) · `subtitle` (a line
 that came up, docs/AUDIO.md → "Subtitles") · `read_aloud` (what a player who has the menus read aloud
 hears, docs/CONTROLS.md → "Read aloud") · `net_request` (the game asked to host or join: opened, failed,
-asks the person or refused, docs/NETWORKING.md)
+asks the person or refused, docs/NETWORKING.md) · `effect` (one started: its name, and where;
+docs/EFFECTS.md)
 
 Every row carries the frame, a monotonic `seq` (so a reader can see the ring wrapped and how
 many were lost), the entity **id and its name as it was at the time** (the name is copied,
@@ -1043,8 +1044,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   looked for with Lua's line hook on, in frames of their own that are in none of the times.
 - **What runs in another's slice is timed for itself** (`harness/parts.zig`) and has a name of its own: each
   system of the project's native code, the fights, the `Mover`s, the ground a world makes as the game moves
-  over it, cloth, `Spinner`s, the texts that are filled in, and a saved game being written. What is left is
-  the system's. The built-in behaviours are one walk after the other: the report says who has one of them,
+  over it, cloth, the effects that play, `Spinner`s, the texts that are filled in, and a saved game being
+  written. What is left is the system's. The built-in behaviours are one walk after the other: the report says who has one of them,
   and that it was not measured which takes the most.
 - **The game's screens** have the time to draw them too, on a clock of their own, and the one with the most on
   it is named; what stands in each row a `List` shows is counted. It is not in what making the picture takes.
@@ -1053,9 +1054,9 @@ of the budget or more, its next step is there too, for a slower computer than th
 - **What the processor makes for a picture beside its models** has a time of its own as well
   (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
   of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
-  the pictures a `ReflectionProbe` takes, and the textures and models that are brought in from the disk. The report
-  says whose the most of it is and which field to set. What is left is told as "the rest of the picture", its
-  models and its lights, and which of them was not measured.
+  effects, the pictures a `ReflectionProbe` takes, and the textures and models that are brought in from the
+  disk. The report says whose the most of it is and which field to set. What is left is told as "the rest of
+  the picture", its models and its lights, and which of them was not measured.
 - **Textures that come and go** are told with the reason: "the scene asks for 800 MB of textures and their budget
   is 512 MB, so they come and go", and the next step names `rendering.textures.budget_mb` with what it is now.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
@@ -1065,7 +1066,12 @@ of the budget or more, its next step is there too, for a slower computer than th
   were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures.
   With `Environment.shadow_lights` many lamps' shadows are one pass, `lamp_shadows`, told by itself.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
-  `Terrain`, a `Water`, a `Cloth`, a `Crowd`, and what grows without being an entity.
+  `Terrain`, a `Water`, a `Cloth`, a `Crowd`, what grows without being an entity, and the pieces effects
+  throw (`"draw": "mesh"`), all of them together.
+- **An effect is told by its file** (docs/EFFECTS.md), with how many that play it are in the picture:
+  the file is what to change. All effects share their passes, so what one file takes of them is an
+  estimate, from what it draws, and says `about`. Where a picture has no room for all of them, the
+  dearest says how much of them is drawn and how many are left out.
 - **The `Decal`s** share the pass that draws them by the pixels their boxes cover, a lit one's counted four
   times, which is an estimate and says `about`. What a lit one or one with `only_parent` has drawn a second
   time, to know what it lies on, is a pass and a sentence of its own, with how many triangles that is.
@@ -1294,7 +1300,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1332,6 +1338,9 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   `get_perf` tools give it as `gpu` (`ms_per_frame`, `best_ms`, `frames`, `pass_count`, and
   `passes`, the costliest first: `name`, `ms_per_frame`, `best_ms`, `recent_ms`, `passes`,
   `pixels`, `vertices`), and the editor's perf overlay shows the frame and its four costliest passes.
+- **`effects`** beside it says which effects that was spent on: `ms` of `budget_ms`, the dearest by
+  name, how many were thinned or left out, and the pixels, particles and cells of air they took.
+  `null` when none plays (docs/EFFECTS.md -> "Budgets").
 - **`pixels`** is how many times the pass ran a fragment shader in a frame. Over the picture's
   own size, it is how often each pixel was shaded: 2.4 screens in `main` is overdraw. It is a
   count, so it is the same on a busy machine. 0 where the GPU cannot count.
@@ -3091,7 +3100,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `wfc` | `procgen/wfc.zig` — `*.wfc.json` (docs/PROCGEN.md) | `deadSide` and `solve`: every solved cell is in bounds, borders and adjacent sockets match, and solving twice gives the same digest |
 | `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
 | `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
-| `cue` | `cues/cue_file.zig` — `*.cue.json` (docs/PROJECT_FORMAT.md → "Cues") | encoded, read again and encoded again: the same bytes |
+| `cue` | `cues/cue_file.zig` — `*.cue.json` (docs/PROJECT_FORMAT.md → "Cues") | encoded, read again and encoded again: the same bytes; any text is looked through for the effects it names (`effects/ahead_files.zig`), and nothing is said of one that is not there |
 | `script_words` | `project/lua_words.zig`, `project/net_script_check.zig` — a script as `zigame check` reads it, never run (docs/NETWORKING.md → "What `zigame check` says") | every word is a piece of the file, in its order; whatever is said is said of a line that is there |
 | `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes; as a sample it has lost nothing |
 | `player_settings` | `runtime/player_settings.zig` — `player settings.json` (docs/CONTROLS.md) | every player's map keeps the game's actions in the game's order, a button prompt on any device is whole characters; written back, parsed again and written again: the same bytes |
@@ -3110,6 +3119,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `talk` | `story/talk_file.zig` — `*.talk.json`, a conversation | no line leads out of the file; walked as `zigame check` walks it; read line by line and hurried through with the same answers, the game's variables are the same |
 | `quest` | `story/quest_file.zig` — `*.quest.json`, a quest | never more done than there is, every count a number; the same game twice gives the same digest |
 | `animation_states` | `animation/states_machine.zig` — `*.states.json`, an animation state machine (docs/RENDERING.md → "Animation") | each layer has a first state; every state and parameter is found by its own name; every transition's and event's state, and every `when`, is looked up as the step and `zigame check` look them up; encoded and read again: the same bytes |
+| `effect_file` | `effects/format.zig` — `effects/<name>.effect.json`, an effect (docs/EFFECTS.md) | written and read again: the same bytes; played for 24 ticks while it is thrown about, its settings as far as they go: no particle ends up nowhere, and every light, mark, beam, trail, shake and screen effect answers what it looks like |
 | `old_names` | `scene/old_names.zig` — the old names in a scene, a prefab or a screen (docs/PROJECT_FORMAT.md → "When a name changes"), with made-up renames | every place it finds is in the text, each after the one before; rewritten, the file says no old name but those it lists to stay, and is the same scene |
 | `old_script` | `scripting/lua_old_names.zig` — the same in a project's Lua | as above; a script that Lua takes can be read, and still compiles |
 | `old_script_play` | the same — a script that the bytes choose, which says old names in the ways a game's does | it prints the same where the names are the old ones, where they are today's, and there once more rewritten |

@@ -9,8 +9,9 @@
 //! there or does not read, a transition to no state, a condition on no
 //! parameter, a clip the model lacks, a layer the character lacks); a
 //! **warning** plays, but not as it reads (a parameter twice, a trigger read
-//! with an operator, a start state the machine lacks). An unknown name
-//! comes with the nearest real one.
+//! with an operator, a start state the machine lacks, an effect or a bone an
+//! event names that is not there). An unknown name comes with the nearest
+//! real one.
 //!
 //! A machine shared by a crowd is checked once for itself and once for each
 //! model it plays on; each character for what is its own.
@@ -24,6 +25,9 @@ const machine_mod = @import("../animation/states_machine.zig");
 const condition_mod = @import("../animation/states_condition.zig");
 const layer_names = @import("../animation/layer_names.zig");
 const layer_check = @import("layer_check.zig");
+const effects_check = @import("effects_check.zig");
+const event_name = @import("../effects/event_name.zig");
+const behaviour = @import("behaviour.zig");
 const Nearest = @import("../util/nearest_name.zig").Nearest;
 
 const Allocator = std.mem.Allocator;
@@ -56,6 +60,7 @@ pub fn check(allocator: Allocator, collector: anytype, project: *const project_m
         if (!try seen.firstPair(allocator, path, mesh)) continue;
         const model = (try loaded.get(allocator, project, mesh)) orelse continue;
         try checkClips(collector, world, entity, machine, model, .{ .rel = rel, .label = label, .path = path }, mesh);
+        if (behaviour.of(project.manifest()).animations_play_effects) try checkBones(collector, machine, model, .{ .rel = rel, .label = label, .path = path }, mesh);
     }
 }
 
@@ -183,6 +188,28 @@ fn checkClips(collector: anytype, world: *const World, entity: Entity, machine: 
     }
 }
 
+/// The bones its events play effects on, asked of the model: an effect whose
+/// bone is not there plays at the character's own place, which is no error.
+fn checkBones(collector: anytype, machine: *const Machine, model: *const gltf.Model, where: Where, mesh: []const u8) error{OutOfMemory}!void {
+    for (machine.eventList(), 1..) |*event, number| {
+        const named = event_name.read(event.getName()) orelse continue;
+        if (named.bone.len == 0 or layer_names.hasBone(model, named.bone)) continue;
+        var hint = Hint.of(layer_names.nearestBone(model, named.bone));
+        try collector.add(.warn, where.rel, null, "{s}: event {d} of {s} plays \"{s}\" on the bone \"{s}\", which {s} does not have{s}; it plays at the character's own place", .{ where.label, number, where.path, named.effect, named.bone, mesh, hint.text() });
+    }
+}
+
+/// The effects its events play. A warning: a game may call an event of its own
+/// so.
+fn checkEffects(allocator: Allocator, collector: anytype, project: *const project_mod.Project, machine: *const Machine, path: []const u8) error{OutOfMemory}!void {
+    if (!behaviour.of(project.manifest()).animations_play_effects) return;
+    for (machine.eventList(), 1..) |*event, number| {
+        const named = event_name.read(event.getName()) orelse continue;
+        var buffer: [24]u8 = undefined;
+        try effects_check.checkEvent(allocator, collector, project, path, std.fmt.bufPrint(&buffer, "event {d}", .{number}) catch "an event", named.effect);
+    }
+}
+
 /// The machines read so far by path (each checked once), and the machine and
 /// model pairs whose clips are checked.
 const Seen = struct {
@@ -211,7 +238,10 @@ const Seen = struct {
             if (read) |one| allocator.destroy(one);
             return err;
         };
-        if (read) |one| try checkMachine(collector, one, path);
+        if (read) |one| {
+            try checkMachine(collector, one, path);
+            try checkEffects(allocator, collector, project, one, path);
+        }
         return read;
     }
 
@@ -255,6 +285,8 @@ fn readMachine(allocator: Allocator, collector: anytype, project: *const project
         try collector.add(.err, path, null, "not an animation state machine: {s}", .{diag.message()});
         return null;
     };
+    errdefer allocator.destroy(machine);
+    if (diag.left_out.count > 0) try collector.add(.err, path, null, "{f}", .{&diag.left_out});
     return machine;
 }
 

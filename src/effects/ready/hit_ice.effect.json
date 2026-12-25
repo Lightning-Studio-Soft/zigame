@@ -1,0 +1,109 @@
+{
+  "about": "Ice or glass that breaks: clear shards with a cold glint, a puff of frost and glitter.",
+  "length": 0.25,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the ice.",
+      "color": "#9fdcff",
+      "drives": ["frost.color", "shards.color", "glitter.color", "flash.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much of it breaks.",
+      "number": 1,
+      "most": 4,
+      "drives": ["shards.burst", "glitter.burst", "frost.burst"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "frost",
+      "burst": 8,
+      "life": [0.8, 1.5],
+      "shape": { "kind": "sphere", "radius": 0.12 },
+      "speed": [0.6, 2],
+      "spread": 75,
+      "gravity": 0.04,
+      "drag": 2.4,
+      "sprite": "smoke",
+      "size": [0.6, 1],
+      "size_over_life": [0.5, 1.5],
+      "turn": [0, 360],
+      "spin": [-20, 20],
+      "color": ["#d8f0ffa0", "#d8f0ff70", "#d8f0ff00"],
+      "lit": 0.8,
+      "soft": 0.25
+    },
+    {
+      "name": "shards",
+      "burst": [20, 28],
+      "life": [0.7, 1.4],
+      "shape": { "kind": "sphere", "radius": 0.08 },
+      "speed": [2.5, 7],
+      "spread": 65,
+      "gravity": 1,
+      "drag": 0.5,
+      "collide": "ground",
+      "bounce": 0.4,
+      "sprite": "shard",
+      "sheet": { "columns": 2, "rows": 2, "play": "random" },
+      "size": [0.12, 0.3],
+      "size_over_life": [1, 1, 1, 0],
+      "aspect": 0.55,
+      "turn": [0, 360],
+      "spin": [-600, 600],
+      "color": ["#f0faffe8", "#9fdcffd0"],
+      "vary": 0.3,
+      "glow": 1.6
+    },
+    {
+      "name": "glitter",
+      "burst": [30, 40],
+      "life": [0.5, 1.4],
+      "shape": { "kind": "sphere", "radius": 0.1 },
+      "speed": [1, 4],
+      "spread": 85,
+      "gravity": 0.35,
+      "drag": 1.6,
+      "sprite": "star",
+      "size": [0.05, 0.12],
+      "size_over_life": [0, 1, 0.3, 0.9, 0],
+      "turn": [0, 90],
+      "color": ["#ffffff", "#9fdcff"],
+      "glow": 5,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "burst": 1,
+      "life": 0.12,
+      "sprite": "flare",
+      "size": [1.2, 1.6],
+      "turn": [0, 360],
+      "color": ["#ffffff", "#9fdcff00"],
+      "glow": 5,
+      "blend": "additive",
+      "nearer": 0.2
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 0.25,
+      "color": "#b8e6ff",
+      "strength": 5,
+      "strength_over_time": [1, 0],
+      "range": 4
+    }
+  ],
+  "sounds": [
+    {
+      "name": "shatter",
+      "clip": "made:hit",
+      "volume": 0.7,
+      "pitch": [2, 2.4],
+      "reach": 35
+    }
+  ]
+}

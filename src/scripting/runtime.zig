@@ -1407,12 +1407,15 @@ pub const ScriptRuntime = struct {
         const path = try resolve(self.allocator, self.project_dir, rel);
         defer self.allocator.free(path);
         if (core.project.project_mod.linkOnTheWay(blocking_io.io(), self.project_dir, path)) return error.ScriptThroughSymlink;
-        return std.Io.Dir.cwd().readFileAlloc(
+        const source = try std.Io.Dir.cwd().readFileAlloc(
             blocking_io.io(),
             path,
             self.allocator,
             .limited(self.options.max_script_bytes),
         );
+        // The effects it plays are read before the first one is wanted.
+        if (core.effects.of(self.world)) |system| core.effects.ahead.expectIn(&system.library, rel, source);
+        return source;
     }
 
     // ─── Calling into Lua ───────────────────────────────────────────────

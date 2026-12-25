@@ -145,6 +145,11 @@ pub const FieldDescriptor = struct {
     section: []const u8 = "",
     /// `string`: whether its text names components and their fields.
     names: Names = .nothing,
+    /// **Sent to the other players along with this field** of the same
+    /// component, when a `Replicated.fields` names that one alone:
+    /// `Effect.starts` goes with `Effect.playing`, which says too little by
+    /// itself (`net/replication.zig`).
+    sent_with: []const u8 = "",
 
     /// `enum_field`: the index of the word `text`, one it took before included;
     /// null when it is no word of this field.
@@ -490,6 +495,7 @@ fn resolveField(comptime T: type, comptime spec: FieldDescriptor) FieldDescripto
     var out = spec;
     out.offset = @offsetOf(T, spec.name);
     out.size = @sizeOf(Field);
+    if (spec.sent_with.len > 0 and !@hasField(T, spec.sent_with)) @compileError(where ++ ": sent_with '" ++ spec.sent_with ++ "' does not exist");
     switch (spec.field_type) {
         .float => {
             if (Field != f32 and Field != f64) @compileError(where ++ ": a .float field must be f32 or f64");

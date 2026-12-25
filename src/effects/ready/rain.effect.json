@@ -1,0 +1,100 @@
+{
+  "about": "Rain: slanting streaks round the middle, rings and small splashes where they hit the ground, and a wet haze.",
+  "length": 4,
+  "loop": true,
+  "warm": 2,
+  "settings": [
+    {
+      "name": "amount",
+      "about": "How hard it rains: 0.3 a drizzle, 3 a downpour.",
+      "number": 1,
+      "most": 8,
+      "drives": ["drops.rate", "near_drops.rate", "rings.rate", "haze.rate", "patter.volume"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "haze",
+      "rate": 16,
+      "life": [4, 6],
+      "offset": [0, 0.6, 0],
+      "shape": { "kind": "box", "size": [16, 0.6, 16] },
+      "direction": [1, 0, 0.2],
+      "speed": [0.1, 0.4],
+      "size": [8, 12],
+      "turn": [0, 360],
+      "color": ["#b8c4d000", "#b8c4d00b", "#b8c4d000"],
+      "lit": 1,
+      "soft": 2
+    },
+    {
+      "name": "drops",
+      "rate": 5000,
+      "life": [0.5, 0.62],
+      "offset": [-0.9, 8, 0],
+      "shape": { "kind": "box", "size": [16, 1, 16] },
+      "direction": [0.12, -1, 0],
+      "speed": [14, 17],
+      "spread": 1.5,
+      "collide": "ground",
+      "on_hit": "die",
+      "sprite": "drop",
+      "size": [0.03, 0.045],
+      "stretch": 0.03,
+      "color": "#dfeaf6b0",
+      "lit": 0.6
+    },
+    {
+      "name": "near_drops",
+      "rate": 760,
+      "life": [0.5, 0.62],
+      "offset": [-0.9, 8, 0],
+      "shape": { "kind": "box", "size": [12, 1, 12] },
+      "direction": [0.12, -1, 0],
+      "speed": [16, 19],
+      "spread": 1,
+      "collide": "ground",
+      "on_hit": "die",
+      "sprite": "drop",
+      "size": [0.05, 0.07],
+      "stretch": 0.032,
+      "color": "#eef5ffc0",
+      "lit": 0.6
+    },
+    {
+      "name": "splashes",
+      "parent": { "emitter": "drops", "on": "hit", "count": 2 },
+      "life": [0.12, 0.26],
+      "speed": [0.8, 2],
+      "spread": 60,
+      "gravity": 1,
+      "sprite": "drop",
+      "size": [0.025, 0.045],
+      "stretch": 0.02,
+      "color": ["#eef5ffd0", "#e4f0ff00"],
+      "lit": 0.6
+    },
+    {
+      "name": "rings",
+      "rate": 1200,
+      "life": [0.25, 0.5],
+      "offset": [0, 0.015, 0],
+      "shape": { "kind": "box", "size": [16, 0, 16] },
+      "sprite": "ring",
+      "facing": "up",
+      "size": [0.2, 0.42],
+      "size_over_life": [0.15, 1],
+      "color": ["#eef5ffb0", "#e4f0ff00"],
+      "lit": 0.6
+    }
+  ],
+  "sounds": [
+    {
+      "name": "patter",
+      "clip": "made:rain",
+      "volume": 0.6,
+      "reach": 60,
+      "loop": true
+    }
+  ]
+}

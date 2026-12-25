@@ -465,6 +465,7 @@ fn tell(frame: *const Frame, entity: Entity, plan: *const Plan, part: Step) void
     for (eval.crossed(file_mod.Effect, plan.effects, part)) |*effect| {
         if (effect.row.burst == 0) continue;
         const emitter = frame.who(effect.row.entity) orelse continue;
+        if (playsOnce(frame, effect) and !frame.isSaved(emitter)) frame.world.getComponentMut(emitter, components.Effect).?.restart();
         burst(frame.world, emitter, effect.row.burst);
     }
     if (quiet) return;
@@ -490,9 +491,15 @@ fn tell(frame: *const Frame, entity: Entity, plan: *const Plan, part: Step) void
     }
 }
 
+/// Whether `effect` is a burst alone of an `Effect` (docs/EFFECTS.md). That
+/// plays from its start and ends by itself: no time line holds it.
+fn playsOnce(frame: *const Frame, effect: anytype) bool {
+    if (effect.row.burst == 0 or (effect.row.@"for" orelse 1) > 0) return false;
+    return frame.world.hasComponent(frame.who(effect.row.entity) orelse return false, components.Effect);
+}
+
 /// An emitter lets go of `count` particles at once. **The one place an effect
-/// starts with a burst; `holdEffects` is the one that turns it on and off.** An
-/// effect that is a file of its own plugs in at these two.
+/// starts with a burst; `holdEffects` is the one that turns it on and off.**
 fn burst(world: *World, emitter: Entity, count: u32) void {
     particles.burstAt(world, emitter, world_matrices.positionOf(world, emitter), count);
 }
@@ -620,7 +627,7 @@ fn end(frame: *const Frame, entity: Entity, plan: ?*const Plan, state: component
     if (plan) |known| {
         for (known.effects) |*effect| {
             const emitter = frame.who(effect.row.entity) orelse continue;
-            if (!frame.isSaved(emitter)) setEmitting(frame.world, entity, emitter, false);
+            if (!frame.isSaved(emitter) and !playsOnce(frame, effect)) setEmitting(frame.world, entity, emitter, false);
         }
     }
     putOut(frame.world, entity);
@@ -1044,21 +1051,50 @@ fn holdEffects(frame: *const Frame, entity: Entity, plan: *const Plan, time: f64
         const lasts = if (effect.row.@"for") |seconds| seconds > 0 else true;
         if (effect.on <= time and lasts) until.* = @max(until.*, effect.until);
     }
+    for (plan.effects) |*effect| if (effect.on <= time and playsOnce(frame, effect)) {
+        runner.until.items[plan.names.indexOf(effect.row.entity) orelse continue] = std.math.nan(f64);
+    };
     for (runner.until.items, plan.names.list.keys()) |until, name| {
         if (std.math.isNan(until)) continue;
         const emitter = frame.who(name) orelse continue;
-        if (!frame.isSaved(emitter)) setEmitting(frame.world, entity, emitter, time < until);
+        if (frame.isSaved(emitter)) continue;
+        const begins = time < until and Lit.of(frame.world, emitter).emits_for != entity;
+        setEmitting(frame.world, entity, emitter, time < until);
+        // Who jumps into a film, or loads it, finds an explosion half over.
+        const since = if (begins) sinceOn(plan, name, time) else continue;
+        if (since > just_on) if (frame.world.getComponentMut(emitter, components.Effect)) |effect| {
+            effect.age = since;
+        };
     }
+}
+
+/// Seconds a row of `effects` that begins has been on at the most when no moment
+/// of it was missed.
+const just_on: f32 = 0.05;
+
+/// How long the row that has `name` on at `time` has been on.
+fn sinceOn(plan: *const Plan, name: []const u8, time: f64) f32 {
+    var on: f64 = -std.math.inf(f64);
+    for (plan.effects) |*effect| {
+        if (effect.on <= time and time < effect.until and std.mem.eql(u8, effect.row.entity, name)) on = @max(on, effect.on);
+    }
+    return @floatCast(@max(time - on, 0));
 }
 
 fn setEmitting(world: *World, owner: Entity, emitter: Entity, on: bool) void {
     var lit: Lit = .of(world, emitter);
-    const was_on = if (world.getComponent(emitter, components.ParticleEmitter)) |now| now.playing else false;
-    if (was_on != on) {
-        const open = world.getComponentMut(emitter, components.ParticleEmitter) orelse return;
-        open.playing = on;
+    // An `Effect` that is over has turned itself off, and isn't begun anew.
+    const has_begun = lit.emits_for == owner;
+    if (world.getComponent(emitter, components.ParticleEmitter)) |now| if (now.playing != on) {
+        world.getComponentMut(emitter, components.ParticleEmitter).?.playing = on;
         if (on) lit.emits_for = owner;
-    }
+    };
+    if (world.getComponent(emitter, components.Effect)) |now| if (on and !has_begun) {
+        world.getComponentMut(emitter, components.Effect).?.restart();
+        lit.emits_for = owner;
+    } else if (!on and now.playing) {
+        world.getComponentMut(emitter, components.Effect).?.playing = false;
+    };
     if (!on) lit.emits_for = world_mod.null_entity;
     lit.put(world, emitter);
 }

@@ -219,8 +219,10 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .texts => "filling in the texts",
         .saving => "writing the saved game",
         .cloth => "the cloth",
+        .effects => "the effects",
         .spinners => "the Spinners",
         .drawn_particles => "drawing the particles",
+        .drawn_effects => "drawing the effects",
         .waves => "the waves of the water",
         .drawn_ground => "drawing the ground",
         .drawn_cloth => "drawing the cloth",
@@ -252,6 +254,7 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
         .movers => .{ "Mover", "Movers" },
         .navigation => .{ "NavAgent", "NavAgents" },
         .cloth => .{ "Cloth", "Cloths" },
+        .effects, .drawn_effects => .{ "effect", "effects" },
         .spinners => .{ "Spinner", "Spinners" },
         .drawn_particles => .{ "particle", "particles" },
         .waves => .{ "point", "points" },
@@ -283,8 +286,8 @@ pub fn partNote(arena: Allocator, part: *const report.Part) Text {
 pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
-        .fights, .movers, .navigation, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
-        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .loading => "takes",
+        .fights, .movers, .navigation, .effects, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
+        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_effects, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .loading => "takes",
     };
     // The graphics card may have a time for the same thing.
     const of_picture = if (part.kind.system() == .render) " of the CPU" else "";
@@ -340,6 +343,10 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
             "Lower `cols`, `rows` or `substeps` on the Cloths, or set `enabled` to false while nobody sees them."
         else
             print(arena, "Lower `cols`, `rows` or `substeps` on the Cloth of {s}, or set its `enabled` to false while nobody sees it.", .{who}),
+        .effects => if (who.len == 0)
+            "Play fewer effects at once: each one is worked on every frame, seen or not."
+        else
+            print(arena, "Play fewer of {s} at once: each one is worked on every frame, seen or not.", .{who}),
         .spinners => "Take out the Spinners that are far away: each one is turned every frame.",
         .drawn_particles => if (part.named.len == 0)
             "Have fewer ParticleEmitters: each one is made ready for every picture."
@@ -347,6 +354,10 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
             "Lower `rate` or `max_particles` on the ParticleEmitters, or set `simulation` to gpu: then the graphics card moves and draws them."
         else
             print(arena, "Lower `rate` or `max_particles` on the ParticleEmitter of {s}, or set its `simulation` to gpu: then the graphics card moves and draws them.", .{who}),
+        .drawn_effects => if (who.len == 0)
+            "Have fewer effects in the picture at once, or a smaller `far` in their files: past it one is not drawn."
+        else
+            print(arena, "Have fewer of {s} in the picture at once, or a smaller `far` in its file: past it one is not drawn.", .{who}),
         .waves => if (who.len == 0)
             "Lower `resolution` on the Waters: half of it is a quarter of the points."
         else
@@ -726,7 +737,7 @@ pub fn otherDrawnWhat(arena: Allocator, drawn: *const report.Drawn) Text {
             .water => try print(arena, "The water of {s} takes", .{drawn.who.name}),
             .cloth => if (drawn.who.copies > 1) try print(arena, "The {f} Cloths of {s} take", .{ count(drawn.who.copies), drawn.who.name }) else try print(arena, "The cloth of {s} takes", .{drawn.who.name}),
             .crowd => if (drawn.who.copies > 1) try print(arena, "The {f} crowds take", .{count(drawn.who.copies)}) else try print(arena, "The crowd {s} takes", .{drawn.who.name}),
-            .scattered => try print(arena, "{c}{s} takes", .{ std.ascii.toUpper(drawn.who.name[0]), drawn.who.name[1..] }),
+            .scattered, .thrown => try print(arena, "{c}{s} takes", .{ std.ascii.toUpper(drawn.who.name[0]), drawn.who.name[1..] }),
         },
         about(drawn.how),
         ms(drawn.ms),
@@ -747,6 +758,7 @@ pub fn otherDrawnNext(arena: Allocator, drawn: *const report.Drawn, of_run: bool
             "Set `impostor_distance` on the Crowds, so that those far away are cards, or lower `capacity`."
         else
             print(arena, "Set `impostor_distance` on the Crowd of {s}, so that those far away are cards, or lower `capacity`.", .{name}),
+        .thrown => "Throw fewer pieces: lower `rate` or `burst` of the emitters whose `draw` is mesh, or give them a `mesh` with fewer triangles.",
         .model, .scattered => "Have less of it grow: lower `density` or `draw_distance` in the TerrainScatter, or `density` in the `scatter` rules of the planet's graph.",
     };
 }
@@ -771,6 +783,7 @@ pub fn drawnNote(arena: Allocator, drawn: *const report.Drawn) Text {
             .water => "water",
             .cloth => "cloth",
             .crowd => "a crowd's units",
+            .thrown => "flying pieces",
             .model, .scattered => "",
         };
         if (what.len == 0) return print(arena, "{f} triangles", .{count(drawn.triangles)});
@@ -803,6 +816,37 @@ pub fn emitterWhat(arena: Allocator, emitter: *const report.Emitter) Text {
 
 pub fn emitterNext(arena: Allocator, emitter: *const report.Emitter) Text {
     return print(arena, "Lower `rate`, `max_particles` or `size_start` on the ParticleEmitter of {s}.", .{emitter.who.name});
+}
+
+// -------------------------------------------------------- effects from files
+
+/// The dearest of them says how much of all effects is in the picture.
+pub fn effectFileWhat(arena: Allocator, file: *const report.EffectFile, facts: *const report.Facts) Text {
+    const held = for (facts.effect_files) |*other| {
+        if (other.ms > file.ms) break "";
+    } else try heldBack(arena, facts);
+    if (file.copies <= 1) return print(arena, "The effect {s} takes {s}{f} ms of the GPU a frame.{s}", .{ file.name, about(file.how), ms(file.ms), held });
+    return print(arena, "The effect {s} takes {s}{f} ms of the GPU a frame: {f} of them are in the picture.{s}", .{ file.name, about(file.how), ms(file.ms), count(file.copies), held });
+}
+
+/// What follows where effects are kept within their limit: how much of them is
+/// drawn, and how many are not. Nothing where all of them is.
+fn heldBack(arena: Allocator, facts: *const report.Facts) Text {
+    const held = &facts.effects_held;
+    const room = ms(held.budget_ms);
+    const verb = if (held.left_out == 1) "is" else "are";
+    // None of them is in the picture, so none has a name here.
+    if (held.left_out != 0 and facts.effect_files.len == 0) return print(arena, " Effects may take {f} ms, so {s}{f} {s} left out.", .{ room, if (held.left_out == 1) "" else "all ", count(held.left_out), verb });
+    const thinner = held.share < 0.995;
+    if (thinner and held.left_out != 0) return print(arena, " Effects may take {f} ms, so they are drawn at {d:.0} % and {f} {s} left out.", .{ room, 100 * held.share, count(held.left_out), verb });
+    if (thinner) return print(arena, " Effects may take {f} ms, so they are drawn at {d:.0} %.", .{ room, 100 * held.share });
+    if (held.left_out != 0) return print(arena, " Effects may take {f} ms, so {f} {s} left out.", .{ room, count(held.left_out), verb });
+    return "";
+}
+
+pub fn effectFileNext(arena: Allocator, file: *const report.EffectFile) Text {
+    const start = if (file.copies > 1) try print(arena, "Have fewer of {s} in the picture at once, or lower", .{file.name}) else "Lower";
+    return print(arena, "{s} `rate`, `burst` or `size` of the emitters of {s}; `perf.effects_ms` is what all effects together may take.", .{ start, file.name });
 }
 
 // -------------------------------------------------------------- decals
@@ -866,9 +910,9 @@ pub fn underDecalsNext(arena: Allocator, all: []const report.Decals) Text {
 
 // -------------------------------------------------------------- passes
 
-/// What a pass draws, for the ones a light, a model, an emitter or a decal
-/// answers for.
-pub const Work = enum { shadows, models, particles, decals, other };
+/// What a pass draws, for the ones a light, a model, an emitter, an effect
+/// file or a decal answers for.
+pub const Work = enum { shadows, models, particles, effect_files, decals, other };
 
 /// The graphics card finding the casters of every part of a shadow map that is
 /// drawn again, for all lights at once.
@@ -882,6 +926,7 @@ pub fn workOf(pass: []const u8) Work {
     if (std.mem.endsWith(u8, pass, "_shadow") or std.mem.eql(u8, pass, lamp_shadows_pass) or std.mem.eql(u8, pass, shadow_cull_pass)) return .shadows;
     if (std.mem.eql(u8, pass, "main") or std.mem.eql(u8, pass, "translucent")) return .models;
     if (std.mem.startsWith(u8, pass, "particles")) return .particles;
+    if (std.mem.startsWith(u8, pass, "effects")) return .effect_files;
     if (std.mem.eql(u8, pass, "decals")) return .decals;
     return .other;
 }
@@ -892,7 +937,7 @@ pub fn workOf(pass: []const u8) Work {
 pub fn hasOwnName(pass: []const u8) bool {
     return switch (workOf(pass)) {
         .models => false,
-        .shadows, .particles, .decals => true,
+        .shadows, .particles, .effect_files, .decals => true,
         .other => for (&effects) |*effect| {
             if (effect.owns(pass)) break true;
         } else std.mem.eql(u8, pass, under_decals) or sharedWork(pass) != null,
@@ -912,6 +957,7 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
         .shadows => return "the shadows",
         .models => return if (std.mem.eql(u8, pass, "main")) "the scene" else "the see-through things",
         .particles => return "the particles",
+        .effect_files => return "the effects",
         .decals => return "the decals",
         .other => {},
     }
@@ -949,7 +995,7 @@ fn sharedWork(pass: []const u8) ?Shared {
 
 /// Passes that go by the size of the window, whatever size the scene is drawn
 /// at (docs/RENDERING.md → "Render scale").
-const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "rain_whole", "overlay", "view", "air_", "sky_" };
+const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "effects_small", "rain_whole", "overlay", "view", "air_", "sky_" };
 
 pub fn goesByWindow(pass: []const u8, passes: []const report.Pass) bool {
     for (window_passes) |start| if (std.mem.startsWith(u8, pass, start)) return true;
@@ -1087,12 +1133,14 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
         .shadows => if (std.mem.eql(u8, pass.name, lamp_shadows_pass)) "Drawing the lamps' shadows" else "Drawing the shadows",
         .models => if (std.mem.eql(u8, pass.name, "main")) "Drawing the scene" else "Drawing the see-through things",
         .particles => "Drawing the particles",
+        .effect_files => "Moving and drawing the effects",
         .decals => "Drawing the decals",
         .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (std.mem.eql(u8, pass.name, screen_models_pass)) "Drawing the 3D models on the game's screens" else if (std.mem.eql(u8, pass.name, under_decals)) "Finding out what lies under the decals" else if (sharedWork(pass.name)) |shared| switch (shared) {
             .motion => if (std.mem.eql(u8, pass.name, "velocity")) "Finding out how each pixel moves" else "Finding out how each unit of a crowd moves",
             .changes => "Finding out where glass and particles changed the picture",
         } else try print(arena, "The pass `{s}`", .{pass.name}),
     };
+    if (workOf(pass.name) == .effect_files) return print(arena, "{s} takes {f} ms of the GPU a frame.{s}", .{ title, ms(pass.ms), try heldBack(arena, facts) });
     if (std.mem.eql(u8, pass.name, under_decals) and facts.under_decals != 0) return print(arena, "{s} takes {f} ms of the GPU a frame: {f} triangles are drawn a second time for it.", .{ title, ms(pass.ms), count(facts.under_decals) });
     const layers = layersOf(pass, facts) orelse return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
     if (layers < 1.05) return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
@@ -1107,6 +1155,7 @@ pub fn passNext(arena: Allocator, pass: []const u8, passes: []const report.Pass)
     if (sharedWork(pass)) |shared| return sharedNext(arena, shared, passes);
     if (std.mem.eql(u8, pass, "decals")) return "Have fewer Decals, and smaller ones.";
     if (std.mem.eql(u8, pass, "sprites")) return "Draw fewer sprites over each other.";
+    if (workOf(pass) == .effect_files) return "Have fewer effects in the picture at once, or lower `rate`, `burst` or `size` in their files.";
     if (std.mem.startsWith(u8, pass, "crowd")) return "Lower `capacity` on the Crowds, or set `impostor_distance`.";
     if (std.mem.startsWith(u8, pass, "probe")) return "Keep the sky still: every change of it makes the reflections again.";
     if (std.mem.startsWith(u8, pass, "overlay")) return "Turn the debug drawing off.";

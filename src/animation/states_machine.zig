@@ -44,6 +44,9 @@ pub const name_capacity: usize = 32;
 pub const clip_capacity: usize = 64;
 /// Bytes of a transition's `when`, the NUL included.
 pub const when_capacity: usize = 128;
+/// Bytes of an event's name, the NUL included: room for an effect and the
+/// bone it moves with (`effect:magic/slash@mixamorig:RightHand`).
+pub const event_capacity: usize = 96;
 
 pub const max_parameters: usize = 16;
 pub const max_states: usize = 32;
@@ -144,7 +147,7 @@ pub const Event = struct {
     /// time the clip does.
     time: f32 = 0,
     /// What a script's `animation_event` listener and a reaction row hear.
-    name: [name_capacity]u8 = @splat(0),
+    name: [event_capacity]u8 = @splat(0),
     name_len: u8 = 0,
 
     pub fn getState(self: *const Event) []const u8 {
@@ -302,11 +305,44 @@ pub const ParseError = error{
     OutOfMemory,
 };
 
+/// Events a machine was read without: there is no room for their names. The
+/// character moves all the same, and nothing hears of these.
+pub const LeftOut = struct {
+    count: usize = 0,
+    /// The first of them: its number in the file, from 1, how its name begins
+    /// and how many letters it has.
+    number: usize = 0,
+    begins: [event_capacity]u8 = undefined,
+    begins_len: usize = 0,
+    letters: usize = 0,
+
+    fn note(self: *LeftOut, number: usize, name: []const u8) void {
+        self.count += 1;
+        if (self.count > 1) return;
+        self.number = number;
+        self.letters = name.len;
+        var end = @min(name.len, self.begins.len);
+        // Never half a letter.
+        while (end > 0 and end < name.len and name[end] & 0xC0 == 0x80) end -= 1;
+        @memcpy(self.begins[0..end], name[0..end]);
+        self.begins_len = end;
+    }
+
+    /// "event 3 ("effect:...") is left out: ...", after the machine's path.
+    pub fn format(self: *const LeftOut, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const cut: []const u8 = if (self.begins_len < self.letters) "..." else "";
+        try writer.print("event {d} (\"{s}{s}\") is left out: its name is {d} letters long, and the most is {d}", .{ self.number, self.begins[0..self.begins_len], cut, self.letters, event_capacity - 1 });
+        if (self.count > 1) try writer.print(" ({d} more {s} too)", .{ self.count - 1, if (self.count == 2) "is" else "are" });
+    }
+};
+
 /// What went wrong, in the scene loader's words.
 pub const Diag = struct {
     inner: serialization.Diag = .{},
     buffer: [160]u8 = undefined,
     length: usize = 0,
+    /// What a machine that did read was read without.
+    left_out: LeftOut = .{},
 
     pub fn message(self: *const Diag) []const u8 {
         if (self.length > 0) return self.buffer[0..self.length];
@@ -319,10 +355,31 @@ pub const Diag = struct {
     }
 };
 
-/// Parse a machine file into `out`.
+/// Take the events with a name there is no room for out of `document`: one
+/// long name is not the whole character standing still.
+fn leaveOutLongNames(document: std.json.Value, left_out: *LeftOut) void {
+    const events = document.object.getPtr("events") orelse return;
+    if (events.* != .array) return;
+    const list = &events.array;
+    var kept: usize = 0;
+    for (list.items, 1..) |event, number| {
+        const name: std.json.Value = if (event == .object) event.object.get("name") orelse .null else .null;
+        if (name == .string and name.string.len >= event_capacity) {
+            left_out.note(number, name.string);
+            continue;
+        }
+        list.items[kept] = event;
+        kept += 1;
+    }
+    list.shrinkRetainingCapacity(kept);
+}
+
+/// Parse a machine file into `out`. An event whose name there is no room for
+/// is left out, and `diag.left_out` says which.
 pub fn parse(allocator: std.mem.Allocator, json: []const u8, out: *Machine, diag: *Diag) ParseError!void {
     diag.length = 0;
     diag.inner = .{};
+    diag.left_out = .{};
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, json, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -341,6 +398,7 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8, out: *Machine, diag
         diag.set("{s}", .{formats.why(&words, .machine, parsed.value, err)});
         return error.InvalidJson;
     };
+    leaveOutLongNames(document, &diag.left_out);
     out.* = .{};
     serialization.applyComponentJsonDiag(&meta, @ptrCast(out), document, &diag.inner) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

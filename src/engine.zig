@@ -379,12 +379,13 @@ test {
     // `zigame upgrade` opens a Session, so its tests ride here, not on the
     // parser's core-tier block (which must not reach `commands.zig`).
     _ = @import("cli/upgrade_commands.zig");
-    // The commands of the input map, a player's own settings and the words of
-    // sounds, for the same reason.
+    // The commands of the input map, a player's own settings, the words of
+    // sounds, colours and effects, for the same reason.
     _ = @import("cli/input_commands.zig");
     _ = @import("cli/player_commands.zig");
     _ = @import("cli/subtitle_commands.zig");
     _ = @import("cli/color_commands.zig");
+    _ = @import("cli/effect_commands.zig");
     _ = @import("platform/system_voice.zig");
     // `refAllDecls` references a module's decls but does not pull in its `test`
     // blocks; the HUD's tests need naming here to run.
@@ -477,6 +478,18 @@ test {
     _ = @import("gpu/particle_pipeline.zig");
     _ = @import("gpu/passes.zig");
     _ = @import("gpu/post_effects.zig");
+    _ = @import("gpu/effects_buffers.zig");
+    _ = @import("gpu/effects_sim.zig");
+    _ = @import("gpu/effects_draw.zig");
+    _ = @import("gpu/effects_pictures.zig");
+    _ = @import("gpu/effects_surfaces.zig");
+    _ = @import("gpu/effects_screen.zig");
+    _ = @import("gpu/effects_fluid.zig");
+    _ = @import("gpu/effects_ahead.zig");
+    _ = @import("gpu/effects_air.zig");
+    _ = @import("gpu/effects_half.zig");
+    _ = @import("gpu/effects_meter.zig");
+    _ = @import("gpu/world_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
     _ = @import("gpu/shadow_atlas.zig");
     _ = @import("gpu/shadow_contact.zig");
@@ -502,6 +515,9 @@ test {
     _ = @import("ops/asset_render_gpu_tests.zig");
     // A time line's strip on a real device (docs/STORY.md -> "Seeing one"), for the same reason.
     _ = @import("ops/timeline_strip_render_tests.zig");
+    // A strip of an effect's pictures (docs/EFFECTS.md -> "Looking at one"), named here for
+    // the same reason.
+    _ = @import("ops/effect_strip_gpu_tests.zig");
     // An upgrade's comparison on one real picture (docs/PACKAGING.md ->
     // "Upgrading a project"), named here for the same reason.
     _ = @import("ops/upgrade_ops_render_tests.zig");

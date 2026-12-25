@@ -164,6 +164,10 @@ pub const Mailbox = struct {
         set_timeline: struct { allocator: Allocator, request: api.SetTimelineRequest, result: api.Error!api.TimelineAnswer = undefined },
         timeline_strip: struct { allocator: Allocator, request: api.TimelineStripRequest, result: api.Error!api.TimelineAnswer = undefined },
         play_timeline: struct { allocator: Allocator, request: api.PlayTimelineRequest, result: api.Error!api.TimelineAnswer = undefined },
+        effects: struct { allocator: Allocator, request: api.EffectsRequest, result: api.Error!api.EffectsReport = undefined },
+        make_effect: struct { allocator: Allocator, request: api.MakeEffectRequest, result: api.Error!api.MadeEffect = undefined },
+        effect_strip: struct { allocator: Allocator, request: api.EffectStripRequest, result: api.Error!api.EffectStrip = undefined },
+        bake_effect: struct { allocator: Allocator, request: api.BakeEffectRequest, result: api.Error!api.BakedEffect = undefined },
         lane_new: struct { allocator: Allocator, request: api.LaneNewRequest, result: api.Error!api.LaneAnswer = undefined },
         lane_ls: struct { allocator: Allocator, result: api.Error!api.LaneList = undefined },
         lane_stop: struct { allocator: Allocator, name: []const u8, result: api.Error!api.LaneAnswer = undefined },
@@ -591,6 +595,10 @@ pub const Mailbox = struct {
             .set_timeline => |*call| call.result = self.direct.setTimeline(call.allocator, call.request),
             .timeline_strip => |*call| call.result = self.direct.timelineStrip(call.allocator, call.request),
             .play_timeline => |*call| call.result = self.direct.playTimeline(call.allocator, call.request),
+            .effects => |*call| call.result = self.direct.effects(call.allocator, call.request),
+            .make_effect => |*call| call.result = self.direct.makeEffect(call.allocator, call.request),
+            .effect_strip => |*call| call.result = self.direct.effectStrip(call.allocator, call.request),
+            .bake_effect => |*call| call.result = self.direct.bakeEffect(call.allocator, call.request),
             .lane_new => |*call| call.result = self.direct.laneNew(call.allocator, call.request),
             .lane_ls => |*call| call.result = self.direct.laneLs(call.allocator),
             .lane_stop => |*call| call.result = self.direct.laneStop(call.allocator, call.name),
@@ -829,6 +837,10 @@ pub const Mailbox = struct {
         .setTimeline = proxySetTimeline,
         .timelineStrip = proxyTimelineStrip,
         .playTimeline = proxyPlayTimeline,
+        .effects = proxyEffects,
+        .makeEffect = proxyMakeEffect,
+        .effectStrip = proxyEffectStrip,
+        .bakeEffect = proxyBakeEffect,
         .laneNew = proxyLaneNew,
         .laneLs = proxyLaneLs,
         .laneStop = proxyLaneStop,
@@ -1500,6 +1512,30 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .play_timeline = .{ .allocator = allocator, .request = play } } };
         from(ctx).submit(&request);
         return request.call.play_timeline.result;
+    }
+
+    fn proxyEffects(ctx: *anyopaque, allocator: Allocator, asked: api.EffectsRequest) api.Error!api.EffectsReport {
+        var request = Request{ .call = .{ .effects = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.effects.result;
+    }
+
+    fn proxyMakeEffect(ctx: *anyopaque, allocator: Allocator, asked: api.MakeEffectRequest) api.Error!api.MadeEffect {
+        var request = Request{ .call = .{ .make_effect = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.make_effect.result;
+    }
+
+    fn proxyEffectStrip(ctx: *anyopaque, allocator: Allocator, asked: api.EffectStripRequest) api.Error!api.EffectStrip {
+        var request = Request{ .call = .{ .effect_strip = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.effect_strip.result;
+    }
+
+    fn proxyBakeEffect(ctx: *anyopaque, allocator: Allocator, asked: api.BakeEffectRequest) api.Error!api.BakedEffect {
+        var request = Request{ .call = .{ .bake_effect = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.bake_effect.result;
     }
 
     fn proxyLaneNew(ctx: *anyopaque, allocator: Allocator, lane: api.LaneNewRequest) api.Error!api.LaneAnswer {

@@ -72,6 +72,8 @@ pub fn targetKind(action: Action) TargetKind {
         .enter_context, .leave_context => .context,
         // A name of the project's own, typed like an event's.
         .cue, .start_quest => .event_name,
+        // An effect's name, typed: `explosion`.
+        .play_effect => .event_name,
     };
 }
 
@@ -86,6 +88,7 @@ pub fn targetLabel(action: Action) []const u8 {
     if (typesInField(action)) return "Field";
     if (action == .ask) return "Name";
     if (action == .start_quest) return "Quest";
+    if (action == .play_effect) return "Effect";
     return switch (targetKind(action)) {
         .entity => "Entity",
         .variable => "Variable",
@@ -122,6 +125,8 @@ pub fn valueKind(action: Action) ValueKind {
         .set_variable, .set_field, .show_text, .rumble, .pad_light, .host_game, .join_game, .type_text, .type_key, .ask => .text,
         // The player, 1 when empty.
         .enter_context, .leave_context => .number,
+        // The effect's settings: `size=2 color=#ff8800`.
+        .play_effect => .text,
         // The mode: empty or replace, additive, unload, swap.
         .load_scene => .text,
         // Whom it is about: empty (this entity) or other.
@@ -143,6 +148,7 @@ pub fn valueLabel(action: Action) []const u8 {
         .cue => "About",
         .type_key => "Key",
         .ask => "Question",
+        .play_effect => "Settings",
         else => "Value",
     };
 }
@@ -156,6 +162,7 @@ pub fn valuePlaceholder(action: Action) []const u8 {
         .enter_context, .leave_context => "(whose event it is)",
         .cue => "this entity (or other)",
         .type_key => "Backspace, Return, Clear, Done",
+        .play_effect => "size=2 color=#ff8800",
         else => "",
     };
 }
@@ -204,6 +211,7 @@ pub fn actionLabel(action: Action) []const u8 {
         .start_talk => "start talk",
         .stop_talk => "stop talk",
         .start_quest => "start quest",
+        .play_effect => "play effect",
     };
 }
 

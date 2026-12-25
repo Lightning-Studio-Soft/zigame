@@ -239,8 +239,9 @@ option off, or when somebody else plays. `zigame player <dir> ls`, the tool and 
   whole, so a screen that is full already grows less than one with room, or not at all. HUD labels and name
   tags grow by themselves, each as far as the window has room.
 - **`shake`** is the player's share of every camera shake, and **`flash`** of what blinks by itself: a body
-  that lights up when it is hit, the flash over the whole picture at a hard one, and a storm's lightning. At 0
-  the picture holds still and nothing blinks: a strike is a weak light that comes and goes slowly.
+  that lights up when it is hit, the flash over the whole picture at a hard one or from an effect and the
+  sudden light of that effect (docs/EFFECTS.md → "Shakes"), and a storm's lightning. At 0 the picture
+  holds still and nothing blinks: a strike is a weak light that comes and goes slowly.
 - **`game.speed`** makes the whole game slower, its clocks and its enemies too, so nothing in it changes
   but the time there is to act. Music and sounds keep their own speed. Never in a network match, where
   everybody has the same time.

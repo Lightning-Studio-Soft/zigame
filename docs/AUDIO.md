@@ -676,7 +676,7 @@ script** — the deliberate opposite of `zigame.physics.*`, which raises. A miss
 simulation means the game is broken and the script should say so loudly; a machine with
 no working sound device should still play the game.
 
-One-shots are capped at **64 concurrent** (past that the oldest is dropped) and
+One-shots are capped at **64 concurrent** (past that the oldest is dropped, one that loops never) and
 **1024** component-driven sounds per scene, so no script loop can exhaust memory.
 
 ⚠ **In a match, `zigame.audio.play` is heard on the machine that ran the line.** A rule that only
@@ -756,9 +756,10 @@ What a sound says, in words, for players who do not hear it: `subtitles.json` at
 ```
 
 **The words belong to the sound**, so they come up wherever it is played from: an `AudioSource`, a reaction
-row, a script, a cue, a level's `Music`. Nothing else has to know of them, and a project without the file has
-none. As everywhere, `voice/gate.wav` is `assets/voice/gate.wav`; of two names for one sound the first in
-the file counts.
+row, a script, a cue, an effect, a level's `Music`. Nothing else has to know of them, and a project without
+the file has none. As everywhere, `voice/gate.wav` is `assets/voice/gate.wav`; of two names for one sound the
+first in the file counts. A sound the engine makes for an effect goes by the name the effect gives it:
+`"made:explosion": "[an explosion]"` (docs/EFFECTS.md).
 
 - A sound is one line of words, or a `speaker` with a `text`, or several `lines` of a longer recording,
   each `at` so many seconds after it starts. In square brackets is what is heard and not said. `@key` is a

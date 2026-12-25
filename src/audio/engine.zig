@@ -113,7 +113,19 @@ pub const OneShotOptions = struct {
     min_distance: ?f32 = null,
     max_distance: ?f32 = null,
     rolloff: ?f32 = null,
+    /// How it falls off with distance when `position` is set; null is the
+    /// mixer's own way (inverse, which is never quite silent).
+    attenuation: ?components.AttenuationModel = null,
+    /// Goes round until `stopSound`.
+    looping: bool = false,
+    /// **No tick's own**: what is only seen and heard, an effect, keeps it and
+    /// lets it go. A rollback leaves it as it is, and it takes no number that a
+    /// script could be given: who is out of hearing plays none.
+    by_itself: bool = false,
 };
+
+/// The mark on the handle of a sound that goes on by itself.
+const own_bit: u32 = 0x4000_0000;
 
 // ─── Side tables ────────────────────────────────────────────────────────────
 
@@ -237,6 +249,7 @@ pub const OneShot = struct {
     /// Where it is in the world; null is flat in the mix.
     place: ?[3]f32 = null,
     paused: bool = false,
+    looping: bool = false,
     /// Where in its clip it was paused, in frames, and when, in the mixer's.
     paused_at: u64 = 0,
     paused_when: u64 = 0,
@@ -247,6 +260,11 @@ pub const OneShot = struct {
         if (self.quiet == quiet) return;
         self.quiet = quiet;
         nodes.setHeard(@ptrCast(self.sound), !quiet);
+    }
+
+    /// An effect's (`OneShotOptions.by_itself`), which no rollback touches.
+    pub fn goesByItself(self: *const OneShot) bool {
+        return self.id & own_bit != 0;
     }
 
     /// The world's numbers moved by `offset`.
@@ -442,8 +460,12 @@ pub const AudioEngine = struct {
     /// (`World.bornAfter`), dropped before the sweep reuses it.
     synced_revision: u64 = 0,
     one_shots: std.ArrayList(OneShot) = .empty,
+    /// The samples of sounds that are no files (`addMade`), by name.
+    made: std.StringHashMapUnmanaged([]f32) = .empty,
     /// Monotonic handle id returned by `playOneShot` (`0` means failed).
     next_handle: u32 = 1,
+    /// The next of a sound that goes on by itself (`OneShotOptions.by_itself`).
+    next_own: u32 = own_bit,
     /// What the ticks of a rollback match started, for the ones that run again.
     rerun: Rerun = .{},
     /// What such ticks let go of, until they can't be taken back.
@@ -620,6 +642,13 @@ pub const AudioEngine = struct {
         self.master_meter.destroy(allocator);
         ma.ma_engine_uninit(self.engine);
         allocator.destroy(self.engine);
+        // What the resource manager only borrowed.
+        var made = self.made.iterator();
+        while (made.next()) |entry| {
+            allocator.free(entry.key_ptr.*);
+            allocator.free(entry.value_ptr.*);
+        }
+        self.made.deinit(allocator);
         if (self.context) |ctx| releaseContext(allocator, ctx);
         allocator.free(self.project_dir);
         allocator.destroy(self);
@@ -1228,10 +1257,10 @@ pub const AudioEngine = struct {
         if (clip.len == 0 or self.hushed) return 0;
         self.reapOneShots();
         self.makeRoom();
-        if (self.rerun.claim(clip, self.next_handle)) |playing| return self.takeUp(playing, options);
+        if (!options.by_itself) if (self.rerun.claim(clip, self.next_handle)) |playing| return self.takeUp(playing, options);
         self.one_shots.ensureUnusedCapacity(self.allocator, 1) catch return 0;
 
-        const loaded = self.loadSound(clip, .decode, self.buses.indexOrDefault(options.bus), false, null) catch return 0;
+        const loaded = self.loadSound(clip, .decode, self.buses.indexOrDefault(options.bus), options.looping, null) catch return 0;
         const sound = loaded.sound;
         var shot = OneShot{
             .id = 0,
@@ -1240,6 +1269,7 @@ pub const AudioEngine = struct {
             .volume = options.volume,
             .pitch = options.pitch,
             .place = placeOf(options.position),
+            .looping = options.looping,
         };
         shot.tellVolume();
         shot.tellPitch();
@@ -1249,26 +1279,30 @@ pub const AudioEngine = struct {
             if (options.min_distance) |min_d| ma.ma_sound_set_min_distance(sound, min_d);
             if (options.max_distance) |max_d| ma.ma_sound_set_max_distance(sound, max_d);
             if (options.rolloff) |r| ma.ma_sound_set_rolloff(sound, r);
+            if (options.attenuation) |model| ma.ma_sound_set_attenuation_model(sound, attenuationModel(model));
         }
         if (ma.ma_sound_start(sound) != ma.MA_SUCCESS) {
             log.warn("could not start \"{s}\"", .{clip});
             self.releaseSound(sound, null, null);
             return 0;
         }
-        shot.id = self.takeHandle();
+        shot.id = if (options.by_itself) self.takeOwnHandle() else self.takeHandle();
         self.one_shots.appendAssumeCapacity(shot);
-        self.rerun.note(clip, shot.id);
+        if (!options.by_itself) self.rerun.note(clip, shot.id);
         return shot.id;
     }
 
     /// Steal the oldest rather than refuse: a game that fires more than 64 at
     /// once wants the newest ones, and memory must stay bounded. A sound that
-    /// waits for its tick to run again is not one of them yet.
+    /// waits for its tick to run again is not one of them yet, and one that goes
+    /// round is missed more than one about to end.
     fn makeRoom(self: *AudioEngine) void {
         var playing: usize = 0;
         for (self.one_shots.items) |item| playing += @intFromBool(item.id & rerun_mod.waiting_bit == 0);
         while (playing >= max_one_shots) : (playing -= 1) {
             const oldest = for (self.one_shots.items, 0..) |item, index| {
+                if (item.id & rerun_mod.waiting_bit == 0 and !item.looping) break index;
+            } else for (self.one_shots.items, 0..) |item, index| {
                 if (item.id & rerun_mod.waiting_bit == 0) break index;
             } else return;
             kept_mod.letGo(self, .{ .one_shot = self.one_shots.orderedRemove(oldest) });
@@ -1279,7 +1313,14 @@ pub const AudioEngine = struct {
         const handle = self.next_handle;
         self.next_handle +%= 1;
         // The top bit marks a sound a rollback has not asked for again.
-        if (self.next_handle & rerun_mod.waiting_bit != 0) self.next_handle = 1;
+        if (self.next_handle & (rerun_mod.waiting_bit | own_bit) != 0) self.next_handle = 1;
+        return handle;
+    }
+
+    fn takeOwnHandle(self: *AudioEngine) u32 {
+        const handle = self.next_own;
+        self.next_own += 1;
+        if (self.next_own & rerun_mod.waiting_bit != 0) self.next_own = own_bit;
         return handle;
     }
 
@@ -1291,6 +1332,7 @@ pub const AudioEngine = struct {
     pub fn shiftOrigin(self: *AudioEngine, offset: math.Vec) void {
         if (self.has_last_listener) {
             self.last_listener += offset;
+            self.listener_position += offset;
             const ears = self.last_listener;
             ma.ma_engine_listener_set_position(self.engine, 0, ears[0], ears[1], ears[2]);
         }
@@ -1333,7 +1375,7 @@ pub const AudioEngine = struct {
     fn noteDesk(self: *const AudioEngine, desk: *rerun_mod.Desk) void {
         desk.count = 0;
         for (self.one_shots.items) |item| {
-            if (item.id & rerun_mod.waiting_bit != 0 or desk.count == desk.sounds.len) continue;
+            if (item.id & rerun_mod.waiting_bit != 0 or item.goesByItself() or desk.count == desk.sounds.len) continue;
             desk.sounds[desk.count] = .{ .handle = item.id, .volume = item.volume, .pitch = item.pitch, .place = item.place, .paused = item.paused, .paused_at = item.paused_at };
             desk.count += 1;
         }
@@ -1352,6 +1394,7 @@ pub const AudioEngine = struct {
         kept_mod.goBack(self, tick);
         const desk = self.rerun.desk(tick);
         for (self.one_shots.items) |*item| {
+            if (item.goesByItself()) continue;
             if (item.id >= first) item.id |= rerun_mod.waiting_bit;
             const setting = desk.find(item.id) orelse continue;
             item.volume = setting.volume;
@@ -1433,6 +1476,36 @@ pub const AudioEngine = struct {
     /// How long the mixer has mixed, in its frames.
     fn mixedFrames(self: *const AudioEngine) u64 {
         return ma.ma_engine_get_time_in_pcm_frames(self.engine);
+    }
+
+    /// **A sound that is no file**: `samples` (mono, `rate` a second) play as
+    /// `clip` from now on, through every door a file's name plays through.
+    /// They are copied and kept as long as the mixer. False when memory is
+    /// out or miniaudio will not have them.
+    pub fn addMade(self: *AudioEngine, clip: []const u8, samples: []const f32, rate: u32) bool {
+        if (self.made.contains(clip)) return true;
+        if (samples.len == 0) return false;
+        const path = self.resolveZ(clip) catch return false;
+        defer self.allocator.free(path);
+        const manager = ma.ma_engine_get_resource_manager(self.engine) orelse return false;
+        const kept = self.allocator.dupe(f32, samples) catch return false;
+        const name = self.allocator.dupe(u8, clip) catch {
+            self.allocator.free(kept);
+            return false;
+        };
+        const placed = self.made.put(self.allocator, name, kept);
+        if (placed) {
+            if (ma.ma_resource_manager_register_decoded_data(manager, path.ptr, kept.ptr, kept.len, ma.ma_format_f32, 1, rate) == ma.MA_SUCCESS) return true;
+            _ = self.made.remove(name);
+        } else |_| {}
+        self.allocator.free(name);
+        self.allocator.free(kept);
+        return false;
+    }
+
+    /// Whether `addMade` has given `clip` its samples.
+    pub fn hasMade(self: *const AudioEngine, clip: []const u8) bool {
+        return self.made.contains(clip);
     }
 
     fn findOneShot(self: *AudioEngine, handle: u32) ?usize {

@@ -40,6 +40,8 @@ const render_check = @import("render_check.zig");
 const skin_check = @import("skin_check.zig");
 const layer_check = @import("layer_check.zig");
 const states_check = @import("states_check.zig");
+const effects_check = @import("effects_check.zig");
+const effects_mod = @import("../effects/effects.zig");
 const cue_check = @import("cue_check.zig");
 const net_check = @import("net_check.zig");
 const cue_file = @import("../cues/cue_file.zig");
@@ -54,6 +56,7 @@ const scene_set = @import("../scene/scene_set.zig");
 const prompts = @import("prompts.zig");
 const button_prompt = @import("../ui/button_prompt.zig");
 const templates = @import("templates.zig");
+const Nearest = @import("../util/nearest_name.zig").Nearest;
 const texture_check = @import("texture_check.zig");
 
 pub const Project = project_mod.Project;
@@ -99,8 +102,16 @@ const Collector = struct {
     /// `input` itself: what `{action:jump}` in a text names. Null when
     /// `project.json` does not read.
     map: ?action_map.ActionMap = null,
+    /// The project's effects, read as something asks for one: for the settings
+    /// a component or a row gives.
+    effects: ?effects_mod.library.Library = null,
     /// What a networked game forgot, over all its scenes, prefabs and scripts.
     net: ?*net_check.Check = null,
+
+    pub fn effectLibrary(self: *Collector, project: *const Project) *effects_mod.library.Library {
+        if (self.effects == null) self.effects = .init(self.allocator, project.root);
+        return &self.effects.?;
+    }
 
     /// Whether `rel` is loaded under another scene somewhere.
     pub fn isLevel(self: *const Collector, rel: []const u8) bool {
@@ -189,6 +200,7 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
     defer collector.textures.deinit();
     errdefer collector.abandon();
     defer if (collector.map) |*map| map.deinit();
+    defer if (collector.effects) |*known| known.deinit();
 
     collector.layers = readLayers(allocator, project);
     try checkManifest(&collector, project);
@@ -242,6 +254,7 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
     collector.stories = null;
     try stories.checkUnused(&collector);
     try checkPrefabs(allocator, &collector, project, registry);
+    try effects_check.checkFiles(allocator, &collector, project, null);
     try net.finish(&collector);
     collector.net = null;
     // What the pictures all of them wear cost (docs/ASSETS.md → "Pictures that cost more than they show").
@@ -251,6 +264,18 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
     try @import("old_ways.zig").checkProject(allocator, &collector, project, registry);
     try @import("newer_file.zig").checkProject(allocator, &collector, project);
 
+    return collector.finish();
+}
+
+/// What `validateProject` says of the files under `effects/`, or of `only` the
+/// effect of that name: what `zigame effect <project> check` says, so the two
+/// never differ. Caller frees with `freeDiagnostics`.
+pub fn validateEffects(allocator: std.mem.Allocator, project: *const Project, only: ?[]const u8) error{OutOfMemory}![]Diagnostic {
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator) };
+    defer collector.looked_into.deinit();
+    defer collector.textures.deinit();
+    errdefer collector.abandon();
+    try effects_check.checkFiles(allocator, &collector, project, only);
     return collector.finish();
 }
 
@@ -872,6 +897,7 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try layer_check.check(allocator, collector, project, &world, rel);
     // Animation state machines: the file, its names, the clips and layers (docs/RENDERING.md).
     try states_check.check(allocator, collector, project, &world, rel);
+    try effects_check.check(allocator, collector, project, &world, rel);
     // Limb IK: the bones its limbs, fingers, body and look name (docs/RENDERING.md).
     try limb_check.check(allocator, collector, project, &world, rel);
     // Navigation: agents, areas, links and the level's own rules (docs/NAVIGATION.md).
@@ -970,8 +996,8 @@ fn checkPrefabs(allocator: std.mem.Allocator, collector: *Collector, project: *c
             var label_buffer: [96]u8 = undefined;
             var all = RowsOf{ .world = &base.world, .registry = registry, .entity = entity };
             while (all.next()) |found| {
-                if (found.row.do != .cue) continue;
-                try checkReactionRow(collector, project, registry, &base.world, rel, entityLabel(&base.world, entity, &label_buffer), found.component, found.index, &found.row, null, null);
+                if (found.row.do != .cue and found.row.do != .play_effect) continue;
+                try checkReactionRow(collector, project, registry, &base.world, entity, rel, entityLabel(&base.world, entity, &label_buffer), found.component, found.index, &found.row, null, null);
             }
         }
         if (collector.net) |net| try net.prefabFile(collector, &base.world, rel);
@@ -1074,7 +1100,7 @@ fn checkBehaviours(collector: *Collector, project: *const Project, registry: *co
             };
         }
         var all = RowsOf{ .world = world, .registry = registry, .entity = entity };
-        while (all.next()) |found| try checkReactionRow(collector, project, registry, world, rel, label, found.component, found.index, &found.row, variables, level_list);
+        while (all.next()) |found| try checkReactionRow(collector, project, registry, world, entity, rel, label, found.component, found.index, &found.row, variables, level_list);
     }
 }
 
@@ -1178,6 +1204,7 @@ fn checkReactionRow(
     project: *const Project,
     registry: *const ComponentRegistry,
     world: *const World,
+    entity: world_mod.Entity,
     rel: []const u8,
     label: []const u8,
     component: []const u8,
@@ -1195,6 +1222,8 @@ fn checkReactionRow(
         .levels = level_list,
         .contexts = &collector.contexts,
         .rumbles = if (collector.map) |*map| &map.pads.rumbles else null,
+        .entity = entity,
+        .effects = if (row.do == .play_effect) collector.effectLibrary(project) else null,
     }, row, &found);
     for (found[0..count]) |problem| {
         var buffer: [max_problem_bytes]u8 = undefined;
@@ -1298,6 +1327,21 @@ pub const RowProblem = struct {
         only_on_screen,
         /// An `ask` with no question.
         asks_nothing,
+        /// A `play_effect` target neither the project nor the ready set has.
+        missing_effect,
+        /// A `play_effect` value that is not `name=value` words.
+        bad_effect_settings,
+        /// A setting the effect's file does not have; `owner` is the effect and
+        /// `reason` the nearest it has, or empty.
+        unknown_effect_setting,
+        /// A number for a colour or a colour for a number; `owner` is the
+        /// effect and `reason` what it takes.
+        other_effect_setting,
+        /// `play_effect` without a name, on an entity without an `Effect`.
+        no_own_effect,
+        /// Settings of a `play_effect` without a name: the entity's `Effect`
+        /// has its own, and nothing reads these.
+        unread_effect_settings,
     };
 
     pub fn write(self: RowProblem, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -1334,6 +1378,15 @@ pub const RowProblem = struct {
             .bad_cue_about => try writer.print("plays a cue about \"{s}\": empty is this entity, other whoever the event is about besides", .{self.subject}),
             .only_on_screen => try writer.writeAll("types into a text field, which only a row on a screen can"),
             .asks_nothing => try writer.writeAll("asks nothing: the question goes in its value (\"Destroy {item.name}?\")"),
+            .missing_effect => try writer.print("plays the effect \"{s}\", and there is no effects/{s}.effect.json and no ready effect of that name", .{ self.subject, self.subject }),
+            .bad_effect_settings => try writer.print("plays an effect with \"{s}\", which is not settings: write name=value with spaces between, as in size=2 color=#ff8800", .{self.subject}),
+            .unknown_effect_setting => {
+                try writer.print("gives \"{s}\", and the effect {s} has no such setting", .{ self.subject, self.owner });
+                if (self.reason.len > 0) try writer.print("; did you mean \"{s}\"?", .{self.reason});
+            },
+            .other_effect_setting => try writer.print("gives \"{s}\" to the effect {s} as the other kind: it is {s}", .{ self.subject, self.owner, self.reason }),
+            .no_own_effect => try writer.writeAll("plays the entity's own effect, and it has none: name one, or give the entity an Effect"),
+            .unread_effect_settings => try writer.print("plays the entity's own effect, which has its settings in its Effect: \"{s}\" is not read", .{self.subject}),
         }
     }
 };
@@ -1354,6 +1407,12 @@ pub const RowContext = struct {
     /// The project's rumble patterns, for a `rumble` row's value; null judges
     /// no pattern's name.
     rumbles: ?*const rumble_patterns.Table = null,
+    /// Whose row it is, for one that plays the entity's own effect; null
+    /// judges no such row.
+    entity: ?world_mod.Entity = null,
+    /// The project's effects, for the settings a `play_effect` row gives; null
+    /// judges no setting's name.
+    effects: ?*effects_mod.library.Library = null,
 };
 
 const no_pattern = "no pattern has this name: " ++ rumble_patterns.ready_names ++ ", or one of input.rumbles";
@@ -1589,6 +1648,7 @@ pub fn diagnoseReactionRow(
                 count += 1;
             }
         },
+        .play_effect => return diagnoseEffectRow(ctx, row, out),
         .save_game, .load_game => {
             // An empty slot is `quick`, which is a real answer; a slot that is
             // a path is not, and would be refused at run time with nothing on
@@ -1598,6 +1658,57 @@ pub fn diagnoseReactionRow(
                 count += 1;
             }
         },
+    }
+    return count;
+}
+
+/// A `play_effect` row: its effect is there, and has the settings it is given.
+/// Without a name it is the entity's own `Effect`, which may still be put on
+/// while the game runs: a warning, as an effect that plays without one of its
+/// settings is.
+fn diagnoseEffectRow(ctx: RowContext, row: *const components.Reaction, out: *[max_row_problems]RowProblem) usize {
+    const name = row.getTarget();
+    const written = std.mem.trim(u8, row.getValue(), " \t\r\n");
+    var count: usize = 0;
+    if (name.len == 0) {
+        if (ctx.entity) |entity| if (ctx.world.getComponent(entity, components.Effect) == null) {
+            out[count] = .{ .severity = .warn, .kind = .no_own_effect, .action = row.do };
+            count += 1;
+        };
+        if (written.len > 0) {
+            out[count] = .{ .severity = .warn, .kind = .unread_effect_settings, .action = row.do, .subject = written };
+            count += 1;
+        }
+        return count;
+    }
+    if (ctx.project) |project| if (!effects_check.exists(project, name)) {
+        out[count] = .{ .severity = .err, .kind = .missing_effect, .action = row.do, .subject = name };
+        count += 1;
+    };
+    // As many as `effect_ops.playReaction` takes.
+    var named: [effects_mod.definition.max_settings + 4]effects_mod.settings.Named = undefined;
+    var why: effects_mod.format.Diag = .{};
+    const given = effects_mod.settings.parseText(written, &named, &why) catch {
+        out[count] = .{ .severity = .err, .kind = .bad_effect_settings, .action = row.do, .subject = written };
+        return count + 1;
+    };
+    // A file that does not read has said so for itself.
+    const entry = (ctx.effects orelse return count).getQuietly(name) orelse return count;
+    // Without what every effect has: its size, its speed and its dice.
+    var start: effects_mod.Start = .{ .name = name };
+    for (start.take(given)) |*one| {
+        if (count == out.len) break;
+        const index = effects_mod.settings.indexOf(entry.definition, one.name) orelse {
+            var nearest = Nearest.init(one.name);
+            for (entry.definition.settings) |*setting| nearest.consider(setting.name.slice());
+            out[count] = .{ .severity = .warn, .kind = .unknown_effect_setting, .action = row.do, .subject = one.name, .owner = name, .reason = nearest.best orelse "" };
+            count += 1;
+            continue;
+        };
+        const is_color = entry.definition.settings[index].color != null;
+        if (is_color == (one.value == .color)) continue;
+        out[count] = .{ .severity = .warn, .kind = .other_effect_setting, .action = row.do, .subject = one.name, .owner = name, .reason = if (is_color) "a colour" else "a number" };
+        count += 1;
     }
     return count;
 }

@@ -146,6 +146,7 @@ Each one cost a bug; the doc in brackets has the story and the detail.
 | Physics: Jolt and Box2D, `CharacterBody`, moving platforms, queries, joints, the physics kit | docs/PHYSICS.md | `src/physics/` |
 | Audio: devices, buses, spatial sound; sounds and music the engine makes | docs/AUDIO.md | `src/audio/`, `src/sound_design/` |
 | Rendering: materials, shadows, environment, post, toon shading and art styles, culling, animation, particles, smooth motion, the swapchain, capture | docs/RENDERING.md | `src/gpu/`, `src/environment/`, `src/animation/`, `src/particles/`, `src/shaders/` |
+| Effects: an effect file, its parts, playing one, budgets, smoke and fire | docs/EFFECTS.md | `src/effects/`, `src/gpu/effects_*.zig` |
 | The HUD's `Label` overlay | docs/HUD.md | `src/gpu/hud.zig` |
 | A game's screens and widgets, the theme, strings, a finished game's menus | docs/UI.md | `src/ui/`, `src/gpu/hud_dvui.zig` |
 | The player's own controls and options, button prompts, controllers, accessibility | docs/CONTROLS.md | `src/runtime/player_*.zig`, `src/runtime/control_rows.zig`, `src/ops/player_ops.zig` |

@@ -57,3 +57,57 @@ test "states machine: a machine written out reads back the same" {
     try machine_mod.parse(testing.allocator, text, &again, &diag);
     try testing.expectEqualSlices(u8, std.mem.asBytes(&machine), std.mem.asBytes(&again));
 }
+
+/// A machine of one state whose first event is called `name`. Caller frees.
+fn withEvent(name: []const u8) ![]u8 {
+    return std.fmt.allocPrint(testing.allocator,
+        \\{{"states": [{{"name": "Idle", "clip": "Stand"}}], "events": [{{"state": "Idle", "time": 0.25, "name": "{s}"}}, {{"state": "Idle", "time": 0.5, "name": "step"}}]}}
+    , .{name});
+}
+
+test "states machine: an event's name has room for an effect and the bone it moves with" {
+    const letters: [95]u8 = @splat('m');
+    for ([_][]const u8{ "hit", "effect:magic/slash@mixamorig:RightHand", &letters }) |name| {
+        const text = try withEvent(name);
+        defer testing.allocator.free(text);
+        var machine: machine_mod.Machine = .{};
+        var diag: machine_mod.Diag = .{};
+        try machine_mod.parse(testing.allocator, text, &machine, &diag);
+        try testing.expectEqual(@as(usize, 2), machine.eventList().len);
+        try testing.expectEqualStrings(name, machine.eventList()[0].getName());
+        try testing.expectEqual(@as(usize, 0), diag.left_out.count);
+    }
+}
+
+test "states machine: an event with too long a name is left out by its number, and the rest is read" {
+    const letters: [120]u8 = @splat('m');
+    for ([_]usize{ 96, 120 }, [_][]const u8{ "", "..." }) |count, more| {
+        const text = try withEvent(letters[0..count]);
+        defer testing.allocator.free(text);
+        var machine: machine_mod.Machine = .{};
+        var diag: machine_mod.Diag = .{};
+        try machine_mod.parse(testing.allocator, text, &machine, &diag);
+        try testing.expectEqualStrings("Idle", machine.firstStateOf("").?.getName());
+        try testing.expectEqual(@as(usize, 1), machine.eventList().len);
+        try testing.expectEqualStrings("step", machine.eventList()[0].getName());
+        const wanted = try std.fmt.allocPrint(testing.allocator, "event 1 (\"{s}{s}\") is left out: its name is {d} letters long, and the most is 95", .{ letters[0..96], more, count });
+        defer testing.allocator.free(wanted);
+        try testing.expectFmt(wanted, "{f}", .{&diag.left_out});
+        // The next machine that reads through it starts from nothing.
+        try machine_mod.parse(testing.allocator, hero_json, &machine, &diag);
+        try testing.expectEqual(@as(usize, 0), diag.left_out.count);
+        try testing.expectEqual(@as(usize, 3), machine.eventList().len);
+    }
+}
+
+test "states machine: what is said of a name that is left out never ends in half a letter" {
+    // One byte, then letters of two each: the 96th byte is the first half of one.
+    const text = try withEvent("m" ++ "é" ++ "éééééééééé" ++ "éééééééééé" ++ "éééééééééé" ++ "éééééééééé" ++ "éééééééééé" ++ "éééééééééé");
+    defer testing.allocator.free(text);
+    var machine: machine_mod.Machine = .{};
+    var diag: machine_mod.Diag = .{};
+    try machine_mod.parse(testing.allocator, text, &machine, &diag);
+    try testing.expectEqual(@as(usize, 1), diag.left_out.count);
+    try testing.expectEqual(@as(usize, 95), diag.left_out.begins_len);
+    try testing.expect(std.unicode.utf8ValidateSlice(diag.left_out.begins[0..diag.left_out.begins_len]));
+}

@@ -1,0 +1,119 @@
+{
+  "about": "Healing: a ring of light opens at the feet, and soft lights and small crosses rise round the body.",
+  "length": 1.5,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the light.",
+      "color": "#46ff7a",
+      "drives": ["ring.color", "circle.color", "veil.color", "motes.color", "crosses.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How much of it there is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["motes.rate", "crosses.rate", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "circle",
+      "burst": 1,
+      "life": 1.7,
+      "offset": [0, 0.04, 0],
+      "space": "effect",
+      "facing": "up",
+      "size": 2.6,
+      "size_over_life": [0.4, 1, 1, 1],
+      "color": ["#46ff7a00", "#46ff7a70", "#46ff7a50", "#46ff7a00"],
+      "glow": 1.6,
+      "blend": "additive"
+    },
+    {
+      "name": "ring",
+      "burst": 1,
+      "burst_every": 0.5,
+      "life": 0.9,
+      "offset": [0, 0.05, 0],
+      "space": "effect",
+      "sprite": "ring",
+      "facing": "up",
+      "size": 2.4,
+      "size_over_life": [0.2, 0.8, 1],
+      "color": ["#b0ffc6", "#46ff7a80", "#46ff7a00"],
+      "glow": 3,
+      "blend": "additive"
+    },
+    {
+      "name": "veil",
+      "lasts": 1.2,
+      "rate": 44,
+      "life": [0.6, 1],
+      "offset": [0, 0.6, 0],
+      "shape": { "kind": "ring", "radius": 0.66 },
+      "speed": [0.6, 1.2],
+      "space": "effect",
+      "size": [0.7, 1.2],
+      "size_over_life": [0.5, 1, 1.4],
+      "aspect": 0.07,
+      "color": ["#46ff7a00", "#8cffaa70", "#46ff7a00"],
+      "glow": 2,
+      "blend": "additive"
+    },
+    {
+      "name": "motes",
+      "lasts": 1.3,
+      "rate": 46,
+      "life": [0.9, 1.5],
+      "shape": { "kind": "disc", "radius": 0.8 },
+      "speed": [1.2, 2.6],
+      "space": "effect",
+      "drag": 0.4,
+      "forces": [
+        { "kind": "vortex", "strength": 1.5, "grip": 3 }
+      ],
+      "sprite": "glow",
+      "size": [0.035, 0.08],
+      "size_over_life": [0, 1, 0.8, 0],
+      "color": ["#c8ffd6", "#46ff7a"],
+      "glow": 5,
+      "blend": "additive"
+    },
+    {
+      "name": "crosses",
+      "lasts": 1.2,
+      "rate": 9,
+      "life": [1, 1.4],
+      "offset": [0, 0.4, 0],
+      "shape": { "kind": "disc", "radius": 0.65 },
+      "speed": [0.6, 1.1],
+      "space": "effect",
+      "sprite": "star",
+      "size": [0.16, 0.26],
+      "size_over_life": [0, 1, 1, 0],
+      "color": ["#d8ffe2", "#6aff94"],
+      "glow": 4,
+      "blend": "additive"
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 1.8,
+      "offset": [0, 0.9, 0],
+      "color": "#6aff94",
+      "strength_over_time": [0, 1, 0.8, 0],
+      "range": 5
+    }
+  ],
+  "sounds": [
+    {
+      "name": "chime",
+      "clip": "made:powerup",
+      "volume": 0.5,
+      "pitch": [0.95, 1.05],
+      "reach": 25
+    }
+  ]
+}

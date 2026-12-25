@@ -1,0 +1,46 @@
+{
+  "about": "A column of smoke that billows up, spreads and thins.",
+  "length": 5,
+  "loop": true,
+  "warm": 5,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The smoke's own colour: near white is steam, near black is oil burning.",
+      "color": "#c4c0b8",
+      "drives": ["smoke.color"]
+    },
+    {
+      "name": "density",
+      "about": "How thick it is.",
+      "number": 1,
+      "most": 4,
+      "drives": ["smoke.rate"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "smoke",
+      "rate": 8,
+      "life": [3.8, 5.2],
+      "shape": { "kind": "disc", "radius": 0.22 },
+      "speed": [1.1, 1.6],
+      "spread": 7,
+      "drag": 0.12,
+      "drift": 0.35,
+      "forces": [
+        { "strength": 0.7, "scale": 1.1, "speed": 0.3 },
+        { "kind": "wind", "grip": 1.2, "to": [0.35, 1.2, 0] }
+      ],
+      "sprite": "smoke",
+      "size": [1.4, 2],
+      "size_over_life": [0.4, 1, 1.9],
+      "turn": [0, 360],
+      "spin": [-12, 12],
+      "color": ["#c4c0b800", "#c4c0b8", "#c4c0b8", "#c4c0b8e0"],
+      "vary": 0.12,
+      "lit": 1,
+      "soft": 0.4
+    }
+  ]
+}

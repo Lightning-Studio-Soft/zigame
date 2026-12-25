@@ -1,0 +1,96 @@
+{
+  "about": "A blow that lands: a bright star, a quick ring and a few streaks. It fits any surface.",
+  "length": 0.15,
+  "settings": [
+    {
+      "name": "color",
+      "about": "The colour of the flash.",
+      "color": "#ffd060",
+      "drives": ["flash.color", "ring.color", "streaks.color", "light.color"]
+    },
+    {
+      "name": "strength",
+      "about": "How hard it hits.",
+      "number": 1,
+      "most": 4,
+      "drives": ["streaks.burst", "light.strength"]
+    }
+  ],
+  "emitters": [
+    {
+      "name": "ring",
+      "burst": 1,
+      "life": 0.22,
+      "sprite": "ring",
+      "size": 1.5,
+      "size_over_life": [0.2, 0.85, 1],
+      "color": ["#fff0c0c0", "#ffd06000"],
+      "glow": 2.4,
+      "blend": "additive"
+    },
+    {
+      "name": "flash",
+      "burst": 1,
+      "life": 0.13,
+      "sprite": "flare",
+      "size": [1.3, 1.7],
+      "size_over_life": [1, 0.6],
+      "turn": [0, 360],
+      "color": ["#ffffff", "#ffd060"],
+      "glow": 8,
+      "blend": "additive",
+      "nearer": 0.3
+    },
+    {
+      "name": "streaks",
+      "burst": [12, 16],
+      "life": [0.15, 0.35],
+      "shape": { "kind": "sphere", "radius": 0.05 },
+      "speed": [4, 9],
+      "outward": 1,
+      "drag": 5,
+      "sprite": "spark",
+      "size": [0.04, 0.07],
+      "size_over_life": [1, 0.6, 0],
+      "stretch": 0.06,
+      "color": ["#ffffff", "#ffd060", "#ffa03000"],
+      "glow": 7,
+      "blend": "additive"
+    },
+    {
+      "name": "puff",
+      "burst": 4,
+      "life": [0.35, 0.6],
+      "shape": { "kind": "sphere", "radius": 0.1 },
+      "speed": [0.5, 1.4],
+      "outward": 1,
+      "drag": 3,
+      "sprite": "smoke",
+      "size": [0.4, 0.7],
+      "size_over_life": [0.6, 1.3],
+      "turn": [0, 360],
+      "color": ["#c8c0b080", "#c8c0b000"],
+      "lit": 1,
+      "soft": 0.2
+    }
+  ],
+  "lights": [
+    {
+      "name": "light",
+      "lasts": 0.16,
+      "color": "#ffd880",
+      "strength": 8,
+      "strength_over_time": [1, 0],
+      "range": 4
+    }
+  ],
+  "sounds": [
+    {
+      "name": "thud",
+      "clip": "made:hit",
+      "volume": 0.7,
+      "pitch": [0.92, 1.1],
+      "reach": 30
+    }
+  ]
+}

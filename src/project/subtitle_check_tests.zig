@@ -55,3 +55,11 @@ test "subtitle_check: a comma too many is named with its line, a line that says 
             "warn: \"assets/later.wav\" has words, and the project has no such sound\n",
     );
 }
+
+test "subtitle_check: a sound the engine makes for effects may have words" {
+    try expectSaid("{ \"sounds\": { \"made:explosion\": \"[an explosion]\" } }", "");
+    try expectSaid(
+        "{ \"sounds\": { \"made:explosiom\": \"[an explosion]\" } }",
+        "warn: \"assets/made:explosiom\" has words, and the project has no such sound\n",
+    );
+}

@@ -15,6 +15,7 @@ const gameflow_ops = @import("gameflow_ops.zig");
 const window_ops = @import("window_ops.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const effect_ops = @import("effect_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const physics_ops = @import("physics_ops.zig");
@@ -473,6 +474,7 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
         resetHarness(self);
         crowd_ops.sync(self);
         cloth_ops.syncStopped(self);
+        effect_ops.syncStopped(self, false);
     }
     if (self.play_start_override) |old| self.allocator.free(old);
     self.play_start_override = world_json;

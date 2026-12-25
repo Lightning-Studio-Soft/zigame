@@ -65,3 +65,14 @@ pub fn isReserved(candidate: []const u8) bool {
     }
     return false;
 }
+
+/// The folder or the file of `path` that Windows makes no file of, or null.
+/// (`con.effect.json` is `con` to it: it reads no further than the first dot.)
+pub fn reservedIn(path: []const u8) ?[]const u8 {
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        const before_dot = part[0 .. std.mem.findScalar(u8, part, '.') orelse part.len];
+        if (isReserved(before_dot)) return before_dot;
+    }
+    return null;
+}
