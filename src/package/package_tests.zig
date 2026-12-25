@@ -297,6 +297,59 @@ test "a bundle leaves the art's .blend sources and any signing certificate behin
     try expect(has(result.root, &.{ "game", "art", "hero.blends" }));
 }
 
+test "a bundle leaves every .env and the agent CLIs' folders behind: a key may stand there" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Keyed");
+    defer allocator.free(project_dir);
+    const stays = [_][]const u8{ ".env", ".env.local", ".ENV", ".Env.production", ".env.blender" };
+    const goes = [_][]const u8{ ".env.example", ".env.sample", ".environment", "level.env" };
+    for (stays ++ goes) |name| {
+        // On a file system that takes `.env` and `.ENV` for one, both stay all the same.
+        try writeInto(project_dir, &.{name}, "KEY=dummy");
+        try writeInto(project_dir, &.{ "data", "deep", name }, "KEY=dummy");
+    }
+    const folders = [_][]const u8{ ".claude", ".codex", ".gemini", ".agents", ".agent", "_agents", "_agent", ".antigravity" };
+    for (folders) |folder| {
+        try writeInto(project_dir, &.{ folder, "config.toml" }, "dummy");
+        try writeInto(project_dir, &.{ "data", folder, "note.txt" }, "the game's own, below the top");
+    }
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var report = bundle.Report{};
+    defer report.deinit(allocator);
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, &report);
+    defer result.deinit();
+    for (stays) |name| {
+        try expect(!has(result.root, &.{ "game", name }));
+        try expect(!has(result.root, &.{ "game", "data", "deep", name }));
+    }
+    for (goes) |name| {
+        try expect(has(result.root, &.{ "game", name }));
+        try expect(has(result.root, &.{ "game", "data", "deep", name }));
+    }
+    for (folders) |folder| {
+        try expect(!has(result.root, &.{ "game", folder }));
+        try expect(has(result.root, &.{ "game", "data", folder, "note.txt" }));
+    }
+}
+
+test "a build says so of what it leaves behind and the game may need: a .env, and a folder of its own called _agents" {
+    for ([_][]const u8{ ".env", ".env.local" }) |name| {
+        try expect(bundle.whyLeftBehind(name, 0) != null);
+        try expect(bundle.whyLeftBehind(name, 3) != null);
+    }
+    for ([_][]const u8{ "_agents", "_agent" }) |name| {
+        try expect(bundle.isSkipped(name, 0) and bundle.whyLeftBehind(name, 0) != null);
+        // Below the top it goes along, and there is nothing to say.
+        try expect(!bundle.isSkipped(name, 1) and bundle.whyLeftBehind(name, 1) == null);
+    }
+    // Nobody's game is in these, and most projects have one.
+    for ([_][]const u8{ ".git", ".zigame", "dist", ".claude", ".codex", "AGENTS.md", "hero.blend" }) |name| {
+        try expect(bundle.isSkipped(name, 0) and bundle.whyLeftBehind(name, 0) == null);
+    }
+}
+
 test "a bundle carries CREDITS.md beside its executable, written from credits.json" {
     // docs/ASSETS.md -> "Credits and licences": a CC-BY asset's attribution
     // must reach whoever plays the game, not stay in the workshop.

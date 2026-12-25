@@ -319,7 +319,8 @@ The whole project folder is copied into `game/`, minus the workshop:
 | `.zigame/` (any depth) | engine cache, exported schema, screenshots, agent session. The build then makes the game one of its own with nothing but `cooked/` in it: the detail levels of its models and its material pictures compressed for the graphics card (docs/ASSETS.md → "Compressed textures"), so it never makes them on a player's machine. The size they add is printed; a browser build has none |
 | `.git/` (any depth) | version control |
 | `dist/` (top level) | previous bundles, including the one being written |
-| `.claude/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions; a shipped game has no agent |
+| `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.antigravity/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions and settings, which can hold a server's key; a shipped game has no agent. A game's own folder called `_agents/` or `_agent/` stays behind as well, and the build says so: give it another name |
+| `.env`, `.env.local` and their like (any depth), but not `.env.example`, `.sample`, `.template`, `.dist` and `.defaults` | many tools keep their keys there. A game that reads a `.env` does not find it in its build: give that file another name |
 | `.github/` (top level) | the publish workflow |
 | `.blend` and Blender's `.blend1` backups (any depth) | the art's sources; the game loads the `.glb` made from each, and the engine cannot read a `.blend` |
 | `.pfx`, `.p12` (any depth) | a signing certificate holds a private key |

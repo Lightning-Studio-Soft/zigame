@@ -21,6 +21,16 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-25
+
+### Security
+
+- **Keys stay out of your game:** a build took a `.env` in the project's folder along, and the folders of the coding agents at its top: `.codex/`, `.gemini/`, `.agents/`, `.agent/`, `_agents/`, `_agent/` and `.antigravity/`. Whoever has the game could read what stands in them. They stay behind now, in the folder, the one file and the browser's `game.tar` alike (`.env.example` and its like still go along).
+- **If you handed out a game built with 1.0.0 to 1.0.2** and its project held one of these: replace the keys in it, build again and take every old download down, an update's file too.
+- **If your game itself needs a `.env`, or a folder of its own called `_agents/` or `_agent/`**, give it another name; the build names each that it left out.
+- **If GitHub builds your game** (`.github/workflows/zigame-publish.yml`), it goes on with the zigame that wrote that file, and takes along what is committed: take these files out of the repository.
+- **If you build into a folder inside the project** other than `dist/` (`--out`), delete the old builds there first: the next build takes them along.
+
 ## [1.0.2] - 2026-12-23
 
 ### Fixed
@@ -221,7 +231,8 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0
