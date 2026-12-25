@@ -3343,8 +3343,11 @@ than the two minutes goes in only when its tests are short (15 seconds on averag
 the change's own family or imports a changed file. What was left out is the night's: the `changes`
 job's log names the files the plan had no time for, and the job's last step the files whose tests did
 not start.
-`tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). To see what a change
-would run:
+`tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). For any change under `src/`
+it adds the tests that hold a budget or a whole list over one of the engine's tables (recipes, features,
+components, tools, commands: `tools/ci/plan.sh --tables`), because a row added anywhere can break one of
+them. A new test of that kind goes in that list, in a file that takes a second or two. To see what a
+change would run by its imports alone:
 
 ```bash
 tools/graph plan --tier all --shards 1 --procs 4 --budget 120 \
