@@ -44,6 +44,7 @@ const api_authoring = @import("api/authoring.zig");
 const api_skeleton_body = @import("api/skeleton_body.zig");
 const api_ragdolls = @import("api/ragdolls.zig");
 const api_posed_bones = @import("api/posed_bones.zig");
+const api_worn_shapes = @import("api/worn_shapes.zig");
 const api_borrowed_clips = @import("api/borrowed_clips.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
@@ -409,6 +410,11 @@ pub const PoseBonesReport = api_posed_bones.PoseBonesReport;
 pub const TurnedBone = api_posed_bones.TurnedBone;
 pub const StandingBone = api_posed_bones.StandingBone;
 pub const LimbTo = api_posed_bones.LimbTo;
+
+// `blend_shapes` (docs/RENDERING.md → "Animation" → "Morph targets").
+pub const BlendShapesRequest = api_worn_shapes.BlendShapesRequest;
+pub const BlendShapesReport = api_worn_shapes.BlendShapesReport;
+pub const ShapeWorn = api_worn_shapes.ShapeWorn;
 // `borrow_clips` (docs/RENDERING.md → "Clips from another model").
 pub const BorrowClipsRequest = api_borrowed_clips.BorrowClipsRequest;
 pub const BorrowClipsReport = api_borrowed_clips.BorrowClipsReport;
@@ -1302,6 +1308,8 @@ pub const Ops = struct {
         ragdollStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!RagdollStats = api_ragdolls.ragdollStatsUnsupported,
         /// A character's bones turned by hand, and how each one stands (free with `deinit`).
         poseBones: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PoseBonesRequest) Error!PoseBonesReport = api_posed_bones.poseBonesUnsupported,
+        /// The shapes of a character's model and those it wears (free with `deinit`).
+        blendShapes: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BlendShapesRequest) Error!BlendShapesReport = api_worn_shapes.blendShapesUnsupported,
         /// The clips of one model made another's to play (free with `deinit`).
         borrowClips: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BorrowClipsRequest) Error!BorrowClipsReport = api_borrowed_clips.borrowClipsUnsupported,
         /// Units into a crowd; live state, never a checkpoint.
@@ -2282,6 +2290,13 @@ pub const Ops = struct {
     /// `PoseBonesReport.deinit`.
     pub fn poseBones(self: Ops, allocator: std.mem.Allocator, request: PoseBonesRequest) Error!PoseBonesReport {
         return self.vtable.poseBones(self.ctx, allocator, request);
+    }
+
+    /// Wear a model's shapes (blend shapes, morph targets) by name, and answer
+    /// which it has and which are worn (docs/RENDERING.md → "Animation" → "Morph
+    /// targets"). Free with `BlendShapesReport.deinit`.
+    pub fn blendShapes(self: Ops, allocator: std.mem.Allocator, request: BlendShapesRequest) Error!BlendShapesReport {
+        return self.vtable.blendShapes(self.ctx, allocator, request);
     }
 
     /// Have one model play the clips of another, whatever its proportions and

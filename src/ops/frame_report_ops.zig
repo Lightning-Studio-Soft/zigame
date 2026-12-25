@@ -24,6 +24,7 @@ const perf_ops = @import("perf_ops.zig");
 const memory_report_ops = @import("memory_report_ops.zig");
 const held_shapes = @import("../physics/held_shapes.zig");
 const components = @import("../components/mod.zig");
+const shown_shapes = @import("../animation/shown_shapes.zig");
 const particles = @import("../particles/particles.zig");
 const harness = @import("../harness/harness.zig");
 const Window = @import("../harness/frame_window.zig").Window;
@@ -850,7 +851,7 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
         },
         .poses => for (world.entitiesWith(components.MeshRenderer)) |entity| {
             const model = world.getComponent(entity, components.MeshRenderer) orelse continue;
-            const moves = world.getComponent(entity, components.Animator) != null or world.getComponent(entity, components.Morph) != null;
+            const moves = world.getComponent(entity, components.Animator) != null or world.getComponent(entity, components.Morph) != null or world.getComponent(entity, components.BlendShapes) != null or shown_shapes.of(world, entity) != null;
             if (moves and model.visible) try tally.add(entity, world.getName(entity) orelse "models without a name", 1);
         },
         .sprites => {

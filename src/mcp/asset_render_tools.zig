@@ -41,7 +41,7 @@ pub fn renderAsset(ctx: Context, args: Args, out: *Stringify) CallError!void {
     defer result.deinit();
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
-    try asset_render_ops.writeJson(&json, &result);
+    try asset_render_ops.writeJson(&json, &result, if ((try args.optionalBool("detail")) orelse false) .every else .worn);
     if (!result.ok) return writeErrorText(out, try std.fmt.allocPrint(ctx.arena, "{s}\n{s}", .{ result.refused, document.written() }));
     // `views: ["none"]` draws nothing, and a sheet that cannot be read back leaves its path.
     const sheet = if (result.sheet.len > 0) shownSheet(ctx, result.sheet) else null;

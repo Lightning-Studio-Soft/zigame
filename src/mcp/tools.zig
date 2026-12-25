@@ -26,6 +26,7 @@ const system_tools = @import("system_tools.zig");
 const nav_tools = @import("nav_tools.zig");
 const body_tools = @import("body_tools.zig");
 const pose_tools = @import("pose_tools.zig");
+const shape_tools = @import("shape_tools.zig");
 const clip_tools = @import("clip_tools.zig");
 const settings_tools = @import("settings_tools.zig");
 const asset_tools = @import("asset_tools.zig");
@@ -171,9 +172,10 @@ pub const CheckpointReminder = struct {
     /// checkpoint of their own: the scene, the project's settings and
     /// files. Play-testing (input, steps, play, tests, snapshots), the
     /// selection and the live rows are not edits; the import, package and
-    /// prefab doors each make their own checkpoint. `run_lua` and `pose_bones`
-    /// are judged by call (`isEditCall`): over MCP a chunk makes none, so one
-    /// that changed the scene counts, and so do bones that were turned.
+    /// prefab doors each make their own checkpoint. `run_lua`, `pose_bones` and
+    /// `blend_shapes` are judged by call (`isEditCall`): over MCP a chunk makes none,
+    /// so one that changed the scene counts, and so do bones that were turned and
+    /// shapes that are worn.
     pub const edits = [_][]const u8{
         "spawn",                "set_component",     "remove_component",      "rename",             "destroy",
         "reparent",             "duplicate",         "transform",             "set_variable",       "set_theme",
@@ -298,6 +300,7 @@ pub const CheckpointReminder = struct {
             if (std.mem.eql(u8, name, tool_name)) return true;
         }
         if (std.mem.eql(u8, tool_name, "pose_bones")) return turnsBones(arguments);
+        if (std.mem.eql(u8, tool_name, "blend_shapes")) return if (arguments) |map| map.contains("shapes") or map.contains("only") or map.contains("replace") else false;
         if (!std.mem.eql(u8, tool_name, "run_lua")) return false;
         if (arguments) |map| {
             if (map.get("running_only")) |value| {
@@ -678,6 +681,7 @@ const ToolName = enum {
     nav_route,
     ragdoll_stats,
     pose_bones,
+    blend_shapes,
     borrow_clips,
     make_body,
     get_body,
@@ -1222,6 +1226,7 @@ fn callTool(
         .get_body => try body_tools.getBody(ctx, args, out),
         .ragdoll_stats => try body_tools.ragdollStats(ctx, args, out),
         .pose_bones => try pose_tools.poseBones(ctx, args, out),
+        .blend_shapes => try shape_tools.blendShapes(ctx, args, out),
         .borrow_clips => try clip_tools.borrowClips(ctx, args, out),
         .apply_prefab => try scene_tools.applyPrefab(ctx, args, out),
         .revert_overrides => try scene_tools.revertOverrides(ctx, args, out),

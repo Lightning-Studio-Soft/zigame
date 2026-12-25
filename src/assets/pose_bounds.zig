@@ -37,9 +37,9 @@ pub const PoseBounds = struct {
     /// is around it however it is turned. In a file that walks, all but the few
     /// nodes above the hips. The model's own memory.
     free: []const bool,
-    /// The furthest one whole morph target moves a vertex, in the mesh's own
-    /// space, and how much larger a pose makes that.
-    morphs: f32,
+    /// The furthest each whole morph target moves a vertex, in the mesh's own
+    /// space (the model's own memory), and how much larger a pose makes that.
+    morphs: []const f32,
     stretch: f32,
     /// Every node is as large along each of its axes, so a move of a joint in
     /// the model's space is a move of what hangs from it by as much.
@@ -65,7 +65,7 @@ pub const PoseBounds = struct {
         added: f32 = 0,
         /// A joint is moved this far in the model's space.
         moved: f32 = 0,
-        /// The morph targets worn, by their weights.
+        /// How far the morph targets worn move a vertex (`carried`).
         morphs: f32 = 0,
 
         /// One more clip on top, `weight` of it: it may also undo what those
@@ -75,19 +75,30 @@ pub const PoseBounds = struct {
         }
     };
 
+    /// The furthest the mesh's shapes together move a vertex, worn with these
+    /// `weights`, one for each (none for the rest).
+    pub fn carried(self: *const PoseBounds, weights: []const f32) f32 {
+        var sum: f32 = 0;
+        const count = @min(weights.len, self.morphs.len);
+        for (weights[0..count], self.morphs[0..count]) |weight, far| {
+            if (weight != 0) sum += @abs(weight) * far;
+        }
+        return sum;
+    }
+
     /// The box of a pose; null when it may be anywhere.
     pub fn boxOf(self: *const PoseBounds, doing: Doing) ?Box {
         const reach = if (doing.by_hand) &self.by_hand else &self.by_clips;
         if (doing.moved > 0 and !self.even) return null;
-        var further = doing.moved + doing.morphs * self.morphs * self.stretch;
+        var further = doing.moved + doing.morphs * self.stretch;
         if (doing.added > 0) further += doing.added * (reach.added orelse return null);
         return grown(reach.box, further);
     }
 
-    /// The box of the mesh drawn with no pose at all, wearing morph targets of
-    /// these weights (added up); `rest` is its own box.
-    pub fn boxAtRest(self: *const PoseBounds, rest: Box, morphs: f32) ?Box {
-        return grown(rest, morphs * self.morphs * (1 + spare));
+    /// The box of the mesh drawn with no pose at all, its morph targets moving a
+    /// vertex as far as `morphs` (`carried`); `rest` is its own box.
+    pub fn boxAtRest(_: *const PoseBounds, rest: Box, morphs: f32) ?Box {
+        return grown(rest, morphs * (1 + spare));
     }
 };
 
@@ -105,7 +116,7 @@ pub fn grown(box: Box, by: f32) ?Box {
 /// Give every primitive of `model` that bends its bounds, kept by the model.
 pub fn attach(scratch: Allocator, model: *gltf.Model) error{OutOfMemory}!void {
     for (@constCast(model.primitives)) |*primitive| {
-        if (primitive.skin == null and primitive.morph != null) primitive.pose_bounds = boundsUnskinned(primitive);
+        if (primitive.skin == null and primitive.morph != null) primitive.pose_bounds = try boundsUnskinned(model.arena.allocator(), primitive);
     }
     if (model.skins.len == 0) return;
     var arena = std.heap.ArenaAllocator.init(scratch);
@@ -344,7 +355,7 @@ fn boundsOf(arena: Allocator, model: *const gltf.Model, primitive: *const gltf.P
         }
         if (!(@abs(sum - 1) <= 1e-3)) return null;
     }
-    var out = PoseBounds{ .by_clips = undefined, .by_hand = undefined, .free = free, .morphs = furthestMorph(primitive) orelse return null, .stretch = 0, .even = moves.even };
+    var out = PoseBounds{ .by_clips = undefined, .by_hand = undefined, .free = free, .morphs = try morphReaches(model.arena.allocator(), primitive) orelse return null, .stretch = 0, .even = moves.even };
     for ([_][]const Place{ by_clips, by_hand }, [_]*PoseBounds.Reach{ &out.by_clips, &out.by_hand }) |places, into| {
         var low: Vec = @splat(std.math.inf(f32));
         var high: Vec = @splat(-std.math.inf(f32));
@@ -370,7 +381,7 @@ fn boundsOf(arena: Allocator, model: *const gltf.Model, primitive: *const gltf.P
 }
 
 /// A mesh with morph targets and no skin stands where its node does.
-fn boundsUnskinned(primitive: *const gltf.Primitive) ?PoseBounds {
+fn boundsUnskinned(memory: Allocator, primitive: *const gltf.Primitive) error{OutOfMemory}!?PoseBounds {
     var box = Box{ .min = @splat(std.math.inf(f32)), .max = @splat(-std.math.inf(f32)) };
     for (primitive.mesh.vertices) |*vertex| for ([3]f32{ vertex.px, vertex.py, vertex.pz }, 0..) |at, axis| {
         if (!std.math.isFinite(at)) return null;
@@ -379,20 +390,23 @@ fn boundsUnskinned(primitive: *const gltf.Primitive) ?PoseBounds {
     };
     if (primitive.mesh.vertices.len == 0) return null;
     const still = PoseBounds.Reach{ .box = box, .added = 0 };
-    return .{ .by_clips = still, .by_hand = still, .free = &.{}, .morphs = furthestMorph(primitive) orelse return null, .stretch = 1 + spare, .even = true };
+    return .{ .by_clips = still, .by_hand = still, .free = &.{}, .morphs = try morphReaches(memory, primitive) orelse return null, .stretch = 1 + spare, .even = true };
 }
 
-/// The furthest a whole morph target moves one of the vertices; null for a
-/// distance that is no number.
-fn furthestMorph(primitive: *const gltf.Primitive) ?f32 {
-    var most: f32 = 0;
-    const morph = if (primitive.morph) |*worn| worn else return most;
-    for (morph.targets) |*target| for (target.positions) |by| {
-        const far = @sqrt(by[0] * by[0] + by[1] * by[1] + by[2] * by[2]);
-        if (!std.math.isFinite(far)) return null;
-        most = @max(most, far);
-    };
-    return most;
+/// The furthest each whole morph target moves one of the vertices, in `memory`;
+/// null for a distance that is no number.
+fn morphReaches(memory: Allocator, primitive: *const gltf.Primitive) error{OutOfMemory}!?[]const f32 {
+    const morph = if (primitive.morph) |*worn| worn else return &.{};
+    const reaches = try memory.alloc(f32, morph.targets.len);
+    for (morph.targets, reaches) |*target, *most| {
+        most.* = 0;
+        for (target.positions) |by| {
+            const far = @sqrt(by[0] * by[0] + by[1] * by[1] + by[2] * by[2]);
+            if (!std.math.isFinite(far)) return null;
+            most.* = @max(most.*, far);
+        }
+    }
+    return reaches;
 }
 
 /// The nodes, each after its parent; null when one is its own ancestor.

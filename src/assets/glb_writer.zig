@@ -19,8 +19,11 @@ pub const Error = error{
     TooLarge,
 };
 
-/// One morph target: how far each vertex moves, as many as the primitive has.
+/// One morph target: how far each vertex moves.
 pub const Target = struct {
+    /// The vertices it moves, ascending, with an entry below for each; null for
+    /// all that the primitive has, in order.
+    vertices: ?[]const u32 = null,
     positions: []const [3]f32,
     normals: ?[]const [3]f32 = null,
 };
@@ -184,20 +187,27 @@ const Writer = struct {
     /// A morph target's deltas: a face shape moves a few hundred vertices of
     /// thousands, so the ones that stay are left out (glTF's sparse accessor,
     /// which the reader takes) when that is the smaller way.
-    fn deltas(self: *Writer, items: []const [3]f32) Error!usize {
+    fn deltas(self: *Writer, count: usize, listed: ?[]const u32, items: []const [3]f32) Error!usize {
         var moved: usize = 0;
         for (items) |delta| {
             if (delta[0] != 0 or delta[1] != 0 or delta[2] != 0) moved += 1;
         }
-        if (moved > 0 and moved * 16 >= items.len * 12) return self.positions(items);
-        const bounds = boundsOf(items);
-        if (moved == 0) return self.accessor(.{ .view = null, .component = .float, .count = items.len, .kind = "VEC3", .bounds = bounds });
+        if (moved > 0 and moved * 16 >= count * 12) {
+            const vertices = listed orelse return self.positions(items);
+            const all = try self.arena.alloc([3]f32, count);
+            @memset(all, @splat(0));
+            for (vertices, items) |vertex, delta| all[vertex] = delta;
+            return self.positions(all);
+        }
+        // What is left out moves by nothing, and counts.
+        const bounds = if (listed != null and items.len < count) withZero(items) else boundsOf(items);
+        if (moved == 0) return self.accessor(.{ .view = null, .component = .float, .count = count, .kind = "VEC3", .bounds = bounds });
         const indices = try self.arena.alloc(u32, moved);
         const values = try self.arena.alloc([3]f32, moved);
         var at: usize = 0;
         for (items, 0..) |delta, index| {
             if (delta[0] == 0 and delta[1] == 0 and delta[2] == 0) continue;
-            indices[at] = @intCast(index);
+            indices[at] = if (listed) |vertices| vertices[index] else @intCast(index);
             values[at] = delta;
             at += 1;
         }
@@ -206,7 +216,7 @@ const Writer = struct {
         return self.accessor(.{
             .view = null,
             .component = .float,
-            .count = items.len,
+            .count = count,
             .kind = "VEC3",
             .bounds = bounds,
             .sparse = .{ .count = moved, .indices = index_view, .values = value_view },
@@ -222,6 +232,16 @@ const Writer = struct {
                 low[lane] = @min(low[lane], item[lane]);
                 high[lane] = @max(high[lane], item[lane]);
             }
+        }
+        return .{ low, high };
+    }
+
+    /// `boundsOf` with the origin among them.
+    fn withZero(items: []const [3]f32) [2][3]f32 {
+        var low, var high = boundsOf(items) orelse return @splat(@splat(0));
+        for (&low, &high) |*least, *most| {
+            least.* = @min(least.*, 0);
+            most.* = @max(most.*, 0);
         }
         return .{ low, high };
     }
@@ -424,10 +444,10 @@ const Writer = struct {
                 for (primitive.targets) |target| {
                     try out.beginObject();
                     try out.objectField("POSITION");
-                    try out.write(try self.deltas(target.positions));
+                    try out.write(try self.deltas(primitive.positions.len, target.vertices, target.positions));
                     if (target.normals) |items| {
                         try out.objectField("NORMAL");
-                        try out.write(try self.deltas(items));
+                        try out.write(try self.deltas(primitive.positions.len, target.vertices, items));
                     }
                     try out.endObject();
                 }

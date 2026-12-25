@@ -51,7 +51,7 @@ tools/zig build fuzz            # the fuzz tests alone: every parser of a strang
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file
 tools/zig build fuzz -Dgpu=false --fuzz=200K    # coverage-guided (std.testing.fuzz), 64-bit Linux only on this pin
-tools/zig build fixtures -- <dir>   # write the sample assets (cube.glb, checker.png, sky.hdr, ...) into <dir>
+tools/zig build fixtures -- <dir>   # write the sample assets (cube.glb, checker.png, sky.hdr, face.glb with 200 shapes, ...) into <dir>
 tools/zig build test:tools      # only the release tools' tests (changelog, docs site): seconds; they are in `test` too
 tools/zig build perf-check -Doptimize=ReleaseFast   # the perf gate: every template/example scene + the scale scene (headless and 1080p),
                                 # best of 3 runs a process, against tests/perf/<name>.json (recorded on a test machine, which the
@@ -327,6 +327,13 @@ zig-out/bin/zigame scene <dir> bones <id> ['{"Head": [0, 20, 0]}'] [--release] [
                                                # pose it stands in in <model>.poses.json, played by name like a clip. Prints how each
                                                # bone stands and how far it is past its joint; with the id alone it only reads — the
                                                # pose_bones op / `/pose_bones` (docs/RENDERING.md → "Bones turned by hand")
+zig-out/bin/zigame scene <dir> shapes <id> ['{"Smile": 0.4, "JawOpen": 0.1}'] [--only] [--instead on|off] [--filter TEXT] [--detail] [--json]
+                                               # the blend shapes (morph targets) a character wears, by name (or by number, from 0,
+                                               # where the file names none), up to 255 at once; 0 takes one off, --only
+                                               # every other one, --instead on leaves out what clips and the file wear. With the id
+                                               # alone it only reads: how many its model has, their names (--filter "blink",
+                                               # --detail: all of them) and what it wears — the blend_shapes op / `/blend_shapes`
+                                               # (docs/RENDERING.md → "Morph targets")
 zig-out/bin/zigame prefab <dir> ls [--json]    # every prefabs/*.json (then packages/*/prefabs/): root name, entities, where used
 zig-out/bin/zigame prefab <dir> make <id> [--out prefabs/x.json]   # the subtree becomes a prefab (root at the
                                                # origin, never overwriting) and the entity its instance

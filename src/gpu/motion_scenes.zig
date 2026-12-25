@@ -15,6 +15,7 @@ const crowd = @import("../crowd/crowd.zig");
 const cloth = @import("../cloth/cloth.zig");
 const particles = @import("../particles/particles.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
+const face_fixture = @import("../assets/face_fixture.zig");
 const png = @import("../image/png.zig");
 
 const allocator = std.testing.allocator;
@@ -30,6 +31,8 @@ pub const Mover = enum {
     limb,
     /// The morph fixture's quad growing.
     morph,
+    /// A head of 200 shapes that the 151st carries along.
+    face,
     /// A lake's waves.
     wave,
     /// A sheet of cloth in the wind.
@@ -136,6 +139,10 @@ pub const Scene = struct {
             .body, .outline, .sprite, .tiles => world.getComponentMut(self.thing, Transform).?.position[0] += 0.12 * self.way,
             .limb => world.getComponentMut(self.thing, components.Animator).?.time += step_seconds,
             .morph => world.getComponentMut(self.thing, components.Morph).?.weights[0] += 0.3 * self.way,
+            .face => {
+                const worn = world.getComponentMut(self.thing, components.BlendShapes).?;
+                worn.set(face_shape, worn.weight(face_shape) + 0.12 / face_fixture.carried * self.way) catch unreachable;
+            },
             .wave => {},
             .cloth => for (0..2) |_| try self.cloths.?.tick(world, null, 1.0 / 60.0),
             .crowd, .crowd_walk, .crowd_card => {
@@ -190,6 +197,16 @@ pub const Scene = struct {
                 try world.setComponent(thing, components.MeshRenderer, mesh);
                 try world.setComponent(thing, components.Morph, .{ .weights = .{ 0.2, 0, 0, 0 } });
             },
+            .face => {
+                try world.setComponent(thing, Transform, .{ .position = math.vec3(-0.06 - 0.6, -1.6, 0), .scale = math.splat3(1.6) });
+                var mesh = components.MeshRenderer{ .cast_shadows = false };
+                mesh.setMesh("assets/face.glb");
+                mesh.setMaterial(speckles);
+                try world.setComponent(thing, components.MeshRenderer, mesh);
+                var worn = components.BlendShapes{};
+                try worn.set(face_shape, 0.6 / 1.6 / face_fixture.carried);
+                try world.setComponent(thing, components.BlendShapes, worn);
+            },
             .wave => {
                 try world.setComponent(thing, Transform, .{});
                 try world.setComponent(thing, components.Water, .{ .size = .{ 6, 6, 0, 0 }, .resolution = 65, .wave_height = 0.5, .wave_length = 1.5, .wave_speed = 2, .color = .{ 0.3, 0.6, 0.8, 1 } });
@@ -241,11 +258,19 @@ pub const Scene = struct {
                 defer allocator.free(bytes);
                 try dir.writeFile(io, .{ .sub_path = "assets/morph.glb", .data = bytes });
             },
+            .face => {
+                const bytes = try face_fixture.glb(allocator, .{ .skinned = false, .far = 150 });
+                defer allocator.free(bytes);
+                try dir.writeFile(io, .{ .sub_path = "assets/face.glb", .data = bytes });
+            },
             .tiles => try dir.writeFile(io, .{ .sub_path = "assets/speckles.tiles.txt", .data = "0,5,10,15\n4,9,14,3\n8,13,2,7\n12,1,6,11\n" }),
             else => {},
         }
     }
 };
+
+/// The shape that carries the head.
+const face_shape = "Shape151";
 
 /// A surface with something to see on it: blocks of grey, no two alike.
 const speckles = "assets/speckles.png";

@@ -2050,13 +2050,16 @@ public type/field still means what it meant:
 - **`Model.animations`** — `Animation.channels` + `Animation.samplers`, LINEAR/STEP/
   CUBICSPLINE, keyframe times/values flattened to plain `f32` slices; `Animation.duration`
   is the largest keyframe time over every sampler.
-- **`Primitive.morph`** — up to 64 morph targets (`MorphTarget`: a position delta per mesh
-  vertex, and a normal delta when the file gives one; a file with more keeps the first 64
-  and warns — it was eight and an anime face needs 30–50; the `Morph`
-  component still names weights 0–7 by hand, every target past those is a clip's to drive),
-  in the same order as `mesh.vertices` including the flat-normal unweld
+- **`Primitive.morph`** — every morph target of the file (`assets/morph_targets.zig`,
+  `MorphTarget`: which vertices it moves, how far, and how their normals turn when the file
+  says so; a target that moves every vertex names none), in the file's order, one without
+  positions too (1.0 left it out, and drove each one after it by its neighbour's name and
+  weight), by the numbering of `mesh.vertices` including the flat-normal unweld
   (whose normals are recomputed per face and follow no delta), plus `mesh.weights` as
-  `default_weights`. A morphed primitive is never merged by the import sidecar's `merge`. A
+  `default_weights`. The names of all parts together are `Model.shapes`, each once. The bounds
+  are for hostile files: 4,096 targets a part, 2^29 points read and 2^26 kept for a file; past
+  one of them the file does not load, and the error says which. A morphed primitive is never
+  merged by the import sidecar's `merge`. A
   `weights` channel's sampler is SCALAR with one float per target per key, as glTF writes it
   — `Sampler.components` is then the target count. ⚠ Before morph targets landed, that
   sampler failed the keyframe-count rule ("4 output elements for 2 LINEAR keyframes (2
@@ -2659,29 +2662,77 @@ are within 4.7 mm of the ground (232) and slide 1.0 mm a picture (9.5); clapping
 other as the other's; the arms point where the other's do. A character's own clip carried over to itself
 is off by 0.4 % of its height at most.
 
-**Morph targets** (`Morph`, `animation/morph.zig`). The weights a morphed primitive wears
-this frame (`morph.weightsFor`) start from the file's `mesh.weights`; each layer of the
+**Morph targets** (blend shapes, shape keys: the smile and the blink of a face;
+`BlendShapes`, `Morph`, `animation/morph.zig`). A model has as many as its file has, and
+each can be worn by its name. The weights a morphed primitive wears
+this frame (`morph.weightsUnder`) start from the file's `mesh.weights`; each layer of the
 entity's recipe with a `weights` channel for the primitive's node replaces them with its
 sample (`animator.sampleWeights`: LINEAR, STEP, CUBICSPLINE, component by component),
 blended by the layer weights exactly as the pose's TRS are — so a cross-fade fades a face
 too; then the entity's `Morph` component is **added** (`weights` for targets 0–3,
-`more_weights` for 4–7, and `named` for any target by name), or with `replace` is all there
-is. **By name**: the loader keeps the mesh's `extras.targetNames` (`gltf.Morph.target_names`,
-what Blender and three.js write; glTF names nothing itself), and `named` holds `name=weight`
-pairs (`"blink=1 happy=0.5"`, a bare name is 1, a weight that is not a number is skipped) that
-each primitive looks up in its OWN list. So one `Morph` drives a character whose face parts
-carry different lists (an eye's `blink` is its target 6, the mouth's target 6 is `ih`; CharLab's
-characters, 17 expressions over ten decal parts), reaches past the eight lanes up to the
-loader's 64, and leaves a part without the name alone. A primitive whose weights are
-not all zero is morphed on the CPU (`morph.apply`: positions plus every weighted delta,
-normals too and renormalised when the file carries normal deltas) into a vertex buffer of
-the entity's own (`WorldRenderer.morph_buffers`, by entity and primitive, made when missing
-or too small, written each frame, released the first frame nobody draws it; an entity that
-draws one part, `mesh: "x.glb#Name"`, morphs that part only); the draw
+`more_weights` for 4–7, and `named` for a few by name), or with `replace` is all there
+is; then its `BlendShapes`, which holds up to 255 shapes by name (rows of `name` and `weight`,
+in the order of their names, so the same face is the same state however it was put together),
+added too, or with `replace` in place of everything before; and last what a script shows for
+this machine's picture alone (`animation/shown_shapes.zig`, docs/SCRIPTING.md → "Shapes for
+the picture only"). **By name**: the loader keeps the mesh's `extras.targetNames`
+(`gltf.Morph.target_names`, what Blender and three.js write; glTF names nothing itself), and
+each primitive looks a name up in its OWN list. So one component drives a character whose face
+parts carry different lists (an eye's `blink` is its target 6, the mouth's target 6 is `ih`),
+and leaves a part without the name alone. In a file without names a shape is its number,
+counted from 0. `Morph.named` holds `name=weight` pairs (`"blink=1 happy=0.5"`, a bare name
+is 1, a weight that is not a number is skipped).
+
+*What is moved, and by whom.* A primitive whose worn shapes move something in it gets a vertex
+buffer of the entity's own (`WorldRenderer.morph_buffers`, by entity and primitive, made when
+missing or too small, written on the frames its weights change, released the first frame nobody
+draws it; an entity that draws one part, `mesh: "x.glb#Name"`, morphs that part only); the draw
 shares the rest of the mesh with the model (its index buffer, its vertex colours, its outline's
 normals, its skin influences), so a skinned, morphed primitive is
-morphed first and skinned on the GPU as usual. Weights all zero draw from the shared buffer
-exactly as before — the pose cache and every other path are untouched. (A file whose
+morphed first and skinned on the GPU as usual. A part that has the shapes but no vertex they move
+draws from the model's buffer, as does one with every weight zero.
+Two ways lead to that buffer, and the picture does not tell them apart (`gpu/morph_pass_tests.zig`
+holds the two to the same picture, shadow, outline and motion):
+
+- **the processor** (`morph.apply`), shape by shape over the vertices each one moves: for a part
+  whose shapes hold fewer than 8,192 moves of single vertices together;
+- **the graphics card**, for a part with more (`gpu/morph_pass.zig`, `shaders/morph.wgsl`): the moves
+  lie there vertex by vertex (`assets/morph_lists.zig`, made with the rest of the model beside the
+  frame, 14 or 26 bytes each), the frame sends the weights, and one compute pass before the frame's
+  own passes writes every such buffer. It is the pass `morph` in a bench and a frame report. Its
+  pipeline is made when the first such model has loaded, by the workers that make the others
+  (`gpu/pipeline_builder.zig`), and the processor stands in until it is there. A part too large for
+  one buffer binding (128 MB) stays with the processor, and the log says so once.
+
+Which way a part goes is settled when the model loads, by its size alone. Bounds count the shapes
+that are worn, each with its own reach (`animation/pose_reach.zig`), so a face with 200 has no box
+200 shapes wide. A level of detail draws fewer triangles of the same moved vertices, and where the
+shapes carry two neighbours apart is one of the things it keeps (docs/ASSETS.md → "Detail levels").
+
+*What it costs*, in milliseconds a frame on an Apple M5, the middle of three runs: heads of 20,301
+vertices, every shape of which moves half of them, all weights changing every frame. What drawing
+them takes is told over the same frame with the faces held still (`gpu/morph_bench_tests.zig`;
+`tools/zig build test:engine -Doptimize=ReleaseFast -Dtest-jobs=1 -Dtest-filter=morph_bench`):
+
+| heads | shapes | a script sets them | the loop of 1.0 | the processor's way | the card's way: processor + card |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 0.00 | 0.6 | 0.8 | 0.7 + 0.2 |
+| 1 | 4 | 0.00 | 0.9 | 0.7 | 0.2 + 0.2 |
+| 1 | 40 | 0.02 | 3.8 | 2.3 | 0.2 + 0.5 |
+| 1 | 130 | 0.08 | 4.0 | 4.1 | 0.4 + 0.8 |
+| 10 | 1 | 0.03 | 3.5 | 3.6 | 0.8 + 0.8 |
+| 10 | 4 | 0.05 | 3.9 | 3.9 | 0.2 + 1.1 |
+| 10 | 40 | 0.18 | 10.2 | 4.8 | 0.3 + 2.1 |
+| 10 | 130 | 0.42 | 33.2 | 12.2 | 0.6 + 4.6 |
+
+The card's time is a real cost: about 0.2 ms for each of ten heads with forty shapes, 0.5 with 130.
+A head alone costs more than one of ten, on both and in 1.0's plain loop too. One shape took the
+processor longer than four on the card's way in every run, though it is less work (counted in
+instructions, on Linux): why the Mac does that is not known.
+
+*A game made with zigame 1.0* wears the first 64 shapes of a part by clips, by the file's own weights and
+by `Morph`, as it did, until its `wear_every_shape` behaviour is on (docs/PROJECT_FORMAT.md →
+"Behaviour"); `BlendShapes` always reaches all. (A file whose
 `mesh.weights` are not zero now draws morphed by them, as glTF means; before, morph targets
 were ignored.) Measured (`animation/morph_tests.zig`, `gpu/morph_render_tests.zig`): the
 fixture quad's `Grow` target lifts its top vertices 0.5 m at weight 1 and `Lean` 0.3 m
@@ -2752,9 +2803,8 @@ floor only as far as the leg's slack); for limb IK, a climbing controller (which
 next: the route is a script's), the fingers, head, spine and heels kept clear of the rock (the arms and legs are), and a
 smooth motion presentation of the planted contacts; root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
-bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
-entity each frame: fine for faces and props, a ceiling for a crowd of morphing characters)
-and `node.weights` (`mesh.weights` are read); translucent/double-sided skinned materials
+bone other than the skin's topmost joint; morphs of a crowd's units (each entity has a copy of
+its own); `node.weights` (`mesh.weights` are read); translucent/double-sided skinned materials
 (see the scope cut above).
 
 ## Particles
@@ -3720,7 +3770,8 @@ While nothing falls there is no pass, no texture and no memory, and a scene with
   wall; snow and sand whirl about behind one, and only a strip half as wide as the wall is high stays free. It is drawn again when the camera has left its middle (12 metres), or when a caster in it came, went or
   moved, or more of a `TerrainScatter` grew; while nothing moves it costs nothing. A mesh with an ink line, a
   shape that morphs, a `Planet` and a `TerrainVolume` count like any other; a cloth counts once its middle has
-  gone a metre or two, so that a flag which waves has no map drawn for it. What casts a shadow is in
+  gone a metre or two, so that a flag which waves has no map drawn for it. Nor has a face that talks: a shape
+  counts from where it moves a point by a texel of the map (9 cm, 19 at the low setting). What casts a shadow is in
   it: meshes, terrain, trees that grow by rule, and the surface of a `Water`. It needs no light that casts. Where shadow maps are kept it is
   one more of their passes, drawn whole from the kept casters ("Kept shadow maps"), else a pass of its own.
 - **Rain falls through characters and crowds.** A skinned body and the units of a `Crowd` are not in that map,
@@ -4654,7 +4705,7 @@ no vectors. What each thing keeps of the last frame:
 | --- | --- |
 | a mesh | its matrix (`WorldRenderer.previousWorld`; at the end of a frame those that moved are written) |
 | a skeleton | the joints: the frame's joint buffer changes places with the last one's (`JointStore`), and the pass skins each vertex twice |
-| a morph, water, cloth | the vertices it was drawn with: this frame writes into the buffer of the one before (`gpu/world_motion.zig`); a morph that was at rest comes from its mesh |
+| a morph, water, cloth | the vertices it was drawn with: this frame writes into the buffer of the one before (`gpu/world_motion.zig`), whether the processor writes it or the card; a morph that was at rest comes from its mesh |
 | a crowd's units, near, mid-distance and as cards | the place every instance was drawn at, kept on the GPU by the unit's stable id (`gpu/crowd_motion.zig`, `shaders/crowd_motion.wgsl`), and the walk baked at the last frame's time |
 | mesh particles | each particle's matrix, while it is the same particle |
 | what grows on the ground and leans with the wind | nothing: the gather pass leans it by the last frame's wind as well, and both are drawn from its buffers |
@@ -5781,7 +5832,10 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   texture and the next submit is a Rust panic across the FFI (`panicked at src\lib.rs`,
   exit code 9 — found by the IBL cache test switching an HDRI sky to a gradient).
   `ForwardPipeline.bindEnvironmentMaps` rebinds on the maps' build generation as well as the
-  views. Anything that caches a bind group by view pointer has the same hole.
+  views. Anything that caches a bind group by view pointer has the same hole, and so has one that
+  goes by a buffer: a face kept the weights of the frame before when a second one came in beside it,
+  because the larger buffer lay where the smaller had. What is compared is held as long as the group
+  (`wgpuBufferAddRef`, `morph_pass.Groups`), so nothing else can come to its address.
 - ⚠ **Free a view only when nothing can name it any more.** The forward pipeline keeps the
   environment maps' views (not references) from one `bindEnvironmentMaps` to the next, and
   rebuilds the scene bind group from them whenever the sun's shadow map is resized or the

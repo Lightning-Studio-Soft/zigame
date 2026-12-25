@@ -14,7 +14,6 @@ const bone_turns = @import("bone_turns.zig");
 const foot_ik = @import("foot_ik.zig");
 const layers = @import("layers.zig");
 const limb_ik = @import("limb_ik.zig");
-const morph = @import("morph.zig");
 const motion = @import("motion.zig");
 const pose_reach = @import("pose_reach.zig");
 
@@ -147,11 +146,11 @@ fn holdEveryPose(seed: u64, kind: skeletons.Kind) !void {
             if (random.uintLessThan(u8, 3) == 0) plan.body = &body;
             const feet = if (random.uintLessThan(u8, 3) == 0) footFor(&maker, &model) else null;
             const ik: ?*const foot_ik.Targets = if (feet) |*known| known else null;
-            var weights = morph.none;
-            if (random.boolean()) for (weights[0..2]) |*weight| {
+            var weights: [2]f32 = @splat(0);
+            if (random.boolean()) for (&weights) |*weight| {
                 weight.* = maker.between(-0.4, 1.2);
             };
-            const box = pose_reach.boxOf(&model, primitive, null, &plan, ik, weights) orelse {
+            const box = pose_reach.boxOf(&model, primitive, null, &plan, ik, &weights) orelse {
                 // A clip that grows what is under another, or a body moved in a
                 // skeleton that is longer one way than another; or feet planted
                 // under one that lies, whose pelvis may hang from the leg.
@@ -199,71 +198,70 @@ test "pose reach: what each thing done to a pose adds to its box" {
     clip.add(.{ .clip = 0, .time = 0.5, .weight = 1 });
     const plain = layers.Plan{ .base = clip };
     const Look = struct {
-        fn at(kept: *const gltf.Model, plan: layers.Plan, ik: ?*const foot_ik.Targets, weights: morph.Weights) ?Box {
+        fn at(kept: *const gltf.Model, plan: layers.Plan, ik: ?*const foot_ik.Targets, weights: []const f32) ?Box {
             return pose_reach.boxOf(kept, &kept.primitives[0], .{ .min = @splat(-1), .max = @splat(1) }, &plan, ik, weights);
         }
     };
     // Drawn in no pose it is where its file has it.
-    try expectEqual(rest, pose_reach.boxOf(&model, primitive, rest, null, null, morph.none).?);
-    try expectEqual(known.by_clips.box, Look.at(&model, plain, null, morph.none).?);
+    try expectEqual(rest, pose_reach.boxOf(&model, primitive, rest, null, null, &.{}).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, plain, null, &.{}).?);
     // Half the clip once more on top: half as far again as it carries.
     const on_top = [_]layers.Playing{.{ .recipe = clip, .weight = 0.5, .additive = 1 }};
-    try expectEqual(pose_bounds.grown(known.by_clips.box, 0.5 * known.by_clips.added.?).?, Look.at(&model, .{ .base = clip, .layers = &on_top }, null, morph.none).?);
+    try expectEqual(pose_bounds.grown(known.by_clips.box, 0.5 * known.by_clips.added.?).?, Look.at(&model, .{ .base = clip, .layers = &on_top }, null, &.{}).?);
     // Over it, not on top of it: no further than the clips.
     const over = [_]layers.Playing{.{ .recipe = clip, .weight = 0.5, .additive = 0 }};
-    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .layers = &over }, null, morph.none).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .layers = &over }, null, &.{}).?);
     // The body a metre to one side and two up.
     const moved = limb_ik.Solve{ .body = 0, .offset = .{ 1, 2, 2, 0 } };
-    try expectEqual(pose_bounds.grown(known.by_clips.box, 3).?, Look.at(&model, .{ .base = clip, .limbs = &moved }, null, morph.none).?);
+    try expectEqual(pose_bounds.grown(known.by_clips.box, 3).?, Look.at(&model, .{ .base = clip, .limbs = &moved }, null, &.{}).?);
     // What turns a joint the clip leaves still may swing all that hangs from it.
     var planted = foot_ik.Targets{ .weight = 1 };
     planted.active[1] = true;
     planted.chains[1] = .{ .hip = 1, .knee = 2, .foot = 3 };
-    try expectEqual(known.by_hand.box, Look.at(&model, plain, &planted, morph.none).?);
+    try expectEqual(known.by_hand.box, Look.at(&model, plain, &planted, &.{}).?);
     planted.chains[1] = .{ .hip = 2, .knee = 2, .foot = 3 };
-    try expectEqual(known.by_clips.box, Look.at(&model, plain, &planted, morph.none).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, plain, &planted, &.{}).?);
     var reaching = limb_ik.Solve{ .count = 1 };
     reaching.limbs[0] = .{ .end = 3, .bends = 2, .weight = 1 };
-    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .limbs = &reaching }, null, morph.none).?);
+    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .limbs = &reaching }, null, &.{}).?);
     reaching.limbs[0].bends = 1;
-    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .limbs = &reaching }, null, morph.none).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .limbs = &reaching }, null, &.{}).?);
     reaching.limbs[0].fingers[2] = 0;
-    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .limbs = &reaching }, null, morph.none).?);
+    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .limbs = &reaching }, null, &.{}).?);
     var looking = limb_ik.Solve{};
     looking.look = .{ .count = 1, .weight = 1 };
     looking.look.bones[0] = 1;
-    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .limbs = &looking }, null, morph.none).?);
+    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .limbs = &looking }, null, &.{}).?);
     looking.look.bones[0] = 3;
-    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .limbs = &looking }, null, morph.none).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .limbs = &looking }, null, &.{}).?);
     // A bone turned by hand, one that the clip leaves still or one it turns.
     var row = [_]bone_turns.Turned{.{ .node = 1, .adds = 1, .weight = 0.5, .turn = math.qidentity, .move = @splat(0) }};
-    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .bones = &row }, null, morph.none).?);
+    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .bones = &row }, null, &.{}).?);
     row[0].node = 3;
-    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .bones = &row }, null, morph.none).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .bones = &row }, null, &.{}).?);
     // And moved: half of five metres.
     row[0].move = .{ 3, 0, 4, 0 };
-    try expectEqual(pose_bounds.grown(known.by_clips.box, 2.5).?, Look.at(&model, .{ .base = clip, .bones = &row }, null, morph.none).?);
+    try expectEqual(pose_bounds.grown(known.by_clips.box, 2.5).?, Look.at(&model, .{ .base = clip, .bones = &row }, null, &.{}).?);
     // A push rocks the parts of a body, whether or not a clip turns them.
     var body = body_pose.BodyPose{ .count = 1, .rocked = 1 };
     body.bones[0] = 3;
-    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .body = &body }, null, morph.none).?);
+    try expectEqual(known.by_clips.box, Look.at(&model, .{ .base = clip, .body = &body }, null, &.{}).?);
     body.bones[0] = 1;
-    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .body = &body }, null, morph.none).?);
+    try expectEqual(known.by_hand.box, Look.at(&model, .{ .base = clip, .body = &body }, null, &.{}).?);
     // It lies ten metres off: from where it stood to there, and no further.
     body = .{ .count = 1, .placed = 1, .pelvis = .{ 10, 0, 0 } };
-    const lies = Look.at(&model, .{ .base = clip, .body = &body }, null, morph.none).?;
+    const lies = Look.at(&model, .{ .base = clip, .body = &body }, null, &.{}).?;
     const stood = known.by_hand.box;
     try expectEqual(stood.min, lies.min);
     try expectEqual([3]f32{ 10 + (stood.max[0] - stood.min[0]) * 0.5, stood.max[1], stood.max[2] }, lies.max);
     body.pelvis[1] = std.math.nan(f32);
-    try expectEqual(null, Look.at(&model, .{ .base = clip, .body = &body }, null, morph.none));
+    try expectEqual(null, Look.at(&model, .{ .base = clip, .body = &body }, null, &.{}));
     // Its one morph target moves a vertex a metre.
-    var worn = morph.none;
-    worn[0] = -0.5;
-    try expect(Look.at(&model, plain, null, worn).?.max[1] >= known.by_clips.box.max[1] + 0.5);
-    try expect(pose_reach.boxOf(&model, primitive, rest, null, null, worn).?.max[1] >= 1.5);
+    const worn = [_]f32{-0.5};
+    try expect(Look.at(&model, plain, null, &worn).?.max[1] >= known.by_clips.box.max[1] + 0.5);
+    try expect(pose_reach.boxOf(&model, primitive, rest, null, null, &worn).?.max[1] >= 1.5);
     // Without its bounds it may be anywhere, in a pose; at rest it is known.
     @constCast(primitive).pose_bounds = null;
-    try expectEqual(null, Look.at(&model, plain, null, morph.none));
-    try expectEqual(rest, pose_reach.boxOf(&model, primitive, rest, null, null, morph.none).?);
+    try expectEqual(null, Look.at(&model, plain, null, &.{}));
+    try expectEqual(rest, pose_reach.boxOf(&model, primitive, rest, null, null, &.{}).?);
 }

@@ -270,12 +270,12 @@ fn addProbe(scene: *scenes.Scene) !void {
 
 test "motion vectors carry the last frame's picture along, for everything that moves by itself" {
     // Water has its own below: light runs over a wave as over nothing else.
-    try expectFollowed(&.{ .body, .limb, .morph, .cloth, .crowd, .crowd_walk, .crowd_card, .particles, .outline, .sprite, .tiles }, .{});
+    try expectFollowed(&.{ .body, .limb, .morph, .face, .cloth, .crowd, .crowd_walk, .crowd_card, .particles, .outline, .sprite, .tiles }, .{});
 }
 
 test "motion vectors carry it along when the GPU lays the draws out, and leaves out what is hidden" {
     for ([_]kept_tests.Way{ .gpu, .hiding }) |way| {
-        try expectFollowed(&.{ .body, .limb, .morph, .cloth, .crowd, .crowd_walk, .crowd_card, .particles, .outline, .sprite, .tiles }, .{ .way = way });
+        try expectFollowed(&.{ .body, .limb, .morph, .face, .cloth, .crowd, .crowd_walk, .crowd_card, .particles, .outline, .sprite, .tiles }, .{ .way = way });
     }
 }
 
@@ -316,7 +316,7 @@ test "motion vectors hold under a moving camera, and with a reflection probe dra
     try expectFollowed(&.{ .limb, .crowd_walk, .sprite, .tiles }, .{ .camera_step = -0.1 });
     // A probe draws this frame's shapes before the frame does: they must not
     // pass for the last frame's, nor its places take the last frame's away.
-    try expectFollowed(&.{ .body, .outline, .limb, .morph, .cloth, .crowd_walk }, .{ .probe = true });
+    try expectFollowed(&.{ .body, .outline, .limb, .morph, .face, .cloth, .crowd_walk }, .{ .probe = true });
 }
 
 test "a shape that leaves its rest is followed from its first frame on" {
@@ -451,7 +451,7 @@ test "a shape nobody saw change comes from nowhere when it is seen again" {
         }
     };
     var wrong: usize = 0;
-    for ([_]scenes.Mover{ .morph, .cloth }) |mover| {
+    for ([_]scenes.Mover{ .morph, .face, .cloth }) |mover| {
         const counts = try afterChange(mover, Change.looksAway);
         if (counts[0] == 0 and counts[1] > 400) continue;
         wrong += 1;
@@ -621,7 +621,7 @@ pub fn onPicture(view_proj: math.Mat, point: math.Vec) [2]f32 {
 
 test "what stands still draws no motion vectors, however much of it there is" {
     const device = try headless.sharedDevice();
-    for ([_]scenes.Mover{ .body, .limb, .morph, .cloth, .particles, .outline }) |mover| {
+    for ([_]scenes.Mover{ .body, .limb, .morph, .face, .cloth, .particles, .outline }) |mover| {
         var scene = try scenes.Scene.init(mover, .{ .motion_blur = 1 });
         defer scene.deinit();
         var renderer = scene.renderer(device);

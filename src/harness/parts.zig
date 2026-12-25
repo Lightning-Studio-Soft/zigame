@@ -53,7 +53,7 @@ pub const Kind = enum {
     drawn_ground,
     drawn_cloth,
     /// The bones of each model an `Animator` moves, and the corners a `Morph`
-    /// does.
+    /// or a `BlendShapes` does.
     poses,
     /// `Sprite`s, and the tiles of a `Tilemap`.
     sprites,

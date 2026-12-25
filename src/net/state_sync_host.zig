@@ -1203,7 +1203,7 @@ pub const Host = struct {
                 if (part == null) continue;
                 payload = quantize.BitWriter.init(&scratch_buffer);
                 payload.flag(true);
-                replication.encode(&payload, entry.layout, &part.?.record, baseline);
+                replication.encodePart(&payload, entry.layout, &part.?.record, baseline);
             }
             const told: *const Record = if (part) |*piece| &piece.record else &entry.record;
             const mark = body.bit;

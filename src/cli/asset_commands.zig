@@ -374,7 +374,7 @@ fn runAssetRender(init: std.process.Init, invocation: Invocation, out: *Writer) 
     defer answer.deinit();
     if (invocation.json) {
         var json: std.json.Stringify = .{ .writer = out, .options = .{ .whitespace = .indent_2 } };
-        try asset_render_ops.writeJson(&json, &answer);
+        try asset_render_ops.writeJson(&json, &answer, .every);
         try out.writeByte('\n');
         return if (answer.ok) exit_ok else exit_failure;
     }

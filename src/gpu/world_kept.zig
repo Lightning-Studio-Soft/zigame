@@ -16,8 +16,8 @@
 //! **What a row is made from**, and what makes it again. Each has its test in
 //! `kept_draws_render_tests.zig`:
 //!
-//! - the entity's `MeshRenderer`, `Material`, `Lod`, `Outline`, `FaceShading`
-//!   and `Morph`: the world's own record of what was written;
+//! - the entity's `MeshRenderer`, `Material`, `Lod`, `Outline`, `FaceShading`,
+//!   `Morph` and `BlendShapes`: the world's own record of what was written;
 //! - its world matrix (its own transform, or an ancestor's, or the presented
 //!   one of a live frame): `WorldMatrices.movedSince`;
 //! - whether it is animated or flashing. Those components are written every
@@ -44,6 +44,7 @@ const Entity = @import("../ecs/sparse_set.zig").Entity;
 const components = @import("../components/mod.zig");
 const lod_mod = @import("../components/lod.zig");
 const body_pose = @import("../animation/body_pose.zig");
+const shown_shapes = @import("../animation/shown_shapes.zig");
 const limb_ik = @import("../animation/limb_ik.zig");
 const ErasedStore = @import("../ecs/erased_store.zig").ErasedStore;
 const material_file = @import("../assets/material_file.zig");
@@ -369,7 +370,7 @@ fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores
     const table = &self.kept.table;
     if (table.surfaces.places.count() > 0 and !std.meta.eql(from.origin, now.origin)) return false;
     if (from.world != now.world) {
-        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph, components.NightLight }) |T| {
+        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph, components.BlendShapes, shown_shapes.ShownShapes, components.NightLight }) |T| {
             var changes = world.changesSince(T, from.world);
             switch (changes) {
                 .none => {},

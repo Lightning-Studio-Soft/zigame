@@ -562,12 +562,12 @@ decides the codec:
 | `bool`, a component's presence | nothing but the "changed" bit |
 | `string` | its bytes, when it changed |
 | a row table (`Variables`) | its count and every field of every row, as above |
-| the rows of a `Ragdoll`, a `LimbIk` or a `PosedBones` | how many there are, then those: one that isn't there costs nothing |
+| the rows of a `Ragdoll`, a `LimbIk`, a `PosedBones` or a `BlendShapes` | how many there are, then those: one that isn't there costs nothing. A shape's weight goes in steps of 1/1024, and its name once: when shapes come and go, the others are found again by theirs. Forty shapes on their way are 57 bytes a snapshot |
 
 An entity's state in its slots is a **record** of integers — what both ends compare bit for
 bit. A snapshot entry is the record as its difference from a **baseline**: one bit per slot
-(changed or not; one for all of a `Ragdoll`, a `LimbIk` or a `PosedBones` in which nothing
-changed, and one for each row of it that stayed the same when something did), then each changed
+(changed or not; one for all of a `Ragdoll`, a `LimbIk`, a `PosedBones` or a `BlendShapes` in which
+nothing changed, and one for each row of it that stayed the same when something did), then each changed
 slot's value. The baseline is the newest record that
 client **acknowledged** (the host keeps every snapshot until then; a client acknowledges a
 snapshot only when it read all of it), or the layout's default record for a first send. It is
@@ -593,7 +593,8 @@ keeps the last 32.
 - **What no snapshot could carry goes in parts** (`state_sync_part.zig`: 64 quests that all change
   in one step, a full table of variables, a character heard of for the first time that lies and
   has every finger bent by hand): as many whole rows as there is room for, the same ones until
-  the client has them, then those behind. A client keeps what it has of the rest until it comes,
+  the client has them, then those behind. Each is told from the row in its place, a shape of a
+  `BlendShapes` too: a part can hold one name twice. A client keeps what it has of the rest until it comes,
   one round trip later for each part. Where the thing is goes in every part. A **fall** goes whole
   or not at all, before the rest: never a body with half of its bones. When it alone is longer
   than the budget, it may take the whole message once it is the first in turn.

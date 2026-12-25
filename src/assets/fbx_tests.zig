@@ -189,11 +189,39 @@ test "fbx: a morph target keeps its name and its lift, in metres" {
     const morph = crate.model.primitives[0].morph.?;
     try testing.expectEqual(@as(?usize, 0), morph.indexOf("Grow"));
     var highest: f32 = 0;
-    for (morph.targets[0].positions, crate.model.primitives[0].mesh.vertices) |delta, vertex| {
+    for (crate.model.primitives[0].mesh.vertices, 0..) |vertex, index| {
+        const delta = morph.targets[0].moveOf(@intCast(index));
         try testing.expectApproxEqAbs(@as(f32, if (vertex.py > 1) 0.5 else 0), delta[1], 1e-5);
         highest = @max(highest, delta[1]);
     }
     try testing.expectApproxEqAbs(@as(f32, 0.5), highest, 1e-5);
+}
+
+test "fbx: a mesh keeps every shape its file has, and what a clip and the file wear past the 64th" {
+    for ([_]usize{ 65, 130, 200 }) |count| for ([_]bool{ false, true }) |by_clip| {
+        errdefer std.debug.print("\n[fbx] {d} shapes, by a clip {}\n", .{ count, by_clip });
+        const text = try fixtures.box(allocator, .{ .morph = true, .lifts = count - 1, .morph_clip = by_clip, .clip_lifts = true, .wears_lift = !by_clip });
+        defer allocator.free(text);
+        var crate = try convert("crate.fbx", text, null);
+        defer crate.deinit();
+        const primitive = &crate.model.primitives[0];
+        const morph = &primitive.morph.?;
+        try testing.expectEqual(count, morph.targets.len);
+        var buffer: [16]u8 = undefined;
+        for (morph.targets[1..], 2..) |*target, number| {
+            try testing.expectEqual(@as(?usize, number - 1), morph.indexOf(try std.fmt.bufPrint(&buffer, "Lift{d:0>3}", .{number})));
+            for (primitive.mesh.vertices, 0..) |vertex, index| {
+                const lift = if (vertex.py > 1) 0.01 * @as(f32, @floatFromInt(number - 1)) else 0;
+                try testing.expectApproxEqAbs(lift, target.moveOf(@intCast(index))[1], 1e-5);
+            }
+        }
+        for (0..count) |index| try testing.expectEqual(@as(f32, if (!by_clip and index == count - 1) 1 else 0), morph.defaultWeight(index));
+        if (!by_clip) continue;
+        const clip = crate.model.animations[0];
+        const track = clip.samplers[clip.channels[0].sampler];
+        try testing.expectEqual(track.times.len * count, track.values.len);
+        for (track.values[track.values.len - count ..], 0..) |weight, index| try testing.expectApproxEqAbs(@as(f32, if (index == count - 1) 1 else 0), weight, 1e-3);
+    };
 }
 
 test "fbx: a morph target's clip brings it from none to all in one second" {

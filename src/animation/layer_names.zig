@@ -40,6 +40,13 @@ pub fn nearestBone(model: *const gltf.Model, name: []const u8) ?[]const u8 {
     return nearest.best;
 }
 
+/// The shape `name` was probably meant to be, or null when none is close.
+pub fn nearestShape(model: *const gltf.Model, name: []const u8) ?[]const u8 {
+    var nearest = Nearest.init(name);
+    for (model.shapes.list) |shape| nearest.consider(shape);
+    return nearest.best;
+}
+
 /// The clip `name` was probably meant to be, or null when none is close.
 pub fn nearestClip(model: *const gltf.Model, name: []const u8) ?[]const u8 {
     var nearest = Nearest.init(name);

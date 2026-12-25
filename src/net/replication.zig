@@ -106,7 +106,7 @@ pub const Slot = struct {
 
 /// **A component of many slots that change seldom, most of them of rows that
 /// aren't there**: a character's `Ragdoll`, its limbs that reach, its bones
-/// turned by hand. One bit says that nothing of it changed; when something did,
+/// turned by hand, the shapes it wears. One bit says that nothing of it changed; when something did,
 /// its number of rows goes first and a bit for each of them, and only the rows
 /// that changed have slots with a bit of their own. A record holds what a new
 /// row begins with in those that aren't there, whatever the component has left
@@ -123,12 +123,15 @@ pub const Table = struct {
     /// of one that doesn't wait, a fall, never without each other
     /// (`state_sync_part.zig`).
     waits: bool,
+    /// Its rows stand in the order of their names, so one that comes or goes moves
+    /// those after it: a row is found again by its name, and one that went fades out.
+    by_name: bool,
 
-    const names = [_][]const u8{ "Ragdoll", "LimbIk", "PosedBones" };
+    const names = [_][]const u8{ "Ragdoll", "LimbIk", "PosedBones", "BlendShapes" };
     /// The most a layout has.
     pub const most = names.len;
     /// A bit for each row.
-    const RowSet = std.StaticBitSet(64);
+    const RowSet = std.StaticBitSet(256);
 
     fn isOne(meta: *const ComponentMeta) bool {
         for (names) |name| if (std.mem.eql(u8, name, meta.name)) return meta.rows.len == 1 and meta.rows[0].capacity <= RowSet.bit_length;
@@ -151,9 +154,24 @@ pub const Table = struct {
 
     /// The most that is said of it before the values, in bits, but for `each` for
     /// a row that changed: how many rows, which of them changed, and which of its
-    /// other fields.
-    pub fn headBits(self: *const Table) usize {
-        return @as(usize, self.countBits()) + self.capacity() + (self.slots.count - self.rows.count - 1);
+    /// other fields; and of one that goes by name, that its rows are told where they
+    /// stand (`encodePart`).
+    pub fn headBits(self: *const Table, to: *const Record) usize {
+        const there: usize = @intCast(@min(self.capacity(), to.values[self.count]));
+        return @as(usize, self.countBits()) + there + (self.slots.count - self.rows.count - 1) + @intFromBool(self.by_name);
+    }
+
+    /// Which row it is, of a table that goes by name: its first slot is the name.
+    fn nameOf(self: *const Table, row: usize, values: []const u64) u64 {
+        return values[self.rows.first + row * self.each];
+    }
+
+    /// Whether every row that both have stands where it stood, by its name.
+    fn isInPlace(self: *const Table, from: *const Record, to: *const Record) bool {
+        const both: usize = @intCast(@min(from.values[self.count], to.values[self.count]));
+        return for (0..both) |row| {
+            if (self.nameOf(row, from.values) != self.nameOf(row, to.values)) break false;
+        } else true;
     }
 
     /// Whether anything of it is another in `to` than in `from`.
@@ -182,6 +200,25 @@ pub const Table = struct {
             else => {},
         };
         return true;
+    }
+
+    /// The slot of `to` that says what `slot`, of the same row, says in `from`: null
+    /// when the row isn't there any more. `near` is how far the row before it had
+    /// moved, and becomes how far this one has.
+    fn slotIn(self: *const Table, layout: *const Layout, slot: usize, from: *const Record, to: *const Record, near: *isize) ?usize {
+        if (!self.by_name) return if (self.goesOn(layout, slot, from, to)) slot else null;
+        const row: isize = @intCast(self.rowOf(slot).?);
+        const name = self.nameOf(@intCast(row), from.values);
+        const there: isize = @intCast(to.values[self.count]);
+        // Rows come and go one at a time: it is where the last one was, or beside it.
+        var away: isize = 0;
+        while (away <= there) : (away += 1) for ([2]isize{ near.* + away, near.* - away }) |moved| {
+            const at = row + moved;
+            if (at < 0 or at >= there or self.nameOf(@intCast(at), to.values) != name) continue;
+            near.* = moved;
+            return @intCast(@as(isize, @intCast(slot)) + moved * @as(isize, @intCast(self.each)));
+        };
+        return null;
     }
 };
 
@@ -419,6 +456,7 @@ fn tableIn(slots: []Slot, first: usize) Table {
         .each = rows.count / slots[count].rows.?.capacity,
         // A fall is told of as a whole.
         .waits = !std.mem.eql(u8, slots[count].meta.name, "Ragdoll"),
+        .by_name = std.mem.eql(u8, slots[count].meta.name, "BlendShapes"),
     };
 }
 
@@ -440,7 +478,10 @@ fn appendField(allocator: Allocator, slots: *std.ArrayList(Slot), meta: *const C
         .float => {
             var slot = base;
             const bits = quantize.boundedBits(descriptor.min, descriptor.max);
-            if (bits > 0) {
+            if (descriptor.sent_step > 0) {
+                slot.codec = .fixed;
+                slot.quantum = descriptor.sent_step;
+            } else if (bits > 0) {
                 slot.codec = .bounded;
                 slot.bits = bits;
             } else slot.codec = if (descriptor.size == 8) .float64 else .float32;
@@ -684,7 +725,10 @@ fn readSlot(allocator: Allocator, slot: Slot, bytes: [*]const u8, value: *u64, t
             value.* = @as(u32, @bitCast(number));
         },
         .float64 => value.* = @bitCast(field_access.readFloat(bytes, descriptor)),
-        .fixed => value.* = fixedValue(quantize.toFixed(field_access.readLanes(bytes, descriptor)[slot.lane], slot.quantum)),
+        .fixed => {
+            const number: f32 = if (descriptor.field_type == .float) @floatCast(field_access.readFloat(bytes, descriptor)) else field_access.readLanes(bytes, descriptor)[slot.lane];
+            value.* = fixedValue(quantize.toFixed(number, slot.quantum));
+        },
         .colour => value.* = quantize.toByte(field_access.readLanes(bytes, descriptor)[slot.lane]),
         .quaternion => value.* = quantize.packQuaternion(field_access.readLanes(bytes, descriptor)),
         .enumeration => value.* = field_access.readEnumIndex(bytes, descriptor) orelse 0,
@@ -729,11 +773,74 @@ pub fn defaultRecord(allocator: Allocator, layout: *const Layout) error{OutOfMem
 }
 
 /// What goes before a record's slots: of each `Table` whether anything of it
-/// changed, and if so how many rows it has and which of those did.
+/// changed, and if so how many rows it has and which of those did. Where the rows
+/// of one that goes by name have moved it says that too, so that a row is told as
+/// the difference from what it was, and not from whichever stood in its place.
 const Heads = struct {
     changed: [Table.most]?Table.RowSet = @splat(null),
+    /// The table whose rows have moved. A layout has one at most that goes by name.
+    moved: ?*const Table = null,
+    /// And where each of them stood: past the last one for a new row.
+    was: [Table.RowSet.bit_length]u16 = undefined,
 
-    fn write(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record) Heads {
+    /// The baseline's slot that `slot` is told as the difference from.
+    fn slotBefore(self: *const Heads, slot: usize) usize {
+        const table = self.moved orelse return slot;
+        const row = table.rowOf(slot) orelse return slot;
+        return slot - row * table.each + self.was[row] * table.each;
+    }
+
+    /// Where a new row stood: at one that wasn't there, which holds what a row begins
+    /// with, and if they all were, at the one in its place.
+    fn placeOfNew(table: *const Table, row: usize, there: usize) u16 {
+        return @intCast(if (there < table.capacity()) there else row);
+    }
+
+    /// Say which rows of `baseline` are gone, and which of `record` are new: the
+    /// others are the same ones in the same order.
+    fn writeMoves(self: *Heads, writer: *BitWriter, table: *const Table, record: *const Record, baseline: *const Record) void {
+        const in_place = table.isInPlace(baseline, record);
+        writer.flag(!in_place);
+        if (in_place) return;
+        self.moved = table;
+        for (&self.was, 0..) |*place, row| place.* = @intCast(row);
+        const there: usize = @intCast(baseline.values[table.count]);
+        var stays: Table.RowSet = .empty;
+        var known: Table.RowSet = .empty;
+        var next: usize = 0;
+        for (0..@intCast(record.values[table.count])) |row| {
+            const name = table.nameOf(row, record.values);
+            const stood = for (next..there) |old| {
+                if (table.nameOf(old, baseline.values) == name) break old;
+            } else null;
+            self.was[row] = if (stood) |old| @intCast(old) else placeOfNew(table, row, there);
+            if (stood) |old| {
+                stays.set(old);
+                known.set(row);
+                next = old + 1;
+            }
+        }
+        for (0..there) |old| writer.flag(stays.isSet(old));
+        for (0..@intCast(record.values[table.count])) |row| writer.flag(known.isSet(row));
+    }
+
+    fn readMoves(self: *Heads, reader: *BitReader, table: *const Table, count: usize, baseline: []const u64) DecodeError!void {
+        if (!try reader.flag()) return;
+        self.moved = table;
+        for (&self.was, 0..) |*place, row| place.* = @intCast(row);
+        const there: usize = @intCast(baseline[table.count]);
+        var stays: Table.RowSet = .empty;
+        for (0..there) |old| stays.setValue(old, try reader.flag());
+        var next = stays.iterator(.{});
+        for (self.was[0..count], 0..) |*place, row| {
+            place.* = if (try reader.flag()) @intCast(next.next() orelse return error.Malformed) else placeOfNew(table, row, there);
+        }
+        if (next.next() != null) return error.Malformed;
+    }
+
+    /// `finds`: a row that moved is told as the difference from what it was, and not
+    /// from the one that stood in its place.
+    fn write(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record, finds: bool) Heads {
         var self = Heads{};
         for (layout.tableList(), self.changed[0..layout.table_count]) |*table, *changed| {
             const same = !table.differs(baseline, record);
@@ -741,9 +848,11 @@ const Heads = struct {
             if (same) continue;
             const count = record.values[table.count];
             writer.bits(count, table.countBits());
+            if (table.by_name) if (finds) self.writeMoves(writer, table, record, baseline) else writer.flag(false);
             var rows: Table.RowSet = .empty;
             for (0..@intCast(count)) |row| {
-                const differs = !std.mem.eql(u64, table.valuesOf(row, record.values), table.valuesOf(row, baseline.values));
+                const before = table.rowOf(self.slotBefore(table.rows.first + row * table.each)).?;
+                const differs = !std.mem.eql(u64, table.valuesOf(row, record.values), table.valuesOf(before, baseline.values));
                 writer.flag(differs);
                 rows.setValue(row, differs);
             }
@@ -752,13 +861,19 @@ const Heads = struct {
         return self;
     }
 
-    /// Read them, into what is `values` so far.
-    fn read(reader: *BitReader, layout: *const Layout, values: []u64) DecodeError!Heads {
+    /// Read them, into what is `values` so far: those of `baseline`.
+    fn read(reader: *BitReader, layout: *const Layout, values: []u64, baseline: []const u64) DecodeError!Heads {
         var self = Heads{};
         for (layout.tableList(), self.changed[0..layout.table_count]) |*table, *changed| {
             if (!try reader.flag()) continue;
             const count = try reader.bits(table.countBits());
             if (count > table.capacity()) return error.Malformed;
+            if (table.by_name) {
+                try self.readMoves(reader, table, @intCast(count), baseline);
+                if (self.moved != null) for (table.rows.first..table.rows.first + @as(usize, @intCast(count)) * table.each) |slot| {
+                    values[slot] = baseline[self.slotBefore(slot)];
+                };
+            }
             var rows: Table.RowSet = .empty;
             for (0..@intCast(count)) |row| rows.setValue(row, try reader.flag());
             changed.* = rows;
@@ -785,15 +900,28 @@ const Heads = struct {
 /// said of its tables, a bit per slot that is left, then each changed slot's
 /// value.
 pub fn encode(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record) void {
-    const heads = Heads.write(writer, layout, record, baseline);
-    for (record.values, baseline.values, 0..) |value, old, slot| {
-        if (heads.leaves(layout, slot)) writer.flag(value != old);
+    encodeAs(writer, layout, record, baseline, true);
+}
+
+/// `encode` for a part of a state (`state_sync_part.cut`), which holds rows of the new
+/// one beside rows of the old. Each is told from the one that stood in its place, which
+/// is what `cut` counted: looked for by name, a row that is there twice would go whole,
+/// and a part that was to fit would not.
+pub fn encodePart(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record) void {
+    encodeAs(writer, layout, record, baseline, false);
+}
+
+fn encodeAs(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record, finds: bool) void {
+    const heads = Heads.write(writer, layout, record, baseline, finds);
+    for (record.values, 0..) |value, slot| {
+        if (heads.leaves(layout, slot)) writer.flag(value != baseline.values[heads.slotBefore(slot)]);
     }
     var text_index: usize = 0;
-    for (layout.slots, record.values, baseline.values, 0..) |slot, value, old, index| {
+    for (layout.slots, record.values, 0..) |slot, value, index| {
         defer if (slot.codec == .text) {
             text_index += 1;
         };
+        const old = baseline.values[heads.slotBefore(index)];
         if (value == old or !heads.leaves(layout, index)) continue;
         writeValue(writer, slot, value, old, if (slot.codec == .text) record.text(text_index) else "");
     }
@@ -825,17 +953,21 @@ pub fn decode(allocator: Allocator, reader: *BitReader, layout: *const Layout, b
     errdefer allocator.free(values);
     var changed_buffer: [max_slots]bool = undefined;
     const changed = changed_buffer[0..layout.slots.len];
-    const heads = try Heads.read(reader, layout, values);
+    const heads = try Heads.read(reader, layout, values, baseline.values);
     for (changed, 0..) |*flag, slot| flag.* = heads.leaves(layout, slot) and try reader.flag();
     var texts: std.ArrayList(u8) = .empty;
     errdefer texts.deinit(allocator);
     var text_index: usize = 0;
-    for (layout.slots, values, baseline.values, changed) |slot, *value, old, was_changed| {
+    for (layout.slots, values, changed, 0..) |slot, *value, was_changed, index| {
         if (slot.codec == .text) {
             defer text_index += 1;
             if (!was_changed) {
-                // One of a row that went is empty now.
-                const bytes = if (value.* == old) baseline.text(text_index) else "";
+                // One of a row that went is empty now, and one of a row that moved is
+                // where that was: such a row has its name and no other text.
+                const before = heads.slotBefore(index);
+                const moved = if (heads.moved) |table| @divExact(@as(isize, @intCast(before)) - @as(isize, @intCast(index)), @as(isize, @intCast(table.each))) else 0;
+                const kept = value.* == baseline.values[before] and value.* != slot.empty;
+                const bytes = if (kept) baseline.text(@intCast(@as(isize, @intCast(text_index)) + moved)) else "";
                 try texts.append(allocator, @intCast(bytes.len));
                 try texts.appendSlice(allocator, bytes);
                 continue;
@@ -1034,7 +1166,10 @@ pub fn copySent(layout: *const Layout, meta: *const ComponentMeta, from: [*]cons
 /// when the host says so (`effects/placed.zig`).
 pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *const Record, options: ApplyOptions) error{OutOfMemory}!void {
     var present = true;
-    var row_goes_on = false;
+    // How far the row at hand is from where it is in `toward`, in slots, and null when
+    // it isn't there; and how far the rows of its table had moved so far.
+    var row_moved: ?isize = null;
+    var moved: isize = 0;
     var text_index: usize = 0;
     const velocity = velocityOf(layout, record);
     const falls = if (options.toward) |toward| layout.fallLeaps(record, toward) else false;
@@ -1071,11 +1206,21 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
         if (options.skips(slot.meta)) continue;
         const component = world.getComponentByMetaMut(entity, slot.meta) orelse continue;
         var next = if (falls and slot.meta == layout.slots[layout.fall.?].meta) null else options.toward;
+        var there = index;
+        var fades = false;
         if (slot.source == .row_field) if (layout.tableOf(index)) |table| {
             if (table.isPast(index, record.values[table.count])) continue;
             // One limb is nowhere on the way to another.
-            if ((index - table.rows.first) % table.each == 0) row_goes_on = if (options.toward) |toward| table.goesOn(layout, index, record, toward) else false;
-            if (!row_goes_on) next = null;
+            if ((index - table.rows.first) % table.each == 0) {
+                if (index == table.rows.first) moved = 0;
+                row_moved = if (options.toward) |toward| if (table.slotIn(layout, index, record, toward, &moved)) |at| @as(isize, @intCast(at)) - @as(isize, @intCast(index)) else null else null;
+            }
+            if (row_moved) |by| {
+                there = @intCast(@as(isize, @intCast(index)) + by);
+            } else {
+                fades = table.by_name and next != null;
+                next = null;
+            }
         };
         switch (slot.source) {
             .row_count => {
@@ -1089,8 +1234,9 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                     var number = slotFloat(slot, record.values[index]);
                     const is_variables = std.mem.eql(u8, slot.meta.name, "Variables") or isMachineParameter(slot);
                     const is_anim_time = isAnimationTime(slot);
+                    if (fades) number *= 1 - options.blend;
                     if (next) |toward| {
-                        const other = slotFloat(slot, toward.values[index]);
+                        const other = slotFloat(slot, toward.values[there]);
                         if (is_variables) {
                             // Game counters/scores step discreetly instead of displaying 2.3333.
                             if (options.blend >= 0.5) number = other;
@@ -1170,6 +1316,7 @@ fn writeSlot(slot: Slot, bytes: [*]u8, record: *const Record, index: usize, text
             } else field_access.writeFloat(bytes, descriptor, blended.?);
         },
         .fixed, .colour => {
+            if (descriptor.field_type == .float) return field_access.writeFloat(bytes, descriptor, blended.?);
             var lanes = field_access.readLanes(bytes, descriptor);
             lanes[slot.lane] = @floatCast(blended.?);
             field_access.writeLanes(bytes, descriptor, lanes);

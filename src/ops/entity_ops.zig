@@ -18,6 +18,7 @@ const settings_ops = @import("settings_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const script_ops = @import("script_ops.zig");
 const pose_ops = @import("pose_ops.zig");
+const shape_ops = @import("shape_ops.zig");
 const variables_mod = @import("../components/variables.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const prefab_mod = @import("../scene/prefab.zig");
@@ -265,6 +266,8 @@ pub const SnapshotEdit = union(enum) {
     rename: []const u8,
     /// What `pose_bones` did to a character's bones and limbs.
     pose_bones: *const pose_ops.Done,
+    /// What `blend_shapes` had a character wear.
+    blend_shapes: *const shape_ops.Change,
     /// A `set_environment` request, which is about the scene and no entity.
     environment: []const u8,
 };
@@ -293,6 +296,7 @@ pub fn editSnapshot(self: *Session, entity: Entity, edit: SnapshotEdit) api.Erro
         },
         .rename => |name| scene_world.setName(entity, name) catch return error.OutOfMemory,
         .pose_bones => |done| try done.again(&scene_world),
+        .blend_shapes => |change| try change.again(&scene_world, entity),
     }
     const fresh = try serialization.worldToJson(self.allocator, &scene_world, &self.registry);
     self.allocator.free(json);

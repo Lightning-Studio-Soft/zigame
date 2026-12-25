@@ -11,6 +11,7 @@ const math = @import("../math/vec.zig");
 const weather_rules = @import("../environment/weather.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
+const ShownShapes = @import("../animation/shown_shapes.zig").ShownShapes;
 const Cloths = @import("../cloth/cloth.zig").Cloths;
 const rendering_settings = @import("../project/rendering_settings.zig");
 const WeatherQuality = rendering_settings.WeatherQuality;
@@ -544,6 +545,49 @@ test "weather corners: the map from above is drawn again for a moved terrain vol
     }
 }
 
+test "weather corners: the map from above follows a body that wears shapes, of the game or for the picture alone" {
+    inline for (.{ components.BlendShapes, ShownShapes }) |Worn| {
+        var stage = try outdoors();
+        defer stage.deinit();
+        try stage.block(.{ 0, -0.5, 0 }, .{ 400, 1, 400 }, "#7a5a40");
+        var folder = std.testing.tmpDir(.{});
+        defer folder.cleanup();
+        const model = try anim_fixtures.morphGlb(allocator);
+        defer allocator.free(model);
+        try folder.dir.createDirPath(std.testing.io, "assets");
+        try folder.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shape.glb", .data = model });
+        var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        stage.renderer.setAssetRoot(root[0..try folder.dir.realPath(std.testing.io, &root)]);
+        try stage.thing("assets/shape.glb", .{ 2, 1, -4 }, .{ 1, 1, 1 }, .{});
+        const body = stage.world.entitiesWith(components.MeshRenderer)[1];
+        try stage.world.setComponent(body, Worn, .{});
+        const Of = struct {
+            fn shapes(of: *Stage, entity: @TypeOf(body)) *components.BlendShapes {
+                const there = of.world.getComponentMut(entity, Worn).?;
+                return if (Worn == ShownShapes) &there.worn else there;
+            }
+        };
+        try Of.shapes(&stage, body).set("Grow", 0.5);
+        stage.view = lookingFrom(.{ 0, 1.8, 0 }, .{ 0, 0, -4 });
+        try set(&stage, left(1, 0));
+        for (0..4) |_| try stage.frame();
+        try expectEqual(@as(u32, 0), try mapsDrawn(&stage));
+        for ([_][]const u8{ "a shape changes a little", "a shape changes", "another comes", "they are all it wears", "the body moves", "the body goes" }, 0..) |what, step| {
+            switch (step) {
+                0 => try Of.shapes(&stage, body).set("Grow", 0.51),
+                1 => try Of.shapes(&stage, body).set("Grow", 1),
+                2 => try Of.shapes(&stage, body).set("Lean", 1),
+                3 => Of.shapes(&stage, body).replace = true,
+                4 => stage.world.getComponentMut(body, Transform).?.position[0] = 4,
+                else => stage.world.destroyEntity(body),
+            }
+            const drawn = try mapsDrawn(&stage);
+            errdefer std.debug.print("[corners] {s}, {s}: {d} maps drawn\n", .{ @typeName(Worn), what, drawn });
+            try expectEqual(@as(u32, @intFromBool(step > 0)), drawn);
+        }
+    }
+}
+
 /// The largest difference of the pixel at `at` between two pictures.
 fn gap(one: []const u8, other: []const u8, at: usize) u8 {
     var most: u8 = 0;
@@ -624,4 +668,46 @@ test "weather corners: whole snow lies on a decal too" {
     }
     errdefer std.debug.print("[corners] a dark decal: {d:.1} on bare ground, {d:.1} under whole snow\n", .{ shade[0], shade[1] });
     try expect(shade[1] > 100);
+}
+
+test "weather corners: a face that talks in the rain has no map from above drawn, and a shape that a texel of it holds has" {
+    const face_fixture = @import("../assets/face_fixture.zig");
+    inline for (.{ components.Morph, components.BlendShapes, ShownShapes }) |Worn| for ([_]f32{ 0.25, 2 }) |size| {
+        var stage = try outdoors();
+        defer stage.deinit();
+        try stage.block(.{ 0, -0.5, 0 }, .{ 400, 1, 400 }, "#7a5a40");
+        var folder = std.testing.tmpDir(.{});
+        defer folder.cleanup();
+        // Its shapes stand out by a fifth of its size.
+        const model = try face_fixture.glb(allocator, .{ .skinned = false, .shapes = 40 });
+        defer allocator.free(model);
+        try folder.dir.createDirPath(std.testing.io, "assets");
+        try folder.dir.writeFile(std.testing.io, .{ .sub_path = "assets/face.glb", .data = model });
+        var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        stage.renderer.setAssetRoot(root[0..try folder.dir.realPath(std.testing.io, &root)]);
+        try stage.thing("assets/face.glb", .{ 0, 0.6, -4 }, @splat(size), .{});
+        const body = stage.world.entitiesWith(components.MeshRenderer)[1];
+        stage.view = lookingFrom(.{ 0, 1.8, 0 }, .{ 0, 0, -4 });
+        try set(&stage, falling(1, 0));
+        var before: u32 = 0;
+        for (0..24) |moment| {
+            if (moment == 8) before = stage.renderer.downfall.?.downfall.maps_drawn;
+            var worn = components.BlendShapes{};
+            var lanes: [40]f32 = undefined;
+            for (&lanes, 0..) |*lane, shape| {
+                lane.* = 0.5 + 0.5 * @sin(@as(f32, @floatFromInt(moment)) * 0.15 + @as(f32, @floatFromInt(shape)) * 0.7);
+                var buffer: [16]u8 = undefined;
+                try worn.set(face_fixture.nameOf(&buffer, shape), lane.*);
+            }
+            try stage.world.setComponent(body, Worn, switch (Worn) {
+                components.Morph => .{ .weights = lanes[0..4].*, .more_weights = lanes[4..8].* },
+                ShownShapes => .{ .worn = worn },
+                else => worn,
+            });
+            try stage.frame();
+        }
+        const drawn = stage.renderer.downfall.?.downfall.maps_drawn - before;
+        errdefer std.debug.print("[corners] {s}, a head of {d} m: {d} maps in 16 frames\n", .{ @typeName(Worn), size, drawn });
+        if (size < 1) try expectEqual(@as(u32, 0), drawn) else try expect(drawn > 8);
+    };
 }

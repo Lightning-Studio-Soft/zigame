@@ -89,7 +89,7 @@ pub const List = struct {
                 if (Part == forward.MeshBuffer) {
                     // What is past `level_count` was never written.
                     for (part.levels[0..part.level_count]) |*level| total += try self.bytesOf(level.index_buffer);
-                    return total + try self.bytesOf(.{ part.vertex_buffer, part.index_buffer, part.skin_vertex_buffer, part.color_buffer, part.uv_pair_buffer, part.outline_normal_buffer });
+                    return total + try self.bytesOf(.{ part.vertex_buffer, part.index_buffer, part.skin_vertex_buffer, part.color_buffer, part.uv_pair_buffer, part.outline_normal_buffer }) + if (part.shapes) |*moves| try self.bytesOf(.{ moves.first, moves.shapes, moves.moves }) else 0;
                 }
                 if (!shape.is_tuple) return self.bytesOf(part.texture);
                 inline for (part) |one| total += try self.bytesOf(one);
@@ -323,7 +323,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     try crowdParts(list, renderer);
     try list.use("the built-in shapes", &renderer.meshes);
     try list.use("where each thing stands", .{ renderer.instance_buffer, renderer.sprite_instance_buffer, renderer.particle_instance_buffer, renderer.strip_buffer, renderer.decal_pipeline.instance_buffer });
-    var bodies: u64 = try list.bytesOf(pipeline.joint_buffer);
+    var bodies: u64 = try list.bytesOf(.{ pipeline.joint_buffer, renderer.morphs.weights.handle });
     inline for (.{ renderer, &renderer.past_aside }) |line| {
         var morphs = line.morph_buffers.valueIterator();
         while (morphs.next()) |morph| bodies += try list.bytesOf(.{ morph.buffer, morph.rest });

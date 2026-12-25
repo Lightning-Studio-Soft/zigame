@@ -17,6 +17,7 @@ const World = @import("../ecs/world.zig").World;
 const animation = @import("../animation/animation.zig");
 const log = @import("../util/log.zig").scoped(.render);
 
+const morph_pass = @import("morph_pass.zig");
 const world_motion = @import("world_motion.zig");
 const culling = @import("culling.zig");
 const pose_bounds = @import("../assets/pose_bounds.zig");
@@ -141,9 +142,21 @@ pub const MorphBuffer = struct {
     rest: wgpu.WGPUBuffer = null,
     /// Vertices the buffer holds.
     capacity: u32,
-    /// What its vertices were last moved by, and whose they are.
-    weights: animation.morph.Weights,
+    /// What its vertices were last moved by, one for each shape of `source`, whose
+    /// they are. The renderer's allocator has them.
+    weights: []f32,
     source: *const gltf.Primitive,
+    /// The buffer holds what `weights` say: false for a new one, and for one whose
+    /// writing a GPU error dropped.
+    written: bool = false,
+    /// The cache's `generation` it was written in, and `rest` with it. A model that
+    /// loads again may lie where the last one lay, so `source` alone does not tell
+    /// them apart.
+    assets: u32 = 0,
+    /// What the card is given to write it with, for as long as it moves.
+    groups: morph_pass.Groups = .{},
+    /// The frame its vertices were last written on.
+    moved: u64 = 0,
     view: forward.MeshBuffer,
     /// The frame it was last written; older ones are released.
     frame: u64,
@@ -151,9 +164,11 @@ pub const MorphBuffer = struct {
     /// the one before, at rest then; 0 when it may have had another.
     from_rest: u64 = 0,
 
-    fn release(self: *const MorphBuffer) void {
+    fn release(self: *MorphBuffer, allocator: std.mem.Allocator) void {
+        self.groups.release();
         wgpu.wgpuBufferRelease(self.buffer);
         if (self.rest) |rest| wgpu.wgpuBufferRelease(rest);
+        allocator.free(self.weights);
     }
 };
 
@@ -301,8 +316,10 @@ fn warnOverJointCap(self: *WorldRenderer, model_path: []const u8, skin: *const g
 }
 
 /// This entity's morphed copy of `primitive`: its rest vertices moved by
-/// `weights` on the CPU (`animation.morph.apply`) and written into a
-/// vertex buffer of its own, (re)made when it is missing or too small.
+/// `weights`, one for each of its shapes, in a vertex buffer of its own, (re)made
+/// when it is missing or too small. The card moves them before the frame's passes
+/// (`gpu/morph_pass.zig`) or the CPU does here (`animation.morph.apply`); neither
+/// has to for one that is worn as it was on the frame before.
 /// The view shares all the rest of the shared buffer (its indices, its painted
 /// colours, the normals of its outline, its skin influences), so a skinned,
 /// morphed primitive is morphed first and skinned on the GPU as usual. The
@@ -314,7 +331,7 @@ pub fn morphedBuffer(
     primitive_index: u32,
     primitive: *const gltf.Primitive,
     shared: *const forward.MeshBuffer,
-    weights: animation.morph.Weights,
+    weights: []const f32,
 ) !?*const forward.MeshBuffer {
     const count: u32 = @intCast(primitive.mesh.vertices.len);
     if (count == 0) return null;
@@ -322,18 +339,22 @@ pub fn morphedBuffer(
     defer self.work.end(.poses, began);
     const slot = try self.morph_buffers.getOrPut(self.allocator, .{ .entity = entity, .primitive = primitive_index });
     if (!slot.found_existing or slot.value_ptr.capacity < count) {
+        const kept = self.allocator.dupe(f32, weights) catch |err| {
+            if (!slot.found_existing) self.morph_buffers.removeByPtr(slot.key_ptr);
+            return err;
+        };
         if (slot.found_existing) releaseMorph(self, slot.value_ptr);
         const desc = wgpu.WGPUBufferDescriptor{
             .nextInChain = null,
             .label = wgpu.WGPUStringView{ .data = "morph_verts", .length = 11 },
-            .usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst,
+            .usage = world_motion.rewritten_usage,
             .size = @as(u64, count) * @sizeOf(mesh_mod.Vertex),
             .mappedAtCreation = @intFromBool(false),
         };
         slot.value_ptr.* = .{
             .buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &desc),
             .capacity = count,
-            .weights = weights,
+            .weights = kept,
             .source = primitive,
             .view = undefined,
             .frame = 0,
@@ -344,14 +365,29 @@ pub fn morphedBuffer(
     const key = world_motion.ShapeKey{ .shape = .morph, .entity = entity, .part = primitive_index };
     const capacity = slot.value_ptr.capacity;
     // Another model's shape is not where this one comes from.
-    const same = slot.value_ptr.source == primitive;
-    if (same and !std.mem.eql(f32, &slot.value_ptr.weights, &weights)) self.motion.rewrite(self, key, &slot.value_ptr.buffer, capacity);
-    slot.value_ptr.weights = weights;
+    const same = slot.value_ptr.source == primitive and slot.value_ptr.weights.len == weights.len;
+    const as_before = same and std.mem.eql(f32, slot.value_ptr.weights, weights);
+    // Or the same one, loaded again.
+    const is_other = slot.value_ptr.source != primitive or slot.value_ptr.assets != self.assets.generation;
+    if (same and !as_before) self.motion.rewrite(self, key, &slot.value_ptr.buffer, capacity);
+    if (slot.value_ptr.weights.len != weights.len) {
+        const kept = try self.allocator.alloc(f32, weights.len);
+        self.allocator.free(slot.value_ptr.weights);
+        slot.value_ptr.weights = kept;
+    }
+    @memcpy(slot.value_ptr.weights, weights);
     slot.value_ptr.source = primitive;
-    const vertices = try arena.alloc(mesh_mod.Vertex, count);
-    animation.morph.apply(primitive.mesh.vertices, primitive.morph.?, weights, vertices);
-    const bytes = std.mem.sliceAsBytes(vertices);
-    wgpu.wgpuQueueWriteBuffer(self.queue, slot.value_ptr.buffer, 0, bytes.ptr, bytes.len);
+    if (is_other) {
+        slot.value_ptr.written = false;
+        dropRest(self, slot.value_ptr);
+    }
+    slot.value_ptr.assets = self.assets.generation;
+    if (!as_before or !slot.value_ptr.written) {
+        slot.value_ptr.written = false;
+        try writeMorphed(self, arena, slot.key_ptr.*, slot.value_ptr.buffer, primitive, shared, weights);
+        slot.value_ptr.written = true;
+        slot.value_ptr.moved = self.frame_index;
+    }
     slot.value_ptr.frame = self.frame_index;
     if (self.surface_wear) |wear| {
         if (wear.moves and slot.value_ptr.rest == null) slot.value_ptr.rest = try uploadRest(self, arena, primitive.mesh.vertices);
@@ -381,6 +417,20 @@ pub fn morphedBuffer(
     return &slot.value_ptr.view;
 }
 
+/// Fill `into` with `primitive`'s vertices as `weights` move them, or have the
+/// card do it.
+fn writeMorphed(self: *WorldRenderer, arena: std.mem.Allocator, key: MorphKey, into: wgpu.WGPUBuffer, primitive: *const gltf.Primitive, shared: *const forward.MeshBuffer, weights: []const f32) !void {
+    const morph = &primitive.morph.?;
+    const base = primitive.mesh.vertices;
+    if (shared.shapes) |*moves| if (self.morphs.way != .processor and self.morphs.ready(self.allocator, self.device, &self.pipeline.builder)) {
+        return self.morphs.add(self.allocator, key, shared.vertex_buffer, moves, morph, weights, @intCast(base.len));
+    };
+    const vertices = try arena.alloc(mesh_mod.Vertex, base.len);
+    animation.morph.apply(base, morph, weights, vertices);
+    const bytes = std.mem.sliceAsBytes(vertices);
+    wgpu.wgpuQueueWriteBuffer(self.queue, into, 0, bytes.ptr, bytes.len);
+}
+
 fn uploadRest(self: *WorldRenderer, arena: std.mem.Allocator, vertices: []const mesh_mod.Vertex) !wgpu.WGPUBuffer {
     const positions = try arena.alloc([3]f32, vertices.len);
     for (positions, vertices) |*position, vertex| position.* = .{ vertex.px, vertex.py, vertex.pz };
@@ -397,9 +447,17 @@ fn uploadRest(self: *WorldRenderer, arena: std.mem.Allocator, vertices: []const 
 }
 
 /// Release a morphed copy of the frames this renderer draws.
-fn releaseMorph(self: *WorldRenderer, one: *const MorphBuffer) void {
-    if (one.rest != null) self.pipeline.surfaced.forgetGroups();
-    one.release();
+fn releaseMorph(self: *WorldRenderer, one: *MorphBuffer) void {
+    dropRest(self, one);
+    one.release(self.allocator);
+}
+
+/// Forget where `one` is at rest: it goes, or it is another model's now.
+fn dropRest(self: *WorldRenderer, one: *MorphBuffer) void {
+    const rest = one.rest orelse return;
+    self.pipeline.surfaced.forgetGroups();
+    wgpu.wgpuBufferRelease(rest);
+    one.rest = null;
 }
 
 /// Whether `entity` had the mesh it has now on the last frame that kept its
@@ -412,6 +470,10 @@ pub fn hadSameMesh(self: *const WorldRenderer, world: *const World, entity: Enti
         !world.changesSince(components.Lod, self.previous_revision).has(entity);
 }
 
+/// A copy that stands still for this many frames lets go of its groups; one that
+/// moves again has another made.
+const frames_bound = 8;
+
 /// Release every morphed copy not written this frame (its entity is gone,
 /// or its weights went back to zero).
 pub fn pruneMorphBuffers(self: *WorldRenderer) void {
@@ -420,14 +482,19 @@ pub fn pruneMorphBuffers(self: *WorldRenderer) void {
         var found: usize = 0;
         var entries = self.morph_buffers.iterator();
         while (entries.next()) |entry| {
-            if (entry.value_ptr.frame == self.frame_index) continue;
+            if (entry.value_ptr.frame == self.frame_index) {
+                // Its groups hold buffers that nothing else may: those of the model it
+                // had before that loaded again, and the one its motion came from.
+                if (self.frame_index -% entry.value_ptr.moved > frames_bound) entry.value_ptr.groups.release();
+                continue;
+            }
             stale[found] = entry.key_ptr.*;
             found += 1;
             if (found == stale.len) break;
         }
         if (found == 0) return;
         for (stale[0..found]) |key| {
-            const removed = self.morph_buffers.fetchRemove(key) orelse continue;
+            var removed = self.morph_buffers.fetchRemove(key) orelse continue;
             releaseMorph(self, &removed.value);
         }
     }
@@ -436,8 +503,8 @@ pub fn pruneMorphBuffers(self: *WorldRenderer) void {
 /// Release every morphed copy of a line of frames: the renderer's own, or a
 /// `frame_past.FramePast`. A surface's groups are found by the rest shapes they
 /// were made with (`SurfacePipelines.forgetGroups`): whoever draws on forgets those.
-pub fn dropMorphBuffers(line: anytype) void {
+pub fn dropMorphBuffers(line: anytype, allocator: std.mem.Allocator) void {
     var entries = line.morph_buffers.valueIterator();
-    while (entries.next()) |entry| entry.release();
+    while (entries.next()) |entry| entry.release(allocator);
     line.morph_buffers.clearRetainingCapacity();
 }

@@ -696,6 +696,159 @@ test "a limb is on the way to where it goes, never to where another one is" {
     try expectEqual(@as(f32, 1), bones[2].weight);
 }
 
+/// A face that wears `count` shapes, by as much as `at` says of each.
+fn faceOf(count: usize, at: f32) !components.BlendShapes {
+    var worn = components.BlendShapes{};
+    var name: [32]u8 = undefined;
+    for (0..count) |index| try worn.set(try std.fmt.bufPrint(&name, "browOuterUpLeft{d:0>3}", .{index}), 0.5 + 0.4 * @sin(at + @as(f32, @floatFromInt(index))));
+    return worn;
+}
+
+test "of a face with forty shapes on their way only how much of each is worn travels, and nothing of one that stands still" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const face = try host.createNamedEntity("Face");
+    try host.setComponent(face, components.BlendShapes, try faceOf(40, 0));
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("BlendShapes");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var none = try replication.defaultRecord(allocator, &layout);
+    defer none.deinit(allocator);
+    var before = try replication.capture(allocator, &layout, &host, face, null, .{});
+    defer before.deinit(allocator);
+    // A thirtieth of a second later, and another shape on top.
+    try host.setComponent(face, components.BlendShapes, try faceOf(40, 0.1));
+    var after = try replication.capture(allocator, &layout, &host, face, null, .{});
+    defer after.deinit(allocator);
+    try host.getComponentMut(face, components.BlendShapes).?.set("aBlink", 1);
+    var more = try replication.capture(allocator, &layout, &host, face, null, .{});
+    defer more.deinit(allocator);
+    // Two in the middle go, one more comes, and the rest moves on.
+    const mixed = host.getComponentMut(face, components.BlendShapes).?;
+    for ([_][]const u8{ "browOuterUpLeft012", "browOuterUpLeft013", "mouthPucker" }, [_]f32{ 0, 0, 0.5 }) |name, weight| try mixed.set(name, weight);
+    for (mixed.shapes[0..mixed.shape_count]) |*row| row.weight += 0.01;
+    var other = try replication.capture(allocator, &layout, &host, face, null, .{});
+    defer other.deinit(allocator);
+
+    const Step = struct { what: []const u8, from: *const replication.Record, to: *const replication.Record, most: usize };
+    for ([_]Step{
+        .{ .what = "the first of it, names and all", .from = &none, .to = &before, .most = 1024 },
+        .{ .what = "forty shapes that changed", .from = &before, .to = &after, .most = 90 },
+        .{ .what = "none that did", .from = &after, .to = &after, .most = 1 },
+        .{ .what = "one that comes before all of them", .from = &after, .to = &more, .most = 24 },
+        .{ .what = "the same one gone again", .from = &more, .to = &after, .most = 24 },
+        .{ .what = "two that go, one that comes and all of them on their way", .from = &more, .to = &other, .most = 110 },
+        .{ .what = "back to none", .from = &other, .to = &none, .most = 16 },
+    }) |step| {
+        var buffer: [2048]u8 = undefined;
+        var writer = quantize.BitWriter.init(&buffer);
+        replication.encode(&writer, &layout, step.to, step.from);
+        std.debug.print("a face over the wire, {s}: {d} bytes\n", .{ step.what, writer.byteLen() });
+        try expect(writer.byteLen() <= step.most);
+        var reader = quantize.BitReader.init(buffer[0..writer.byteLen()]);
+        var heard = try replication.decode(allocator, &reader, &layout, step.from);
+        defer heard.deinit(allocator);
+        try expect(heard.eql(step.to));
+    }
+    // It lands as the host has it, to a thousandth.
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Face");
+    try replication.apply(&client, &layout, copy, &other, .{});
+    const shown = client.getComponent(copy, components.BlendShapes).?.list();
+    for (host.getComponent(face, components.BlendShapes).?.list(), shown) |*row, *there| {
+        try std.testing.expectEqualStrings(row.getShape(), there.getShape());
+        try std.testing.expectApproxEqAbs(row.weight, there.weight, 1.0 / 1024.0);
+    }
+}
+
+test "whatever a face wore and wears now, a client hears what the host has, and rows that moved are not told as others" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const face = try host.createNamedEntity("Face");
+    try host.setComponent(face, components.BlendShapes, .{});
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("BlendShapes");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var random = std.Random.DefaultPrng.init(77);
+    const dice = random.random();
+    var before = try replication.defaultRecord(allocator, &layout);
+    defer before.deinit(allocator);
+    for (0..200) |round| {
+        errdefer std.debug.print("\nround {d}\n", .{round});
+        const worn = host.getComponentMut(face, components.BlendShapes).?;
+        // Mostly a few come and go; now and then everything, up to all there is room for,
+        // and rows in an order of their own, as a file may have them.
+        const steps = if (round % 20 == 19) @as(usize, 600) else dice.uintLessThan(usize, 6);
+        for (0..steps) |_| {
+            var name: [16]u8 = undefined;
+            const shape = try std.fmt.bufPrint(&name, "s{d}", .{dice.uintLessThan(usize, 400)});
+            worn.set(shape, if (dice.boolean()) 0 else dice.float(f32) * 2 - 1) catch |err| try expect(err == error.TooManyShapes);
+        }
+        if (round % 7 == 6) dice.shuffle(components.WornShape, worn.shapes[0..worn.shape_count]);
+        var now = try replication.capture(allocator, &layout, &host, face, null, .{});
+        errdefer now.deinit(allocator);
+        var buffer: [8192]u8 = undefined;
+        var writer = quantize.BitWriter.init(&buffer);
+        replication.encode(&writer, &layout, &now, &before);
+        try expect(!writer.overflow);
+        var reader = quantize.BitReader.init(buffer[0..writer.byteLen()]);
+        var heard = try replication.decode(allocator, &reader, &layout, &before);
+        defer heard.deinit(allocator);
+        try expect(heard.eql(&now));
+        // Half of it, and any bit another: refused or read, never a crash.
+        var short = quantize.BitReader.init(buffer[0 .. writer.byteLen() / 2]);
+        if (replication.decode(allocator, &short, &layout, &before)) |read| {
+            var made = read;
+            made.deinit(allocator);
+        } else |_| {}
+        buffer[dice.uintLessThan(usize, writer.byteLen())] ^= @as(u8, 1) << dice.int(u3);
+        var damaged = quantize.BitReader.init(buffer[0..writer.byteLen()]);
+        if (replication.decode(allocator, &damaged, &layout, &before)) |read| {
+            var made = read;
+            made.deinit(allocator);
+        } else |_| {}
+        before.deinit(allocator);
+        before = now;
+    }
+}
+
+test "a shape goes on to where it goes when another comes or leaves before it in the alphabet" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const face = try host.createNamedEntity("Face");
+    var worn = components.BlendShapes{};
+    for ([_][]const u8{ "Blink", "JawOpen", "Smile" }, [_]f32{ 1, 0, 0.5 }) |name, weight| if (weight != 0) try worn.set(name, weight);
+    try host.setComponent(face, components.BlendShapes, worn);
+    var replicated = components.Replicated{ .velocity = false };
+    replicated.setFields("BlendShapes");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var from = try replication.capture(allocator, &layout, &host, face, null, .{});
+    defer from.deinit(allocator);
+    // The eye opens, a brow goes up and the mouth opens, and the smile widens.
+    const now = host.getComponentMut(face, components.BlendShapes).?;
+    for ([_][]const u8{ "Blink", "AngryBrow", "JawOpen", "Smile" }, [_]f32{ 0, 1, 1, 1 }) |name, weight| try now.set(name, weight);
+    var to = try replication.capture(allocator, &layout, &host, face, null, .{});
+    defer to.deinit(allocator);
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Face");
+    try replication.apply(&client, &layout, copy, &from, .{ .toward = &to, .blend = 0.5 });
+    const shown = client.getComponent(copy, components.BlendShapes).?;
+    try expectEqual(@as(usize, 2), shown.list().len);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), shown.weight("Blink"), 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), shown.weight("Smile"), 1e-3);
+}
+
 test "a damaged stream of a whole character is Truncated or Malformed, never a crash" {
     var reg = try registry();
     defer reg.deinit();

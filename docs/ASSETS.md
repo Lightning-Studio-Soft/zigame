@@ -290,7 +290,7 @@ information, grew by 3.0 MB to 209 MB).
   goes inside the `.glb`; a kit's stays one file that its models share. A texture
   that isn't there is a warning that names it.
 - Skins with up to four weights a vertex, up to 256 bones a mesh; morph targets
-  with their names, up to 64.
+  with their names, every one the file has.
 - Clips, baked to keys at 30 a second with the needless ones taken out. They are
   named as a game would play them: Blender's `Armature|Walk` is `Walk`, and the
   only clip of `dance.fbx` is `dance` when the file calls it `mixamo.com` or
@@ -962,9 +962,11 @@ in Zig) arranges each mesh after it is parsed and the sidecar's keys are applied
   surfaces of one mesh cut through each other, a single sample can lie at the very same depth on
   both and show the one drawn first; another order tried here moved one such pixel by one level.
 - **Some meshes keep the file's order**: one whose file says it is see-through, one with two
-  triangles on the same three points, and one where another order would save less than 3 % (a
-  model made of boxes; a file `gltfpack` has been over). An entity that makes a solid model
-  see-through with its own `Material` blends the triangles in the arranged order.
+  triangles on the same three points, one where another order would save less than 3 % (a
+  model made of boxes; a file `gltfpack` has been over), and one with so many triangles around a
+  point that sorting them would take minutes (a broken or a hostile file, as a rule). An entity
+  that makes a solid model see-through with its own `Material` blends the triangles in the
+  arranged order.
 - **Outward-facing triangles first**, meshoptimizer's order against overdraw, was measured and left
   out: 0.2 to 0.5 % fewer pixels for 3.4 % more vertices.
 - **Only the renderer's copy.** Physics, the importer, `zigame asset` and the animation clips read
@@ -2181,8 +2183,8 @@ Session's `Io`, which has a single caller, and nothing on the owner thread may w
 a merge with fifteen `.blend` files would hold the editor for as long as Blender takes. A test
 sets `blender_host.synchronous_exports` to run it in place, so the twin is there when it looks.
 A `blender_export` answers what the engine read in the
-file: primitives, skins, clips, morph targets (up to 64 since this phase, docs/RENDERING.md →
-"Morph targets"), and every warning.
+file: primitives, skins, clips, morph targets (docs/RENDERING.md → "Morph targets"), and every
+warning.
 
 ## The engine's own views
 
@@ -2202,8 +2204,8 @@ a scene or prefab naming one is missing, since a packaged game carries no `art/`
 | Door | Form |
 | --- | --- |
 | CLI | `zigame asset <dir> render assets/x.glb[#Node] [--views front,left,turntable] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>] [--json]` |
-| MCP | `render_asset` `{file, views?, clip?, turntable_frames?, width?, height?, body?, out_dir?}` |
-| Chat | `/render_asset <assets/x.glb[#Node]> [--views …] [--clip NAME] [--frames N] [--size WxH] [--body]` |
+| MCP | `render_asset` `{file, views?, clip?, turntable_frames?, width?, height?, body?, detail?, out_dir?}` |
+| Chat | `/render_asset <assets/x.glb[#Node]> [--views …] [--clip NAME] [--frames N] [--size WxH] [--body] [--detail]` |
 
 **What comes back.** One PNG per view and one labelled contact sheet (`sheet.png`, the pictures
 in order, as near square as the count allows, shrunk by a whole factor past 2048 px) under
@@ -2211,9 +2213,10 @@ in order, as near square as the count allows, shrunk by a whole factor past 2048
 never project content). The tool's answer carries the sheet as an image too, at most 1280 px on a
 side, so an agent looks without opening the file. With them, the file's numbers: bounds and size in metres, primitives,
 triangles, vertices, each material (base colour, textured, emissive, alpha cutoff,
-double-sided), each skin with its joint count, each primitive's morph targets with their names
-and default weights, the clips, the looks it offers (`variants`), and the `#Node` names it can pick (`nodes`, each once, in file
-order). The numbers are the drawn part's (`#Node`), read with the
+double-sided), each skin with its joint count, how many morph targets each primitive has and which of
+them the file wears, the clips, the looks it offers (`variants`), and the `#Node` names it can pick (`nodes`, each once, in file
+order). A face has hundreds of targets in several parts, so the tool names them all, each with its
+default weight, only with `detail`; `--json` on the command line always does. The numbers are the drawn part's (`#Node`), read with the
 file's import sidecar applied, the way the renderer reads it. Without a GPU the answer still
 carries the numbers and says nothing was drawn (`ok: false`). **`views: ["none"]`**
 (`--views none`) asks for the numbers alone: nothing is drawn, no GPU is needed, and the answer

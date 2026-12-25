@@ -33,6 +33,7 @@ const LayerMaps = layer_maps.LayerMaps;
 const mesh_levels = @import("mesh_levels.zig");
 const pose_bounds = @import("pose_bounds.zig");
 const mesh_prepare = @import("mesh_prepare.zig");
+const morph_lists = @import("morph_lists.zig");
 const mip_chain = @import("mip_chain.zig");
 const surface_layers = @import("surface_layers.zig");
 const uv_density = @import("uv_density.zig");
@@ -104,6 +105,8 @@ pub const Prepare = struct {
     at_once: u32 = texture_cook.everything,
     /// Measure how closely each mesh packs its pictures, for their levels.
     uv_density: bool = false,
+    /// List the shapes of a part point by point, for a card that moves them.
+    shapes: bool = false,
     /// Keep nothing new in the project's folder: a shipped game never writes
     /// into its own.
     read_only: bool = false,
@@ -313,6 +316,9 @@ pub const DecodedModel = struct {
     /// The pictures of each material's layers (a clear coat, glass), by
     /// material; null for one whose layers read none.
     layers: []?LayerMaps = &.{},
+    /// The shapes of each primitive that the graphics card moves
+    /// (`morph_lists.zig`), by primitive; empty when there is none.
+    shapes: []?morph_lists.Lists = &.{},
 
     pub fn deinit(self: *DecodedModel, allocator: Allocator) void {
         self.freeImages(allocator);
@@ -320,11 +326,14 @@ pub const DecodedModel = struct {
         self.* = undefined;
     }
 
-    /// Release the pictures alone, once they are on the GPU.
+    /// Release what only the GPU reads, once it is there: the pictures and the
+    /// shapes' lists.
     pub fn freeImages(self: *DecodedModel, allocator: Allocator) void {
         freeChains(allocator, self.images);
         freeChains(allocator, self.linear_images);
         freeLayers(allocator, self.layers);
+        freeShapes(allocator, self.shapes);
+        self.shapes = &.{};
         self.images = &.{};
         self.linear_images = &.{};
         self.layers = &.{};
@@ -447,6 +456,8 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
         }
     }
     try pose_bounds.attach(allocator, &model);
+    const shapes = try shapeLists(source, key, &model);
+    errdefer freeShapes(allocator, shapes);
     const images = try allocator.alloc(?mip_chain.Chain, model.images.len);
     @memset(images, null);
     errdefer freeChains(allocator, images);
@@ -469,7 +480,33 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
         }
     }
     const layers: []?LayerMaps = decodeLayers(source, store, key, settings, &model, &uncooked) catch &.{};
-    return .{ .model = model, .images = images, .linear_images = linear_images, .layers = layers, .uncooked = uncooked };
+    return .{ .model = model, .images = images, .linear_images = linear_images, .layers = layers, .shapes = shapes, .uncooked = uncooked };
+}
+
+fn freeShapes(allocator: Allocator, shapes: []?morph_lists.Lists) void {
+    for (shapes) |*slot| if (slot.*) |*lists| lists.deinit(allocator);
+    allocator.free(shapes);
+}
+
+/// The lists of each primitive whose shapes the card moves. A part that has too
+/// much for the card's buffers stays with the processor, and the log says so.
+fn shapeLists(source: Source, key: []const u8, model: *const gltf.Model) error{OutOfMemory}![]?morph_lists.Lists {
+    const allocator = source.allocator;
+    if (!source.prepare.shapes) return &.{};
+    var shapes: []?morph_lists.Lists = &.{};
+    errdefer freeShapes(allocator, shapes);
+    for (model.primitives, 0..) |*primitive, index| switch (morph_lists.wayOf(primitive)) {
+        .processor => {},
+        .too_large => |much| log.warn("{s}: the shapes of \"{s}\" are too much for one of the graphics card's buffers ({d} MB, {d} vertices): the processor moves them, which takes longer", .{ key, primitive.name, much.bytes >> 20, much.vertices }),
+        .card => {
+            if (shapes.len == 0) {
+                shapes = try allocator.alloc(?morph_lists.Lists, model.primitives.len);
+                @memset(shapes, null);
+            }
+            shapes[index] = try .of(allocator, &primitive.morph.?, primitive.mesh.vertices.len);
+        },
+    };
+    return shapes;
 }
 
 fn freeLayers(allocator: Allocator, layers: []?LayerMaps) void {

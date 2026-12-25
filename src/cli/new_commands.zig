@@ -90,6 +90,7 @@ pub const table = [_]New{
     .{ .command = "scene bones", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "scene edit", .since = "1.1.0" },
     .{ .command = "scene read", .since = "1.1.0" },
+    .{ .command = "scene shapes", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "scene unpack", .since = "1.1.0" },
     .{ .command = "screen check", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "screen layout", .flag = "--detail", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

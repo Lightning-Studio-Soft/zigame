@@ -23,24 +23,23 @@ const PoseBounds = pose_bounds.PoseBounds;
 
 /// The box of `primitive` in its own frame; null for anywhere. `rest` is its
 /// box as the file has it. With a `plan` it is drawn in the pose that and `ik`
-/// make, else with none; `weights` are the morph targets it wears.
+/// make, else with none; `weights` are the morph targets it wears, one for each
+/// (`morph.weightsUnder`; empty for none).
 pub fn boxOf(
     model: *const gltf.Model,
     primitive: *const gltf.Primitive,
     rest: ?Box,
     plan: ?*const layers.Plan,
     ik: ?*const foot_ik.Targets,
-    weights: morph.Weights,
+    weights: []const f32,
 ) ?Box {
-    var morphs: f32 = 0;
-    for (weights) |weight| morphs += @abs(weight);
     const playing = plan orelse {
-        if (morphs == 0) return rest;
+        if (!morph.anyWeight(weights)) return rest;
         const bends = primitive.pose_bounds orelse return null;
-        return bends.boxAtRest(rest orelse return null, morphs);
+        return bends.boxAtRest(rest orelse return null, bends.carried(weights));
     };
     const bends = if (primitive.pose_bounds) |*known| known else return null;
-    var doing = PoseBounds.Doing{ .by_hand = turnsByHand(model, bends, ik, playing), .morphs = morphs };
+    var doing = PoseBounds.Doing{ .by_hand = turnsByHand(model, bends, ik, playing), .morphs = bends.carried(weights) };
     if (playing.limbs) |solve| {
         const by = solve.offset;
         doing.moved = @sqrt(by[0] * by[0] + by[1] * by[1] + by[2] * by[2]);

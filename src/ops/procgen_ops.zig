@@ -283,12 +283,14 @@ pub fn noteFilesOrigin(session: *Session) void {
 }
 
 /// Whether this project's sky keeps its height over the land when the origin moves, its feet are
-/// planted on any leg, and a script's overlap finds everybody: told to the world, which is all that
-/// a renderer or a script sees. As a run begins, and whenever another world takes the session's place.
+/// planted on any leg, its models wear all their shapes, and a script's overlap finds everybody:
+/// told to the world, which is all that a renderer or a script sees. As a run begins, and whenever
+/// another world takes the session's place.
 pub fn tellSky(session: *Session) void {
     const does = behaviour.of(session.project.manifest());
     session.world.sky_follows_origin = does.sky_follows_origin;
     session.world.plants_every_leg = does.plant_every_leg;
+    session.world.wears_every_shape = does.wear_every_shape;
     session.world.overlaps_find_all = does.overlaps_find_all;
 }
 

@@ -638,7 +638,8 @@ fn measure(scratch: Allocator, result: *api.RenderAssetResult, model: *const glt
         }
         if (primitive.morph) |morph| {
             const count = morph.targets.len;
-            const weights = try scratch.dupe(f32, morph.default_weights[0..@min(count, gltf.max_morph_targets)]);
+            const weights = try scratch.alloc(f32, count);
+            for (weights, 0..) |*weight, target| weight.* = morph.defaultWeight(target);
             const names = try scratch.alloc([]const u8, morph.target_names.len);
             for (morph.target_names, names) |source, *name| name.* = try scratch.dupe(u8, source);
             try morphs.append(scratch, .{ .primitive = try scratch.dupe(u8, primitive.name), .targets = @intCast(count), .names = names, .default_weights = weights });
@@ -899,8 +900,96 @@ fn writeTriple(json: *Stringify, value: [3]f32) Stringify.Error!void {
     try json.endArray();
 }
 
-/// `render_asset`'s answer, the same text for every door.
-pub fn writeJson(json: *Stringify, result: *const api.RenderAssetResult) Stringify.Error!void {
+fn writeShapes(json: *Stringify, morphs: []const api.AssetMorph) Stringify.Error!void {
+    try json.objectField("morphs");
+    try json.beginArray();
+    for (morphs) |morph| {
+        try json.beginObject();
+        try json.objectField("primitive");
+        try json.write(morph.primitive);
+        try json.objectField("targets");
+        try json.write(morph.targets);
+        try json.objectField("names");
+        try json.write(morph.names);
+        try json.objectField("default_weights");
+        try json.beginArray();
+        for (morph.default_weights) |weight| try json.write(rounded(weight));
+        try json.endArray();
+        try json.endObject();
+    }
+    try json.endArray();
+}
+
+fn writeWornShapes(json: *Stringify, morphs: []const api.AssetMorph) Stringify.Error!void {
+    try json.objectField("morphs");
+    try json.beginArray();
+    var room = shapes_room;
+    const told = for (morphs, 0..) |*morph, index| {
+        const takes = morph.primitive.len + 60;
+        if (takes > room) break index;
+        room -= takes;
+        try json.beginObject();
+        try json.objectField("primitive");
+        try json.write(morph.primitive);
+        try json.objectField("targets");
+        try json.write(morph.targets);
+        try json.objectField("worn");
+        try json.beginArray();
+        var part_room: usize = @min(worn_room, room);
+        room -= part_room;
+        var left: usize = 0;
+        for (morph.default_weights, 0..) |weight, target| {
+            if (weight == 0) continue;
+            // By its number where the file names none, as a `BlendShapes` has it.
+            var number: [20]u8 = undefined;
+            const named = target < morph.names.len and morph.names[target].len > 0;
+            const name = if (named) morph.names[target] else std.fmt.bufPrint(&number, "{d}", .{target}) catch unreachable;
+            if (left > 0 or name.len + 30 > part_room) {
+                left += 1;
+                continue;
+            }
+            part_room -= name.len + 30;
+            try json.beginObject();
+            try json.objectField("shape");
+            try json.write(name);
+            try json.objectField("weight");
+            try json.write(rounded(weight));
+            try json.endObject();
+        }
+        room += part_room;
+        try json.endArray();
+        if (left > 0) {
+            try json.objectField("more_worn");
+            try json.write(left);
+        }
+        try json.endObject();
+    } else morphs.len;
+    try json.endArray();
+    if (told < morphs.len) {
+        try json.objectField("more_morphs");
+        try json.write(morphs.len - told);
+    }
+    if (morphs.len > 0) {
+        try json.objectField("morphs_note");
+        try json.write("detail lists every shape with its weight");
+    }
+}
+
+/// Which of a model's shapes (morph targets) an answer names.
+pub const NamedShapes = enum {
+    /// All, each with the weight its file gives it: for a program, and for who asks.
+    every,
+    /// How many each part has, and those its file wears: for an agent, which reads
+    /// every answer again and again (`mcp/answer_budget.zig`).
+    worn,
+};
+
+/// The characters that `NamedShapes.worn` may take, and one part's worn shapes of them.
+const shapes_room: usize = 1_500;
+const worn_room: usize = 300;
+
+/// `render_asset`'s answer, the same text for every door but for its shapes.
+pub fn writeJson(json: *Stringify, result: *const api.RenderAssetResult, shapes: NamedShapes) Stringify.Error!void {
     try json.beginObject();
     try json.objectField("ok");
     try json.write(result.ok);
@@ -981,23 +1070,10 @@ pub fn writeJson(json: *Stringify, result: *const api.RenderAssetResult) Stringi
         try json.endObject();
     }
     try json.endArray();
-    try json.objectField("morphs");
-    try json.beginArray();
-    for (result.morphs) |morph| {
-        try json.beginObject();
-        try json.objectField("primitive");
-        try json.write(morph.primitive);
-        try json.objectField("targets");
-        try json.write(morph.targets);
-        try json.objectField("names");
-        try json.write(morph.names);
-        try json.objectField("default_weights");
-        try json.beginArray();
-        for (morph.default_weights) |weight| try json.write(rounded(weight));
-        try json.endArray();
-        try json.endObject();
+    switch (shapes) {
+        .every => try writeShapes(json, result.morphs),
+        .worn => try writeWornShapes(json, result.morphs),
     }
-    try json.endArray();
     try json.objectField("nodes");
     try json.write(result.nodes);
     try json.objectField("animations");

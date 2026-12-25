@@ -947,6 +947,71 @@ test "pose_bones answers a hundred and twenty poses as a page and a count, and e
     try expect(contains(everything.text, "\"Guard, sword at angle 120\""));
 }
 
+test "blend_shapes answers a face of nine hundred shapes, all it may wear worn, within the ceiling, and every name with detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    try project.writeFile("assets/face.glb", try @import("../assets/face_fixture.zig").glb(fixture.arena(), .{ .shapes = 900, .skinned = false, .detail = 8 }));
+    const face = try fixture.session.ops().spawn(.{ .name = "Face", .components_json = "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"assets/face.glb\"}}" });
+    var worn: std.Io.Writer.Allocating = .init(fixture.arena());
+    try worn.writer.writeByte('{');
+    for (1..256) |number| try worn.writer.print("{s}\"Shape{d:0>3}\":0.5", .{ if (number > 1) "," else "", number });
+    try worn.writer.writeByte('}');
+
+    const lean = try fixture.call("blend_shapes", try std.fmt.allocPrint(fixture.arena(), "{{\"entity\":{d},\"shapes\":{s}}}", .{ face, worn.written() }));
+    try holdsBudget("blend_shapes", lean.text, answer_budget.ceiling);
+    try expect(contains(lean.text, "more (detail lists them)"));
+    const asked = try fixture.call("blend_shapes", try std.fmt.allocPrint(fixture.arena(), "{{\"entity\":{d},\"only\":true,\"filter\":\"99\"}}", .{face}));
+    try expect(contains(asked.text, "Shape899") and !contains(asked.text, "Shape898") and !contains(asked.text, "more ("));
+    const everything = try fixture.call("blend_shapes", try std.fmt.allocPrint(fixture.arena(), "{{\"entity\":{d},\"detail\":true}}", .{face}));
+    try expect(contains(everything.text, "Shape001") and contains(everything.text, "Shape900"));
+}
+
+/// A model of `parts` triangles, each a node with `shapes` shapes of its own, all of
+/// them worn half by the file.
+fn manyFaces(arena: std.mem.Allocator, parts: usize, shapes: usize) ![]u8 {
+    const glb_writer = @import("../assets/glb_writer.zig");
+    const names = try arena.alloc([]const u8, shapes);
+    for (names, 1..) |*name, number| name.* = try std.fmt.allocPrint(arena, "Shape{d:0>3}", .{number});
+    const targets = try arena.alloc(glb_writer.Target, shapes);
+    @memset(targets, .{ .positions = &.{ .{ 0, 0, 1 }, .{ 0, 0, 1 }, .{ 0, 0, 1 } } });
+    const weights = try arena.alloc(f32, shapes);
+    @memset(weights, 0.5);
+    const meshes = try arena.alloc(glb_writer.Mesh, parts);
+    const nodes = try arena.alloc(glb_writer.Node, parts);
+    const roots = try arena.alloc(u32, parts);
+    for (meshes, nodes, roots, 0..) |*mesh, *node, *root, index| {
+        mesh.* = .{ .primitives = &.{.{ .positions = &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } }, .indices = &.{ 0, 1, 2 }, .targets = targets }}, .target_names = names, .weights = weights };
+        mesh.primitives = try arena.dupe(glb_writer.Primitive, mesh.primitives);
+        node.* = .{ .name = try std.fmt.allocPrint(arena, "Part{d:0>2}", .{index}), .mesh = @intCast(index) };
+        root.* = @intCast(index);
+    }
+    return glb_writer.encode(arena, &.{ .nodes = nodes, .roots = roots, .meshes = meshes });
+}
+
+test "render_asset answers sixty parts of a hundred and thirty shapes, all worn, within the ceiling, and every shape with detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    try fixture.session.project.writeFile("assets/faces.glb", try manyFaces(fixture.arena(), 60, 130));
+    const lean = try fixture.call("render_asset", "{\"file\":\"assets/faces.glb\",\"views\":[\"none\"]}");
+    try holdsBudget("render_asset", lean.text, answer_budget.ceiling);
+    const said = try fixture.json(lean.text);
+    const parts = rows(said, "morphs");
+    // Each part it tells of says how many it has; what it leaves out is counted.
+    try expect(parts.len > 0);
+    try expectEqual(@as(i64, 60), @as(i64, @intCast(parts.len)) + integer(said, "more_morphs"));
+    for (parts) |part| {
+        try expectEqual(@as(i64, 130), integer(part.object, "targets"));
+        const worn = rows(part.object, "worn");
+        try expectEqual(@as(i64, 130), @as(i64, @intCast(worn.len)) + integer(part.object, "more_worn"));
+    }
+    try std.testing.expectEqualStrings("Shape001", rows(parts[0].object, "worn")[0].object.get("shape").?.string);
+    try expect(contains(lean.text, "detail lists"));
+    const everything = try fixture.json((try fixture.call("render_asset", "{\"file\":\"assets/faces.glb\",\"views\":[\"none\"],\"detail\":true}")).text);
+    try expectEqual(@as(usize, 60), rows(everything, "morphs").len);
+    for (rows(everything, "morphs")) |part| for ([_][]const u8{ "names", "default_weights" }) |list| try expectEqual(@as(usize, 130), rows(part.object, list).len);
+}
+
 test "who_is_told and judged_shots answer a match of sixteen within the ceiling, and a longer list on request" {
     var fixture = try Fixture.init("empty");
     defer fixture.deinit();

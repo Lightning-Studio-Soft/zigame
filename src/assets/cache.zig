@@ -123,6 +123,8 @@ pub const MeshAsset = struct {
     /// The maps of each material's layers (docs/RENDERING.md → "Surface
     /// layers"), by material; empty when no material of the file has any.
     layers: []?LayerTextures = &.{},
+    /// Somebody was told of its shapes (`AssetCache.tellHeldBack`).
+    told: bool = false,
 
     fn deinit(self: *MeshAsset, allocator: Allocator) void {
         for (self.buffers) |*buffer| buffer.deinit();
@@ -381,7 +383,12 @@ pub const AssetCache = struct {
     /// How files are read — the disk, unless a test hands in a slow one.
     reader: Reader = .disk,
     /// What a load does to a model beyond reading it.
-    prepare: decode.Prepare = .{},
+    prepare: decode.Prepare = .{ .shapes = true },
+    /// A model is here whose shapes the graphics card moves: what moves them is
+    /// made while nobody waits for it.
+    moves_shapes: bool = false,
+    /// The generation `tellHeldBack` looked through last, and how many models it had.
+    told_at: [2]u32 = .{ 0, 0 },
     /// The background loader, created by the first `setLoading(.background)`
     /// on a build that has threads.
     loader: ?*loader_mod.Loader = null,
@@ -1333,6 +1340,28 @@ pub const AssetCache = struct {
         log.info("{s}: tilemap {d}x{d}", .{ key, grid.width, grid.height });
     }
 
+    /// Say once of each model with more shapes in a part than `reach` that a game
+    /// made with zigame 1.0 wears no more of them by its clips, its file or a
+    /// `Morph`: on the screen it is a face that does not move. Asked every frame of
+    /// such a game, and looked for when something came.
+    pub fn tellHeldBack(self: *AssetCache, reach: usize) void {
+        const now = [2]u32{ self.generation, @intCast(self.meshes.count()) };
+        if (std.mem.eql(u32, &self.told_at, &now)) return;
+        self.told_at = now;
+        var entries = self.meshes.iterator();
+        while (entries.next()) |entry| {
+            const asset = entry.value_ptr.* orelse continue;
+            if (asset.told) continue;
+            asset.told = true;
+            for (asset.model.primitives) |*primitive| {
+                const morph = if (primitive.morph) |*has| has else continue;
+                if (morph.targets.len <= reach) continue;
+                log.warn("{s} has {d} shapes (morph targets) in one part, and this project keeps to zigame 1.0's first {d}: its clips, its own weights and a Morph move none of the others. `zigame behaviour <dir> on wear_every_shape` has them move all", .{ entry.key_ptr.*, morph.targets.len, reach });
+                break;
+            }
+        }
+    }
+
     fn noteMaterial(self: *AssetCache, key: []const u8) void {
         self.noteLoad(key);
         log.info("{s}: material", .{key});
@@ -1358,8 +1387,13 @@ pub const AssetCache = struct {
         const layers = try self.allocator.alloc(?LayerTextures, decoded.layers.len);
         errdefer self.allocator.free(layers);
         const textures = try self.allocator.alloc(?Texture, model.images.len * 2);
-        for (buffers, model.primitives) |*buffer, *primitive| {
-            buffer.* = forward.uploadMeshTo(self.device, &primitive.mesh);
+        for (buffers, model.primitives, 0..) |*buffer, *primitive, index| {
+            const shapes = if (index < decoded.shapes.len) if (decoded.shapes[index]) |*lists| lists else null else null;
+            buffer.* = forward.uploadMeshFor(self.device, &primitive.mesh, if (shapes != null) wgpu.WGPUBufferUsage_Storage else 0);
+            if (shapes) |lists| {
+                buffer.shapes = .upload(self.device, lists);
+                self.moves_shapes = true;
+            }
             buffer.uv_density = primitive.uv_density;
             if (primitive.skin_vertices != null) buffer.rest_box = culling.boxOfVertices(primitive.mesh.vertices);
             // Skinned animation (docs/RENDERING.md → "Animation"): the second

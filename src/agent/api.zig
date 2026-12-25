@@ -646,6 +646,7 @@ pub const auto_approved_mutators = [_][]const u8{
     "bake_effect",
     "make_body",
     "pose_bones",
+    "blend_shapes",
     "borrow_clips",
     // **A Codex session in a lane of its own never asks**:
     // it works in a copy the main line has none of until a

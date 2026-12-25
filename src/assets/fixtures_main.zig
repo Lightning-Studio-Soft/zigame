@@ -1,7 +1,7 @@
 //! `zig build fixtures -- <dir>`: write the sample assets (`assets/fixtures.zig`)
 //! into a directory — a textured crate GLB, a checker PNG, a two-node glTF and
-//! a triangle — for trying mesh and texture import in a project by hand — and a
-//! `sky.hdr` panorama for an `Environment`'s HDRI sky.
+//! a triangle — for trying mesh and texture import in a project by hand — a
+//! `sky.hdr` panorama for an `Environment`'s HDRI sky, and a head with 200 shapes.
 //!
 //! `zig build fixtures -- --scale <project> [--static N] [--scripted N]
 //! [--asset-mb N]`: write the scale scene (`harness/scale_scene.zig`) into an
@@ -40,7 +40,7 @@ const air_scenes = core.harness.air_scenes;
 const crowd_demo = core.crowd.demo;
 
 const usage =
-    \\usage: fixtures <dir>   (writes cube.glb, checker.png, two_nodes.gltf, triangle.gltf, sky.hdr)
+    \\usage: fixtures <dir>   (writes cube.glb, checker.png, two_nodes.gltf, triangle.gltf, sky.hdr, face.glb)
     \\       fixtures --scale <project> [--static N] [--scripted N] [--asset-mb N]
     \\       fixtures --crowd <project>   (writes the 100,000-unit crowd demo as scenes/crowd.json, and the million as scenes/crowd_million.json)
     \\       fixtures --dense <project>   (writes the town and forest drawing is measured on: scenes/dense.json and scenes/dense_high.json)

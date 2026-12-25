@@ -85,7 +85,7 @@ pub const FramePast = struct {
     /// Release the meshes that are rewritten on the CPU, a morphed one's, the
     /// water's and the cloth's. The line's next frame that draws one makes it again.
     pub fn dropShapes(self: *FramePast, allocator: std.mem.Allocator) void {
-        world_skinning.dropMorphBuffers(self);
+        world_skinning.dropMorphBuffers(self, allocator);
         world_terrain.dropWaters(self, allocator);
         world_cloth.dropCloths(self);
     }

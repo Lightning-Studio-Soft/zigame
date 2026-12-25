@@ -191,6 +191,13 @@ pub const table = [_]Change{
         .now = "an event of an animation called effect:dust or effect:dust@foot.L plays that effect, and the game's scripts hear it as any other",
         .before = "an event of an animation plays nothing whatever it is called: only the game's scripts and reactions hear it",
     },
+    .{
+        .name = "wear_every_shape",
+        .title = "Faces with more than 64 shapes wear them all",
+        .since = "1.1.0",
+        .now = "a model's clips, its file and a Morph move every shape (morph target) that a part of it has",
+        .before = "a model's clips, its file and a Morph move the first 64 shapes (morph targets) of a part, and the ones after those stay as they are; a BlendShapes moves them all",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -215,6 +222,7 @@ pub const Set = struct {
     plant_every_leg: bool = true,
     overlaps_find_all: bool = true,
     animations_play_effects: bool = true,
+    wear_every_shape: bool = true,
 };
 
 comptime {

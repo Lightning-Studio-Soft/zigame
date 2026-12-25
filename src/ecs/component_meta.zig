@@ -116,6 +116,10 @@ pub const FieldDescriptor = struct {
     /// instead (`math/euler.zig`), because
     /// nobody turns a crate 45° by typing 0.3826.
     quaternion: bool = false,
+    /// `float`: the steps it travels to another machine in (docs/NETWORKING.md →
+    /// "State sync"), where it has no `min` and `max` but nobody sees less than a
+    /// step of it. 0 sends it whole.
+    sent_step: f32 = 0,
     /// **Draw-only**: the field changes what is drawn and nothing the
     /// simulation reads (a crowd's visual followers, its impostor distance).
     /// The state digest skips it (`harness/digest.zig`, D35: the GPU only

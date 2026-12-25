@@ -64,7 +64,7 @@ const Ends = struct {
         defer sent.deinit(allocator);
         var buffer: [4096]u8 = undefined;
         var writer = quantize.BitWriter.init(&buffer);
-        replication.encode(&writer, &self.layout, &sent, &self.baseline);
+        replication.encodePart(&writer, &self.layout, &sent, &self.baseline);
         try expect(!writer.overflow and writer.bit <= room);
         var reader = quantize.BitReader.init(buffer[0..writer.byteLen()]);
         const read = try replication.decode(allocator, &reader, &self.layout, &self.baseline);
@@ -375,4 +375,52 @@ test "where a thing is goes in every part, however much of it is still on its wa
         for ([3]f32{ at, 0, -at }, replication.positionOf(&ends.layout, &ends.shown).?) |wanted, shown| try std.testing.expectApproxEqAbs(wanted, shown, 1e-3);
         try expect(ends.from != 0);
     }
+}
+
+/// Wear what `wanted` says of `count` shapes, each with the name a face of a model has.
+fn wearFace(ends: *Ends, first: usize, count: usize, at: f32) !void {
+    const worn = ends.world.getComponentMut(ends.entity, components.BlendShapes).?;
+    worn.clear();
+    for (first..first + count) |index| {
+        var name: [32]u8 = undefined;
+        try worn.set(try std.fmt.bufPrint(&name, "Expression{d:0>8}", .{index}), 0.5 + 0.4 * @sin(at + @as(f32, @floatFromInt(index))));
+    }
+}
+
+/// Send until the client has all of it, in snapshots of a thousand bytes.
+fn sendFace(ends: *Ends) !usize {
+    for (1..60) |parts| {
+        var all = try ends.now();
+        defer all.deinit(allocator);
+        // Whole, as the host tries first.
+        var buffer: [16384]u8 = undefined;
+        var writer = quantize.BitWriter.init(&buffer);
+        replication.encode(&writer, &ends.layout, &all, &ends.baseline);
+        if (writer.bit <= 7900) return parts;
+        if (!try ends.send(7900, true)) return error.NothingWent;
+    }
+    return error.NeverWhole;
+}
+
+test "a face that changes most of what it wears comes over in parts that fit" {
+    var ends: Ends = undefined;
+    try ends.init("BlendShapes");
+    defer ends.deinit();
+    try ends.world.setComponent(ends.entity, components.BlendShapes, .{});
+    try wearFace(&ends, 0, 150, 0);
+    _ = try sendFace(&ends);
+    // The first sixty go, a hundred others come behind the rest.
+    try wearFace(&ends, 60, 190, 1);
+    _ = try sendFace(&ends);
+}
+
+test "a face whose first shapes come back comes over in parts that fit" {
+    var ends: Ends = undefined;
+    try ends.init("BlendShapes");
+    defer ends.deinit();
+    try ends.world.setComponent(ends.entity, components.BlendShapes, .{});
+    try wearFace(&ends, 60, 190, 0);
+    _ = try sendFace(&ends);
+    try wearFace(&ends, 0, 150, 1);
+    _ = try sendFace(&ends);
 }

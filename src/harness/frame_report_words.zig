@@ -973,6 +973,7 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
     if (std.mem.eql(u8, pass, "rain") or std.mem.eql(u8, pass, "rain_whole")) return "rain, snow and sand (`Weather`)";
     if (std.mem.eql(u8, pass, "rain_drops")) return "where each drop, flake and grain is, and its light (`Weather`)";
     if (std.mem.eql(u8, pass, "rain_map")) return "the map from above, which knows what the rain cannot reach (`Weather`)";
+    if (std.mem.eql(u8, pass, "morph")) return "the shapes that faces wear (`BlendShapes`, `Morph`)";
     if (std.mem.eql(u8, pass, "cloud_march")) return "the clouds (`Clouds`)";
     if (std.mem.eql(u8, pass, "cloud_noise")) return "the shapes of the clouds, made once (`Clouds`)";
     if (std.mem.eql(u8, pass, "sky_tables")) return "the full sky (`atmosphere_model`)";
