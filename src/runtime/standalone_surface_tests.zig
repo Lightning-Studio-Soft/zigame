@@ -17,6 +17,8 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const standalone = @import("standalone.zig");
+const adapter_class = @import("../gpu/adapter_class.zig");
+const first_use = @import("../gpu/first_use_render_tests.zig");
 const headless = @import("../gpu/headless.zig");
 const compute = @import("../gpu/compute.zig");
 const components = @import("../components/mod.zig");
@@ -24,6 +26,9 @@ const pipeline_share = @import("../gpu/pipeline_share.zig");
 const forward = @import("../gpu/forward_pipeline.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const surface_format = @import("../gpu/surface_format.zig");
+const Live = @import("../net/live.zig").Live;
+const NetSession = @import("../net/session.zig").NetSession;
+const SimNetwork = @import("../net/sim_network.zig").SimNetwork;
 const ops_mod = @import("../ops/ops.zig");
 const World = @import("../ecs/world.zig").World;
 const color_vision = @import("color_vision.zig");
@@ -284,6 +289,10 @@ test "the game window builds the pipelines the renderer otherwise builds on firs
     const plan = surface_format.choose(&.{ surface_format.rgba8_unorm, surface_format.bgra8_unorm }, &surface_format.world_direct);
     var empty = World.init(allocator);
     defer empty.deinit();
+    // Direct3D 12 has them made behind the frames (`gpu/lit_ahead_tests.zig`).
+    const adapter = adapter_class.current();
+    defer adapter_class.note(adapter);
+    adapter_class.note(.{ .type = adapter.type, .backend = wgpu.WGPUBackendType_Vulkan });
     var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, ".", &empty, .{});
     defer graphics.deinit();
     // Whatever a draw can be, its pipeline is there: a skinned mesh whose
@@ -340,19 +349,27 @@ fn level(double_sided: bool) ![]u8 {
 }
 
 test "the game window makes what a scene is drawn through before that scene's first frame, and the next scene's before its own" {
+    // On this card, and as on one whose driver takes seconds for a pipeline
+    // (`gpu/lit_ahead.zig`): what the scene hides may come later there, but
+    // no frame goes without it.
+    for ([_]bool{ false, true }) |slow| try wholeFromTheFirst(slow);
+}
+
+fn wholeFromTheFirst(slow: bool) !void {
     const device = try headless.sharedDevice();
     var game = try Game.init();
     defer game.deinit();
     const plan = surface_format.choose(&.{ surface_format.rgba8_unorm, surface_format.bgra8_unorm }, &surface_format.world_direct);
     var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, game.root, &game.session.world, .{});
     defer graphics.deinit();
+    const made = &graphics.renderer.pipeline;
+    if (slow) made.sparing = true;
     // As `runWindowed` has it.
     graphics.renderer.setAssetLoading(standalone.window_asset_loading);
     var surface = try standIn(device.device, plan.surface_format);
     defer surface.deinit();
     try expect(standalone.drawFrame(game.session, &graphics, surface));
 
-    const made = &graphics.renderer.pipeline;
     for ([_]bool{ false, true }) |double_sided| {
         const text = try level(double_sided);
         defer allocator.free(text);
@@ -368,7 +385,94 @@ test "the game window makes what a scene is drawn through before that scene's fi
         for (world.entitiesWith(components.MeshRenderer)) |entity| world.getComponentMut(entity, components.MeshRenderer).?.visible = true;
         const asked = pipeline_share.asked;
         try expect(standalone.drawFrame(game.session, &graphics, surface));
-        try std.testing.expectEqual(asked, pipeline_share.asked);
+        // A slow one is made in this frame, if no worker has it yet.
+        if (!made.sparing) try std.testing.expectEqual(asked, pipeline_share.asked);
         try std.testing.expectEqual(0, made.builder.lacked);
+        try expect(!made.builder.busy());
     }
+}
+
+test "a game that is closed while pipelines are still made is silent at once, and any other ends as it is" {
+    const device = try headless.sharedDevice();
+    var game = try Game.init();
+    defer game.deinit();
+    const plan = surface_format.choose(&.{surface_format.rgba8_unorm}, &surface_format.world_direct);
+    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, game.root, &game.session.world, .{});
+    defer graphics.deinit();
+    const made = &graphics.renderer.pipeline;
+    const sound = game.session.audio.?;
+    try game.session.ops().playSound(.{ .clip = "assets/coin.wav" });
+    const playing = sound.oneShotCount();
+    try expect(playing > 0);
+    try expect(!standalone.endsLater(game.session, &made.builder));
+    try std.testing.expectEqual(playing, sound.oneShotCount());
+
+    // The workers are given something, and are never done with it.
+    try first_use.hold(&made.builder);
+    made.builder.begin(allocator, true);
+    try expect(made.builder.sendAhead(.{ .base = made.base(), .module = null, .variant = .{ .toon = true } }));
+    try expect(standalone.endsLater(game.session, &made.builder));
+    try std.testing.expectEqual(0, sound.oneShotCount());
+}
+
+test "a match hears of a game whose frame waits for the driver, and a game that is closed meanwhile has left it at once" {
+    const device = try headless.sharedDevice();
+    // Nothing is there that an earlier test has made.
+    pipeline_share.disable(device.device);
+    defer pipeline_share.enable(device.device, device.instance) catch {};
+    const network = try SimNetwork.create(allocator, 2, .{}, 3);
+    defer network.destroy();
+    var game = try Game.init();
+    defer game.deinit();
+    const text = try level(false);
+    defer allocator.free(text);
+    try game.session.project.writeFile("scenes/cellar.json", text);
+    try game.session.ops().loadScene("scenes/cellar.json");
+    const plan = surface_format.choose(&.{surface_format.rgba8_unorm}, &surface_format.world_direct);
+    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, game.root, &game.session.world, .{});
+    defer graphics.deinit();
+    const made = &graphics.renderer.pipeline;
+    made.sparing = true;
+    graphics.renderer.setAssetLoading(standalone.window_asset_loading);
+    var surface = try standIn(device.device, plan.surface_format);
+    defer surface.deinit();
+
+    const host = try Live.host(allocator, std.testing.io, game.session, network.transport(0), null, .{ .model = .state_sync, .expected_players = 3 });
+    game.session.net_live = host;
+    var other = try NetSession.join(allocator, network.transport(1), host.net.game_id, .{ .hub = 0 });
+    defer other.deinit();
+    var now_ms: u64 = 1;
+    for (0..30) |_| {
+        _ = game.session.advance(1.0 / 60.0);
+        try other.update(now_ms);
+        network.advance(16);
+        now_ms += 16;
+    }
+    try expect(other.isJoined());
+
+    // The snow's pipeline takes longer than the window is silent for.
+    const Slow = struct {
+        fn hold(_: []const u8) void {
+            std.Io.sleep(std.testing.io, .fromMilliseconds(30), .awake) catch {};
+        }
+    };
+    pipeline_share.before_compile = &Slow.hold;
+    defer pipeline_share.before_compile = null;
+    standalone.Halted.follow(game.session);
+    defer standalone.Halted.unfollow();
+    const signs = host.net.peers.items[0].channel.stats.ack_only_packets;
+    try expect(standalone.drawFrame(game.session, &graphics, surface));
+    try expect(host.net.peers.items[0].channel.stats.ack_only_packets > signs);
+    pipeline_share.before_compile = null;
+
+    try first_use.hold(&made.builder);
+    made.builder.begin(allocator, true);
+    try expect(made.builder.sendAhead(.{ .base = made.base(), .module = null, .variant = .{ .toon = true } }));
+    try expect(standalone.endsLater(game.session, &made.builder));
+    try expect(game.session.net_live == null);
+    network.advance(16);
+    try other.update(now_ms);
+    var is_told = false;
+    while (other.nextEvent()) |event| is_told = is_told or (event == .peer_left and event.peer_left.reason != .timeout);
+    try expect(is_told);
 }

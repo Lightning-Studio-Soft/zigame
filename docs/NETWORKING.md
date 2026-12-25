@@ -200,7 +200,13 @@ player count when the match begins, and **relays**: a client's frames and digest
 other clients through the host (star topology — one address to know, one NAT hole). A `ping`
 every 250 ms carries the sender's tick; the `pong` echoes the send time with the answerer's,
 so every side has an RTT and where the other's tick is now (`Peer.tick_offset`). Five seconds of silence is a `peer_left` with `timeout`; a client whose host fell silent hears
-`host_lost`. Non-`hello` packets from unjoined addresses are dropped, peer/slot/player counts and
+`host_lost`. A side whose frame waits longer than that for a slow graphics driver (docs/RENDERING.md →
+"Spikes") is not silent: it sends a bare packet header every 250 ms meanwhile (`Live.stillHere`), the
+host and a client alike, and one that joins and has not read its welcome yet. It does so for a minute
+(`live.still_here_most_ms`): a driver that is not done by then may never be. Nothing else goes out and
+nothing is read, the match's clock stands still, and after the halt that side catches up as after any
+other. It is no `ping`, whose answer that clock would measure as a slow line.
+Non-`hello` packets from unjoined addresses are dropped, peer/slot/player counts and
 message `Kind` tags are validated before dispatch, and `.pong` round-trip arithmetic is clamped so a
 forged timestamp cannot overflow. Lockstep and rollback enforce `block.slot == sender_slot` on client
 input blocks, `input_wire` and `state_sync` refuse `maxInt(u64)` and out-of-range ticks, state-sync

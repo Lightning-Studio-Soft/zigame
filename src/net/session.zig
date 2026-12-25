@@ -1073,6 +1073,21 @@ pub const NetSession = struct {
         }
     }
 
+    /// **This side is still there**, though its frame waits for seconds and
+    /// nobody calls `update`: without a word from it the others would hold it
+    /// for gone after `timeout_ms`. A bare header to each and no `keepalive`:
+    /// the pong of a ping would be measured by a clock that stands still for as
+    /// long, and call a fast line slow. Nothing is read, and nothing that waits
+    /// to be sent goes out.
+    pub fn stillHere(self: *NetSession) void {
+        for (self.peers.items) |*peer| {
+            // Who joins may have been let in and not have read it yet.
+            if (!peer.joined and !self.joining) continue;
+            peer.channel.sendHeader() catch continue;
+            self.stats.packets_sent += 1;
+        }
+    }
+
     fn timeouts(self: *NetSession, now_ms: u64) Error!void {
         var index: usize = 0;
         while (index < self.peers.items.len) {

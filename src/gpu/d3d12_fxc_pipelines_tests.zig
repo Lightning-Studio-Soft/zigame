@@ -256,6 +256,8 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     var renderer = world_renderer.WorldRenderer.init(allocator, gpu.device, gpu.queue);
     defer renderer.deinit();
     renderer.setInstance(gpu.instance);
+    // Both kinds of a custom material at once, too.
+    renderer.pipeline.sparing = false;
     checker.close("the renderer's own pipelines", .{});
 
     // Every lit variant a draw can ask for, the second UV layout and the

@@ -40,6 +40,7 @@ const pipeline_share = @import("../gpu/pipeline_share.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const ops_mod = @import("../ops/ops.zig");
 const World = @import("../ecs/world.zig").World;
+const audio_ops = @import("../ops/audio_ops.zig");
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const player_ops = @import("../ops/player_ops.zig");
@@ -54,6 +55,10 @@ const launch_mod = @import("../package/launch.zig");
 const frame_pacer = @import("frame_pacer.zig");
 const startup_mod = @import("startup.zig");
 const typing_host = @import("typing_host.zig");
+const adapter_class = @import("../gpu/adapter_class.zig");
+const lit_ahead = @import("../gpu/lit_ahead.zig");
+const meanwhile = @import("../gpu/meanwhile.zig");
+const pipeline_builder = @import("../gpu/pipeline_builder.zig");
 const pacing_mod = @import("../harness/pacing.zig");
 const frame_clock_mod = @import("frame_clock.zig");
 const frame_steps_mod = @import("frame_steps.zig");
@@ -382,8 +387,14 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     const has_models = screen_files.doesAnySay(options.allocator, &session.project, "\"ModelView\"");
     if (has_models) pipeline_share.enable(gpu.device, gpu.instance) catch {};
     defer if (has_models) pipeline_share.disable(gpu.device);
+    // A frame may wait for seconds there, and not for the window or for the match.
+    // So may what is made before the first.
+    if (adapter_class.current().compilesSlowly()) Halted.follow(session);
+    defer Halted.unfollow();
     var graphics = Graphics.init(options.allocator, gpu.device, gpu.queue, gpu.plan, session.project.root, &session.world, session.project.manifest().rendering orelse .{});
     defer graphics.deinit();
+    defer if (endsLater(session, &graphics.renderer.pipeline.builder)) window.hide();
+    if (has_models) lit_ahead.expectModels(&graphics.renderer.pipeline);
     graphics.renderer.setAssetLoading(window_asset_loading);
     graphics.renderer.setAssetUse(if (options.native == .build) .live else .packaged);
     // A person watches this window: it may draw smaller to hold the frame rate
@@ -864,6 +875,44 @@ pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_render
         @import("../gpu/screen_overlay.zig").draw(session, live, &graphics.renderer, frame.view, frame.width, frame.height);
     }
     graphics.presenter.submit(surface.view);
+    return true;
+}
+
+/// **What goes on while a frame waits for the graphics driver**
+/// (`gpu/meanwhile.zig`). The window keeps its last picture and answers its
+/// system: Windows calls one dead that is silent for five seconds. A match hears
+/// that this side is still there: it drops whoever is silent for as long. Nothing
+/// of it reaches the game: what is pressed stays in the queue for the next frame,
+/// and what the others sent stays on the wire.
+pub const Halted = struct {
+    /// Whose frames these are.
+    threadlocal var playing: ?*Session = null;
+
+    pub fn follow(session: *Session) void {
+        playing = session;
+        meanwhile.hook = &answer;
+    }
+
+    pub fn unfollow() void {
+        meanwhile.hook = null;
+        playing = null;
+    }
+
+    fn answer() void {
+        sdl3.events.pump();
+        const session = playing orelse return;
+        if (session.net_live) |live| live.stillHere(sdl3.timer.getMillisecondsSinceInit());
+    }
+};
+
+/// Whether the end of a run waits for pipelines that are being made behind the
+/// frames, each for seconds on a card whose driver is slow. Not in front of a
+/// player, who has closed the game: its sound ends here and it leaves its match,
+/// its window is the caller's to hide.
+pub fn endsLater(session: *Session, builder: *const pipeline_builder.Builder) bool {
+    if (builder.inHand() == 0 and !builder.busy()) return false;
+    audio_ops.stopAudio(session);
+    session.netLeave();
     return true;
 }
 

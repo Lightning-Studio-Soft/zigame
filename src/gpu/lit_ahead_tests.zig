@@ -1,0 +1,683 @@
+//! A card whose driver takes seconds for one lit pipeline (`lit_ahead.zig`):
+//! before the first frame only what the scene shows is made, everything else
+//! behind the frames, and nothing is ever drawn late or without. Driven on
+//! whatever card the tests have, by saying that it is such a one
+//! (`ForwardPipeline.sparing`).
+//!
+//! Counted and not timed. All but the first need a GPU; without an adapter they
+//! skip.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const adapter_class = @import("adapter_class.zig");
+const first_use = @import("first_use_render_tests.zig");
+const forward = @import("forward_pipeline.zig");
+const frame_costs = @import("frame_costs.zig");
+const headless = @import("headless.zig");
+const lit_ahead = @import("lit_ahead.zig");
+const meanwhile = @import("meanwhile.zig");
+const measured_frame = @import("measured_frame.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
+const pipeline_share = @import("pipeline_share.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const world_renderer = @import("world_renderer.zig");
+const components = @import("../components/mod.zig");
+const math = @import("../math/vec.zig");
+
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const LitVariant = forward.LitVariant;
+const Entity = @import("../ecs/world.zig").Entity;
+const Material = components.MaterialComponent;
+const Window = first_use.Window;
+
+const gray = Material{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9 };
+/// The floor of every window here: solid, seen from one side, no post-processing.
+const floor = LitVariant{ .toon = false, .holes = false };
+
+fn toon() Material {
+    return .{ .base_color = .{ 0.8, 0.3, 0.2, 1 }, .model = .toon };
+}
+
+test "what is made behind the frames: what the scene may show next, then what the project names, then the rest, each once" {
+    var lit = forward.LitPipelines{};
+    const made: wgpu.WGPURenderPipeline = @ptrFromInt(0x1000);
+    var plan = lit_ahead.Plan{};
+    // A renderer that never warmed up makes nothing nobody asked for.
+    try expectEqual(null, plan.next(&lit, .none, false));
+
+    // Noted by a frame, and one from before the weather changed.
+    const twin = LitVariant{ .toon = true, .holes = true, .hdr = true };
+    plan.expected.set(lit_ahead.placeOf(twin));
+    plan.expected.set(lit_ahead.placeOf(.{ .toon = false, .weather = .full }));
+    try expectEqual(twin, plan.next(&lit, .none, false).?);
+    // In a worker's hands it is not given out again.
+    plan.making.set(lit_ahead.placeOf(twin));
+    try expectEqual(null, plan.next(&lit, .none, false));
+
+    // What the models on a screen need outlasts the scene.
+    plan.expected = .empty;
+    plan.models.set(lit_ahead.placeOf(.{ .toon = true, .skinned = true }));
+    try expectEqual(LitVariant{ .toon = true, .skinned = true }, plan.next(&lit, .none, false).?);
+    // And has no weather, whatever the scene has.
+    try expectEqual(LitVariant{ .toon = true, .skinned = true }, plan.next(&lit, .full, false).?);
+
+    // Everything after a warm-up: 48, none twice, the plainest of the kind of
+    // picture that is shown before any of the other.
+    plan = .{ .all = true };
+    var order: [forward.most_warmed]LitVariant = undefined;
+    var count: usize = 0;
+    while (plan.next(&lit, .none, true)) |variant| : (count += 1) {
+        try expect(lit.get(variant) == null);
+        order[count] = variant;
+        lit.put(variant, made);
+    }
+    try expectEqual(48, count);
+    try expectEqual(LitVariant{ .toon = false, .holes = false, .hdr = true }, order[0]);
+    for (order[0..24]) |variant| try expect(variant.hdr);
+    for (order[24..48]) |variant| try expect(!variant.hdr);
+    // A scene with a `Weather` has 32 solid ones of its own; the 16 that blend are there.
+    count = 0;
+    while (plan.next(&lit, .full, true)) |variant| : (count += 1) {
+        try expect(variant.weather == .full);
+        lit.put(variant, made);
+    }
+    try expectEqual(32, count);
+}
+
+test "what the project's files name is made before what nobody has" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "scenes");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "scenes/cellar.json", .data = "{ \"PostProcess\": {}, \"Material\": { \"model\": \"toon\" } }" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(root);
+
+    const look = try lit_ahead.Look.create(allocator, root);
+    var plan = lit_ahead.Plan{ .all = true, .look = look };
+    defer plan.deinit();
+    lit_ahead.Look.run(&look.job, std.testing.io);
+    var lit = forward.LitPipelines{};
+    // Another scene has toon and post-processing; this picture has neither.
+    var named: usize = 0;
+    while (plan.next(&lit, .none, false)) |variant| : (named += 1) {
+        if (!variant.hdr or variant.skinned or variant.translucent or variant.double_sided) break;
+        lit.put(variant, @ptrFromInt(0x1000));
+    }
+    // Toon and not, with holes and without.
+    try expectEqual(4, named);
+}
+
+test "a scene's first frame waits for what the scene shows and nothing else, and a frame drawn from it asks for nothing" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const world = &window.slab.world;
+    // What `init` makes on another card was there already.
+    const at_start = renderer.pipeline.lit.built;
+    try expect(renderer.pipeline.lit.plain_ready);
+    _ = try window.cube("Painted", math.vec3(-0.5, 0.2, 0), toon());
+    _ = try window.cube("Glass", math.vec3(0.5, 0.2, 0), .{ .base_color = .{ 0.2, 0.5, 0.9, 1 }, .alpha = 0.5, .alpha_mode = .blend });
+    const hidden = try window.cube("Hidden", math.vec3(0.4, 0.2, 0.5), .{ .double_sided = true });
+    world.getComponentMut(hidden, components.MeshRenderer).?.visible = false;
+    // Its file is not there yet; the scene says that it moves.
+    const hero = try window.cube("Hero", math.vec3(0, 0.2, -0.5), gray);
+    world.getComponentMut(hero, components.MeshRenderer).?.setMesh("assets/hero.glb");
+    try world.setComponent(hero, components.Animator, .{});
+
+    try first_use.hold(&renderer.pipeline.builder);
+    renderer.warmScene(world, &window.prefabs, .{}, true);
+    const lit = &renderer.pipeline.lit;
+    const shown = [_]LitVariant{
+        floor,
+        .{ .toon = true, .holes = false },
+        .{ .toon = false, .translucent = true },
+        .{ .toon = false, .holes = false, .skinned = true },
+    };
+    for (shown) |variant| if (lit.get(variant) == null) {
+        std.debug.print("lit ahead: not there before the first frame: {any}\n", .{variant});
+        return error.NotThere;
+    };
+    try expectEqual(at_start + shown.len, lit.built);
+    // What it hides is made next, and so is what each turns into as it fades.
+    for ([_]LitVariant{
+        .{ .toon = false, .holes = false, .double_sided = true },
+        .{ .toon = false },
+        .{ .toon = true, .skinned = false, .hdr = false },
+    }) |variant| try expect(lit.get(variant) != null or renderer.pipeline.ahead.expected.isSet(lit_ahead.placeOf(variant)));
+
+    const asked = pipeline_share.asked;
+    const made = lit.built;
+    try renderer.renderWithSettings(world, first_use.camera.camera(), &window.target, 0, .{});
+    std.debug.print("lit ahead: {d} before the first frame, {d} asked for in it\n", .{ made - at_start, pipeline_share.asked - asked });
+    try expectEqual(made, lit.built);
+}
+
+test "what comes in the first second is in its first picture, whole, while nothing has been made for it" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const lit = &renderer.pipeline.lit;
+    try first_use.hold(&renderer.pipeline.builder);
+    try window.frame();
+    // Nobody works behind the frames, so each of them finds nothing.
+    for (std.enums.values(enum { painted, glass, two_sided, cut_out, deep, graded, wet })) |comes| {
+        const before = lit.built;
+        const place = math.vec3(0.3 * @as(f32, @floatFromInt(@backingInt(comes))) - 0.9, 0.2, 0.3);
+        switch (comes) {
+            .painted => _ = try window.cube("Painted", place, toon()),
+            .glass => _ = try window.cube("Glass", place, .{ .base_color = .{ 0.2, 0.5, 0.9, 1 }, .alpha = 0.5, .alpha_mode = .blend }),
+            .two_sided => _ = try window.cube("Two sided", place, .{ .double_sided = true }),
+            .cut_out => _ = try window.cube("Cut out", place, .{ .alpha_mode = .cutout, .alpha_cutoff = 0.5 }),
+            // Its own pipeline is made beside the frames, and nothing is there
+            // that could be drawn in its place.
+            .deep => {
+                const worn = try window.cube("Worn", place, .{ .double_sided = true, .mapping = .object, .alpha_mode = .cutout, .alpha_cutoff = 0.5 });
+                try window.slab.world.setComponent(worn, components.SurfaceWear, .{ .snow = 0.6 });
+            },
+            .graded => {
+                const eye = try window.slab.world.createNamedEntity("Camera");
+                try window.slab.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+                try window.slab.world.setComponent(eye, components.PostProcess, .{ .exposure = 0.5 });
+            },
+            .wet => {
+                const sky = try window.slab.world.createNamedEntity("Sky");
+                try window.slab.world.setComponent(sky, components.Environment, .{});
+                try window.slab.world.setComponent(sky, components.Weather, .{ .wetness = 1 });
+            },
+        }
+        try window.frame();
+        const shown = try window.shown();
+        defer shown.deinit();
+        const still = try window.still();
+        defer still.deinit();
+        std.debug.print("lit ahead: {t} comes: {d} made in its frame, off by {d}\n", .{ comes, lit.built - before, shown.furthest(still) });
+        // Two compiles of one arithmetic may round a step of 255 apart.
+        try expect(shown.furthest(still) <= 1);
+        if (comes != .deep) try expect(lit.built > before);
+    }
+}
+
+/// A surface that is told apart from a plain one, seen from both sides if `turned`.
+fn wearable(turned: bool) Material {
+    return .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9, .double_sided = turned, .mapping = .object };
+}
+
+test "a scene's first frame waits for no surface that it does not show, and the workers take what it shows first" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const world = &window.slab.world;
+    const builder = &renderer.pipeline.builder;
+    try first_use.hold(builder);
+    const hidden = try window.cube("Hidden", math.vec3(-0.4, 0.2, 0), wearable(true));
+    try world.setComponent(hidden, components.SurfaceWear, .{ .snow = 0.6 });
+    world.getComponentMut(hidden, components.MeshRenderer).?.visible = false;
+    const shown = try window.cube("Shown", math.vec3(0.4, 0.2, 0), wearable(false));
+    try world.setComponent(shown, components.SurfaceWear, .{ .snow = 0.6 });
+    renderer.warmScene(world, &window.prefabs, .{}, true);
+    // The shown one's is made. The hidden one's and both their twins are kept
+    // back.
+    const Counted = struct {
+        fn of(orders: anytype) [2]usize {
+            var made: usize = 0;
+            var kept_back: usize = 0;
+            for (orders) |order| {
+                made += @intFromBool(order.done and !order.later);
+                kept_back += @intFromBool(order.later and !order.done and !order.handed);
+            }
+            return .{ made, kept_back };
+        }
+    };
+    try expectEqual([2]usize{ 1, 3 }, Counted.of(builder.orders.items));
+    const queue = &builder.workers.?.queue;
+    try expectEqual(0, queue.len);
+
+    // The workers get them one by one.
+    builder.handOut(1);
+    builder.handOut(1);
+    try expectEqual(1, builder.inHand());
+    try expectEqual([2]usize{ 1, 2 }, Counted.of(builder.orders.items));
+    // What a frame asks for they get at once: another one, and two of those that
+    // were kept back, of which they have one.
+    const surfaced = &renderer.pipeline.surfaced;
+    const parts = surfaced.keys[0].parts;
+    surface_pipeline.SurfacePipelines.ask(&renderer.pipeline, .{ .toon = false, .holes = false, .skinned = true }, parts);
+    try expectEqual(2, queue.len);
+    try expect(builder.busy());
+    builder.gathers = true;
+    for (builder.orders.items[0..2]) |order| {
+        surface_pipeline.SurfacePipelines.ask(&renderer.pipeline, order.recipe.surface.variant, parts);
+        try expect(order.handed and !order.later);
+    }
+    builder.gathers = false;
+    try expectEqual(3, queue.len);
+    try expectEqual(0, builder.inHand());
+
+    // It comes into sight, and is there.
+    world.getComponentMut(hidden, components.MeshRenderer).?.visible = true;
+    try window.frame();
+    const drawn = try window.shown();
+    defer drawn.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    try expect(drawn.furthest(still) <= 1);
+}
+
+test "what a scene hid has its own look in the frame that shows it, though a plain one could stand in" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const world = &window.slab.world;
+    const builder = &renderer.pipeline.builder;
+    try first_use.hold(builder);
+    var hidden: [2]Entity = undefined;
+    for (&hidden, [_]bool{ false, true }, [_]f32{ -0.4, 0.4 }) |*one, turned, x| {
+        // The same without the snow, which is drawn through the plain shader.
+        _ = try window.cube("Plain", math.vec3(x, 0.7, 0), .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9, .double_sided = turned });
+        one.* = try window.cube("Hidden", math.vec3(x, 0.2, 0), .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9, .double_sided = turned, .tiling = .scattered, .mapping = .object });
+        try world.setComponent(one.*, components.SurfaceWear, .{ .snow = 0.6 });
+        world.getComponentMut(one.*, components.MeshRenderer).?.visible = false;
+    }
+    // The second goes over the scene once more; from then on only frames ask.
+    for (0..2) |_| try window.frame();
+    try expect(renderer.warmed.whole);
+    for (builder.orders.items) |order| try expect(order.later and !order.done);
+
+    const First = struct {
+        var of: *pipeline_builder.Builder = undefined;
+        /// How many the frame waits for as the first of them is compiled.
+        var owed: ?usize = null;
+
+        fn note(_: []const u8) void {
+            if (!pipeline_share.ordered or owed != null) return;
+            var count: usize = 0;
+            for (of.orders.items) |order| count += @intFromBool(order.put_off and order.handed and !order.done);
+            owed = count;
+        }
+    };
+    First.of = builder;
+    First.owed = null;
+    pipeline_share.before_compile = &First.note;
+    defer pipeline_share.before_compile = null;
+    const lacked = builder.lacked;
+    for (hidden) |one| world.getComponentMut(one, components.MeshRenderer).?.visible = true;
+    try window.frame();
+    try expectEqual(lacked, builder.lacked);
+    // Both are ordered before one is waited for. (None is compiled when the
+    // device had them from a test before.)
+    if (First.owed) |owed| try expectEqual(2, owed);
+    const drawn = try window.shown();
+    defer drawn.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    try expect(drawn.furthest(still) <= 1);
+}
+
+test "a frame is whole without what nothing on the screen needs yet" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const builder = &renderer.pipeline.builder;
+    try first_use.hold(builder);
+    const shown = try window.cube("Shown", math.vec3(0.4, 0.2, 0), wearable(false));
+    try window.slab.world.setComponent(shown, components.SurfaceWear, .{ .snow = 0.6 });
+    renderer.warmScene(&window.slab.world, &window.prefabs, .{}, true);
+
+    // What it would fade through is not there, and stays away. A model on a
+    // screen is drawn again, and a probe waits, as long as a frame lacks one.
+    const lacked = builder.lacked;
+    for (0..3) |_| try window.frame();
+    var not_there: usize = 0;
+    for (builder.orders.items) |order| not_there += @intFromBool(order.recipe == .surface and !order.done);
+    try expectEqual(1, not_there);
+    try expectEqual(lacked, builder.lacked);
+}
+
+test "nothing else is begun while a frame makes what it needs, and one worker is free for what a frame asks for" {
+    for (1..65) |cores| {
+        const crew = pipeline_builder.crewOf(cores, lit_ahead.least_crew);
+        try expect(lit_ahead.mostAhead(crew) < crew);
+    }
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const pipeline = &window.slab.renderer.pipeline;
+    try first_use.hold(&pipeline.builder);
+    pipeline.builder.begin(allocator, true);
+    lit_ahead.begin(pipeline);
+    try expectEqual(0, pipeline.builder.ahead);
+    lit_ahead.end(pipeline, true, "");
+    try expectEqual(1, pipeline.builder.ahead);
+}
+
+test "a run that is measured has what its frames expect made between two pictures, and charges none of them with it" {
+    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+    defer scene.deinit();
+    const device = try headless.sharedDevice();
+    var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(scene.root);
+    renderer.pipeline.sparing = true;
+    renderer.warmUp();
+    var target: ?world_renderer.ColorTarget = null;
+    defer if (target) |*made| made.deinit();
+    const host = measured_frame.Host{ .world = &renderer, .overlay = null, .target = &target };
+    _ = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+    const twin = LitVariant{ .toon = true, .double_sided = true, .skinned = true };
+    try expect(renderer.pipeline.lit.get(twin) == null);
+    lit_ahead.expect(&renderer.pipeline, twin);
+    const waited = renderer.pipeline.builder.waited_for;
+    _ = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+    try expect(renderer.pipeline.lit.get(twin) != null);
+    try expectEqual(waited, renderer.pipeline.builder.waited_for);
+}
+
+test "what a worker has in hand a frame waits for, and nothing is made twice" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const pipeline = &renderer.pipeline;
+    try first_use.hold(&pipeline.builder);
+    const painted = try window.cube("Painted", math.vec3(0.3, 0.2, 0.3), toon());
+    window.slab.world.getComponentMut(painted, components.MeshRenderer).?.visible = false;
+    try window.frame();
+    try window.frame();
+    // One is ordered and nobody makes it.
+    try expectEqual(1, pipeline.builder.ahead);
+    var places = pipeline.ahead.making.iterator(.{});
+    const ordered: LitVariant = @bitCast(@as(u10, @intCast(places.next().?)));
+    try expect(pipeline.lit.get(ordered) == null and !pipeline.builder.busy());
+    pipeline.builder.finish();
+    try expect(pipeline.lit.get(ordered) == null);
+
+    const built = pipeline.lit.built;
+    const costs = frame_costs.madeBy(renderer);
+    var asked: lit_ahead.Set = .empty;
+    asked.set(lit_ahead.placeOf(ordered));
+    asked.set(lit_ahead.placeOf(.{ .toon = true, .double_sided = true, .skinned = true }));
+    lit_ahead.make(pipeline, &asked);
+    try expect(pipeline.lit.get(ordered) != null);
+    try expectEqual(built + 2, pipeline.lit.built);
+    try expectEqual(0, pipeline.builder.ahead);
+    try expect(!pipeline.ahead.making.isSet(lit_ahead.placeOf(ordered)));
+    // The frame that waited for them says so, whichever thread made them.
+    try expectEqual(costs.pipelines + 2, frame_costs.madeBy(renderer).pipelines);
+}
+
+test "the rest is made behind the frames of a live window, which ask for none of it; a measured run has only what it expects" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const pipeline = &renderer.pipeline;
+    try window.frame();
+    const at_first = pipeline.lit.built;
+    const lacked = pipeline.builder.lacked;
+    const waited = pipeline.builder.waited_for;
+    // A few of them: where this is no pretence each takes seconds.
+    const enough = 5;
+    for (0..60_000) |_| {
+        const asked = pipeline_share.asked;
+        try renderer.renderWithSettings(&window.slab.world, first_use.camera.camera(), &window.target, 0, .{});
+        try expectEqual(asked, pipeline_share.asked);
+        if (pipeline.lit.built >= at_first + enough) break;
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+    } else return error.NeverMade;
+    try expectEqual(lacked, pipeline.builder.lacked);
+    try expectEqual(waited, pipeline.builder.waited_for);
+
+    // One that is measured takes over what is done and gives out no more.
+    renderer.measured = true;
+    pipeline.ahead.expected.set(lit_ahead.placeOf(.{ .toon = true, .double_sided = true, .skinned = true, .hdr = true }));
+    const most = pipeline.lit.built + pipeline.builder.ahead;
+    for (0..60_000) |_| {
+        try renderer.renderWithSettings(&window.slab.world, first_use.camera.camera(), &window.target, 0, .{});
+        if (pipeline.builder.ahead == 0) break;
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+    }
+    try expect(pipeline.builder.ahead == 0 and pipeline.lit.built <= most);
+    // Between two measured pictures there is time for what is expected, and
+    // none of the pictures is charged with it.
+    lit_ahead.catchUp(pipeline);
+    try expectEqual(0, pipeline.ahead.expected.count());
+    try expect(pipeline.lit.get(.{ .toon = true, .double_sided = true, .skinned = true, .hdr = true }) != null);
+    try expectEqual(waited, pipeline.builder.waited_for);
+}
+
+test "a window closes while pipelines are made behind its frames" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    try window.frame();
+    try window.frame();
+    try expect(window.slab.renderer.pipeline.builder.ahead > 0);
+}
+
+test "a screenshot by such a card is the same picture to the byte, from fewer pipelines" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    _ = try window.cube("Painted", math.vec3(-0.5, 0.2, 0), toon());
+    _ = try window.cube("Glass", math.vec3(0.5, 0.2, 0), .{ .base_color = .{ 0.2, 0.5, 0.9, 1 }, .alpha = 0.5, .alpha_mode = .blend });
+    const shared = try headless.sharedDevice();
+    const before = adapter_class.current();
+    defer adapter_class.note(before);
+    var pictures: [2]first_use.Shot = undefined;
+    var built: [2]u32 = undefined;
+    for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_D3D12 }, &pictures, &built) |backend, *picture, *count| {
+        // Which card it is only says what is made: nothing else asks here.
+        adapter_class.note(.{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = backend });
+        var renderer = world_renderer.WorldRenderer.init(allocator, shared.device, shared.queue);
+        defer renderer.deinit();
+        try expectEqual(backend == wgpu.WGPUBackendType_D3D12, renderer.pipeline.sparing);
+        renderer.setAssetRoot(window.slab.root);
+        picture.* = try window.readBack(&renderer);
+        count.* = renderer.pipeline.lit.built;
+    }
+    defer for (pictures) |picture| picture.deinit();
+    try std.testing.expectEqualSlices(u8, pictures[0].pixels, pictures[1].pixels);
+    // Of the four it begins with it needs two, those that are seen from one side.
+    try expectEqual([2]u32{ 4, 2 }, built);
+}
+
+test "a game's own shader is made for the picture that is drawn, and for the other when one is" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const world = &window.slab.world;
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/stripes.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(select(vec3<f32>(0.1, 0.1, 0.4), vec3<f32>(0.9, 0.8, 0.1), fract(in.world_position.x * 4.0) < 0.5), 1.0); }\n" });
+    var look = gray;
+    look.setShader("assets/stripes.wgsl");
+    try window.slab.wear(look);
+    try window.frame();
+    const entry = renderer.custom_pipelines.get("assets/stripes.wgsl").?;
+    const pipelines = &entry.unskinned.?.pipelines;
+    try expect(pipelines.kinds[0] != null and pipelines.kinds[1] == null and pipelines.rest != null);
+    try sameAsStill(&window);
+
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .exposure = 0.5 });
+    try window.frame();
+    // The same entry, with both now and nothing left to make.
+    try expectEqual(pipelines, &entry.unskinned.?.pipelines);
+    try expect(pipelines.kinds[0] != null and pipelines.kinds[1] != null and pipelines.rest == null);
+    try sameAsStill(&window);
+
+    // One that comes in the middle of the game is in its first picture too.
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/late.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in) + vec3<f32>(0.2, 0.0, 0.0), 1.0); }\n" });
+    look.setShader("assets/late.wgsl");
+    try window.slab.wear(look);
+    try window.frame();
+    const late = &renderer.custom_pipelines.get("assets/late.wgsl").?.unskinned.?.pipelines;
+    try expect(late.kinds[0] == null and late.kinds[1] != null and late.rest != null);
+    try expectEqual(0, renderer.custom_failures);
+    try sameAsStill(&window);
+}
+
+test "the shaders of its own that a scene shows are made with the rest before its first frame, a model's too that is still loading" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/plain.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n" });
+    var look = gray;
+    look.setShader("assets/plain.wgsl");
+    try window.slab.wear(look);
+    const hero = try window.cube("Hero", math.vec3(0, 0.2, -0.5), look);
+    window.slab.world.getComponentMut(hero, components.MeshRenderer).?.setMesh("assets/hero.glb");
+    try window.slab.world.setComponent(hero, components.Animator, .{});
+    renderer.warmScene(&window.slab.world, &window.prefabs, .{}, true);
+    const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
+    for ([_]bool{ false, true }) |skinned| {
+        const made = &entry.variant(skinned).*.?;
+        try expect(made.asked == null);
+        try expect(made.pipelines.kinds[0] != null and made.pipelines.kinds[1] == null and made.pipelines.rest != null);
+    }
+    // Until it is known that the model's file is not there.
+    try window.settle();
+    try expectEqual(0, renderer.custom_failures);
+    try sameAsStill(&window);
+}
+
+test "of several shaders that are made together the one that is refused is magenta, and the others are drawn" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    // The compiler takes this one's module, and no pipeline of it: nobody says
+    // how strong.
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/refused.wgsl", .data = "override strength: f32;\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(in.base_color * strength, 1.0); }\n" });
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/broken.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return nothing; }\n" });
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/plain.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n" });
+    var look = gray;
+    look.setShader("assets/plain.wgsl");
+    try window.slab.wear(look);
+    for ([_][]const u8{ "assets/refused.wgsl", "assets/broken.wgsl" }, 0..) |path, index| {
+        look.setShader(path);
+        _ = try window.cube(path, math.vec3(@as(f32, @floatFromInt(index)) - 0.5, 0.2, 0), look);
+    }
+    try window.frame();
+    try expectEqual(2, renderer.custom_failures);
+    const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
+    try expect(!entry.failed and entry.unskinned.?.pipelines.kinds[0] != null);
+    try sameAsStill(&window);
+}
+
+/// The window's last frame against the same world drawn by a renderer that has
+/// every kind made as it goes.
+fn sameAsStill(window: *Window) !void {
+    const shared = try headless.sharedDevice();
+    const shown = try window.shown();
+    defer shown.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, shared.device, shared.queue);
+    defer renderer.deinit();
+    renderer.pipeline.sparing = false;
+    renderer.setAssetRoot(window.slab.root);
+    const still = try window.readBack(&renderer);
+    defer still.deinit();
+    try expect(shown.furthest(still) <= 1);
+}
+
+test "a window answers its system while a frame waits for what takes seconds" {
+    const shared = try headless.sharedDevice();
+    // Nothing is there that an earlier test has made.
+    pipeline_share.disable(shared.device);
+    defer pipeline_share.enable(shared.device, shared.instance) catch {};
+    const Slow = struct {
+        const io = std.testing.io;
+        var window: std.Thread.Id = 0;
+        var answers: std.atomic.Value(u32) = .init(0);
+        var elsewhere: std.atomic.Value(bool) = .init(false);
+        var compiled: std.atomic.Value(u32) = .init(0);
+        var on_the_window: std.atomic.Value(u32) = .init(0);
+        var was_left_alone: std.atomic.Value(bool) = .init(false);
+
+        fn answer() void {
+            if (std.Thread.getCurrentId() != window) elsewhere.store(true, .monotonic);
+            _ = answers.fetchAdd(1, .monotonic);
+        }
+
+        /// A lit pipeline is not done until the window has answered twice more, the
+        /// first of all long after those that are made with it.
+        fn hold(label: []const u8) void {
+            if (!std.mem.eql(u8, label, "main")) return;
+            const more: u32 = if (compiled.fetchAdd(1, .monotonic) == 0) 20 else 2;
+            if (std.Thread.getCurrentId() == window) _ = on_the_window.fetchAdd(1, .monotonic);
+            const before = answers.load(.monotonic);
+            for (0..2000) |_| {
+                if (answers.load(.monotonic) >= before + more) return;
+                std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+            }
+            was_left_alone.store(true, .monotonic);
+        }
+    };
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const builder = &window.slab.renderer.pipeline.builder;
+    // The workers do nothing, so a frame makes all it needs.
+    try first_use.hold(builder);
+    Slow.window = std.Thread.getCurrentId();
+    meanwhile.hook = &Slow.answer;
+    defer meanwhile.hook = null;
+    pipeline_share.before_compile = &Slow.hold;
+    defer pipeline_share.before_compile = null;
+    // The scene's first frame, then one with two more looks: a surface that has
+    // an order of its own and nothing to stand in for it, and one of layers,
+    // which a frame makes itself.
+    _ = try window.cube("Drawn", math.vec3(0, 0.6, 0), toon());
+    try window.frame();
+    try expect(Slow.compiled.load(.monotonic) >= 2);
+    const before = Slow.compiled.load(.monotonic);
+    _ = try window.cube("Painted", math.vec3(-0.4, 0.2, 0), .{ .base_color = .{ 0.7, 0.1, 0.1, 1 }, .roughness = 0.4, .clearcoat = 1 });
+    var look = wearable(true);
+    look.alpha_mode = .cutout;
+    look.alpha_cutoff = 0.5;
+    const worn = try window.cube("Worn", math.vec3(0.4, 0.2, 0), look);
+    try window.slab.world.setComponent(worn, components.SurfaceWear, .{ .snow = 0.6 });
+    try window.frame();
+    std.debug.print("a window answers: {d} compiled, {d} on its own thread, {d} answers\n", .{ Slow.compiled.load(.monotonic), Slow.on_the_window.load(.monotonic), Slow.answers.load(.monotonic) });
+    try expect(Slow.compiled.load(.monotonic) >= before + 2);
+    try expectEqual(@as(u32, 0), Slow.on_the_window.load(.monotonic));
+    try expect(!Slow.was_left_alone.load(.monotonic));
+    try expect(!Slow.elsewhere.load(.monotonic));
+    pipeline_share.before_compile = null;
+    const shown = try window.shown();
+    defer shown.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    try expect(shown.furthest(still) <= 1);
+}
+
+test "a surface that nobody foresaw has its own look in its first frame, though a plain one could stand in" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const builder = &window.slab.renderer.pipeline.builder;
+    try first_use.hold(builder);
+    const plain = try window.cube("Plain", math.vec3(-0.4, 0.2, 0), wearable(true));
+    for (0..2) |_| try window.frame();
+    const lacked = builder.lacked;
+    // One comes, and one that was plain is given wear, as a script does it.
+    const new = try window.cube("New", math.vec3(0.4, 0.2, 0), wearable(false));
+    for ([_]Entity{ new, plain }) |worn| {
+        try window.slab.world.setComponent(worn, components.SurfaceWear, .{ .snow = 0.6 });
+        try window.frame();
+        const shown = try window.shown();
+        defer shown.deinit();
+        const still = try window.still();
+        defer still.deinit();
+        std.debug.print("lit ahead: a surface nobody foresaw is off by {d}\n", .{shown.furthest(still)});
+        try expect(shown.furthest(still) <= 1);
+    }
+    try expectEqual(lacked, builder.lacked);
+}

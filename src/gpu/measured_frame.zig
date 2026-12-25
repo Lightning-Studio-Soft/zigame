@@ -7,6 +7,7 @@ const wgpu = @import("wgpu");
 const perf = @import("../harness/perf.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const hud_dvui = @import("hud_dvui.zig");
+const lit_ahead = @import("lit_ahead.zig");
 const world_renderer = @import("world_renderer.zig");
 const frame_costs = @import("frame_costs.zig");
 const Camera = @import("../scene/camera/camera.zig").Camera;
@@ -36,6 +37,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     if (host.target.* == null) host.target.* = try ColorTarget.create(host.world.device, width, height);
     const target = &host.target.*.?;
     host.world.pipeline.builder.catchUp();
+    lit_ahead.catchUp(&host.world.pipeline);
     const clock = session.workClock();
     const began = clock.now();
     const timers = &host.world.frame_clock;

@@ -77,8 +77,12 @@ release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderP
   a page and `zigame screenshot` make plain objects, as before, and several threads can at once.
 - **Same means every field**, labels included, with each module or layout in it one the
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
-- **Errors are not kept:** a description wgpu refuses is made again outside the share's
-  validation scope, so the caller's scope hears it each time.
+- **A pipeline is compiled outside the share's lock**, so whoever asks for another one meanwhile
+  has it at once; who asks for the same one waits for that one alone.
+- **Errors are not kept:** the caller's scope hears of a description wgpu refuses each time. wgpu
+  has one pile of error scopes for all of a device's threads and gives a refused pipeline a handle
+  like any other, so the share asks a new one for its bind group layout before it keeps it, and all
+  scopes go on that pile through `pipeline_share.pushScope` and `popScope`.
 - **`headless.census` leaves out** the pipelines and modules the share keeps that no caller
   holds, so a leak test counts what its code holds.
 
@@ -723,6 +727,63 @@ one:
 - **A picture that is read back waits** for everything it needs: a screenshot, a thumbnail, a
   capture, a replay's, a test's. None of them depends on how fast a driver is. A reflection probe
   takes its picture again when something was missing from it ("Reflection probes").
+
+**On Direct3D 12 the start is another one** (`gpu/lit_ahead.zig`). There wgpu has every pipeline
+compiled by FXC (see "Traps"), and one variant of the lit shader takes one to six seconds of a
+processor, so a game that makes all 48 first keeps its window empty for half a minute. On Windows
+the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that API alone
+(`Adapter.compilesSlowly`, `ForwardPipeline.sparing`):
+
+- **Before the first frame only what the scene shows is made**, all of it together on up to eight
+  threads: the variants its visible meshes are drawn through, for the active camera's kind of picture
+  and the probes', and the pipelines of its surfaces with parts of their own. Of a model that is still
+  loading, what the scene itself says. The same goes for the next scene. The one exception is what the
+  effects that a level may play are drawn with, which its first frame makes as on every card
+  (docs/EFFECTS.md → "Ready before the first one"): 1 to 2.5 s there for one ready effect.
+- **The rest is made behind the frames** of a live window by the same workers as above, two at the
+  least, one of which stays free for what a frame asks for. What a frame needs goes before all that
+  waits, and nothing else is begun while a frame makes it; a compile that has begun ends first. Of the
+  rest comes first what the scene may show next: what it hides, its
+  prefabs, its other cameras, the variant that each thing fades through. Then what the project's
+  files name (`project/named_looks.zig` reads its scenes, prefabs, materials and scripts and the
+  heads of its models for toon, see-through, both sides, bones and post-processing). Then the rest.
+- **What nobody foresaw, the frame waits for**: nothing is drawn late or plain, but for a lit decal
+  that nobody foresaw, which comes when its pipeline is ready, as on every card. The frame makes it
+  itself, all of it together, or waits for the worker that has it in hand: the picture stands still
+  for one compile and then has the thing in it. That goes for a surface with parts of its own too,
+  one that a script gives snow for example, though a plain one could stand in.
+- A game's own shaders that the scene shows are made with them (`gpu/custom_ahead.zig`), for the kind
+  of picture that is drawn, with post-processing or without, and for the other when one is drawn.
+  When the compiler refuses one of them, each is made alone as it is first drawn, and the log names
+  the one that is wrong.
+- A screenshot, a test and `bench` choose their variants as on every other card, so their pictures
+  are the same; they make what they draw and no more. `bench` has what its frames expect made
+  between two of them, on nobody's clock.
+
+Measured on Windows' software card with four processors in a debug build, from the start of the
+program until the card has drawn the first frame, for three small games (`tests/museum/1.0.0`), the
+mean of two runs:
+
+| | all pipelines first | now |
+| --- | --- | --- |
+| `sandbox3d` | 36.2 s | 7.5 s |
+| `own_shaders` | 52.3 s | 18.0 s |
+| `swarmfall` | 36.6 s | 7.1 s |
+
+The price is a halt when something with a new look comes in the first seconds: the frame waits for
+its pipelines, which were all there before. On that card it is 5 to 10 s for a scene with four new
+looks three seconds into the game, and 2 to 7 s for the first 3D model on a screen; both come up
+sooner after the start all the same. The window goes on answering its system meanwhile
+(`gpu/meanwhile.zig`): it keeps its last picture, and what is pressed or clicked counts after the
+halt. The editor's window does too. A match hears that this side is still there (docs/NETWORKING.md),
+but not from a game that runs in the editor. And while the workers compile,
+a frame there takes up to a seventh longer, since the card draws on the same processors.
+
+That card also takes a second or more the first time it draws with a pipeline of the lit shader. The
+third frame then waits for the first, and wgpu gives up on the window's next image after a second and
+goes on: a halt of 1,000 ms there is that, and no picture is lost.
+
+`lit_ahead_tests.zig` holds the order and that nothing is late or missing, on whatever card it runs.
 
 `first_use_render_tests.zig` counts the render pipelines the frame's own thread asks for once a scene
 is warm, and in a scene of many things the compute pipelines too: none. Still made by the frame that

@@ -562,6 +562,8 @@ test "a warmed-up renderer draws PBR without the toon code, toon with it, and th
     defer allocator.free(expected);
     var warmed = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer warmed.deinit();
+    // With all of them made at the start, whatever card this is.
+    warmed.pipeline.sparing = false;
     warmed.warmUp();
     const built = warmed.pipeline.lit.built;
     const pixels = try headless.renderToPixels(allocator, &warmed, device.instance, &world, camera.camera(), width, height, 0, null);

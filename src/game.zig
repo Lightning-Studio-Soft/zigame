@@ -151,6 +151,9 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     const child_run = @import("util/child_run.zig");
     const title_bar = @import("editor/title_bar.zig");
     const window_corners = @import("gpu/window_corners.zig");
+    const adapter_class = @import("gpu/adapter_class.zig");
+    const meanwhile = @import("gpu/meanwhile.zig");
+    const sdl3 = @import("sdl3");
     const theme = @import("editor/theme_dvui.zig").tokens;
     const appearance = @import("editor/appearance.zig");
     const editor_settings = @import("editor/settings.zig");
@@ -182,6 +185,10 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     // display-referred colours are not encoded twice.
     var gpu_device = try rendering.GpuDevice.init(&window);
     defer gpu_device.deinit();
+    // The preview may wait for seconds for its driver there, and not for the
+    // window, which answers its system meanwhile (docs/RENDERING.md -> "Spikes").
+    if (adapter_class.current().compilesSlowly()) meanwhile.hook = &sdl3.events.pump;
+    defer meanwhile.hook = null;
     var presenter = rendering.surface_present.Presenter.init(gpu_device.device, gpu_device.queue, gpu_device.plan);
     defer presenter.deinit();
     // A transparent window's round corners, cut after each frame

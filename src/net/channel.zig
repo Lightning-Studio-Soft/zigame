@@ -389,6 +389,21 @@ pub const Channel = struct {
         return packets;
     }
 
+    /// **A bare header, now**: the peer hears that this side is there. What waits
+    /// to be sent goes on waiting for `flush`, and the ack of this one measures
+    /// nothing, so it needs no clock.
+    pub fn sendHeader(self: *Channel) transport_mod.SendError!void {
+        var header: [header_len]u8 = undefined;
+        self.writeHeader(&header);
+        self.sent[self.local_seq % sent_ring_len] = .{};
+        self.local_seq +%= 1;
+        try self.transport.send(self.remote, &header);
+        self.stats.packets_sent += 1;
+        self.stats.bytes_sent += header.len;
+        self.stats.header_bytes_sent += header.len;
+        self.stats.ack_only_packets += 1;
+    }
+
     fn writeHeader(self: *const Channel, out: []u8) void {
         std.mem.writeInt(u32, out[0..4], magic, .little);
         std.mem.writeInt(u16, out[4..6], protocol_version, .little);

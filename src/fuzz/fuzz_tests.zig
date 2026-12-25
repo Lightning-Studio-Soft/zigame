@@ -682,6 +682,14 @@ test "fuzz: script_words, coverage-guided" {
     try coverageGuided("script_words");
 }
 
+test "fuzz: named_looks, corpus mode" {
+    try corpusMode("named_looks");
+}
+
+test "fuzz: named_looks, coverage-guided" {
+    try coverageGuided("named_looks");
+}
+
 test "fuzz: ui_data, corpus mode" {
     try corpusMode("ui_data");
 }

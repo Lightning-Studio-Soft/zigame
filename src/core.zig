@@ -768,6 +768,7 @@ test {
     _ = @import("ops/language_ops.zig");
     _ = @import("ops/screen_check.zig");
     _ = @import("ops/named_hands.zig");
+    _ = @import("project/named_looks.zig");
     _ = @import("harness/screen_tests.zig");
     _ = @import("cli/screen_check_text.zig");
     _ = @import("ops/quest_ops.zig");

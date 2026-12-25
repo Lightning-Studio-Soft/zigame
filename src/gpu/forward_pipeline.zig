@@ -66,6 +66,8 @@ const env_uniforms = @import("../environment/uniforms.zig");
 const environment_maps = @import("environment_maps.zig");
 const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
+const adapter_class = @import("adapter_class.zig");
+const lit_ahead = @import("lit_ahead.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
@@ -199,7 +201,7 @@ pub const DrawCommand = struct {
     /// A custom material's own pipelines (docs/RENDERING.md → "Custom
     /// materials"), drawn instead of the PBR variant; owned by the renderer's
     /// cache, alive for the frame.
-    custom: ?*const CustomPipelines = null,
+    custom: ?*CustomPipelines = null,
     /// **A GPU-driven draw** (docs/SCALE.md → "Drawing"): a crowd whose
     /// instances a compute pass culled and counted this frame. The pass draws
     /// it through `drawIndexedIndirect` (or `drawIndirect`) with its own
@@ -285,13 +287,22 @@ pub const JointStore = struct {
 /// materials"): the LDR and HDR twins for one shader file, unskinned or
 /// skinned. Built by `buildCustomPipelines`, owned by the caller.
 pub const CustomPipelines = struct {
-    ldr: wgpu.WGPURenderPipeline,
-    hdr: wgpu.WGPURenderPipeline,
+    /// `[hdr]`. Null on a card whose driver compiles slowly
+    /// (`ForwardPipeline.sparing`) while no picture of that kind was drawn.
+    kinds: [2]wgpu.WGPURenderPipeline,
     skinned: bool,
+    /// What the kind that is not there is made from.
+    rest: ?Rest = null,
+
+    const Rest = struct {
+        module: wgpu.WGPUShaderModule,
+        allocator: std.mem.Allocator,
+        instance: ?wgpu.WGPUInstance,
+    };
 
     pub fn deinit(self: *CustomPipelines) void {
-        pipeline_share.releaseRenderPipeline(self.ldr);
-        pipeline_share.releaseRenderPipeline(self.hdr);
+        for (self.kinds) |kind| if (kind != null) pipeline_share.releaseRenderPipeline(kind);
+        if (self.rest) |rest| pipeline_share.releaseShaderModule(rest.module);
         self.* = undefined;
     }
 };
@@ -470,6 +481,12 @@ pub const LitVariant = packed struct(u10) {
     /// shader holds nothing of the weather. What blends goes without: rain on
     /// glass or on water is not seen as wet glass.
     weather: Weathering = .none,
+
+    /// Whether a scene with this weather draws with it: another's may be noted
+    /// from before the weather changed.
+    pub fn suits(self: LitVariant, weathered: Weathering) bool {
+        return self.translucent or self.weather == weathered;
+    }
 };
 
 /// Every pipeline built from `pbr.wgsl`, each made the first time something
@@ -486,6 +503,14 @@ pub const LitPipelines = struct {
     /// How many have been made. Each is a full compile in a browser's GPU
     /// process, which the first seconds of a web game wait on.
     built: u32 = 0,
+
+    /// Take in one that was made elsewhere, for good.
+    pub fn put(self: *LitPipelines, v: LitVariant, made: wgpu.WGPURenderPipeline) void {
+        const place = self.slot(v);
+        if (place.* != null) return pipeline_share.releaseRenderPipeline(made);
+        place.* = made;
+        self.built += 1;
+    }
 
     fn slot(self: *LitPipelines, v: LitVariant) *?wgpu.WGPURenderPipeline {
         return &self.table[@as(@typeInfo(LitVariant).@"struct".backing_integer.?, @bitCast(v))];
@@ -539,6 +564,13 @@ pub const ForwardPipeline = struct {
     ground: height_ground.GroundPipelines = .{},
     /// Makes the pipelines of depth, wear and lit decals, beside the frame in a live window.
     builder: pipeline_builder.Builder = .{},
+    /// The driver takes seconds for one lit pipeline: a frame has only those made
+    /// that it draws with, and the rest come behind it (`gpu/lit_ahead.zig`).
+    sparing: bool = false,
+    ahead: lit_ahead.Plan = .{},
+    /// The picture that is drawn now goes through post-processing
+    /// (`WorldRenderer.render` says): the kind of a custom material it needs.
+    picture_hdr: bool = false,
     shadow_pipeline: wgpu.WGPURenderPipeline,
     /// The alpha-tested shadow variant: a fragment stage that samples the base
     /// colour and discards below the instance's cutoff. Only cutout draws use
@@ -1034,8 +1066,10 @@ pub const ForwardPipeline = struct {
             .width = width,
             .height = height,
         };
+        self.sparing = lit_ahead.possible and adapter_class.current().compilesSlowly();
+        if (self.sparing) self.builder.least = lit_ahead.least_crew;
         // What any frame can be drawn with, before the first one.
-        self.ensureLitSet(true, false);
+        if (!self.sparing) self.ensureLitSet(true, false);
         return self;
     }
 
@@ -1148,16 +1182,14 @@ pub const ForwardPipeline = struct {
     pub fn ensureLit(self: *ForwardPipeline, v: LitVariant) void {
         const slot = self.lit.slot(v);
         if (slot.* != null) return;
-        slot.* = createLitPipeline(self, self.litModule(v.skinned), v);
+        slot.* = self.base().createLit(self.litModule(v.skinned), v);
         self.lit.built += 1;
     }
 
-    fn litModule(self: *ForwardPipeline, skinned: bool) wgpu.WGPUShaderModule {
+    /// The module that every lit pipeline of such a mesh is made from.
+    pub fn litModule(self: *ForwardPipeline, skinned: bool) wgpu.WGPUShaderModule {
         const module = &self.lit.modules[@intFromBool(skinned)];
-        if (module.* == null) module.* = if (skinned)
-            createShaderModule(self.device, "skin_main_shader", skin_main_shader_src)
-        else
-            createShaderModule(self.device, "main_shader", main_shader_src);
+        if (module.* == null) module.* = createLitModule(self.device, skinned);
         return module.*.?;
     }
 
@@ -1177,7 +1209,7 @@ pub const ForwardPipeline = struct {
                     const v = work.variants[index];
                     const self_ = work.pipeline;
                     const slot = self_.lit.slot(v);
-                    if (slot.* == null) slot.* = createLitPipeline(self_, self_.lit.modules[@intFromBool(v.skinned)].?, v);
+                    if (slot.* == null) slot.* = self_.base().createLit(self_.lit.modules[@intFromBool(v.skinned)].?, v);
                 }
             }
         };
@@ -1207,14 +1239,18 @@ pub const ForwardPipeline = struct {
                 self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered });
             }
         }
-        if (hdr and self.sky_pipeline_hdr == null) {
-            self.sky_pipeline_hdr = createSkyPipeline(self.device, self.scene_bind_group_layout, null, sky_shader_src, self.hdr_format, "fs_sky_hdr");
-        }
+        if (hdr) self.ensureHdrSky();
+    }
+
+    pub fn ensureHdrSky(self: *ForwardPipeline) void {
+        if (self.sky_pipeline_hdr != null) return;
+        self.sky_pipeline_hdr = createSkyPipeline(self.device, self.scene_bind_group_layout, null, sky_shader_src, self.hdr_format, "fs_sky_hdr");
     }
 
     /// Every pipeline variant `draws` will be drawn through, built now if it
     /// has not been: before anything is recorded.
     fn ensureVariantsFor(self: *ForwardPipeline, draws: []const DrawCommand, hdr: bool) void {
+        if (comptime lit_ahead.possible) if (self.sparing) return lit_ahead.ensureFor(self, draws, hdr);
         self.ensureLitSet(true, hdr);
         for (draws) |draw| {
             if (draw.custom != null or draw.indirect != null) continue;
@@ -1246,6 +1282,14 @@ pub const ForwardPipeline = struct {
         return self.base().createLayered(module, v, stage);
     }
 
+    /// What a draw with ground materials, layers or a surface of its own goes
+    /// through; null for any other, and while its own is being made.
+    pub fn ownPipelineFor(self: *const ForwardPipeline, draw: DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
+        return self.ground.pipelineFor(self, draw, hdr) orelse
+            self.layered.pipelineFor(self, draw, hdr) orelse
+            self.surfaced.pipelineFor(self, draw, hdr);
+    }
+
     /// The pipeline `draw` goes through.
     pub fn litVariant(self: *const ForwardPipeline, draw: DrawCommand, hdr: bool) LitVariant {
         return .{
@@ -1273,30 +1317,19 @@ pub const ForwardPipeline = struct {
     /// a `Weather` has its own in the place of the solid ones
     /// (`WorldRenderer.warmUpFor`). The web never
     /// calls it: a pipeline compiled at start-up is time a browser game waits
-    /// on before it draws anything.
+    /// on before it draws anything. Nor are they made here where the driver
+    /// takes seconds for each (`sparing`): there the frames say which they need,
+    /// and the rest are made behind them.
     pub fn warmUp(self: *ForwardPipeline) void {
-        var variants: [64]LitVariant = undefined;
-        var count: usize = 0;
-        for (0..variants.len) |bits| {
-            const v = LitVariant{
-                .toon = bits & 1 != 0,
-                .holes = bits & 2 != 0,
-                .skinned = bits & 4 != 0,
-                .hdr = bits & 8 != 0,
-                .translucent = bits & 16 != 0,
-                .double_sided = bits & 32 != 0,
-                // In a scene with a `Weather` no solid draw asks for the others.
-                .weather = if (bits & 16 != 0) .none else self.weathered,
-            };
-            // A blended draw always keeps its holes.
-            if (v.translucent and !v.holes) continue;
-            variants[count] = v;
-            count += 1;
+        self.lit.plain_ready = true;
+        if (self.sparing) {
+            self.ahead.all = true;
+            return;
         }
-        self.ensureLitTogether(variants[0..count]);
+        var variants: [most_warmed]LitVariant = undefined;
+        self.ensureLitTogether(warmedVariants(self.weathered, &variants));
         // The HDR sky.
         self.ensureLitSet(true, true);
-        self.lit.plain_ready = true;
     }
 
     /// Make the spot shadow array real (`MAX_SPOT_SHADOWS` layers of
@@ -1770,11 +1803,12 @@ pub const ForwardPipeline = struct {
         // A custom material brings its own pair (docs/RENDERING.md → "Custom
         // materials"), and so do one with layers and a terrain with ground
         // materials (docs/RENDERING.md → "Ground materials").
+        const custom = if (draw.custom) |pair| pair.kinds[@intFromBool(hdr)] else null;
         const grounded = if (draw.custom == null) self.ground.pipelineFor(self, draw, hdr) else null;
         const layered = if (draw.custom == null and grounded == null) self.layered.pipelineFor(self, draw, hdr) else null;
         const surfaced = if (draw.custom == null and grounded == null and layered == null) self.surfaced.pipelineFor(self, draw, hdr) else null;
-        const pipeline = if (draw.custom) |custom|
-            (if (hdr) custom.hdr else custom.ldr)
+        const pipeline = if (custom != null)
+            custom
         else if (grounded) |with_ground|
             with_ground
         else if (layered) |with_layers|
@@ -1790,7 +1824,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, draw.material_bind_group orelse self.default_material_bind_group, 0, null);
         wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
         wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
-        if (draw.custom != null and !skinned) {
+        if (custom != null and !skinned) {
             // The unskinned custom pipeline's third slot: the mesh's vertex
             // colours, or (flags.w = 0 says "none") the vertex buffer itself,
             // which is at least `vertex_count * 4` bytes and never read.
@@ -1813,7 +1847,7 @@ pub const ForwardPipeline = struct {
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &unused);
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, draw.ground.?.group, 0, null);
         }
-        if (draw.custom == null) if (draw.uv_pair_buffer) |uvs| {
+        if (custom == null) if (draw.uv_pair_buffer) |uvs| {
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, uvPairSlot(skinned), uvs, 0, @as(u64, draw.vertex_count) * uv_pair_stride);
         };
         encodeSeen(pass, &draw);
@@ -2003,17 +2037,64 @@ pub const ForwardPipeline = struct {
         skinned: bool,
         instance: ?wgpu.WGPUInstance,
     ) error{OutOfMemory}!CustomBuild {
+        const answer = try ShaderAnswer.create(allocator);
+        ShaderAnswer.push(self.device);
+        const shader = self.createCustomModule(allocator, source, skinned) catch |err| {
+            answer.pop(self.device, instance);
+            answer.release();
+            return err;
+        };
+        var pipelines = CustomPipelines{ .kinds = @splat(null), .skinned = skinned };
+        for (&pipelines.kinds, [_]bool{ false, true }) |*kind, hdr| {
+            // What takes seconds is made for the picture that is drawn now.
+            if (self.sparing and hdr != self.picture_hdr) continue;
+            kind.* = self.createCustomKind(shader, skinned, hdr);
+        }
+        answer.pop(self.device, instance);
+        if (self.sparing) {
+            pipelines.rest = .{ .module = shader, .allocator = allocator, .instance = instance };
+        } else pipeline_share.releaseShaderModule(shader);
+        return .{ .pipelines = pipelines, .answer = answer };
+    }
+
+    /// The engine's module with `source` in it, for a mesh of that kind. What the
+    /// compiler says of it is in the scope that is open.
+    pub fn createCustomModule(self: *ForwardPipeline, allocator: std.mem.Allocator, source: []const u8, skinned: bool) error{OutOfMemory}!wgpu.WGPUShaderModule {
         if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
         const module_source = try custom_module.compose(allocator, source, skinned);
         defer allocator.free(module_source);
-        const answer = try ShaderAnswer.create(allocator);
+        return createShaderModule(self.device, "custom_material", module_source);
+    }
+
+    /// The pipeline of such a module for one kind of picture, on whatever thread.
+    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, skinned: bool, hdr: bool) wgpu.WGPURenderPipeline {
+        const format = if (hdr) self.hdr_format else self.surface_format;
+        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, self.weathered, if (hdr) "fs_custom_hdr" else "fs_custom");
+    }
+
+    /// Have the kind of a custom material there that this picture asks for. The
+    /// compiler has taken its module and the other kind of it; should it refuse
+    /// this one all the same, the draw is a plain surface from then on.
+    pub fn ensureCustom(self: *ForwardPipeline, custom: *CustomPipelines, hdr: bool) void {
+        const kind = &custom.kinds[@intFromBool(hdr)];
+        const rest = custom.rest orelse return;
+        if (kind.* != null) return;
+        // Both are there after this one, or never will be.
+        defer {
+            pipeline_share.releaseShaderModule(rest.module);
+            custom.rest = null;
+        }
+        const answer = ShaderAnswer.create(rest.allocator) catch return;
+        defer answer.release();
         ShaderAnswer.push(self.device);
-        const shader = createShaderModule(self.device, "custom_material", module_source);
-        defer pipeline_share.releaseShaderModule(shader);
-        const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, self.weathered, "fs_custom");
-        const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, self.weathered, "fs_custom_hdr");
-        answer.pop(self.device, instance);
-        return .{ .pipelines = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned }, .answer = answer };
+        const made = self.createCustomKind(rest.module, custom.skinned, hdr);
+        answer.pop(self.device, rest.instance);
+        if (answer.isIn() and answer.problem() == null) {
+            kind.* = made;
+            return;
+        }
+        pipeline_share.releaseRenderPipeline(made);
+        std.log.err("a custom material does not compile for a picture {s} post-processing; drawn without its shader: {s}", .{ if (hdr) "with" else "without", answer.problem() orelse "the compiler did not answer" });
     }
 
     /// One depth-only pass into `view` from the light view-projection already
@@ -2138,6 +2219,7 @@ pub const ForwardPipeline = struct {
 
     pub fn deinit(self: *ForwardPipeline) void {
         self.builder.deinit();
+        self.ahead.deinit();
         self.lit.deinit();
         self.layered.deinit();
         self.surfaced.deinit();
@@ -2259,14 +2341,14 @@ pub const ShaderAnswer = struct {
         return if (self.failed) self.message[0..self.length] else null;
     }
 
-    fn push(device: wgpu.WGPUDevice) void {
-        for (watched) |filter| wgpu.wgpuDevicePushErrorScope(device, filter);
+    pub fn push(device: wgpu.WGPUDevice) void {
+        for (watched) |filter| pipeline_share.pushScope(device, filter);
     }
 
-    fn pop(self: *ShaderAnswer, device: wgpu.WGPUDevice, instance: ?wgpu.WGPUInstance) void {
+    pub fn pop(self: *ShaderAnswer, device: wgpu.WGPUDevice, instance: ?wgpu.WGPUInstance) void {
         for (watched) |_| {
             self.due += 1;
-            _ = wgpu.wgpuDevicePopErrorScope(device, .{
+            pipeline_share.popScope(device, .{
                 .nextInChain = null,
                 .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
                 .callback = &hear,
@@ -2861,11 +2943,36 @@ fn createEncoder(device: wgpu.WGPUDevice) wgpu.WGPUCommandEncoder {
     return wgpu.wgpuDeviceCreateCommandEncoder(device, &desc);
 }
 
-/// Build `v` from its module.
-fn createLitPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule, v: LitVariant) wgpu.WGPURenderPipeline {
-    const format = if (v.hdr) self.hdr_format else self.surface_format;
-    const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
-    return create(self.device, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, module, format, v, null);
+/// `pbr.wgsl` behind the vertex stage of a plain or a skinned mesh.
+pub fn createLitModule(device: wgpu.WGPUDevice, skinned: bool) wgpu.WGPUShaderModule {
+    if (skinned) return createShaderModule(device, "skin_main_shader", skin_main_shader_src);
+    return createShaderModule(device, "main_shader", main_shader_src);
+}
+
+/// How many `warmedVariants` can be.
+pub const most_warmed = 64;
+
+/// Each variant a draw can ask for in a scene with this weather, but for those
+/// with a second UV layout or an occlusion texture of its own.
+pub fn warmedVariants(weathered: Weathering, buffer: *[most_warmed]LitVariant) []const LitVariant {
+    var count: usize = 0;
+    for (0..buffer.len) |bits| {
+        const v = LitVariant{
+            .toon = bits & 1 != 0,
+            .holes = bits & 2 != 0,
+            .skinned = bits & 4 != 0,
+            .hdr = bits & 8 != 0,
+            .translucent = bits & 16 != 0,
+            .double_sided = bits & 32 != 0,
+            // In a scene with a `Weather` no solid draw asks for the others.
+            .weather = if (bits & 16 != 0) .none else weathered,
+        };
+        // A blended draw always keeps its holes.
+        if (v.translucent and !v.holes) continue;
+        buffer[count] = v;
+        count += 1;
+    }
+    return buffer[0..count];
 }
 
 /// What a pipeline has besides the plain surface's when its module holds the
@@ -2887,6 +2994,12 @@ pub const PipelineBase = struct {
     joints: wgpu.WGPUBindGroupLayout,
     /// `[hdr]`.
     formats: [2]wgpu.WGPUTextureFormat,
+
+    /// `v` of the plain surface, from its module (`createLitModule`).
+    pub fn createLit(self: PipelineBase, module: wgpu.WGPUShaderModule, v: LitVariant) wgpu.WGPURenderPipeline {
+        const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
+        return create(self.device, self.scene, self.material, self.joints, module, self.formats[@intFromBool(v.hdr)], v, null);
+    }
 
     /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers
     /// (`gpu/layered_pipeline.zig`), depth (`gpu/surface_pipeline.zig`).
@@ -3602,4 +3715,7 @@ test {
     // was in the build by NO path at all — six tests that had never compiled
     // (docs/TESTING.md -> "A test file nobody imports").
     _ = @import("forward_pipeline_tests.zig");
+    // Named here, so a filtered build finds its tests (docs/TESTING.md ->
+    // "A test file a filter cannot find").
+    _ = @import("lit_ahead.zig");
 }

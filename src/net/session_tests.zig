@@ -248,6 +248,32 @@ test "pings measure the round trip and place the peer's tick; a silent peer time
     try expectEqual(@as(u8, 1), table.sessions[0].playerCount());
 }
 
+test "a sign of life is a bare header: the other side hears it, and what waits to be sent goes on waiting" {
+    var table = try Table.init(1, .{ .latency_ms = 20 }, 2);
+    defer table.deinit();
+    try table.run(400);
+    const host = &table.sessions[0];
+    const client = &table.sessions[1];
+    const seen = &host.peers.items[0];
+    const pongs = client.hostPeer().?.pongs;
+    try client.sendCustom(1, "later", "");
+    const received, const bytes = .{ seen.channel.stats.packets_received, seen.channel.stats.bytes_received };
+    // Longer than the host waits for anybody, and four signs a second.
+    for (0..32) |_| {
+        client.stillHere();
+        try table.runOnly(&.{0}, 250);
+        try expect(table.now_ms - seen.last_heard_ms <= 250);
+    }
+    try expectEqual(received + 32, seen.channel.stats.packets_received);
+    try expectEqual(bytes + 32 * @import("channel.zig").header_len, seen.channel.stats.bytes_received);
+    try expect(host.nextCustomMessage() == null);
+    try expectEqual(@as(u8, 2), host.playerCount());
+    try expectEqual(pongs, client.hostPeer().?.pongs);
+
+    try table.run(100);
+    try expect(host.nextCustomMessage() != null);
+}
+
 test "the host's start reaches every client, and the sync model's messages travel through the relay" {
     var table = try Table.init(2, .{ .latency_ms = 10 }, 4);
     defer table.deinit();
