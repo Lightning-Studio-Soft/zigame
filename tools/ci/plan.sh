@@ -100,6 +100,7 @@ nothing() {
 
 # The changed paths, as the graph takes them.
 paths=()
+also=()
 engine=false
 if [ "$near" = true ]; then
     while IFS= read -r path || [ -n "$path" ]; do
@@ -122,15 +123,14 @@ if [ "$near" = true ]; then
     done
     [ "$mode" = all ] || [ "${#paths[@]}" -gt 0 ] || nothing "no test of the engine reads what this changes"
     if [ "$engine" = true ]; then
-        # shellcheck disable=SC2206 # a list of paths, none with a space
-        paths+=($tables)
-        echo "$name: with the tests of the engine's tables (tools/ci/plan.sh --tables), counted below as changed files" >&2
+        for file in $tables; do also+=(--also "$file"); done
+        echo "$name: with the tests of the engine's tables (tools/ci/plan.sh --tables), which always run" >&2
     fi
 fi
 
 graph="${ZIGAME_CI_GRAPH:-tools/graph}"
 # A graph that dies without a word (a binary built for another CPU) still leaves its exit code.
-human="$("$graph" plan ${options[@]+"${options[@]}"} ${paths[@]+"${paths[@]}"} 2>&1)" || {
+human="$("$graph" plan ${options[@]+"${options[@]}"} ${also[@]+"${also[@]}"} ${paths[@]+"${paths[@]}"} 2>&1)" || {
     code=$?
     echo "$human" >&2
     echo "tools/graph plan exited with $code" >&2
@@ -138,7 +138,7 @@ human="$("$graph" plan ${options[@]+"${options[@]}"} ${paths[@]+"${paths[@]}"} 2
     exit 1
 }
 echo "$human" | sed "s/^/$name: /" | cut -c1-300 >&2
-json="$("$graph" plan --json ${options[@]+"${options[@]}"} ${paths[@]+"${paths[@]}"})"
+json="$("$graph" plan --json ${options[@]+"${options[@]}"} ${also[@]+"${also[@]}"} ${paths[@]+"${paths[@]}"})"
 
 if [ "$near" = true ]; then
     if [ "$(jq -r '.everything' <<< "$json")" = true ]; then

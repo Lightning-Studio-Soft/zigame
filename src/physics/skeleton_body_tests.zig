@@ -55,6 +55,9 @@ test "a broken body file says what is wrong with it" {
         .{ "{\"parts\": [{\"bone\": \"Hips\", \"mas\": 3}]}", "mas" },
         .{ "{\"parts\": [{\"bone\": \"Hips\", \"mass\": -3}]}", "mass" },
         .{ "{\"parts\": [{\"bone\": \"Hips\", \"shape\": \"cone\"}]}", "cone" },
+        .{ "{\"parts\": [{\"bone\": \"Hips\", \"from\": [123456789012345678901234567890, 0, 0]}]}", "from must be between -100000 and 100000" },
+        .{ "{\"parts\": [{\"bone\": \"Hips\", \"to\": [0, 0, -100001]}]}", "to must be between" },
+        .{ "{\"parts\": [{\"bone\": \"Hips\", \"bend\": [0, 181]}]}", "bend must be between -180 and 180" },
     };
     for (cases) |case| {
         var body: Body = .{};

@@ -2419,6 +2419,9 @@ test {
     _ = @import("surface_layers_render_tests.zig");
     _ = @import("surface_render_tests.zig");
     _ = @import("small_copies_render_tests.zig");
+    _ = @import("small_copies_flat_render_tests.zig");
+    _ = @import("small_copies_metres_render_tests.zig");
+    _ = @import("small_copies_deep_render_tests.zig");
     _ = @import("surface_layout_render_tests.zig");
     _ = @import("surface_wear_render_tests.zig");
     _ = @import("surface_wear_place_render_tests.zig");

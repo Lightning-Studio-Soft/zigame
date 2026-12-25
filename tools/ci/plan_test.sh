@@ -76,9 +76,10 @@ check "the plan's own words go to the log, named by the runner" "$(grep -qF "mac
 # The tests near a change: one job's words, nearest first, from both tiers.
 near=(--tier all --shards 1 --procs 4 --budget 120 --weights w.tsv)
 tables="$(bash tools/ci/plan.sh --tables | xargs)"
+also="$(bash tools/ci/plan.sh --tables | grep '^src/' | sed 's/^/--also /' | xargs)"
 answer 0 '{"everything":false,"reason":"2 changed files reach 9 of 40 test files","test_files":40,"shards":[{"tests":4,"files":3,"seconds":80,"filters":["png_tests","gpu.sky_tests.test","sky_look_tests"]}],"left_out":["src/editor/gate16_tests.zig"],"unfindable":[]}'
 run $'src/image/png.zig\ntools/changelog/main.zig\r\nsrc/shaders/sky.wgsl\n' near changed "${near[@]}"
-check "changed hands the graph the paths under src/, with the budget, then the tests of the engine's tables" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv src/image/png.zig src/shaders/sky.wgsl $tables" "$scratch/args"; echo $?)"
+check "changed hands the graph the paths under src/, with the budget, and the tests of the engine's tables as ones that always run" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv $also src/image/png.zig src/shaders/sky.wgsl" "$scratch/args"; echo $?)"
 check "one shard's words are the job's, in the graph's order" "$(line near=true && line near_tests=4 && line 'near_filters=-Dtest-filter=png_tests -Dtest-filter=gpu.sky_tests.test -Dtest-filter=sky_look_tests' && [ "$code" = 0 ]; echo $?)"
 check "a change the graph can follow gets no notice" "$(! grep -qF "::notice" "$scratch/stderr"; echo $?)"
 
@@ -100,7 +101,7 @@ check "a change no test of the engine reads asks the graph nothing" "$(line near
 # One that can reach any test: what fits, and the way to run the rest.
 answer 0 '{"everything":true,"reason":"build.zig is not Zig source under src/ that the graph follows","test_files":900,"shards":[{"tests":50,"files":40,"filters":["a_tests"]}],"left_out":["src/b_tests.zig"],"unfindable":[]}'
 run $'build.zig\nsrc/image/png.zig\nassets/fonts/bundled.zig\n' near all "${near[@]}"
-check "all with a budget names every path, so the near ones still come first" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv build.zig src/image/png.zig assets/fonts/bundled.zig $tables" "$scratch/args"; echo $?)"
+check "all with a budget names every path, so the near ones still come first" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv $also build.zig src/image/png.zig assets/fonts/bundled.zig" "$scratch/args"; echo $?)"
 check "and says how many test files ran, and the command that runs everything" "$(grep -qF "::notice::" "$scratch/stderr" && grep -qF "40 of the 900 test files" "$scratch/stderr" && grep -qF "gh workflow run ci.yml --ref" "$scratch/stderr"; echo $?)"
 
 answer 1 '{}'
@@ -117,9 +118,16 @@ done < <({ bash tools/ci/plan.sh --readers; bash tools/ci/plan.sh --tables; } | 
 check "the table of what is embedded names some" "$(grep -q 'src/' <<< "$(bash tools/ci/plan.sh --readers)"; echo $?)"
 check "a new reaction, setting or feature runs the recipes' budgets" "$(grep -qw 'src/project/agent_recipes_tests.zig' <<< "$tables"; echo $?)"
 
-# zig build runs one step fewer than the machine has cores unless it is told, and a Mac runner has three:
-# the last of its three shards then begins when the others have ended.
-check "the Mac's core tests run all their shards at once" "$(grep -qF -- '-j"$(sysctl -n hw.ncpu)"' <<< "$(grep -F 'zig build test:core' .github/workflows/ci.yml)"; echo $?)"
+# zig build runs one step fewer than the machine has cores unless it is told, and a job has a shard a core
+# (four on Linux and Windows, three on a Mac): the last shard then begins when another has ended. The times
+# say which test a job was in that ran out of its own, and what the weights are remade from.
+core="$(grep -F 'zig build test:core --summary' .github/workflows/ci.yml)"
+check "each system's core tests have a job" "$([ "$(wc -l <<< "$core")" = 3 ]; echo $?)"
+while read -r line; do
+    name="$(grep -oE 'slow-tests-[a-z]+' <<< "$line")"
+    check "the core tests dealt by $name run all their shards at once" "$(grep -qE -- '-j4 -Dtest-jobs=4 |-j"\$\(sysctl -n hw\.ncpu\)" ' <<< "$line"; echo $?)"
+    check "the core tests dealt by $name write their times" "$(grep -qF -- '-Dtest-times="$RUNNER_TEMP/test-times"' <<< "$line"; echo $?)"
+done <<< "$core"
 
 echo "tools/ci/plan_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

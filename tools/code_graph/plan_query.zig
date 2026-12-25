@@ -1,5 +1,5 @@
 //! `plan [--tier core|engine|all] [--shards N] [--shard-tests M] [--weights f]
-//! [--budget S] [--procs P] [changed file …]`: what CI runs of a test tier, as
+//! [--budget S] [--procs P] [--also test file] [changed file …]`: what CI runs of a test tier, as
 //! `-Dtest-filter` words split into shards of about the same number of tests,
 //! or with a weights file of about the same time: as many as hold M tests each,
 //! up to N (docs/TESTING.md -> "CI"). With no file, every test file the tier
@@ -14,9 +14,15 @@
 //! processes may run. The test files nearest the change go in first, the
 //! cheapest first among equals, until no more fit: by the imports between them,
 //! and one named like a changed file beside it (`chat_scroll_tests` for
-//! `chat_pane`) is as near as one that imports it. The rest are named as left
+//! `chat_pane`) is as near as one that imports it. A test file that takes its
+//! tools from another test file is as near as that one, so a test file made
+//! into several stays where it was. The rest are named as left
 //! out, for the run that has the time. One of the nearest goes in even where it
 //! takes longer than there is time, and `-Dtest-seconds` ends it.
+//!
+//! `--also` names a test file that runs whatever the change is, before the
+//! nearest ones. It is no change itself: nothing is near the change for being
+//! named like it.
 //!
 //! A test file that a filtered build cannot find ("A test file a filter cannot
 //! find") would be left out of every shard without a word said, so the plan
@@ -74,12 +80,15 @@ const Options = struct {
     weights: ?[]const u8 = null,
     budget_ns: ?u64 = null,
     procs: usize = 4,
+    /// Test files to run whatever the change is.
+    also: []const []const u8 = &.{},
     changed: []const []const u8 = &.{},
 
     /// Null when it said what is wrong with them.
     fn parse(ctx: cli.Context, args: []const []const u8) !?Options {
         var options: Options = .{};
         var changed: std.ArrayList([]const u8) = .empty;
+        var also: std.ArrayList([]const u8) = .empty;
         var i: usize = 0;
         while (i < args.len) : (i += 1) {
             const flag = args[i];
@@ -99,6 +108,10 @@ const Options = struct {
             }
             if (std.mem.eql(u8, flag, "--weights")) {
                 options.weights = value;
+                continue;
+            }
+            if (std.mem.eql(u8, flag, "--also")) {
+                try also.append(ctx.arena, value);
                 continue;
             }
             const most: usize = if (std.mem.eql(u8, flag, "--shards") or std.mem.eql(u8, flag, "--procs")) 64 else std.math.maxInt(u32);
@@ -121,6 +134,7 @@ const Options = struct {
             }
         }
         options.changed = changed.items;
+        options.also = also.items;
         return options;
     }
 };
@@ -182,11 +196,11 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
     const distance = try ctx.arena.alloc(u32, ctx.index.files.len);
     @memset(distance, unreached);
     // The files whose importers are still to follow, nearest first. A file only the
-    // importer's tests use reaches those tests, and no farther: `spread` tells which
-    // files are in here.
+    // importer's tests use reaches those tests, and no farther: `spread` tells how
+    // far away each file was when it was put in here.
     var queue: std.ArrayList(struct { file: u32, away: u32 }) = .empty;
-    const spread = try ctx.arena.alloc(bool, ctx.index.files.len);
-    @memset(spread, false);
+    const spread = try ctx.arena.alloc(u32, ctx.index.files.len);
+    @memset(spread, unreached);
     if (everything_reason == null) {
         for (changed) |path| {
             // The core module's own Zig is followed through its imports. A file under
@@ -205,8 +219,8 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
                 if (everything_reason == null) everything_reason = try std.fmt.allocPrint(ctx.arena, "{s} is not Zig source under {s}/ that the graph follows{s}", .{ path, tier.dir, if (embeddable) ", nor a file one embeds" else "" });
                 continue;
             }
-            for (seeds) |fi| if (!spread[fi]) {
-                spread[fi] = true;
+            for (seeds) |fi| if (spread[fi] != 0) {
+                spread[fi] = 0;
                 distance[fi] = 0;
                 try queue.append(ctx.arena, .{ .file = fi, .away = 0 });
             };
@@ -215,11 +229,14 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         var head: usize = 0;
         while (head < queue.items.len) : (head += 1) {
             const at = queue.items[head];
+            const tools = names.isTestFile(ctx.index.files[at.file].path);
             for (importers[at.file].items) |edge| {
-                distance[edge.from] = @min(distance[edge.from], at.away + 1);
-                if (edge.by_tests or spread[edge.from]) continue;
-                spread[edge.from] = true;
-                try queue.append(ctx.arena, .{ .file = edge.from, .away = at.away + 1 });
+                const shares = tools and at.away > 0 and names.isTestFile(ctx.index.files[edge.from].path);
+                const away = if (shares) at.away else at.away + 1;
+                distance[edge.from] = @min(distance[edge.from], away);
+                if (edge.by_tests or spread[edge.from] <= away) continue;
+                spread[edge.from] = away;
+                try queue.append(ctx.arena, .{ .file = edge.from, .away = away });
             }
         }
         // A test that reads the source tree when it runs (a scan of every file
@@ -228,6 +245,15 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
             const near = readsTree(ctx, tier.dir, ctx.index.files[tf.file].path, changed) orelse continue;
             distance[tf.file] = @min(distance[tf.file], near);
         }
+    }
+    for (options.also) |path| {
+        const held = for (test_files.items) |tf| {
+            if (std.mem.eql(u8, ctx.index.files[tf.file].path, path)) break tf.file;
+        } else {
+            try ctx.out.print("graph: --also needs a test file of {s}: {s} is none\n", .{ tier.label, path });
+            return 2;
+        };
+        distance[held] = 0;
     }
     const everything = everything_reason != null;
     // What the graph follows of such a change is still the nearest.
@@ -278,6 +304,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         }
     }.get;
     const timed = weights != null;
+    const also_text = if (options.also.len == 0) "" else try std.fmt.allocPrint(ctx.arena, " and {d} always run", .{options.also.len});
 
     if (ctx.options.json) {
         var json: std.json.Stringify = .{ .writer = ctx.out };
@@ -287,7 +314,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         try json.objectField("everything");
         try json.write(everything);
         try json.objectField("reason");
-        try json.write(everything_reason orelse try std.fmt.allocPrint(ctx.arena, "{d} changed file{s} reach {d} of {d} test files", .{ changed.len, names.plural(changed.len), selected.items.len, test_files.items.len }));
+        try json.write(everything_reason orelse try std.fmt.allocPrint(ctx.arena, "{d} changed file{s}{s} reach {d} of {d} test files", .{ changed.len, names.plural(changed.len), also_text, selected.items.len, test_files.items.len }));
         try json.objectField("test_files");
         try json.write(test_files.items.len);
         try json.objectField("named_tests");
@@ -341,7 +368,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         if (everything) {
             try ctx.out.print("plan: everything ({s}): {d} test files, {s} named tests {s}\n", .{ everything_reason.?, test_files.items.len, tests_text, where });
         } else {
-            try ctx.out.print("plan: {d} changed file{s} reach {d} of {d} test files, {d} of {s} named tests {s}\n", .{ changed.len, names.plural(changed.len), selected.items.len, test_files.items.len, selected_tests, tests_text, where });
+            try ctx.out.print("plan: {d} changed file{s}{s} reach {d} of {d} test files, {d} of {s} named tests {s}\n", .{ changed.len, names.plural(changed.len), also_text, selected.items.len, test_files.items.len, selected_tests, tests_text, where });
         }
         for (shards, 1..) |s, n| {
             try ctx.out.print("  shard {d}: {d} files, {d} tests", .{ n, s.files.items.len, s.tests });

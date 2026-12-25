@@ -79,11 +79,12 @@ tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|impor
                                 # filter word, imports and layer, the doc of a folder. Builds the binary (ReleaseFast) into the main
                                 # tree's .zig-cache/graph/bin/ when missing or stale, for every worktree; `tools/zig build graph`
                                 # installs it — docs/TESTING.md -> "Finding code: tools/graph"
-tools/graph plan [--tier core|engine|all] [--shards N] [--weights f] [--budget S] [--procs P] [--json] [changed file …]   # what CI
+tools/graph plan [--tier core|engine|all] [--shards N] [--weights f] [--budget S] [--procs P] [--also test-file] [--json] [changed file …]   # what CI
                                 # runs of a tier: every test file, or those that import a changed file at any depth (a file that is
                                 # not Zig: through the Zig that embeds it) and the ones that read src/ when they run, as
                                 # `-Dtest-filter` words in N shards of about the same time; with --budget, the nearest the change
                                 # that fit in S seconds of P processes a shard (docs/TESTING.md -> "CI"), and the ones left out;
+                                # --also (as often as needed) adds a test file that runs whatever the change is;
                                 # exit 1, naming it, on a test file no filter finds
 tools/zig fmt build.zig src/ game/ tools/ && tools/zig fmt --check build.zig src/ game/ tools/
 tools/verify.sh [--core]        # the local verification before a push: fmt, web-check, web-test, mac-check, test, test:all,

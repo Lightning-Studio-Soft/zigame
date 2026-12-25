@@ -3336,7 +3336,8 @@ a workflow changed.
 **The tests nearest a change.** `tools/graph plan` orders the test files by how many imports lie
 between them and a changed file: first the tests of the file's own family (for `chat_transcript.zig`,
 each `chat_*` test file that reaches it), then the test files of what imports it, and so on, the
-quickest first among equals. It takes as many as four processes run in two minutes by lavapipe's
+quickest first among equals. A test file that takes its tools from another test file is as near as that
+one, so a slow file can be made into several. It takes as many as four processes run in two minutes by lavapipe's
 measured times, and one job runs them in that order, in one binary: `zig build test:engine` holds the
 core tier's tests too. After two minutes no test starts (`-Dtest-seconds`, "Shards" above), as a
 test nobody has timed may be slow. A test that has started is not stopped, so a file that takes longer
@@ -3347,7 +3348,8 @@ not start.
 `tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). For any change under `src/`
 it adds the tests that hold a budget or a whole list over one of the engine's tables (recipes, features,
 components, settings, tools, commands: `tools/ci/plan.sh --tables`), because a row added anywhere can
-break one of them. A new test of that kind goes in that list, in a file that takes a second or two. To
+break one of them. They run first and count as no change (`--also`), so the tests named like them stay as
+far away as they are. A new test of that kind goes in that list, in a file that takes a second or two. To
 see what a change would run by its imports alone:
 
 ```bash
@@ -3369,7 +3371,11 @@ above).
 `-Dtest-filter` words from `tools/graph plan --shards 2`, which splits the test files by the runner's
 own weights (`--weights`: the lavapipe, WARP and Mac files, "Shards" above). A job splits its share
 again, into a process per core ("Shards": `-Dtest-jobs` is the cores unless given), so its steps are
-`run core tests, shard 3/4`. `--summary new` prints each step it built or ran and how long that took.
+`run core tests, shard 3/4`. The job tells `zig build` to run as many steps at once (`-j`): unasked it
+runs one fewer than the cores, and the last shard would begin only when another has ended.
+`--summary new` prints each step it built or ran and how long that took; each test's time is in the
+job's `core-test-times` artifact, and the `Test times` step names the test a job that ran out of time
+was in.
 
 **The checks of each system.** `linux checks` builds zigame and runs **`zigame test`** for every
 template and example, the Phase 13 gate and a determinism check that replays the platformer twice and
