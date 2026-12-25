@@ -31,6 +31,13 @@ pub const Box = struct {
     morph: bool = false,
     /// A clip, `Swell`, that brings `Grow` from none of it to all in a second.
     morph_clip: bool = false,
+    /// So many morph targets after `Grow` (with `morph`), `Lift002` and on, each
+    /// lifting the top a centimetre further than the one before.
+    lifts: usize = 0,
+    /// The clip drives the last of them, not `Grow`.
+    clip_lifts: bool = false,
+    /// The file wears the last of them.
+    wears_lift: bool = false,
     /// A light, a camera and an Unreal collision box beside it.
     extras: bool = false,
 };
@@ -217,6 +224,29 @@ pub fn box(allocator: Allocator, options: Box) ![]u8 {
             \\  }}
             \\
         , .{ lift, lift, lift, lift });
+        for (0..options.lifts) |index| {
+            const by = @as(f64, @floatFromInt(index + 1)) / options.unit;
+            const id = 2000 + index * 2;
+            try out.print(
+                \\  Geometry: {d}, "Geometry::Lift{d:0>3}", "Shape" {{
+                \\    Version: 100
+                \\    Indexes: *4 {{
+                \\      a: 2,3,6,7
+                \\    }}
+                \\    Vertices: *12 {{
+                \\      a: 0,{d},0,0,{d},0,0,{d},0,0,{d},0
+                \\    }}
+                \\  }}
+                \\  Deformer: {d}, "SubDeformer::Keys.Lift{d:0>3}", "BlendShapeChannel" {{
+                \\    Version: 100
+                \\    DeformPercent: {d}
+                \\    FullWeights: *1 {{
+                \\      a: 100
+                \\    }}
+                \\  }}
+                \\
+            , .{ id, index + 2, by, by, by, by, id + 1, index + 2, @as(u8, if (options.wears_lift and index + 1 == options.lifts) 100 else 0) });
+        }
     }
     if (options.extras) try out.writeAll(
         \\  NodeAttribute: 600, "NodeAttribute::Sun", "Light" {
@@ -241,7 +271,8 @@ pub fn box(allocator: Allocator, options: Box) ![]u8 {
     if (options.normal_map != null) try out.writeAll("  C: \"OP\",401,300, \"NormalMap\"\n");
     if (options.embedded != null) try out.writeAll("  C: \"OO\",410,400\n");
     if (options.morph) try out.writeAll("  C: \"OO\",111,100\n  C: \"OO\",112,111\n  C: \"OO\",110,112\n");
-    if (options.morph_clip) try out.writeAll("  C: \"OO\",501,500\n  C: \"OO\",502,501\n  C: \"OP\",502,112, \"DeformPercent\"\n  C: \"OP\",503,502, \"d|DeformPercent\"\n");
+    for (0..options.lifts) |index| try out.print("  C: \"OO\",{d},111\n  C: \"OO\",{d},{d}\n", .{ 2001 + index * 2, 2000 + index * 2, 2001 + index * 2 });
+    if (options.morph_clip) try out.print("  C: \"OO\",501,500\n  C: \"OO\",502,501\n  C: \"OP\",502,{d}, \"DeformPercent\"\n  C: \"OP\",503,502, \"d|DeformPercent\"\n", .{if (options.clip_lifts) 1999 + options.lifts * 2 else 112});
     if (options.extras) try out.writeAll("  C: \"OO\",601,0\n  C: \"OO\",600,601\n  C: \"OO\",611,0\n  C: \"OO\",610,611\n  C: \"OO\",620,0\n  C: \"OO\",100,620\n");
     try out.writeAll("}\n");
     return text.toOwnedSlice();

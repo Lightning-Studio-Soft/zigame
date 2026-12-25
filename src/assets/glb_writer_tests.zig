@@ -84,7 +84,7 @@ test "glb_writer: a skinned, morphed, coloured and animated model reads back as 
     const morph = primitive.morph.?;
     try testing.expectEqual(@as(?usize, 1), morph.indexOf("blink"));
     try testing.expectApproxEqAbs(@as(f32, 0.5), morph.targets[0].positions[2][1], 1e-6);
-    try testing.expectEqual(@as(f32, 0), morph.targets[1].positions[2][1]);
+    try testing.expect(morph.targets[1].isStill());
     try testing.expectEqual(@as(f32, 0.25), morph.default_weights[0]);
     const material = model.materials[0];
     try testing.expectEqual(@as(f32, 0.125), material.base_color[2]);

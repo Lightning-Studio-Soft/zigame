@@ -10,6 +10,7 @@ const command_session = @import("command_session.zig");
 const engine_handover = @import("engine_handover.zig");
 const headless = @import("../gpu/headless.zig");
 const pose_ops = @import("../ops/pose_ops.zig");
+const shape_ops = @import("../ops/shape_ops.zig");
 const rows_input = @import("rows_input.zig");
 const replay_engine = @import("../ops/replay_engine.zig");
 const video_capture = @import("../ops/video_capture.zig");
@@ -300,6 +301,28 @@ pub fn runScene(init: std.process.Init, invocation: Invocation, out: *Writer) !u
                 try pose_ops.writeJson(&json, &report);
                 try out.writeByte('\n');
             } else if (!report.ok) try out.print("zigame: {s}\n", .{report.refused}) else try pose_ops.writeText(out, &report, invocation.detail);
+            if (!report.ok) return exit_failure;
+            if (!report.changed) return exit_ok;
+            try ops.saveScene(scene_path);
+            if (!invocation.json) try out.print("saved {s}\n", .{scene_path});
+        },
+        // `shapes <id> [shapes-json]`: with the id alone it only reads.
+        .shapes => {
+            const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;
+            var report = ops.blendShapes(init.gpa, .{
+                .entity = entity,
+                .shapes_json = if (rest.len > 1) rest[1] else "",
+                .only = invocation.only,
+                .replace = invocation.instead,
+                .filter = invocation.filter orelse "",
+                .detail = invocation.detail,
+            }) catch |err| return describeOpsError(err, out);
+            defer report.deinit();
+            if (invocation.json) {
+                var json: std.json.Stringify = .{ .writer = out, .options = .{ .whitespace = .indent_2 } };
+                try shape_ops.writeJson(&json, &report);
+                try out.writeByte('\n');
+            } else if (!report.ok) try out.print("zigame: {s}\n", .{report.refused}) else try shape_ops.writeText(out, &report, invocation.detail);
             if (!report.ok) return exit_failure;
             if (!report.changed) return exit_ok;
             try ops.saveScene(scene_path);

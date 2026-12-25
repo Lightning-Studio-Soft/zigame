@@ -138,6 +138,8 @@ pub const Option = enum {
     limp,
     recover,
     release,
+    only,
+    instead,
     limb,
     ease,
     save_as,
@@ -270,6 +272,8 @@ pub const Option = enum {
             .limp => "--limp",
             .recover => "--recover",
             .release => "--release",
+            .only => "--only",
+            .instead => "--instead",
             .limb => "--limb",
             .ease => "--ease",
             .save_as => "--save-as",
@@ -395,6 +399,8 @@ pub const Option = enum {
             .limp => invocation.limp,
             .recover => invocation.recover,
             .release => invocation.release,
+            .only => invocation.only,
+            .instead => invocation.instead != null,
             .limb => invocation.limb != null,
             .ease => invocation.ease != null,
             .save_as => invocation.save_as != null,
@@ -677,7 +683,7 @@ pub const commands = [_]Command{
     .{ .name = "credit_asset", .tool = "credit_asset", .usage = "/credit_asset <assets/x.glb|assets/kit/> [--license L] [--author A] [--source S] [--title T] [--attribution TEXT] [--remove]", .positionals = &.{"path"}, .required = 1, .options = &(credit_options ++ [_]OptionMap{opt(.remove, "remove")}) },
     // The engine's own views of one model file (docs/ASSETS.md → "The engine's own views"):
     // pictures under .zigame/ only, nothing to checkpoint.
-    .{ .name = "render_asset", .tool = "render_asset", .usage = "/render_asset <assets/x.glb[#Node]> [--views front,left,top,turntable|none] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>]", .positionals = &.{"file"}, .required = 1, .options = &.{ opt(.views, "views"), opt(.clip, "clip"), opt(.frames, "turntable_frames"), opt(.size, "size"), opt(.with_body, "body"), opt(.out, "out_dir") }, .checkpoint = .never },
+    .{ .name = "render_asset", .tool = "render_asset", .usage = "/render_asset <assets/x.glb[#Node]> [--views front,left,top,turntable|none] [--clip NAME] [--frames N] [--size WxH] [--body] [--detail] [--out .zigame/<folder>]", .positionals = &.{"file"}, .required = 1, .options = &.{ opt(.views, "views"), opt(.clip, "clip"), opt(.frames, "turntable_frames"), opt(.size, "size"), opt(.with_body, "body"), opt(.detail, "detail"), opt(.out, "out_dir") }, .checkpoint = .never },
     // Tripo on the person's own account (docs/ASSETS.md → "Tripo"): the
     // free steps of a job; each op makes its own checkpoint.
     .{ .name = "tripo_jobs", .tool = "tripo_jobs", .usage = "/tripo_jobs", .checkpoint = .never },
@@ -717,6 +723,7 @@ pub const commands = [_]Command{
     .{ .name = "nav_route", .tool = "nav_route", .usage = "/nav_route <entity> [target] [--at x,y,z] [--out map.png] [{\"jump_far\":M}]", .positionals = &.{ "entity", "target" }, .options = &.{ opt(.at_position, "to"), opt(.out, "out") }, .checkpoint = .never },
     .{ .name = "ragdoll_stats", .tool = "ragdoll_stats", .usage = "/ragdoll_stats [filter]", .positionals = &.{"filter"} },
     .{ .name = "pose_bones", .tool = "pose_bones", .usage = "/pose_bones <entity> [bones-json] [--release] [--limb NAME --to fk|ik] [--ease S] [--save-as NAME] [--detail]", .positionals = &.{ "entity", "bones" }, .required = 1, .options = &.{ opt(.release, "release_all"), opt(.limb, "limb"), opt(.to, "to"), opt(.ease, "ease"), opt(.save_as, "save_as"), opt(.detail, "detail") } },
+    .{ .name = "blend_shapes", .tool = "blend_shapes", .usage = "/blend_shapes <entity> [shapes-json] [--only] [--instead on|off] [--filter TEXT] [--detail]", .positionals = &.{ "entity", "shapes" }, .required = 1, .options = &.{ opt(.only, "only"), opt(.instead, "replace"), opt(.filter, "filter"), opt(.detail, "detail") } },
     .{ .name = "borrow_clips", .tool = "borrow_clips", .usage = "/borrow_clips <assets/x.glb> [assets/y.glb] [{\"Walk\":\"walk_forward\"}] [--bones JSON] [--turns JSON] [--stride N] [--feet on|off] [--hands on|off] [--remove] [--detail]", .positionals = &.{ "model", "from", "clips" }, .required = 1, .options = &.{ opt(.bones, "bones"), opt(.turns, "turns"), opt(.stride, "stride"), opt(.feet, "feet"), opt(.hands, "hands"), opt(.remove, "remove"), opt(.detail, "detail") } },
     .{ .name = "make_body", .tool = "make_body", .usage = "/make_body <assets/x.glb> [--mass KG] [--force]", .positionals = &.{"model"}, .required = 1, .options = &.{ opt(.mass, "mass"), opt(.force, "replace") }, .checkpoint = .never },
     .{ .name = "get_body", .tool = "get_body", .usage = "/get_body <assets/x.glb>", .positionals = &.{"model"}, .required = 1 },
@@ -1467,7 +1474,8 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         // `--limp` and `--recover` are the two values of one property.
         .limp => .{ .bool = true },
         .recover => .{ .bool = false },
-        .release, .detail => .{ .bool = true },
+        .release, .only, .detail => .{ .bool = true },
+        .instead => .{ .bool = invocation.instead.? },
         .limb => .{ .string = invocation.limb.? },
         .ease => .{ .float = invocation.ease.? },
         .save_as => .{ .string = invocation.save_as.? },

@@ -344,7 +344,7 @@ pub const BlenderCheckKind = enum { mesh, rig, animation };
 /// `select` would only ever report an empty one. Its doors are the editor's
 /// click and the MCP `select` / `get_selection` tools against a running session
 /// (`zigame mcp`, the editor), exactly as `play` and `pause` have no CLI either.
-pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, bones, aim, place, edit, read, unpack };
+pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, bones, shapes, aim, place, edit, read, unpack };
 
 /// `zigame version [dir] <action>` (docs/HISTORY.md).
 pub const VersionAction = enum { save, list, delete };
@@ -1056,6 +1056,13 @@ pub const Invocation = struct {
     /// `scene bones --save-as NAME`: keep the pose it stands in.
     save_as: ?[]const u8 = null,
 
+    // ─── Shapes worn by hand (docs/RENDERING.md → "Morph targets") ──────
+
+    /// `scene shapes --only`: every other shape worn by hand goes first.
+    only: bool = false,
+    /// `scene shapes --instead on|off`: in place of what clips and the file wear.
+    instead: ?bool = null,
+
     // ─── Clips from another model (docs/RENDERING.md) ───────────────────
 
     /// `asset borrow --bones JSON`, `--turns JSON`: which bone follows which,
@@ -1540,6 +1547,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
         }
         if (std.mem.eql(u8, arg, "--release")) {
             invocation.release = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--only")) {
+            invocation.only = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--plan")) {
@@ -2479,6 +2490,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .pose => .{ .min = 1, .max = 2 },
                 // `<id> [bones-json]`; the rest are flags.
                 .bones => .{ .min = 1, .max = 2 },
+                // `<id> [shapes-json]`, the same way.
+                .shapes => .{ .min = 1, .max = 2 },
                 // `<id> <x> <y> <z>` or `<id> <target-id>`; `--flat` keeps it level.
                 .aim => .{ .min = 2, .max = 4 },
                 // `<rows-json>`; the scene, the group and --clear are flags.
@@ -2773,6 +2786,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.rev = value;
     } else if (std.mem.eql(u8, key, "filter")) {
         invocation.filter = value;
+    } else if (std.mem.eql(u8, key, "instead")) {
+        invocation.instead = if (std.mem.eql(u8, value, "on")) true else if (std.mem.eql(u8, value, "off")) false else return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "junit")) {
         invocation.junit = value;
     } else if (std.mem.eql(u8, key, "kind")) {
@@ -3111,6 +3126,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame scene <dir> break <id>", .tool = "break_now" },
     .{ .syntax = "zigame scene <dir> pose <id> [pose-json] [--strength S] [--balance B] [--limp|--recover]", .tool = "ragdoll_pose" },
     .{ .syntax = "zigame scene <dir> bones <id> [bones-json] [--release] [--limb NAME --to fk|ik] [--save-as NAME] [--detail] [--json]", .tool = "pose_bones" },
+    .{ .syntax = "zigame scene <dir> shapes <id> [shapes-json] [--only] [--instead on|off] [--filter TEXT] [--detail] [--json]", .tool = "blend_shapes" },
     .{ .syntax = "zigame scene <dir> move|rotate|scale <id[,id...]> <x> <y> <z> [--absolute] [--space world|local]", .tool = "transform" },
     .{ .syntax = "zigame scene <dir> aim <id> <x> <y> <z> | <id> <target-id> [--flat]", .tool = "aim" },
     .{ .syntax = "zigame scene <dir> place <rows-json> [--scene scenes/x.json|ui/x.json] [--group G] [--clear]", .tool = "place" },
@@ -3355,7 +3371,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
-        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, bones, aim, place, edit, read or unpack",
+        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, bones, shapes, aim, place, edit, read or unpack",
         error.UnknownVersionAction => "version action must be save, list or delete (`zigame version [dir] list`)",
         error.UnknownForkAction => "fork action must be new, list, switch, main or compare (`zigame fork [dir] list`)",
         error.UnknownAsideAction => "aside action must be list or restore (`zigame aside [dir] list`)",

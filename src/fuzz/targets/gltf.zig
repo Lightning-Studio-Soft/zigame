@@ -6,6 +6,7 @@ const std = @import("std");
 const fuzz = @import("../fuzz.zig");
 const common = @import("common.zig");
 const gltf = @import("../../assets/gltf.zig");
+const morph_targets = @import("../../assets/morph_targets.zig");
 const animator = @import("../../animation/animator.zig");
 
 const Allocator = std.mem.Allocator;
@@ -34,6 +35,9 @@ pub const target = Target{
         // Extensions (docs/ASSETS.md -> "glTF extensions").
              "extensions",           "extensionsUsed",        "extensionsRequired",         "KHR_texture_transform", "offset",
         "scale",               "texCoord",   "KHR_materials_unlit",  "KHR_mesh_quantization", "KHR_draco_mesh_compression", "EXT_texture_webp",
+        // Shapes (docs/RENDERING.md -> "Morph targets").
+             "targets",
+        "weights",             "extras",     "targetNames",
     },
 };
 
@@ -103,6 +107,7 @@ fn checkModel(model: *const gltf.Model) error{FuzzOracle}!void {
             }
         }
         if (model.nodes.len > 0 and primitive.node >= model.nodes.len) return modelBroken("primitive {d}: node {d} of {d}", .{ index, primitive.node, model.nodes.len });
+        if (primitive.morph) |*morph| try checkShapes(model, index, primitive.mesh.vertices.len, morph);
     }
     for (model.materials, 0..) |material, index| {
         for (std.enums.values(gltf.Map)) |map| {
@@ -143,6 +148,36 @@ fn checkModel(model: *const gltf.Model) error{FuzzOracle}!void {
         for (clip.samplers, 0..) |sampler, sampler_index| {
             const per_key = sampler.components * @as(usize, if (sampler.interpolation == .cubicspline) 3 else 1);
             if (sampler.values.len != sampler.times.len * per_key) return modelBroken("animation {d} sampler {d}: {d} values for {d} keys", .{ index, sampler_index, sampler.values.len, sampler.times.len });
+        }
+    }
+}
+
+/// The renderer blends straight into a copy of the part's points with these
+/// lists, and hands them to the graphics card as they are.
+fn checkShapes(model: *const gltf.Model, part: usize, points: usize, morph: *const morph_targets.Morph) error{FuzzOracle}!void {
+    const count = morph.targets.len;
+    if (count > morph_targets.max_targets) return modelBroken("primitive {d}: {d} shapes", .{ part, count });
+    if (morph.default_weights.len != 0 and morph.default_weights.len != count) return modelBroken("primitive {d}: {d} weights for {d} shapes", .{ part, morph.default_weights.len, count });
+    if (morph.target_names.len > count) return modelBroken("primitive {d}: {d} names for {d} shapes", .{ part, morph.target_names.len, count });
+    if (morph.shapes.len != morph.target_names.len) return modelBroken("primitive {d}: {d} of {d} names are looked up", .{ part, morph.shapes.len, morph.target_names.len });
+    for (morph.shapes, morph.target_names) |shape, name| {
+        if (shape == morph_targets.unnamed) continue;
+        if (shape >= model.shapes.list.len) return modelBroken("primitive {d}: name {d} of {d}", .{ part, shape, model.shapes.list.len });
+        if (!std.mem.eql(u8, model.shapes.list[shape], name)) return modelBroken("primitive {d}: \"{f}\" is looked up as \"{f}\"", .{ part, std.zig.fmtString(name), std.zig.fmtString(model.shapes.list[shape]) });
+    }
+    for (morph.targets, 0..) |*target_shape, index| {
+        const moves = target_shape.positions.len;
+        if (target_shape.normals) |normals| {
+            if (normals.len != moves) return modelBroken("primitive {d} shape {d}: {d} normals for {d} moves", .{ part, index, normals.len, moves });
+        }
+        const listed = target_shape.vertices orelse {
+            if (moves != points) return modelBroken("primitive {d} shape {d}: {d} moves for {d} points", .{ part, index, moves, points });
+            continue;
+        };
+        if (listed.len != moves) return modelBroken("primitive {d} shape {d}: {d} points listed for {d} moves", .{ part, index, listed.len, moves });
+        for (listed, 0..) |vertex, entry| {
+            if (vertex >= points) return modelBroken("primitive {d} shape {d}: point {d} of {d}", .{ part, index, vertex, points });
+            if (entry > 0 and vertex <= listed[entry - 1]) return modelBroken("primitive {d} shape {d}: point {d} after {d}", .{ part, index, vertex, listed[entry - 1] });
         }
     }
 }

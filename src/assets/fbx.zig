@@ -60,7 +60,6 @@ pub const Left = struct {
     caches: usize = 0,
     constraints: usize = 0,
     between_shapes: usize = 0,
-    extra_shapes: usize = 0,
     folded_joints: usize = 0,
     clips: usize = 0,
     /// Maps the engine reads from a `Material`, as "normal wood_n.png".
@@ -85,6 +84,9 @@ pub const Builder = struct {
     skins: std.ArrayList(mesh_build.SkinBuild) = .empty,
     materials: materials.Store = .{},
     animations: []const glb_writer.Animation = &.{},
+
+    /// Points the shapes read so far move (`morph_targets.max_moved`).
+    shape_points: usize = 0,
 
     left: Left = .{},
     warnings: std.ArrayList([]const u8) = .empty,
@@ -346,7 +348,6 @@ pub const Builder = struct {
             .{ .count = left.caches, .one = "geometry cache", .many = "geometry caches" },
             .{ .count = left.constraints, .one = "constraint", .many = "constraints" },
             .{ .count = left.between_shapes, .one = "in-between shape", .many = "in-between shapes" },
-            .{ .count = left.extra_shapes, .one = "morph target past the 64th", .many = "morph targets past the 64th" },
             .{ .count = left.clips, .one = "clip past what the engine loads", .many = "clips past what the engine loads" },
         };
         var any = false;

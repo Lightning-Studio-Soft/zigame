@@ -65,6 +65,17 @@ const Rig = struct {
         return .{ .tmp = tmp, .renderer = renderer, .device = device, .world = world, .statue = statue, .target = try .create(device.device, size, size) };
     }
 
+    /// A face in a project of 1.0 in the statue's place, its middle where the camera looks.
+    fn initFace(self: *Rig, bytes: []const u8, wears: bool) !void {
+        self.* = try .init(null);
+        errdefer self.deinit();
+        try self.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/face.glb", .data = bytes });
+        self.world.wears_every_shape = false;
+        self.world.getComponentMut(self.statue, components.MeshRenderer).?.setMesh("assets/face.glb");
+        try self.world.setComponent(self.statue, Transform, .{ .position = math.vec3(0, 0.2, 0) });
+        if (wears) try self.world.setComponent(self.statue, components.Morph, .{ .weights = .{ 1, 0.7, 0, 1 }, .more_weights = .{ 0.5, 0, 1, 0 } });
+    }
+
     fn deinit(self: *Rig) void {
         self.target.deinit();
         self.world.deinit();
@@ -288,4 +299,56 @@ test "detail: the simulation's digest is the same whatever is drawn" {
     rig.world.getComponentMut(rig.statue, components.MeshRenderer).?.detail_levels = false;
     _ = try rig.triangles(100);
     try std.testing.expectEqual(before, digest.worldDigest(&rig.world, &registry));
+}
+
+/// `glb` with the first `kept` shapes of every part, as 1.0 read it.
+fn firstShapes(glb: []const u8, kept: usize) ![]u8 {
+    const gltf = @import("../assets/gltf.zig");
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const json_len = std.mem.readInt(u32, glb[12..16], .little);
+    var root = try std.json.parseFromSliceLeaky(std.json.Value, arena, glb[20..][0..json_len], .{});
+    for (root.object.get("meshes").?.array.items) |*mesh| {
+        for (mesh.object.get("primitives").?.array.items) |*part| {
+            const targets = part.object.getPtr("targets") orelse continue;
+            targets.array.items.len = @min(targets.array.items.len, kept);
+        }
+        if (mesh.object.getPtr("weights")) |weights| weights.array.items.len = @min(weights.array.items.len, kept);
+        if (mesh.object.getPtr("extras")) |extras| if (extras.object.getPtr("targetNames")) |names| {
+            names.array.items.len = @min(names.array.items.len, kept);
+        };
+    }
+    return gltf.encodeGlb(allocator, try std.json.Stringify.valueAlloc(arena, root, .{}), glb[20 + json_len + 8 ..]);
+}
+
+test "detail: a face with more than 64 shapes in a project of 1.0 is no further from its full mesh than 1.0 had it" {
+    const face_fixture = @import("../assets/face_fixture.zig");
+    const all = try face_fixture.glb(allocator, .{ .detail = 48, .skinned = false });
+    defer allocator.free(all);
+    const first = try firstShapes(all, 64);
+    defer allocator.free(first);
+    for ([_]bool{ false, true }) |wears| {
+        var rigs: [2]Rig = undefined;
+        try rigs[0].initFace(first, wears);
+        defer rigs[0].deinit();
+        try rigs[1].initFace(all, wears);
+        defer rigs[1].deinit();
+        var fewest: u64 = std.math.maxInt(u64);
+        for ([_]f32{ 3, 4.6, 7, 11, 18, 34, 67, 130 }) |distance| {
+            var off: [2]usize = undefined;
+            const whole = try rigs[1].still(distance);
+            defer allocator.free(whole);
+            for (&rigs, &off) |*rig, *count| {
+                fewest = @min(fewest, try rig.triangles(distance));
+                const shown = try rig.live(distance);
+                defer allocator.free(shown);
+                count.* = apart(shown, whole, 24).count;
+            }
+            errdefer std.debug.print("[detail] {d} m: {d} pixels off in 1.0, {d} now\n", .{ distance, off[0], off[1] });
+            // Measured over 92 distances and faces: at most 81 of 102,400 pixels then, 8 now.
+            try std.testing.expect(off[1] <= off[0] + 4 and off[1] < 20);
+        }
+        try std.testing.expect(fewest < 1000);
+    }
 }

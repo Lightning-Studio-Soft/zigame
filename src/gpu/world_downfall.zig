@@ -8,6 +8,9 @@ const wgpu = @import("wgpu");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
+const ShownShapes = @import("../animation/shown_shapes.zig").ShownShapes;
+const asset_cache = @import("../assets/cache.zig");
+const asset_path = @import("../assets/asset_path.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const cloth_mod = @import("../cloth/cloth.zig");
@@ -227,7 +230,7 @@ pub fn off(self: *WorldRenderer) void {
 pub fn reach(self: *WorldRenderer, world: *const World) void {
     const state = if (self.downfall) |*held| held else return;
     const map = state.downfall.mapOfFrame() orelse return;
-    const mark = [2]u64{ self.casterMark(), groundMark(self, state, world) };
+    const mark = [2]u64{ self.casterMark(), groundMark(self, state, world, numbers.Above.side / @as(f32, @floatFromInt(map.texels))) };
     if (map.mark) |drawn| if (drawn[1] == mark[1] and !changedIn(self, map, drawn[0])) {
         map.mark = mark;
         return;
@@ -353,7 +356,7 @@ fn changedIn(self: *const WorldRenderer, map: *const downfall_mod.Map, mark: u64
 
 /// The ground is no kept draw: which height maps and noise fields there are,
 /// where they stand, and how much of them has arrived.
-fn groundMark(self: *const WorldRenderer, state: *State, world: *const World) u64 {
+fn groundMark(self: *const WorldRenderer, state: *State, world: *const World, texel: f32) u64 {
     var hasher = std.hash.Wyhash.init(0xD0F4);
     for (world.entitiesWith(components.Terrain)) |entity| {
         const terrain = world.getComponent(entity, components.Terrain) orelse continue;
@@ -387,7 +390,7 @@ fn groundMark(self: *const WorldRenderer, state: *State, world: *const World) u6
     // Nor is a mesh that every frame collects anew, for its ink line, its face or
     // its shape: which one it is, where it stands, and how far it has morphed. An
     // animated body is not in the map.
-    inline for (.{ components.Outline, components.FaceShading, components.Morph }) |Loosens| for (world.entitiesWith(Loosens)) |entity| {
+    inline for (.{ components.Outline, components.FaceShading, components.Morph, components.BlendShapes, ShownShapes }) |Loosens| for (world.entitiesWith(Loosens)) |entity| {
         const known = self.kept.table.stateOf(entity);
         if (known.kind != .loose or known.animated) continue;
         const renderer = world.getComponent(entity, components.MeshRenderer) orelse continue;
@@ -395,6 +398,7 @@ fn groundMark(self: *const WorldRenderer, state: *State, world: *const World) u6
         hasher.update(std.mem.asBytes(&entity));
         hasher.update(renderer.getMesh());
         hashPlace(self, &hasher, entity);
+        if (!shapesShow(self, renderer.getMesh(), entity, texel)) continue;
         if (Loosens == components.Morph) {
             const morph = world.getComponent(entity, components.Morph) orelse continue;
             // In eighths: a shape on its way is a few maps, not one a frame.
@@ -402,6 +406,15 @@ fn groundMark(self: *const WorldRenderer, state: *State, world: *const World) u6
                 std.hash.autoHash(&hasher, steps(weight, 8));
             };
             hasher.update(morph.named[0..morph.named_len]);
+        }
+        if (Loosens == components.BlendShapes or Loosens == ShownShapes) {
+            const there = world.getComponent(entity, Loosens) orelse continue;
+            const shapes: *const components.BlendShapes = if (Loosens == ShownShapes) &there.worn else there;
+            std.hash.autoHash(&hasher, shapes.replace);
+            for (shapes.list()) |*row| {
+                hasher.update(row.getShape());
+                std.hash.autoHash(&hasher, steps(row.weight, 8));
+            }
         }
     };
     // Cloth is somewhere else in every frame: where it hangs, and roughly where it
@@ -433,6 +446,31 @@ fn hangsIn(self: *const WorldRenderer, state: *State, world: *const World, cloth
     // Without the memory for it each frame counts alone, which is only slower.
     state.hung.put(self.allocator, key, .{ .steps = now, .look = state.looks }) catch return now;
     return now;
+}
+
+/// Whether a shape of `entity`'s model moves a point by as much as a `texel` of the
+/// map. A mouth that speaks and an eye that blinks do not: no map is drawn for them.
+/// Each is looked at worn whole and by itself: many small ones that push one point the
+/// same way are not added up.
+fn shapesShow(self: *const WorldRenderer, mesh: []const u8, entity: Entity, texel: f32) bool {
+    var buffer: [asset_path.max_path_len]u8 = undefined;
+    const key = asset_cache.keyOf(&buffer, asset_path.parseRef(mesh).path) orelse return true;
+    const asset = (self.assets.meshes.get(key) orelse return true) orelse return true;
+    const scale = largestScale(self.world_matrices.worldOf(entity));
+    for (asset.model.primitives) |*primitive| {
+        if (primitive.morph == null) continue;
+        const bends = primitive.pose_bounds orelse return true;
+        const larger = scale * largestScale(primitive.transform);
+        // Written so that a NaN counts as a move.
+        for (bends.morphs) |far| if (!(far * larger < texel)) return true;
+    }
+    return false;
+}
+
+fn largestScale(placed: math.Mat) f32 {
+    var most: f32 = 0;
+    for (0..3) |axis| most = @max(most, math.length3(placed[axis])[0]);
+    return most;
 }
 
 /// Which step of two metres `middle` is in: the one it was in (`last`) while it

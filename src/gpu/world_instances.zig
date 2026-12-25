@@ -36,6 +36,7 @@ const world_decals = @import("world_decals.zig");
 const world_surface = @import("world_surface.zig");
 const world_materials = @import("world_materials.zig");
 const world_lighting = @import("world_lighting.zig");
+const world_shapes = @import("world_shapes.zig");
 const world_skinning = @import("world_skinning.zig");
 const world_spawner_ghosts = @import("world_spawner_ghosts.zig");
 const Primitive = world_renderer.Primitive;
@@ -289,6 +290,9 @@ pub const Stores = struct {
     bodies: ?*ErasedStore,
     /// Somebody has a `SurfaceWear`.
     worn: bool,
+    shapes: ?*ErasedStore,
+    /// Set where a script wore a shape for this picture alone.
+    shown_shapes: ?*ErasedStore,
 
     pub fn of(world: *const World) Stores {
         return .{
@@ -301,6 +305,8 @@ pub const Stores = struct {
             .limbs = animation.layers.limbStoreOf(world),
             .bodies = animation.body_pose.storeOf(world),
             .worn = world.entitiesWith(components.SurfaceWear).len > 0,
+            .shapes = world.getStore(components.typeId(components.BlendShapes)),
+            .shown_shapes = animation.shown_shapes.storeOf(world),
         };
     }
 
@@ -455,7 +461,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
         // Where the tick found this entity's feet should go (foot IK),
         // or null — then the clip is drawn as it is.
         const ik: ?*const animation.foot_ik.Targets = if (world.getComponent(entity, animation.foot_ik.Targets)) |targets| (if (targets.any() and targets.weight > 0) targets else null) else null;
-        const morph_component = world.getComponent(entity, components.Morph);
+        const worn = try world_shapes.wornBy(arena, world, stores, entity, asset, if (plan) |*whole| whole else null);
         for (asset.model.primitives, asset.buffers, 0..) |*primitive, *shared_buffer, primitive_index| {
             // `mesh: "x.glb#Name"` draws one primitive: the others are
             // skipped BEFORE their morphs, or an entity per part would
@@ -463,8 +469,8 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             if (ref.fragment) |fragment| {
                 if (!std.mem.eql(u8, primitive.name, fragment)) continue;
             }
-            const weights = if (primitive.morph == null) animation.morph.none else animation.morph.weightsUnder(&asset.model, if (plan) |*whole| &whole.base else null, if (plan) |whole| whole.layers else &.{}, primitive, morph_component);
-            const morphs = animation.morph.anyWeight(weights);
+            const weights = if (primitive.morph == null) &.{} else try animation.morph.weightsUnder(arena, &asset.model, if (plan) |*whole| &whole.base else null, if (plan) |whole| whole.layers else &.{}, primitive, worn);
+            const morphs = weights.len > 0;
             // Its shape is made anew every frame, and dropped after it.
             if (morphs) if (recorder) |into| {
                 into.loose = true;

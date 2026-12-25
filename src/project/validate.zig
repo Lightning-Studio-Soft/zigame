@@ -49,6 +49,7 @@ const limb_check = @import("limb_check.zig");
 const nav_check = @import("nav_check.zig");
 const ragdoll_check = @import("ragdoll_check.zig");
 const pose_check = @import("pose_check.zig");
+const shape_check = @import("shape_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
@@ -906,6 +907,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try ragdoll_check.check(allocator, collector, project, registry, &world, rel);
     // Bones turned by hand: that the model has them (docs/RENDERING.md).
     try pose_check.check(allocator, collector, project, &world, rel);
+    // Shapes worn by hand: that the model has them (docs/RENDERING.md -> "Morph targets").
+    try shape_check.check(allocator, collector, project, &world, rel);
     // The procedural worlds: graph files, edit logs, a relief taller than its
     // planet (docs/PROCGEN.md).
     try procgen_check.check(allocator, collector, project, &world, rel);
@@ -1868,6 +1871,8 @@ fn checkMeshAsset(allocator: std.mem.Allocator, collector: *Collector, project: 
     try collector.textures.keepModel(project, path, &model);
     // A skin past what one draw can pose draws at rest (docs/RENDERING.md → "The joint cap").
     try skin_check.check(collector, rel, label, name, path, &model, ref.fragment);
+    // Shapes that a project made with 1.0 does not reach (docs/RENDERING.md → "Morph targets").
+    try shape_check.checkModel(collector, project, path, &model);
     if (variant.len > 0 and model.findVariant(variant) == null) {
         if (model.variants.len == 0) {
             try collector.add(.warn, rel, null, "{s}: mesh \"{s}\" has no variants, so \"{s}\" draws the file's own look", .{ label, name, variant });

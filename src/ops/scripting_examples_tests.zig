@@ -12,6 +12,7 @@ const ops_mod = @import("ops.zig");
 const engine_docs = @import("../project/engine_docs.zig");
 const states_tests = @import("../animation/states_tests.zig");
 const puppet = @import("../animation/puppet_fixture.zig");
+const glb_writer = @import("../assets/glb_writer.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -124,6 +125,21 @@ fn screen(comptime name: []const u8, comptime inside: []const u8) []const u8 {
         "{\"id\": 1, \"name\": \"" ++ inside ++ "\", \"parent\": 0, \"components\": {\"Text\": {\"text\": \"-\"}}}]}";
 }
 
+/// A triangle with the shapes that the examples of a face name.
+fn faceGlb() ![]u8 {
+    const names = [_][]const u8{ "Smile", "CheekRaise", "JawOpen", "NoseFromTheSide" };
+    const moves = [_][3]f32{ .{ 0, 0.1, 0 }, .{ 0, 0, 0.1 }, .{ 0.1, 0, 0 } };
+    return glb_writer.encode(allocator, &.{
+        .nodes = &.{.{ .name = "Face", .mesh = 0 }},
+        .roots = &.{0},
+        .meshes = &.{.{
+            .name = "Face",
+            .primitives = &.{.{ .positions = &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } }, .indices = &.{ 0, 1, 2 }, .targets = &@as([names.len]glb_writer.Target, @splat(.{ .positions = &moves })) }},
+            .target_names = &names,
+        }},
+    });
+}
+
 const Game = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
@@ -135,11 +151,8 @@ const Game = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        const glb = try puppet.puppetGlb(allocator);
-        defer allocator.free(glb);
         var project = try Project.createWithOptions(allocator, root, "empty", "Examples", .{ .git = false });
         defer project.deinit();
-        try project.writeFile("assets/puppet.glb", glb);
         try project.writeFile(states_tests.hero_path, states_tests.hero_json);
         try project.writeFile("scenes/main.json", main_scene);
         try project.writeFile("scenes/title.json", emptyScene("Title"));
@@ -180,6 +193,10 @@ const Game = struct {
             var project = try Project.open(allocator, self.root);
             defer project.deinit();
             try project.writeFile("scripts/example.lua", script);
+            // The hero, or in an example that sets shapes a face that has them.
+            const glb = try if (std.mem.indexOf(u8, example.source, "_shape") != null) faceGlb() else puppet.puppetGlb(allocator);
+            defer allocator.free(glb);
+            try project.writeFile("assets/puppet.glb", glb);
         }
         const session = try Session.open(allocator, std.testing.io, self.root);
         defer session.deinit();

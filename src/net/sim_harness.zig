@@ -936,4 +936,5 @@ test {
     _ = @import("screen_match_tests.zig");
     _ = @import("screen_match_ways_tests.zig");
     _ = @import("nav_net_tests.zig");
+    _ = @import("shapes_match_tests.zig");
 }

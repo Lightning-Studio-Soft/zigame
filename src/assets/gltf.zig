@@ -32,6 +32,7 @@ const surface_layers = @import("surface_layers.zig");
 const bounds = @import("../util/span.zig");
 const picture = @import("../image/picture.zig");
 const mesh_simplify = @import("mesh_simplify.zig");
+const morph_targets = @import("morph_targets.zig");
 const pose_bounds = @import("pose_bounds.zig");
 
 const Mesh = mesh_mod.Mesh;
@@ -255,42 +256,11 @@ pub const SkinVertex = extern struct {
     weights: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
-/// Most morph targets a primitive keeps (docs/RENDERING.md → "Animation" →
-/// "Morph targets"): a file with more keeps the first 64 and says so. Sixty-four
-/// because an anime face carries 30–50 blend shapes; the
-/// weights ride along as `[max_morph_targets]f32` per morphed primitive, so
-/// the cap is also what every pose-cache key costs.
-pub const max_morph_targets: usize = 64;
-
-/// One morph target: how far each vertex moves (and how its normal turns)
-/// at weight 1. Same length and order as `mesh.vertices`, the flat-normal
-/// unweld included.
-pub const MorphTarget = struct {
-    positions: []const [3]f32,
-    /// Null when the file gives none, or when the primitive's normals are
-    /// computed per face (no NORMAL attribute): those follow no delta.
-    normals: ?[]const [3]f32 = null,
-};
-
-/// A primitive's morph targets and the mesh's default weights.
-pub const Morph = struct {
-    targets: []const MorphTarget,
-    /// `mesh.weights` from the file (0 past its list).
-    default_weights: [max_morph_targets]f32 = @splat(0),
-    /// The targets' names, from the mesh's `extras.targetNames` (the
-    /// de-facto convention Blender and three.js write; glTF itself names
-    /// none): target `i` is `target_names[i]`. Empty when the file names
-    /// none, never longer than `targets`. What `Morph.named` looks up.
-    target_names: []const []const u8 = &.{},
-
-    /// The index of the target named `name`, if the file names one so.
-    pub fn indexOf(self: *const Morph, name: []const u8) ?usize {
-        for (self.target_names, 0..) |target_name, index| {
-            if (std.mem.eql(u8, target_name, name)) return index;
-        }
-        return null;
-    }
-};
+/// Most shapes one part of a model has (`morph_targets.zig`): a file with more
+/// is refused.
+pub const max_morph_targets = morph_targets.max_targets;
+pub const MorphTarget = morph_targets.MorphTarget;
+pub const Morph = morph_targets.Morph;
 
 /// One drawable: a mesh primitive placed by a node.
 pub const Primitive = struct {
@@ -455,6 +425,8 @@ pub const Model = struct {
     animations: []Animation = &.{},
     /// The looks the file offers (`KHR_materials_variants`), by name.
     variants: []const []const u8 = &.{},
+    /// The names of all its shapes, whichever parts have them.
+    shapes: morph_targets.Names = .{},
     /// What the file asks for that was left out (docs/ASSETS.md → "glTF
     /// extensions").
     notes: Notes = .{},
@@ -784,9 +756,9 @@ fn restWorld(nodes: []const Node, index: u32) ?Mat {
     return world;
 }
 
-/// Most vertices `Loader.posePrimitives` copies for one file, a morph target
-/// counted as its vertices again: a small file can name one mesh from
-/// thousands of skins.
+/// Most vertices `Loader.posePrimitives` copies for one file: a small file can
+/// name one mesh from thousands of skins. From the second skin of a mesh on, the
+/// points its shapes move count as well.
 const max_posed_vertices: usize = 1 << 22;
 
 /// The normal matrix of `matrix`'s upper 3x3. The cofactor matrix is the
@@ -1288,7 +1260,12 @@ const Loader = struct {
     /// Per skin, what `posePrimitives` carries its vertices through.
     rests: []?Mat = &.{},
     posed: std.AutoHashMapUnmanaged(struct { mesh: usize, skin: u32 }, []const MeshPrimitive) = .empty,
+    /// The meshes in it.
+    posed_before: std.AutoHashMapUnmanaged(usize, void) = .empty,
     posed_vertices: usize = 0,
+    /// Points the shapes so far were looked for in, and those they move.
+    shape_reads: usize = 0,
+    shape_points: usize = 0,
     dependencies: std.ArrayList([]const u8) = .empty,
     /// Every external file loaded so far, by URI: a file that names one
     /// texture three hundred times loads it once, not three hundred times
@@ -1325,6 +1302,7 @@ const Loader = struct {
         try self.loadSkins();
         try self.loadAnimations();
         try self.flattenNodes();
+        try self.nameShapes();
         self.model.dependencies = try self.dependencies.toOwnedSlice(self.arena);
     }
 
@@ -1757,10 +1735,9 @@ const Loader = struct {
                     // `mesh.weights`: the weights a mesh wears when nothing
                     // animates or sets them.
                     if (getArray(object.get("weights"))) |weights| {
-                        for (weights, 0..) |value, target| {
-                            if (target >= max_morph_targets) break;
-                            morph.default_weights[target] = @floatCast(getNumber(value) orelse 0);
-                        }
+                        const defaults = try self.arena.alloc(f32, morph.targets.len);
+                        for (defaults, 0..) |*weight, target| weight.* = if (target < weights.len) @floatCast(getNumber(weights[target]) orelse 0) else 0;
+                        if (!std.mem.allEqual(f32, defaults, 0)) morph.default_weights = defaults;
                     }
                     // `extras.targetNames`: what `Morph.named` addresses a
                     // target by. A name that is not a string is "" (never
@@ -1945,19 +1922,7 @@ const Loader = struct {
             }
             var morph: ?Morph = null;
             if (targets.len > 0) {
-                const built_targets = try self.arena.alloc(MorphTarget, targets.len);
-                for (targets, built_targets) |source, *out| {
-                    const moved = try self.arena.alloc([3]f32, vertex_count);
-                    for (moved, 0..) |*delta, element| delta.* = source.position.readVec3(element);
-                    var turned: ?[]const [3]f32 = null;
-                    if (source.normal) |normal_acc_target| {
-                        const normal_deltas = try self.arena.alloc([3]f32, vertex_count);
-                        for (normal_deltas, 0..) |*delta, element| delta.* = normal_acc_target.readVec3(element);
-                        turned = normal_deltas;
-                    }
-                    out.* = .{ .positions = moved, .normals = turned };
-                }
-                morph = .{ .targets = built_targets };
+                morph = .{ .targets = try self.packTargets(targets, vertex_count, null) };
             }
             return .{ .mesh = .{ .vertices = vertices, .indices = indices, .allocator = self.arena }, .skin_vertices = skin_vertices, .morph = morph, .colors = colors, .uvs1 = uvs1 };
         }
@@ -1968,14 +1933,6 @@ const Loader = struct {
         const flat_skin: ?[]SkinVertex = if (joints_acc != null and weights_acc != null) try self.arena.alloc(SkinVertex, indices.len) else null;
         const flat_colors: ?[][4]u8 = if (colors_acc != null) try self.arena.alloc([4]u8, indices.len) else null;
         const flat_uvs1: ?[][2]f32 = if (second != null) try self.arena.alloc([2]f32, indices.len) else null;
-        // Morph deltas follow the unweld (positions only: a face normal is
-        // recomputed from the corners, not blended).
-        const flat_targets = try self.arena.alloc(MorphTarget, targets.len);
-        const flat_moves = try self.arena.alloc([][3]f32, targets.len);
-        for (flat_targets, flat_moves) |*target, *moves| {
-            moves.* = try self.arena.alloc([3]f32, indices.len);
-            target.* = .{ .positions = moves.* };
-        }
         var triangle: usize = 0;
         while (triangle + 2 < indices.len) : (triangle += 3) {
             var corners: [3]Vec = undefined;
@@ -1993,46 +1950,92 @@ const Loader = struct {
                 if (flat_skin) |sv| sv[triangle + corner] = buildSkinVertex(joints_acc.?, weights_acc.?, element);
                 if (flat_colors) |painted| painted[triangle + corner] = readColor(&colors_acc.?, element);
                 if (flat_uvs1) |laid| laid[triangle + corner] = readUv(&second_uvs, second.?, element);
-                for (targets, flat_moves) |source, moves| moves[triangle + corner] = source.position.readVec3(element);
             }
         }
-        const flat_morph: ?Morph = if (targets.len > 0) .{ .targets = flat_targets } else null;
+        // Morph deltas follow the unweld (positions only: a face normal is
+        // recomputed from the corners, not blended).
+        const flat_morph: ?Morph = if (targets.len > 0) .{ .targets = try self.packTargets(targets, indices.len, indices) } else null;
         return .{ .mesh = .{ .vertices = vertices, .indices = flat_indices, .allocator = self.arena }, .skin_vertices = flat_skin, .morph = flat_morph, .colors = flat_colors, .uvs1 = flat_uvs1 };
     }
 
     /// A primitive's morph-target accessors, validated: each target's
     /// POSITION (and NORMAL, if any) a VEC3 with one entry per vertex. A
-    /// target with no POSITION moves nothing (all zeros). Past
-    /// `max_morph_targets` the rest are dropped with one warning.
-    const TargetAccessors = struct { position: Accessor, normal: ?Accessor };
+    /// target with no POSITION moves nothing, and keeps its place in the list:
+    /// names and weights go by it.
+    const TargetAccessors = struct {
+        position: ?Accessor = null,
+        normal: ?Accessor = null,
+    };
 
     fn morphTargets(self: *Loader, primitive: std.json.ObjectMap, mesh_index: usize, primitive_index: usize, vertex_count: usize) Error![]const TargetAccessors {
         const list = getArray(primitive.get("targets")) orelse return &.{};
         if (list.len > max_morph_targets) {
-            log.warn("meshes[{d}].primitives[{d}]: {d} morph targets, only the first {d} are used", .{ mesh_index, primitive_index, list.len, max_morph_targets });
+            return self.fail(error.Unsupported, "meshes[{d}].primitives[{d}] has {d} shapes (morph targets), more than the {d} that one part of a model may have", .{ mesh_index, primitive_index, list.len, max_morph_targets });
         }
-        const used = @min(list.len, max_morph_targets);
-        const out = try self.arena.alloc(TargetAccessors, used);
-        var kept: usize = 0;
-        for (list[0..used], 0..) |value, target_index| {
+        const out = try self.arena.alloc(TargetAccessors, list.len);
+        for (list, out, 0..) |value, *accessors, target_index| {
+            accessors.* = .{};
             const target = getObject(value) orelse return self.fail(error.InvalidDocument, "meshes[{d}].primitives[{d}].targets[{d}] is not an object", .{ mesh_index, primitive_index, target_index });
-            const position_index = getInt(target.get("POSITION")) orelse continue;
-            const position = try self.accessor(position_index);
+            const position = try self.accessor(getInt(target.get("POSITION")) orelse continue);
             if (position.components != 3 or position.count != vertex_count) {
                 return self.fail(error.InvalidDocument, "meshes[{d}].primitives[{d}].targets[{d}]: POSITION must be VEC3 with one entry per vertex", .{ mesh_index, primitive_index, target_index });
             }
-            var normal: ?Accessor = null;
-            if (getInt(target.get("NORMAL"))) |normal_index| {
-                const acc = try self.accessor(normal_index);
-                if (acc.components != 3 or acc.count != vertex_count) {
-                    return self.fail(error.InvalidDocument, "meshes[{d}].primitives[{d}].targets[{d}]: NORMAL must be VEC3 with one entry per vertex", .{ mesh_index, primitive_index, target_index });
-                }
-                normal = acc;
+            accessors.position = position;
+            const normal = try self.accessor(getInt(target.get("NORMAL")) orelse continue);
+            if (normal.components != 3 or normal.count != vertex_count) {
+                return self.fail(error.InvalidDocument, "meshes[{d}].primitives[{d}].targets[{d}]: NORMAL must be VEC3 with one entry per vertex", .{ mesh_index, primitive_index, target_index });
             }
-            out[kept] = .{ .position = position, .normal = normal };
-            kept += 1;
+            accessors.normal = normal;
         }
-        return out[0..kept];
+        return out;
+    }
+
+    /// The shapes `targets` describe, over `count` vertices. With `corners` the
+    /// mesh was unwelded into flat triangles, and its vertex `v` is the file's
+    /// `corners[v]`: those turn no normals.
+    fn packTargets(self: *Loader, targets: []const TargetAccessors, count: usize, corners: ?[]const u32) Error![]const MorphTarget {
+        self.shape_reads +|= std.math.mul(usize, targets.len, count) catch std.math.maxInt(usize);
+        if (self.shape_reads > morph_targets.max_read) {
+            return self.fail(error.Unsupported, "its shapes (morph targets) are listed for more than {d} points in all, each shape counted with every point of its mesh: too many to load", .{morph_targets.max_read});
+        }
+        var packer = morph_targets.Packer{ .scratch = self.model.arena.child_allocator };
+        defer packer.deinit();
+        const out = try self.arena.alloc(MorphTarget, targets.len);
+        for (targets, out) |*target, *kept| {
+            const from = TargetSource{ .place = if (target.position) |*place| place else {
+                kept.* = .still;
+                continue;
+            }, .turn = if (corners != null) null else if (target.normal) |*turn| turn else null, .corners = corners };
+            kept.* = try packer.pack(self.arena, count, from);
+            self.shape_points += kept.positions.len;
+            if (self.shape_points > morph_targets.max_moved) {
+                return self.fail(error.Unsupported, "its shapes (morph targets) move more than {d} points in all: too many to load", .{morph_targets.max_moved});
+            }
+        }
+        return out;
+    }
+
+    const TargetSource = struct {
+        place: *const Accessor,
+        turn: ?*const Accessor,
+        corners: ?[]const u32,
+
+        pub fn position(self: TargetSource, vertex: usize) [3]f32 {
+            return self.place.readVec3(if (self.corners) |listed| listed[vertex] else vertex);
+        }
+
+        pub fn normal(self: TargetSource, vertex: usize) ?[3]f32 {
+            return (self.turn orelse return null).readVec3(vertex);
+        }
+    };
+
+    /// `Model.shapes`, once every primitive is there.
+    fn nameShapes(self: *Loader) Error!void {
+        var morphs: std.ArrayList(*Morph) = .empty;
+        const scratch = self.model.arena.child_allocator;
+        defer morphs.deinit(scratch);
+        for (self.model.primitives) |*primitive| if (primitive.morph) |*morph| try morphs.append(scratch, morph);
+        self.model.shapes = try .of(self.arena, scratch, morphs.items);
     }
 
     fn flattenNodes(self: *Loader) Error!void {
@@ -2335,12 +2338,17 @@ const Loader = struct {
         if (slot.found_existing) return slot.value_ptr.*;
         const out = try self.arena.dupe(MeshPrimitive, primitives);
         slot.value_ptr.* = out;
+        // A mesh with as many shapes as it likes is no more than its file holds;
+        // that it is worn again and again is what a small file can do.
+        const again = (try self.posed_before.getOrPut(self.arena, @intFromPtr(primitives.ptr))).found_existing;
         const normals = normalMatrix(unitScaled(rest));
         for (out) |*primitive| {
             const source = primitive.mesh.vertices;
-            const target_count = if (primitive.morph) |morph| morph.targets.len else 0;
-            self.posed_vertices += source.len * (1 + target_count);
-            if (self.posed_vertices > max_posed_vertices) return self.fail(error.Unsupported, "its skinned meshes hold more than {d} vertices in all, each skin and morph target counted", .{max_posed_vertices});
+            self.posed_vertices += source.len;
+            if (again) if (primitive.morph) |*morph| {
+                for (morph.targets) |*target| self.posed_vertices += target.positions.len;
+            };
+            if (self.posed_vertices > max_posed_vertices) return self.fail(error.Unsupported, "its skinned meshes hold more than {d} vertices in all, each skin counted", .{max_posed_vertices});
             const vertices = try self.arena.dupe(Vertex, source);
             for (vertices) |*vertex| {
                 const position = placePoint(rest, .{ vertex.px, vertex.py, vertex.pz });
@@ -2356,7 +2364,10 @@ const Loader = struct {
                     for (positions) |*delta| delta.* = turnPoint(rest, delta.*);
                     target.positions = positions;
                     const deltas = try self.arena.dupe([3]f32, target.normals orelse continue);
-                    for (deltas, source) |*delta, vertex| delta.* = normals.applyDelta(.{ vertex.nx, vertex.ny, vertex.nz }, delta.*);
+                    for (deltas, 0..) |*delta, entry| {
+                        const vertex = &source[target.vertexOf(entry)];
+                        delta.* = normals.applyDelta(.{ vertex.nx, vertex.ny, vertex.nz }, delta.*);
+                    }
                     target.normals = deltas;
                 }
                 morph.targets = targets;
@@ -2710,6 +2721,10 @@ test {
     _ = @import("layer_maps.zig");
     _ = @import("gltf_extensions_tests.zig");
     _ = @import("gltf_rest_pose_tests.zig");
+    _ = @import("gltf_shapes_tests.zig");
+    _ = @import("morph_targets_tests.zig");
+    _ = @import("morph_lists_tests.zig");
+    _ = @import("face_fixture_tests.zig");
     // Where a mesh that bends can be, whatever pose it is in.
     _ = @import("pose_bounds.zig");
     _ = @import("gltf_import_tests.zig");

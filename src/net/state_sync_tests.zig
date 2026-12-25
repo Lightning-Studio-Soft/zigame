@@ -685,3 +685,67 @@ test "of two records of one tick a client keeps the one told later, so nothing i
         try std.testing.expectApproxEqAbs(x, replication.positionOf(&layout, &received.record).?[0], 0.001);
     }
 }
+
+/// A speaker that walks and wears a face: at tick 150 it takes off most of what it wore.
+const FaceWatch = struct {
+    first: [2]usize,
+    second: [2]usize,
+    /// At the end: where the two have it, and how many of its shapes the client has not.
+    host_x: f32 = 0,
+    client_x: f32 = 0,
+    wrong: usize = 0,
+
+    fn wear(session: anytype, entity: world_mod.Entity, range: [2]usize) void {
+        var worn = components.BlendShapes{};
+        for (range[0]..range[1]) |index| {
+            var name: [32]u8 = undefined;
+            worn.set(std.fmt.bufPrint(&name, "Expression{d:0>8}", .{index}) catch unreachable, 0.5) catch unreachable;
+        }
+        session.world.setComponent(entity, components.BlendShapes, worn) catch unreachable;
+    }
+
+    fn watch(ctx: *anyopaque, slot: u8, tick: u64, session: *@import("../ops/ops.zig").Session, _: *@import("driver.zig").Driver) void {
+        const self: *FaceWatch = @ptrCast(@alignCast(ctx));
+        if (slot == 1) {
+            if (tick == 20) {
+                const made = session.world.createNamedEntity("Speaker") catch unreachable;
+                session.world.setComponent(made, @import("../math/transform.zig").Transform, .{}) catch unreachable;
+                var spec = components.Replicated{ .velocity = false };
+                spec.setFields("Transform.position, BlendShapes");
+                session.world.setComponent(made, components.Replicated, spec) catch unreachable;
+                wear(session, made, self.first);
+            }
+            const speaker = session.findEntityByName("Speaker") orelse return;
+            if (tick == 150) wear(session, speaker, self.second);
+            session.world.getComponentMut(speaker, @import("../math/transform.zig").Transform).?.position[0] = @as(f32, @floatFromInt(tick)) * 0.01;
+            self.host_x = @as(f32, @floatFromInt(tick)) * 0.01;
+            return;
+        }
+        const speaker = session.findEntityByName("Speaker") orelse return;
+        self.client_x = session.world.getComponent(speaker, @import("../math/transform.zig").Transform).?.position[0];
+        const worn = session.world.getComponent(speaker, components.BlendShapes) orelse return;
+        self.wrong = 0;
+        for (self.second[0]..self.second[1]) |index| {
+            var name: [32]u8 = undefined;
+            if (worn.weight(std.fmt.bufPrint(&name, "Expression{d:0>8}", .{index}) catch unreachable) == 0) self.wrong += 1;
+        }
+    }
+};
+
+test "a walking speaker that changes most of its face goes on walking on the client" {
+    for ([_][2][2]usize{ .{ .{ 60, 250 }, .{ 0, 150 } }, .{ .{ 0, 150 }, .{ 60, 250 } } }) |faces| {
+        var face = FaceWatch{ .first = faces[0], .second = faces[1] };
+        var report = try runMatch(.{
+            .model = .state_sync,
+            .peers = 2,
+            .players = 3,
+            .ticks = 600,
+            .conditions = .{ .latency_ms = 20 },
+            .seed = 4,
+            .watch = .{ .ctx = &face, .call = FaceWatch.watch },
+        });
+        defer report.deinit(allocator);
+        try expectEqual(@as(usize, 0), face.wrong);
+        try expect(@abs(face.host_x - face.client_x) < 0.5);
+    }
+}

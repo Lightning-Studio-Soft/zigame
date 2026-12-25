@@ -102,7 +102,7 @@ const Chosen = struct {
     fn aheadBits(self: *const Chosen) usize {
         var bits: usize = self.layout.table_count;
         for (self.layout.tableList()) |*table| {
-            if (table.differs(self.baseline, self.record)) bits += table.headBits();
+            if (table.differs(self.baseline, self.record)) bits += table.headBits(self.record);
         }
         for (self.layout.slots, 0..) |slot, index| {
             if (self.layout.tableOf(index) != null) continue;

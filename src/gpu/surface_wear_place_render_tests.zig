@@ -184,12 +184,13 @@ test "wear: snow hides what is behind glass, and fills no hole in its picture" {
 const lift = 0.4;
 
 /// Make the floor a sheet that the clip `Lift` of its one bone (`skinned`), and
-/// a morph, lift straight up: from over it nothing is seen of that.
-fn liftable(slab: *Slab, skinned: bool) !void {
+/// a morph, lift straight up: from over it nothing is seen of that. Its file has it
+/// `aside` metres along X, and it stands where it would without that.
+fn liftable(slab: *Slab, skinned: bool, aside: f32) !void {
     const edge = metres / 2.0;
     var builder = anim_fixtures.Builder{ .allocator = allocator };
     defer builder.deinit();
-    const positions = try builder.floats(&.{ -edge, 0, -edge, edge, 0, -edge, edge, 0, edge, -edge, 0, edge }, "VEC3", 4);
+    const positions = try builder.floats(&.{ aside - edge, 0, -edge, aside + edge, 0, -edge, aside + edge, 0, edge, aside - edge, 0, edge }, "VEC3", 4);
     const normals = try builder.floats(&.{ 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0 }, "VEC3", 4);
     const indices = try builder.unsignedBytes(&.{ 0, 2, 1, 0, 3, 2 }, "SCALAR", 6);
     const raised = try builder.floats(&.{ 0, lift, 0, 0, lift, 0, 0, lift, 0, 0, lift, 0 }, "VEC3", 4);
@@ -214,7 +215,31 @@ fn liftable(slab: *Slab, skinned: bool) !void {
     var mesh = components.MeshRenderer{};
     mesh.setMesh("assets/sheet.glb");
     try slab.world.setComponent(slab.floor, components.MeshRenderer, mesh);
-    try slab.world.setComponent(slab.floor, Transform, .{ .position = math.vec3(0.3, 0, -0.2), .scale = math.vec3(0.8, 0.8, 0.8) });
+    try slab.world.setComponent(slab.floor, Transform, .{ .position = math.vec3(0.3 - 0.8 * aside, 0, -0.2), .scale = math.vec3(0.8, 0.8, 0.8) });
+}
+
+test "wear: patches that go with a thing lie on it as it is now when its model loads again" {
+    // What it wore first, what it wears once the file has it elsewhere, and what one
+    // wears that never was the first.
+    var shots: [3]Shot = undefined;
+    var taken: usize = 0;
+    defer for (shots[0..taken]) |shot| shot.deinit();
+    for ([_][]const f32{ &.{ 0, 0.7 }, &.{0.7} }) |loads| {
+        var slab: Slab = undefined;
+        try slab.init();
+        defer slab.deinit();
+        try put(&slab, .{ .snow = 0.5, .patch_size = 0.3, .moves = true });
+        try slab.world.setComponent(slab.floor, components.Morph, .{ .weights = .{ 1, 0, 0, 0 } });
+        for (loads) |aside| {
+            try liftable(&slab, false, aside);
+            slab.renderer.assets.invalidate("assets/sheet.glb");
+            shots[taken] = try slab.shoot(gray, above(metres));
+            taken += 1;
+        }
+    }
+    std.debug.print("wear: a model loads again: {d:.2} levels from what it was, {d:.2} from one that is new\n", .{ apart(shots[0], shots[1]), apart(shots[1], shots[2]) });
+    try expect(apart(shots[0], shots[2]) > 6);
+    try expect(apart(shots[1], shots[2]) < 0.5);
 }
 
 test "wear: patches that go with a thing stay on its skin when a bone or a morph moves that" {
@@ -222,7 +247,7 @@ test "wear: patches that go with a thing stay on its skin when a bone or a morph
         var slab: Slab = undefined;
         try slab.init();
         defer slab.deinit();
-        try liftable(&slab, by != .morph);
+        try liftable(&slab, by != .morph, 0);
         for ([_]bool{ true, false }) |moves| {
             try put(&slab, .{ .snow = 0.5, .patch_size = 0.3, .moves = moves });
             var shots: [2]Shot = undefined;

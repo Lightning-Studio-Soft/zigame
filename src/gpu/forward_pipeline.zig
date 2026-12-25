@@ -70,6 +70,7 @@ const adapter_class = @import("adapter_class.zig");
 const lit_ahead = @import("lit_ahead.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
+const morph_pass = @import("morph_pass.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const height_ground = @import("height_ground.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
@@ -371,6 +372,9 @@ pub const MeshBuffer = struct {
     /// Where a morphed copy's vertices are at rest, three numbers each, for a
     /// wear that stays on its skin (`SurfaceWear.moves`).
     rest_positions: wgpu.WGPUBuffer = null,
+    /// The primitive's shapes as the pass that wears them reads them, when there
+    /// is much to move (`gpu/morph_pass.zig`).
+    shapes: ?morph_pass.Moves = null,
 
     pub fn deinit(self: *MeshBuffer) void {
         for (self.levels[0..self.level_count]) |level| wgpu.wgpuBufferRelease(level.index_buffer);
@@ -390,6 +394,7 @@ pub const MeshBuffer = struct {
         if (self.uv_pair_buffer) |ub| {
             wgpu.wgpuBufferRelease(ub);
         }
+        if (self.shapes) |*moves| moves.release();
     }
 };
 
@@ -2768,8 +2773,13 @@ fn inverseAces(target: f64) f64 {
 /// Upload a CPU mesh (anything with `vertices: []const Vertex` and
 /// `indices: []const u32`) to `device`. Caller owns the returned MeshBuffer.
 pub fn uploadMeshTo(device: wgpu.WGPUDevice, mesh: anytype) MeshBuffer {
+    return uploadMeshFor(device, mesh, 0);
+}
+
+/// `uploadMeshTo`, its vertices used for `more` than to be drawn from.
+pub fn uploadMeshFor(device: wgpu.WGPUDevice, mesh: anytype, more: wgpu.WGPUBufferUsage) MeshBuffer {
     const vert_data: []const u8 = @as([*]const u8, @ptrCast(mesh.vertices.ptr))[0 .. mesh.vertices.len * @sizeOf(Vertex)];
-    const vb = createBufferWithData(device, "mesh_verts", wgpu.WGPUBufferUsage_Vertex, vert_data);
+    const vb = createBufferWithData(device, "mesh_verts", @intCast(wgpu.WGPUBufferUsage_Vertex | more), vert_data);
 
     var ib: ?wgpu.WGPUBuffer = null;
     var idx_count: u32 = 0;

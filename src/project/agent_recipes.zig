@@ -675,6 +675,11 @@ pub const all = [_]Recipe{
         \\`save_as` keeps the pose to play like a clip. In a script `zigame.animation.turn_bone(self,
         \\"Head", { x = 0, y = 30, z = 0 }, { ease = 0.2 })`, `zigame.animation.release_bone`.
         \\
+        \\**A face**: `blend_shapes` lists the shapes (morph targets) a model has and wears them by name.
+        \\In a script `zigame.animation.set_shapes(self, { Smile = 0.4, JawOpen = 0.1 })`, a hundred a
+        \\tick if you like. What follows the camera goes through `zigame.animation.set_view_shapes`: drawn,
+        \\no part of the game, so a match stays one.
+        \\
         \\**Another model's clips**: `borrow_clips` has this model play them, whatever its size and its
         \\bones' names; they then play by name like its own. Look at each, and at a pose you kept:
         \\`render_asset` with `clip` draws it picture by picture.
@@ -683,7 +688,7 @@ pub const all = [_]Recipe{
         \\and `velocity` false. Push and fell in the host's scripts only.
         ,
         .category = "Animation",
-        .tools = &.{ "make_body", "get_body", "ragdoll_stats", "pose_bones", "borrow_clips", "render_asset", "check" },
+        .tools = &.{ "make_body", "get_body", "ragdoll_stats", "pose_bones", "blend_shapes", "borrow_clips", "render_asset", "check" },
         .files = &.{
             .{
                 .path = "scripts/target.lua",

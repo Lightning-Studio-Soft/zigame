@@ -19,7 +19,7 @@ const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
 const Mat = math.Mat;
 
-/// What rewrites a mesh on the CPU.
+/// What rewrites a mesh from one frame to the next.
 pub const Shape = enum(u32) { morph, water, cloth };
 
 /// One mesh that is rewritten: whose, and which part of its model.
@@ -87,6 +87,10 @@ pub const Particles = struct {
         return if (before.frame + 1 == self.frame and before.age <= age) before.matrix else matrix;
     }
 };
+
+/// What a rewritten mesh's buffers are used for: drawn from, and written by the
+/// CPU or by the pass that wears shapes (`gpu/morph_pass.zig`).
+pub const rewritten_usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst | wgpu.WGPUBufferUsage_Storage;
 
 /// How many frames something unused is kept: cloth stepped less often than
 /// the frames are drawn does not make its buffer again each time.
@@ -195,7 +199,7 @@ pub const Motion = struct {
         buffer.* = spare orelse wgpu.wgpuDeviceCreateBuffer(renderer.device, &.{
             .nextInChain = null,
             .label = .{ .data = "kept_verts", .length = 10 },
-            .usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst,
+            .usage = rewritten_usage,
             .size = @as(u64, vertices) * @sizeOf(Vertex),
             .mappedAtCreation = @intFromBool(false),
         });

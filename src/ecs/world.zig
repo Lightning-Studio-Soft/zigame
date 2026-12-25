@@ -216,6 +216,9 @@ pub const World = struct {
     /// `plant_every_leg` there, told the same way: whether `FootIk` bends a leg
     /// whose bones the model's file mirrors or gives as matrices.
     plants_every_leg: bool = true,
+    /// `wear_every_shape` there: whether clips, a model's file and `Morph` reach
+    /// the shapes of a part past the 64 that zigame 1.0 kept.
+    wears_every_shape: bool = true,
     /// `overlaps_find_all` there: whether a script's overlap looks at every body
     /// in the place, or at the first 256.
     overlaps_find_all: bool = true,

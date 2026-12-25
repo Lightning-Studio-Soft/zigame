@@ -227,7 +227,7 @@ counted from 1: `Variables.vars[2].number must be a number`. (`do` is a word of 
 that key needs its brackets.) To change **one** thing in a row there are better calls:
 `zigame.vars.set` for a variable (reactions `on` `variable` hear it, and never hear a written
 list), `zigame.animation.set_layer` and `set_limb` for a layer or a limb, which leave the
-others' fades running.
+others' fades running, `zigame.animation.set_shape` and `set_shapes` for a face.
 
 ### Native components
 
@@ -285,7 +285,8 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `ReverbZone` | `size`/`offset` (vec3), `fade`, `wet`, `room_size`, `damping`, `enabled` (bool) — a room: while the listener stands in it, world sounds ring with its reverb, docs/AUDIO.md → "Reverb zones" |
 | `Label` | `text` (string, ≤ 255 bytes), `size` (float, px at 1080p), `color`, `anchor` (`"top_left"` … `"bottom_right"`), `offset` (vec2, px at 1080p), `visible`, `world` (bool), `world_offset` (vec3), `font` (`"sans"`/`"mono"`/a project font), `weight` (`"regular"`/`"bold"`), `outline`/`shadow` (px at 1080p, 0…16), `outline_color`/`shadow_color` — docs/HUD.md |
 | `Animator` | `clip` (string, ≤ 63 bytes), `speed` (float), `playing` (bool), `loop` (bool), `time` (float, seconds), `fade` (float, seconds: cross-fade when `clip` changes), `root_motion` (bool: the clip's travel moves the entity) — plays a glTF animation clip on a skinned `MeshRenderer`, docs/RENDERING.md → "Animation" |
-| `Morph` | `weights` (vec4: morph targets 0–3), `more_weights` (vec4: 4–7), `replace` (bool) — a glTF mesh's blend-shape weights, added to its clip's or instead of them, docs/RENDERING.md → "Animation" → "Morph targets" |
+| `Morph` | `weights` (vec4: morph targets 0–3), `more_weights` (vec4: 4–7), `replace` (bool), `named` (`"blink=1 happy=0.5"`) — a few of a glTF mesh's blend-shape weights, added to its clip's or instead of them, docs/RENDERING.md → "Animation" → "Morph targets" |
+| `BlendShapes` | a `shapes` table of up to 255 (`shape` (its name in the model, or its number from 0), `weight`), in the order of their names, and `replace` — a whole face; change it with `zigame.animation.set_shapes` |
 | `FootIk` | `left_foot`, `right_foot` (joint names), `ray_up`, `ray_down` (metres), `weight` (0..1), `enabled` (bool) — plants a skinned character's feet on the ground under them, docs/RENDERING.md → "Animation" → "Foot IK" |
 | `BlendTree` | `name` (string: what `Animator.clip` plays it by, `"Blend"`), `mode` (`"one_d"`/`"two_d"`), `x`, `y` (the parameters), `sync` (bool), `phase` (0..1) + a `motions` table (`clip`, `x`, `y`, `speed`) — blends clips by a speed or a stick, docs/RENDERING.md → "Animation" → "Blend trees" |
 | `AnimationLayers` | a `layers` table of up to 8 (`name`, `clip` (a clip or a tree's name), `weight` (0..1), `bones` (`"Spine, -Head"`), `mode` (`"override"`/`"additive"`), `reference`, `speed`, `loop`, `fade`, `playing`, `time`, `root_motion`) — clips over the `Animator`'s; change one with `zigame.animation.set_layer`, docs/RENDERING.md → "Animation" → "Layers" |
@@ -1796,10 +1797,58 @@ docs/RENDERING.md); these ask about it:
 | `zigame.animation.turn_bone(entity, bone, turn [, {mode, move, weight, ease}])` | a bone turned by hand: `turn = {x, y, z}` degrees about the model's own axes from how it stands at rest (X its left, Y up, Z the way it faces), in the clip's place (`mode = "over"`) or on top of it (`"add"`), in `ease` seconds from where it is. The same again changes nothing, so it can be said every frame (docs/RENDERING.md → "Bones turned by hand") |
 | `zigame.animation.release_bone(entity [, bone [, ease]])` | the clips have it back in `ease` seconds; every bone when none is named; whether there was one |
 | `zigame.animation.match_limb(entity, limb, "fk"\|"ik" [, ease])` | a limb goes on as bones turned by hand, or as an end held where it is, from how it is drawn: neither change is seen. `ease` is the limb's `fade` when absent |
+| `zigame.animation.shapes(entity)` | an array of the names of every blend shape (morph target) its model has, each once |
+| `zigame.animation.set_shape(entity, shape, weight)` | wear `weight` of one shape: 0 nothing, 1 all of it. `shape` is a name of the model's, or a number counted from 0 where the file names none. A name it has not is an error that says the nearest one |
+| `zigame.animation.set_shapes(entity, shapes [, {only, replace}])` | many at once: `{ Smile = 0.4, JawOpen = 0.1 }`. The others stay as they are, or with `only = true` go; with `replace = true` nothing the clips and the file wear is added. All of it or, after an error, none |
+| `zigame.animation.shape(entity, shape)` | how much of it was set: 0 for one that never was |
+| `zigame.animation.set_view_shape(entity, shape, weight)` | `set_shape` for this machine's picture alone, on top of all that ("Shapes for the picture only") |
+| `zigame.animation.set_view_shapes(entity, shapes [, {only, replace}])` | `set_shapes`, the same way |
 | `zigame.animation.set_limb(entity, limb, fields)` | change some fields of one limb: `{ weight = 0.5, fingers = "Index1, Middle1" }`. A wrong limb, field or bone is an error that names the nearest real one |
 | `zigame.animation.look_at(entity, target [, weight])` | turn the `LimbIk`'s `look_bones` toward an entity or a point, by `weight` (1); `nil` looks where the clip does |
 | `zigame.animation.limb(entity, limb)` | the limb's fields and what the last tick measured: `reach` (over 1 is out of reach), `gap` (metres from its goal), `drift` (metres the planted contact slid that tick), `palm` (degrees from the surface), `surface` (metres from it), `touching` (fingers), `contact`, `stepping`, `found`, `missing`; or `nil` |
 | `zigame.animation.bone_transform(entity, bone)` | `{position, rotation}` of a named bone in the world, or `nil`; to fix a thing to a bone use `BoneAttachment` |
+
+### A face
+
+A model wears up to 255 of the shapes it was made with at once. Set the ones that change, all in one
+call, as often as every tick:
+
+```lua
+local mood = 0
+function on_update(self, dt)
+  mood = math.min(1, mood + dt)
+  zigame.animation.set_shapes(self, {
+    Smile = 0.6 * mood,
+    CheekRaise = 0.4 * mood,
+    JawOpen = 0.1 + 0.1 * math.sin(zigame.time.elapsed() * 9),
+  })
+end
+```
+
+They go on top of what the clips do, so a face can speak by a clip and smile by a script. What was
+set stays set until it is set again. It is a part of the game: it is saved, goes back with a
+rollback, and the other machines of a match have it too.
+
+### Shapes for the picture only
+
+Some shapes are no part of the game but of how it is seen: a nose that is put right when the camera
+looks from the side, a smile drawn for one angle. Every machine of a match has a camera of its own, so
+set with `set_shapes` they would make the machines differ, and a match in lockstep or rollback would
+stop. **What follows the camera, the window or the player's options goes through `set_view_shape` and
+`set_view_shapes`:**
+
+```lua
+function on_update(self, dt)
+  local window = zigame.camera.viewport_size()
+  local view = zigame.camera.screen_to_ray(window.width / 2, window.height / 2) -- this machine's camera
+  if view then zigame.animation.set_view_shape(self, "NoseFromTheSide", math.abs(view.direction.x)) end
+end
+```
+
+They are drawn over what the game has the character wear, and nothing else knows of them: they are in
+no save, digest or packet, and `zigame.animation.shape` does not tell them. What was set stays on
+until it is set again, also when the script stops: 0 takes a shape off. A machine has one set for a
+character: both halves of a split screen draw the same.
 
 ## Tilemaps
 

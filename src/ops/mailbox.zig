@@ -261,6 +261,7 @@ pub const Mailbox = struct {
         nav_route: struct { allocator: Allocator, request: api.NavRouteRequest, result: api.Error!api.NavRoute = undefined },
         ragdoll_stats: struct { allocator: Allocator, result: api.Error!api.RagdollStats = undefined },
         pose_bones: struct { allocator: Allocator, request: api.PoseBonesRequest, result: api.Error!api.PoseBonesReport = undefined },
+        blend_shapes: struct { allocator: Allocator, request: api.BlendShapesRequest, result: api.Error!api.BlendShapesReport = undefined },
         borrow_clips: struct { allocator: Allocator, request: api.BorrowClipsRequest, result: api.Error!api.BorrowClipsReport = undefined },
         make_body: struct { allocator: Allocator, request: api.MakeBodyRequest, result: api.Error!api.BodyReport = undefined },
         get_body: struct { allocator: Allocator, request: api.GetBodyRequest, result: api.Error!api.BodyReport = undefined },
@@ -691,6 +692,7 @@ pub const Mailbox = struct {
             .nav_route => |*call| call.result = self.direct.navRoute(call.allocator, call.request),
             .ragdoll_stats => |*call| call.result = self.direct.ragdollStats(call.allocator),
             .pose_bones => |*call| call.result = self.direct.poseBones(call.allocator, call.request),
+            .blend_shapes => |*call| call.result = self.direct.blendShapes(call.allocator, call.request),
             .borrow_clips => |*call| call.result = self.direct.borrowClips(call.allocator, call.request),
             .make_body => |*call| call.result = self.direct.makeBody(call.allocator, call.request),
             .get_body => |*call| call.result = self.direct.getBody(call.allocator, call.request),
@@ -934,6 +936,7 @@ pub const Mailbox = struct {
         .navRoute = proxyNavRoute,
         .ragdollStats = proxyRagdollStats,
         .poseBones = proxyPoseBones,
+        .blendShapes = proxyBlendShapes,
         .borrowClips = proxyBorrowClips,
         .makeBody = proxyMakeBody,
         .getBody = proxyGetBody,
@@ -2130,6 +2133,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .pose_bones = .{ .allocator = allocator, .request = pose } } };
         from(ctx).submit(&request);
         return request.call.pose_bones.result;
+    }
+
+    fn proxyBlendShapes(ctx: *anyopaque, allocator: Allocator, shapes: api.BlendShapesRequest) api.Error!api.BlendShapesReport {
+        var request = Request{ .call = .{ .blend_shapes = .{ .allocator = allocator, .request = shapes } } };
+        from(ctx).submit(&request);
+        return request.call.blend_shapes.result;
     }
 
     fn proxyBorrowClips(ctx: *anyopaque, allocator: Allocator, borrow: api.BorrowClipsRequest) api.Error!api.BorrowClipsReport {

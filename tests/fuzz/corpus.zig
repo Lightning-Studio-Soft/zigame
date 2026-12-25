@@ -78,6 +78,7 @@ pub const folders = [_]Folder{
         seed("gltf", "repro-uri-nul.gltf"),
         seed("gltf", "repro-uri-percent-encoded-parent.gltf"),
         seed("gltf", "repro-uri-windows-drive.gltf"),
+        seed("gltf", "seventy-shapes.gltf"),
         seed("gltf", "skinned-animated.glb"),
         seed("gltf", "skinned-animated.gltf"),
         seed("gltf", "sparse-over-base-and-zeros.gltf"),

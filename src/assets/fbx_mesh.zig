@@ -7,6 +7,7 @@
 //! the exporter left on the mesh's own node.
 const std = @import("std");
 const gltf = @import("gltf.zig");
+const morph_targets = @import("morph_targets.zig");
 const glb_writer = @import("glb_writer.zig");
 const fbx = @import("fbx.zig");
 const vector = @import("fbx_vector.zig");
@@ -476,9 +477,9 @@ fn wearSkin(self: *Builder, skin: *const MeshSkin, vertices: []const Corner, pri
 
 pub const Shape = struct { name: []const u8, channel: *c.ufbx_blend_channel, shape: *c.ufbx_blend_shape };
 
-/// The mesh's morph targets, as many as the reader keeps. The same list, in
-/// the same order, is what a clip's weights are written by.
-pub fn shapesOf(self: *Builder, mesh: *const c.ufbx_mesh) error{OutOfMemory}![]const Shape {
+/// The mesh's morph targets. The same list, in the same order, is what a
+/// clip's weights are written by.
+pub fn shapesOf(self: *Builder, mesh: *const c.ufbx_mesh) Error![]const Shape {
     var shapes: std.ArrayList(Shape) = .empty;
     for (0..mesh.blend_deformers.count) |index| {
         const deformer: *c.ufbx_blend_deformer = mesh.blend_deformers.data[index];
@@ -486,10 +487,7 @@ pub fn shapesOf(self: *Builder, mesh: *const c.ufbx_mesh) error{OutOfMemory}![]c
         for (0..deformer.channels.count) |channel_index| {
             const channel: *c.ufbx_blend_channel = deformer.channels.data[channel_index];
             if (channel.keyframes.count == 0) continue;
-            if (shapes.items.len == gltf.max_morph_targets) {
-                self.left.extra_shapes += 1;
-                continue;
-            }
+            if (shapes.items.len == gltf.max_morph_targets) return self.fail("a mesh in it has more than {d} shapes (morph targets), the most one part of a model may have", .{gltf.max_morph_targets});
             self.left.between_shapes += channel.keyframes.count - 1;
             // Maya writes `blendShape1.smile`.
             var name = fbx.textOf(channel.unnamed_0.unnamed_0.name);
@@ -500,7 +498,7 @@ pub fn shapesOf(self: *Builder, mesh: *const c.ufbx_mesh) error{OutOfMemory}![]c
     return shapes.items;
 }
 
-fn targetsOf(self: *Builder, shapes: []const Shape, vertices: []const Corner, skin: ?*const MeshSkin) error{OutOfMemory}![]const glb_writer.Target {
+fn targetsOf(self: *Builder, shapes: []const Shape, vertices: []const Corner, skin: ?*const MeshSkin) Error![]const glb_writer.Target {
     const targets = try self.arena.alloc(glb_writer.Target, shapes.len);
     // Where each of the file's vertices went: one becomes several at a seam.
     var highest: u32 = 0;
@@ -517,25 +515,22 @@ fn targetsOf(self: *Builder, shapes: []const Shape, vertices: []const Corner, sk
         filled[corner.vertex] += 1;
     }
 
-    // A target that moves nothing in this primitive shares one row of zeros.
-    const still = try self.arena.alloc([3]f32, vertices.len);
-    @memset(still, .{ 0, 0, 0 });
-    for (targets, shapes) |*target, shape| {
-        target.* = .{ .positions = still };
+    // How the shape at hand moves each vertex, and in which it is not zero yet.
+    const moves = try self.arena.alloc([3]f32, vertices.len);
+    const turns = try self.arena.alloc([3]f32, vertices.len);
+    const moved_by = try self.arena.alloc(u32, vertices.len);
+    @memset(moved_by, 0);
+    var touched: std.ArrayList(u32) = .empty;
+    for (targets, shapes, 1..) |*target, shape, turn| {
+        touched.clearRetainingCapacity();
         const offsets = shape.shape;
         const has_normals = offsets.normal_offsets.count >= offsets.num_offsets;
-        var positions: ?[][3]f32 = null;
-        var normals: ?[][3]f32 = null;
         for (0..offsets.num_offsets) |at| {
             const vertex = offsets.offset_vertices.data[at];
             if (vertex > highest or first[vertex] == first[vertex + 1]) continue;
             var delta = offsets.position_offsets.data[at];
             if (skin) |found| delta = vector.transformDirection(&found.to_bind, delta);
             const moved = fbx.vec3(delta);
-            if (positions == null) {
-                positions = try self.arena.dupe([3]f32, still);
-                if (has_normals) normals = try self.arena.dupe([3]f32, still);
-            }
             var turned: [3]f32 = .{ 0, 0, 0 };
             if (has_normals) {
                 var normal = offsets.normal_offsets.data[at];
@@ -543,11 +538,23 @@ fn targetsOf(self: *Builder, shapes: []const Shape, vertices: []const Corner, sk
                 turned = fbx.vec3(normal);
             }
             for (members[first[vertex]..first[vertex + 1]]) |index| {
-                positions.?[index] = moved;
-                if (normals) |list| list[index] = turned;
+                if (moved_by[index] != turn) try touched.append(self.arena, index);
+                moved_by[index] = @intCast(turn);
+                moves[index] = moved;
+                turns[index] = turned;
             }
         }
-        if (positions) |list| target.* = .{ .positions = list, .normals = normals };
+        self.shape_points += touched.items.len;
+        if (self.shape_points > morph_targets.max_moved) return self.fail("its shapes (morph targets) move more than {d} points in all: too many to load", .{morph_targets.max_moved});
+        std.mem.sort(u32, touched.items, {}, std.sort.asc(u32));
+        const listed = try self.arena.dupe(u32, touched.items);
+        const positions = try self.arena.alloc([3]f32, listed.len);
+        for (positions, listed) |*position, index| position.* = moves[index];
+        target.* = .{ .vertices = listed, .positions = positions };
+        if (!has_normals or listed.len == 0) continue;
+        const normals = try self.arena.alloc([3]f32, listed.len);
+        for (normals, listed) |*normal, index| normal.* = turns[index];
+        target.normals = normals;
     }
     return targets;
 }

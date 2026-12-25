@@ -159,7 +159,7 @@ pub fn describe(arena: Allocator, model: *const gltf.Model, primitive: *const gl
     if (primitive.skin_vertices) |skinned| {
         if (primitive.skin) |skin| if (skin < model.skins.len) try addSkin(arena, &moves, &model.skins[skin], skinned);
     }
-    if (primitive.morph) |morph| try addMorph(arena, &moves, &morph);
+    if (primitive.morph) |morph| try addMorph(arena, &moves, &morph, primitive.mesh.vertices.len);
 
     var shades = Columns{ .rows = vertices.len };
     const normals = try arena.alloc([3]f32, vertices.len);
@@ -267,13 +267,14 @@ fn addSkin(arena: Allocator, moves: *Columns, skin: *const gltf.Skin, skinned: [
 
 /// Every target's move summed, each axis with a sign of its own: two vertices
 /// the targets carry differently end up differently placed.
-fn addMorph(arena: Allocator, moves: *Columns, morph: *const gltf.Morph) error{OutOfMemory}!void {
+fn addMorph(arena: Allocator, moves: *Columns, morph: *const gltf.Morph, vertices: usize) error{OutOfMemory}!void {
     if (morph.targets.len == 0) return;
-    const sums = try arena.alloc([3]f32, morph.targets[0].positions.len);
+    const sums = try arena.alloc([3]f32, vertices);
     @memset(sums, .{ 0, 0, 0 });
-    for (morph.targets, 0..) |target, index| {
-        for (sums, target.positions) |*sum, move| for (sum, move, 0..) |*value, distance, axis| {
-            value.* += distance * sign(index, axis);
+    for (morph.targets, 0..) |*target, index| {
+        const signs = [3]f32{ sign(index, 0), sign(index, 1), sign(index, 2) };
+        for (target.positions, 0..) |move, entry| for (&sums[target.vertexOf(entry)], move, signs) |*value, distance, way| {
+            value.* += distance * way;
         };
     }
     try moves.add(arena, 3, sums);

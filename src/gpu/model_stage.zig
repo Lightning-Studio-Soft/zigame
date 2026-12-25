@@ -46,6 +46,7 @@ const looks = .{
     components.AnimationLayers,
     components.BlendTree,
     components.Morph,
+    components.BlendShapes,
     components.FaceShading,
     components.Outline,
     components.BoneAttachment,

@@ -180,6 +180,7 @@ const world_shadows = @import("world_shadows.zig");
 const world_particles = @import("world_particles.zig");
 const world_sprites = @import("world_sprites.zig");
 const world_motion = @import("world_motion.zig");
+const morph_pass = @import("morph_pass.zig");
 const world_skinning = @import("world_skinning.zig");
 
 /// Format of the offscreen colour targets.
@@ -504,6 +505,8 @@ pub const WorldRenderer = struct {
     /// Per-entity copies of morphed primitives (docs/RENDERING.md →
     /// "Animation" → "Morph targets"), by entity and primitive.
     morph_buffers: std.AutoHashMapUnmanaged(MorphKey, MorphBuffer) = .empty,
+    /// What moves the vertices of those with much to move (`gpu/morph_pass.zig`).
+    morphs: morph_pass.MorphPass = .{},
     /// The particle billboard pass (docs/RENDERING.md → "Particles"): its own
     /// pipelines, the procedural default dot texture, and a separate,
     /// separately-grown instance buffer (particles never share the mesh
@@ -1057,8 +1060,9 @@ pub const WorldRenderer = struct {
         self.joint_uploads.deinit(self.allocator);
         self.pose_cache.deinit(self.allocator);
         self.skins_over_cap.deinit(self.allocator);
-        self.dropMorphBuffers();
+        world_skinning.dropMorphBuffers(self, self.allocator);
         self.morph_buffers.deinit(self.allocator);
+        self.morphs.deinit(self.allocator);
         self.detail.choices.deinit(self.allocator);
         self.views.deinit(self.allocator);
         self.particle_instances.deinit(self.allocator);
@@ -1632,6 +1636,9 @@ pub const WorldRenderer = struct {
         // draws with, the frame's shift included.
         const scene_view_proj = Mat{ data.uniforms.vp_c0, data.uniforms.vp_c1, data.uniforms.vp_c2, data.uniforms.vp_c3 };
         self.beginHiding(world, scene_view_proj, view_proj, size.width, size.height);
+        self.morphs.begin(&self.morph_buffers);
+        if (!world.wears_every_shape) self.assets.tellHeldBack(animation.morph.first_shapes);
+        if (self.assets.moves_shapes and self.pipeline.builder.beside) _ = self.morphs.ready(self.allocator, self.device, &self.pipeline.builder);
         try self.collectInstances(arena, world, camera.position());
         // Again when it waited for its textures (docs/ASSETS.md → "Streamed
         // textures"): once to ask every draw, once to bind what came.
@@ -1651,6 +1658,8 @@ pub const WorldRenderer = struct {
         // So does an effect that bends or tints it (docs/EFFECTS.md).
         const on_screen = (glass or self.effect_draw.needsCopy()) and !hdr and !apart;
         if (on_screen) color_view = self.pipeline.layered.screenView(self.device, self.queue, glass_format, target.width, target.height);
+        // Every morphed copy that is drawn below is written now.
+        self.morphs.finish(self.device, self.queue, &self.morph_buffers);
         // A crowd (or a baked model) no longer in the world gives its buffers back.
         self.crowd_draw.endFrame();
         // Particles are collected BEFORE any translucent draw: an emitter
@@ -2340,7 +2349,6 @@ pub const WorldRenderer = struct {
     pub const skinnedJointOffset = world_skinning.skinnedJointOffset;
     pub const morphedBuffer = world_skinning.morphedBuffer;
     pub const pruneMorphBuffers = world_skinning.pruneMorphBuffers;
-    pub const dropMorphBuffers = world_skinning.dropMorphBuffers;
 
     // In `world_detail.zig`; re-declared as methods.
     pub const setAssetUse = world_detail.setAssetUse;
@@ -2445,6 +2453,9 @@ test {
     _ = @import("pose_render_tests.zig");
     // Morph targets move the vertices their weights say.
     _ = @import("morph_render_tests.zig");
+    _ = @import("morph_pass_tests.zig");
+    _ = @import("morph_bench_tests.zig");
+    _ = @import("world_shapes_tests.zig");
     // GPU-simulated particles: counted on the device, drawn, not the world's.
     _ = @import("gpu_particles_render_tests.zig");
     _ = @import("particle_render_tests.zig");

@@ -537,6 +537,7 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "turn_bone", luaAnimationTurnBone);
     setFn(lua, "release_bone", luaAnimationReleaseBone);
     setFn(lua, "match_limb", luaAnimationMatchLimb);
+    @import("shape_bindings.zig").install(lua);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "animation");
 
@@ -6219,7 +6220,7 @@ fn luaCameraShake(lua: *Lua) i32 {
 
 // ─── zigame.animation.* (docs/RENDERING.md) ────────────────────────────────
 
-fn animationModelOf(self: *ScriptRuntime, entity: Entity) ?*const core.animation.library.Entry {
+pub fn animationModelOf(self: *ScriptRuntime, entity: Entity) ?*const core.animation.library.Entry {
     const lib = self.animation_library orelse return null;
     const mesh = self.world.getComponent(entity, core.components.MeshRenderer) orelse return null;
     if (!core.assets.asset_path.isAssetRef(mesh.getMesh())) return null;

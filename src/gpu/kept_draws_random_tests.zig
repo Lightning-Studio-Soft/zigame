@@ -52,6 +52,8 @@ const Edit = enum {
     unanimate,
     morph,
     unmorph,
+    shape,
+    unshape,
     occluder,
     add,
     remove,
@@ -98,7 +100,7 @@ const Surface = enum {
 /// they are done a quarter as often.
 const starts_over = std.EnumSet(Edit).initMany(&.{ .edit_picture, .edit_material, .edit_model, .restore, .other_world });
 
-const meshes = [_][]const u8{ "cube", "cube", "cube", "sphere", "plane", "cone", "torus", "assets/two.gltf", "assets/two.gltf#Left", "assets/statue.glb", "assets/walker.glb", "assets/morph.glb", "assets/looks.glb", "", "assets/none.glb" };
+const meshes = [_][]const u8{ "cube", "cube", "cube", "sphere", "plane", "cone", "torus", "assets/two.gltf", "assets/two.gltf#Left", "assets/statue.glb", "assets/walker.glb", "assets/morph.glb", "assets/face.glb", "assets/looks.glb", "", "assets/none.glb" };
 const materials = [_][]const u8{ "", "blue", "#8040c0", "metal", "gold", "assets/tiles.png", "assets/leaf.png", "assets/materials/clay.json", "assets/none.png" };
 /// 256 pixels a side. All of these can be there at once, but not with those of
 /// what stands far away, which nobody comes near to.
@@ -322,6 +324,8 @@ const Run = struct {
             if (switch (what) {
                 .animate => std.mem.eql(u8, mesh, "assets/walker.glb"),
                 .morph => std.mem.eql(u8, mesh, "assets/morph.glb"),
+                .shape => std.mem.eql(u8, mesh, "assets/face.glb"),
+                .unshape => world.getComponent(entity, components.BlendShapes) != null,
                 .face => worn != null and worn.?.isToon(),
                 .unwear => worn != null,
                 .unlod => world.getComponent(entity, components.Lod) != null,
@@ -463,6 +467,12 @@ const Run = struct {
             .unanimate => world.removeComponent(entity, components.Animator),
             .morph => try world.setComponent(entity, components.Morph, .{ .weights = .{ random.float(f32) * 2, random.float(f32), 0, 0 } }),
             .unmorph => world.removeComponent(entity, components.Morph),
+            .shape => {
+                var worn = components.BlendShapes{};
+                for ([_][]const u8{ "Shape012", "Shape077", "Shape150", "199" }) |name| if (random.boolean()) try worn.set(name, random.float(f32) * 2);
+                try world.setComponent(entity, components.BlendShapes, worn);
+            },
+            .unshape => world.removeComponent(entity, components.BlendShapes),
             .occluder => if (world.getComponent(entity, components.Occluder) == null) try world.setComponent(entity, components.Occluder, .{}) else world.removeComponent(entity, components.Occluder),
             .add => _ = try yard.add(world, random, oneOf(random, &meshes)),
             .remove => {

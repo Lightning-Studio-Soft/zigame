@@ -356,6 +356,13 @@ Turn a head, an arm or a finger to where you want it, over what the character do
 - **Where:** Ask for the pose you want. By hand: Add component, Animation, then PosedBones, with a row for each bone.
 - **Say:** “Let the scarecrow point at the barn with its left arm.”
 
+### Faces that smile, blink and speak
+
+A character wears the blend shapes its model was made with, by name, up to 255 of them at once: a smile, a blink, a mouth that speaks. *New in 1.1.* [Read more](RENDERING.md#animation)
+
+- **Where:** Ask for the look you want. By hand: Add component, Animation, then BlendShapes, with a row for each shape.
+- **Say:** “Let the shopkeeper smile and blink when I come close.”
+
 ### Gestures borrowed from another character
 
 A walk, a wave or a dance made for one character plays on another, whatever its size and whatever its bones are called, with its feet on the ground. *New in 1.1.* [Read more](RENDERING.md#animation)
@@ -794,7 +801,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; and 19 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; and 20 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

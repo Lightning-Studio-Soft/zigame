@@ -658,6 +658,10 @@ fn buildMorph(allocator: Allocator) anyerror![]u8 {
     return @import("anim_fixtures.zig").morphGlb(allocator);
 }
 
+fn buildFace(allocator: Allocator) anyerror![]u8 {
+    return @import("face_fixture.zig").glb(allocator, .{ .detail = 40, .band = true, .speaks = 149 });
+}
+
 pub const samples = [_]Sample{
     .{ .name = "cube.glb", .build = buildCube },
     .{ .name = "checker.png", .build = buildChecker },
@@ -669,6 +673,9 @@ pub const samples = [_]Sample{
     .{ .name = "walker.glb", .build = buildWalker },
     // A quad with two morph targets and a clip animating their weights.
     .{ .name = "morph.glb", .build = buildMorph },
+    // A head with 200 named shapes, a clip that moves the 150th and one that
+    // turns its neck (docs/RENDERING.md → "Morph targets").
+    .{ .name = "face.glb", .build = buildFace },
     // A 2 x 2 x 0.3 m wall in eight Voronoi pieces, for a `Breakable`
     // (docs/PHYSICS.md → "Destruction").
     .{ .name = "wall.glb", .build = buildWall },

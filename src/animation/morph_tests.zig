@@ -12,6 +12,28 @@ const animator = @import("animator.zig");
 
 const testing = std.testing;
 
+/// The weights a part wears, in memory of its own; empty when nothing it wears moves it.
+const Weights = struct {
+    arena: std.heap.ArenaAllocator,
+    all: []const f32,
+
+    fn of(model: *const gltf.Model, recipe: ?*const motion.Recipe, layers: []const @import("layers.zig").Playing, primitive: *const gltf.Primitive, worn: morph.Worn) !Weights {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        errdefer arena.deinit();
+        const all = try morph.weightsUnder(arena.allocator(), model, recipe, layers, primitive, worn);
+        return .{ .arena = arena, .all = all };
+    }
+
+    fn deinit(self: *Weights) void {
+        self.arena.deinit();
+    }
+};
+
+/// What a part wears by its clips, its file and a `Morph`.
+fn wornWith(model: *const gltf.Model, recipe: ?*const motion.Recipe, primitive: *const gltf.Primitive, extra: ?*const components.Morph) !Weights {
+    return .of(model, recipe, &.{}, primitive, .{ .morph = extra });
+}
+
 fn morphModel() !gltf.Model {
     const bytes = try anim_fixtures.morphGlb(testing.allocator);
     defer testing.allocator.free(bytes);
@@ -34,38 +56,33 @@ test "morph.glb parses: two targets on the quad's primitive, its default weights
     try testing.expectEqual(@as(f32, 0), targets[0].positions[0][1]);
     try testing.expectEqual(@as(f32, 0.3), targets[1].positions[3][0]);
     try testing.expect(targets[0].normals == null);
-    try testing.expectEqual(@as(f32, 0), model.primitives[0].morph.?.default_weights[0]);
+    try testing.expectEqual(@as(f32, 0), model.primitives[0].morph.?.defaultWeight(0));
     // The clip's sampler: SCALAR, four floats for two keys — two weights a key.
     const grow = model.findAnimation("Grow").?;
     try testing.expectEqual(gltf.Path.weights, grow.channels[0].path);
     try testing.expectEqual(@as(usize, 2), grow.samplers[0].components);
 }
 
-test "a face with more than eight blend shapes keeps every one: twelve targets parse, the twelfth moves the top edge, and the cap is 64" {
-    // the plan, "more morph targets than 8": an anime face needs
-    // 30-50. The loader used to keep the first eight and warn.
-    const bytes = try anim_fixtures.manyMorphGlb(testing.allocator, 12);
-    defer testing.allocator.free(bytes);
-    var model = try gltf.parse(testing.allocator, bytes, null, null);
-    defer model.deinit();
-    const primitive = &model.primitives[0];
-    const targets = primitive.morph.?.targets;
-    try testing.expectEqual(@as(usize, 12), targets.len);
-    try testing.expectEqual(@as(usize, 64), gltf.max_morph_targets);
-    try testing.expectEqual(@as(usize, 64), morph.max_targets);
-    // Weight the twelfth alone: the top edge lifts 1.2 m.
-    var weights: morph.Weights = @splat(0);
-    weights[11] = 1;
-    var out: [4]mesh.Vertex = undefined;
-    morph.apply(primitive.mesh.vertices, primitive.morph.?, weights, &out);
-    try testing.expectApproxEqAbs(@as(f32, 1 + 1.2), out[2].py, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 0), out[0].py, 1e-5);
-    // Past the cap the loader still keeps the first 64 and says so.
-    const many = try anim_fixtures.manyMorphGlb(testing.allocator, 70);
-    defer testing.allocator.free(many);
-    var capped = try gltf.parse(testing.allocator, many, null, null);
-    defer capped.deinit();
-    try testing.expectEqual(@as(usize, 64), capped.primitives[0].morph.?.targets.len);
+test "a face keeps every shape its file has: of 12, of 65, of 130 and of 200 the last one moves the top edge" {
+    // The loader used to keep the first 64 and warn.
+    for ([_]usize{ 12, 65, 130, 200 }) |count| {
+        errdefer std.debug.print("\n[morph] {d} shapes\n", .{count});
+        const bytes = try anim_fixtures.manyMorphGlb(testing.allocator, count);
+        defer testing.allocator.free(bytes);
+        var model = try gltf.parse(testing.allocator, bytes, null, null);
+        defer model.deinit();
+        const primitive = &model.primitives[0];
+        try testing.expectEqual(count, primitive.morph.?.targets.len);
+        // Weight the last alone: the top edge lifts by a tenth of its number.
+        const weights = try testing.allocator.alloc(f32, count);
+        defer testing.allocator.free(weights);
+        @memset(weights, 0);
+        weights[count - 1] = 1;
+        var out: [4]mesh.Vertex = undefined;
+        morph.apply(primitive.mesh.vertices, &primitive.morph.?, weights, &out);
+        try testing.expectApproxEqAbs(1 + 0.1 * @as(f32, @floatFromInt(count)), out[2].py, 1e-4);
+        try testing.expectApproxEqAbs(@as(f32, 0), out[0].py, 1e-5);
+    }
 }
 
 test "sampleWeights: halfway through Grow the weights are (0.5, 0)" {
@@ -85,27 +102,33 @@ test "weightsFor: the file's defaults, the clip's channel, then the Morph compon
     defer model.deinit();
     const primitive = &model.primitives[0];
 
-    const rest = morph.weightsFor(&model, null, primitive, null);
-    try testing.expect(!morph.anyWeight(rest));
+    var rest = try wornWith(&model, null, primitive, null);
+    defer rest.deinit();
+    try testing.expectEqual(@as(usize, 0), rest.all.len);
 
     var state = components.Animator{ .time = 0.25 };
     state.setClip("Grow");
     const recipe = motion.recipeFor(&model, &state, null).?;
-    const animated = morph.weightsFor(&model, &recipe, primitive, null);
-    try testing.expectApproxEqAbs(@as(f32, 0.25), animated[0], 1e-6);
+    var animated = try wornWith(&model, &recipe, primitive, null);
+    defer animated.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.25), animated.all[0], 1e-6);
 
     const lean = components.Morph{ .weights = .{ 0, 1, 0, 0 } };
-    const added = morph.weightsFor(&model, &recipe, primitive, &lean);
-    try testing.expectApproxEqAbs(@as(f32, 0.25), added[0], 1e-6);
-    try testing.expectApproxEqAbs(@as(f32, 1), added[1], 1e-6);
+    var added = try wornWith(&model, &recipe, primitive, &lean);
+    defer added.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.25), added.all[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 1), added.all[1], 1e-6);
 
     const only = components.Morph{ .weights = .{ 0, 1, 0, 0 }, .replace = true };
-    const replaced = morph.weightsFor(&model, &recipe, primitive, &only);
-    try testing.expectEqual(@as(f32, 0), replaced[0]);
-    try testing.expectEqual(@as(f32, 1), replaced[1]);
-    // Past the mesh's two targets nothing is kept.
+    var replaced = try wornWith(&model, &recipe, primitive, &only);
+    defer replaced.deinit();
+    try testing.expectEqual(@as(f32, 0), replaced.all[0]);
+    try testing.expectEqual(@as(f32, 1), replaced.all[1]);
+    // There is one for each of the mesh's two targets, and none past them.
     const many = components.Morph{ .weights = .{ 1, 1, 1, 1 }, .replace = true };
-    try testing.expectEqual(@as(f32, 0), morph.weightsFor(&model, null, primitive, &many)[2]);
+    var both = try wornWith(&model, null, primitive, &many);
+    defer both.deinit();
+    try testing.expectEqualSlices(f32, &.{ 1, 1 }, both.all);
 }
 
 test "a cross-fade blends morph weights like it blends joints" {
@@ -115,19 +138,17 @@ test "a cross-fade blends morph weights like it blends joints" {
     // Grow at its end (weights 1, 0) and Grow at its start (0, 0), half each.
     recipe.add(.{ .clip = 0, .time = 1, .weight = 0.5 });
     recipe.add(.{ .clip = 0, .time = 0, .weight = 0.5 });
-    const weights = morph.weightsFor(&model, &recipe, &model.primitives[0], null);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), weights[0], 1e-6);
+    var weights = try wornWith(&model, &recipe, &model.primitives[0], null);
+    defer weights.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.5), weights.all[0], 1e-6);
 }
 
 test "apply moves the quad's top edge by the weighted deltas and leaves the bottom" {
     var model = try morphModel();
     defer model.deinit();
     const primitive = &model.primitives[0];
-    var weights: morph.Weights = @splat(0);
-    weights[0] = 1;
-    weights[1] = 0.5;
     var out: [4]mesh.Vertex = undefined;
-    morph.apply(primitive.mesh.vertices, primitive.morph.?, weights, &out);
+    morph.apply(primitive.mesh.vertices, &primitive.morph.?, &.{ 1, 0.5 }, &out);
     try testing.expectApproxEqAbs(@as(f32, 0), out[0].py, 1e-6);
     try testing.expectApproxEqAbs(@as(f32, -0.5), out[0].px, 1e-6);
     try testing.expectApproxEqAbs(@as(f32, 1.5), out[2].py, 1e-6);
@@ -146,13 +167,13 @@ test "morph targets by name: the loader keeps extras.targetNames, one name per k
     try testing.expectEqualStrings("Lean", names[1]);
     try testing.expectEqual(@as(?usize, 1), model.primitives[0].morph.?.indexOf("Lean"));
     try testing.expectEqual(@as(?usize, null), model.primitives[0].morph.?.indexOf("Shrink"));
-    // Past the cap the names are cut with the targets.
-    const many = try anim_fixtures.manyMorphGlb(testing.allocator, 70);
+    // However many there are.
+    const many = try anim_fixtures.manyMorphGlb(testing.allocator, 170);
     defer testing.allocator.free(many);
-    var capped = try gltf.parse(testing.allocator, many, null, null);
-    defer capped.deinit();
-    try testing.expectEqual(@as(usize, 64), capped.primitives[0].morph.?.target_names.len);
-    try testing.expectEqualStrings("Lift64", capped.primitives[0].morph.?.target_names[63]);
+    var crowded = try gltf.parse(testing.allocator, many, null, null);
+    defer crowded.deinit();
+    try testing.expectEqual(@as(usize, 170), crowded.primitives[0].morph.?.target_names.len);
+    try testing.expectEqualStrings("Lift170", crowded.primitives[0].morph.?.target_names[169]);
 }
 
 test "morph targets by name: a Morph's named weights add to the clip's, or replace them" {
@@ -165,15 +186,17 @@ test "morph targets by name: a Morph's named weights add to the clip's, or repla
 
     var lean = components.Morph{};
     lean.setNamed("Lean=0.5 Grow=0.25 Shrink=1");
-    const added = morph.weightsFor(&model, &recipe, primitive, &lean);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), added[0], 1e-6); // the clip's 0.25 + 0.25
-    try testing.expectApproxEqAbs(@as(f32, 0.5), added[1], 1e-6);
+    var added = try wornWith(&model, &recipe, primitive, &lean);
+    defer added.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.5), added.all[0], 1e-6); // the clip's 0.25 + 0.25
+    try testing.expectApproxEqAbs(@as(f32, 0.5), added.all[1], 1e-6);
 
     var only = components.Morph{ .replace = true, .weights = .{ 0.9, 0, 0, 0 } };
     only.setNamed("Lean");
-    const replaced = morph.weightsFor(&model, &recipe, primitive, &only);
-    try testing.expectApproxEqAbs(@as(f32, 0.9), replaced[0], 1e-6); // the lane, not the clip
-    try testing.expectEqual(@as(f32, 1), replaced[1]);
+    var replaced = try wornWith(&model, &recipe, primitive, &only);
+    defer replaced.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.9), replaced.all[0], 1e-6); // the lane, not the clip
+    try testing.expectEqual(@as(f32, 1), replaced.all[1]);
 }
 
 test "morph targets by name reach past the eight lanes: Lift12 moves the twelfth target alone" {
@@ -183,9 +206,119 @@ test "morph targets by name reach past the eight lanes: Lift12 moves the twelfth
     defer model.deinit();
     var twelfth = components.Morph{};
     twelfth.setNamed("Lift12=1");
-    const weights = morph.weightsFor(&model, null, &model.primitives[0], &twelfth);
-    try testing.expectEqual(@as(f32, 1), weights[11]);
-    for (weights[0..11]) |weight| try testing.expectEqual(@as(f32, 0), weight);
+    var weights = try wornWith(&model, null, &model.primitives[0], &twelfth);
+    defer weights.deinit();
+    try testing.expectEqual(@as(f32, 1), weights.all[11]);
+    for (weights.all[0..11]) |weight| try testing.expectEqual(@as(f32, 0), weight);
+}
+
+test "BlendShapes wear by name and by number, on top of what else is worn or instead of it, however many there are" {
+    const bytes = try anim_fixtures.manyMorphGlb(testing.allocator, 200);
+    defer testing.allocator.free(bytes);
+    var model = try gltf.parse(testing.allocator, bytes, null, null);
+    defer model.deinit();
+    const primitive = &model.primitives[0];
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var lanes = components.Morph{ .weights = .{ 0.5, 0, 0, 0 } };
+    lanes.setNamed("Lift131=0.25");
+    var worn = components.BlendShapes{};
+    // The last of 200 by its name, one by its number, one worn twice over, and one it has not.
+    for ([_][]const u8{ "Lift200", "65", "Lift131", "Lift201" }, [_]f32{ 1, 0.5, 0.5, 1 }) |name, weight| try worn.set(name, weight);
+    for ([_]bool{ false, true }) |replace| {
+        const own = (try morph.Resolved.of(arena.allocator(), &model, worn.list(), replace)).?;
+        var weights = try Weights.of(&model, null, &.{}, primitive, .{ .morph = &lanes, .shapes = &.{own} });
+        defer weights.deinit();
+        try testing.expectEqual(@as(usize, 200), weights.all.len);
+        for (weights.all, 0..) |weight, index| {
+            errdefer std.debug.print("\n[morph] shape {d}, replace {}\n", .{ index, replace });
+            try testing.expectEqual(@as(f32, switch (index) {
+                0 => if (replace) 0 else 0.5,
+                65 => 0.5,
+                130 => if (replace) 0.5 else 0.75,
+                199 => 1,
+                else => 0,
+            }), weight);
+        }
+    }
+    // Names of another model are nothing here, and nothing is what they cost.
+    var strange = components.BlendShapes{};
+    try strange.set("Smile", 1);
+    try testing.expectEqual(@as(?morph.Resolved, null), try morph.Resolved.of(arena.allocator(), &model, strange.list(), false));
+}
+
+test "a name that is a number is a name where the model has it, and the number where it has not" {
+    var model = try morphModel();
+    defer model.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var worn = components.BlendShapes{};
+    try worn.set("1", 1);
+    const by_number = (try morph.Resolved.of(arena.allocator(), &model, worn.list(), false)).?;
+    var second = try Weights.of(&model, null, &.{}, &model.primitives[0], .{ .shapes = &.{by_number} });
+    defer second.deinit();
+    try testing.expectEqualSlices(f32, &.{ 0, 1 }, second.all);
+    // The first shape is called "1" now.
+    model.primitives[0].morph.?.target_names = &.{ "1", "Lean" };
+    model.shapes = try @import("../assets/morph_targets.zig").Names.of(arena.allocator(), testing.allocator, &.{&model.primitives[0].morph.?});
+    const by_name = (try morph.Resolved.of(arena.allocator(), &model, worn.list(), false)).?;
+    var first = try Weights.of(&model, null, &.{}, &model.primitives[0], .{ .shapes = &.{by_name} });
+    defer first.deinit();
+    try testing.expectEqualSlices(f32, &.{ 1, 0 }, first.all);
+}
+
+test "a clip and a file reach every shape, and in a game made with 1.0 the first 64" {
+    const face_fixture = @import("../assets/face_fixture.zig");
+    for ([_]usize{ 63, 130, 199 }) |shape| for ([_]bool{ false, true }) |by_clip| {
+        errdefer std.debug.print("\n[morph] shape {d}, by a clip {}\n", .{ shape, by_clip });
+        const bytes = try face_fixture.glb(testing.allocator, .{ .worn = if (by_clip) null else shape, .speaks = if (by_clip) shape else null });
+        defer testing.allocator.free(bytes);
+        var model = try gltf.parse(testing.allocator, bytes, null, null);
+        defer model.deinit();
+        var state = components.Animator{ .time = 0.5 };
+        state.setClip("Speak");
+        const recipe = if (by_clip) motion.recipeFor(&model, &state, null) else null;
+        const playing = if (recipe) |*plan| plan else null;
+        for ([_]usize{ std.math.maxInt(usize), morph.first_shapes }) |reach| {
+            var weights = try Weights.of(&model, playing, &.{}, &model.primitives[0], .{ .reach = reach });
+            defer weights.deinit();
+            if (shape >= reach) {
+                try testing.expectEqual(@as(usize, 0), weights.all.len);
+                continue;
+            }
+            for (weights.all, 0..) |weight, index| try testing.expectApproxEqAbs(@as(f32, if (index != shape) 0 else if (by_clip) 0.5 else 1), weight, 1e-6);
+        }
+    };
+}
+
+test "shapes that keep only the points they move give the vertices the whole ones give" {
+    const face_fixture = @import("../assets/face_fixture.zig");
+    const bytes = try face_fixture.glb(testing.allocator, .{ .shapes = 90, .skinned = false });
+    defer testing.allocator.free(bytes);
+    var model = try gltf.parse(testing.allocator, bytes, null, null);
+    defer model.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const primitive = &model.primitives[0];
+    const sparse = &primitive.morph.?;
+    const count = primitive.mesh.vertices.len;
+    const whole = try arena.alloc(gltf.MorphTarget, sparse.targets.len);
+    const weights = try arena.alloc(f32, sparse.targets.len);
+    for (whole, sparse.targets, weights, 0..) |*full, *target, *weight, index| {
+        const positions = try arena.alloc([3]f32, count);
+        const normals = try arena.alloc([3]f32, count);
+        @memset(normals, @splat(0));
+        for (positions, 0..) |*move, vertex| move.* = target.moveOf(@intCast(vertex));
+        for (target.normals.?, 0..) |turn, entry| normals[target.vertexOf(entry)] = turn;
+        full.* = .{ .positions = positions, .normals = normals };
+        weight.* = 0.01 * @as(f32, @floatFromInt(index));
+    }
+    const expected = try arena.alloc(mesh.Vertex, count);
+    const actual = try arena.alloc(mesh.Vertex, count);
+    morph.apply(primitive.mesh.vertices, &.{ .targets = whole }, weights, expected);
+    morph.apply(primitive.mesh.vertices, sparse, weights, actual);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(expected), std.mem.sliceAsBytes(actual));
 }
 
 test "morph targets by name: a file that names no targets ignores every name" {
@@ -197,7 +330,9 @@ test "morph targets by name: a file that names no targets ignores every name" {
     unnamed.morph.?.target_names = &.{};
     var grow = components.Morph{};
     grow.setNamed("Grow=1");
-    try testing.expect(!morph.anyWeight(morph.weightsFor(&model, null, &unnamed, &grow)));
+    var none = try wornWith(&model, null, &unnamed, &grow);
+    defer none.deinit();
+    try testing.expectEqual(@as(usize, 0), none.all.len);
 }
 
 test "an animation layer takes a face's weights its way, or adds its movement, and leaves one its bones miss" {
@@ -211,16 +346,24 @@ test "an animation layer takes a face's weights its way, or adds its movement, a
     // Grow at 0.75 over Grow at 0.25, at half weight: between the two.
     var over = layers.Playing{ .weight = 0.5 };
     over.recipe.add(.{ .clip = 0, .time = 0.75, .weight = 1 });
-    try testing.expectApproxEqAbs(@as(f32, 0.5), morph.weightsUnder(&model, &base, &.{over}, primitive, null)[0], 1e-6);
+    var between = try Weights.of(&model, &base, &.{over}, primitive, .{});
+    defer between.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.5), between.all[0], 1e-6);
 
     // Added: how far Grow has come since its first frame (0.75), by half.
     var added = over;
     added.additive = 1;
-    try testing.expectApproxEqAbs(@as(f32, 0.625), morph.weightsUnder(&model, &base, &.{added}, primitive, null)[0], 1e-6);
+    var further = try Weights.of(&model, &base, &.{added}, primitive, .{});
+    defer further.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 0.625), further.all[0], 1e-6);
 
     // Bones that do not take in the face: as if there were no layer.
     var elsewhere = over;
     const list = "Nowhere";
     @memcpy(elsewhere.bones[0..list.len], list);
-    try testing.expectEqual(morph.weightsFor(&model, &base, primitive, null), morph.weightsUnder(&model, &base, &.{elsewhere}, primitive, null));
+    var alone = try wornWith(&model, &base, primitive, null);
+    defer alone.deinit();
+    var missed = try Weights.of(&model, &base, &.{elsewhere}, primitive, .{});
+    defer missed.deinit();
+    try testing.expectEqualSlices(f32, alone.all, missed.all);
 }

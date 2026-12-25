@@ -179,7 +179,7 @@ fn expectUndisturbed(movers: []const scenes.Mover, resolutions: []const Resoluti
 
 test "a picture asked for in between leaves a window's motion alone: shapes made anew, and a crowd" {
     // Drawn whole, and rebuilt from the frames before.
-    try expectUndisturbed(&.{ .morph, .wave, .cloth, .crowd }, &.{ .{ .upscaler = .spatial }, .{ .scale = 0.67 } });
+    try expectUndisturbed(&.{ .morph, .face, .wave, .cloth, .crowd }, &.{ .{ .upscaler = .spatial }, .{ .scale = 0.67 } });
 }
 
 test "a picture asked for in between leaves a window's motion alone: everything else that moves" {
@@ -187,7 +187,7 @@ test "a picture asked for in between leaves a window's motion alone: everything 
 }
 
 test "what a picture is measured from is let go when the window goes on" {
-    for ([_]scenes.Mover{ .morph, .wave, .cloth, .crowd }) |mover| {
+    for ([_]scenes.Mover{ .morph, .face, .wave, .cloth, .crowd }) |mover| {
         var scene = try scenes.Scene.init(mover, .{ .motion_blur = 1 });
         defer scene.deinit();
         var window = try Window.open(&scene, scenes.width, scenes.height);

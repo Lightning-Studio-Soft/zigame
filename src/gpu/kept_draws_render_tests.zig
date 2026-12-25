@@ -28,6 +28,8 @@ const fixtures = @import("../assets/fixtures.zig");
 const toon_fixtures = @import("../assets/toon_fixtures.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const limb_ik = @import("../animation/limb_ik.zig");
+const shown_shapes = @import("../animation/shown_shapes.zig");
+const face_fixture = @import("../assets/face_fixture.zig");
 const dense_models = @import("../harness/dense_models.zig");
 const moved_panes = @import("moved_panes.zig");
 
@@ -386,6 +388,10 @@ pub fn writeFiles(pair: *Pair) !void {
         defer allocator.free(bytes);
         try pair.write(file[0], bytes);
     }
+    // Shapes past the 64th, enough to move for the card to do it.
+    const face = try face_fixture.glb(allocator, .{ .skinned = false });
+    defer allocator.free(face);
+    try pair.write("assets/face.glb", face);
     const looks = try material_fixture.glb(allocator, .{
         .materials = "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0.2,0.1,1]}},{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.1,0.3,1,1]}}",
         .head = "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Day\"},{\"name\":\"Night\"}]}},",
@@ -419,6 +425,7 @@ pub const Stage = struct {
     statue: Entity,
     walker: Entity,
     quad: Entity,
+    face: Entity,
     looks: Entity,
     stepped: Entity,
     wall: Entity,
@@ -466,6 +473,7 @@ pub const Stage = struct {
         stage.statue = try pair.mesh("assets/statue.glb", "", Transform.ident.withScale(0.8).translate(.{ -2, 0, 7, 0 }));
         stage.walker = try pair.mesh("assets/walker.glb", "", Transform.ident.translate(.{ 0, 0, 8, 0 }));
         stage.quad = try pair.mesh("assets/morph.glb", "", Transform.ident.translate(.{ 3, 0, 7, 0 }));
+        stage.face = try pair.mesh("assets/face.glb", "", Transform.ident.translate(.{ 1.2, 0.2, 9, 0 }));
         stage.looks = try pair.mesh("assets/looks.glb", "", Transform.ident.translate(.{ 4.5, 1, 7, 0 }));
         stage.stepped = try pair.mesh("sphere", "white", Transform.ident.translate(.{ -4, 0.7, 7, 0 }));
         var steps = components.Lod{ .distance1 = 12, .cull_distance = 30 };
@@ -956,6 +964,37 @@ const look_changes = [_]Change{
     .{ .name = "and out again", .make = struct {
         fn make(pair: *Pair, stage: *Stage) !void {
             pair.world.getComponentMut(stage.quad, components.Morph).?.weights = .{ 0, 0, 0, 0 };
+        }
+    }.make },
+    .{ .name = "a shape past the 64th worn", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            var worn = components.BlendShapes{};
+            try worn.set("Shape105", 1);
+            try worn.set("Shape020", 1);
+            try pair.world.setComponent(stage.face, components.BlendShapes, worn);
+        }
+    }.make },
+    .{ .name = "more of it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.getComponentMut(stage.face, components.BlendShapes).?.set("Shape105", 1.8);
+        }
+    }.make },
+    .{ .name = "one for the picture alone", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            var shown = shown_shapes.ShownShapes{};
+            try shown.worn.set("Shape098", 1.5);
+            try pair.world.setComponent(stage.face, shown_shapes.ShownShapes, shown);
+        }
+    }.make },
+    .{ .name = "less of that one", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.getComponentMut(stage.face, shown_shapes.ShownShapes).?.worn.set("Shape098", 0.5);
+        }
+    }.make },
+    .{ .name = "none of either", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.face, shown_shapes.ShownShapes);
+            pair.world.removeComponent(stage.face, components.BlendShapes);
         }
     }.make },
     .{ .name = "more toon looks than the style buffer had room for", .make = struct {

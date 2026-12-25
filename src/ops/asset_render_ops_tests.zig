@@ -390,7 +390,7 @@ test "render_asset: a clip by its name says how long it is and which moments its
     var document: std.Io.Writer.Allocating = .init(allocator);
     defer document.deinit();
     var json: std.json.Stringify = .{ .writer = &document.writer };
-    try asset_render_ops.writeJson(&json, &walk);
+    try asset_render_ops.writeJson(&json, &walk, .every);
     try expectContains(document.written(), "\"clip\":{\"name\":\"Walk\",\"seconds\":1,\"times\":[0,0.25,0.5,0.75,1]}");
     // The numbers stay the ones of the model at rest.
     var plain = try render(&fixture, .{ .file = "assets/hero.glb", .views = &.{"none"} });

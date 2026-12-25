@@ -328,7 +328,7 @@ pub fn paintedMorphGlb(allocator: Allocator) ![]u8 {
 /// lifting the top edge by `0.1 * (i + 1)` metres and named `Lift<i + 1>`
 /// (`extras.targetNames`): what an anime face with dozens of blend shapes
 /// looks like to the loader ("more morph targets than 8").
-/// `count` up to 99. Caller frees.
+/// Caller frees.
 pub fn manyMorphGlb(allocator: Allocator, count: usize) ![]u8 {
     var builder = Builder{ .allocator = allocator };
     defer builder.deinit();

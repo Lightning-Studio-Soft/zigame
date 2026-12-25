@@ -779,6 +779,7 @@ test {
     _ = @import("procgen/terrain_window.zig");
     _ = @import("procgen/window_ground.zig");
     _ = @import("project/pose_check.zig");
+    _ = @import("project/shape_check.zig");
     _ = @import("project/procgen_check.zig");
     _ = @import("project/ragdoll_check.zig");
     _ = @import("project/screen_files.zig");
@@ -797,6 +798,7 @@ test {
     _ = @import("scene/mesh/mesh.zig");
     _ = @import("scripting/ui_bindings.zig");
     _ = @import("scripting/quest_bindings.zig");
+    _ = @import("scripting/shape_bindings.zig");
     _ = @import("scripting/story_bindings.zig");
     _ = @import("scripting/talk_bindings.zig");
     _ = @import("terrain/height_map.zig");

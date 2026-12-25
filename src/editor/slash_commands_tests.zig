@@ -404,6 +404,17 @@ test "/pose_bones takes an entity, a JSON word of bones, and its switches" {
     );
 }
 
+test "/blend_shapes takes an entity, a JSON word of shapes, and its switches" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEqualStrings("blend_shapes {\"entity\":3}", try built(arena, "/blend_shapes 3"));
+    try expectEqualStrings(
+        "blend_shapes {\"entity\":3,\"shapes\":{\"Smile\":0.5,\"Blink\":null},\"only\":true,\"replace\":false,\"filter\":\"brow\",\"detail\":true}",
+        try built(arena, "/blend_shapes Cube {\"Smile\":0.5,\"Blink\":null} --only --instead off --filter brow --detail"),
+    );
+}
+
 test "/render_asset takes the clip it is to play by its name" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

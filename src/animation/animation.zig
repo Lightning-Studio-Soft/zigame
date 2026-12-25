@@ -60,6 +60,8 @@ pub const clip_file = @import("clip_file.zig");
 pub const kept_clips = @import("kept_clips.zig");
 /// Bones turned by hand (`PosedBones`), over what the clips play.
 pub const bone_turns = @import("bone_turns.zig");
+/// Shapes worn for this machine's picture alone, over what the game wears.
+pub const shown_shapes = @import("shown_shapes.zig");
 pub const rest_frame = @import("rest_frame.zig");
 /// Where each limb goes this tick, whether it holds or steps, what it measured.
 pub const limb_ik_tick = @import("limb_ik_tick.zig");
@@ -103,6 +105,7 @@ test {
     _ = @import("clip_file.zig");
     _ = @import("kept_clips.zig");
     _ = @import("bone_turns.zig");
+    _ = @import("shown_shapes.zig");
     _ = @import("figure_fixture.zig");
     _ = @import("bone_pairs.zig");
     _ = @import("retarget.zig");

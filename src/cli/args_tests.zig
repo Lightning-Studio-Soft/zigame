@@ -1842,6 +1842,18 @@ test "scene bones parses the entity, its bones, and what they are to do" {
     }
 }
 
+test "scene shapes parses the entity, its shapes, and what they are to do" {
+    const plain = try parse(&.{ "scene", "demo", "shapes", "4" });
+    try expectEqual(args.SceneAction.shapes, plain.scene_action.?);
+    try expect(plain.rest().len == 1 and !plain.only and plain.instead == null and plain.filter == null and !plain.detail);
+    const whole = try parse(&.{ "scene", "demo", "shapes", "4", "{\"Smile\":0.5}", "--only", "--instead", "on", "--filter", "brow", "--detail", "--json" });
+    try expectEqualStrings("{\"Smile\":0.5}", whole.rest()[1]);
+    try expect(whole.only and whole.instead.? and whole.detail and whole.json);
+    try expectEqualStrings("brow", whole.filter.?);
+    try expectError(error.InvalidOptionValue, parse(&.{ "scene", "demo", "shapes", "4", "--instead", "maybe" }));
+    try expectError(error.MissingArgument, parse(&.{ "scene", "demo", "shapes" }));
+}
+
 test "a line nobody can read is answered with what is wrong, how its command is written, and no more" {
     const Typed = struct { words: []const []const u8, says: []const []const u8, never: []const u8 };
     for ([_]Typed{

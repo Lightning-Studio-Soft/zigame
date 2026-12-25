@@ -162,6 +162,8 @@ pub const plain = [_]Mined{
     .{ .ask = "which body part did the bullet hit", .hits = &.{ "zigame.physics.raycast", "zigame.ragdoll.push", "Ragdoll" } },
     .{ .ask = "turn a bone by hand over the animation", .hits = &.{ "PosedBones", "zigame.animation.turn_bone", "pose_bones" } },
     .{ .ask = "save the pose a character stands in", .hits = &.{"pose_bones"} },
+    .{ .ask = "set the blend shapes of a face from a script", .hits = &.{ "BlendShapes", "zigame.animation.set_shapes", "zigame.animation.set_shape" } },
+    .{ .ask = "list the morph targets a model has", .hits = &.{ "blend_shapes", "BlendShapes", "zigame.animation.shapes" } },
     .{ .ask = "point the tail at something", .hits = &.{ "LimbIk", "zigame.animation.reach" } },
     .{ .ask = "use the walk of another model on my character", .hits = &.{"borrow_clips"} },
     .{ .ask = "retarget an animation to a character with other proportions", .hits = &.{"borrow_clips"} },

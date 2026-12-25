@@ -417,14 +417,15 @@ test "wear: two things alike but for what is painted on their masks wear each it
 
 /// A floor of 2 x 2 m in the slab's place whose vertices are painted: snow on
 /// its left ones and none on its right ones. Its maps repeat twice over it, and
-/// it has a morph target that moves nothing.
+/// it has a morph target that moves it by less than its place can hold: a copy
+/// is made for it, and stands where the mesh does.
 fn paintedFloor(slab: *Slab) !void {
     const half = metres / 2.0;
     const positions = [_]f32{ -half, 0, -half, half, 0, -half, half, 0, half, -half, 0, half };
     const normals = [_]f32{ 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0 };
     const colors = [_]f32{ 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };
     const layout = [_]f32{ 0, 0, 2, 0, 2, 2, 0, 2 };
-    const still: [12]f32 = @splat(0);
+    const still = [_]f32{ 1e-12, 0, 0, 1e-12, 0, 0, 1e-12, 0, 0, 1e-12, 0, 0 };
     var bin: std.ArrayList(u8) = .empty;
     defer bin.deinit(allocator);
     for ([_][]const f32{ &positions, &normals, &colors, &layout, &still }) |values| for (values) |value| {
