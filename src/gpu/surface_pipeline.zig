@@ -188,6 +188,10 @@ pub const SurfacePipelines = struct {
     /// How many there may be, and whether one past them was said.
     most: u32 = max_pipelines,
     warned: bool = false,
+    /// A frame waits for one that nobody foresaw. Where each takes seconds, its
+    /// mesh would be flat and clean for as long. Not a frame that is measured,
+    /// which the seconds would be charged to.
+    waits: bool = false,
     /// Whoever draws such surfaces, for `groups`.
     allocator: ?std.mem.Allocator = null,
     /// Group 3 for each mask and mesh with colours seen since `groups_of`.
@@ -290,6 +294,20 @@ pub const SurfacePipelines = struct {
 
     /// Every pipeline and bind group `draws` need, before a pass records them.
     pub fn prepare(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hdr: bool) void {
+        const builder = &owner.builder;
+        builder.insists = owner.surfaced.waits;
+        defer builder.insists = false;
+        {
+            const gathers = builder.gathers;
+            defer builder.gathers = gathers;
+            builder.gathers = true;
+            order(owner, draws, hdr);
+        }
+        // All that was put off is ordered by now, so each is waited for.
+        if (builder.owes()) order(owner, draws, hdr);
+    }
+
+    fn order(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hdr: bool) void {
         const self = &owner.surfaced;
         for (draws) |draw| {
             // A ground of several materials has a shader of its own.
@@ -313,6 +331,13 @@ pub const SurfacePipelines = struct {
         self.ensurePipeline(owner, .{ .variant = variant, .parts = parts });
         var twin = variant;
         twin.holes = true;
+        if (!owner.sparing) return self.ensurePipeline(owner, .{ .variant = twin, .parts = parts });
+        // Where each takes seconds nothing waits for the twin of what does not
+        // fade yet, and a picture that is no window's goes without it.
+        if (variant.holes or !owner.builder.beside) return;
+        const later = owner.builder.later;
+        defer owner.builder.later = later;
+        owner.builder.later = true;
         self.ensurePipeline(owner, .{ .variant = twin, .parts = parts });
     }
 
@@ -322,6 +347,16 @@ pub const SurfacePipelines = struct {
         if (draw.surface.eql(.empty)) return null;
         const place = self.find(keyOf(owner, draw, hdr)) orelse return null;
         return if (self.pipelines[place].pipeline) |there| there else null;
+    }
+
+    /// Go on when the pipeline of `draw` is there, where nothing is that could
+    /// stand in for it. False: it has none.
+    pub fn require(owner: *ForwardPipeline, draw: forward.DrawCommand, hdr: bool) bool {
+        const self = &owner.surfaced;
+        if (draw.surface.eql(.empty)) return false;
+        const place = self.find(keyOf(owner, draw, hdr)) orelse return false;
+        owner.builder.require(&self.pipelines[place]);
+        return self.pipelines[place].pipeline != null;
     }
 
     /// Whether `draw` has one, though it may be in the making.

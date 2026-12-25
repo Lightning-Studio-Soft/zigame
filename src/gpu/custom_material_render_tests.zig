@@ -549,6 +549,10 @@ test "what the compiler says of a shader is logged with the file's line, its nam
 
 /// Fail unless `source` compiles for both kinds of mesh, saying what the compiler does.
 fn expectCompiles(renderer: *world_renderer.WorldRenderer, device: *headless.HeadlessDevice, name: []const u8, source: []const u8) !void {
+    // And for both kinds of picture, on every card.
+    const sparing = renderer.pipeline.sparing;
+    renderer.pipeline.sparing = false;
+    defer renderer.pipeline.sparing = sparing;
     for ([_]bool{ false, true }) |skinned| {
         var build = try renderer.pipeline.buildCustomPipelines(allocator, source, skinned, device.instance);
         defer build.deinit();

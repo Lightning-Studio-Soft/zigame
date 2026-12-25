@@ -58,6 +58,7 @@ pub const format_steps = @import("targets/format_steps.zig");
 pub const json_rewrite = @import("targets/json_rewrite.zig");
 pub const cue = @import("targets/cue.zig");
 pub const script_words = @import("targets/script_words.zig");
+pub const named_looks = @import("targets/named_looks.zig");
 pub const shader = @import("targets/shader.zig");
 pub const ui_data = @import("targets/ui_data.zig");
 pub const ui_font = @import("targets/ui_font.zig");
@@ -122,6 +123,7 @@ pub const all = [_]*const fuzz.Target{
     &json_rewrite.target,
     &cue.target,
     &script_words.target,
+    &named_looks.target,
     &shader.target,
     &ui_data.target,
     &ui_font.target,

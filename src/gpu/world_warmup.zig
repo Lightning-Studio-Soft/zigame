@@ -1,7 +1,9 @@
 //! **What a scene is drawn through, made before it is seen** (docs/RENDERING.md
 //! → "Spikes"): the pipelines of surfaces with depth, detail or wear, of lit
 //! decals, and of what a decal or a reflection has to know of a surface, for all
-//! a world holds, shown or not, and for the prefabs it names.
+//! a world holds, shown or not, and for the prefabs it names. Where the driver
+//! takes seconds for one lit pipeline (`lit_ahead.zig`), the plain ones too: what
+//! the scene shows is waited for, the rest is made behind the frames.
 //!
 //! A frame asks for the same ones as it draws, so one that is missed here comes
 //! a moment late and never wrong: what a script makes, and what a model wears
@@ -12,7 +14,9 @@ const std = @import("std");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
+const custom_ahead = @import("custom_ahead.zig");
 const forward = @import("forward_pipeline.zig");
+const lit_ahead = @import("lit_ahead.zig");
 const post_pipeline = @import("post_pipeline.zig");
 const decal_pipeline = @import("decal_pipeline.zig");
 const surface_pass = @import("post_reflection_surface.zig");
@@ -53,6 +57,9 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
 
     const builder = &self.pipeline.builder;
     builder.begin(self.allocator, true);
+    // All of it is asked for before any of it is waited for.
+    builder.gathers = true;
+    defer builder.gathers = false;
     // What is asked for ahead no frame went without.
     const lacked = builder.lacked;
     defer builder.lacked = lacked;
@@ -69,12 +76,18 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     var walk = Walk{ .renderer = self, .prefabs = prefabs, .arena = self.frame_arena.allocator(), .pictures = .of(world, settings) };
     // With no memory left the frames ask.
     walk.gather(world) catch {};
+    // What another scene might have been drawn with next is not this one's.
+    if (!seen) self.pipeline.ahead.expected = .empty;
     walk.go();
     self.warmKept(walk.counted.draws, walk.counted.triangles, walk.pictures.moving);
     self.warmShadowMaps();
-    if (!wait or seen) return;
+    if (!wait or seen) {
+        self.pipeline.ahead.expected.setUnion(walk.shown);
+        return;
+    }
     if (walk.plain.items.len > 0) self.pipeline.ensureLitTogether(walk.plain.items);
-    builder.finish();
+    walk.makeShown();
+    if (self.pipeline.sparing) builder.finishNeeded() else builder.finish();
 }
 
 /// What the things of a scene are drawn into.
@@ -82,6 +95,8 @@ const Pictures = struct {
     /// `[hdr]`: a camera with post-processing has the one kind, one without the
     /// other.
     cameras: [2]bool = @splat(false),
+    /// Of which kind the active one is.
+    hdr: bool,
     /// `[velocity]`: whether one asks where everything was in the frame before,
     /// as a camera's may and a probe's never does.
     moving: [2]bool,
@@ -93,8 +108,9 @@ const Pictures = struct {
 
     fn of(world: *const World, settings: rendering_settings.Settings) Pictures {
         const probes = world.entitiesWith(components.ReflectionProbe).len > 0;
-        var out = Pictures{ .probes = probes, .moving = .{ probes, false } };
-        out.add(world_camera.activePostParamsWithSettings(world, 0, settings));
+        const active = world_camera.activePostParamsWithSettings(world, 0, settings);
+        var out = Pictures{ .probes = probes, .moving = .{ probes, false }, .hdr = active != null };
+        out.add(active);
         // And every other camera, which may be the active one later.
         for (world.entitiesWith(components.CameraComponent)) |entity| out.add(world_camera.postParamsOf(world, entity, 0, settings));
         // A shot that blurs what is not in focus does that to a game without any
@@ -112,6 +128,11 @@ const Pictures = struct {
 
     fn has(self: *const Pictures, hdr: bool) bool {
         return self.cameras[@intFromBool(hdr)] or (self.probes and !hdr);
+    }
+
+    /// Whether the scene's first frame draws one of that kind.
+    fn begins(self: *const Pictures, hdr: bool) bool {
+        return hdr == self.hdr or (self.probes and !hdr);
     }
 };
 
@@ -133,6 +154,13 @@ const Walk = struct {
     /// (`ForwardPipeline.warmUp`), each once: one that has to wait for its own
     /// pipeline is drawn as those are.
     plain: std.ArrayList(forward.LitVariant) = .empty,
+    /// The scene itself is gone over, not a prefab it names.
+    own: bool = true,
+    /// What the scene shows is drawn through, where no start-up makes them all
+    /// (`ForwardPipeline.sparing`).
+    shown: lit_ahead.Set = .empty,
+    /// And the shaders of the game's own that it shows.
+    shaders: std.ArrayList(custom_ahead.Ask) = .empty,
     /// How many draws its meshes are, and of how many triangles.
     counted: struct { draws: usize = 0, triangles: u64 = 0 } = .{},
 
@@ -165,8 +193,14 @@ const Walk = struct {
 
     fn go(self: *Walk) void {
         for (self.worlds.items) |world| self.lookAtDecals(world);
-        for (self.worlds.items) |world| self.askForMeshes(world);
-        for (self.worlds.items) |world| self.askForDecals(world);
+        for (self.worlds.items, 0..) |world, index| {
+            self.own = index == 0;
+            self.askForMeshes(world);
+        }
+        for (self.worlds.items, 0..) |world, index| {
+            self.own = index == 0;
+            self.askForDecals(world);
+        }
     }
 
     fn lookAtDecals(self: *Walk, world: *const World) void {
@@ -199,6 +233,8 @@ const Walk = struct {
     }
 
     fn askForDecal(self: *Walk, variant: decal_pipeline.Variant) void {
+        self.needs(self.own and self.pictures.begins(variant.hdr));
+        defer self.needs(true);
         _ = self.renderer.decal_pipeline.ask(&self.renderer.pipeline.builder, variant);
     }
 
@@ -209,7 +245,8 @@ const Walk = struct {
         renderer.surfaces.begin(world);
         for (world.entitiesWith(components.MeshRenderer)) |entity| {
             const mesh = world.getComponent(entity, components.MeshRenderer).?;
-            const thing = Thing.of(self, world, entity, mesh.getMaterial(), !mesh.receive_decals);
+            var thing = Thing.of(self, world, entity, mesh.getMaterial(), !mesh.receive_decals);
+            thing.is_shown = mesh.visible;
             self.askForMesh(&thing, mesh, mesh.getMesh());
             const lod = world.getComponent(entity, components.Lod) orelse continue;
             // Drawn in its place and not beside it.
@@ -241,11 +278,12 @@ const Walk = struct {
             if (renderer.meshBuffer(primitive)) |buffer| self.count(buffer) else |_| {}
             var material = thing.own(self);
             thing.stylize(self, &material, false);
-            return self.ask(thing, &material, .{});
+            self.expectShader(thing, false);
+            return self.ask(thing, &material, .{ .styled = thing.isStyled() });
         }
         if (!asset_path.isAssetRef(name)) return;
         const ref = asset_path.parseRef(name);
-        const asset = renderer.assets.mesh(ref.path) orelse return;
+        const asset = renderer.assets.mesh(ref.path) orelse return self.expectModel(thing);
         const variant: ?u32 = if (mesh.variant_len > 0) asset.model.findVariant(mesh.getVariant()) else null;
         for (asset.model.primitives, asset.buffers) |*primitive, *buffer| {
             if (ref.fragment) |fragment| if (!std.mem.eql(u8, primitive.name, fragment)) continue;
@@ -253,7 +291,8 @@ const Walk = struct {
             const skinned = thing.animated and primitive.skin != null and buffer.skin_vertex_buffer != null;
             var material = renderer.modelMaterial(asset, primitive.wear(variant), thing.choice, thing.overrides);
             thing.stylize(self, &material, skinned);
-            self.ask(thing, &material, .{ .skinned = skinned, .uv1 = buffer.uv_pair_buffer != null and material.readsSecondUv() });
+            self.expectShader(thing, skinned);
+            self.ask(thing, &material, .{ .styled = thing.isStyled(), .skinned = skinned, .uv1 = buffer.uv_pair_buffer != null and material.readsSecondUv() });
         }
     }
 
@@ -263,7 +302,7 @@ const Walk = struct {
     }
 
     /// Have made what a mesh in `material` is drawn through, in every picture.
-    fn ask(self: *Walk, thing: *const Thing, material: *const world_materials.ResolvedMaterial, mesh: struct { skinned: bool = false, uv1: bool = false, ground: bool = false }) void {
+    fn ask(self: *Walk, thing: *const Thing, material: *const world_materials.ResolvedMaterial, mesh: struct { styled: bool = false, skinned: bool = false, uv1: bool = false, ground: bool = false }) void {
         const owner = &self.renderer.pipeline;
         const translucent = material.isTranslucent();
         const parts = material.surface.parts();
@@ -282,9 +321,17 @@ const Walk = struct {
             variant.occlusion_map = false;
         } else for ([_]bool{ false, true }) |hdr| if (self.pictures.has(hdr)) {
             variant.hdr = hdr;
-            if (variant.uv1 or variant.occlusion_map) self.askForPlain(variant);
-            if (!parts.eql(.empty)) surface_pipeline.SurfacePipelines.ask(owner, variant, parts);
+            if (owner.sparing) {
+                variant.toon = mesh.styled;
+                if (!mesh.ground) self.expect(thing, material, variant);
+                variant.toon = false;
+            } else if (variant.uv1 or variant.occlusion_map) self.askForPlain(variant);
+            if (parts.eql(.empty)) continue;
+            self.needs(self.own and thing.is_shown and self.pictures.begins(hdr));
+            surface_pipeline.SurfacePipelines.ask(owner, variant, parts);
         };
+        self.needs(self.own and thing.is_shown);
+        defer self.needs(true);
         const glass = material.layers.numbers.worn().contains(.transmission);
         // As `world_decals.hasToBeKnown` has it.
         const marked = !translucent and !glass and (!thing.shaded or thing.refuses) and switch (self.asked) {
@@ -300,6 +347,70 @@ const Walk = struct {
         if (self.pictures.mirrors <= 0 or !smooth or glass or thing.shaded or material.params.unlit) return;
         if (self.renderer.reflections == null) self.renderer.reflections = .init(self.renderer.device, self.renderer.queue);
         _ = self.renderer.reflections.?.surfaces.ask(owner, .ofLit(variant), parts);
+    }
+
+    /// Whether the scene's first frame needs what is ordered from now on. Where
+    /// the driver is quick it waits for all of it.
+    fn needs(self: *Walk, needed: bool) void {
+        const owner = &self.renderer.pipeline;
+        owner.builder.later = owner.sparing and !needed;
+    }
+
+    /// Note the lit pipeline that a mesh in `material` is drawn through, as
+    /// `world_instances.madeDraw` has it: waited for when the first frame shows
+    /// it, and made behind the frames when it may come later, as its twin may.
+    fn expect(self: *Walk, thing: *const Thing, material: *const world_materials.ResolvedMaterial, variant: forward.LitVariant) void {
+        const owner = &self.renderer.pipeline;
+        // Whoever never warmed up asks as it draws, for others.
+        if (!owner.lit.plain_ready or !material.layers.numbers.worn().eql(.empty)) return;
+        const stands_in = !material.surface.parts().eql(.empty);
+        var one = variant;
+        if (self.own and thing.is_shown and !stands_in and self.pictures.begins(one.hdr)) self.shown.set(lit_ahead.placeOf(one));
+        lit_ahead.expect(owner, one);
+        one.holes = true;
+        lit_ahead.expect(owner, one);
+    }
+
+    /// The same for a model that is still loading: what the scene says of it.
+    /// Its own file may say more, which the frame that first shows it waits for.
+    fn expectModel(self: *Walk, thing: *const Thing) void {
+        const owner = &self.renderer.pipeline;
+        self.expectShader(thing, thing.animated);
+        if (!owner.sparing or thing.shaded) return;
+        var material = thing.own(self);
+        thing.stylize(self, &material, thing.animated);
+        const translucent = material.isTranslucent();
+        for ([_]bool{ false, true }) |hdr| if (self.pictures.has(hdr)) self.expect(thing, &material, .{
+            .toon = thing.isStyled(),
+            .holes = translucent or material.params.alpha_cutoff > 0,
+            .skinned = thing.animated,
+            .hdr = hdr,
+            .translucent = translucent,
+            .double_sided = material.double_sided,
+            .weather = if (translucent) .none else owner.weathered,
+        });
+    }
+
+    /// Note the shader of its own that a mesh is drawn through, when the first
+    /// frame shows it. One that comes later is made as it comes.
+    fn expectShader(self: *Walk, thing: *const Thing, skinned: bool) void {
+        if (!thing.shaded or !self.own or !thing.is_shown or !self.renderer.pipeline.sparing) return;
+        const path = thing.overrides.?.getShader();
+        for (self.shaders.items) |known| if (known.skinned == skinned and std.mem.eql(u8, known.path, path)) return;
+        // The material's place may be another's by the time it is read.
+        const kept = self.arena.dupe(u8, path) catch return;
+        self.shaders.append(self.arena, .{ .path = kept, .skinned = skinned }) catch return;
+    }
+
+    /// Have what the first frame shows there, all of it together.
+    fn makeShown(self: *Walk) void {
+        if (comptime !lit_ahead.possible) return;
+        const renderer = self.renderer;
+        const kinds = [2]bool{ self.pictures.begins(false), self.pictures.begins(true) };
+        // With no memory for them the frame makes them.
+        const makings: []custom_ahead.Making = custom_ahead.begin(renderer, self.arena, self.shaders.items, kinds) catch &.{};
+        lit_ahead.makeWith(&renderer.pipeline, &self.shown, makings);
+        custom_ahead.end(renderer, makings);
     }
 
     /// Note the plain pipeline of such a mesh and its twin, for when it starts
@@ -334,6 +445,7 @@ const Thing = struct {
     /// It takes no decals.
     refuses: bool,
     animated: bool,
+    is_shown: bool = true,
 
     /// And sets what the entity wears (`WorldRenderer.surface_wear`).
     fn of(walk: *Walk, world: *const World, entity: Entity, material: []const u8, refuses: bool) Thing {
@@ -359,6 +471,10 @@ const Thing = struct {
     /// compiled for this.
     fn stylize(self: *const Thing, walk: *Walk, material: *world_materials.ResolvedMaterial, skinned: bool) void {
         if (!self.shaded) walk.renderer.stylizeMaterial(material, self.overrides, self.face, math.identity(), null, skinned);
+    }
+
+    fn isStyled(self: *const Thing) bool {
+        return !self.shaded and world_materials.isStyled(self.overrides, self.face);
     }
 
     /// `ResolvedMaterial.occlusion_map`, which goes by the pictures: here one

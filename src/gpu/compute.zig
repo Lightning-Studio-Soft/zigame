@@ -322,7 +322,7 @@ pub const ErrorScope = struct {
 
     /// Start counting validation errors on `device`.
     pub fn push(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance) ErrorScope {
-        wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
+        pipeline_share.pushScope(device, wgpu.WGPUErrorFilter_Validation);
         return .{ .device = device, .instance = instance };
     }
 
@@ -332,7 +332,7 @@ pub const ErrorScope = struct {
     /// the message is the whole value of a red shader test.
     pub fn pop(self: ErrorScope) usize {
         var reply: Reply = .{};
-        _ = wgpu.wgpuDevicePopErrorScope(self.device, .{
+        pipeline_share.popScope(self.device, .{
             .nextInChain = null,
             .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
             .callback = &struct {

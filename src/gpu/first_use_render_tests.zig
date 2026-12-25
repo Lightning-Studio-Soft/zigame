@@ -33,14 +33,14 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const Decal = components.Decal;
 const Material = components.MaterialComponent;
-const Shot = surface_render.Shot;
+pub const Shot = surface_render.Shot;
 const Slab = surface_render.Slab;
 const SurfaceWear = components.SurfaceWear;
 const Texel = surface_render.Texel;
 /// Small, since pictures are only told apart here: a software GPU draws many.
 const size = 160;
 
-const camera = world_renderer.EntityCamera.lookingAt(math.vec3(1.1, 1.5, 1.7), math.vec3(0, 0, 0));
+pub const camera = world_renderer.EntityCamera.lookingAt(math.vec3(1.1, 1.5, 1.7), math.vec3(0, 0, 0));
 const gray = Material{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9 };
 const away = math.vec3(60, 0, 60);
 
@@ -52,7 +52,7 @@ pub fn hold(builder: *pipeline_builder.Builder) !void {
 }
 
 /// A window over the slab's world: it loads as it draws, and is warmed up.
-const Window = struct {
+pub const Window = struct {
     slab: Slab,
     target: world_renderer.ColorTarget,
     registry: ComponentRegistry,
@@ -67,6 +67,13 @@ const Window = struct {
     settings: rendering_settings.Settings = .{},
 
     fn init(self: *Window) !void {
+        return self.initOn(false);
+    }
+
+    /// With `sparing`, as on a card whose driver takes seconds for one lit
+    /// pipeline (`lit_ahead_tests.zig`); else all of them are there at the start,
+    /// whatever card this is.
+    pub fn initOn(self: *Window, sparing: bool) !void {
         try self.slab.init();
         errdefer self.slab.deinit();
         try self.slab.paint("heights", heights);
@@ -85,10 +92,11 @@ const Window = struct {
         self.waits = true;
         self.settings = .{};
         self.slab.renderer.setAssetLoading(.background);
+        self.slab.renderer.pipeline.sparing = sparing;
         self.slab.renderer.warmUp();
     }
 
-    fn deinit(self: *Window) void {
+    pub fn deinit(self: *Window) void {
         self.target.deinit();
         self.prefabs.deinit();
         self.registry.deinit();
@@ -103,7 +111,7 @@ const Window = struct {
     }
 
     /// One frame, as the hosts draw it.
-    fn frame(self: *Window) !void {
+    pub fn frame(self: *Window) !void {
         const before = [2]u64{ pipeline_share.asked, pipeline_share.asked_compute };
         self.slab.renderer.warmScene(&self.slab.world, &self.prefabs, self.settings, self.waits);
         try self.slab.renderer.renderWithSettings(&self.slab.world, camera.camera(), &self.target, 0, self.settings);
@@ -112,7 +120,7 @@ const Window = struct {
     }
 
     /// Frames until every file is there, and one more.
-    fn settle(self: *Window) !void {
+    pub fn settle(self: *Window) !void {
         for (0..4000) |_| {
             try self.frame();
             if (self.slab.renderer.assets.pendingCount() == 0) return self.frame();
@@ -122,13 +130,13 @@ const Window = struct {
     }
 
     /// What the last frame shows.
-    fn shown(self: *Window) !Shot {
+    pub fn shown(self: *Window) !Shot {
         const shared = try headless.sharedDevice();
         return .{ .pixels = try headless.readback(allocator, shared.instance, shared.device, shared.queue, &self.target) };
     }
 
     /// The same world on a screenshot, by a renderer that draws nothing else.
-    fn still(self: *Window) !Shot {
+    pub fn still(self: *Window) !Shot {
         const shared = try headless.sharedDevice();
         var renderer = world_renderer.WorldRenderer.init(allocator, shared.device, shared.queue);
         defer renderer.deinit();
@@ -136,7 +144,7 @@ const Window = struct {
         return self.readBack(&renderer);
     }
 
-    fn readBack(self: *Window, renderer: *world_renderer.WorldRenderer) !Shot {
+    pub fn readBack(self: *Window, renderer: *world_renderer.WorldRenderer) !Shot {
         const shared = try headless.sharedDevice();
         return .{ .pixels = try headless.renderToPixels(allocator, renderer, shared.instance, &self.slab.world, camera.camera(), size, size, 0, null) };
     }
@@ -154,7 +162,7 @@ const Window = struct {
         return entity;
     }
 
-    fn cube(self: *Window, name: []const u8, place: math.Vec, look: Material) !Entity {
+    pub fn cube(self: *Window, name: []const u8, place: math.Vec, look: Material) !Entity {
         const entity = try self.slab.world.createNamedEntity(name);
         try self.slab.world.setComponent(entity, Transform, Transform.ident.withScale(0.4).translate(place));
         var mesh = components.MeshRenderer{};
@@ -176,7 +184,7 @@ fn heights(u: f32, v: f32) Texel {
     return @splat(0.5 + 0.5 * @sin(u * 5 * std.math.tau) * @sin(v * 5 * std.math.tau));
 }
 
-fn deep(base: Material) Material {
+pub fn deep(base: Material) Material {
     var look = base;
     look.depth = 0.1;
     look.setHeightTexture("assets/heights.png");

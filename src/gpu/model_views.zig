@@ -11,7 +11,9 @@
 //! - **The models are the game's**: its renderer lends what it has loaded for as long as
 //!   these are drawn, so what stands in the game as well is loaded once.
 //! - **No window waits for one**: it is drawn with what there is of its textures and its
-//!   pipelines, and again until it has all that it shows.
+//!   pipelines, and again until it has all that it shows. On Direct3D 12, where a driver
+//!   takes seconds for one pipeline, there may be none that it could be drawn with yet:
+//!   there the window waits for that one alone (`lit_ahead.zig`).
 const std = @import("std");
 const wgpu = @import("wgpu");
 const animation = @import("../animation/animation.zig");

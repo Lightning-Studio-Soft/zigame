@@ -590,11 +590,13 @@ test "init compiles only the pbr variants every frame needs; HDR and skinned wai
     // real-time check measured 50 -> 42 steps a second when the shader grew).
     // A scene without post-processing or a skinned mesh needs the four LDR
     // main variants; the four HDR ones, and the skinned pair, come with the
-    // first frame that draws through them.
+    // first frame that draws through them. On Direct3D 12 those four wait too
+    // (`lit_ahead.zig`).
     const gpu = try GpuTestDevice.shared();
     var pipeline = ForwardPipeline.init(gpu.device, gpu.queue, world_renderer.target_format, post_pipeline.hdr_format, 64, 64, .{});
     defer pipeline.deinit();
-    try std.testing.expectEqual(@as(u32, 4), pipeline.lit.built);
+    try std.testing.expectEqual(@as(u32, if (pipeline.sparing) 0 else 4), pipeline.lit.built);
+    pipeline.ensureLitSet(true, false);
     pipeline.ensureLitSet(true, true);
     try std.testing.expectEqual(@as(u32, 8), pipeline.lit.built);
     pipeline.ensureLit(.{ .toon = true, .skinned = true });

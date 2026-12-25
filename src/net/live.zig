@@ -45,6 +45,13 @@ const NetSession = session_mod.NetSession;
 const Driver = driver_mod.Driver;
 pub const Model = driver_mod.Model;
 
+/// How often a side whose frame waits for seconds says that it is there
+/// (`Live.stillHere`): it sends nothing else, and one of these may be lost.
+pub const still_here_ms: u64 = 250;
+/// For how long it says so at the most. A driver that is not done by then may
+/// never be, and the others wait for nobody for ever.
+pub const still_here_most_ms: u64 = 60_000;
+
 /// Ticks one display frame may run at most, so a stall on the host's side
 /// does not become a burst afterwards.
 pub const max_ticks_per_frame: u32 = 4;
@@ -153,6 +160,10 @@ pub const Live = struct {
     edit_revision: u32 = 0,
     /// Real milliseconds since creation (`advance` accumulates them).
     now_ms: f64 = 0,
+    /// When `stillHere` last said so, by its caller's clock.
+    still_here_at: ?u64 = null,
+    /// When it first did since the last `advance`, by the same clock.
+    halted_at: ?u64 = null,
     /// Fixed steps owed to real time, in ticks.
     ticks_owed: f64 = 0,
     /// The match has started and the driver is running.
@@ -464,6 +475,20 @@ pub const Live = struct {
         return 1 + @as(u64, @intFromFloat(@max(self.now_ms, 0)));
     }
 
+    /// **A frame of this side waits for seconds** (a graphics driver that is
+    /// slow, docs/RENDERING.md -> "Spikes"), and whoever waits calls this again
+    /// and again: the others hear every `still_here_ms` that it is there, or
+    /// they would drop it for its silence. The match itself stands still, its
+    /// clock too, so `real_ms` is one that goes on.
+    pub fn stillHere(self: *Live, real_ms: u64) void {
+        const halted_at = self.halted_at orelse real_ms;
+        self.halted_at = halted_at;
+        if (real_ms -| halted_at >= still_here_most_ms) return;
+        if (self.still_here_at) |last| if (real_ms -| last < still_here_ms) return;
+        self.still_here_at = real_ms;
+        self.net.stillHere();
+    }
+
     /// **One display frame** (`Session.advance` calls it when a live session
     /// is on): pump the wire, settle the handshake, then run the ticks real
     /// time owes through the driver. Answers the ticks run.
@@ -477,6 +502,7 @@ pub const Live = struct {
             return 0;
         }
         self.run_ended = false;
+        self.halted_at = null;
         self.advancing = true;
         defer self.advancing = false;
         self.now_ms += real_seconds * 1000;

@@ -358,6 +358,8 @@ test "wet ground: a host that warms up compiles nothing on the first wet frame, 
     var raining = after(1, 0);
     raining.now_fall = .{ 1, 0, 0, 0 };
     try stage.world.setComponent(stage.sky, Weather, raining);
+    // With all of them made at the start, whatever card this is.
+    stage.renderer.pipeline.sparing = false;
     stage.renderer.warmUpFor(&stage.world, stage.settings);
     const lit = &stage.renderer.pipeline.lit;
     const built = lit.built;
@@ -376,6 +378,7 @@ test "wet ground: a host that warms up compiles nothing on the first wet frame, 
     // is more are the few every renderer begins with.
     var plain = world_renderer.WorldRenderer.init(allocator, stage.device.device, stage.device.queue);
     defer plain.deinit();
+    plain.pipeline.sparing = false;
     plain.warmUp();
     try expect(built <= plain.pipeline.lit.built + 4);
 

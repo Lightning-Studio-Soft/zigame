@@ -104,6 +104,7 @@ const world_effects = @import("world_effects.zig");
 const sprite_pipeline_mod = @import("sprite_pipeline.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const lit_ahead = @import("lit_ahead.zig");
 const passes = @import("passes.zig");
 const picture_work = @import("../harness/picture_work.zig");
 const post_effects_mod = @import("post_effects.zig");
@@ -1324,8 +1325,11 @@ pub const WorldRenderer = struct {
             // picture that is timed in its place; one that is read back loads
             // nothing beside it, and waits for this too.
             self.pipeline.builder.begin(self.allocator, self.assets.loading == .background or (self.work.clock != null and !self.readback));
+            lit_ahead.begin(&self.pipeline);
+            self.pipeline.surfaced.waits = self.pipeline.sparing and !self.measured;
             try self.captureProbes(world, time, settings);
         }
+        defer if (!self.capturing) lit_ahead.end(&self.pipeline, self.assets.loading == .background and !self.measured and !self.readback, self.assets.root);
         // The scene and its effects are drawn at `size.width` by `height`, the
         // rest at the target's own size (docs/RENDERING.md → "Render scale").
         const size: FrameSize = if (self.capturing) .native(target.width, target.height) else .of(settings.resolution, target.width, target.height);
@@ -1386,6 +1390,7 @@ pub const WorldRenderer = struct {
         // A picture rebuilt over time moves it too, and needs no TAA.
         var early_post = activePostParamsWithSettings(world, time, settings);
         if (alone and early_post != null) early_post.?.taa = false;
+        self.pipeline.picture_hdr = early_post != null and !self.capturing;
         const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
         const jitter: [2]f32 = if (rebuilds) temporal_upscaler_mod.TemporalUpscaler.jitter(age, size) else if (jitters) taa_jitter.offset(self.view_frame) else .{ 0, 0 };

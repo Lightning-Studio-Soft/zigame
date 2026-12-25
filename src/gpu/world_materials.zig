@@ -192,7 +192,7 @@ pub const ResolvedMaterial = struct {
     filter: texture_mod.Filter = .linear,
     /// A custom material's pipelines (docs/RENDERING.md → "Custom
     /// materials"), or null for the built-in models.
-    custom: ?*const forward.CustomPipelines = null,
+    custom: ?*forward.CustomPipelines = null,
     /// What it wears over metal and roughness (docs/RENDERING.md → "Surface
     /// layers"). Nothing for a toon, unlit or custom material, whose shading
     /// is not metal and roughness.
@@ -285,7 +285,7 @@ pub const CustomEntry = struct {
         }
     };
 
-    fn variant(self: *CustomEntry, skinned: bool) *?Variant {
+    pub fn variant(self: *CustomEntry, skinned: bool) *?Variant {
         return if (skinned) &self.skinned else &self.unskinned;
     }
 
@@ -298,7 +298,7 @@ pub const CustomEntry = struct {
 
 /// What a draw that names a custom shader is drawn with.
 pub const CustomLook = union(enum) {
-    ready: *const forward.CustomPipelines,
+    ready: *forward.CustomPipelines,
     /// The browser has not said yet whether it compiles.
     waiting,
     failed,
@@ -515,9 +515,9 @@ pub fn stylizeMaterial(
             return;
         }
     }
+    if (!isStyled(overrides, face)) return world_surface.putWear(self, overrides, material);
     const toon = if (overrides) |authored| authored.isToon() else false;
     const face_active = if (face) |shading| shading.active() else false;
-    if (!toon and !face_active) return world_surface.putWear(self, overrides, material);
     material.layers = .{};
     material.flatten();
     var style = gpu_types.StyleParams.none;
@@ -561,6 +561,13 @@ pub fn stylizeMaterial(
         }
     }
     material.params.style = self.internStyle(style);
+}
+
+/// Whether what wears these is drawn with toon or face shading, and so through
+/// the lit pipelines that hold it.
+pub fn isStyled(overrides: ?*const components.MaterialComponent, face: ?*const components.FaceShading) bool {
+    if (overrides) |authored| if (authored.isToon()) return true;
+    return if (face) |shading| shading.active() else false;
 }
 
 /// The index of `style` in this frame's buffer, adding it once; 0 (PBR)
@@ -617,24 +624,7 @@ pub fn headMatrix(self: *WorldRenderer, world: *const World, shading: *const com
 /// the file cannot be read, breaks the contract or does not compile — one
 /// log line naming the file (and the line), and magenta until it changes.
 pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLook {
-    var buffer: [asset_path.max_path_len]u8 = undefined;
-    const key = asset_path.normalize(&buffer, path) orelse return .failed;
-    const slot = self.custom_pipelines.getOrPut(self.allocator, key) catch return .failed;
-    if (!slot.found_existing) {
-        const owned_key = self.allocator.dupe(u8, key) catch {
-            _ = self.custom_pipelines.remove(key);
-            return .failed;
-        };
-        const entry = self.allocator.create(CustomEntry) catch {
-            self.allocator.free(owned_key);
-            _ = self.custom_pipelines.remove(key);
-            return .failed;
-        };
-        entry.* = .{ .path = owned_key };
-        slot.key_ptr.* = owned_key;
-        slot.value_ptr.* = entry;
-    }
-    const entry = slot.value_ptr.*;
+    const entry = entryFor(self, path) orelse return .failed;
     if (entry.failed) return .failed;
     const variant = entry.variant(skinned);
     if (variant.* == null) {
@@ -649,6 +639,29 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLo
     }
     const made = &variant.*.?;
     return if (made.asked == null) .{ .ready = &made.pipelines } else .waiting;
+}
+
+/// What is known of the shader at `path`; null when that names no file of the
+/// project, or there is no memory for it.
+pub fn entryFor(self: *WorldRenderer, path: []const u8) ?*CustomEntry {
+    var buffer: [asset_path.max_path_len]u8 = undefined;
+    const key = asset_path.normalize(&buffer, path) orelse return null;
+    const slot = self.custom_pipelines.getOrPut(self.allocator, key) catch return null;
+    if (!slot.found_existing) {
+        const owned_key = self.allocator.dupe(u8, key) catch {
+            _ = self.custom_pipelines.remove(key);
+            return null;
+        };
+        const entry = self.allocator.create(CustomEntry) catch {
+            self.allocator.free(owned_key);
+            _ = self.custom_pipelines.remove(key);
+            return null;
+        };
+        entry.* = .{ .path = owned_key };
+        slot.key_ptr.* = owned_key;
+        slot.value_ptr.* = entry;
+    }
+    return slot.value_ptr.*;
 }
 
 /// Give one variant of `entry` to the compiler. False, and one log line, when

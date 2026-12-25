@@ -15,11 +15,15 @@
 //! labels included, with each handle in them (a module, a layout) one this
 //! share made; anything else (a chained extension, a handle made elsewhere)
 //! is made as asked and not kept. What is kept is only what was made without
-//! an error: a description wgpu refuses is made again outside the share's own
-//! validation scope, so the caller's scope or the device's handler hears the error.
+//! an error, and the caller's scope or the device's handler hears of one each time.
+//!
+//! **A pipeline is compiled outside the lock**: that takes seconds where the
+//! driver is slow (`lit_ahead.zig`), and only who asks for that same one waits
+//! for it.
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
+const meanwhile = @import("meanwhile.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
 /// The kinds of object the share keeps.
@@ -51,12 +55,30 @@ const Object = struct {
     handle: *anyopaque,
     /// References callers have been given and not released.
     refs: usize = 0,
+    /// Of a pipeline layout: how many bind group layouts it names.
+    groups: usize = 0,
+};
+
+/// A pipeline that a thread compiles just now.
+const Making = struct {
+    done: std.Io.Event = .unset,
+    /// The thread that compiles it, and all that wait for it: the last one to
+    /// let go of this frees it.
+    readers: usize = 1,
+
+    /// In the lock.
+    fn letGo(self: *Making) void {
+        self.readers -= 1;
+        if (self.readers == 0) allocator.destroy(self);
+    }
 };
 
 const Device = struct {
     device: *anyopaque,
     instance: wgpu.WGPUInstance,
     objects: std.StringHashMapUnmanaged(*Object) = .empty,
+    /// By the description, which is its maker's until it is made.
+    making: std.StringHashMapUnmanaged(*Making) = .empty,
     asked: PerKind = .initFill(0),
     made: PerKind = .initFill(0),
 
@@ -112,6 +134,12 @@ pub fn disable(device: wgpu.WGPUDevice) void {
     lock();
     defer unlock();
     const entry = find(handle) orelse return;
+    while (entry.making.count() > 0) {
+        unlock();
+        std.Thread.yield() catch {};
+        lock();
+    }
+    entry.making.deinit(allocator);
     var objects = entry.objects.iterator();
     while (objects.next()) |pair| {
         const object = pair.value_ptr.*;
@@ -149,6 +177,19 @@ pub fn countsOn(instance: wgpu.WGPUInstance) Counts {
     for (devices.items) |entry| {
         if (entry.instance == instance) total.add(entry.counts());
     }
+    return total;
+}
+
+/// How many threads wait for a pipeline that another one compiles for `device`,
+/// for the tests.
+pub fn waiting(device: wgpu.WGPUDevice) usize {
+    const handle = device orelse return 0;
+    lock();
+    defer unlock();
+    const entry = find(handle) orelse return 0;
+    var total: usize = 0;
+    var making = entry.making.valueIterator();
+    while (making.next()) |one| total += one.*.readers - 1;
     return total;
 }
 
@@ -280,18 +321,42 @@ pub const Wait = struct {
     }
 };
 
+fn isPipeline(kind: Kind) bool {
+    return kind == .render_pipeline or kind == .compute_pipeline;
+}
+
+/// Runs before a pipeline is compiled, on the thread that will: how a test has
+/// one that takes long.
+pub var before_compile: ?*const fn (label: []const u8) void = null;
+
 fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
-    const drawing = (kind == .render_pipeline or kind == .compute_pipeline) and !ordered;
-    if (drawing) _ = pipelines_made.fetchAdd(1, .monotonic);
-    const wait: ?Wait = if (drawing) .begin() else null;
-    defer if (wait) |waited| waited.end();
-    return switch (kind) {
-        .shader_module => wgpu.wgpuDeviceCreateShaderModule(device, descriptor),
-        .bind_group_layout => wgpu.wgpuDeviceCreateBindGroupLayout(device, descriptor),
-        .pipeline_layout => wgpu.wgpuDeviceCreatePipelineLayout(device, descriptor),
-        .render_pipeline => wgpu.wgpuDeviceCreateRenderPipeline(device, descriptor),
-        .compute_pipeline => wgpu.wgpuDeviceCreateComputePipeline(device, descriptor),
+    const Work = struct {
+        device: wgpu.WGPUDevice,
+        descriptor: @TypeOf(descriptor),
+        made: Handle(kind) = null,
+
+        pub fn run(self: *@This()) void {
+            if (builtin.is_test and isPipeline(kind)) if (before_compile) |hold| if (self.descriptor.label.data) |name| hold(name[0..self.descriptor.label.length]);
+            self.made = switch (kind) {
+                .shader_module => wgpu.wgpuDeviceCreateShaderModule(self.device, self.descriptor),
+                .bind_group_layout => wgpu.wgpuDeviceCreateBindGroupLayout(self.device, self.descriptor),
+                .pipeline_layout => wgpu.wgpuDeviceCreatePipelineLayout(self.device, self.descriptor),
+                .render_pipeline => wgpu.wgpuDeviceCreateRenderPipeline(self.device, self.descriptor),
+                .compute_pipeline => wgpu.wgpuDeviceCreateComputePipeline(self.device, self.descriptor),
+            };
+        }
     };
+    var work: Work = .{ .device = device, .descriptor = descriptor };
+    if (!isPipeline(kind) or ordered) {
+        work.run();
+        return work.made;
+    }
+    // A thread that draws makes it.
+    _ = pipelines_made.fetchAdd(1, .monotonic);
+    const waited: Wait = .begin();
+    defer waited.end();
+    meanwhile.apart(&work);
+    return work.made;
 }
 
 fn releaseRaw(kind: Kind, handle: *anyopaque) void {
@@ -314,15 +379,31 @@ fn addRef(kind: Kind, handle: *anyopaque) void {
     }
 }
 
+/// **The scopes that catch a device's errors are one pile for all its threads**
+/// (wgpu-native 29): an error goes to the one on top, whoever laid it there.
+/// Every scope is laid on it and taken off in the lock, so none comes between
+/// the share's own and what that is to catch.
+pub fn pushScope(device: wgpu.WGPUDevice, filter: wgpu.WGPUErrorFilter) void {
+    lock();
+    defer unlock();
+    wgpu.wgpuDevicePushErrorScope(device, filter);
+}
+
+/// `pushScope`. The callback asks nothing of the share: it may run in here.
+pub fn popScope(device: wgpu.WGPUDevice, callback: wgpu.WGPUPopErrorScopeCallbackInfo) void {
+    lock();
+    defer unlock();
+    _ = wgpu.wgpuDevicePopErrorScope(device, callback);
+}
+
 fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
     const device_handle = device orelse return createRaw(kind, device, descriptor);
     lock();
-    const entry = find(device_handle) orelse {
+    var entry = find(device_handle) orelse {
         // Nothing is kept for it, so its threads need not wait for each other.
         unlock();
         return createRaw(kind, device, descriptor);
     };
-    defer unlock();
     entry.asked.getPtr(kind).* += 1;
 
     var key: Key = .{};
@@ -330,15 +411,38 @@ fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Han
     key.byte(@backingInt(kind));
     if (!key.describe(descriptor) or key.failed) {
         entry.made.getPtr(kind).* += 1;
+        unlock();
         return createRaw(kind, device, descriptor);
     }
-    if (entry.objects.get(key.bytes.items)) |object| {
-        addRef(kind, object.handle);
-        object.refs += 1;
-        return @ptrCast(object.handle);
+    // One that was refused is made once more, by who waited: it is that
+    // thread's scope that has to hear of it.
+    while (true) {
+        if (entry.objects.get(key.bytes.items)) |object| {
+            defer unlock();
+            addRef(kind, object.handle);
+            object.refs += 1;
+            return @ptrCast(object.handle);
+        }
+        const making = entry.making.get(key.bytes.items) orelse break;
+        making.readers += 1;
+        unlock();
+        const wait: ?Wait = if (isPipeline(kind) and !ordered) .begin() else null;
+        meanwhile.waitFor(&making.done);
+        if (wait) |waited| waited.end();
+        lock();
+        making.letGo();
+        entry = find(device_handle) orelse {
+            unlock();
+            return createRaw(kind, device, descriptor);
+        };
     }
 
     entry.made.getPtr(kind).* += 1;
+    if (comptime isPipeline(kind) and !builtin.single_threaded) {
+        const layout = kept.get(@intFromPtr(descriptor.layout));
+        if (layout != null and layout.?.groups > 0) return compile(kind, entry, device, descriptor, key.bytes.items);
+    }
+    defer unlock();
     // Validation only: the pinned wgpu-native panics on the `Internal` filter
     // ("invalid error filter"), and an out-of-memory error with no scope of
     // the caller's ends the process either way.
@@ -352,9 +456,62 @@ fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Han
         return createRaw(kind, device, descriptor);
     }
     const object = keep(kind, entry, key.bytes.items, handle) catch return made;
+    if (kind == .pipeline_layout) object.groups = descriptor.bindGroupLayoutCount;
     addRef(kind, handle);
     object.refs += 1;
     return made;
+}
+
+/// Make a pipeline outside the lock, which the caller has and is without after.
+fn compile(comptime kind: Kind, entry: *Device, device: wgpu.WGPUDevice, descriptor: anytype, key: []const u8) Handle(kind) {
+    const making = noted: {
+        const making = allocator.create(Making) catch break :noted null;
+        making.* = .{};
+        entry.making.put(allocator, key, making) catch {
+            allocator.destroy(making);
+            break :noted null;
+        };
+        break :noted making;
+    } orelse {
+        unlock();
+        return createRaw(kind, device, descriptor);
+    };
+    unlock();
+    const made = createRaw(kind, device, descriptor);
+    lock();
+    defer unlock();
+    // `disable` waits for this, so `entry` is still there.
+    _ = entry.making.remove(key);
+    defer {
+        making.done.set(blocking_io.io());
+        making.letGo();
+    }
+    const handle: *anyopaque = made orelse return made;
+    if (!isSound(kind, device, entry.instance, made)) {
+        // Another thread's scope may have lain on the pile when wgpu refused it.
+        // None of the share's does in the lock, so it is refused once more for
+        // whoever asked to hear.
+        releaseRaw(kind, handle);
+        return createRaw(kind, device, descriptor);
+    }
+    const object = keep(kind, entry, key, handle) catch return made;
+    addRef(kind, handle);
+    object.refs += 1;
+    return made;
+}
+
+/// Whether wgpu made `pipeline`: one that it refused is a handle all the same,
+/// and has no layout to give. For one with bind groups, in the lock.
+fn isSound(comptime kind: Kind, device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance, pipeline: Handle(kind)) bool {
+    wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
+    const layout = switch (kind) {
+        .render_pipeline => wgpu.wgpuRenderPipelineGetBindGroupLayout(pipeline, 0),
+        .compute_pipeline => wgpu.wgpuComputePipelineGetBindGroupLayout(pipeline, 0),
+        else => comptime unreachable,
+    };
+    const clean = popClean(device, instance);
+    if (layout != null) wgpu.wgpuBindGroupLayoutRelease(layout);
+    return clean;
 }
 
 fn keep(kind: Kind, entry: *Device, key: []const u8, handle: *anyopaque) error{OutOfMemory}!*Object {

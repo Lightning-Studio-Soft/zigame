@@ -1,0 +1,6 @@
+{ "entities": [
+  { "name": "Camera", "components": { "CameraComponent": { "active": true }, "PostProcess": { "exposure": 0.2 } } },
+  { "name": "Hero", "components": { "MeshRenderer": { "mesh": "assets/hero.glb" }, "Animator": { "clip": "run" }, "FaceShading": {} } },
+  { "name": "Glass", "components": { "Material": { "model": "toon", "alpha": 0.5, "double_sided": true } } },
+  { "name": "End", "components": { "Timeline": { "source": "timelines/end.json" }, "Talk": {} } }
+] }

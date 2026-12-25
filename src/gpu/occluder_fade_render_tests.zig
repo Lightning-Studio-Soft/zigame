@@ -341,6 +341,8 @@ test "a mesh that starts to fade is drawn by a pipeline that can drop pixels in 
     // the other must look like.
     var warmed = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer warmed.deinit();
+    // With all of them made at the start, whatever card this is.
+    warmed.pipeline.sparing = false;
     warmed.warmUp();
     var full = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer full.deinit();
@@ -401,6 +403,8 @@ test "a varnished mesh that starts to fade is cut away too, by a pipeline its fi
     defer target.deinit();
     var warmed = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer warmed.deinit();
+    // With all of them made at the start, whatever card this is.
+    warmed.pipeline.sparing = false;
     warmed.warmUp();
     var full = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer full.deinit();

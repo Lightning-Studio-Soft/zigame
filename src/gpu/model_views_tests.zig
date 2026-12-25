@@ -1,6 +1,7 @@
 //! The pictures of the 3D models on a game's screens, on a graphics card: `model_views.zig`
 //! and `solid_alpha.zig`.
 const std = @import("std");
+const adapter_class = @import("adapter_class.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const components = @import("../components/mod.zig");
 const headless = @import("headless.zig");
@@ -536,7 +537,9 @@ test "gpu.model_views: one whose surface is still being made ready is there with
     const bare = first.at(0.5, 0.5);
     const snowed = last.at(0.5, 0.5);
     errdefer std.debug.print("the crate's top is {any}, then {any}\n", .{ bare, snowed });
-    try expect(bare[0] > bare[1]);
+    // On Direct3D 12 nothing is there that could stand in, and the window waits
+    // for the crate's own (`gpu/lit_ahead.zig`).
+    if (adapter_class.current().compilesSlowly()) try expect(bare[1] > bare[0]) else try expect(bare[0] > bare[1]);
     try expect(snowed[1] > snowed[0]);
     try reference_picture.expectSame(whole.pixels, last.pixels);
 }

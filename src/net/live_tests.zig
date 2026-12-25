@@ -1299,3 +1299,99 @@ test "two that play on two zigames play together, and a desync then says so" {
     try expect(std.mem.startsWith(u8, pair.host.noteText(), "desync at tick "));
     try expect(std.mem.endsWith(u8, pair.host.noteText(), ends));
 }
+
+/// Ten seconds in which `halted` waits for its graphics driver, by a clock of its
+/// own, and the other machine plays on.
+fn halt(pair: *Pair, halted: *Session) void {
+    const other = if (halted == pair.host_session) pair.client_session else pair.host_session;
+    var real_ms: u64 = 5_000_000;
+    for (0..600) |_| {
+        _ = other.advance(1.0 / 60.0);
+        for (0..3) |_| {
+            real_ms += 5;
+            halted.net_live.?.stillHere(real_ms);
+        }
+        pair.network.advanceMicros(16_667);
+    }
+}
+
+test "a frame that waits ten seconds for its driver throws nobody out of the match, on the host's machine or another's" {
+    for ([_]live_mod.Model{ .lockstep, .rollback, .state_sync }) |model| for ([_]bool{ true, false }) |host_halts| {
+        errdefer std.debug.print("{s}, the {s} halts\n", .{ @tagName(model), if (host_halts) "host" else "client" });
+        var pair = try Pair.init(model, .{ .latency_ms = 40, .jitter_ms = 5, .loss_percent = 2 });
+        defer pair.deinit();
+        pair.frames(120);
+        try expect(pair.host.isRunning() and pair.client.isRunning());
+        const halted = if (host_halts) pair.host_session else pair.client_session;
+        const live = halted.net_live.?;
+        const frame, const clock, const digest = .{ halted.frame, live.netNow(), halted.stateDigest() };
+        const packets, const rtt = .{ live.net.peers.items[0].channel.stats.packets_sent, live.net.worstRttMs() };
+        halt(&pair, halted);
+        // It said so four times a second, and did nothing else.
+        const said = live.net.peers.items[0].channel.stats.packets_sent - packets;
+        try expect(said >= 30 and said <= 40);
+        try expectEqual(frame, halted.frame);
+        try expectEqual(clock, live.netNow());
+        try expectEqual(digest, halted.stateDigest());
+
+        // The frame after it is told of a quarter second, the most that a game's
+        // window tells any. The line is no slower for that.
+        _ = halted.advance(0.25);
+        pair.frames(6);
+        const after = live.net.worstRttMs();
+        std.debug.print("{s}, the {s} halts: {d} signs, a round trip of {d:.0} ms before and {d:.0} ms after\n", .{ @tagName(model), if (host_halts) "host" else "client", said, rtt, after });
+        try expect(after < rtt + 60);
+        pair.frames(120);
+        for ([_]*Live{ pair.host, pair.client }) |side| {
+            try expect(side.isRunning());
+            try expectEqual(@as(usize, 1), side.net.peers.items.len);
+        }
+        try expect(halted.frame > frame + 60);
+        if (model == .state_sync) continue;
+        try pair.settle();
+        try expect(pair.host.driver.?.desync() == null and pair.client.driver.?.desync() == null);
+        try expectEqual(pair.host_session.stateDigest(), pair.client_session.stateDigest());
+    };
+}
+
+test "who joins and waits ten seconds for its driver before it has read the welcome is in the match after" {
+    var pair = try Pair.init(.state_sync, .{ .latency_ms = 40 });
+    defer pair.deinit();
+    pair.frames(1);
+    try expect(pair.client.net.joining and !pair.client.net.isJoined());
+    halt(&pair, pair.client_session);
+    pair.frames(60);
+    try expect(pair.host.isRunning() and pair.client.isRunning());
+    try expectEqual(@as(u8, 2), pair.client.net.local_slot);
+}
+
+test "a driver that is never done holds nobody for ever: after a minute the others drop that player" {
+    for ([_]live_mod.Model{ .lockstep, .state_sync }) |model| {
+        errdefer std.debug.print("{s}\n", .{@tagName(model)});
+        var pair = try Pair.init(model, .{ .latency_ms = 40 });
+        defer pair.deinit();
+        pair.frames(120);
+        try expect(pair.host.isRunning() and pair.client.isRunning());
+        const live = pair.client_session.net_live.?;
+        // Three quarters of a minute are no reason to, and a halt after a frame
+        // counts from its own beginning.
+        var real_ms: u64 = 5_000_000;
+        var seconds: usize = 0;
+        for ([_]usize{ 45, 45, 120 }) |waits| {
+            _ = pair.client_session.advance(0.05);
+            for (0..waits) |_| {
+                for (0..60) |step| {
+                    _ = pair.host_session.advance(1.0 / 60.0);
+                    if (step % 4 == 0) live.stillHere(real_ms + step * 16);
+                    pair.network.advanceMicros(16_667);
+                }
+                real_ms += 1000;
+                seconds += 1;
+                if (pair.host.net.peers.items.len == 0) break;
+            }
+        }
+        std.debug.print("{s}: dropped after {d} s in all\n", .{ @tagName(model), seconds });
+        try expect(seconds >= 90 + 60 and seconds <= 90 + 70);
+        try expectEqual(@as(usize, 0), pair.host.net.peers.items.len);
+    }
+}

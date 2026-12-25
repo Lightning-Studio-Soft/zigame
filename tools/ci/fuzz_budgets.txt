@@ -24,6 +24,7 @@ json_rewrite 5000
 loose_json 5000
 material 5000
 model_picture 5000
+named_looks 5000
 pe_header 5000
 player_settings 5000
 png 5000

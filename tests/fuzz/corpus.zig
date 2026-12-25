@@ -454,6 +454,10 @@ pub const folders = [_]Folder{
         seed("script_words", "not-lua.lua"),
         seed("script_words", "player.lua"),
     } },
+    .{ .target = "named_looks", .seeds = &.{
+        seed("named_looks", "head-of-a-model.bin"),
+        seed("named_looks", "scene.json"),
+    } },
     .{ .target = "shader", .seeds = &.{
         seed("shader", "names-of-its-own.wgsl"),
         seed("shader", "names-the-engine-has-too.wgsl"),

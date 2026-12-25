@@ -12,6 +12,13 @@ pub const Adapter = struct {
     type: wgpu.WGPUAdapterType,
     backend: wgpu.WGPUBackendType,
 
+    /// Whether the driver takes seconds of a processor for one large shader: on
+    /// Direct3D 12 wgpu has each compiled by Microsoft's FXC, whatever the card.
+    /// Such a one is given what a picture asks for first (`gpu/lit_ahead.zig`).
+    pub fn compilesSlowly(self: Adapter) bool {
+        return self.backend == wgpu.WGPUBackendType_D3D12;
+    }
+
     /// Windows drawing in software: a processor that plays a card for Direct3D.
     pub fn isWindowsSoftware(self: Adapter) bool {
         return self.type == wgpu.WGPUAdapterType_CPU and self.backend == wgpu.WGPUBackendType_D3D12;
