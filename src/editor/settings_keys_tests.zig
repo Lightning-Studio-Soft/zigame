@@ -187,6 +187,7 @@ const placed_in_editor = [_]Placed{
     .{ .key = "agent_compact_tokens", .place = .{ .page = .agent } },
     .{ .key = "update_check", .place = .{ .page = .updates } },
     .{ .key = "tour_done", .place = .{ .elsewhere = "remembered, not chosen" } },
+    .{ .key = "git_offered", .place = .{ .elsewhere = "remembered, not chosen" } },
     .{ .key = "news_seen", .place = .{ .elsewhere = "remembered, not chosen" } },
     .{ .key = "accounts_that_answer", .place = .{ .elsewhere = "remembered, not chosen" } },
 };
