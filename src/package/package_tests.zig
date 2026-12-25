@@ -318,27 +318,10 @@ test "an exported game behaves as its project does, on the desktop and in a brow
     defer project.deinit();
     try project.setManifestKey(allocator, "engine", "\"1.0.0\"");
     try project.setManifestKey(allocator, behaviour.key, "{\"saves_follow_origin\":true}");
-    const wanted: behaviour.Set = .{
-        .strict_save_keys = false,
-        .keep_new_variables = false,
-        .online_menus = false,
-        .host_runs_every_scene = false,
-        .clients_act_at_once = false,
-        .hear_script_variables = false,
-        .slow_motion_in_window = false,
-        .day_events = false,
-        .scenes_follow_origin = false,
-        .even_mouse_look = false,
-        .sky_follows_origin = false,
-        .spin_follows_origin = false,
-        .ground_made_anew = false,
-        .screens_draw_as_written = false,
-        .speak_translations = false,
-        .screens_leave_matches_alone = false,
-        .plant_every_leg = false,
-        .overlaps_find_all = false,
-        .animations_play_effects = false,
-    };
+    // A project of 1.0.0 has none of the changes but the one it asks for.
+    var wanted: behaviour.Set = undefined;
+    inline for (@typeInfo(behaviour.Set).@"struct".field_names) |name| @field(wanted, name) = false;
+    wanted.saves_follow_origin = true;
     try expectEqual(wanted, behaviour.of(project.manifest()));
 
     const executable = try sandbox.fakeExecutable();
