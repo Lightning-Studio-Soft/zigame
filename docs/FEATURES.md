@@ -325,7 +325,7 @@ Bloom, colour grading, dark corners, film grain, smooth edges and more, for the 
 
 Blasts, flames, smoke, spells, portals, hits, falling leaves and snow. Each is one file with its flames, its light, its sound and its shake. Forty are ready, and a sentence makes another. *New in 1.1.* [Read more](EFFECTS.md#making-one)
 
-- **Where:** Ask for one, or type `/make_effect` and a sentence. By hand: Add component, Effects, Effect; write fire as its effect.
+- **Where:** Ask for one, or type `/make_effect` and a sentence. By hand: + (Add an entity) in the drawer, then Effect: a fire that burns at once, until its Effect field names another.
 - **Say:** “Put a campfire in the clearing, and sparks where the sword hits metal.”
 
 ### An effect, a sound and a move in one cue

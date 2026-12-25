@@ -16,6 +16,7 @@ const field_access = @import("../ecs/field_access.zig");
 const context_mod = @import("context.zig");
 const reactions_editor = @import("reactions_editor.zig");
 const validate = @import("../project/validate.zig");
+const scene_set = @import("../scene/scene_set.zig");
 const Entity = api.Entity;
 const ComponentMeta = component_meta.ComponentMeta;
 const log = @import("../util/log.zig").scoped(.inspect);
@@ -284,11 +285,13 @@ pub fn drawReactionRow(
 
     // **What is wrong with this row, in `zigame check`'s own words.**
     var problem_buffer: [reactions_editor.problem_bytes]u8 = undefined;
-    const context = self.rowContext(session);
+    const context = self.rowContext(session, entity);
     const problem = reactions_editor.problemText(&problem_buffer, context, &row);
     if (problem.len > 0) {
         const base = if (reactions_editor.problemIsError(context, &row)) theme.destructive else theme.warning;
-        var note = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
+        // The wash holds one box, so nothing reads the note as a row of the card
+        // with a value of its own to put on the column (`ui_lint`'s column).
+        var note = dvui.box(@src(), .{ .dir = .vertical }, .{
             .id_extra = key_base,
             .expand = .horizontal,
             .background = true,
@@ -298,15 +301,33 @@ pub fn drawReactionRow(
             .tag = if (self.tagged_row_now) reactions_editor.problem_tag else null,
         });
         defer note.deinit();
-        ds.icon(@src(), ds.Source.namedIcon("reaction_problem", ds.icons.circle_alert))
-            .style(.danger)
-            .size(.sm)
-            .gravityY(0.5)
-            .draw();
-        dvui.labelNoFmt(@src(), problem, .{}, .{
+        var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
+        defer line.deinit();
+        const font = ds.font(theme.font_size_md);
+        const mark = layout.snap(theme.icon_sm);
+        {
+            // The mark stands at the first line, however many follow: a lead as
+            // high as the note, with the mark at its top.
+            var lead = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .vertical,
+                .min_size_content = .{ .w = mark, .h = 0 },
+            });
+            defer lead.deinit();
+            if (ds.Source.namedIcon("reaction_problem", ds.icons.circle_alert).resolveToTvg()) |icon| {
+                dvui.icon(@src(), icon.name, icon.bytes, .{
+                    .fill_color = .{ .color = base },
+                    .stroke_color = .{ .color = base },
+                }, .{
+                    .min_size_content = .{ .w = mark, .h = mark },
+                    .margin = .{ .y = layout.snap(dvui.LabelWidget.defaults.paddingGet().y + @max(0, (font.lineHeight() - mark) / 2)) },
+                });
+            }
+        }
+        // Wrapped: the sentence says what to do, and its end is the part that does.
+        theme_dvui.words(@src(), problem, .{
             .id_extra = key_base,
             .expand = .horizontal,
-            .font = ds.font(theme.font_size_md),
+            .font = font,
             .color_text = .{ .color = theme.onStatusSoft(base) },
         });
     }
@@ -515,14 +536,22 @@ pub fn rowTextField(
     return typed;
 }
 
-/// Everything judging a row needs, from the live session.
-pub fn rowContext(self: *InspectDrawer, session: *Session) validate.RowContext {
+/// Everything judging a row of `entity` needs, from the live session. `zigame check`
+/// reads the start scene beside a level for its variables and its level list; the
+/// drawer has the open scene alone, and says nothing of a name the other may have.
+pub fn rowContext(self: *InspectDrawer, session: *Session, entity: Entity) validate.RowContext {
     _ = self;
     return .{
         .project = &session.project,
         .registry = &session.registry,
         .world = &session.world,
         .variables = components.variables_mod.tableConst(&session.world),
+        .variables_elsewhere = if (session.scene_path) |path| !scene_set.samePath(path, session.project.defaultScenePath()) else false,
+        .levels = components.levels_mod.find(&session.world),
+        .contexts = &session.input_map.contexts,
+        .rumbles = &session.input_map.pads.rumbles,
+        .entity = entity,
+        .effects = &session.effects.library,
     };
 }
 

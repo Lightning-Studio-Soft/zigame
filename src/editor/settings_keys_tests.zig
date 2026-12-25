@@ -7,6 +7,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const blur = @import("sheet_blur_tests.zig");
+const cases = @import("settings_key_cases.zig").cases;
 const catalog = @import("settings_catalog.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
@@ -17,13 +18,11 @@ const settings_keys = @import("settings_keys.zig");
 const settings_nav = @import("settings_nav.zig");
 const settings_rows = @import("settings_rows.zig");
 const ui_dump = @import("ui_dump.zig");
-const editor_settings = @import("settings.zig");
 const live_mod = @import("../net/live.zig");
 const sim_network = @import("../net/sim_network.zig");
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const net_ops = @import("../ops/net_ops.zig");
 const ops_mod = @import("../ops/ops.zig");
-const Manifest = @import("../project/manifest.zig").Manifest;
 const test_project = @import("../project/test_project.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
@@ -36,230 +35,6 @@ const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
-
-// ─── The rows and their tools ───────────────────────────────────────────────
-
-/// One thing a person does on a row, and what the command and the agent's tool
-/// are told for the same.
-const Case = struct {
-    setting: Setting,
-    /// The block before it, with a key no zigame knows.
-    before: []const u8 = "{\"future\":{\"kept\":[1,2]}}",
-    /// The value whose button is pressed, or what is typed into the field.
-    value: []const u8,
-    patch: []const u8,
-};
-
-/// **Every row has its line here, and every button of a row**: a new row of
-/// `settings_catalog.zig` without one fails the test below by its name.
-const cases = [_]Case{
-    .{ .setting = .scene_size, .value = "80", .patch = "{\"resolution\":{\"scale\":0.8}}" },
-    .{ .setting = .scene_size, .value = "67", .patch = "{\"resolution\":{\"scale\":0.67}}" },
-    .{ .setting = .scene_size, .value = "50", .patch = "{\"resolution\":{\"scale\":0.5}}" },
-    .{ .setting = .upscaler, .value = "temporal", .patch = "{\"resolution\":{\"upscaler\":\"temporal\"}}" },
-    .{ .setting = .upscaler, .value = "spatial", .patch = "{\"resolution\":{\"upscaler\":\"spatial\"}}" },
-    .{ .setting = .held_frame_rate, .value = "30", .patch = "{\"resolution\":{\"frame_rate\":30}}" },
-    .{ .setting = .held_frame_rate, .value = "60", .patch = "{\"resolution\":{\"frame_rate\":60}}" },
-    .{ .setting = .held_frame_rate, .value = "120", .patch = "{\"resolution\":{\"frame_rate\":120}}" },
-    .{ .setting = .least_scene_size, .value = "40", .patch = "{\"resolution\":{\"min_scale\":0.4}}" },
-    .{ .setting = .most_scene_size, .value = "150", .patch = "{\"resolution\":{\"max_scale\":1.5}}" },
-    .{ .setting = .sharpness, .value = "20", .patch = "{\"resolution\":{\"sharpness\":0.2}}" },
-    .{ .setting = .air_quality, .value = "low", .patch = "{\"air_quality\":\"low\"}" },
-    .{ .setting = .air_quality, .value = "medium", .patch = "{\"air_quality\":\"medium\"}" },
-    .{ .setting = .air_quality, .value = "high", .patch = "{\"air_quality\":\"high\"}" },
-    .{ .setting = .texture_budget, .value = " 1024 ", .patch = "{\"textures\":{\"budget_mb\":1024}}" },
-    .{ .setting = .texture_streaming, .value = "false", .patch = "{\"textures\":{\"streaming\":false}}" },
-    .{ .setting = .cloud_quality, .value = "low", .patch = "{\"cloud_quality\":\"low\"}" },
-    .{ .setting = .cloud_quality, .value = "medium", .patch = "{\"cloud_quality\":\"medium\"}" },
-    .{ .setting = .cloud_quality, .value = "high", .patch = "{\"cloud_quality\":\"high\"}" },
-    .{ .setting = .weather_quality, .value = "low", .patch = "{\"weather_quality\":\"low\"}" },
-    .{ .setting = .weather_quality, .value = "medium", .patch = "{\"weather_quality\":\"medium\"}" },
-    .{ .setting = .weather_quality, .value = "high", .patch = "{\"weather_quality\":\"high\"}" },
-    .{ .setting = .lockstep_rate, .value = "30", .patch = "{\"tick_rate\":30}" },
-    .{ .setting = .lockstep_rate, .value = "20", .patch = "{\"tick_rate\":20}" },
-    .{ .setting = .lockstep_rate, .value = "15", .patch = "{\"tick_rate\":15}" },
-    .{ .setting = .player_traffic, .value = "12000", .patch = "{\"bytes_per_second\":12000}" },
-    .{ .setting = .told_distance, .value = "60", .patch = "{\"relevance\":60}" },
-    .{ .setting = .told_by_sight, .value = "true", .patch = "{\"sight\":true}" },
-    .{ .setting = .fair_hits, .value = "true", .patch = "{\"fair_hits\":true}" },
-    .{ .setting = .cover_time, .value = "0", .patch = "{\"cover_ms\":0}" },
-    .{ .setting = .look_back, .value = "650", .patch = "{\"rewind_max_ms\":650}" },
-    .{ .setting = .frame_budget, .value = "33.3", .patch = "{\"budget_ms\":33.3}" },
-    .{ .setting = .memory_budget, .value = "512", .patch = "{\"memory_budget_mb\":512}" },
-    .{ .setting = .effects_budget, .value = "4.5", .patch = "{\"effects_ms\":4.5}" },
-    .{ .setting = .download_budget, .value = "0.5", .patch = "{\"download_budget_mb\":0.5}" },
-
-    // What a key is when it is left out leaves it out.
-    .{ .setting = .air_quality, .before = "{\"air_quality\":\"high\"}", .value = "auto", .patch = "{\"air_quality\":null}" },
-    .{ .setting = .cloud_quality, .before = "{\"cloud_quality\":\"high\"}", .value = "auto", .patch = "{\"cloud_quality\":null}" },
-    .{ .setting = .weather_quality, .before = "{\"weather_quality\":\"low\"}", .value = "auto", .patch = "{\"weather_quality\":null}" },
-    .{ .setting = .lockstep_rate, .before = "{\"tick_rate\":30}", .value = "60", .patch = "{\"tick_rate\":null}" },
-    .{ .setting = .player_traffic, .before = "{\"bytes_per_second\":12000}", .value = "30000", .patch = "{\"bytes_per_second\":null}" },
-    .{ .setting = .told_distance, .before = "{\"relevance\":60}", .value = "0", .patch = "{\"relevance\":null}" },
-    .{ .setting = .told_by_sight, .before = "{\"sight\":true}", .value = "false", .patch = "{\"sight\":null}" },
-    .{ .setting = .fair_hits, .before = "{\"fair_hits\":true}", .value = "false", .patch = "{\"fair_hits\":null}" },
-    .{ .setting = .cover_time, .before = "{\"cover_ms\":0}", .value = "200", .patch = "{\"cover_ms\":null}" },
-    .{ .setting = .look_back, .before = "{\"rewind_max_ms\":650}", .value = "", .patch = "{\"rewind_max_ms\":null}" },
-    .{ .setting = .frame_budget, .before = "{\"budget_ms\":33.3}", .value = "16.6", .patch = "{\"budget_ms\":null}" },
-    .{ .setting = .memory_budget, .before = "{\"memory_budget_mb\":512,\"budget_ms\":8.3}", .value = "", .patch = "{\"memory_budget_mb\":null}" },
-    .{ .setting = .download_budget, .before = "{\"download_budget_mb\":0.5}", .value = "", .patch = "{\"download_budget_mb\":null}" },
-    .{ .setting = .texture_budget, .before = "{\"textures\":{\"budget_mb\":512,\"streaming\":false}}", .value = "2048", .patch = "{\"textures\":{\"budget_mb\":null}}" },
-    .{ .setting = .texture_streaming, .before = "{\"textures\":{\"streaming\":false}}", .value = "true", .patch = "{\"textures\":null}" },
-
-    // As large as the window, and nothing else: a block that is there draws the
-    // scene over time all the same, so it goes, whatever it said of that.
-    .{ .setting = .scene_size, .before = "{\"resolution\":{\"scale\":0.67}}", .value = "100", .patch = "{\"resolution\":null}" },
-    .{ .setting = .scene_size, .before = "{\"resolution\":{\"scale\":0.67,\"upscaler\":\"temporal\"}}", .value = "100", .patch = "{\"resolution\":null}" },
-    .{ .setting = .scene_size, .before = "{\"resolution\":{\"scale\":0.67,\"frame_rate\":0,\"sharpness\":0.5}}", .value = "100", .patch = "{\"resolution\":null}" },
-    .{ .setting = .held_frame_rate, .before = "{\"resolution\":{\"frame_rate\":60}}", .value = "0", .patch = "{\"resolution\":null}" },
-    // What else it says keeps it: a rate, the other way to fill the window (for
-    // a player who chooses a smaller size), and what only a later zigame knows.
-    .{ .setting = .scene_size, .before = "{\"resolution\":{\"scale\":0.67,\"frame_rate\":60}}", .value = "100", .patch = "{\"resolution\":{\"scale\":null}}" },
-    .{ .setting = .scene_size, .before = "{\"resolution\":{\"scale\":0.67,\"upscaler\":\"spatial\"}}", .value = "100", .patch = "{\"resolution\":{\"scale\":null}}" },
-    .{ .setting = .scene_size, .before = "{\"resolution\":{\"scale\":0.67,\"future\":1}}", .value = "100", .patch = "{\"resolution\":{\"scale\":null}}" },
-};
-
-test "settings_keys: every row that is a key has its line here, and every button of it" {
-    var missing: usize = 0;
-    for (std.enums.values(Setting)) |setting| {
-        const key = setting.info().key orelse continue;
-        const values: []const catalog.Choice = switch (key.control) {
-            .choices => |choices| choices,
-            .toggle => &.{ .{ .value = "true", .label = "" }, .{ .value = "false", .label = "" } },
-            // Any number stands for the others.
-            .number => &.{.{ .value = "", .label = "" }},
-        };
-        for (values) |value| {
-            const there = for (cases) |case| {
-                if (case.setting == setting and (key.control == .number or std.mem.eql(u8, case.value, value.value))) break true;
-            } else false;
-            if (there) continue;
-            std.debug.print("{t} \"{s}\" has no line in `cases` (settings_keys_tests.zig): what is its tool told for it?\n", .{ setting, value.value });
-            missing += 1;
-        }
-    }
-    try expectEqual(@as(usize, 0), missing);
-}
-
-/// Where a person sets what no row's `key` does: a page that draws it itself, or
-/// why Settings has nothing for it.
-const Place = union(enum) { page: Page, elsewhere: []const u8 };
-const Placed = struct { key: []const u8, place: Place };
-
-/// **What of `project.json` has no row that is its key.** An object that is named
-/// here is named with all that is in it.
-const placed_in_project = [_]Placed{
-    .{ .key = "name", .place = .{ .elsewhere = "given to a new game, and the first line of its project.json" } },
-    .{ .key = "version", .place = .{ .page = .metadata } },
-    .{ .key = "author", .place = .{ .page = .metadata } },
-    .{ .key = "icon", .place = .{ .page = .metadata } },
-    .{ .key = "engine", .place = .{ .elsewhere = "an upgrade writes it" } },
-    .{ .key = "default_scene", .place = .{ .elsewhere = "the list of scenes" } },
-    .{ .key = "window.title", .place = .{ .page = .window } },
-    .{ .key = "window.width", .place = .{ .page = .window } },
-    .{ .key = "window.height", .place = .{ .page = .window } },
-    .{ .key = "window.fullscreen", .place = .{ .page = .window } },
-    .{ .key = "window.vsync", .place = .{ .page = .window } },
-    .{ .key = "agent", .place = .{ .elsewhere = "the button under the message box" } },
-    .{ .key = "physics", .place = .{ .page = .physics } },
-    .{ .key = "gravity", .place = .{ .page = .physics } },
-    .{ .key = "collision", .place = .{ .page = .physics } },
-    .{ .key = "audio", .place = .{ .page = .audio } },
-    .{ .key = "rendering.post_process", .place = .{ .page = .rendering } },
-    .{ .key = "publish", .place = .{ .elsewhere = "the Publish sheet" } },
-    .{ .key = "editor", .place = .{ .page = .snap } },
-    .{ .key = "packages", .place = .{ .elsewhere = "adding a package writes it" } },
-    .{ .key = "art_style", .place = .{ .elsewhere = "the sheet of art styles" } },
-    .{ .key = "behaviour", .place = .{ .page = .metadata } },
-    .{ .key = "seed", .place = .{ .elsewhere = "another one makes every recorded run another run: for a test, by hand" } },
-    .{ .key = "fonts", .place = .{ .elsewhere = "bringing a font in writes it" } },
-};
-
-/// And of the person's own `editor.json`.
-const placed_in_editor = [_]Placed{
-    .{ .key = "split_ratio", .place = .{ .elsewhere = "the line between the two panes is dragged" } },
-    .{ .key = "drawer_width", .place = .{ .elsewhere = "its edge is dragged" } },
-    .{ .key = "reduced_transparency", .place = .{ .page = .appearance } },
-    .{ .key = "reduced_motion", .place = .{ .page = .appearance } },
-    .{ .key = "ui_scale_percent", .place = .{ .page = .appearance } },
-    .{ .key = "theme", .place = .{ .page = .appearance } },
-    .{ .key = "tips", .place = .{ .page = .appearance } },
-    .{ .key = "crash_reports", .place = .{ .page = .privacy } },
-    .{ .key = "agent_compact_tokens", .place = .{ .page = .agent } },
-    .{ .key = "update_check", .place = .{ .page = .updates } },
-    .{ .key = "tour_done", .place = .{ .elsewhere = "remembered, not chosen" } },
-    .{ .key = "git_offered", .place = .{ .elsewhere = "remembered, not chosen" } },
-    .{ .key = "news_seen", .place = .{ .elsewhere = "remembered, not chosen" } },
-    .{ .key = "accounts_that_answer", .place = .{ .elsewhere = "remembered, not chosen" } },
-};
-
-fn placeFor(comptime placed: []const Placed, comptime key: []const u8) bool {
-    for (placed) |line| {
-        if (std.mem.eql(u8, line.key, key)) return true;
-    }
-    return false;
-}
-
-/// Whether a row sets `key` of `project.json`, its block's name first.
-fn hasRow(key: []const u8) bool {
-    const dot = std.mem.indexOfScalar(u8, key, '.') orelse return false;
-    for (std.enums.values(Setting)) |setting| {
-        const sets = setting.info().key orelse continue;
-        if (std.mem.eql(u8, @tagName(sets.block), key[0..dot]) and std.mem.eql(u8, sets.path, key[dot + 1 ..])) return true;
-    }
-    return false;
-}
-
-fn Bare(comptime Value: type) type {
-    return if (@typeInfo(Value) == .optional) @typeInfo(Value).optional.child else Value;
-}
-
-/// How many keys of `Container` have neither a row nor a line in `placed`.
-fn keysWithoutPlace(comptime Container: type, comptime before: []const u8, comptime placed: []const Placed) usize {
-    @setEvalBranchQuota(200_000);
-    var missing: usize = 0;
-    inline for (@typeInfo(Container).@"struct".field_names) |name| {
-        const key = before ++ name;
-        const Value = Bare(@FieldType(Container, name));
-        if (comptime !placeFor(placed, key)) {
-            if (@typeInfo(Value) == .@"struct") {
-                missing += keysWithoutPlace(Value, key ++ ".", placed);
-            } else if (!hasRow(key)) {
-                std.debug.print("\"{s}\" has no row in Settings: give it one (the steps are at the top of settings_catalog.zig), or say in settings_keys_tests.zig where a person sets it\n", .{key});
-                missing += 1;
-            }
-        }
-    }
-    return missing;
-}
-
-/// Whether `Container` still has `key`.
-fn isThere(comptime Container: type, comptime key: []const u8) bool {
-    const dot = std.mem.indexOfScalar(u8, key, '.') orelse return @hasField(Container, key);
-    return @hasField(Container, key[0..dot]) and isThere(Bare(@FieldType(Container, key[0..dot])), key[dot + 1 ..]);
-}
-
-test "settings_keys: every setting there is has a row, or a word on where a person sets it" {
-    var missing = keysWithoutPlace(Manifest, "", &placed_in_project) + keysWithoutPlace(editor_settings.Settings, "", &placed_in_editor);
-    inline for (.{ Manifest, editor_settings.Settings }, .{ &placed_in_project, &placed_in_editor }) |Container, placed| {
-        inline for (placed) |line| {
-            if (comptime isThere(Container, line.key)) continue;
-            std.debug.print("\"{s}\" is no setting any more\n", .{line.key});
-            missing += 1;
-        }
-    }
-    // Two lines for one key.
-    for (std.enums.values(Setting), 0..) |setting, index| {
-        const key = setting.info().key orelse continue;
-        for (std.enums.values(Setting)[0..index]) |other| {
-            const others = other.info().key orelse continue;
-            if (key.block != others.block or !std.mem.eql(u8, key.path, others.path)) continue;
-            std.debug.print("{t} and {t} are the same key\n", .{ setting, other });
-            missing += 1;
-        }
-    }
-    try expectEqual(@as(usize, 0), missing);
-}
 
 // ─── The sheet, as a person uses it ─────────────────────────────────────────
 

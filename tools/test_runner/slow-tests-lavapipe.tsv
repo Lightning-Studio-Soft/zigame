@@ -221,6 +221,7 @@
 13132400720	net.next_level_tests
 13036762800	net.who_is_told_tests
 13000000000	gpu.decal_lit_render_tests
+13000000000	gpu.small_copies_render_tests
 12933151200	net.handed_out_tests
 12889434205	editor.blender_card_tests
 12666965332	ops.gate20_native_tests

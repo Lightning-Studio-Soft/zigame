@@ -9,6 +9,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const reactions_editor = @import("reactions_editor.zig");
+const drawer_reactions = @import("drawer_reactions.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const preview_pane_mod = @import("preview_pane.zig");
@@ -19,6 +20,7 @@ const world_mod = @import("../ecs/world.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const field_access = @import("../ecs/field_access.zig");
 const validate = @import("../project/validate.zig");
+const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 const serialization = @import("../scene/serialization.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
@@ -241,6 +243,53 @@ test "an unknown target is diagnosed in `check`'s own words" {
     reactions_editor.setText(&later.target, &later.target_len, "Boss");
     try expect(reactions_editor.problemText(&buffer, model.ctx(), &later).len > 0);
     try expect(!reactions_editor.problemIsError(model.ctx(), &later));
+}
+
+test "the sentence under a row is whole, however long the words of the row are" {
+    var model = try Model.init();
+    defer model.deinit();
+    const words: [components.reactions.max_value_len]u8 = @splat('w');
+    const patterns: rumble_patterns.Table = .{};
+    var ctx = model.ctx();
+    ctx.rumbles = &patterns;
+    for ([_]struct { do: @FieldType(Row, "do"), target: []const u8 = "", value: []const u8 = "" }{
+        .{ .do = .pad_light, .value = &words },
+        .{ .do = .rumble, .value = &words },
+        .{ .do = .play_effect, .target = "fire", .value = &words },
+    }) |case| {
+        var row: Row = .{ .on = .enter, .do = case.do };
+        reactions_editor.setText(&row.target, &row.target_len, case.target);
+        reactions_editor.setText(&row.value, &row.value_len, case.value);
+        var found: [validate.max_row_problems]validate.RowProblem = undefined;
+        try expect(validate.diagnoseReactionRow(ctx, &row, &found) > 0);
+        var whole: [2048]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&whole);
+        try writer.writeAll("This reaction ");
+        try found[0].write(&writer);
+        var buffer: [reactions_editor.problem_bytes]u8 = undefined;
+        try expectEqualStrings(writer.buffered(), reactions_editor.problemText(&buffer, ctx, &row));
+    }
+}
+
+test "a level's row that writes a variable of the start scene is right as it is" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)], "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "platformer_game", "Levels", .{ .git = false });
+    project.deinit();
+    const session = try Session.open(allocator, blocking_io.io(), root);
+    defer session.deinit();
+    try session.ops().loadScene("scenes/level1.json");
+    var row: Row = .{ .on = .enter, .do = .add_to_variable };
+    reactions_editor.setText(&row.target, &row.target_len, "lives");
+    var said: [reactions_editor.problem_bytes]u8 = undefined;
+    try expectEqualStrings("", reactions_editor.problemText(&said, drawer_reactions.rowContext(undefined, session, 0), &row));
+    // The start scene itself has the list, and a name it has not is wrong there.
+    try session.loadDefaultScene();
+    reactions_editor.setText(&row.target, &row.target_len, "nosuch");
+    try expect(reactions_editor.problemIsError(drawer_reactions.rowContext(undefined, session, 0), &row));
 }
 
 test "a row naming both a missing entity and a missing component reports both" {

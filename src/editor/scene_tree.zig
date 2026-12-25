@@ -852,6 +852,7 @@ pub const Stores = struct {
     camera: ?*ErasedStore = null,
     light: ?*ErasedStore = null,
     particles: ?*ErasedStore = null,
+    effect: ?*ErasedStore = null,
     sprite: ?*ErasedStore = null,
     mesh: ?*ErasedStore = null,
     label: ?*ErasedStore = null,
@@ -884,6 +885,7 @@ pub const Stores = struct {
             .camera = world.getStore(component_meta.typeId(components.CameraComponent)),
             .light = world.getStore(component_meta.typeId(components.LightComponent)),
             .particles = world.getStore(component_meta.typeId(components.ParticleEmitter)),
+            .effect = world.getStore(component_meta.typeId(components.Effect)),
             .sprite = world.getStore(component_meta.typeId(components.Sprite)),
             .mesh = world.getStore(component_meta.typeId(components.MeshRenderer)),
             .label = world.getStore(component_meta.typeId(components.Label)),
@@ -942,7 +944,7 @@ pub const Stores = struct {
         // After the camera and the light, so a sun that holds the scene's
         // Environment still reads as the sun it is.
         if (has(self.environment, entity)) return .environment;
-        if (has(self.particles, entity)) return .particles;
+        if (has(self.particles, entity) or has(self.effect, entity)) return .particles;
         if (has(self.sprite, entity)) return .sprite;
         if (has(self.mesh, entity)) return .mesh;
         if (has(self.label, entity)) return .label;

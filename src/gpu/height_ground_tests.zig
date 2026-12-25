@@ -10,6 +10,7 @@ const std = @import("std");
 const zm = @import("zmath");
 const headless = @import("headless.zig");
 const reference_picture = @import("reference_picture.zig");
+const small_copies = @import("small_copies_render_tests.zig");
 const support = @import("render_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const png = @import("../image/png.zig");
@@ -436,4 +437,62 @@ test "height_ground: a picture's bumps lean the way they lie, however the pictur
         if (support.printMode()) std.debug.print("\n[ground] as a ground material {}: lit where it falls towards the sun by {d:.3} across and {d:.3} down\n", .{ as_ground, across, down });
         try expect(across > enough and down > enough);
     }
+}
+
+test "height_ground: near by, no pixel of the ground is read from a far too small copy" {
+    const device = try headless.sharedDevice();
+    // A software GPU's anisotropic filter blurs single pixels where one turn of a
+    // picture hands over to the next (the test above): those would be counted.
+    if (device.software) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
+    try tmp.dir.createDirPath(std.testing.io, "assets");
+    try writeBumps(tmp.dir);
+    const picture = try blotchesPng();
+    defer allocator.free(picture);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/blotches.png", .data = picture });
+    const flat = try allocator.alloc(u16, flat_side * flat_side);
+    @memset(flat, 0);
+    var map = try HeightMap.init(allocator, flat_side, flat);
+    defer map.deinit();
+    const mask = ground_rules.Mask{ .width = 4, .height = 4, .rgba = &quarter };
+
+    // Its own picture and a row's, turned here and there, a row's bumps, and the
+    // mask, which ends in the middle of the picture.
+    var world = World.init(allocator);
+    defer world.deinit();
+    try flatWorld(&world, &map, true);
+    const land = world.entitiesWith(components.Terrain)[0];
+    world.getComponentMut(land, components.Terrain).?.setMaterial("assets/blotches.png");
+    try world.setComponent(land, components.MaterialComponent, .{ .uv_scale = .{ flat_size / tile, flat_size / tile, 0, 0 } });
+    var set = components.TerrainMaterials{};
+    var bumps = components.GroundMaterial{ .tile = tile };
+    bumps.setMaterial("assets/materials/bumps.json");
+    bumps.setMask("assets/quarter.png");
+    _ = set.add(bumps);
+    var turned = components.GroundMaterial{ .tile = tile };
+    turned.setMaterial("assets/blotches.png");
+    turned.setMask("assets/quarter.png");
+    _ = set.add(turned);
+    try world.setComponent(land, components.TerrainMaterials, set);
+    var masks = ground_rules.Masks{ .id = 1 };
+    masks.materials[0] = &mask;
+    masks.materials[1] = &mask;
+    try world.setComponent(land, ground_rules.Masks, masks);
+    const sun = world.entitiesWith(components.LightComponent)[0];
+    world.getComponentMut(sun, Transform).?.rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(-0.8, -0.8, -0.4)));
+
+    var wrong: usize = 0;
+    // In the masked quarter, where it fades out, and past it; a texel is 4 pixels.
+    for ([_][2]f32{ .{ -160, -160 }, .{ -32, -160 }, .{ 40, 40 } }, 0..) |at, index| {
+        var name: [40]u8 = undefined;
+        const pixels = try render(device, &world, cameraAt(.{ at[0] + 1, 6, at[1] + 2 }, .{ at[0], 0, at[1] }), root, null, try std.fmt.bufPrint(&name, "ground-near-{d}.png", .{index}));
+        defer allocator.free(pixels);
+        const count = small_copies.standOut(pixels, width, 24);
+        std.debug.print("height_ground: near by at {d:.0}, {d:.0}: {d} pixels stand out\n", .{ at[0], at[1], count });
+        wrong += count;
+    }
+    try std.testing.expectEqual(@as(usize, 0), wrong);
 }

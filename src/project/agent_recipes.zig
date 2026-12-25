@@ -823,7 +823,8 @@ pub const all = [_]Recipe{
         \\lightning with thunder after it, and rain and wind are heard. None of it is under a roof,
         \\which is any mesh that casts a shadow. A `Clouds` component is the sky of a fair day.
         \\
-        \\**The wind** blows on every `Cloth`, on particles that have `drag`, and leans what a
+        \\**The wind** blows on every `Cloth`, on particles that have `drag`, on the smoke, sparks and
+        \\flames of an `Effect` (as much as the `drift` in its file says), and leans what a
         \\`TerrainScatter` grows when it is taller than wide. `weather_wind` on each is its share: 0
         \\for a flag indoors. `wind` on the `Weather` sets its speed, else the kind does.
         \\`sound` off silences all of it, for a game with recordings of its own.

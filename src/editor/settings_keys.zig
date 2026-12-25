@@ -573,4 +573,5 @@ fn put(arena: Allocator, object: *std.json.ObjectMap, comptime path: []const u8,
 
 test {
     _ = @import("settings_keys_tests.zig");
+    _ = @import("settings_table_tests.zig");
 }
