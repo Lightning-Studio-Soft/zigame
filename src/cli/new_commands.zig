@@ -94,6 +94,7 @@ pub const table = [_]New{
     .{ .command = "screen check", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "screen layout", .flag = "--detail", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "screen layout", .flag = "--language", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "screenshot", .flag = "--path-traced", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "screenshot", .flag = "--view", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "start-history", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "strings ls", .flag = "--language", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

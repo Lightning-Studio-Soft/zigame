@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 768-byte uniform
+//! The `Environment` component as the shader reads it: one 976-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -83,10 +83,26 @@ pub const EnvUniforms = extern struct {
     /// clouds' own light, `.w` how much of the sky it takes the place of, in
     /// what mirrors it.
     clouds_under: [4]f32 = @splat(0),
+    /// The light probes (`gpu/light_probes.zig`), read by nothing while they
+    /// are off. A level each: `.xyz` the grid's number of its lowest probe,
+    /// `.w` metres between two.
+    probe_levels: [5][4]f32 = @splat(@splat(0)),
+    /// `.xyz` probes along a level's sides, `.w` how many levels.
+    probe_size: [4]f32 = @splat(0),
+    /// `.x` 1 when the specular chain is a picture of this very place (a
+    /// reflection probe's), `.yz` one texel of the probes' texture.
+    probe_flags: [4]f32 = @splat(0),
+    /// The part of each level surfaces ask: `.xyz` its middle, `.w` how far it
+    /// has drawn in from the level's edges, 0 to 1.
+    probe_bands: [5][4]f32 = @splat(@splat(0)),
+    /// `.xyz` where the levels' grids begin: not at the world's zero once its
+    /// origin has moved. `.w` 1 when an opaque pixel notes in its alpha how much of
+    /// its light has bounced (`gpu/light_contact.zig`).
+    probe_origin: [4]f32 = @splat(0),
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 768);
+    std.debug.assert(@sizeOf(EnvUniforms) == 976);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);
@@ -98,6 +114,8 @@ comptime {
     std.debug.assert(@offsetOf(EnvUniforms, "clouds") == 592);
     std.debug.assert(@offsetOf(EnvUniforms, "lightning") == 736);
     std.debug.assert(@offsetOf(EnvUniforms, "clouds_under") == 752);
+    std.debug.assert(@offsetOf(EnvUniforms, "probe_levels") == 768);
+    std.debug.assert(@offsetOf(EnvUniforms, "probe_size") == 848);
 }
 
 /// What a scene with no `Environment` uploads.

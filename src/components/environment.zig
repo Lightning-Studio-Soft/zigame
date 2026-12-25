@@ -100,6 +100,18 @@ pub const ShadowQuality = enum(u8) {
     }
 };
 
+/// Light that bounces off one surface onto the next (docs/RENDERING.md →
+/// "Bounced light"), and how much is spent on it.
+pub const BouncedLight = enum(u8) {
+    /// None: the sky lights every surface as if nothing stood between them.
+    off = 0,
+    /// Probes a metre apart around the camera, for small GPUs.
+    low = 1,
+    medium = 2,
+    /// Probes half a metre apart around the camera.
+    high = 3,
+};
+
 /// `Environment.shadow_memory` where a scene has no Environment: two cascades of
 /// 4096², or four of 2048² and most lamps.
 pub const default_shadow_memory: u32 = 128;
@@ -170,6 +182,10 @@ pub const Environment = struct {
     atmosphere_height: f32 = 0,
     /// Atmosphere: above 1 thickens the air, below thins it.
     atmosphere_density: f32 = 1,
+    /// Whether light bounces off surfaces, and how well. It is here, beside the
+    /// sky, because it takes the place of what the sky throws on everything:
+    /// a scene has one of both, and whoever draws it reads them together.
+    bounced_light: BouncedLight = .off,
     /// **Air that light shines through** (docs/RENDERING.md): fog in depth, lit
     /// by the sun with its shadows, by every lamp and by the sky. What
     /// `FogVolume`s add to. Beside `fog`, not instead of it.
@@ -254,6 +270,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "sun_intensity", .display_name = "Sun Intensity", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.5, .tooltip = "Atmosphere: how bright the sunlight the air scatters is." },
     .{ .name = "atmosphere_height", .display_name = "Atmosphere Height", .field_type = .float, .min = 0.0, .max = 1000000.0, .speed = 1.0, .tooltip = "Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet)." },
     .{ .name = "atmosphere_density", .display_name = "Atmosphere Density", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.05, .tooltip = "Atmosphere: above 1 thickens the air, below thins it." },
+    .{ .name = "bounced_light", .display_name = "Bounced Light", .field_type = .enum_field, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Light goes on from surface to surface, live, without lightmaps or a ray tracing card. Turn it on for rooms, caves and streets, and give each a window or a lamp: they get only the light that comes in. Costs GPU time: low, medium or high." },
     .{ .name = "air", .display_name = "Air", .field_type = .bool, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Fog in depth that light shines through: shafts of sun, cones under lamps. FogVolumes add to it." },
     .{ .name = "air_density", .display_name = "Air Density", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.001, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "Fog per metre at and below Air Height. 0.02 is haze, 0.1 thick fog." },
     .{ .name = "air_color", .display_name = "Air Color", .field_type = .color, .omit_default = true, .since = "1.1.0", .presentation = true, .section = "Air", .tooltip = "What the fog scatters. White keeps the colour of the light in it." },

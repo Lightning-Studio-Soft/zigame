@@ -21,6 +21,7 @@ const kept_draws = @import("kept_draws.zig");
 const kept_gather = @import("kept_gather.zig");
 const shadow = @import("shadow_system.zig");
 const shadow_atlas = @import("shadow_atlas.zig");
+const light_contact = @import("light_contact.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const shadow_cull = @import("shadow_cull.zig");
 const shadow_keep = @import("shadow_keep.zig");
@@ -112,11 +113,13 @@ pub const Maps = struct {
     /// The lamps' and spots' maps where a scene asks for more than eight of each.
     /// On the heap, made the first time one does: it is large.
     atlas: ?*shadow_atlas.Atlas = null,
-    /// Whether `suns` and `atlas` are those of the pictures somebody asked for or
-    /// measured, and the other ones: the window's then, else theirs.
-    of_readbacks: bool = false,
-    suns_aside: [most_suns]?shadow_keep.Sun = @splat(null),
-    atlas_aside: ?*shadow_atlas.Atlas = null,
+    /// Whose `suns` and `atlas` are, and those of the others: a still taken between
+    /// two pictures of a film changes nothing in it.
+    line: Line = .window,
+    suns_of: std.EnumArray(Line, [most_suns]?shadow_keep.Sun) = .initFill(@splat(null)),
+    atlas_of: std.EnumArray(Line, ?*shadow_atlas.Atlas) = .initFill(null),
+    /// The film the last picture of one was of (`WorldRenderer.film_number`).
+    film_of: u64 = 0,
     /// Whether this frame's lamps look their shadows up there.
     atlas_active: bool = false,
     /// Whether the shader was last told of an atlas.
@@ -133,10 +136,24 @@ pub const Maps = struct {
     pub fn deinit(self: *Maps, allocator: Allocator) void {
         self.releaseViews();
         self.views.deinit(allocator);
-        for ([_]?*shadow_atlas.Atlas{ self.atlas, self.atlas_aside }) |made| if (made) |atlas| allocator.destroy(atlas);
+        self.atlas_of.set(self.line, self.atlas);
+        for (self.atlas_of.values) |made| if (made) |atlas| allocator.destroy(atlas);
         for (0..map_count) |map| self.dropBack(map);
         if (self.drawer) |*drawer| drawer.deinit(allocator);
         self.* = undefined;
+    }
+
+    /// The pictures that go on from each other: a window's, those of a film or a
+    /// measurement, and a still's, which has none before it.
+    const Line = enum { window, film, still };
+
+    /// Go on with the suns and lamps of `line`.
+    fn goOnWith(self: *Maps, line: Line) void {
+        self.suns_of.set(self.line, self.suns);
+        self.atlas_of.set(self.line, self.atlas);
+        self.suns = self.suns_of.get(line);
+        self.atlas = self.atlas_of.get(line);
+        self.line = line;
     }
 
     /// No map holds a picture any more.
@@ -233,16 +250,15 @@ pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.S
     // into the same textures: whoever has them next draws every map again, and no mirror takes
     // another's for those of the frame before. What shadows cost is looked at once they are kept.
     const alone = self.readback and !self.film and self.views.shown != .shadows;
-    const aside = self.readback or self.measured;
-    if (alone or aside != maps.of_readbacks) {
-        if (aside != maps.of_readbacks) {
-            std.mem.swap([most_suns]?shadow_keep.Sun, &maps.suns, &maps.suns_aside);
-            std.mem.swap(?*shadow_atlas.Atlas, &maps.atlas, &maps.atlas_aside);
-            maps.of_readbacks = aside;
-        }
+    const line: Maps.Line = if (alone) .still else if (self.readback or self.measured) .film else .window;
+    // Another film doesn't go on from the last one's.
+    const begins = self.readback and self.film and maps.film_of != self.film_number;
+    if (begins) maps.film_of = self.film_number;
+    if (alone or begins or line != maps.line) {
+        maps.goOnWith(line);
         for (&maps.maps) |*map| map.forget();
-        if (alone) maps.suns = @splat(null);
-        if (maps.atlas) |atlas| if (alone) atlas.choose(&.{}) else atlas.forget();
+        if (alone or begins) maps.suns = @splat(null);
+        if (maps.atlas) |atlas| if (alone or begins) atlas.choose(&.{}) else atlas.forget();
         if (maps.atlas_told) self.pipeline.uploadShadowAtlas(null);
         maps.atlas_told = false;
         maps.atlas_active = false;
@@ -733,14 +749,38 @@ pub fn contactPicture(self: *WorldRenderer, width: u32, height: u32) wgpu.WGPUTe
 }
 
 fn contactPass(self: *WorldRenderer) *shadow_contact.ContactPass {
-    if (self.contact_pass == null) self.contact_pass = .init(self.device, self.queue, self.pipeline.surface_format, self.pipeline.scene_bind_group_layout);
+    if (self.contact_pass == null) self.contact_pass = .init(self.device, self.queue, self.pipeline.surface_format);
     return &self.contact_pass.?;
 }
 
 /// The contact shadows, over the opaque picture in `target`, or without `hdr`
 /// over the one in `contactPicture`.
 pub fn drawContactShadows(self: *WorldRenderer, target: wgpu.WGPUTextureView, view: *const shadow_contact.ContactPass.View, width: u32, height: u32, hdr: bool) void {
-    contactPass(self).render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr);
+    const pass = contactPass(self);
+    const probes = self.pipeline.probes;
+    pass.ensure(self.pipeline.scene_bind_group_layout, probes);
+    pass.render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr, probes);
+}
+
+/// Where the opaque picture is drawn that `drawLightContact` brings to its target.
+pub fn lightContactPicture(self: *WorldRenderer, width: u32, height: u32) wgpu.WGPUTextureView {
+    return lightContactPass(self).pictureView(width, height);
+}
+
+fn lightContactPass(self: *WorldRenderer) *light_contact.LightContact {
+    if (self.light_contact_pass == null) self.light_contact_pass = .init(self.device, self.queue, self.pipeline.surface_format);
+    return &self.light_contact_pass.?;
+}
+
+/// The soft shade of the light that has bounced, where things touch, over the opaque picture
+/// in `target`, or without `hdr` over the one in `lightContactPicture`. Every pixel of that
+/// has noted how much of its light it is (`EnvUniforms.probe_origin`).
+pub fn drawLightContact(self: *WorldRenderer, target: wgpu.WGPUTextureView, view: *const shadow_contact.ContactPass.View, width: u32, height: u32, hdr: bool) void {
+    const pass = lightContactPass(self);
+    pass.ensure(hdr);
+    // Farther away a thing is no longer what the surface touches, however far apart they stand.
+    const reach = @min(self.bounced.used.?.probes.spacingOf(0), 0.75);
+    pass.render(target, self.pipeline.depth_view, view, reach, width, height, hdr);
 }
 
 fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, moving: ?[]const culling.Box, wanted: *const Wanted) !void {

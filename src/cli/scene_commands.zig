@@ -55,6 +55,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
         .debug_draw = invocation.debug_draw,
         .view = invocation.debug_view,
         .seen = &seen,
+        .path_traced = invocation.path_traced,
     };
     session.ops().screenshot(request) catch |err| switch (err) {
         // A bookmark nobody saved is the person's typo, not a crash: say which

@@ -9,27 +9,6 @@
 // so it need not be known. Lights are looked up as `pbr.wgsl` does, which this
 // is compiled with, so a point in a map's shadow loses nothing twice. Nothing
 // here differs from pixel to pixel by itself: a scene may have no TAA.
-//
-// Every place is counted from the camera, on the rays of `environment/air.zig`'s
-// `Rays`: out of the camera's whole inverse a surface is centimetres off once the
-// camera is some hundred metres from zero.
-
-struct ContactFrame {
-    // The camera turned as it is and standing at zero.
-    view_proj: mat4x4<f32>,
-    // .xyz the camera, .w 1 when all rays go its way (orthographic).
-    eye: vec4<f32>,
-    // .xyz the way the camera looks.
-    forward: vec4<f32>,
-    // .xyz in the middle of the picture, and what a whole NDC x and y add to it.
-    ray_middle: vec4<f32>,
-    ray_across: vec4<f32>,
-    ray_up: vec4<f32>,
-    // .xy what a depth is made of, .z how far a shadow reaches, in metres.
-    depths: vec4<f32>,
-    // .xy the target's size in pixels.
-    screen: vec4<f32>,
-};
 
 @group(1) @binding(8) var contact_depth: texture_depth_2d;
 @group(1) @binding(9) var<uniform> contact: ContactFrame;
@@ -44,45 +23,6 @@ const CONTACT_SEARCHES: u32 = 2u;
 // Of the lamps and spots at a point, the brightest this many are followed, and
 // the sun.
 const CONTACT_LAMPS: u32 = 2u;
-
-@vertex
-fn vs_contact(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
-    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
-}
-
-fn contact_depth_at(pixel: vec2<i32>) -> f32 {
-    return textureLoad(contact_depth, clamp(pixel, vec2<i32>(0), vec2<i32>(contact.screen.xy) - 1), 0);
-}
-
-/// How deep the picture is where it holds `depth`, in metres along the camera's way.
-fn contact_metres(depth: f32) -> f32 {
-    if (contact.eye.w > 0.5) {
-        return (contact.depths.y - depth) / contact.depths.x;
-    }
-    return contact.depths.y / (depth + contact.depths.x);
-}
-
-/// From the camera to what a pixel shows.
-fn contact_place(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
-    let at = (vec2<f32>(pixel) + 0.5) / contact.screen.xy;
-    let ray = contact.ray_middle.xyz + contact.ray_across.xyz * (at.x * 2.0 - 1.0) + contact.ray_up.xyz * (1.0 - at.y * 2.0);
-    let metres = contact_metres(depth);
-    if (contact.eye.w > 0.5) {
-        return ray + contact.forward.xyz * metres;
-    }
-    return ray * metres;
-}
-
-/// From one pixel to the next, on the side that is the same surface.
-fn contact_step(pixel: vec2<i32>, depth: f32, place: vec3<f32>, by: vec2<i32>) -> vec3<f32> {
-    let after = contact_depth_at(pixel + by);
-    let before = contact_depth_at(pixel - by);
-    if (abs(after - depth) <= abs(before - depth)) {
-        return contact_place(pixel + by, after) - place;
-    }
-    return place - contact_place(pixel - by, before);
-}
 
 /// A light's way through the picture. A step on it is a step in clip space too.
 struct ContactWay {
@@ -243,7 +183,9 @@ fn contact_factor(position: vec4<f32>) -> vec3<f32> {
     // Only here, on few pixels, the maps are asked: how much light there is,
     // and how much of it the hidden lights bring.
     var total = vec3<f32>(scene.ambient * PI);
-    if (env_active()) {
+    if (PROBE_LIT) {
+        total = probe_matte(probe_light(world, normal, normal, normal, false, scene.camera_pos - world), normal) * PI;
+    } else if (env_active()) {
         total = sh_irradiance(normal) * env.lighting.y * PI;
     }
     var lost = vec3<f32>(0.0);
@@ -265,13 +207,6 @@ fn contact_factor(position: vec4<f32>) -> vec3<f32> {
     let kept = 1.0 - saturate(lost / max(total, vec3<f32>(1e-6))) * strength;
     // Fog and the air lie over the shadow as over everything.
     return mix(vec3<f32>(1.0), kept, (1.0 - fog_factor(world)) * air_through(world));
-}
-
-/// The light `aces_filmic` makes `shown` of.
-fn contact_light(shown: vec3<f32>) -> vec3<f32> {
-    let square = 2.51 - 2.43 * shown;
-    let linear = 0.03 - 0.59 * shown;
-    return (sqrt(linear * linear + 4.0 * square * 0.14 * shown) - linear) / (2.0 * square);
 }
 
 /// The picture is tone mapped and gamma encoded already, as `fs_main` does: the

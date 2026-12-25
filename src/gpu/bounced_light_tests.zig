@@ -1,0 +1,976 @@
+//! Light that bounces, in the picture a renderer makes (`gpu/bounced_light.zig`):
+//! where the path tracer and the renderer must agree they do, to the last shade
+//! an eye could tell, so that where they don't it is the light that bounced.
+const std = @import("std");
+const headless = @import("headless.zig");
+const world_renderer = @import("world_renderer.zig");
+const bounced_light = @import("bounced_light.zig");
+const path_tracer = @import("path_tracer.zig");
+const reference_picture = @import("reference_picture.zig");
+const components = @import("../components/mod.zig");
+const hdr = @import("../image/hdr.zig");
+const math = @import("../math/vec.zig");
+const Transform = @import("../math/transform.zig").Transform;
+const World = @import("../ecs/world.zig").World;
+const support = @import("trace_test_support.zig");
+const lab = support.lab;
+
+const testing = std.testing;
+const allocator = testing.allocator;
+const WorldRenderer = world_renderer.WorldRenderer;
+const width: u32 = 192;
+const height: u32 = 128;
+
+fn newRenderer() !WorldRenderer {
+    const device = try headless.sharedDevice();
+    return .init(allocator, device.device, device.queue);
+}
+
+fn stand(world: *World, mesh: []const u8, transform: Transform, material: components.MaterialComponent) !void {
+    const entity = try world.createEntity();
+    try world.setComponent(entity, Transform, transform);
+    var renderer = components.MeshRenderer{};
+    renderer.setMesh(mesh);
+    try world.setComponent(entity, components.MeshRenderer, renderer);
+    try world.setComponent(entity, components.MaterialComponent, material);
+}
+
+fn painted(colour: [3]f32, metallic: f32, roughness: f32) components.MaterialComponent {
+    return .{ .base_color = .{ colour[0], colour[1], colour[2], 1 }, .metallic = metallic, .roughness = roughness };
+}
+
+fn shine(world: *World, kind: @FieldType(components.LightComponent, "kind"), transform: Transform, colour: [3]f32, intensity: f32) !void {
+    const entity = try world.createEntity();
+    try world.setComponent(entity, Transform, transform);
+    try world.setComponent(entity, components.LightComponent, .{ .kind = kind, .color = .{ colour[0], colour[1], colour[2], 1 }, .intensity = intensity, .range = 14, .inner_cone = 18, .outer_cone = 30 });
+}
+
+/// Turned by `yaw`, then tipped by `pitch`: degrees.
+fn aimed(position: [3]f32, pitch: f32, yaw: f32) Transform {
+    const tipped = Transform.ident.withRotation(math.vec3_right, math.toRadians(pitch));
+    const turned = Transform.ident.withRotation(math.vec3_up, math.toRadians(yaw));
+    var both = tipped;
+    both.rotation = @import("zmath").qmul(tipped.rotation, turned.rotation);
+    both.position = math.vec3(position[0], position[1], position[2]);
+    return both;
+}
+
+/// A sun, a lamp and a spot over shapes of every kind of surface.
+fn mixedScene(world: *World) !void {
+    try stand(world, "plane", .{ .position = math.vec3(0, 0, 0), .rotation = Transform.ident.rotation, .scale = math.vec3(14, 1, 14) }, painted(.{ 0.6, 0.6, 0.55 }, 0, 0.9));
+    try stand(world, "cube", Transform.ident.translate(math.vec3(-1.6, 0.5, 0)), painted(.{ 0.8, 0.2, 0.15 }, 0, 0.5));
+    try stand(world, "sphere", Transform.ident.translate(math.vec3(0, 0.6, -0.4)), painted(.{ 0.9, 0.7, 0.3 }, 1, 0.35));
+    try stand(world, "cylinder", Transform.ident.translate(math.vec3(1.6, 0.5, 0.2)), painted(.{ 0.2, 0.4, 0.8 }, 0, 0.3));
+    var neon = painted(.{ 0.1, 0.1, 0.1 }, 0, 0.6);
+    neon.emissive = .{ 0.2, 1, 0.4, 1 };
+    neon.emissive_strength = 0.6;
+    try stand(world, "torus", Transform.ident.translate(math.vec3(0.4, 0.3, 1.4)), neon);
+    try shine(world, .directional, aimed(.{ 0, 0, 0 }, -50, 30), .{ 1, 0.95, 0.85 }, 1.6);
+    try shine(world, .point, aimed(.{ -2.5, 1.6, 1.8 }, 0, 0), .{ 1, 0.6, 0.3 }, 5);
+    try shine(world, .spot, aimed(.{ 3, 3.4, 2 }, -52, 48), .{ 0.4, 0.7, 1 }, 14);
+}
+
+/// A sky that lights nothing, so that only the lights do.
+fn darkSky(world: *World) !void {
+    const entity = try world.createEntity();
+    try world.setComponent(entity, components.Environment, .{ .sky = .color, .sky_color = .{ 0.05, 0.07, 0.1, 1 }, .ambient_intensity = 0, .reflection_intensity = 0 });
+}
+
+/// Looks at the middle of the scenes here.
+fn front() world_renderer.EntityCamera {
+    return .lookingAt(math.vec3(0, 2.6, 5.4), math.vec3(0, 0.4, 0));
+}
+
+fn pixelsOf(renderer: *WorldRenderer, world: *const World, options: ?path_tracer.Options) ![]u8 {
+    return pixelsFrom(renderer, world, front(), options);
+}
+
+fn pixelsFrom(renderer: *WorldRenderer, world: *const World, view: world_renderer.EntityCamera, options: ?path_tracer.Options) ![]u8 {
+    return pixelsAt(renderer, world, view, width, height, options);
+}
+
+fn pixelsAt(renderer: *WorldRenderer, world: *const World, view: world_renderer.EntityCamera, across: u32, down: u32, options: ?path_tracer.Options) ![]u8 {
+    const device = try headless.sharedDevice();
+    renderer.path_traced = options;
+    defer renderer.path_traced = null;
+    return headless.renderToPixels(allocator, renderer, device.instance, world, view.camera(), across, down, 0, null);
+}
+
+/// A box from corner `low` to corner `high`.
+fn build(world: *World, low: [3]f32, high: [3]f32, material: components.MaterialComponent) !void {
+    try stand(world, "cube", .{
+        .position = math.vec3((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2),
+        .rotation = Transform.ident.rotation,
+        .scale = math.vec3(high[0] - low[0], high[1] - low[1], high[2] - low[2]),
+    }, material);
+}
+
+/// A room 6 x 3 x 5 metres, white but for a red wall, with the sun and the sky
+/// coming in through a window, a table, a ball of metal and a glossy post.
+fn furnishedRoom(world: *World) !void {
+    const white = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+    try build(world, .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, painted(.{ 0.5, 0.4, 0.3 }, 0, 0.7));
+    try build(world, .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, white);
+    try build(world, .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, painted(.{ 0.75, 0.08, 0.06 }, 0, 0.9));
+    try build(world, .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 }, white);
+    try build(world, .{ 0, 0, -0.2 }, .{ 6, 3, 0 }, white);
+    try build(world, .{ 0, 0, 5 }, .{ 2, 3, 5.2 }, white);
+    try build(world, .{ 4, 0, 5 }, .{ 6, 3, 5.2 }, white);
+    try build(world, .{ 2, 0, 5 }, .{ 4, 0.9, 5.2 }, white);
+    try build(world, .{ 2, 2.3, 5 }, .{ 4, 3, 5.2 }, white);
+    try build(world, .{ -40, -0.4, -40 }, .{ 40, -0.2, 40 }, painted(.{ 0.4, 0.4, 0.4 }, 0, 0.9));
+    try build(world, .{ 3.6, 0, 1 }, .{ 4.8, 0.8, 2.2 }, painted(.{ 0.3, 0.5, 0.7 }, 0, 0.6));
+    try stand(world, "sphere", Transform.ident.translate(math.vec3(1.3, 0.5, 2.6)), painted(.{ 0.9, 0.75, 0.5 }, 1, 0.3));
+    try stand(world, "cylinder", Transform.ident.translate(math.vec3(2.2, 0.5, 0.9)), painted(.{ 0.15, 0.5, 0.25 }, 0, 0.25));
+    try shine(world, .directional, aimed(.{ 0, 0, 0 }, -42, 200), .{ 1, 0.92, 0.8 }, 8);
+}
+
+const in_room = struct {
+    fn view() world_renderer.EntityCamera {
+        return .lookingAt(math.vec3(5.4, 1.7, 4.4), math.vec3(0.8, 1.0, 0.6));
+    }
+};
+
+fn brightSky(world: *World, bounced: components.EnvironmentBouncedLight) !@import("../ecs/sparse_set.zig").Entity {
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.3, 0.5, 1, 1 }, .horizon_color = .{ 0.8, 0.85, 0.9, 1 }, .ground_color = .{ 0.3, 0.28, 0.25, 1 }, .bounced_light = bounced });
+    return sky;
+}
+
+test "bounced_light: a room lit through its window" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try furnishedRoom(&world);
+    const sky = try brightSky(&world, .off);
+    const off = try pixelsFrom(&renderer, &world, in_room.view(), null);
+    defer allocator.free(off);
+    const traced = try pixelsFrom(&renderer, &world, in_room.view(), .{ .samples = 384 });
+    defer allocator.free(traced);
+    var pictures: [5][]const u8 = undefined;
+    pictures[0] = off;
+    pictures[4] = traced;
+    for ([_]components.EnvironmentBouncedLight{ .low, .medium, .high }, pictures[1..4]) |quality, *picture| {
+        world.getComponentMut(sky, components.Environment).?.bounced_light = quality;
+        picture.* = try pixelsFrom(&renderer, &world, in_room.view(), null);
+    }
+    defer for (pictures[1..4]) |picture| allocator.free(picture);
+    try lab.showPictures("picture room", width, height, &pictures);
+    for (pictures[0..4], [_][]const u8{ "off", "low", "medium", "high" }, [_]f64{ 255, 8, 6.5, 6 }) |picture, name, most| {
+        const apart = difference(picture, traced);
+        lab.say("picture room {s}: mean {d:.2} over 4 {d:.3} over 16 {d:.3}\n", .{ name, apart.mean, apart.over_4, apart.over_16 });
+        try testing.expect(apart.mean < most);
+    }
+    // Without, the sky lights the room as if it had no walls.
+    try testing.expect(difference(off, traced).mean > 100);
+}
+
+test "bounced_light: how fast a sun goes on is known from its last steps, and what changed once doesn't go on" {
+    var pace: bounced_light.Pace = .{};
+    // A level comes, or a switch is turned.
+    try testing.expect(pace.hear(1000));
+    try testing.expectEqual(@as(f32, 0), pace.now());
+    // From then on it is half a step farther with every picture. Less than one nobody sees.
+    for (0..4) |_| {
+        try testing.expect(!pace.hear(0.5));
+        try testing.expect(!pace.hear(1));
+        try testing.expect(pace.hear(1.5));
+        try testing.expectApproxEqAbs(@as(f32, 0.5), pace.now(), 1.0e-6);
+    }
+    // It leaps, and goes on as before.
+    try testing.expect(pace.hear(1000));
+    try testing.expectApproxEqAbs(@as(f32, 0.5), pace.now(), 1.0e-6);
+    try testing.expect(pace.hear(2));
+    try testing.expectApproxEqAbs(@as(f32, 2), pace.now(), 1.0e-6);
+    // It stands.
+    for (0..10) |_| try testing.expect(!pace.hear(0));
+    try testing.expectApproxEqAbs(@as(f32, 0.1), pace.now(), 1.0e-6);
+}
+
+test "bounced_light: the first still of a world with thousands of things in it has its light" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    // A room without a window, and outside more than one frame makes a tree of.
+    const white = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+    try build(&world, .{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, white);
+    try build(&world, .{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, white);
+    try build(&world, .{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, white);
+    try build(&world, .{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 }, white);
+    try build(&world, .{ 0, 0, -0.2 }, .{ 6, 3, 0 }, white);
+    try build(&world, .{ 0, 0, 5 }, .{ 6, 3, 5.2 }, white);
+    for (0..2100) |number| {
+        const across: f32 = @floatFromInt(number % 50);
+        const along: f32 = @floatFromInt(number / 50);
+        try stand(&world, "cube", Transform.ident.translate(math.vec3(10 + 2 * across, 0, 2 * along)), white);
+    }
+    // It is out: a scene without a lamp gets a sun from the renderer, and that one shines
+    // past the edge of a ceiling as far as its shadow is off.
+    try shine(&world, .point, Transform.ident.translate(math.vec3(3, 2, 2)), .{ 1, 1, 1 }, 0);
+    _ = try brightSky(&world, .low);
+    const first = try pixelsFrom(&renderer, &world, in_room.view(), null);
+    defer allocator.free(first);
+    const second = try pixelsFrom(&renderer, &world, in_room.view(), null);
+    defer allocator.free(second);
+    try lab.showPictures("still of thousands", width, height, &.{ first, second });
+    try testing.expectEqual(@as(usize, 0), renderer.bounced.still.?.collector.scene.loose.items.len);
+    // Nothing shines in there, and along the edge of the ceiling, where the middle of a
+    // pixel may lie past it, outdoors, next to nothing.
+    var lit: usize = 0;
+    var brightest: u8 = 0;
+    for (0..first.len / 4) |pixel| {
+        const light = std.mem.max(u8, first[pixel * 4 ..][0..3]);
+        lit += @intFromBool(light >= 4);
+        brightest = @max(brightest, light);
+    }
+    lab.say("still of thousands: {d} pixels are lit, the brightest {d}\n", .{ lit, brightest });
+    try testing.expect(lit * 250 < first.len / 4);
+    try testing.expect(brightest < 32);
+    try reference_picture.expectExact((try headless.sharedDevice()).repeats, first, second);
+}
+
+/// How far a picture is from the path traced one where no lamp shines, of 255:
+/// what the worst square of 4 x 4 pixels is darker, and the worst is brighter. And how far
+/// it goes up and down along the worst line where the other goes evenly (`dashesOf`).
+const Shade = struct {
+    darker: f64 = 0,
+    darker_at: [2]usize = .{ 0, 0 },
+    brighter: f64 = 0,
+    dashes: f64 = 0,
+    dashes_at: [2]usize = .{ 0, 0 },
+    squares: usize = 0,
+
+    /// Dashes and streaks that the squares' mean hides: along a line of 14 x 2 pixels, how far
+    /// what a picture shows at one place is from the middle between the places beside it, on
+    /// average, over how far the traced one is there, which has its grain. Where all of the
+    /// line is one thing in `things`. And where the worst one is.
+    fn dashesOf(picture: []const u8, traced: []const u8, straight: []const u8, things: []const u8, across: usize) struct { f64, [2]usize } {
+        const lines = picture.len / 4 / across;
+        var worst: f64 = 0;
+        var where = [2]usize{ 0, 0 };
+        for (4..lines - 6) |line| {
+            var column: usize = 4;
+            next: while (column + 2 * line_places + 4 <= across) : (column += 2) {
+                const own = things[(line * across + column) * 4 ..][0..4];
+                for (0..line_places) |place| for (0..2) |down| for (0..2) |beside| {
+                    const at = ((line + down) * across + column + 2 * place + beside) * 4;
+                    if (std.mem.max(u8, straight[at..][0..3]) > 2) continue :next;
+                    // One pixel more on every side, so no edge that is smoothed is among them.
+                    for ([_]usize{ at - 4 * across - 4, at - 4 * across + 4, at + 4 * across - 4, at + 4 * across + 4 }) |corner| {
+                        if (!std.mem.eql(u8, things[corner..][0..4], own)) continue :next;
+                    }
+                };
+                const uneven = unevenness(picture, line * across + column, across) - unevenness(traced, line * across + column, across);
+                if (uneven <= worst) continue;
+                worst = uneven;
+                where = .{ column, line };
+            }
+        }
+        return .{ worst, where };
+    }
+
+    /// Places of 2 x 2 pixels along a line that `dashesOf` looks at.
+    const line_places = 7;
+
+    /// How far a place is from the middle between the two beside it, on average along the line
+    /// that begins at pixel `first`.
+    fn unevenness(picture: []const u8, first: usize, across: usize) f64 {
+        var light: [line_places]f64 = @splat(0);
+        for (&light, 0..) |*sum, place| for ([_]usize{ 0, 1, across, across + 1 }) |pixel| {
+            sum.* += @as(f64, @floatFromInt(picture[(first + 2 * place + pixel) * 4 + 1])) / 4;
+        };
+        var uneven: f64 = 0;
+        for (light[0 .. line_places - 2], light[1 .. line_places - 1], light[2..]) |before, here, after| uneven += @abs(here - (before + after) / 2) / (line_places - 2);
+        return uneven;
+    }
+
+    /// `straight` shows only light that hasn't bounced: no lamp shines where that
+    /// is black, and all around it. `things` has a colour for each thing.
+    fn of(picture: []const u8, traced: []const u8, straight: []const u8, things: []const u8, across: usize) Shade {
+        const square = 4;
+        const columns = across / square;
+        const rows = picture.len / 4 / across / square;
+        const dashes, const dashes_at = dashesOf(picture, traced, straight, things, across);
+        var shade = Shade{ .dashes = dashes, .dashes_at = dashes_at };
+        for (1..rows - 1) |row| for (1..columns - 1) |column| {
+            var lit: u8 = 0;
+            for ((row - 1) * square..(row + 2) * square) |line| for ((column - 1) * square..(column + 2) * square) |place| {
+                lit = @max(lit, std.mem.max(u8, straight[(line * across + place) * 4 ..][0..3]));
+            };
+            if (lit > 2) continue;
+            shade.squares += 1;
+            for (0..3) |lane| {
+                var off: f64 = 0;
+                for (row * square..(row + 1) * square) |line| for (column * square..(column + 1) * square) |place| {
+                    const at = (line * across + place) * 4 + lane;
+                    off += @as(f64, @floatFromInt(picture[at])) - @as(f64, @floatFromInt(traced[at]));
+                };
+                off /= square * square;
+                if (-off > shade.darker) {
+                    shade.darker = -off;
+                    shade.darker_at = .{ column * square, row * square };
+                }
+                shade.brighter = @max(shade.brighter, off);
+            }
+        };
+        return shade;
+    }
+};
+
+/// Platforms, each so high that of its quality's probes none is in the gap under
+/// what stands on it: the lower ones are in the platform, and the next inside a
+/// car or over the seat of a chair. For the other two qualities each is one more height.
+const platforms = [_]struct { quality: components.EnvironmentBouncedLight, top: f32 }{
+    .{ .quality = .low, .top = 0.8 },
+    .{ .quality = .medium, .top = 0.5 },
+    .{ .quality = .high, .top = 0.33 },
+};
+
+fn platformAt(index: usize) f32 {
+    return 30 * @as(f32, @floatFromInt(index));
+}
+
+/// A ball, a car, an armchair, a ball larger than a probe's step, a low stage and two crates
+/// with a slot between them on every one of `platforms`, the sun behind them: where they
+/// touch the floor no lamp shines. The slot is halfway between the probes, none is in it.
+fn platformScene(world: *World) !void {
+    const stone = painted(.{ 0.6, 0.6, 0.6 }, 0, 0.9);
+    const red = painted(.{ 0.8, 0.25, 0.25 }, 0, 0.9);
+    const black = painted(.{ 0.1, 0.1, 0.1 }, 0, 0.9);
+    try shine(world, .directional, aimed(.{ 0, 0, 0 }, -55, 165), .{ 1, 0.95, 0.85 }, 3);
+    try build(world, .{ -60, -1, -60 }, .{ 120, 0, 60 }, stone);
+    for (platforms, 0..) |platform, index| {
+        const left = platformAt(index);
+        const top = platform.top;
+        try build(world, .{ left - 6, 0, -3 }, .{ left + 4, top, 3 }, stone);
+        try stand(world, "sphere", Transform.ident.translate(math.vec3(left - 2, top + 0.5, 0.3)), painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9));
+        try build(world, .{ left - 0.2, top + 0.24, -0.8 }, .{ left + 3.2, top + 0.9, 0.8 }, red);
+        for ([_]f32{ 0.5, 2.5 }) |along| for ([_]f32{ -0.72, 0.72 }) |aside| {
+            var wheel = Transform.ident.withRotation(math.vec3_right, math.toRadians(90));
+            wheel.position = math.vec3(left + along, top + 0.3, aside);
+            wheel.scale = math.vec3(0.6, 0.2, 0.6);
+            try stand(world, "cylinder", wheel, black);
+        };
+        const chair = left - 4.5;
+        try build(world, .{ chair - 0.36, top + 0.2, -0.16 }, .{ chair + 0.36, top + 0.44, 0.58 }, red);
+        try build(world, .{ chair - 0.36, top + 0.44, -0.22 }, .{ chair + 0.36, top + 1, -0.04 }, red);
+        for ([_]f32{ -0.46, 0.34 }) |arm| try build(world, .{ chair + arm, top + 0.2, -0.16 }, .{ chair + arm + 0.12, top + 0.64, 0.58 }, red);
+        for ([_]f32{ -0.38, 0.34 }) |along| for ([_]f32{ -0.1, 0.48 }) |aside| {
+            try build(world, .{ chair + along, top, aside }, .{ chair + along + 0.04, top + 0.2, aside + 0.04 }, black);
+        };
+        const beyond = left + 8;
+        try build(world, .{ beyond, 0, -4 }, .{ beyond + 12, top, 4 }, stone);
+        var hull = Transform.ident.translate(math.vec3(beyond + 2, top + 1.5, 0));
+        hull.scale = math.vec3(3, 3, 3);
+        try stand(world, "sphere", hull, painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9));
+        const white = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+        try build(world, .{ beyond + 4.2, top + 0.24, -1.5 }, .{ beyond + 7.2, top + 0.9, 1.5 }, white);
+        const probe_step: f32 = switch (platform.quality) {
+            .low => 1,
+            .medium => 0.75,
+            else => 0.5,
+        };
+        const slot = (@floor((beyond + 9.5) / probe_step) + 0.88) * probe_step;
+        for ([_][2]f32{ .{ slot - 1.2, slot - 0.12 }, .{ slot + 0.12, slot + 1.2 } }) |ends| try build(world, .{ ends[0], top, -0.8 }, .{ ends[1], top + 1.2, 0.8 }, white);
+    }
+}
+
+/// A box without an opening on a platform `top` high in bright daylight, and in its corner a
+/// crate as high as `high`, a hand's breadth off both walls.
+fn closedBox(world: *World, left: f32, top: f32, high: f32) !void {
+    const white = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+    try build(world, .{ -30, -1, -30 }, .{ 30, 0, 30 }, white);
+    try build(world, .{ left - 3, 0, -3 }, .{ left + 6, top, 6 }, white);
+    try build(world, .{ left - 0.15, top + 2.4, -0.15 }, .{ left + 3.15, top + 2.6, 3.15 }, white);
+    for ([_][4]f32{ .{ -0.15, 0, -0.15, 3.15 }, .{ 3, 3.15, -0.15, 3.15 }, .{ 0, 3, -0.15, 0 }, .{ 0, 3, 3, 3.15 } }) |wall| {
+        try build(world, .{ left + wall[0], top, wall[2] }, .{ left + wall[1], top + 2.4, wall[3] }, white);
+    }
+    try build(world, .{ left + 0.1, top, 0.1 }, .{ left + 1.3, top + high, 1.3 }, white);
+    // It is out: a scene without a lamp gets a sun from the renderer, and that one shines
+    // past the edge of a ceiling as far as its shadow is off.
+    try shine(world, .point, Transform.ident.translate(math.vec3(left + 2, top + 1.5, 2)), .{ 1, 1, 1 }, 0);
+}
+
+/// The corner of a closed box from inside, and along the gap behind the crate from its end.
+const box_looks = [_]struct { name: []const u8, eye: [3]f32, target: [3]f32, high: f32 }{
+    .{ .name = "corner", .eye = .{ 2.8, 2.2, 2.6 }, .target = .{ 0.3, 1, 0.3 }, .high = 50 },
+    .{ .name = "gap", .eye = .{ 0.15, 1, 2.7 }, .target = .{ 0.04, 0.8, 0.15 }, .high = 8 },
+};
+
+fn boxView(left: f32, top: f32, look: anytype) world_renderer.EntityCamera {
+    var view = world_renderer.EntityCamera.lookingAt(
+        math.vec3(left + look.eye[0], top + look.eye[1], look.eye[2]),
+        math.vec3(left + look.target[0], top + look.target[1], look.target[2]),
+    );
+    view.fov_y = math.toRadians(look.high);
+    return view;
+}
+
+test "bounced_light: a closed box is dark, and behind the crate in its corner as well" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const across = 96;
+    const down = 64;
+    var worst: u8 = 0;
+    for (platforms, 0..) |platform, index| for ([_]f32{ 1.2, 2.2 }) |high| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const left = 0.37 * @as(f32, @floatFromInt(index));
+        const top = platform.top;
+        try closedBox(&world, left, top, high);
+        const sky = try brightSky(&world, .off);
+        for (platforms) |tried| {
+            if (tried.quality != platform.quality and !try support.tracesFast()) continue;
+            world.getComponentMut(sky, components.Environment).?.bounced_light = tried.quality;
+            for (box_looks) |look| {
+                const drawn = try pixelsAt(&renderer, &world, boxView(left, top, look), across, down, null);
+                defer allocator.free(drawn);
+                var brightest: u8 = 0;
+                for (0..drawn.len / 4) |pixel| brightest = @max(brightest, std.mem.max(u8, drawn[pixel * 4 ..][0..3]));
+                var buffer: [96]u8 = undefined;
+                const name = try std.fmt.bufPrint(&buffer, "closed box, {s}, a crate of {d:.1}, {d:.2} up, {s}", .{ look.name, high, top, @tagName(tried.quality) });
+                lab.say("{s}: {d} of 255 at most\n", .{ name, brightest });
+                try lab.showPictures(name, across, down, &.{drawn});
+                if (brightest >= 24) std.debug.print("{s}: {d} of 255\n", .{ name, brightest });
+                worst = @max(worst, brightest);
+            }
+        }
+    };
+    try testing.expect(worst < 24);
+}
+
+test "bounced_light: in a closed room the day shows nowhere beside the light of its own lamp" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const across = 96;
+    const down = 64;
+    const square = 4;
+    var worst: f64 = 0;
+    for (platforms, 0..) |platform, index| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const left = 0.37 * @as(f32, @floatFromInt(index));
+        const top = platform.top;
+        try closedBox(&world, left, top, 1.2);
+        for (world.entitiesWith(components.LightComponent)) |lamp| world.getComponentMut(lamp, components.LightComponent).?.intensity = 0.1;
+        const sky = try brightSky(&world, .off);
+        const day = world.getComponent(sky, components.Environment).?.*;
+        for (platforms) |tried| for (box_looks) |look| {
+            if (tried.quality != platform.quality and !try support.tracesFast()) continue;
+            var pictures: [2][]u8 = undefined;
+            for (&pictures, [_]f32{ 1, 0 }) |*picture, light| {
+                var environment = day;
+                environment.bounced_light = tried.quality;
+                for ([_]*math.Vec{ &environment.zenith_color, &environment.horizon_color, &environment.ground_color }) |colour| colour.* *= @splat(light);
+                world.getComponentMut(sky, components.Environment).?.* = environment;
+                picture.* = try pixelsAt(&renderer, &world, boxView(left, top, look), across, down, null);
+            }
+            defer for (pictures) |picture| allocator.free(picture);
+            var brighter: f64 = 0;
+            var lit: f64 = 0;
+            for (0..down / square) |row| for (0..across / square) |column| {
+                var sums = [2]f64{ 0, 0 };
+                for (row * square..(row + 1) * square) |line| for (column * square..(column + 1) * square) |place| {
+                    for (&sums, pictures) |*sum, picture| sum.* += @as(f64, @floatFromInt(picture[(line * across + place) * 4 + 1])) / (square * square);
+                };
+                brighter = @max(brighter, @abs(sums[0] - sums[1]));
+                lit += sums[1] / (across * down / (square * square));
+            };
+            var buffer: [96]u8 = undefined;
+            const name = try std.fmt.bufPrint(&buffer, "a lamp in a closed room, {s}, {d:.2} up, {s}", .{ look.name, top, @tagName(tried.quality) });
+            lab.say("{s}: {d:.1} of 255 by day at most, where {d:.1} are the lamp's\n", .{ name, brighter, lit });
+            try lab.showPictures(name, across, down, &.{ pictures[0], pictures[1] });
+            try testing.expect(lit > 2);
+            worst = @max(worst, brighter);
+        };
+    }
+    try testing.expect(worst < 12);
+}
+
+test "bounced_light: what stands on the floor has a soft shade under it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try platformScene(&world);
+    const sky = try brightSky(&world, .off);
+    // The same with a plain colour for each thing.
+    var named = World.init(allocator);
+    defer named.deinit();
+    try platformScene(&named);
+    for (named.entitiesWith(components.MaterialComponent), 1..) |entity, number| {
+        var colour: [4]f32 = .{ 0, 0, 0, 1 };
+        for (colour[0..3], [_]usize{ 1, 7, 49 }) |*lane, unit| lane.* = @as(f32, @floatFromInt(number / unit % 7 + 1)) / 8;
+        named.getComponentMut(entity, components.MaterialComponent).?.* = .{ .base_color = colour, .unlit = true };
+    }
+    // From low down, close to where each touches the floor.
+    const looks = [_]struct { name: []const u8, eye: [3]f32, target: [3]f32, high: f32 }{
+        .{ .name = "ball", .eye = .{ -1.6, 0.62, 3.2 }, .target = .{ -2, 0.12, 0.3 }, .high = 10 },
+        .{ .name = "car", .eye = .{ 2.1, 0.8, 5.5 }, .target = .{ 1.5, 0.14, 0 }, .high = 14 },
+        .{ .name = "chair", .eye = .{ -4, 0.62, 3.4 }, .target = .{ -4.5, 0.12, 0.2 }, .high = 12 },
+        .{ .name = "hull", .eye = .{ 10.4, 0.5, 5 }, .target = .{ 10, 0.1, 0.6 }, .high = 14 },
+        .{ .name = "stage", .eye = .{ 14.4, 0.4, 6.5 }, .target = .{ 13.7, 0.05, 0.5 }, .high = 12 },
+        .{ .name = "slot", .eye = .{ 17.3, 2.6, 4 }, .target = .{ 17.6, 0.6, 0 }, .high = 24 },
+    };
+    const across = 256;
+    const down = 128;
+    const lightest = 125;
+    const evenest = 6;
+    var dashes: f64 = 0;
+    var darker: f64 = 0;
+    var brighter: f64 = 0;
+    for (platforms, 0..) |platform, index| for (looks) |look| {
+        const middle = math.vec3(platformAt(index), platform.top, 0);
+        const from = math.vec3(middle[0] + look.eye[0], middle[1] + look.eye[1], look.eye[2]);
+        const to = math.vec3(middle[0] + look.target[0], middle[1] + look.target[1], look.target[2]);
+        var view = world_renderer.EntityCamera.lookingAt(from, to);
+        view.fov_y = math.toRadians(look.high);
+        world.getComponentMut(sky, components.Environment).?.bounced_light = .off;
+        const straight = try pixelsAt(&renderer, &world, view, across, down, .{ .samples = 16, .bounces = 0, .jitter = false });
+        defer allocator.free(straight);
+        const traced = try pixelsAt(&renderer, &world, view, across, down, .{ .samples = 384, .jitter = false });
+        defer allocator.free(traced);
+        const things = try pixelsAt(&renderer, &named, view, across, down, null);
+        defer allocator.free(things);
+        for (platforms) |tried| {
+            world.getComponentMut(sky, components.Environment).?.bounced_light = tried.quality;
+            const drawn = try pixelsAt(&renderer, &world, view, across, down, null);
+            defer allocator.free(drawn);
+            const shade = Shade.of(drawn, traced, straight, things, across);
+            var buffer: [64]u8 = undefined;
+            const name = try std.fmt.bufPrint(&buffer, "under a {s} {d:.2} up, {s}", .{ look.name, platform.top, @tagName(tried.quality) });
+            lab.say("{s}: {d:.1} darker, {d:.1} brighter at most, in {d} squares; dashes {d:.1} at {d},{d}; darkest at {d},{d}\n", .{ name, shade.darker, shade.brighter, shade.squares, shade.dashes, shade.dashes_at[0], shade.dashes_at[1], shade.darker_at[0], shade.darker_at[1] });
+            try lab.showPictures(name, across, down, &.{ straight, drawn, traced });
+            if (shade.darker >= 25 or shade.brighter >= lightest or shade.dashes >= evenest) std.debug.print("{s}: {d:.1} of 255 darker than traced, {d:.1} brighter, dashes of {d:.1}\n", .{ name, shade.darker, shade.brighter, shade.dashes });
+            dashes = @max(dashes, shade.dashes);
+            darker = @max(darker, shade.darker);
+            brighter = @max(brighter, shade.brighter);
+            try testing.expect(shade.squares > 100);
+        }
+    };
+    try testing.expect(dashes < evenest);
+    try testing.expect(darker < 25);
+    try testing.expect(brighter < lightest);
+}
+
+const Difference = struct {
+    /// The mean over every channel, of 255.
+    mean: f64,
+    /// Shares of the pixels off by more than so much of 255 in some channel.
+    over_4: f64,
+    over_16: f64,
+};
+
+fn difference(first: []const u8, second: []const u8) Difference {
+    var sum: f64 = 0;
+    var over_4: f64 = 0;
+    var over_16: f64 = 0;
+    const pixels = first.len / 4;
+    for (0..pixels) |pixel| {
+        var most: i32 = 0;
+        for (first[pixel * 4 ..][0..3], second[pixel * 4 ..][0..3]) |left, right| {
+            const apart: i32 = @intCast(@abs(@as(i32, left) - right));
+            sum += @floatFromInt(apart);
+            most = @max(most, apart);
+        }
+        over_4 += @floatFromInt(@intFromBool(most > 4));
+        over_16 += @floatFromInt(@intFromBool(most > 16));
+    }
+    const count: f64 = @floatFromInt(pixels);
+    return .{ .mean = sum / count / 3, .over_4 = over_4 / count, .over_16 = over_16 / count };
+}
+
+test "bounced_light: off, a picture is what it was before anything bounced" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    try mixedScene(&world);
+    const sky = try brightSky(&world, .off);
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const before = try pixelsOf(&renderer, &world, null);
+    defer allocator.free(before);
+    // Nothing of it was made: no probes, and no pipeline that knows of them.
+    try testing.expectEqual(@as(u64, 0), renderer.bounced.byteCount());
+    try testing.expect(!renderer.pipeline.lit.probes_ready);
+
+    // A few rounds tell the two apart.
+    renderer.bounced.rounds = 8;
+    world.getComponentMut(sky, components.Environment).?.bounced_light = .low;
+    const lit = try pixelsOf(&renderer, &world, null);
+    defer allocator.free(lit);
+    lab.say("off: {d:.3} from on\n", .{difference(before, lit).mean});
+    try testing.expect(difference(before, lit).mean > 0.5);
+    try testing.expect(renderer.bounced.byteCount() > 0);
+
+    world.getComponentMut(sky, components.Environment).?.bounced_light = .off;
+    const after = try pixelsOf(&renderer, &world, null);
+    defer allocator.free(after);
+    try reference_picture.expectExact((try headless.sharedDevice()).repeats, before, after);
+}
+
+test "bounced_light: off, a surface shows as much of an even sky as a hand works out" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const sky = [3]f32{ 0.95, 0.7, 0.4 };
+    const colour = [3]f32{ 0.9, 0.8, 0.9 };
+    for ([_]bool{ false, true }) |polished| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        // It fills the picture, whose middle looks at it straight on.
+        try build(&world, .{ -20, -20, -1 }, .{ 20, 20, 0 }, painted(colour, if (polished) 1 else 0, if (polished) 0 else 1));
+        const around = try world.createEntity();
+        try world.setComponent(around, components.Environment, .{ .sky = .color, .sky_color = .{ sky[0], sky[1], sky[2], 1 }, .ambient_intensity = if (polished) 0 else 1, .reflection_intensity = if (polished) 1 else 0 });
+        const night = try world.createEntity();
+        try world.setComponent(night, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
+        const eye = try world.createEntity();
+        try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try world.setComponent(eye, components.PostProcess, .{ .tonemap = .none });
+        const picture = try pixelsFrom(&renderer, &world, .lookingAt(math.vec3(0, 0, 4), math.vec3(0, 0, 0)), null);
+        defer allocator.free(picture);
+        const middle = picture[(height / 2 * width + width / 2) * 4 ..][0..3];
+        for (middle, sky, colour) |shown, light, share| {
+            // A matte surface mirrors a twenty-fifth, which isn't in this picture.
+            const sent = share * light * @as(f32, if (polished) 1 else 0.96);
+            const wanted = 255 * std.math.pow(f32, sent, 1.0 / 2.2);
+            lab.say("off, {s}: {d} where {d:.1} is right\n", .{ if (polished) "polished" else "matte", shown, wanted });
+            // Two hundredths more light would be two of 255.
+            try testing.expectApproxEqAbs(wanted, @as(f32, @floatFromInt(shown)), 1.01);
+        }
+    }
+}
+
+/// The drawn picture, once the traced one without a bounce is like it.
+fn drawnAsTraced(renderer: *WorldRenderer, world: *const World) ![]u8 {
+    const drawn = try pixelsOf(renderer, world, null);
+    errdefer allocator.free(drawn);
+    const traced = try pixelsOf(renderer, world, .{ .samples = 64, .bounces = 0, .jitter = false });
+    defer allocator.free(traced);
+    const apart = difference(drawn, traced);
+    try testing.expect(apart.mean < 0.6);
+    try testing.expect(apart.over_16 < 0.01);
+    return drawn;
+}
+
+test "bounced_light: light that hasn't bounced is the same in both pictures, through fog as well" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try mixedScene(&world);
+    try darkSky(&world);
+    const clear = try drawnAsTraced(&renderer, &world);
+    defer allocator.free(clear);
+    const air = world.getComponentMut(world.entitiesWith(components.Environment)[0], components.Environment).?;
+    air.fog = .linear;
+    air.fog_color = .{ 0.5, 0.6, 0.7, 1 };
+    air.fog_start = 3;
+    air.fog_end = 14;
+    const foggy = try drawnAsTraced(&renderer, &world);
+    defer allocator.free(foggy);
+    try testing.expect(difference(clear, foggy).mean > 5);
+}
+
+test "bounced_light: both pictures have the same sky behind them and the same air before them" {
+    var folder = testing.tmpDir(.{});
+    defer folder.cleanup();
+    // A panorama of another colour whichever way one looks.
+    const across = 64;
+    const down = 32;
+    var colours: [across * down * 3]f32 = undefined;
+    for (0..down) |row| for (0..across) |column| {
+        const right = @as(f32, @floatFromInt(column)) / across;
+        const low = @as(f32, @floatFromInt(row)) / down;
+        colours[(row * across + column) * 3 ..][0..3].* = .{ 0.1 + 0.5 * right, 0.6 - 0.5 * low, 0.6 - 0.5 * right };
+    };
+    const panorama = try hdr.encode(allocator, across, down, &colours, .rle);
+    defer allocator.free(panorama);
+    try folder.dir.createDirPath(testing.io, "assets");
+    try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/sky.hdr", .data = panorama });
+    var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try folder.dir.realPath(testing.io, &root);
+
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    renderer.setAssetRoot(root[0..length]);
+    var world = World.init(allocator);
+    defer world.deinit();
+    try mixedScene(&world);
+    try darkSky(&world);
+    const environment = world.getComponentMut(world.entitiesWith(components.Environment)[0], components.Environment).?;
+    var skies: [2]components.Environment = @splat(environment.*);
+    skies[0].sky = .hdri;
+    skies[0].setHdri("assets/sky.hdr");
+    // The planet's own air, over a low sun.
+    skies[1].sky = .atmosphere;
+    skies[1].atmosphere_model = .full;
+    skies[1].time_of_day = 8;
+    for (skies) |sky| {
+        environment.* = sky;
+        const clear = try drawnAsTraced(&renderer, &world);
+        defer allocator.free(clear);
+        environment.air = true;
+        environment.air_distance = 30;
+        // So thin that the sky's own colours are seen through it.
+        environment.air_density = 0.01;
+        allocator.free(try drawnAsTraced(&renderer, &world));
+        environment.air_density = 0.08;
+        const foggy = try drawnAsTraced(&renderer, &world);
+        defer allocator.free(foggy);
+        try testing.expect(difference(clear, foggy).mean > 5);
+    }
+}
+
+test "bounced_light: clouds take from the sun's light that bounces what they take over the land" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    renderer.bounced.rounds = 1;
+    var world = World.init(allocator);
+    defer world.deinit();
+    try mixedScene(&world);
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .atmosphere, .bounced_light = .low });
+    var suns: [2]f32 = undefined;
+    for (&suns, 0..) |*sun, clouded| {
+        if (clouded == 1) try world.setComponent(sky, components.Clouds, .{ .coverage = 1 });
+        allocator.free(try pixelsFrom(&renderer, &world, in_room.view(), null));
+        sun.* = renderer.bounced.still.?.collector.scene.lights.items[0].col_w;
+    }
+    const share = @import("../environment/cloud_cover.zig").meanShade(&@import("../environment/clouds.zig").of(&world, 0).?);
+    try testing.expect(share < 0.9);
+    try testing.expectApproxEqAbs(suns[0] * share, suns[1], 1.0e-4);
+}
+
+test "bounced_light: a flash of lightning is no other sky" {
+    var uniforms: @import("../environment/uniforms.zig").EnvUniforms = .{ .lighting = .{ 1, 1, 1, 0 } };
+    uniforms.rotation[2] = 1;
+    uniforms.sh[0] = .{ 0.1, 0.1, 0.1, 0 };
+    const before = bounced_light.SkyLight.of(&uniforms, null);
+    uniforms.sh[0] = .{ 0.9, 0.9, 0.9, 0 };
+    try testing.expect(before.stepsTo(&.of(&uniforms, before)) > 1);
+    uniforms.probe_flags[3] = 0.4;
+    try testing.expectEqual(@as(f32, 0), before.stepsTo(&.of(&uniforms, before)));
+}
+
+/// A floor, and at one end of it a room of 6 x 3 x 6 metres without a window.
+fn windowlessRoom(world: *World, paint: components.MaterialComponent) !void {
+    try build(world, .{ -12, -0.4, -8 }, .{ 12, 0, 16 }, paint);
+    try build(world, .{ -3.4, 3, -6.4 }, .{ 3.4, 3.4, 0.4 }, paint);
+    try build(world, .{ -3.4, 0, -6.4 }, .{ -3, 3, 0.4 }, paint);
+    try build(world, .{ 3, 0, -6.4 }, .{ 3.4, 3, 0.4 }, paint);
+    try build(world, .{ -3, 0, -6.4 }, .{ 3, 3, -6 }, paint);
+    try build(world, .{ -3, 0, 0 }, .{ 3, 3, 0.4 }, paint);
+}
+
+/// The mean over every channel of a picture's upper half, of 255.
+fn upperHalf(picture: []const u8) f64 {
+    var sum: f64 = 0;
+    const half = picture[0 .. picture.len / 2];
+    for (half, 0..) |value, index| sum += if (index % 4 == 3) 0 else @floatFromInt(value);
+    return sum / @as(f64, @floatFromInt(half.len / 4 * 3));
+}
+
+test "bounced_light: fog has the light that gets to it, in a closed room none and outdoors the sky's" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    // What there is of light here is there after a few rounds.
+    renderer.bounced.rounds = 16;
+    var world = World.init(allocator);
+    defer world.deinit();
+    try windowlessRoom(&world, painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9));
+    try shine(&world, .directional, Transform.ident, .{ 1, 1, 1 }, 0);
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 0.5, 0.5, 0.5, 1 }, .air = true, .air_density = 0.15, .air_distance = 30 });
+    const views = [2]world_renderer.EntityCamera{
+        .lookingAt(math.vec3(-2.5, 1.6, -0.6), math.vec3(1.5, 1.2, -5)),
+        .lookingAt(math.vec3(0, 1.6, 2), math.vec3(0, 2.4, 14)),
+    };
+    var shown: [2][2]f64 = undefined;
+    for ([_]components.EnvironmentBouncedLight{ .off, .low }, &shown) |quality, *means| {
+        world.getComponentMut(sky, components.Environment).?.bounced_light = quality;
+        for (views, means) |view, *mean| {
+            const picture = try pixelsFrom(&renderer, &world, view, null);
+            defer allocator.free(picture);
+            mean.* = upperHalf(picture);
+        }
+    }
+    lab.say("fog in a closed room {d:.1}, with light that bounces {d:.1}; outdoors {d:.1} and {d:.1}\n", .{ shown[0][0], shown[1][0], shown[0][1], shown[1][1] });
+    // Without, the sky lights the fog as if there were no walls.
+    try testing.expect(shown[0][0] > 100);
+    try testing.expect(shown[1][0] < 6);
+    try testing.expect(shown[0][1] > 100);
+    try testing.expectApproxEqAbs(shown[0][1], shown[1][1], 12);
+}
+
+test "bounced_light: in a room without a window a contact shadow takes nearly all the light there is" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    renderer.bounced.rounds = 16;
+    var world = World.init(allocator);
+    defer world.deinit();
+    const dark = painted(.{ 0.2, 0.2, 0.2 }, 0, 1);
+    try windowlessRoom(&world, dark);
+    // A strip two centimetres high, and a lamp to the left of it.
+    try build(&world, .{ -0.005, 0, -3.4 }, .{ 0.005, 0.02, -2.6 }, dark);
+    try shine(&world, .point, Transform.ident.translate(math.vec3(-1.5, 1.1, -3)), .{ 1, 1, 1 }, 5);
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 0.5, 0.5, 0.5, 1 } });
+    const view = world_renderer.EntityCamera.lookingAt(math.vec3(0, 0.35, -2.55), math.vec3(0, 0, -3));
+    // The most that one takes of a pixel's light.
+    var taken: [2]f32 = @splat(0);
+    for ([_]components.EnvironmentBouncedLight{ .off, .low }, &taken) |quality, *most| {
+        const environment = world.getComponentMut(sky, components.Environment).?;
+        environment.bounced_light = quality;
+        environment.contact_shadows = 0;
+        const without = try pixelsFrom(&renderer, &world, view, null);
+        defer allocator.free(without);
+        environment.contact_shadows = 0.3;
+        const with = try pixelsFrom(&renderer, &world, view, null);
+        defer allocator.free(with);
+        for (0..without.len / 4) |pixel| {
+            const before: f32 = @floatFromInt(without[pixel * 4]);
+            const after: f32 = @floatFromInt(with[pixel * 4]);
+            if (before > 40) most.* = @max(most.*, 1 - std.math.pow(f32, after / before, 2.2));
+        }
+    }
+    lab.say("a contact shadow in a closed room takes {d:.2} of the light, with light that bounces {d:.2}\n", .{ taken[0], taken[1] });
+    // Without, most of the light there is the sky's.
+    try testing.expect(taken[0] > 0.1 and taken[0] < 0.5);
+    try testing.expect(taken[1] > 0.7);
+}
+
+test "bounced_light: a lone thing gets from the sky in both pictures the same light" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    // Nothing stands near enough to another to throw light at it.
+    try stand(&world, "sphere", Transform.ident.translate(math.vec3(-1.1, 0.6, 0)), painted(.{ 0.8, 0.8, 0.8 }, 0, 1));
+    try stand(&world, "sphere", Transform.ident.translate(math.vec3(1.1, 0.6, -40)), painted(.{ 0.9, 0.6, 0.3 }, 1, 0.5));
+    try stand(&world, "sphere", Transform.ident.translate(math.vec3(1.1, 0.6, 0)), painted(.{ 0.9, 0.6, 0.3 }, 1, 0.5));
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.2, 0.4, 1, 1 }, .horizon_color = .{ 0.8, 0.8, 0.7, 1 }, .ground_color = .{ 0.3, 0.2, 0.1, 1 } });
+    const night = try world.createEntity();
+    try world.setComponent(night, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
+    const drawn = try pixelsOf(&renderer, &world, null);
+    defer allocator.free(drawn);
+    const traced = try pixelsOf(&renderer, &world, .{ .samples = 256, .bounces = 1, .jitter = false });
+    defer allocator.free(traced);
+    const apart = difference(drawn, traced);
+    try testing.expect(apart.mean < 0.6);
+    try testing.expect(apart.over_16 < 0.005);
+}
+
+test "bounced_light: what the rays don't know, a drawing without light and the look of the camera stay in a traced picture" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try mixedScene(&world);
+    try darkSky(&world);
+    var sign = painted(.{ 0.1, 0.9, 0.9 }, 0, 1);
+    sign.unlit = true;
+    try stand(&world, "cube", Transform.ident.translate(math.vec3(-0.5, 2.1, 0)), sign);
+    // Pieces of a burst, each a mesh of its own: rays go through them.
+    const burst = try world.createEntity();
+    try world.setComponent(burst, Transform, Transform.ident.translate(math.vec3(1.2, 1.9, 1)));
+    try world.setComponent(burst, components.ParticleEmitter, .{ .burst = 24, .rate = 0, .seed = 3, .render = .mesh, .color_start = .{ 1, 0.1, 0.8, 1 }, .color_end = .{ 1, 0.1, 0.8, 1 }, .size_start = 0.2, .size_end = 0.2, .speed = 1, .lifetime = 4, .shape = .box, .shape_size = .{ 0.8, 0.8, 0.8, 0 } });
+    @import("../particles/particles.zig").tick(&world, 0);
+    @import("../particles/particles.zig").tick(&world, 0.4);
+    const eye = try world.createEntity();
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .exposure = 0.4, .ssao = 1, .vignette = 0.3 });
+    const drawn = try pixelsOf(&renderer, &world, null);
+    defer allocator.free(drawn);
+    const traced = try pixelsOf(&renderer, &world, .{ .samples = 64, .bounces = 0, .jitter = false });
+    defer allocator.free(traced);
+    // How many pixels show the burst's pink, in each picture.
+    var pink = [2]f32{ 0, 0 };
+    for ([_][]const u8{ drawn, traced }, &pink) |picture, *count| {
+        for (0..picture.len / 4) |pixel| {
+            const red: u32, const green: u32, const blue: u32 = .{ picture[pixel * 4], picture[pixel * 4 + 1], picture[pixel * 4 + 2] };
+            if (red + blue > 4 * green + 40) count.* += 1;
+        }
+    }
+    try testing.expect(pink[0] > 60);
+    try testing.expectApproxEqAbs(pink[0], pink[1], pink[0] * 0.05);
+    // The sign's own pixels, but for the last bit (one picture went through the occlusion pass).
+    for (24..32) |row| for (78..86) |column| {
+        const at = (row * width + column) * 4;
+        try testing.expect(drawn[at + 1] > 150 and drawn[at] < 150);
+        for (drawn[at..][0..3], traced[at..][0..3]) |shown, kept| try testing.expect(@abs(@as(i32, shown) - kept) <= 1);
+    };
+    // What guesses at light from the screen has no part in it.
+    const post = world.getComponentMut(eye, components.PostProcess).?;
+    post.ssao = 0;
+    post.ssr = 1;
+    post.taa = true;
+    const again = try pixelsOf(&renderer, &world, .{ .samples = 64, .bounces = 0, .jitter = false });
+    defer allocator.free(again);
+    try reference_picture.expectExact((try headless.sharedDevice()).repeats, traced, again);
+}
+
+test "bounced_light: a window's light is there after a film of any length, and what nobody asks for goes" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    try stand(&world, "plane", Transform.ident, painted(.{ 0.6, 0.6, 0.6 }, 0, 0.9));
+    _ = try brightSky(&world, .low);
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    var target: world_renderer.ColorTarget = try .create((try headless.sharedDevice()).device, 16, 16);
+    defer target.deinit();
+    const light = &renderer.bounced;
+    light.rounds = 3;
+    try renderer.render(&world, front().camera(), &target, 0);
+    allocator.free(try pixelsAt(&renderer, &world, front(), 16, 16, null));
+    const window = light.live;
+    try testing.expect(window != null and light.still != null);
+
+    // The window's next picture comes when the film is done.
+    const eye = math.vec3(0, 2, 5);
+    const ahead = math.vec3(0, 0, -1);
+    for (0..1000) |_| light.open(.film, eye, ahead);
+    try testing.expectEqual(window, light.live);
+    try renderer.render(&world, front().camera(), &target, 0);
+    try testing.expectEqual(window, light.live);
+
+    // A game of which no picture has light that bounces gives all of it back.
+    for (0..1000) |_| light.open(.live, eye, ahead);
+    try testing.expectEqual(@as(u64, 0), light.byteCount());
+}
+
+test "bounced_light: a picture that is measured shows the reflections a window has, and its own are no window's" {
+    const place = [4]f32{ 0, 1, 0, 1 };
+    var light: bounced_light.BouncedLight = .{};
+    const windows = light.lightAt(place, true);
+    light.use = .measured;
+    const measured = light.lightAt(place, true);
+    const plain = light.lightAt(place, false);
+    try testing.expect(!light.relights(windows, place, true));
+    try testing.expect(!light.relights(measured, place, true));
+    light.use = .live;
+    try testing.expect(!light.relights(windows, place, true));
+    try testing.expect(light.relights(measured, place, true));
+    light.relit = false;
+    // Where no light bounces one is as good as the other.
+    try testing.expect(!light.relights(plain, place, false));
+
+    // The window's light came to rest: its own next picture takes them again.
+    light.settled += 1;
+    light.use = .measured;
+    try testing.expect(!light.relights(windows, place, true));
+    light.use = .live;
+    try testing.expect(light.relights(windows, place, true));
+    light.relit = false;
+
+    // Beside no window, as in a bench, they are taken again as a window's are.
+    light.use = .measured;
+    light.settled_measured += 1;
+    try testing.expect(light.relights(measured, place, true));
+    // One a picture.
+    try testing.expect(!light.relights(measured, place, true));
+}

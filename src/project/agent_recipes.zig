@@ -265,8 +265,8 @@ pub const all = [_]Recipe{
         ++ model_sidecar_example ++
             \\`.
             \\6. **Light**: the `Environment` — an HDRI sky, the sun matched to it (`hdri_rotation`),
-            \\   fog for depth; a restrained `PostProcess` (`ssr` where a floor, water or metal is
-            \\   glossy: it mirrors the screen).
+            \\   fog; indoors `bounced_light`, lamps; a restrained `PostProcess` (`ssr` where a
+            \\   floor, water or metal is glossy).
             \\7. **Score**: `Music`; a sound for every action, pickup, hit and failure (`play_sound`
             \\   rows, `AudioSource`); made ones from `make_sound` and `make_music`.
             \\8. **Feel**: `FollowCamera` (a fixed camera or a light: `aim` it); `PlayerController`
@@ -403,11 +403,12 @@ pub const all = [_]Recipe{
         // The reaction table is generated (every action's target and value): 6.6 KB.
         .budget = 6 * 1024 + 640,
         .intro =
-        \\A behaviour is a component that acts while the scene plays. Add one with
-        \\`set_component` or `spawn`; what happens NEXT is its `reactions` table. Script only
-        \\what the rows cannot say (`zigame.on` hears the same events). Many entities or a
-        \\formula (every enemy twice as fast): one `run_lua` chunk (rows are lists of tables; a
-        \\failed chunk changes nothing).
+        \\A behaviour is a component that acts while the scene plays: a pickup, a door, a timer,
+        \\a spawner, a moving platform. Add one with `set_component` or in a `spawn`; what
+        \\happens NEXT is its `reactions` table. Script only what the rows cannot say
+        \\(`zigame.on` hears the same events). Many entities or a formula (a row of coins, every
+        \\enemy twice as fast): one `run_lua` chunk (rows are lists of tables; a failed chunk
+        \\changes nothing).
         \\A `CharacterBody` rides a `Mover` platform (kinematic `RigidBody` + `Collider`) by
         \\itself: never add its motion in a script.
         ,

@@ -1054,9 +1054,10 @@ of the budget or more, its next step is there too, for a slower computer than th
 - **What the processor makes for a picture beside its models** has a time of its own as well
   (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
   of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
-  effects, the pictures a `ReflectionProbe` takes, and the textures and models that are brought in from the
-  disk. The report says whose the most of it is and which field to set. What is left is told as "the rest of
-  the picture", its models and its lights, and which of them was not measured.
+  effects, the pictures a `ReflectionProbe` takes, what the rays of `bounced_light` have to know of what moved, and
+  the textures and models that are brought in from the disk. The report says whose the most of it is and which
+  field to set. What is left is told as "the rest of the picture", its models and its lights, and which of them
+  was not measured.
 - **Textures that come and go** are told with the reason: "the scene asks for 800 MB of textures and their budget
   is 512 MB, so they come and go", and the next step names `rendering.textures.budget_mb` with what it is now.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
@@ -1101,7 +1102,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   counts for nothing. What is told by another name is not counted for a model, though it changes with it: the
   shadows it casts are the lights', and the decals on it, what is drawn again under them, particles and
   effects have a time of their own. Nor is a light held to what takes as long in the dark: what lies under the
-  decals, how things move, an effect. The world is as it was afterwards.
+  decals, how things move, an effect. The rays of `bounced_light` are left out of every picture: it learns the
+  most right after something was taken away. The world is as it was afterwards.
 - **The depth in a surface and what wears it** are each tried by themselves: where both are dear, each is told
   by itself, and a texture is taken off with the depth left in, so its time holds none of the depth's. A
   `Terrain` is in every picture; what is tried of it is these two. As a game plays nothing is taken away: there
@@ -1300,7 +1302,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects, the light that bounces and what it bounces off; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -3343,11 +3345,8 @@ than the two minutes goes in only when its tests are short (15 seconds on averag
 the change's own family or imports a changed file. What was left out is the night's: the `changes`
 job's log names the files the plan had no time for, and the job's last step the files whose tests did
 not start.
-`tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). For any change under `src/`
-it adds the tests that hold a budget or a whole list over one of the engine's tables (recipes, features,
-components, tools, commands: `tools/ci/plan.sh --tables`), because a row added anywhere can break one of
-them. A new test of that kind goes in that list, in a file that takes a second or two. To see what a
-change would run by its imports alone:
+`tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). To see what a change
+would run:
 
 ```bash
 tools/graph plan --tier all --shards 1 --procs 4 --budget 120 \

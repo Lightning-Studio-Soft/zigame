@@ -1,0 +1,161 @@
+diff --git a/src/gpu/bounced_light_tests.zig b/src/gpu/bounced_light_tests.zig
+index b66beb8..2cdef83 100644
+--- a/src/gpu/bounced_light_tests.zig
++++ b/src/gpu/bounced_light_tests.zig
+@@ -234,16 +234,68 @@ test "bounced_light: the first still of a world with thousands of things in it h
+ }
+ 
+ /// How far a picture is from the path traced one where no lamp shines, of 255:
+-/// what the worst square of 4 x 4 pixels is darker, and the worst is brighter. And how far
+-/// it goes up and down along the worst line where the other goes evenly (`dashesOf`).
++/// what the worst square of 4 x 4 pixels is darker, and the worst is brighter. How far
++/// it goes up and down along the worst line where the other goes evenly (`dashesOf`). And
++/// the highest edge it has where the other has none (`edgesOf`).
+ const Shade = struct {
+     darker: f64 = 0,
+     darker_at: [2]usize = .{ 0, 0 },
+     brighter: f64 = 0,
+     dashes: f64 = 0,
+     dashes_at: [2]usize = .{ 0, 0 },
++    edge: [3]f64 = @splat(0),
++    edge_at: [3][2]usize = @splat(.{ 0, 0 }),
+     squares: usize = 0,
+ 
++    /// How many pixels long the lines are that `edgesOf` looks at.
++    const edge_long = 12;
++
++    /// The highest edge in the shade that the traced picture doesn't have, and where: how much
++    /// farther two lines of pixels that touch are from each other than each is from the one
++    /// behind it, over how far they are in the traced picture. A patch that is as even as all
++    /// around it, and only lighter, has no dashes and is seen at once.
++    fn edgesOf(picture: []const u8, traced: []const u8, straight: []const u8, things: []const u8, across: usize) struct { [3]f64, [3][2]usize } {
++        const lines = picture.len / 4 / across;
++        var worst: [3]f64 = @splat(0);
++        var where: [3][2]usize = @splat(.{ 0, 0 });
++        for ([_][2]usize{ .{ 1, across }, .{ across, 1 } }) |ways| {
++            const along, const over = ways;
++            const wide: usize = if (along == 1) edge_long else 4;
++            const high: usize = if (along == 1) 4 else edge_long;
++            for (1..lines - high - 1) |line| next: for (1..across - wide - 1) |column| {
++                const first = line * across + column;
++                const own = things[first * 4 ..][0..4];
++                for (0..high) |down| for (0..wide) |beside| {
++                    const at = (first + down * across + beside) * 4;
++                    if (std.mem.max(u8, straight[at..][0..3]) > 2) continue :next;
++                    // One pixel more on every side: an edge that is smoothed is not in here.
++                    for ([_]usize{ at - 4 * across - 4, at - 4 * across + 4, at + 4 * across - 4, at + 4 * across + 4 }) |corner| {
++                        if (!std.mem.eql(u8, things[corner..][0..4], own)) continue :next;
++                    }
++                };
++                const drawn = linesAt(picture, first, along, over);
++                const right = linesAt(traced, first, along, over);
++                const gentle = @max(@abs(drawn[1] - drawn[0]), @abs(drawn[3] - drawn[2]));
++                const edge = @abs(drawn[2] - drawn[1]) - gentle - @abs(right[2] - right[1]);
++                for (&worst, &where, [3]f64{ 3, 6, 12 }) |*most, *there, even| {
++                    if (edge <= most.* or @abs(right[3] - right[0]) > even) continue;
++                    most.* = edge;
++                    there.* = .{ column, line };
++                }
++            };
++        }
++        return .{ worst, where };
++    }
++
++    /// The mean light of four lines side by side, `over` from one to the next.
++    fn linesAt(picture: []const u8, first: usize, along: usize, over: usize) [4]f64 {
++        var light: [4]f64 = @splat(0);
++        for (&light, 0..) |*sum, number| for (0..edge_long) |place| {
++            sum.* += @as(f64, @floatFromInt(picture[(first + number * over + place * along) * 4 + 1])) / edge_long;
++        };
++        return light;
++    }
++
+     /// Dashes and streaks that the squares' mean hides: along a line of 14 x 2 pixels, how far
+     /// what a picture shows at one place is from the middle between the places beside it, on
+     /// average, over how far the traced one is there, which has its grain. Where all of the
+@@ -295,7 +347,8 @@ const Shade = struct {
+         const columns = across / square;
+         const rows = picture.len / 4 / across / square;
+         const dashes, const dashes_at = dashesOf(picture, traced, straight, things, across);
+-        var shade = Shade{ .dashes = dashes, .dashes_at = dashes_at };
++        const edge, const edge_at = edgesOf(picture, traced, straight, things, across);
++        var shade = Shade{ .dashes = dashes, .dashes_at = dashes_at, .edge = edge, .edge_at = edge_at };
+         for (1..rows - 1) |row| for (1..columns - 1) |column| {
+             var lit: u8 = 0;
+             for ((row - 1) * square..(row + 2) * square) |line| for ((column - 1) * square..(column + 2) * square) |place| {
+@@ -544,7 +597,7 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
+             const shade = Shade.of(drawn, traced, straight, things, across);
+             var buffer: [64]u8 = undefined;
+             const name = try std.fmt.bufPrint(&buffer, "under a {s} {d:.2} up, {s}", .{ look.name, platform.top, @tagName(tried.quality) });
+-            lab.say("{s}: {d:.1} darker, {d:.1} brighter at most, in {d} squares; dashes {d:.1} at {d},{d}; darkest at {d},{d}\n", .{ name, shade.darker, shade.brighter, shade.squares, shade.dashes, shade.dashes_at[0], shade.dashes_at[1], shade.darker_at[0], shade.darker_at[1] });
++            lab.say("{s}: {d:.1} darker, {d:.1} brighter at most, in {d} squares; dashes {d:.1} at {d},{d}; darkest at {d},{d}; an edge of {d:.1} at {d},{d} or {d:.1} at {d},{d} or {d:.1} at {d},{d}\n", .{ name, shade.darker, shade.brighter, shade.squares, shade.dashes, shade.dashes_at[0], shade.dashes_at[1], shade.darker_at[0], shade.darker_at[1], shade.edge[0], shade.edge_at[0][0], shade.edge_at[0][1], shade.edge[1], shade.edge_at[1][0], shade.edge_at[1][1], shade.edge[2], shade.edge_at[2][0], shade.edge_at[2][1] });
+             try lab.showPictures(name, across, down, &.{ straight, drawn, traced });
+             if (shade.darker >= 25 or shade.brighter >= lightest or shade.dashes >= evenest) std.debug.print("{s}: {d:.1} of 255 darker than traced, {d:.1} brighter, dashes of {d:.1}\n", .{ name, shade.darker, shade.brighter, shade.dashes });
+             dashes = @max(dashes, shade.dashes);
+diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
+index 716ea90..026d2fd 100644
+--- a/src/shaders/light_probe_update.wgsl
++++ b/src/shaders/light_probe_update.wgsl
+@@ -186,8 +186,8 @@ const PROBE_LEAN: f32 = 0.0625;
+ // them, or goes back where it stood, that of another place. All at once the new would be a flash
+ // beside them: for so many rounds it takes up at most so much of it.
+ const PROBE_COVERED: f32 = 200.0;
+-const PROBE_EASES: f32 = 12.0;
+-const PROBE_EASILY: f32 = 0.25;
++const PROBE_EASES: f32 = 39.0;
++const PROBE_EASILY: f32 = 0.12;
+ // Rounds a probe learns with much weight on the new, so that light gets around.
+ const PROBE_QUICK: f32 = 16.0;
+ // How near a surface a probe may stand, and how far from its point, in steps.
+diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
+index 0ca83d5..5c3e4b9 100644
+--- a/src/shaders/light_probes.wgsl
++++ b/src/shaders/light_probes.wgsl
+@@ -94,6 +94,7 @@ const PROBE_SQUEEZED: f32 = 0.88;
+ // that could come through a wall.
+ const PROBE_SPREADS: f32 = 0.33;
+ const PROBE_UNSURE: f32 = 8.0;
++const PROBE_RIM: vec2<f32> = vec2<f32>(4.0, 3.0);
+ const PROBE_SAME: vec2<f32> = vec2<f32>(0.2, 0.9);
+ const PROBE_DIMLY: f32 = 0.2;
+ const PROBE_NOBODY: f32 = 3.0;
+@@ -253,6 +254,8 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror:
+             var known = 0.0;
+             var clear = 0.0;
+             var plain = 0.0;
++            // The same, where one counts less that is farther off along the surface.
++            var nearly = 0.0;
+             // What a probe asked nearer counts for against the eight, and what those did in all.
+             var share = 0.0;
+             let sofar = weights;
+@@ -267,7 +270,8 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror:
+                     let doubts = doubtful.x * certain.y - certain.x * doubtful.y;
+                     if (corner == 8u) {
+                         let seen = min(plain / PROBE_KNOWN, 1.0);
+-                        unsure += select(0.0, there * known * (1.0 - seen), spot == 0u);
++                        let rim = smoothstep(0.0, 1.0, PROBE_RIM.y * (1.0 - min(nearly / PROBE_KNOWN, 1.0)));
++                        unsure += select(0.0, there * known * max(saturate(PROBE_UNSURE * (1.0 - seen)), rim), spot == 0u);
+                         share = (1.0 - seen) * max((weights - sofar) / max(seen, 1.0e-3), PROBE_AGAIN_COUNTS);
+                     }
+                     if (corner == 24u) {
+@@ -350,7 +354,10 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror:
+                     }
+                 }
+                 // One squeezed into a gap knows the gap, and the floor beside it less well.
+-                plain = max(plain, plainly * shown * mix(PROBE_SQUEEZED, 1.0, smoothstep(0.5, 1.0, state.w)));
++                let well = plainly * shown * mix(PROBE_SQUEEZED, 1.0, smoothstep(0.5, 1.0, state.w));
++                plain = max(plain, well);
++                let beside = max(between, abs(face));
++                nearly = max(nearly, well * min(PROBE_RIM.x * min(min(beside.x, beside.y), beside.z), 1.0));
+                 // At the edge of a thing a texel holds the thing and what lies beyond it: the
+                 // surface may be behind the nearer of the two.
+                 let nearest = nearness.x + max(sqrt(varies), varies / max(nearness.x, 1.0e-6));
+@@ -420,7 +427,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror:
+         total.matte *= reached;
+         total.mirror *= reached;
+         let vouched = smoothstep(PROBE_SAME.x, PROBE_SAME.y, same / (of_all + PROBE_DIMLY));
+-        let counts = select(saturate(unsure * PROBE_UNSURE) * max(vouched, 1.0 - saturate(PROBE_NOBODY * by_any)), 1.0, spot == 0u);
++        let counts = select(unsure * max(vouched, 1.0 - saturate(PROBE_NOBODY * by_any)), 1.0, spot == 0u);
+         mean.matte += total.matte * counts;
+         mean.mirror += total.mirror * counts;
+         mean.share += total.share * counts;
