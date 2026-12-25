@@ -391,8 +391,12 @@ test "the thread scans on its own interval and wakes the host when it queued a c
     try expect(found != null);
     try expectEqualStrings("scenes/main.json", found.?.path);
     try expectEqual(watcher_mod.Kind.created, found.?.kind);
-    try expect(flag.hits.load(.acquire) >= 1);
-    try expect(watcher.scanCount() >= 3);
+    // The change is there to be drained before its scan has ended: the wake and the count
+    // come right after, on the other thread.
+    while (flag.hits.load(.acquire) < 1 or watcher.scanCount() < 3) {
+        _ = patience.due();
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+    }
 }
 
 test "normalizeAlloc and samePath treat separators and dot components alike" {

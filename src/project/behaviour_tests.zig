@@ -16,6 +16,19 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
+/// What an upgrade from 1.0.0 to 1.1.0 says of the game: every change that came with 1.1.0,
+/// in the table's order. For the tests of upgrades, so a new row does not break them.
+pub const goes_on_as_1_0: []const u8 = said: {
+    var text: []const u8 = "the project still behaves as on zigame 1.0.0: ";
+    var first = true;
+    for (behaviour.table) |change| {
+        if (!std.mem.eql(u8, change.since, "1.1.0")) continue;
+        text = text ++ (if (first) "" else ", ") ++ change.name;
+        first = false;
+    }
+    break :said text;
+};
+
 const made_up = [_]behaviour.Change{
     .{ .name = "soft_landing", .title = "A soft landing", .since = "1.1.0", .now = "a fall ends softly", .before = "a fall ends hard" },
     .{ .name = "slow_doors", .title = "Slow doors", .since = "1.2.0", .now = "a door takes a second", .before = "a door opens at once" },

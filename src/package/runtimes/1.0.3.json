@@ -1,0 +1,32 @@
+{
+  "zigame_runtimes": 1,
+  "engine": "1.0.3",
+  "release": "https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.3",
+  "targets": {
+    "linux-x86_64": {
+      "url": "https://github.com/Lightning-Studio-Soft/zigame/releases/download/v1.0.3/zigame-linux-x86_64",
+      "size": 214103640,
+      "sha256": "22a474d20ab94ef7d31f4574af21499e134be38c96bb8d5b8a607e70b55dcf77"
+    },
+    "macos-aarch64": {
+      "url": "https://github.com/Lightning-Studio-Soft/zigame/releases/download/v1.0.3/zigame-macos-aarch64",
+      "size": 52713776,
+      "sha256": "e39dba46733e83d94e1ad4765efdd7ed27d3c6681369adc284feeeb3f8cb1123"
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/Lightning-Studio-Soft/zigame/releases/download/v1.0.3/zigame-windows-x86_64.exe",
+      "size": 58240000,
+      "sha256": "d33c64a8a933f7dff7c72b6fa4f4e3a6de9292cc50aec0532e42d8aba7ea3ca3"
+    }
+  },
+  "web": {
+    "url": "https://github.com/Lightning-Studio-Soft/zigame/releases/download/v1.0.3/zigame.wasm",
+    "size": 10281519,
+    "sha256": "91cddfe0dffa2e4c04494d9a04f47defe94b4a1c8a16862c8f98c11fb615a505"
+  },
+  "web_archive": {
+    "url": "https://github.com/Lightning-Studio-Soft/zigame/releases/download/v1.0.3/libzigame-web.a",
+    "size": 15686002,
+    "sha256": "8bad6139553915dde46882ec8ca061accb5e9b39148c9c739549d43eb5a5bd6d"
+  }
+}
