@@ -291,6 +291,11 @@ pub fn pipelinesMade() usize {
     return pipelines_made.load(.monotonic);
 }
 
+/// A frame waits for `count` pipelines that threads make for it (`together.zig`).
+pub fn countMade(count: usize) void {
+    _ = pipelines_made.fetchAdd(count, .monotonic);
+}
+
 /// Nanoseconds the threads that draw have waited for pipelines, on every device:
 /// for those they made, and those of an order they could not go on without. Not counted
 /// on a page: the browser compiles there, nobody asks, and wasm32 adds to no 64 bits at once.

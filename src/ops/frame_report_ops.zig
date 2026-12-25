@@ -869,7 +869,7 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
         .effects, .drawn_effects => for (session.effects.instances.items) |instance| {
             if (!instance.over) try tally.addFile(instance.variant.name());
         },
-        .air => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
+        .air, .bounced_light => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
         // What comes in is told by how much of it there is.
         .native, .texts, .saving, .loading => {},
     }

@@ -1,0 +1,186 @@
+//! **The depth before the light** (docs/RENDERING.md → "The picture of the light"): what the
+//! scene's own pass is about to draw that is solid, for the picture of the light that has bounced
+//! (`light_picture.zig`). A pixel of a lit surface has its light from the texels of that picture
+//! that show the same surface, so this depth has to be of the very pixels the scene shows: a wall
+//! seen from its back isn't in it, nor what an alpha test or a fade takes away. The shadows'
+//! passes draw all of those, so they can't do it.
+const wgpu = @import("wgpu");
+const forward = @import("forward_pipeline.zig");
+const gltf = @import("../assets/gltf.zig");
+const gpu_types = @import("gpu_types.zig");
+const math = @import("../math/vec.zig");
+const passes = @import("passes.zig");
+const pipeline_share = @import("pipeline_share.zig");
+const trace_pass = @import("trace_pass.zig");
+
+const DrawCommand = forward.DrawCommand;
+const InstanceData = gpu_types.InstanceData;
+const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
+const label = trace_pass.text;
+
+const source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/light_depth.wgsl");
+
+/// What a draw may leave out of its triangles: nothing, what fades, or what its alpha says.
+const Kind = enum { whole, fades, cuts };
+
+/// Whether `draw` is in this depth. What isn't has pipelines that take the light in the air
+/// (`PROBE_IN_AIR`): what blends, glass, a crowd's cards, and a game's own shader that throws
+/// pixels away as only it knows.
+pub fn holds(draw: *const DrawCommand) bool {
+    if (draw.shadow_only or draw.translucent or draw.seesThrough()) return false;
+    if (draw.custom) |custom| return !custom.shape.cuts;
+    if (draw.indirect) |indirect| return indirect.seen != null;
+    return true;
+}
+
+pub const LightDepth = struct {
+    device: wgpu.WGPUDevice,
+    queue: wgpu.WGPUQueue,
+    /// The camera's matrix, as a shadow pass has its light's.
+    camera: wgpu.WGPUBuffer,
+    camera_group: wgpu.WGPUBindGroup,
+    /// One for every `placeOf`; null until `make`.
+    pipelines: [pipeline_count]?wgpu.WGPURenderPipeline = @splat(null),
+
+    pub const pipeline_count = 3 * 2 * 2;
+
+    pub fn init(pipeline: *const forward.ForwardPipeline) LightDepth {
+        const device = pipeline.device;
+        const camera = wgpu.wgpuDeviceCreateBuffer(device, &.{ .label = label("light_depth"), .usage = wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, .size = @sizeOf([16]f32) });
+        return .{
+            .device = device,
+            .queue = pipeline.queue,
+            .camera = camera,
+            .camera_group = trace_pass.bindGroup(device, "light_depth", pipeline.shadow_bind_group_layout, &.{trace_pass.bufferEntry(0, camera, 0, @sizeOf([16]f32))}),
+        };
+    }
+
+    /// Make the pipeline at `place`, on whatever thread.
+    pub fn make(self: *LightDepth, scene: *const forward.ForwardPipeline, place: usize) void {
+        self.pipelines[place] = create(scene, @fromBackingInt(@intCast(place / 4)), place & 2 != 0, place & 1 != 0);
+    }
+
+    fn placeOf(kind: Kind, skinned: bool, both_sides: bool) usize {
+        return @as(usize, @backingInt(kind)) * 4 + @as(usize, if (skinned) 2 else 0) + @intFromBool(both_sides);
+    }
+
+    pub fn deinit(self: *LightDepth) void {
+        for (self.pipelines) |held| if (held) |one| pipeline_share.releaseRenderPipeline(one);
+        wgpu.wgpuBindGroupRelease(self.camera_group);
+        trace_pass.dropBuffer(self.camera);
+        self.* = undefined;
+    }
+
+    /// Where the camera of the next `record` stands.
+    pub fn prepare(self: *LightDepth, view_proj: math.Mat) void {
+        const matrix = math.matToBytes(view_proj);
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.camera, 0, &matrix, matrix.len);
+    }
+
+    /// Draw into `view` what the scene's pass will show of `draws`.
+    pub fn record(self: *const LightDepth, encoder: wgpu.WGPUCommandEncoder, view: wgpu.WGPUTextureView, scene: *const forward.ForwardPipeline, draws: []const DrawCommand) void {
+        const attachment = wgpu.WGPURenderPassDepthStencilAttachment{
+            .view = view,
+            .depthLoadOp = wgpu.WGPULoadOp_Clear,
+            .depthStoreOp = wgpu.WGPUStoreOp_Store,
+            .depthClearValue = 1.0,
+            .depthReadOnly = @intFromBool(false),
+            .stencilLoadOp = wgpu.WGPULoadOp_Undefined,
+            .stencilStoreOp = wgpu.WGPUStoreOp_Undefined,
+            .stencilClearValue = 0,
+            .stencilReadOnly = @intFromBool(true),
+        };
+        const pass = passes.beginRender(encoder, &.{ .label = label("light_depth"), .colorAttachmentCount = 0, .colorAttachments = null, .depthStencilAttachment = &attachment });
+        const nowhere: u32 = 0;
+        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.camera_group, 1, &nowhere);
+        var current: wgpu.WGPURenderPipeline = null;
+        // Whether group 1 holds joints, which every pipeline but a crowd's has there.
+        var jointed = false;
+        for (draws) |*draw| {
+            if (!holds(draw)) continue;
+            const pipeline = if (draw.indirect) |indirect| indirect.seen.? else self.pipelineOf(draw);
+            if (current != pipeline) {
+                wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+                current = pipeline;
+            }
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+            if (draw.indirect) |indirect| {
+                jointed = false;
+                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.main_group, 0, null);
+                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, draw.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+                wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.main_offset);
+                continue;
+            }
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
+            const skin = draw.skin_vertex_buffer;
+            if (skin) |weights| wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, weights, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
+            if (skin != null or !jointed) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, scene.joint_bind_group, 1, if (skin != null) &draw.joint_offset else &nowhere);
+            jointed = true;
+            if (kindOf(draw) == .cuts) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, draw.material_bind_group orelse scene.default_material_bind_group, 0, null);
+            forward.encodeSeen(pass, draw);
+        }
+        passes.endRender(pass);
+    }
+
+    fn pipelineOf(self: *const LightDepth, draw: *const DrawCommand) wgpu.WGPURenderPipeline {
+        // A game's own shader shows one side, whatever its material says.
+        const both = draw.double_sided and draw.custom == null;
+        return self.pipelines[placeOf(kindOf(draw), draw.skin_vertex_buffer != null, both)].?;
+    }
+};
+
+fn kindOf(draw: *const DrawCommand) Kind {
+    // Nor does one know of the alpha test.
+    if (draw.alpha_cutoff > 0 and draw.custom == null) return .cuts;
+    return if (draw.holes) .fades else .whole;
+}
+
+fn create(scene: *const forward.ForwardPipeline, kind: Kind, skinned: bool, both_sides: bool) wgpu.WGPURenderPipeline {
+    const module = forward.createShaderModule(scene.device, "light_depth", source);
+    defer pipeline_share.releaseShaderModule(module);
+    const group_layouts = [_]wgpu.WGPUBindGroupLayout{ scene.shadow_bind_group_layout, scene.joint_bind_group_layout, scene.material_bind_group_layout };
+    const layout = pipeline_share.pipelineLayout(scene.device, &.{ .label = label("light_depth"), .bindGroupLayoutCount = if (kind == .cuts) 3 else 2, .bindGroupLayouts = &group_layouts });
+    defer pipeline_share.releasePipelineLayout(layout);
+    const vertex_attributes = [_]wgpu.WGPUVertexAttribute{
+        .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
+        .{ .format = wgpu.WGPUVertexFormat_Float32x2, .offset = 24, .shaderLocation = 2 },
+    };
+    // Its matrix, and what decides which of its pixels are there: every lane that
+    // light_depth.wgsl reads.
+    const lanes = [_]u32{ 0, 1, 2, 3, 7, 8, 10 };
+    var instance_attributes: [lanes.len]wgpu.WGPUVertexAttribute = undefined;
+    for (&instance_attributes, lanes) |*attribute, lane| attribute.* = .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = lane * 16, .shaderLocation = 3 + lane };
+    const skin_attributes = [_]wgpu.WGPUVertexAttribute{
+        .{ .format = wgpu.WGPUVertexFormat_Uint16x4, .offset = 0, .shaderLocation = 14 },
+        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 8, .shaderLocation = 15 },
+    };
+    const buffers = [_]wgpu.WGPUVertexBufferLayout{
+        .{ .arrayStride = @sizeOf(Vertex), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = vertex_attributes.len, .attributes = &vertex_attributes },
+        .{ .arrayStride = @sizeOf(InstanceData), .stepMode = wgpu.WGPUVertexStepMode_Instance, .attributeCount = instance_attributes.len, .attributes = &instance_attributes },
+        .{ .arrayStride = @sizeOf(gltf.SkinVertex), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = skin_attributes.len, .attributes = &skin_attributes },
+    };
+    const keep = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
+    const depth = wgpu.WGPUDepthStencilState{
+        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .depthWriteEnabled = @intFromBool(true),
+        .depthCompare = wgpu.WGPUCompareFunction_Less,
+        .stencilFront = keep,
+        .stencilBack = keep,
+        .stencilReadMask = 0xFF,
+        .stencilWriteMask = 0xFF,
+    };
+    const fragment = wgpu.WGPUFragmentState{ .module = module, .entryPoint = label(if (kind == .cuts) "fs_light_depth_cuts" else "fs_light_depth_fades"), .targetCount = 0, .targets = null };
+    return pipeline_share.renderPipeline(scene.device, &.{
+        .label = label("light_depth"),
+        .layout = layout,
+        .vertex = .{ .module = module, .entryPoint = label(if (skinned) "vs_light_depth_skin" else "vs_light_depth"), .bufferCount = if (skinned) 3 else 2, .buffers = &buffers },
+        .primitive = .{ .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = if (both_sides) wgpu.WGPUCullMode_None else wgpu.WGPUCullMode_Back },
+        .depthStencil = &depth,
+        .multisample = .{ .count = 1, .mask = 0xFFFFFFFF },
+        .fragment = if (kind == .whole) null else &fragment,
+    });
+}
+
+test {
+    _ = @import("light_depth_tests.zig");
+}

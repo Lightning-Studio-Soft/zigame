@@ -254,6 +254,10 @@ pub const IndirectDraw = struct {
     shadow: ?wgpu.WGPURenderPipeline = null,
     shadow_groups: [indirect_shadow_lists]wgpu.WGPUBindGroup = @splat(null),
     shadow_offsets: [indirect_shadow_lists]u64 = @splat(0),
+    /// Depth alone of what the camera sees (group 0 its matrix, group 1 `main_group`), for
+    /// the picture of the bounced light, or null: it isn't in there and asks the light
+    /// probes itself.
+    seen: ?wgpu.WGPURenderPipeline = null,
     /// What the velocity pass draws it with, on frames that have one.
     motion: ?IndirectMotion = null,
     /// For a view of what the picture costs (`gpu/frame_views.zig`): which of
@@ -284,6 +288,16 @@ pub const JointStore = struct {
     }
 };
 
+/// What a custom material's pipelines are made for, whatever the kind of picture.
+pub const CustomShape = struct {
+    skinned: bool,
+    /// For frames with light probes (`ForwardPipeline.probes`).
+    probes: bool = false,
+    /// The shader throws pixels away where it likes: those aren't in the depth the picture of
+    /// the bounced light is made from (`light_depth.zig`), so it takes the light in the air.
+    cuts: bool = false,
+};
+
 /// The pipelines a custom material compiled to (docs/RENDERING.md → "Custom
 /// materials"): the LDR and HDR twins for one shader file, unskinned or
 /// skinned. Built by `buildCustomPipelines`, owned by the caller.
@@ -291,7 +305,7 @@ pub const CustomPipelines = struct {
     /// `[hdr]`. Null on a card whose driver compiles slowly
     /// (`ForwardPipeline.sparing`) while no picture of that kind was drawn.
     kinds: [2]wgpu.WGPURenderPipeline,
-    skinned: bool,
+    shape: CustomShape,
     /// What the kind that is not there is made from.
     rest: ?Rest = null,
 
@@ -454,7 +468,7 @@ pub const Weathering = enum(u2) {
 };
 
 /// One lit pipeline: which draws go through it.
-pub const LitVariant = packed struct(u10) {
+pub const LitVariant = packed struct(u11) {
     /// With toon and face shading. A GPU gives every pixel the registers of
     /// the shader's worst path, so that code costs a PBR pixel a third of its
     /// time without running: a draw with no toon material goes without it
@@ -482,15 +496,18 @@ pub const LitVariant = packed struct(u10) {
     /// The occlusion is a texture of its own. Off, it is the red channel of
     /// the metallic-roughness map, which the pixel has read anyway.
     occlusion_map: bool = false,
+    /// The light from around comes from the light probes
+    /// (`ForwardPipeline.probes`). Off, no pixel carries any of their code.
+    probes: bool = false,
     /// The scene has a `Weather`, which wets this and snows on it. Off, the
     /// shader holds nothing of the weather. What blends goes without: rain on
     /// glass or on water is not seen as wet glass.
     weather: Weathering = .none,
 
-    /// Whether a scene with this weather draws with it: another's may be noted
-    /// from before the weather changed.
-    pub fn suits(self: LitVariant, weathered: Weathering) bool {
-        return self.translucent or self.weather == weathered;
+    /// Whether a scene with this weather, and with light probes or without, draws
+    /// with it: another's may be noted from before one of them changed.
+    pub fn suits(self: LitVariant, weathered: Weathering, probes: bool) bool {
+        return self.probes == probes and (self.translucent or self.weather == weathered);
     }
 };
 
@@ -505,6 +522,8 @@ pub const LitPipelines = struct {
     /// with them, so a host that never warms up (the browser's) compiles what
     /// it always did, and never stalls on a game's first toon material.
     plain_ready: bool = false,
+    /// The same of the variants with light probes, made when those first are on.
+    probes_ready: bool = false,
     /// How many have been made. Each is a full compile in a browser's GPU
     /// process, which the first seconds of a web game wait on.
     built: u32 = 0,
@@ -563,6 +582,10 @@ pub const ForwardPipeline = struct {
     lit: LitPipelines = .{},
     /// The pipelines of surfaces with layers; empty until one is drawn.
     layered: layered_pipeline.LayeredPipelines = .{},
+    /// This frame's lit surfaces take the light from around from the light
+    /// probes, whose texture stands at binding 11 (`gpu/light_probes.zig`).
+    /// `useProbes` sets it.
+    probes: bool = false,
     /// The pipelines of surfaces with depth; empty until one is drawn.
     surfaced: surface_pipeline.SurfacePipelines = .{},
     /// The pipelines of terrains with ground materials; empty until one is drawn.
@@ -603,6 +626,9 @@ pub const ForwardPipeline = struct {
     over_sky: ?SkyInstead = null,
     /// The rain's own (`gpu/world_downfall.zig`), after both.
     last_before_main: ?AfterShadows = null,
+    /// The picture of the light that has bounced (`gpu/light_picture.zig`), right before the
+    /// main pass, whose surfaces read it.
+    light_step: ?AfterShadows = null,
     /// This frame's scene has a `Weather` (`LitVariant.weather`), and what is
     /// out in it is wet enough to mirror (`post_reflection_surface.zig`).
     weathered: Weathering = .none,
@@ -1241,7 +1267,7 @@ pub const ForwardPipeline = struct {
     pub fn ensureLitSet(self: *ForwardPipeline, toon: bool, hdr: bool) void {
         for ([_]bool{ false, true }) |translucent| {
             for ([_]bool{ false, true }) |double_sided| {
-                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered });
+                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .probes = self.probes, .weather = if (translucent) .none else self.weathered });
             }
         }
         if (hdr) self.ensureHdrSky();
@@ -1306,8 +1332,16 @@ pub const ForwardPipeline = struct {
             .double_sided = draw.double_sided,
             .uv1 = draw.uv_pair_buffer != null,
             .occlusion_map = draw.occlusion_map,
+            .probes = self.probes,
             .weather = if (draw.translucent) .none else self.weathered,
         };
+    }
+
+    /// Whether the frame about to be drawn has light probes. A host that warmed
+    /// its pipelines up has these too from the first frame with them.
+    pub fn useProbes(self: *ForwardPipeline, on: bool) void {
+        self.probes = on;
+        if (on and self.lit.plain_ready and !self.lit.probes_ready) self.warmUp();
     }
 
     /// **Every pipeline this object builds on first use, built now**: each
@@ -1327,12 +1361,13 @@ pub const ForwardPipeline = struct {
     /// and the rest are made behind them.
     pub fn warmUp(self: *ForwardPipeline) void {
         self.lit.plain_ready = true;
+        if (self.probes) self.lit.probes_ready = true;
         if (self.sparing) {
             self.ahead.all = true;
             return;
         }
         var variants: [most_warmed]LitVariant = undefined;
-        self.ensureLitTogether(warmedVariants(self.weathered, &variants));
+        self.ensureLitTogether(warmedVariants(self.weathered, self.probes, &variants));
         // The HDR sky.
         self.ensureLitSet(true, true);
     }
@@ -1693,6 +1728,8 @@ pub const ForwardPipeline = struct {
         self.before_main = null;
         if (self.last_before_main) |step| step.record(step.context, encoder, self);
         self.last_before_main = null;
+        if (self.light_step) |step| step.record(step.context, encoder, self);
+        self.light_step = null;
 
         // --- Main pass ---
         {
@@ -2049,17 +2086,22 @@ pub const ForwardPipeline = struct {
             answer.release();
             return err;
         };
-        var pipelines = CustomPipelines{ .kinds = @splat(null), .skinned = skinned };
+        var pipelines = CustomPipelines{ .kinds = @splat(null), .shape = self.shapeOf(source, skinned) };
         for (&pipelines.kinds, [_]bool{ false, true }) |*kind, hdr| {
             // What takes seconds is made for the picture that is drawn now.
             if (self.sparing and hdr != self.picture_hdr) continue;
-            kind.* = self.createCustomKind(shader, skinned, hdr);
+            kind.* = self.createCustomKind(shader, pipelines.shape, hdr);
         }
         answer.pop(self.device, instance);
         if (self.sparing) {
             pipelines.rest = .{ .module = shader, .allocator = allocator, .instance = instance };
         } else pipeline_share.releaseShaderModule(shader);
         return .{ .pipelines = pipelines, .answer = answer };
+    }
+
+    /// What the pipelines of `source` are made for in the frames that are drawn now.
+    pub fn shapeOf(self: *const ForwardPipeline, source: []const u8, skinned: bool) CustomShape {
+        return .{ .skinned = skinned, .probes = self.probes, .cuts = std.mem.indexOf(u8, source, "discard") != null };
     }
 
     /// The engine's module with `source` in it, for a mesh of that kind. What the
@@ -2072,9 +2114,9 @@ pub const ForwardPipeline = struct {
     }
 
     /// The pipeline of such a module for one kind of picture, on whatever thread.
-    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, skinned: bool, hdr: bool) wgpu.WGPURenderPipeline {
+    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, shape: CustomShape, hdr: bool) wgpu.WGPURenderPipeline {
         const format = if (hdr) self.hdr_format else self.surface_format;
-        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, self.weathered, if (hdr) "fs_custom_hdr" else "fs_custom");
+        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, shape, self.weathered, if (hdr) "fs_custom_hdr" else "fs_custom");
     }
 
     /// Have the kind of a custom material there that this picture asks for. The
@@ -2092,7 +2134,7 @@ pub const ForwardPipeline = struct {
         const answer = ShaderAnswer.create(rest.allocator) catch return;
         defer answer.release();
         ShaderAnswer.push(self.device);
-        const made = self.createCustomKind(rest.module, custom.skinned, hdr);
+        const made = self.createCustomKind(rest.module, custom.shape, hdr);
         answer.pop(self.device, rest.instance);
         if (answer.isIn() and answer.problem() == null) {
             kind.* = made;
@@ -2293,9 +2335,9 @@ pub const ForwardPipeline = struct {
 };
 
 /// The main mesh shader: every unskinned `LitPipelines` variant.
-pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The skinned twin: the same `pbr.wgsl` behind the skinning vertex stage.
-pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The sky pass.
 pub const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
@@ -2572,7 +2614,7 @@ fn createCustomPipeline(
     material_bgl: wgpu.WGPUBindGroupLayout,
     joint_bgl: wgpu.WGPUBindGroupLayout,
     color_format: wgpu.WGPUTextureFormat,
-    skinned: bool,
+    shape: CustomShape,
     weather: Weathering,
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
@@ -2601,7 +2643,7 @@ fn createCustomPipeline(
         .{ .format = wgpu.WGPUVertexFormat_Uint16x4, .offset = 0, .shaderLocation = 14 },
         .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 8, .shaderLocation = 15 },
     };
-    const third: wgpu.WGPUVertexBufferLayout = if (skinned)
+    const third: wgpu.WGPUVertexBufferLayout = if (shape.skinned)
         .{ .arrayStride = @sizeOf(gltf.SkinVertex), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = skin_attrs.len, .attributes = &skin_attrs }
     else
         .{ .arrayStride = 4, .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = color_attrs.len, .attributes = &color_attrs };
@@ -2610,7 +2652,7 @@ fn createCustomPipeline(
         .{ .arrayStride = @sizeOf(InstanceData), .stepMode = wgpu.WGPUVertexStepMode_Instance, .attributeCount = instance_attrs.len, .attributes = &instance_attrs },
         third,
     };
-    const layouts_used: []const wgpu.WGPUBindGroupLayout = if (skinned)
+    const layouts_used: []const wgpu.WGPUBindGroupLayout = if (shape.skinned)
         &[_]wgpu.WGPUBindGroupLayout{ scene_bgl, material_bgl, joint_bgl }
     else
         &[_]wgpu.WGPUBindGroupLayout{ scene_bgl, material_bgl };
@@ -2640,9 +2682,9 @@ fn createCustomPipeline(
         .depthBiasSlopeScale = 0,
         .depthBiasClamp = 0,
     };
-    const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
+    const vertex_entry: []const u8 = if (shape.skinned) "vs_main" else "vs_custom";
     // `custom_material.wgsl` hands `shade` style 0: never toon.
-    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned);
+    const lit_constants = litConstants(false, true) ++ probeConstants(shape.probes, shape.cuts) ++ weatherConstants(weather, !shape.skinned);
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },
@@ -2964,7 +3006,7 @@ pub const most_warmed = 64;
 
 /// Each variant a draw can ask for in a scene with this weather, but for those
 /// with a second UV layout or an occlusion texture of its own.
-pub fn warmedVariants(weathered: Weathering, buffer: *[most_warmed]LitVariant) []const LitVariant {
+pub fn warmedVariants(weathered: Weathering, probes: bool, buffer: *[most_warmed]LitVariant) []const LitVariant {
     var count: usize = 0;
     for (0..buffer.len) |bits| {
         const v = LitVariant{
@@ -2974,6 +3016,7 @@ pub fn warmedVariants(weathered: Weathering, buffer: *[most_warmed]LitVariant) [
             .hdr = bits & 8 != 0,
             .translucent = bits & 16 != 0,
             .double_sided = bits & 32 != 0,
+            .probes = probes,
             // In a scene with a `Weather` no solid draw asks for the others.
             .weather = if (bits & 16 != 0) .none else weathered,
         };
@@ -3027,7 +3070,7 @@ fn vertexEntry(layered: ?LayeredStage) wgpu.WGPUStringView {
 /// The entry point and the switches of `v`'s fragment stage, with `layered`'s.
 const LitFragment = struct {
     entry: wgpu.WGPUStringView,
-    constants: [16]wgpu.WGPUConstantEntry = undefined,
+    constants: [20]wgpu.WGPUConstantEntry = undefined,
     count: usize,
 
     fn of(v: LitVariant, layered: ?LayeredStage) LitFragment {
@@ -3055,8 +3098,15 @@ pub fn litConstants(toon: bool, holes: bool) [2]wgpu.WGPUConstantEntry {
 }
 
 /// Every switch of `pbr.wgsl` that `v` decides.
-fn variantConstants(v: LitVariant) [7]wgpu.WGPUConstantEntry {
-    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned);
+fn variantConstants(v: LitVariant) [9]wgpu.WGPUConstantEntry {
+    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ probeConstants(v.probes, v.translucent) ++ weatherConstants(v.weather, !v.skinned);
+}
+
+/// Whether the light from around comes from the light probes, for any pipeline
+/// whose module asks for it (`LitVariant.probes`), and whether that is the light in
+/// the air: what isn't in the picture of that light has it (`light_depth.holds`).
+pub fn probeConstants(on: bool, in_air: bool) [2]wgpu.WGPUConstantEntry {
+    return .{ constantEntry("PROBE_LIT", on), constantEntry("PROBE_IN_AIR", on and in_air) };
 }
 
 /// The three switches of the weather on a surface (docs/RENDERING.md → "Wet and

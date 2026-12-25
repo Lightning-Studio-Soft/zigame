@@ -413,6 +413,10 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // The trees rays are traced through, and a mesh packed for them: pure, and
+    // only the traced scene (not in this tier) uses them.
+    _ = @import("gpu/trace_bvh.zig");
+    _ = @import("gpu/trace_mesh.zig");
     // A kept texture, level by level: pure, and only the texture cook reads it.
     _ = @import("assets/level_file.zig");
     // Which levels of which textures are held: pure, for the texture stream.

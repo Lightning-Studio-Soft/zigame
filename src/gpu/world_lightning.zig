@@ -87,6 +87,8 @@ fn light(uniforms: *env_uniforms.EnvUniforms, flash: *const Flash, eye: [3]f32) 
         uniforms.air.ambient[channel] += added;
     }
     uniforms.lighting[2] *= 1 + @min(strong / @max(before, 1e-4), most_shine);
+    // Where light probes are asked instead, all that sees the sky has it (`probe_matte`).
+    uniforms.probe_flags[3] = strong;
 }
 
 test {

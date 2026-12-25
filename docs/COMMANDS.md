@@ -654,9 +654,12 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
-                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                              [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]
                                                # --view draws what the picture costs in its place, and says what that shows
-                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs");
+                                               # --path-traced follows light's paths instead of drawing: soft shadows and light
+                                               # over many bounces, in seconds a picture (256 samples a pixel by default,
+                                               # 1 to 16384; docs/RENDERING.md -> "Path tracing")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, bodies, told, shots, nav_mesh —):
                                                # how you SEE a collider that is missing, thin, grey (no

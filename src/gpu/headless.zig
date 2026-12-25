@@ -21,6 +21,8 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const perf_mod = @import("../harness/perf.zig");
 const passes = @import("passes.zig");
+const path_job = @import("path_job.zig");
+const path_tracer = @import("path_tracer.zig");
 const pipeline_share = @import("pipeline_share.zig");
 
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -578,8 +580,13 @@ pub fn renderSessionToPixels(
 ) RenderError![]u8 {
     const settings: @import("../project/rendering_settings.zig").Settings = session.project.manifest().rendering orelse .{};
     const was_film = renderer.film;
+    const last_film = renderer.film_number;
     renderer.film = session.picture == .film;
-    defer renderer.film = was_film;
+    renderer.film_number = session.film;
+    defer {
+        renderer.film = was_film;
+        renderer.film_number = last_film;
+    }
     return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, if (session.picture == .photo) settings.forPhoto() else settings);
 }
 
@@ -616,12 +623,39 @@ fn renderWithScreens(
     const was_readback = renderer.readback;
     renderer.readback = true;
     defer renderer.readback = was_readback;
-    renderer.renderWithSettings(world, camera, &target, time, settings) catch |err| {
+    const was_traced = renderer.path_traced;
+    var part: path_tracer.Part = .whole;
+    if (session) |active| if (active.render_path_traced) |wanted| {
+        part = switch (active.render_path_part) {
+            inline else => |same| @field(path_tracer.Part, @tagName(same)),
+        };
+        renderer.path_traced = .{ .samples = wanted.samples, .part = part };
+    };
+    defer renderer.path_traced = was_traced;
+    // The last render of a picture made a little at a time draws what the first one did.
+    var shown: struct { world: *const World, camera: camera_mod.Camera, time: f32 } = .{ .world = world, .camera = camera, .time = time };
+    var then: ?World = null;
+    defer if (then) |*copy| copy.deinit();
+    defer if (part == .end) renderer.bounced.dropJob();
+    if (part == .end) {
+        const job = renderer.bounced.job orelse {
+            log.err("render failed: no path-traced picture was started", .{});
+            return error.RenderFailed;
+        };
+        const moment = &job.moment.?;
+        shown = .{ .camera = moment.camera(), .time = moment.time, .world = moment.worldThen(allocator, world, &then) catch |err| {
+            log.err("render failed: the world as it was can't be made again ({s})", .{@errorName(err)});
+            return error.RenderFailed;
+        } };
+    }
+    renderer.renderWithSettings(shown.world, shown.camera, &target, shown.time, settings) catch |err| {
         log.err("render failed: {s}", .{@errorName(err)});
         return error.RenderFailed;
     };
+    // Nothing to see yet.
+    if (part == .start) return allocator.alloc(u8, 0);
     if (view) |*shot| {
-        const seen = try shot.read(allocator, instance, world, camera, &target, time, settings);
+        const seen = try shot.read(allocator, instance, shown.world, shown.camera, &target, shown.time, settings);
         if (session.?.render_view_seen) |out| out.* = seen;
     } else if (overlay) |live| {
         // Before the readback, so the PNG carries the HUD.
@@ -630,6 +664,20 @@ fn renderWithScreens(
         } else live.drawWorld(world, target.view, width, height);
     }
     return readback(allocator, instance, renderer.device, renderer.queue, &target);
+}
+
+/// Go on for about `nanoseconds` with the path-traced picture `renderer` has started.
+/// True once its last render can show it. Everything a renderer behind
+/// `ops_mod.Renderer.VTable.followPaths` does.
+pub fn followPaths(renderer: *WorldRenderer, nanoseconds: u64) !bool {
+    const job = renderer.bounced.job orelse return error.NoPictureStarted;
+    errdefer renderer.bounced.dropJob();
+    return job.follow(nanoseconds);
+}
+
+comptime {
+    // What an editor is asked for fits what it can make.
+    std.debug.assert(api.PathTraced.most_pixels_in_editor <= path_job.most_pixels);
 }
 
 /// **What `camera = editor` renders on a host with no editor**: the view the
@@ -745,7 +793,12 @@ pub const SessionRenderer = struct {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .bakeFlow = bakeFlow, .describeFrame = describeFrame, .describeMemory = describeMemory, .compileNs = compileNs };
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .bakeFlow = bakeFlow, .describeFrame = describeFrame, .describeMemory = describeMemory, .compileNs = compileNs, .followPaths = follow };
+
+    fn follow(ctx: *anyopaque, nanoseconds: u64) anyerror!bool {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        return followPaths(&self.world, nanoseconds);
+    }
 
     /// `zigame effect <project> bake` (docs/EFFECTS.md → "Baking a sheet").
     fn bakeFlow(ctx: *anyopaque, allocator: std.mem.Allocator, flow: *const effects_bake.Flow, how: *const effects_bake.How) anyerror!effects_bake.Sheet {
