@@ -721,6 +721,24 @@ test "fuzz: quest, corpus mode" {
 test "fuzz: quest, coverage-guided" {
     try coverageGuided("quest");
 }
+test "fuzz: skeleton_body, corpus mode" {
+    try corpusMode("skeleton_body");
+}
+test "fuzz: skeleton_body, coverage-guided" {
+    try coverageGuided("skeleton_body");
+}
+test "fuzz: pose_file, corpus mode" {
+    try corpusMode("pose_file");
+}
+test "fuzz: pose_file, coverage-guided" {
+    try coverageGuided("pose_file");
+}
+test "fuzz: clip_file, corpus mode" {
+    try corpusMode("clip_file");
+}
+test "fuzz: clip_file, coverage-guided" {
+    try coverageGuided("clip_file");
+}
 
 test "fuzz: engine_list, corpus mode" {
     try corpusMode("engine_list");

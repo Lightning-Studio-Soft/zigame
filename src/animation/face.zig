@@ -9,12 +9,18 @@
 //! whole, so the answer stands still. One that plays once (somebody sits down)
 //! counts from a little before now to a little after, so the picture goes along.
 //! It is a function of the clip and its time with nothing remembered: the same
-//! moment is the same picture however a scene got there.
+//! moment is the same picture however a scene got there. Bones turned by hand count
+//! in every moment of the clip.
+//!
+//! Who fell plays no clip: their face is where their body has it (`inPose`).
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
 const gltf = @import("../assets/gltf.zig");
+const body_pose = @import("body_pose.zig");
+const bone_turns = @import("bone_turns.zig");
 const sampling = @import("animator.zig");
+const Pose = @import("pose.zig").Pose;
 const Animator = @import("../components/animator.zig").Animator;
 
 const Vec = math.Vec;
@@ -98,26 +104,15 @@ fn isJoint(model: *const gltf.Model, node: u32) bool {
     return false;
 }
 
-/// Where the face of `model` is as `playing` has it, or null for a model with no
-/// head. `to_entity` is what its import settings put between the file and the
-/// entity; `span` is how low and how high it is drawn there, at rest.
-pub fn of(model: *const gltf.Model, to_entity: Mat, span: [2]f32, playing: ?*const Animator) ?Face {
-    const head = headOf(model) orelse return null;
-    const rest = math.mul(placeOf(model, head, null, 0), to_entity);
-    const joint = rest[3];
-    const tall = span[1] - span[0];
-    if (!(tall > 0) or joint[1] - span[0] < least_height * tall) return null;
-    const drawn = @max(span[1] - joint[1], least_head * tall);
-    var up = eyes_over_head * drawn;
-    if (model.nodes[head].parent) |below| {
-        const neck = joint[1] - math.mul(placeOf(model, below, null, 0), to_entity)[3][1];
-        if (neck > 0 and neck <= longest_neck * drawn) up = eyes_over_neck * (neck + drawn) - neck;
-    }
-    const still = math.vec3(joint[0], joint[1] + up, joint[2]);
-    var face: Face = .{ .eyes = still, .crown = drawn - up };
-    const animator = playing orelse return face;
-
-    const held: Held = .{ .model = model, .head = head, .to_entity = to_entity, .in_head = math.mul(pointOf(still), zm.inverse(rest)) };
+/// Where the face of `model` is as `playing` has it with the bones `turned`, or null
+/// for a model with no head. `to_entity` is what its import settings put between the
+/// file and the entity; `span` is how low and how high it is drawn there, at rest.
+pub fn of(model: *const gltf.Model, to_entity: Mat, span: [2]f32, playing: ?*const Animator, turned: []const bone_turns.Turned) ?Face {
+    var held, var face = atRest(model, to_entity, span) orelse return null;
+    held.turned = turned;
+    const still = if (turned.len == 0) face.eyes else held.at(null, 0);
+    face.eyes = still;
+    const animator = playing orelse return ifKnown(face);
     face.eyes = held.middleOf(animator.getClip(), animator.time, animator.loop) orelse still;
     if (animator.from_clip_len > 0) {
         const before = held.middleOf(animator.getFromClip(), animator.from_time, animator.from_loop) orelse still;
@@ -125,7 +120,38 @@ pub fn of(model: *const gltf.Model, to_entity: Mat, span: [2]f32, playing: ?*con
     }
     // The travel of the clip moves the entity, and the model stays on it.
     if (animator.root_motion) face.eyes = math.vec3(still[0], face.eyes[1], still[2]);
+    return ifKnown(face);
+}
+
+/// Where it is in one pose, all of it counted.
+pub fn inPose(model: *const gltf.Model, to_entity: Mat, span: [2]f32, pose: *const Pose) ?Face {
+    const held, var face = atRest(model, to_entity, span) orelse return null;
+    face.eyes = held.through(body_pose.nodeMatrix(model, pose, held.head));
+    return ifKnown(face);
+}
+
+fn ifKnown(face: Face) ?Face {
     return if (@reduce(.And, face.eyes - face.eyes == math.splat(0))) face else null;
+}
+
+/// The head of a model, and where its face is while nothing moves it.
+fn atRest(model: *const gltf.Model, to_entity: Mat, span: [2]f32) ?struct { Held, Face } {
+    const head = headOf(model) orelse return null;
+    const rest = math.mul(placeOf(model, head, null, 0, &.{}), to_entity);
+    const joint = rest[3];
+    const tall = span[1] - span[0];
+    if (!(tall > 0) or joint[1] - span[0] < least_height * tall) return null;
+    const drawn = @max(span[1] - joint[1], least_head * tall);
+    var up = eyes_over_head * drawn;
+    if (model.nodes[head].parent) |below| {
+        const neck = joint[1] - math.mul(placeOf(model, below, null, 0, &.{}), to_entity)[3][1];
+        if (neck > 0 and neck <= longest_neck * drawn) up = eyes_over_neck * (neck + drawn) - neck;
+    }
+    const still = math.vec3(joint[0], joint[1] + up, joint[2]);
+    return .{
+        .{ .model = model, .head = head, .to_entity = to_entity, .in_head = math.mul(pointOf(still), zm.inverse(rest)) },
+        .{ .eyes = still, .crown = drawn - up },
+    };
 }
 
 /// A point that is fixed to a head.
@@ -135,6 +161,18 @@ const Held = struct {
     to_entity: Mat,
     /// Where the point is, as the head's bone sees it.
     in_head: Vec,
+    /// The bones turned by hand.
+    turned: []const bone_turns.Turned = &.{},
+
+    /// Where it is with the head's bone at `place`, in the file's own space.
+    fn through(self: *const Held, place: Mat) Vec {
+        const found = math.mul(self.in_head, math.mul(place, self.to_entity));
+        return math.vec3(found[0], found[1], found[2]);
+    }
+
+    fn at(self: *const Held, clip: ?*const gltf.Animation, time: f32) Vec {
+        return self.through(placeOf(self.model, self.head, clip, time, self.turned));
+    }
 
     /// The middle of the places a clip has it at.
     fn middleOf(self: *const Held, name: []const u8, time: f32, loop: bool) ?Vec {
@@ -143,10 +181,9 @@ const Held = struct {
         for (0..moments) |index| {
             const share = (@as(f32, @floatFromInt(index)) + 0.5) / @as(f32, moments);
             const moment = if (loop) share * clip.duration else std.math.clamp(time + (share * 2 - 1) * beside, 0, clip.duration);
-            sum += math.mul(self.in_head, math.mul(placeOf(self.model, self.head, clip, moment), self.to_entity));
+            sum += self.at(clip, moment);
         }
-        const middle = sum / math.splat(@as(f32, moments));
-        return math.vec3(middle[0], middle[1], middle[2]);
+        return sum / math.splat(@as(f32, moments));
     }
 };
 
@@ -154,26 +191,30 @@ fn pointOf(place: Vec) Vec {
     return math.vec4(place[0], place[1], place[2], 1);
 }
 
-/// The matrix of one node in the file's own space, `clip` at `time` moving it and
-/// everything it hangs on; at rest without one.
-fn placeOf(model: *const gltf.Model, node: u32, clip: ?*const gltf.Animation, time: f32) Mat {
+/// The matrix of one node in the file's own space, `clip` at `time` and the bones
+/// `turned` moving it and everything it hangs on; at rest without them.
+fn placeOf(model: *const gltf.Model, node: u32, clip: ?*const gltf.Animation, time: f32, turned: []const bone_turns.Turned) Mat {
     var place = math.identity();
     var next: ?u32 = node;
     for (0..max_chain) |_| {
         const index = next orelse break;
-        place = math.mul(place, localOf(model, index, clip, time));
+        place = math.mul(place, localOf(model, index, clip, time, turned));
         next = model.nodes[index].parent;
     }
     return place;
 }
 
-fn localOf(model: *const gltf.Model, index: u32, clip: ?*const gltf.Animation, time: f32) Mat {
+fn localOf(model: *const gltf.Model, index: u32, clip: ?*const gltf.Animation, time: f32, turned: []const bone_turns.Turned) Mat {
     const node = &model.nodes[index];
-    if (node.has_matrix) return node.matrix;
-    var translation = node.translation;
-    var rotation = node.rotation;
-    var scale = node.scale;
-    if (clip) |moves| for (moves.channels) |channel| {
+    const is_turned = for (turned) |*hand| {
+        if (hand.node == index) break true;
+    } else false;
+    if (node.has_matrix and (!is_turned or node.isSheared())) return node.matrix;
+    const rest = node.rest();
+    var translation = rest.move;
+    var rotation = rest.turn;
+    var scale = rest.size;
+    if (clip) |moves| if (!node.has_matrix) for (moves.channels) |channel| {
         if (channel.node != index) continue;
         const sampler = moves.samplers[channel.sampler];
         switch (channel.path) {
@@ -183,6 +224,7 @@ fn localOf(model: *const gltf.Model, index: u32, clip: ?*const gltf.Animation, t
             .weights => {},
         }
     };
+    for (turned) |*hand| if (hand.node == index) hand.lay(model, &translation, &rotation);
     return math.mul(math.scalingV(scale), math.mul(math.quatToMat(rotation), math.translationV(translation)));
 }
 

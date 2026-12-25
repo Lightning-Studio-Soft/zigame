@@ -1,0 +1,18 @@
+{
+  "assets/hero.glb": {
+    "clips": {
+      "Go": "Walk",
+      "Hello": "Wave"
+    },
+    "bones": {
+      "spine_01": "Spine",
+      "head": ""
+    },
+    "turns": {
+      "upperarm_l": [0, 0, -6.5]
+    },
+    "stride": 0.46,
+    "feet": false
+  },
+  "assets/fox.glb": {}
+}

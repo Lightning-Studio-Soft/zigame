@@ -9,6 +9,11 @@
 //! stumble and recover instead of collapsing. `limp` switches all of it off
 //! (the doll falls like an ordinary ragdoll) and back on again.
 //!
+//! **On a skinned character** (beside its `Ragdoll`, or on what carries it) the
+//! pose is what its clips play, and what is drawn is what its strength makes of
+//! them (`physics/jolt_standing.zig`, docs/PHYSICS.md → "Standing by its own
+//! strength").
+//!
 //! The pose itself is runtime state (never saved): `zigame.ragdoll.set_pose`
 //! and the `ragdoll_pose` tool write it, indexed by the root's children in
 //! order — a hinge (an elbow, a knee) by one angle in degrees, a cone (a
@@ -71,7 +76,7 @@ pub const fields = [_]FieldDescriptor{
 pub const meta = component_meta.describe(ActiveRagdoll, .{
     .name = "ActiveRagdoll",
     .category = "Physics",
-    .description = "On a ragdoll's root: its joints chase a pose and a balance controller keeps it standing; limp turns both off.",
+    .description = "On a ragdoll's root, or a skinned character with a Ragdoll: its joints chase a pose (the character's: its clips) and a balance controller keeps it standing; limp turns both off.",
 }, &fields);
 
 test {

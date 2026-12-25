@@ -478,6 +478,7 @@ pub const ClientRoster = struct {
         remote.mode = if (owned) .owned else .proxy;
         remote.player = slot != 0;
         remote.dynamic = if (world.getComponent(local, components.RigidBody)) |body| body.motion == .dynamic else false;
+        try Client.awaitWord(world, remote.layout, local);
         const first = try replication.capture(self.allocator, remote.layout, world, local, null, client.entityMap());
         try remote.begin(self.allocator, first, try client.defaultFor(remote.layout));
         self.allocator.free(bytes);
@@ -571,6 +572,7 @@ pub const ClientRoster = struct {
         try client.to_host.put(self.allocator, local, host_id);
         remote.player = sync.ownerSlot(world, local) != 0;
         remote.dynamic = if (world.getComponent(local, components.RigidBody)) |body| body.motion == .dynamic else false;
+        try Client.awaitWord(world, remote.layout, local);
         try self.recordAsTold(client, session, remote, told.json);
         // Both were made of the same prefab, so its parts are in one order.
         var found = description.Parts{};

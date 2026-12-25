@@ -364,6 +364,8 @@ const Bounds = struct {
 fn solidOf(space: Space, entity: Entity) ?Bounds {
     const world = space.world;
     if (world.getComponent(entity, components.CharacterBody)) |body| {
+        // One that lies is as big as its body, which the model under it has.
+        if (components.ragdoll_mod.lies(world, entity)) return null;
         return .around(world_matrices.positionOf(world, entity), math.qidentity, math.vec3(body.radius, body.height / 2, body.radius));
     }
     if (space.physics) |simulation| {

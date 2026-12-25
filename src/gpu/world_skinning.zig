@@ -51,9 +51,11 @@ const PoseCacheKey = extern struct {
     /// part of the key, so the primitives of one planted character share a
     /// pose and two characters on different ground never do.
     ik: IkKey = .{},
-    /// The limbs the pose was bent by (`animation.limb_ik.Solve`), digested
-    /// in two halves; zero for none. A hit compares the solve itself
-    /// (`PoseCacheEntry.limbs`).
+    /// The bones turned by hand (`animation.bone_turns.Turned`), the limbs the
+    /// pose was bent by (`animation.limb_ik.Solve`) and what the physics made
+    /// of it (`animation.body_pose.BodyPose`), digested in two halves; zero for
+    /// none of them. A hit compares them themselves (`PoseCacheEntry.bones`,
+    /// `.limbs`, `.body`).
     limbs: [2]u32 = .{ 0, 0 },
 
     pub fn eql(self: *const PoseCacheKey, other: *const PoseCacheKey) bool {
@@ -91,9 +93,11 @@ comptime {
     std.debug.assert(@sizeOf(PoseCacheKey) == @sizeOf(usize) + 8 + @sizeOf(animation.Recipe) + @sizeOf(IkKey) + 8);
 }
 
-fn limbsKey(solve: ?*const animation.limb_ik.Solve) [2]u32 {
-    const limbs = solve orelse return .{ 0, 0 };
-    const digest = limbs.digest();
+fn limbsKey(plan: *const animation.Plan) [2]u32 {
+    if (plan.limbs == null and plan.body == null and plan.bones.len == 0) return .{ 0, 0 };
+    var digest: u64 = if (plan.limbs) |limbs| limbs.digest() else 0;
+    if (plan.bones.len > 0) digest = std.hash.Wyhash.hash(digest, std.mem.sliceAsBytes(plan.bones));
+    if (plan.body) |body| digest = std.hash.Wyhash.hash(digest, std.mem.asBytes(&body.digest()));
     return .{ @truncate(digest), @truncate(digest >> 32) };
 }
 
@@ -103,14 +107,24 @@ fn sameLimbs(first: ?*const animation.limb_ik.Solve, second: ?*const animation.l
     return first.?.eql(second.?);
 }
 
+/// Whether the physics made the same of two poses, byte for byte.
+fn sameBody(first: ?*const animation.body_pose.BodyPose, second: ?*const animation.body_pose.BodyPose) bool {
+    if (first == null or second == null) return first == null and second == null;
+    return first.?.eql(second.?);
+}
+
 pub const PoseCacheEntry = struct {
     key: PoseCacheKey,
     /// The `AnimationLayers` the pose has, in the frame's arena (the cache
     /// is emptied every frame).
     layers: []const animation.layers.Playing = &.{},
+    /// The bones turned by hand, in the frame's arena.
+    bones: []const animation.bone_turns.Turned = &.{},
     /// The limbs the pose was bent by, in the world the frame draws (which
     /// does not change while it draws), or null.
     limbs: ?*const animation.limb_ik.Solve = null,
+    /// What the physics made of it, there or in the frame's arena, or null.
+    body: ?*const animation.body_pose.BodyPose = null,
     /// The slot's byte offset in the shared joint buffer.
     offset: u32,
 };
@@ -176,8 +190,8 @@ pub fn withLine(self: *const WorldRenderer, bounds: ?culling.Box, model: math.Ma
 /// when there is nothing to animate: the skin has no joints, or more than
 /// `constants.MAX_JOINTS_PER_DRAW`, which draws unskinned at its rest pose
 /// and is warned about once per model and skin (`warnOverJointCap`).
-/// **Cached for the frame** by model, skin, recipe, layers and limbs: a second
-/// primitive of the same skin, or another entity in the same state, gets
+/// **Cached for the frame** by model, skin, recipe, layers, bones, limbs and body: a
+/// second primitive of the same skin, or another entity in the same state, gets
 /// the same slot and nothing is evaluated or uploaded twice.
 pub fn skinnedJointOffset(
     self: *WorldRenderer,
@@ -195,11 +209,13 @@ pub fn skinnedJointOffset(
         return null;
     }
 
-    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .layers = layersDigest(plan.layers), .recipe = plan.base, .ik = IkKey.of(ik), .limbs = limbsKey(plan.limbs) };
+    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .layers = layersDigest(plan.layers), .recipe = plan.base, .ik = IkKey.of(ik), .limbs = limbsKey(plan) };
     const digest = key.digest();
     if (self.pose_cache.get(digest)) |entry| {
         // A digest collision with another state is not a hit: evaluate.
-        if (entry.key.eql(&key) and std.mem.eql(u8, std.mem.sliceAsBytes(entry.layers), std.mem.sliceAsBytes(plan.layers)) and sameLimbs(entry.limbs, plan.limbs)) return entry.offset;
+        if (entry.key.eql(&key) and std.mem.eql(u8, std.mem.sliceAsBytes(entry.layers), std.mem.sliceAsBytes(plan.layers)) and
+            std.mem.eql(u8, std.mem.sliceAsBytes(entry.bones), std.mem.sliceAsBytes(plan.bones)) and
+            sameLimbs(entry.limbs, plan.limbs) and sameBody(entry.body, plan.body)) return entry.offset;
     }
 
     const began = self.work.begin(true);
@@ -221,7 +237,7 @@ pub fn skinnedJointOffset(
         return null;
     };
     self.joint_draw_count += 1;
-    self.pose_cache.put(self.allocator, digest, .{ .key = key, .layers = plan.layers, .limbs = plan.limbs, .offset = offset }) catch {};
+    self.pose_cache.put(self.allocator, digest, .{ .key = key, .layers = plan.layers, .bones = plan.bones, .limbs = plan.limbs, .body = plan.body, .offset = offset }) catch {};
     return offset;
 }
 
@@ -254,6 +270,16 @@ pub fn planFor(
     var shown: components.AnimationLayers = undefined;
     const presented = if (self.presentation) |view| view.layers(entity, live, &shown) else false;
     return animation.layers.planWith(arena, world, entity, model, base, state, if (presented) &shown else live);
+}
+
+/// What the physics makes of `entity`'s pose as this frame draws it, or null:
+/// between the last step's two, for an entity drawn at `model` (docs/RENDERING.md
+/// -> "Smooth motion").
+pub fn bodyFor(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, entity: Entity, model: math.Mat) ?*const animation.body_pose.BodyPose {
+    const live = animation.body_pose.of(world, entity) orelse return null;
+    const view = self.presentation orelse return live;
+    const shown = arena.create(animation.body_pose.BodyPose) catch return live;
+    return if (view.body(entity, live, model, shown)) shown else live;
 }
 
 /// The key `WorldRenderer.skins_over_cap` keeps for skin `skin_index` of the

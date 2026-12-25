@@ -638,6 +638,9 @@ pub const auto_approved_mutators = [_][]const u8{
     // A time line's file, and one in the running game (docs/STORY.md).
     "set_timeline",
     "play_timeline",
+    "make_body",
+    "pose_bones",
+    "borrow_clips",
     // **A Codex session in a lane of its own never asks**:
     // it works in a copy the main line has none of until a
     // merge, and the session's own calls ask as the main agent's do.

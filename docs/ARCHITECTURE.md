@@ -96,13 +96,16 @@ src/
 ├── physics/            PhysicsWorld over Jolt (vendor/zphysics) + the Box2D seam; RigidBody/Collider live in components/; docs/PHYSICS.md.
 │                       Joint (jolt_joints/box2d_joints), Buoyancy (water.zig), Vehicle (jolt_vehicles/box2d_vehicles), going back a few
 │                       ticks for a rollback match (world.zig `save`/`goBack`, jolt_hold.zig, util/state_block.zig),
-│                       ragdoll.zig (a humanoid of jointed primitives), all in BOTH engines; jolt_glue.zig declares zigame's own
+│                       ragdoll.zig (a humanoid of jointed primitives), all in BOTH engines; body_fit.zig + skeleton_body.zig (a body
+│                       from any skeleton, `<model>.body.json`), jolt_skeletons.zig + getting_up.zig (`Ragdoll`: a skinned character
+│                       that falls and gets up, 3D), ragdoll_rocking.zig + jolt_rocking.zig (a push rocks a limb), jolt_loose.zig
+│                       (a limb that hangs), jolt_standing.zig (it stands by its own strength); jolt_glue.zig declares zigame's own
 │                       C glue (vendor/zphysics/libs/JoltC/JoltPhysicsC_Zigame.cpp) by hand, flat f32/u32 structs, size-checked at init.
 │                       The kit (docs/PHYSICS.md -> "The physics kit"): state.zig (`PhysicsWorld.saveState`/`restoreState`,
 │                       Jolt's recorder bit for bit, Box2D's bodies within tolerance), kit.zig (`Session.kit`: ropes before `sync`,
 │                       impacts + destruction after the events), jolt_ragdolls.zig + active_ragdoll.zig + ragdoll_pose.zig
 │                       (ActiveRagdoll, Grab: 3D only), destruction.zig, ropes.zig, impact_audio.zig; gate26a_tests.zig is the gate
-├── animation/          skinned animation (core tier): pose.zig (TRS + blending), motion.zig (the recipe — weighted clip samples, also the renderer's pose-cache key), blend.zig (BlendTree), layers.zig (AnimationLayers: clips over the Animator's), states.zig (AnimationStates: the state machine a `.states.json` describes), root_motion.zig, foot_ik.zig, limb_ik.zig + limb_ik_tick.zig + look_at.zig (LimbIk: hands and feet to targets, planted; the head and eyes look), face.zig (where somebody's eyes are in what they play, for whoever films them), morph.zig, library.zig (the tick's own glTF models, like physics' mesh cache); system.zig ticks through `Hooks` the Session passes (library, character mover, ground ray); docs/RENDERING.md → "Animation"
+├── animation/          skinned animation (core tier): pose.zig (TRS + blending), motion.zig (the recipe — weighted clip samples, also the renderer's pose-cache key), blend.zig (BlendTree), layers.zig (AnimationLayers: clips over the Animator's), states.zig (AnimationStates: the state machine a `.states.json` describes), root_motion.zig, foot_ik.zig, limb_ik.zig + limb_ik_tick.zig + look_at.zig (LimbIk: hands and feet to targets, planted; the head and eyes look), limb_chain.zig (chains longer than a limb, within their joints), pose_file.zig + kept_clips.zig (named poses beside a model, played as clips), bone_turns.zig (PosedBones: bones turned by hand), limb_match.zig (a limb from IK to them and back), morph.zig, library.zig (the tick's own glTF models, like physics' mesh cache); system.zig ticks through `Hooks` the Session passes (library, character mover, ground ray); docs/RENDERING.md → "Animation"
 ├── story/              scenes on a time line (core tier, docs/STORY.md): timeline_file.zig (the *.timeline.json format), timeline_plan.zig (inner time lines unrolled,
 │                       keys grouped into tracks), timeline_eval.zig (what the plan is at a moment), timeline_runner.zig (one step of it in a World), camera_rig.zig +
 │                       camera_path.zig + sway.zig (film cameras), film_stage.zig (who is in the picture, and the camera it is taken with) + film_lens.zig (what the
@@ -378,6 +381,7 @@ navigation       the voxel chunks a body may stand on are built, then the ground
                  physics, which moves the bodies (docs/NAVIGATION.md)
 physics          sync → step → write-back → collision events + ground state
 behaviours       CharacterBody  landed / fell   (physics already said so)  ─┐
+                 Ragdoll        ragdoll_hit / _fell / _settled / _up       │
                  Mover look_at  (faces where its target is this frame)      │
                  SpriteAnimator clip_end                                    │
                  Timer / Lifetime                                           │
@@ -420,8 +424,8 @@ behind what it is watching.
 on. Components emit typed events (`enter`, `exit`, `stay`, `hit`, `timer`, `death`,
 `collect`, `variable`, `arrived`, `loop`, `spawned`, `fire`, `clip_end`, `click`,
 `focus`, or a
-custom name — `landed`, `fell`, `respawn`, `opened`, `closed`, `scene_loading`
-are custom ones the built-ins emit) carrying a source entity, an other entity
+custom name — `landed`, `fell`, `ragdoll_fell`, `respawn`, `opened`, `closed`,
+`scene_loading` are some the built-ins emit) carrying a source entity, an other entity
 and a number; `reactions.run` drains that queue in emission order and runs the
 matching `Reactions` rows of the entity the event is **about**, in registry order and
 then row order — which is what makes two runs of the same game agree on their state

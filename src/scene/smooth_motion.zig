@@ -44,6 +44,9 @@
 //! 144 Hz panel. A new clip, a restart, a jump of the clock or a write since
 //! the step draws the animator as it is. An `AnimationLayers` row's clock is
 //! recorded and drawn the same way, each row by itself (`Presentation.layers`).
+//! **A body that falls** (`Ragdoll`) is drawn between the two poses the step
+//! gave it, each where it was in the world: its entity may be put somewhere
+//! else in the same step, as it is when it gets up (`Presentation.body`).
 //! **Billboard particles** are shown
 //! where they were at that moment too: moved back along their velocity by
 //! the part of the step not yet shown, a particle born after it not yet
@@ -68,7 +71,9 @@ const component_meta = @import("../ecs/component_meta.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const Animator = @import("../components/animator.zig").Animator;
 const animation_layers = @import("../components/animation_layers.zig");
+const body_pose = @import("../animation/body_pose.zig");
 const AnimationLayers = animation_layers.AnimationLayers;
+const BodyPose = body_pose.BodyPose;
 const Particle = @import("../particles/pool.zig").Particle;
 
 const World = world_mod.World;
@@ -215,6 +220,10 @@ pub const Motion = struct {
     /// without any.
     layers_before: std.AutoHashMapUnmanaged(Entity, LayerClocks) = .empty,
     layers_after: std.AutoHashMapUnmanaged(Entity, LayerClocks) = .empty,
+    /// The pose the physics gave each character that has one, and where its
+    /// entity stood; empty in a world where nobody falls.
+    bodies_before: std.AutoHashMapUnmanaged(Entity, body_pose.Laid) = .empty,
+    bodies_after: std.AutoHashMapUnmanaged(Entity, body_pose.Laid) = .empty,
     /// Moves on every `beginStep` (0 is never a step's).
     stamp: u32 = 0,
     /// The step's length, seconds (what `clock_jump_steps` counts in).
@@ -256,6 +265,8 @@ pub const Motion = struct {
         self.allocator.free(self.clock_after);
         self.layers_before.deinit(self.allocator);
         self.layers_after.deinit(self.allocator);
+        self.bodies_before.deinit(self.allocator);
+        self.bodies_after.deinit(self.allocator);
         self.moving.deinit(self.allocator);
         self.moved_before.deinit(self.allocator);
         self.* = undefined;
@@ -293,6 +304,7 @@ pub const Motion = struct {
         if (self.stamp == 0) self.stamp = 1;
         snapshotClocks(world, self.clock_before[0..limit], self.stamp);
         snapshotLayers(self.allocator, world, &self.layers_before);
+        snapshotBodies(self.allocator, world, &self.bodies_before);
         self.epoch = epochOf(world);
         self.phase = .begun;
         self.generation +%= 1;
@@ -315,6 +327,8 @@ pub const Motion = struct {
         follow(world, self.after, &self.after_seen);
         snapshotClocks(world, self.clock_after[0..limit], self.stamp);
         snapshotLayers(self.allocator, world, &self.layers_after);
+        snapshotBodies(self.allocator, world, &self.bodies_after);
+        firstBodies(self.allocator, world, &self.bodies_before);
         std.mem.swap(std.ArrayList(Entity), &self.moving, &self.moved_before);
         self.moving.clearRetainingCapacity();
         for (self.moved_before.items) |entity| self.smooth[entity] = 0;
@@ -438,6 +452,27 @@ fn snapshotLayers(allocator: std.mem.Allocator, world: *const World, map: *std.A
     }
 }
 
+/// Every pose the physics gave a character, with where its entity stands.
+fn snapshotBodies(allocator: std.mem.Allocator, world: *const World, map: *std.AutoHashMapUnmanaged(Entity, body_pose.Laid)) void {
+    map.clearRetainingCapacity();
+    const store = body_pose.storeOf(world) orelse return;
+    for (store.entities(), 0..) |entity, index| {
+        const body: *const BodyPose = @ptrCast(@alignCast(store.dataAt(index)));
+        if (!body.any()) continue;
+        map.put(allocator, entity, .{ .body = body.*, .matrix = hierarchy.worldMatrix(world, entity) }) catch {};
+    }
+}
+
+/// A character that fell in this very step had no such pose as it began: how
+/// the clips had it is the pose it began in.
+fn firstBodies(allocator: std.mem.Allocator, world: *const World, map: *std.AutoHashMapUnmanaged(Entity, body_pose.Laid)) void {
+    const store = world.getStore(component_meta.typeId(body_pose.Began)) orelse return;
+    for (store.entities(), 0..) |entity, index| {
+        const began: *const body_pose.Began = @ptrCast(@alignCast(store.dataAt(index)));
+        map.put(allocator, entity, began.laid) catch {};
+    }
+}
+
 /// The world's epoch: which `World.init` its revisions count from.
 fn epochOf(world: *const World) u64 {
     return world.write_revision >> world_mod.world_epoch_shift;
@@ -534,6 +569,29 @@ pub const Presentation = struct {
             drawn.fade_left = first.fade_elapsed + (last.fade_elapsed - first.fade_elapsed) * self.alpha;
         }
         return any;
+    }
+
+    /// **`live`, the pose the physics gives `entity`, as this frame draws it**,
+    /// into `shown`: between the step's two, each where it was in the world for
+    /// an entity this frame draws at `drawn` (its world matrix). One that was
+    /// put elsewhere is drawn there at once. False when the step knows nothing
+    /// of it, or it was written since: use `live`.
+    pub fn body(self: Presentation, entity: Entity, live: *const BodyPose, drawn: Mat, shown: *BodyPose) bool {
+        const after = self.motion.bodies_after.getPtr(entity) orelse return false;
+        if (!live.eql(&after.body)) return false;
+        const last = after.body.carried(after.matrix, drawn);
+        const before = self.motion.bodies_before.getPtr(entity) orelse {
+            // A push began to rock it in this step: it swings from its clips.
+            shown.* = if (after.body.hold == .none) last.atEase().toward(&last, self.alpha) else last;
+            return true;
+        };
+        if (!(math.length3(after.pelvisAt() - before.pelvisAt())[0] < body_pose.teleport_distance)) {
+            shown.* = last;
+            return true;
+        }
+        const first = before.body.carried(before.matrix, drawn);
+        shown.* = first.toward(&last, self.alpha);
+        return true;
     }
 
     /// How long before the last step's end this frame is drawn, seconds:

@@ -24,6 +24,15 @@ pub const RenderAssetRequest = struct {
     /// Where the PNGs go, project-relative under `.zigame/` ("" is
     /// `.zigame/captures/views/<name>/`).
     out_dir: []const u8 = "",
+    /// Draw the model's physics body over it (docs/PHYSICS.md → "A body from
+    /// a skeleton"); its pictures go to `<name>-body/`.
+    body: bool = false,
+    /// Draw this clip of the model instead: its own, a pose kept beside it or
+    /// one it borrows. Every view is then `turntable_frames` pictures from the
+    /// clip's start to its end, on the ground the model stands on at rest
+    /// (one picture of a pose). Without `views` it is seen from its left and
+    /// from `three_quarter`; its pictures go to `<name>-<clip>/`.
+    clip: []const u8 = "",
 };
 
 /// One material of the file, as the renderer reads it.
@@ -60,6 +69,23 @@ pub const AssetMorph = struct {
     default_weights: []const f32 = &.{},
 };
 
+/// The clip a model is drawn playing.
+pub const AssetClip = struct {
+    name: []const u8 = "",
+    /// How long it is; 0 for a pose, which stands still.
+    seconds: f32 = 0,
+    /// Seconds into it of each picture of a view, in order.
+    times: []const f32 = &.{},
+
+    /// The line `zigame asset <dir> render --clip` prints.
+    pub fn writeText(self: *const AssetClip, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (!(self.seconds > 0)) return out.print("{s} stands still: one picture a view\n", .{self.name});
+        try out.print("{s}: {d:.2} s, seen at", .{ self.name, self.seconds });
+        for (self.times) |time| try out.print(" {d:.2}", .{time});
+        try out.writeByte('\n');
+    }
+};
+
 /// `render_asset`'s answer. A refusal (no such file, a file the engine does
 /// not read, a bad view, no renderer) is an ANSWER with `ok = false` and the
 /// reason in `refused`, never an error. The numbers are filled whenever the
@@ -73,7 +99,7 @@ pub const RenderAssetResult = struct {
     /// Project-relative folder of the pictures.
     out_dir: []const u8 = "",
     /// The PNGs, project-relative, in the order asked (a turntable's frames
-    /// as `turntable_00.png` …).
+    /// as `turntable_00.png` …, a clip's as `left_00.png` …).
     paths: []const []const u8 = &.{},
     /// Each picture's name, parallel to `paths` (`front`, `turntable_03`).
     views: []const []const u8 = &.{},
@@ -96,12 +122,17 @@ pub const RenderAssetResult = struct {
     morphs: []const AssetMorph = &.{},
     /// Unique non-empty primitive names in file order (`assets/x.glb#Node`).
     nodes: []const []const u8 = &.{},
-    /// The clips the file carries (none of them plays here).
+    /// The clips it can play: the file's own, the poses kept beside it and the
+    /// ones it borrows.
     animations: []const []const u8 = &.{},
     /// The looks the file offers (`MeshRenderer.variant`).
     variants: []const []const u8 = &.{},
     /// The file's import settings (scale, up axis, merge) changed what is drawn.
     import_applied: bool = false,
+    /// The body drawn over it (`assets/x.glb.body.json`), "" when none was asked.
+    body: []const u8 = "",
+    /// The clip it is drawn playing, null when none was asked.
+    clip: ?AssetClip = null,
     milliseconds: u64 = 0,
 
     /// Free the answer (its arena).

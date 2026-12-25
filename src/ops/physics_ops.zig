@@ -160,17 +160,22 @@ pub fn opBreakNow(ctx: *anyopaque, entity: api.Entity) api.Error!u32 {
 pub fn opRagdollPose(ctx: *anyopaque, request: api.RagdollPoseRequest) api.Error!void {
     const self = from(ctx);
     if (!self.world.isAlive(request.entity)) return fail("ragdoll_pose", "no such entity", error.NotFound);
-    if (!physics.ragdoll_pose.isRagdollRoot(&self.world, request.entity)) {
+    const skinned = components.ragdoll_mod.below(&self.world, request.entity) != null;
+    if (!skinned and !physics.ragdoll_pose.isRagdollRoot(&self.world, request.entity)) {
         return fail("ragdoll_pose", "that entity is not a ragdoll's root (no jointed children)", error.InvalidComponent);
+    }
+    if (skinned and request.pose_json != null) {
+        return fail("ragdoll_pose", "a skinned character holds the pose its clips give it: strength, balance and limp are set here, and pose_bones turns its bones", error.InvalidField);
     }
     for ([_]?f32{ request.strength, request.balance }) |dial| {
         const value = dial orelse continue;
         if (!std.math.isFinite(value) or value < 0 or value > 2) return fail("ragdoll_pose", "strength and balance are 0 to 2", error.InvalidField);
     }
-    if (self.world.getComponent(request.entity, components.ActiveRagdoll) == null) {
-        self.world.setComponent(request.entity, components.ActiveRagdoll, .{}) catch return error.OutOfMemory;
+    const root = components.ragdoll_mod.strengthOn(&self.world, request.entity);
+    if (self.world.getComponent(root, components.ActiveRagdoll) == null) {
+        self.world.setComponent(root, components.ActiveRagdoll, .{}) catch return error.OutOfMemory;
     }
-    const doll = self.world.getComponentMut(request.entity, components.ActiveRagdoll).?;
+    const doll = self.world.getComponentMut(root, components.ActiveRagdoll).?;
     if (request.strength) |value| doll.strength = value;
     if (request.balance) |value| doll.balance = value;
     if (request.limp) |value| doll.limp = value;

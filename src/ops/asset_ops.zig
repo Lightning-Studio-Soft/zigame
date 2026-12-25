@@ -40,6 +40,10 @@ const picture = @import("../image/picture.zig");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
+const clip_file = @import("../animation/clip_file.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
+const pose_file = @import("../animation/pose_file.zig");
+const skeleton_body = @import("../physics/skeleton_body.zig");
 const art_style_ops = @import("art_style_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
@@ -1192,8 +1196,9 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
     }
     for (names.items, uses) |name, *use| {
         // A sidecar is reported as a property of its asset, never as one
-        // (the import settings, and a made file's recipe).
-        if (import_settings.isSidecar(name) or sound_recipe.isRecipe(name)) continue;
+        // (the import settings, a made file's recipe, a character's body, its
+        // poses and the clips it borrows).
+        if (import_settings.isSidecar(name) or sound_recipe.isRecipe(name) or skeleton_body.modelOf(name) != null or kept_clips.modelOf(name) != null) continue;
         const credit = credits.covering(name);
         const license = try allocator.dupe(u8, if (credit) |entry| entry.license else "");
         errdefer allocator.free(license);
@@ -1273,36 +1278,34 @@ pub fn opRemoveAsset(ctx: *anyopaque, request: api.RemoveAssetRequest) api.Error
     if (asset_path_mod.escapesProject(canonical)) return opsFail("asset rm: path leaves the project", request.path, error.IoFailed);
     if (!self.project.exists(canonical)) return opsFail("asset rm: no such asset", canonical, error.NotFound);
 
+    var scanned: std.heap.ArenaAllocator = .init(self.allocator);
+    defer scanned.deinit();
+    const arena = scanned.allocator();
+    const open = try scene_file_ops.openScenes(self, arena, true);
     if (!request.force) {
-        var scanned: std.heap.ArenaAllocator = .init(self.allocator);
-        defer scanned.deinit();
-        const open = try scene_file_ops.openScenes(self, scanned.allocator(), true);
-        const use = (try asset_usage.usesOf(scanned.allocator(), &self.project, open, &.{canonical}))[0];
+        const use = (try asset_usage.usesOf(arena, &self.project, open, &.{canonical}))[0];
         if (use.times > 0) {
-            ops_log.err("asset rm: {s} {s}; pass --force to delete it anyway", .{ canonical, try use.says(scanned.allocator()) });
+            ops_log.err("asset rm: {s} {s}; pass --force to delete it anyway", .{ canonical, try use.says(arena) });
             return error.InvalidField;
         }
     }
+    // The sidecars go with it, or the next import of the same name
+    // inherits settings nobody asked for (and a recipe would describe a
+    // file that is not there).
+    var beside: [5][]const u8 = undefined;
+    for (&beside, [_][]const u8{ import_settings.suffix, sound_recipe.suffix, skeleton_body.suffix, pose_file.suffix, clip_file.suffix }) |*file, suffix| {
+        file.* = try std.mem.concat(arena, u8, &.{ canonical, suffix });
+    }
+    const with = try asset_usage.goingWith(arena, &self.project, open, canonical, &beside);
 
     const absolute = try self.resolveInside(canonical);
     defer self.allocator.free(absolute);
     std.Io.Dir.cwd().deleteFile(self.io, absolute) catch |err| {
         return opsFail("asset rm: cannot delete", @errorName(err), error.IoFailed);
     };
-    // The sidecars go with it, or the next import of the same name
-    // inherits settings nobody asked for (and a recipe would describe a
-    // file that is not there).
-    const sidecars = [_]?[]u8{
-        import_settings.sidecarPath(self.allocator, canonical) catch null,
-        sound_recipe.sidecarPath(self.allocator, canonical) catch null,
-    };
-    for (sidecars) |sidecar| {
-        const path = sidecar orelse continue;
-        defer self.allocator.free(path);
-        if (self.project.resolve(self.allocator, path)) |absolute_sidecar| {
-            defer self.allocator.free(absolute_sidecar);
-            std.Io.Dir.cwd().deleteFile(self.io, absolute_sidecar) catch {};
-        } else |_| {}
+    for (with) |path| {
+        const sidecar = self.project.resolve(arena, path) catch continue;
+        std.Io.Dir.cwd().deleteFile(self.io, sidecar) catch {};
     }
     if (self.renderer) |live| live.invalidateAsset(canonical);
     if (creditsWithout(self, canonical)) |without| {

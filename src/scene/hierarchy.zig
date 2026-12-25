@@ -34,12 +34,12 @@
 const std = @import("std");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
+const matrix_parts = @import("../math/matrix_parts.zig");
 const world_mod = @import("../ecs/world.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
-const Vec = math.Vec;
 const Mat = math.Mat;
 
 /// Deepest ancestor chain this module will walk. A `World` cannot hold a cycle
@@ -111,40 +111,8 @@ pub fn worldTransform(world: *const World, entity: Entity) Transform {
 /// closest one: the position and the basis directions survive, the shear does
 /// not. Uniform parent scales are exact.
 pub fn decompose(matrix: Mat) Transform {
-    var basis = [3]Vec{
-        math.vec3(matrix[0][0], matrix[0][1], matrix[0][2]),
-        math.vec3(matrix[1][0], matrix[1][1], matrix[1][2]),
-        math.vec3(matrix[2][0], matrix[2][1], matrix[2][2]),
-    };
-    var scale = [3]f32{
-        math.length3(basis[0])[0],
-        math.length3(basis[1])[0],
-        math.length3(basis[2])[0],
-    };
-    // A mirrored basis: fold the flip into X so the rotation stays a rotation.
-    if (math.dot3(math.cross3(basis[0], basis[1]), basis[2])[0] < 0) {
-        scale[0] = -scale[0];
-        basis[0] = -basis[0];
-    }
-    var rotation_basis: Mat = math.identity();
-    inline for (0..3) |lane| {
-        const length = @abs(scale[lane]);
-        const unit = if (length > 1e-8) basis[lane] / math.splat3(length) else axisUnit(lane);
-        rotation_basis[lane] = math.vec4(unit[0], unit[1], unit[2], 0);
-    }
-    return .{
-        .position = math.vec3(matrix[3][0], matrix[3][1], matrix[3][2]),
-        .rotation = zm.normalize4(zm.quatFromMat(rotation_basis)),
-        .scale = math.vec3(scale[0], scale[1], scale[2]),
-    };
-}
-
-fn axisUnit(lane: usize) Vec {
-    return switch (lane) {
-        0 => math.vec3(1, 0, 0),
-        1 => math.vec3(0, 1, 0),
-        else => math.vec3(0, 0, 1),
-    };
+    const parts = matrix_parts.of(matrix);
+    return .{ .position = parts.move, .rotation = parts.turn, .scale = parts.size };
 }
 
 // ─── 2. Reparent ────────────────────────────────────────────────────────────

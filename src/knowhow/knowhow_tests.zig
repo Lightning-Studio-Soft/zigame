@@ -134,6 +134,13 @@ pub const plain = [_]Mined{
     .{ .ask = "climb a wall with hands and feet", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
     .{ .ask = "make the head look at the player", .hits = &.{ "zigame.animation.look_at", "LimbIk" } },
     .{ .ask = "put a hand on a ledge", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
+    .{ .ask = "knock a character over and have it get up again", .hits = &.{ "Ragdoll", "zigame.ragdoll.fall", "zigame.ragdoll.push", "zigame.ragdoll.get_up" } },
+    .{ .ask = "which body part did the bullet hit", .hits = &.{ "zigame.physics.raycast", "zigame.ragdoll.push", "Ragdoll" } },
+    .{ .ask = "turn a bone by hand over the animation", .hits = &.{ "PosedBones", "zigame.animation.turn_bone", "pose_bones" } },
+    .{ .ask = "save the pose a character stands in", .hits = &.{"pose_bones"} },
+    .{ .ask = "point the tail at something", .hits = &.{ "LimbIk", "zigame.animation.reach" } },
+    .{ .ask = "use the walk of another model on my character", .hits = &.{"borrow_clips"} },
+    .{ .ask = "retarget an animation to a character with other proportions", .hits = &.{"borrow_clips"} },
     // What the people who play it need.
     .{ .ask = "let the player change the keys", .hits = &.{ "The controls page", "SettingsPage", "zigame.player.controls", "player_settings" } },
     .{ .ask = "show which button to press", .hits = &.{ "Button prompts", "zigame.input.device" } },

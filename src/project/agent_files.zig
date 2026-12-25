@@ -578,7 +578,9 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         var first = true;
         for (components.builtin_metas) |meta| {
             if (!std.mem.eql(u8, meta.category, category)) continue;
-            try writer.print("{s} `{s}`", .{ if (first) "" else ",", meta.name });
+            // Bare: two quotes around each of a hundred names are read on
+            // every turn and say nothing.
+            try writer.print("{s} {s}", .{ if (first) "" else ",", meta.name });
             first = false;
         }
         try writer.writeAll(".\n");

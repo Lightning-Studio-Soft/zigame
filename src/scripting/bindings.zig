@@ -390,6 +390,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "limp", luaRagdollLimp);
     setFn(lua, "state", luaRagdollState);
     setFn(lua, "held", luaRagdollHeld);
+    // A skinned character that falls and gets up (docs/PHYSICS.md -> "A
+    // character that falls"), found from what carries it.
+    setFn(lua, "fall", luaRagdollFall);
+    setFn(lua, "push", luaRagdollPush);
+    setFn(lua, "get_up", luaRagdollGetUp);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "ragdoll");
 
@@ -523,6 +528,10 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "set_limb", luaAnimationSetLimb);
     setFn(lua, "look_at", luaAnimationLookAt);
     setFn(lua, "limb", luaAnimationLimb);
+    // Bones turned by hand (docs/RENDERING.md → "Bones turned by hand").
+    setFn(lua, "turn_bone", luaAnimationTurnBone);
+    setFn(lua, "release_bone", luaAnimationReleaseBone);
+    setFn(lua, "match_limb", luaAnimationMatchLimb);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "animation");
 
@@ -3506,8 +3515,22 @@ fn parseQueryFilter(
     return filter;
 }
 
+/// A hit on a character that can fall also says where: `part` and `bone`, the
+/// `region` of the body (`head`, `left arm`), and the `ragdoll` it belongs to.
 fn pushRaycastHit(self: *ScriptRuntime, lua: *Lua, hit: physics_mod.RaycastHit) void {
     lua.createTable(0, 4);
+    if (hit.part != physics_mod.types.no_part) if (self.animation_library) |library| {
+        if (physics_mod.ragdoll_control.of(self.world, library, hit.owner)) |character| {
+            lua.pushInteger(hit.part);
+            lua.setField(-2, "part");
+            _ = lua.pushString(character.boneOf(hit.part));
+            lua.setField(-2, "bone");
+            _ = lua.pushString(character.regionOf(hit.part));
+            lua.setField(-2, "region");
+            pushEntityHandle(self, lua, hit.owner);
+            lua.setField(-2, "ragdoll");
+        }
+    };
     pushEntityHandle(self, lua, hit.entity);
     lua.setField(-2, "entity");
     pushVec3(lua, hit.point);
@@ -3521,6 +3544,7 @@ fn pushRaycastHit(self: *ScriptRuntime, lua: *Lua, hit: physics_mod.RaycastHit) 
 // ─── Lag compensation: `as_seen_by` (docs/NETWORKING.md → "Lag compensation") ──
 
 const lag_comp = core.net.state_sync.lag_comp;
+const past_figures = core.net.state_sync.past_figures;
 const Judge = @import("../net/judge.zig").Judge;
 
 /// `as_seen_by = slot` in the query's filter table at `index`, or null.
@@ -3541,8 +3565,35 @@ const SeenFilter = struct {
     filter: physics_mod.QueryFilter,
     matrix: physics_mod.LayerMatrix,
     attacker: u8,
+    /// The characters met bone by bone and not by their capsule: those of then,
+    /// or those the simulation has now.
+    then: []const past_figures.Figure = &.{},
+    now: ?*const PhysicsWorld = null,
 
     pub fn take(self: SeenFilter, pose: lag_comp.Pose) bool {
+        if (past_figures.under(self.then, pose.entity).len > 0) return false;
+        if (self.now) |simulation| if (simulation.meetsParts(pose.entity)) return false;
+        return self.allows(pose, "");
+    }
+
+    /// Whether the parts of `figure` count.
+    fn takeParts(self: SeenFilter, figure: *const past_figures.Figure) bool {
+        const ragdoll = self.world.getComponent(figure.entity, core.components.Ragdoll) orelse return false;
+        for (self.filter.ignore) |ignored| if (ignored == figure.entity) return false;
+        return self.allows(.{
+            .entity = figure.carrier,
+            .slot = figure.slot,
+            .centre = @splat(0),
+            .rotation = .{ 0, 0, 0, 1 },
+            .shape = .none,
+            .trigger = false,
+            // One that lies is bodies like any other, as it is in the present.
+            .character = !figure.lies,
+        }, ragdoll.getLayer());
+    }
+
+    /// `layer` is the one it is on, when it is not that of its body.
+    fn allows(self: SeenFilter, pose: lag_comp.Pose, layer_name: []const u8) bool {
         if (pose.slot == self.attacker) return false;
         for (self.filter.ignore) |ignored| {
             if (ignored == pose.entity) return false;
@@ -3550,7 +3601,9 @@ const SeenFilter = struct {
         if (pose.trigger and !self.filter.include_triggers) return false;
         if (pose.character and !self.filter.include_characters) return false;
         if (self.filter.layer_mask != ~@as(u32, 0)) {
-            const name: []const u8 = if (self.world.getComponent(pose.entity, core.components.Collider)) |collider|
+            const name: []const u8 = if (layer_name.len > 0)
+                layer_name
+            else if (self.world.getComponent(pose.entity, core.components.Collider)) |collider|
                 collider.layer[0..collider.layer_len]
             else if (self.world.getComponent(pose.entity, core.components.CharacterBody)) |character|
                 character.layer[0..character.layer_len]
@@ -3586,26 +3639,47 @@ fn otherPlayer(world: *const core.ecs.World, entity: Entity, attacker: u8) bool 
     return owner != 0 and owner != attacker;
 }
 
+/// A sphere, asked whether it touches somebody as they were.
+const SphereAsked = struct {
+    centre: [3]f32,
+    radius: f32,
+
+    pub fn touches(self: SphereAsked, pose: lag_comp.Pose) bool {
+        return lag_comp.sphereOverlaps(pose, self.centre, self.radius);
+    }
+};
+
 fn toArray(vector: core.math.Vec) [3]f32 {
     return .{ vector[0], vector[1], vector[2] };
 }
 
 /// **A ray as `slot`'s person saw it**: the world in the present, the other
 /// players where that client drew them (the host's pose history, rewound by
-/// the frame's view lag); the nearest wins.
+/// the frame's view lag), a character with a `Ragdoll` bone by bone; the
+/// nearest wins.
 fn seenRaycast(self: *ScriptRuntime, world: *PhysicsWorld, slot: u8, origin: core.math.Vec, direction: core.math.Vec, max_distance: f32, filter: physics_mod.QueryFilter) error{OutOfMemory}!?physics_mod.RaycastHit {
     var hits: [64]physics_mod.RaycastHit = undefined;
     const count = world.raycastAll(origin, direction, max_distance, filter, &hits);
     var best: ?physics_mod.RaycastHit = null;
+    const then = if (self.lag_comp) |history| history.figuresOf(slot) else null;
     for (hits[0..count]) |hit| {
-        if (otherPlayer(self.world, hit.entity, slot)) continue;
+        // With nothing to go back to, their bones are where they are.
+        const is_now = then == null and hit.part != physics_mod.types.no_part;
+        if (!is_now and otherPlayer(self.world, hit.entity, slot)) continue;
         best = hit;
         break;
     }
     var poses: std.ArrayList(lag_comp.Pose) = .empty;
     defer poses.deinit(self.allocator);
     _ = try lag_comp.viewOf(self.allocator, self.lag_comp, self.world, slot, &poses);
-    const accept = SeenFilter{ .world = self.world, .filter = filter, .matrix = world.layerMatrix(), .attacker = slot };
+    const accept = SeenFilter{
+        .world = self.world,
+        .filter = filter,
+        .matrix = world.layerMatrix(),
+        .attacker = slot,
+        .then = if (then) |view| view.older else &.{},
+        .now = if (then == null) world else null,
+    };
     if (lag_comp.raycast(poses.items, toArray(origin), toArray(direction), max_distance, accept)) |past| {
         if (best == null or past.distance < best.?.distance) best = .{
             .entity = past.entity,
@@ -3614,30 +3688,53 @@ fn seenRaycast(self: *ScriptRuntime, world: *PhysicsWorld, slot: u8, origin: cor
             .distance = past.distance,
         };
     }
+    const view = then orelse return best;
+    const library = self.animation_library orelse return best;
+    for (view.older) |*figure| {
+        if (!accept.takeParts(figure)) continue;
+        const met = past_figures.meet(library.frameAllocator(), self.world, world, library, &view, figure, origin, direction, max_distance, 0) orelse continue;
+        if (best == null or met.distance < best.?.distance) best = met;
+    }
     return best;
 }
 
 /// `entities[0..found]`, the players among them, as `slot`'s person saw it:
 /// the other players where that client drew them, the rest now. How many stay.
 fn seenOverlap(self: *ScriptRuntime, world: *PhysicsWorld, slot: u8, center: core.math.Vec, radius: f32, filter: physics_mod.QueryFilter, entities: []Entity, found: usize) error{OutOfMemory}!usize {
+    var poses: std.ArrayList(lag_comp.Pose) = .empty;
+    defer poses.deinit(self.allocator);
+    const looks_back = try lag_comp.viewOf(self.allocator, self.lag_comp, self.world, slot, &poses);
     var count: usize = 0;
     for (entities[0..found]) |entity| {
-        if (otherPlayer(self.world, entity, slot)) continue;
+        // Now, one that lies is where its parts are and not its capsule.
+        if (otherPlayer(self.world, entity, slot) and (looks_back or !core.components.ragdoll_mod.lies(self.world, entity))) continue;
         entities[count] = entity;
         count += 1;
     }
-    var poses: std.ArrayList(lag_comp.Pose) = .empty;
-    defer poses.deinit(self.allocator);
-    _ = try lag_comp.viewOf(self.allocator, self.lag_comp, self.world, slot, &poses);
     const accept = SeenFilter{ .world = self.world, .filter = filter, .matrix = world.layerMatrix(), .attacker = slot };
+    const view = if (self.lag_comp) |history| history.figuresOf(slot) else null;
+    const asked = SphereAsked{ .centre = toArray(center), .radius = radius };
     for (poses.items) |pose| {
         if (count >= entities.len) break;
-        if (!accept.take(pose) or !lag_comp.sphereOverlaps(pose, toArray(center), radius)) continue;
+        if (!looks_back and core.components.ragdoll_mod.lies(self.world, pose.entity)) continue;
+        if (pose.bones == .all) {
+            if (!touchesLying(self, accept, &(view orelse continue), pose.entity, asked)) continue;
+        } else if (!accept.take(pose) or !asked.touches(pose)) continue;
         if (std.mem.indexOfScalar(Entity, entities[0..count], pose.entity) != null) continue;
         entities[count] = pose.entity;
         count += 1;
     }
     return count;
+}
+
+/// Whether a sphere meets whoever `carrier` carried and that lay at the moment
+/// `view` is of.
+fn touchesLying(self: *ScriptRuntime, accept: SeenFilter, view: *const past_figures.View, carrier: Entity, asked: SphereAsked) bool {
+    const library = self.animation_library orelse return false;
+    for (past_figures.under(view.older, carrier)) |*figure| {
+        if (figure.lies and accept.takeParts(figure)) return past_figures.touches(library.frameAllocator(), self.world, library, view, carrier, asked);
+    }
+    return false;
 }
 
 fn luaPhysicsApplyForce(lua: *Lua) i32 {
@@ -3847,7 +3944,8 @@ fn luaPhysicsOverlapSphere(lua: *Lua) i32 {
     const center = vec3Arg(lua, 1);
     const radius: f32 = @floatCast(lua.checkNumber(2));
     var ignore_buf: [32]Entity = undefined;
-    const filter = parseQueryFilter(lua, 3, world.layerMatrix(), &ignore_buf);
+    var filter = parseQueryFilter(lua, 3, world.layerMatrix(), &ignore_buf);
+    filter.finds_all = self.world.overlaps_find_all;
     var entities: [128]Entity = undefined;
     const seen = seenBy(lua, 3);
     if (hostDecides(self, seen, false)) {
@@ -3888,7 +3986,8 @@ fn luaPhysicsOverlapBox(lua: *Lua) i32 {
         }
     }
     var ignore_buf: [32]Entity = undefined;
-    const filter = parseQueryFilter(lua, filter_arg, world.layerMatrix(), &ignore_buf);
+    var filter = parseQueryFilter(lua, filter_arg, world.layerMatrix(), &ignore_buf);
+    filter.finds_all = self.world.overlaps_find_all;
     var entities: [128]Entity = undefined;
     const seen = seenBy(lua, filter_arg);
     if (hostDecides(self, seen, true)) {
@@ -4412,11 +4511,12 @@ fn poseAngle(lua: *Lua, degrees: anytype) f32 {
     return @floatCast(wide);
 }
 
-/// The `ActiveRagdoll` on the root a `zigame.ragdoll.*` call names.
+/// The `ActiveRagdoll` of the root, or of the skinned character, a
+/// `zigame.ragdoll.*` call names.
 fn ragdollDoll(lua: *Lua, call: []const u8) *core.components.ActiveRagdoll {
     const self = ScriptRuntime.fromState(lua);
     const root = entityArg(lua, 1);
-    return self.world.getComponentMut(root, core.components.ActiveRagdoll) orelse raise(lua, "zigame.ragdoll.{s}: entity {d} has no ActiveRagdoll", .{ call, root });
+    return self.world.getComponentMut(core.components.ragdoll_mod.strengthOn(self.world, root), core.components.ActiveRagdoll) orelse raise(lua, "zigame.ragdoll.{s}: entity {d} has no ActiveRagdoll", .{ call, root });
 }
 
 /// `zigame.ragdoll.strength(root, 0..2)` — how hard every joint chases its pose.
@@ -4443,23 +4543,127 @@ fn luaRagdollLimp(lua: *Lua) i32 {
     return 0;
 }
 
-/// `zigame.ragdoll.state(root)` — `{standing, strength, balance, limp}`, or nil without `ActiveRagdoll`.
+/// Whether the entity a `zigame.ragdoll.*` call means is gone, as one is that a
+/// ray still meets where it lay when an earlier shot of the same tick destroyed
+/// it. Nothing is done to it then, and the call answers false.
+fn answersGone(self: *ScriptRuntime, lua: *Lua) bool {
+    if (self.world.isAlive(entityArg(lua, 1))) return false;
+    lua.pushBoolean(false);
+    return true;
+}
+
+/// The character a `zigame.ragdoll.*` call means by its first argument: the
+/// `Ragdoll` on that entity or the nearest below it.
+fn fallingCharacter(self: *ScriptRuntime, lua: *Lua, call: []const u8) physics_mod.ragdoll_control.Character {
+    const entity = entityArg(lua, 1);
+    const library = self.animation_library orelse raise(lua, "zigame.ragdoll.{s}: no models are loaded in this session", .{call});
+    return physics_mod.ragdoll_control.of(self.world, library, entity) orelse
+        raise(lua, "zigame.ragdoll.{s}: entity {d} has no Ragdoll on a model with a skeleton, nor has anything below it", .{ call, entity });
+}
+
+/// The push in the arguments from `first` on: an impulse in kg m/s, then (or
+/// nil) the part it hits, by bone, by place (`"head"`, `"left arm"`) or by a
+/// hit's `part`, then (or nil) the point in the world. Null with no impulse.
+fn pushArgs(lua: *Lua, first: i32, call: []const u8, character: *const physics_mod.ragdoll_control.Character) ?physics_mod.ragdoll_control.Push {
+    if (lua.isNoneOrNil(first)) return null;
+    if (lua.typeOf(first) != .table) raise(lua, "zigame.ragdoll.{s}: the push is a table like {{x = 0, y = 0, z = -200}}, in kg m/s", .{call});
+    var push = physics_mod.ragdoll_control.Push{ .impulse = vec3Arg(lua, first) };
+    if (!lua.isNoneOrNil(first + 1)) {
+        if (lua.typeOf(first + 1) == .number) {
+            const number = lua.checkInteger(first + 1);
+            if (number < 0 or number >= character.body.plan.count) raise(lua, "zigame.ragdoll.{s}: it has parts 0 to {d}, not {d}", .{ call, character.body.plan.count - 1, number });
+            push.part = @intCast(number);
+        } else {
+            const name = lua.checkString(first + 1);
+            push.part = character.partNamed(name) orelse raise(lua, "zigame.ragdoll.{s}: no part of its body is or holds \"{s}\"", .{ call, name });
+        }
+    }
+    if (!lua.isNoneOrNil(first + 2)) push.point = vec3Arg(lua, first + 2);
+    return push;
+}
+
+/// `zigame.ragdoll.fall(entity [, push [, part [, point]]])` — **go limp now**,
+/// every bone with the speed it had, and pushed: `push` in kg m/s on `part`
+/// (a bone, `"head"`, a hit's `part`; without one the pelvis). True when it
+/// falls. One that lies already is only pushed.
+fn luaRagdollFall(lua: *Lua) i32 {
+    refuseReadOnly(lua, "zigame.ragdoll.fall");
+    const self = ScriptRuntime.fromState(lua);
+    if (answersGone(self, lua)) return 1;
+    const simulation = physicsWorld(self, lua);
+    const character = fallingCharacter(self, lua, "fall");
+    const push = pushArgs(lua, 2, "fall", &character);
+    lua.pushBoolean(physics_mod.ragdoll_control.fall(self.world, simulation, &character, push));
+    return 1;
+}
+
+/// `zigame.ragdoll.push(entity, push [, part [, point]])` — **hit it**: one
+/// that stands rocks where it is hit, and goes down once what hit it lately
+/// comes to its `knock_down`; one that lies is moved. True when this push
+/// knocked it over. The arguments are `fall`'s.
+fn luaRagdollPush(lua: *Lua) i32 {
+    refuseReadOnly(lua, "zigame.ragdoll.push");
+    const self = ScriptRuntime.fromState(lua);
+    if (answersGone(self, lua)) return 1;
+    const simulation = physicsWorld(self, lua);
+    const character = fallingCharacter(self, lua, "push");
+    const push = pushArgs(lua, 2, "push", &character) orelse raise(lua, "zigame.ragdoll.push: expected a push like {{x = 0, y = 0, z = -40}}, in kg m/s", .{});
+    lua.pushBoolean(physics_mod.ragdoll_control.push(self.world, simulation, &character, push));
+    return 1;
+}
+
+/// `zigame.ragdoll.get_up(entity)` — from where it lies, by the clip for the
+/// side it lies on. False when it doesn't lie.
+fn luaRagdollGetUp(lua: *Lua) i32 {
+    refuseReadOnly(lua, "zigame.ragdoll.get_up");
+    const self = ScriptRuntime.fromState(lua);
+    if (answersGone(self, lua)) return 1;
+    const character = fallingCharacter(self, lua, "get_up");
+    lua.pushBoolean(physics_mod.ragdoll_control.getUp(self.world, &character));
+    return 1;
+}
+
+/// `zigame.ragdoll.state(entity)` — of a skinned character: `{state, side,
+/// settled, no_room, time, position, limp, standing}`, and `strength` and
+/// `balance` when it stands by them; of an `ActiveRagdoll`'s root: `{standing,
+/// strength, balance, limp}`. Nil without either.
 fn luaRagdollState(lua: *Lua) i32 {
     const self = ScriptRuntime.fromState(lua);
+    const entity = entityArg(lua, 1);
+    const ragdoll_mod = core.components.ragdoll_mod;
     // By value: `createTable` may run a finalizer that grows the store.
-    const doll = (self.world.getComponent(entityArg(lua, 1), core.components.ActiveRagdoll) orelse {
+    const doll: ?core.components.ActiveRagdoll = if (self.world.getComponent(ragdoll_mod.strengthOn(self.world, entity), core.components.ActiveRagdoll)) |dials| dials.* else null;
+    const falls = ragdoll_mod.below(self.world, entity);
+    const character: ?core.components.Ragdoll = if (falls) |owner| self.world.getComponent(owner, core.components.Ragdoll).?.* else null;
+    if (doll == null and character == null) {
         lua.pushNil();
         return 1;
-    }).*;
-    lua.createTable(0, 4);
-    lua.pushBoolean(doll.standing);
-    lua.setField(-2, "standing");
-    lua.pushNumber(doll.strength);
-    lua.setField(-2, "strength");
-    lua.pushNumber(doll.balance);
-    lua.setField(-2, "balance");
-    lua.pushBoolean(doll.limp);
+    }
+    lua.createTable(0, 10);
+    if (character) |ragdoll| {
+        _ = lua.pushString(@tagName(ragdoll.state));
+        lua.setField(-2, "state");
+        _ = lua.pushString(@tagName(ragdoll.side));
+        lua.setField(-2, "side");
+        lua.pushBoolean(ragdoll.settled);
+        lua.setField(-2, "settled");
+        lua.pushBoolean(if (self.physics) |simulation| simulation.lacksRoom(falls.?) else false);
+        lua.setField(-2, "no_room");
+        lua.pushNumber(ragdoll.time);
+        lua.setField(-2, "time");
+        pushVec3(lua, ragdoll.position);
+        lua.setField(-2, "position");
+    }
+    lua.pushBoolean(if (character) |ragdoll| ragdoll.state == .limp else doll.?.limp);
     lua.setField(-2, "limp");
+    lua.pushBoolean(if (character) |ragdoll| ragdoll.state == .animated else doll.?.standing);
+    lua.setField(-2, "standing");
+    if (doll) |dials| {
+        lua.pushNumber(dials.strength);
+        lua.setField(-2, "strength");
+        lua.pushNumber(dials.balance);
+        lua.setField(-2, "balance");
+    }
     return 1;
 }
 
@@ -6582,6 +6786,119 @@ fn luaAnimationLookAt(lua: *Lua) i32 {
     }
     if (ik.look_bones_len == 0) raise(lua, "zigame.animation.look_at: entity {d}'s LimbIk has no look_bones (\"Neck 30, Head 50\")", .{entity});
     commitComponent(self, lua, entity, &core.components.limb_ik_meta, &staging.bytes);
+    return 0;
+}
+
+// ─── zigame.animation bones turned by hand (docs/RENDERING.md) ────────────
+
+/// The model whose bones a call turns.
+fn posedModel(self: *ScriptRuntime, lua: *Lua, entity: Entity, comptime what: []const u8) *const core.animation.library.Entry {
+    return animationModelOf(self, entity) orelse raise(lua, what ++ ": entity {d} draws no model file with bones (call it on the entity with the MeshRenderer)", .{entity});
+}
+
+/// The name of one of its bones at `index`.
+fn boneArg(lua: *Lua, index: i32, model: *const core.assets.gltf.Model, comptime what: []const u8) []const u8 {
+    const bone = lua.checkString(index);
+    if (core.animation.limb_ik.nodeNamed(model, bone) != null) return bone;
+    const near = core.animation.layer_names.nearestBone(model, bone) orelse raise(lua, what ++ ": no bone called \"{s}\"", .{bone});
+    raise(lua, what ++ ": no bone called \"{s}\" (did you mean \"{s}\"?)", .{ bone, near });
+}
+
+/// Seconds at `index`, 0 to 60, or null when there is none.
+fn easeArg(lua: *Lua, index: i32, comptime what: []const u8) ?f32 {
+    if (lua.isNoneOrNil(index)) return null;
+    const seconds: f32 = @floatCast(lua.checkNumber(index));
+    if (!(seconds >= 0 and seconds <= 60)) raise(lua, what ++ ": ease is seconds, 0 to 60", .{});
+    return seconds;
+}
+
+/// `zigame.animation.turn_bone(entity, bone, turn [, {mode, move, weight, ease}])`: the bone
+/// stands `turn` = {x, y, z} degrees about the model's own axes from rest, in the clip's place
+/// ("over") or on top of it ("add"), over `ease` seconds. The same again changes nothing.
+fn luaAnimationTurnBone(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.turn_bone");
+    const entity = entityArg(lua, 1);
+    const bone = boneArg(lua, 2, &posedModel(self, lua, entity, "zigame.animation.turn_bone").model, "zigame.animation.turn_bone");
+    if (lua.typeOf(3) != .table) raise(lua, "zigame.animation.turn_bone: expected degrees like {{x = 0, y = 20, z = 0}}", .{});
+    const turn = vec3Arg(lua, 3);
+    var wanted = core.components.posed_bones_mod.Wanted{ .turn = .{ turn[0], turn[1], turn[2] } };
+    var ease: f32 = 0;
+    if (!lua.isNoneOrNil(4)) {
+        lua.checkType(4, .table);
+        lua.pushNil();
+        while (lua.next(4)) {
+            if (lua.typeOf(-2) != .string) raise(lua, "turn_bone: option names must be strings", .{});
+            const key = lua.toString(-2) catch unreachable;
+            const value = lua.getTop();
+            if (std.mem.eql(u8, key, "mode")) {
+                wanted.mode = std.meta.stringToEnum(core.components.BoneMode, lua.checkString(value)) orelse raise(lua, "turn_bone: mode is \"over\" (in the clip's place) or \"add\" (on top of it)", .{});
+            } else if (std.mem.eql(u8, key, "move")) {
+                if (lua.typeOf(value) != .table) raise(lua, "turn_bone: move is metres like {{x = 0, y = 0.1, z = 0}}", .{});
+                const move = vec3Arg(lua, value);
+                wanted.move = .{ move[0], move[1], move[2] };
+            } else if (std.mem.eql(u8, key, "weight")) {
+                wanted.weight = @floatCast(lua.checkNumber(value));
+            } else if (std.mem.eql(u8, key, "ease")) {
+                ease = easeArg(lua, value, "turn_bone").?;
+            } else raise(lua, "turn_bone has mode, move, weight and ease, and no \"{s}\"", .{key});
+            lua.pop(1);
+        }
+    }
+    for (wanted.turn ++ wanted.move ++ [1]f32{wanted.weight}) |number| {
+        if (!std.math.isFinite(number)) raise(lua, "turn_bone: every number must be finite", .{});
+    }
+    var posed = if (self.world.getComponent(entity, core.components.PosedBones)) |there| there.* else core.components.PosedBones{};
+    posed.set(bone, wanted, ease) catch |err| raise(lua, "turn_bone: \"{s}\" of entity {d}: {s}", .{ bone, entity, core.components.posed_bones_mod.whyNot(err) });
+    commitComponent(self, lua, entity, &core.components.posed_bones_meta, @ptrCast(&posed));
+    return 0;
+}
+
+/// `zigame.animation.release_bone(entity [, bone [, ease]])` -> whether it was turned by hand:
+/// the clips have the bone back over `ease` seconds; without a bone, every one of them.
+fn luaAnimationReleaseBone(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.release_bone");
+    const entity = entityArg(lua, 1);
+    const ease = easeArg(lua, 3, "zigame.animation.release_bone") orelse 0;
+    const bone: ?[]const u8 = if (lua.isNoneOrNil(2)) null else boneArg(lua, 2, &posedModel(self, lua, entity, "zigame.animation.release_bone").model, "zigame.animation.release_bone");
+    const stored = self.world.getComponent(entity, core.components.PosedBones) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    var posed = stored.*;
+    var turned = false;
+    if (bone) |name| {
+        while (posed.release(name, ease)) turned = true;
+    } else {
+        turned = posed.list().len > 0;
+        posed.releaseAll(ease);
+    }
+    if (turned) commitComponent(self, lua, entity, &core.components.posed_bones_meta, @ptrCast(&posed));
+    lua.pushBoolean(turned);
+    return 1;
+}
+
+/// `zigame.animation.match_limb(entity, limb, "fk"|"ik" [, ease])`: a limb of its `LimbIk` goes on
+/// by its bones turned by hand (`turn_bone`), or by its end held where it is (`reach`), from how
+/// it is drawn, so the change isn't seen. `ease` is the limb's own `fade` when absent.
+fn luaAnimationMatchLimb(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.match_limb");
+    const entity = entityArg(lua, 1);
+    const ik = self.world.getComponent(entity, core.components.LimbIk) orelse raise(lua, "entity {d} has no LimbIk", .{entity});
+    const index = limbIndex(lua, 2, ik) orelse raiseLimbs(lua, entity, ik);
+    const to = std.meta.stringToEnum(core.animation.limb_match.To, lua.checkString(3)) orelse
+        raise(lua, "zigame.animation.match_limb: \"fk\" (its bones turned by hand) or \"ik\" (its end held where it is)", .{});
+    const ease = easeArg(lua, 4, "zigame.animation.match_limb");
+    const entry = posedModel(self, lua, entity, "zigame.animation.match_limb");
+    const scratch = self.animation_library.?.frameAllocator();
+    core.animation.limb_match.match(scratch, self.world, entity, entry, index, to, ease) catch |err| raise(lua, "zigame.animation.match_limb: {s}", .{switch (err) {
+        error.NoLimb, error.NoBone => "the model has not the bones of that limb (zigame check says which)",
+        error.SwitchedOff => "its LimbIk or its PosedBones is switched off, so what it holds isn't drawn",
+        error.TooManyBones, error.NameTooLong => |why| core.components.posed_bones_mod.whyNot(why),
+        error.OutOfMemory => "out of memory",
+    }});
     return 0;
 }
 

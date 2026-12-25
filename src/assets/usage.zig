@@ -33,6 +33,9 @@ const import_settings = @import("import_settings.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const gltf = @import("gltf.zig");
+const clip_file = @import("../animation/clip_file.zig");
+const pose_file = @import("../animation/pose_file.zig");
+const skeleton_body = @import("../physics/skeleton_body.zig");
 const cue_file = @import("../cues/cue_file.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const folder_walk = @import("../util/folder_walk.zig");
@@ -127,6 +130,11 @@ pub const Use = struct {
         return self.how.isMaybe();
     }
 
+    /// Whether somebody names it, for certain.
+    fn isNamed(self: *const Use) bool {
+        return self.named > 0;
+    }
+
     /// Nobody but the one at `place` uses it.
     fn only(arena: Allocator, place: Place) error{OutOfMemory}!Use {
         return .{ .times = 1, .named = @intFromBool(!place.how.isMaybe()), .how = place.how, .place = place, .places = try arena.dupe(Place, &.{place}) };
@@ -217,7 +225,8 @@ fn lineOf(arena: Allocator, places: []const Place) error{OutOfMemory}![]const u8
 }
 
 /// Whether `file` only says something about `path` and goes where it goes: its
-/// import settings, the recipe it was made from, where a `.blend` exports to.
+/// import settings, the recipe it was made from, where a `.blend` exports to, the
+/// body, the kept poses and the borrowed clips of a skinned model.
 pub fn describes(file: []const u8, path: []const u8) bool {
     return std.ascii.eqlIgnoreCase(describedBy(file) orelse return false, path);
 }
@@ -227,7 +236,24 @@ fn describedBy(file: []const u8) ?[]const u8 {
     for ([_][]const u8{ import_settings.suffix, sound_recipe.suffix, art.sidecar_suffix }) |suffix| {
         if (file.len > suffix.len and std.mem.endsWith(u8, file, suffix)) return file[0 .. file.len - suffix.len];
     }
-    return null;
+    return skeleton_body.modelOf(file) orelse pose_file.modelOf(file) orelse clip_file.modelOf(file);
+}
+
+/// Those of `files` that go with `path` when it is taken out: they say something
+/// about it (`describes`), and nothing names them. Another character may fall
+/// with this one's body.
+pub fn goingWith(arena: Allocator, project: *const project_mod.Project, open: []const Open, path: []const u8, files: []const []const u8) error{OutOfMemory}![]const []const u8 {
+    var with: std.ArrayList([]const u8) = .empty;
+    var asked: ?ReferenceIndex = null;
+    for (files) |file| {
+        if (!describes(file, path) or !project.exists(file)) continue;
+        if (skeleton_body.modelOf(file) != null) {
+            if (asked == null) asked = try ReferenceIndex.buildWith(arena, project, open);
+            if (asked.?.useOf(file).isNamed()) continue;
+        }
+        try with.append(arena, file);
+    }
+    return with.items;
 }
 
 /// **Who uses each of `paths`**, files of the project as it spells them, for
@@ -386,11 +412,11 @@ pub const ReferenceIndex = struct {
         var idle: std.ArrayList([]const u8) = .empty;
         for (paths, uses) |path, *found| {
             const owner = describedBy(path) orelse "";
-            if (owner.len != 0 and project.exists(owner)) {
+            found.* = self.useOf(path);
+            if (!found.isNamed() and owner.len != 0 and project.exists(owner)) {
                 found.* = try Use.only(arena, .{ .file = owner, .how = .describes });
                 continue;
             }
-            found.* = self.useOf(path);
             if (found.times == 0) try idle.append(arena, path);
         }
         const mentioned = try mentions.find(arena, blocking_io.io(), project.root, open, idle.items, .named);
@@ -452,10 +478,12 @@ pub const ReferenceIndex = struct {
     /// The external files every `.gltf` and `.glb` under `assets/` names, each
     /// counted once per model that names it — read from the model's JSON (a
     /// GLB's first chunk), through `gltf.externalPath`, so a URI that climbs
-    /// out of the model's folder counts nothing.
+    /// out of the model's folder counts nothing — and the models others borrow
+    /// their clips from (`clip_file.zig`).
     fn scanModels(self: *ReferenceIndex, project: *const project_mod.Project) error{OutOfMemory}!void {
         const allocator = self.arena.child_allocator;
         for (try self.filesIn(project, asset_path.assets_dir, "")) |name| {
+            if (clip_file.modelOf(name) != null) try self.noteLenders(project, name);
             if (asset_path.kindOf(name) != .gltf) continue;
             const json = (try modelJson(allocator, project, name)) orelse continue;
             defer allocator.free(json);
@@ -479,6 +507,22 @@ pub const ReferenceIndex = struct {
                 }
             }
         }
+    }
+
+    /// The models a file of borrowed clips takes them from: without one, the
+    /// character it is beside loses them.
+    fn noteLenders(self: *ReferenceIndex, project: *const project_mod.Project, name: []const u8) error{OutOfMemory}!void {
+        const allocator = self.arena.child_allocator;
+        const bytes = project.readFile(allocator, name, clip_file.max_bytes) catch |err| {
+            return if (err == error.OutOfMemory) error.OutOfMemory;
+        };
+        defer allocator.free(bytes);
+        var problem: clip_file.Problem = .{};
+        var file = clip_file.parse(allocator, bytes, &problem) catch |err| {
+            return if (err == error.OutOfMemory) error.OutOfMemory;
+        };
+        defer file.deinit();
+        for (file.lenders) |*lender| try self.noteFile(lender.file, .{ .file = name });
     }
 
     fn noteModelFile(self: *ReferenceIndex, model: []const u8, uri: []const u8, seen: *std.StringHashMapUnmanaged(void)) error{OutOfMemory}!void {

@@ -101,7 +101,7 @@ const Field = struct {
             self.simulation.sync(&self.world);
             self.simulation.step(physics.fixed_dt);
             self.simulation.writeBack(&self.world);
-            try self.history.record(&self.world, self.tick);
+            try self.history.record(&self.world, null, self.tick);
             self.tick += 1;
         }
     }

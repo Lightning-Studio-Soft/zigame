@@ -110,7 +110,11 @@ pub const Judge = struct {
         }
         for (file.shots) |*row| try self.shot(momentOf(&buffer, file, "shot", row.at), row);
         if (file.shots.len > 0) try self.filmer(owner);
-        for (file.keys) |*row| try self.key(momentOf(&buffer, file, "key", row.at), row);
+        for (file.keys) |*row| {
+            const where = momentOf(&buffer, file, "key", row.at);
+            try self.key(where, row);
+            if (liesFromTheStart(file, row)) try self.tell(.warn, row.entity, "{s} has \"{s}\" fall, and with no key before it they lie from the start: a track holds its first value until then, so give them \"animated\" at 0", .{ where, row.entity });
+        }
         for (file.clips) |*row| {
             const where = momentOf(&buffer, file, "clip", row.at);
             const body = (try self.who(where, row.entity)) orelse continue;
@@ -513,6 +517,15 @@ pub const Judge = struct {
         return std.fmt.allocPrint(self.arena, " (did you mean \"{s}\"?)", .{nearest orelse return ""});
     }
 };
+
+/// Whether `row` has somebody fall later on and no key says that they stand before that.
+fn liesFromTheStart(file: *const timeline_file.File, row: *const timeline_file.Key) bool {
+    if (!(row.at > 0) or row.value != .text or !std.mem.eql(u8, row.field, "Ragdoll.state") or !std.mem.eql(u8, row.value.text, "limp")) return false;
+    for (file.keys) |*other| {
+        if (other.at < row.at and std.mem.eql(u8, other.entity, row.entity) and std.mem.eql(u8, other.field, row.field)) return false;
+    }
+    return true;
+}
 
 /// `the clip at 2.5 s`, or at its frame in a file that counts them.
 fn momentOf(buffer: *[96]u8, file: *const timeline_file.File, comptime what: []const u8, at: f64) []const u8 {

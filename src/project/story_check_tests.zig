@@ -494,3 +494,15 @@ test "check: a line nothing leads to, and a conversation with no way out" {
         \\
     );
 }
+
+test "check: somebody a film has fall stands before that by a key, or lies from the start" {
+    const faller = ", {\"id\": 6, \"name\": \"Opening\", \"components\": {\"Timeline\": {\"file\": \"timelines/intro.timeline.json\"}}}, {\"id\": 7, \"name\": \"Faller\", \"components\": {\"Transform\": {}, \"MeshRenderer\": {\"mesh\": \"assets/puppet.glb\"}, \"Ragdoll\": {}}}";
+    const falls = "{ \"at\": 3, \"entity\": \"Faller\", \"field\": \"Ragdoll.state\", \"value\": \"limp\" }";
+    const stands = "{ \"at\": 0, \"entity\": \"Faller\", \"field\": \"Ragdoll.state\", \"value\": \"animated\" }, ";
+    inline for (.{ falls, stands ++ falls }, .{
+        "warning timelines/intro.timeline.json: the key at 3 s has \"Faller\" fall, and with no key before it they lie from the start: a track holds its first value until then, so give them \"animated\" at 0\n",
+        "",
+    }) |keys, expected| {
+        try expectStories(&.{.{ .path = "timelines/intro.timeline.json", .text = "{ \"length\": 9, \"keys\": [ " ++ keys ++ " ] }" }}, cast ++ faller, expected);
+    }
+}

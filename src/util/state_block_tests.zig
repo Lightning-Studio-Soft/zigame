@@ -204,6 +204,84 @@ test "a large piece that is free is left out of a save, and its place is used ag
     try expectEqual(@intFromPtr(first), @intFromPtr(block.take(2 * 1024 * 1024, 16).?));
 }
 
+/// A piece that is filled from the front, as far as `used`.
+const HalfUsed = struct {
+    bytes: []u8,
+    used: usize = 0,
+    /// What stands in the rest of it, where the table reads that.
+    blank: ?u8,
+
+    fn fillTo(self: *HalfUsed, used: usize, random: std.Random) void {
+        random.bytes(self.bytes[0..used]);
+        if (self.blank) |blank| @memset(self.bytes[used..], blank);
+        self.used = used;
+    }
+
+    fn idle(self: *const HalfUsed) state_block.Idle {
+        return .{ .bytes = self.bytes[self.used..], .blank = self.blank };
+    }
+};
+
+test "a save leaves out what is idle in a piece, and going back needs nothing that stands there" {
+    const block = try StateBlock.create(allocator, 8 * 1024 * 1024);
+    defer block.destroy();
+    var prng = std.Random.DefaultPrng.init(23);
+    const random = prng.random();
+    const len = 100_000;
+    var tables: [4]HalfUsed = undefined;
+    var between: [4][]u8 = undefined;
+    for (&tables, &between, 0..) |*table, *piece, index| {
+        table.* = .{ .bytes = block.take(len, 16).?[0..len], .blank = if (index % 2 == 0) null else 0xff };
+        table.fillTo(0, random);
+        piece.* = block.take(40_000, 16).?[0..40_000];
+        random.bytes(piece.*);
+    }
+    // Free stretches before, between and after what is idle.
+    block.give(between[0].ptr);
+    block.give(between[2].ptr);
+
+    const Kept = struct { saved: state_block.Save, used: [4]usize, hash: u64 };
+    var kept: [12]Kept = undefined;
+    const hashOf = struct {
+        fn of(all: []const HalfUsed, pieces: []const []u8) u64 {
+            var hasher = std.hash.Wyhash.init(0);
+            for (all) |table| hasher.update(table.bytes[0..table.used]);
+            hasher.update(pieces[1]);
+            hasher.update(pieces[3]);
+            return hasher.final();
+        }
+    }.of;
+    for (&kept, 0..) |*one, round| {
+        var used: usize = 0;
+        for (&tables) |*table| {
+            // Empty, full, and anything between them.
+            table.fillTo(if (round == 0) 0 else if (round == 1) len else random.uintAtMost(usize, len), random);
+            used += table.used;
+        }
+        random.bytes(between[1]);
+        // In any order; what stands outside the block is nobody's concern.
+        var outside: [64]u8 = undefined;
+        const idle = [_]state_block.Idle{ tables[2].idle(), tables[0].idle(), .{ .bytes = &outside }, tables[3].idle(), tables[1].idle() };
+        one.saved = try block.saveWithout(&idle);
+        for (&one.used, tables) |*mine, table| mine.* = table.used;
+        one.hash = hashOf(&tables, &between);
+        try expect(one.saved.len >= used + 80_000 and one.saved.len < used + 80_000 + 40 * 1024);
+    }
+    defer for (kept) |one| block.drop(one.saved);
+    for (0..100) |_| {
+        const one = &kept[random.uintLessThan(usize, kept.len)];
+        for (tables) |table| random.bytes(table.bytes);
+        random.bytes(between[1]);
+        block.restore(&one.saved);
+        for (&tables, one.used) |*table, used| {
+            table.used = used;
+            if (table.blank) |blank| try expect(std.mem.allEqual(u8, table.bytes[used..], blank));
+        }
+        try expectEqual(one.hash, hashOf(&tables, &between));
+        try expectEqual(@as(usize, 6), block.liveCount());
+    }
+}
+
 test "a block takes no more of a browser's page than it says" {
     if (!builtin.cpu.arch.isWasm()) return error.SkipZigTest;
     // A page gives its memory out in powers of two, and `resize` says whether a

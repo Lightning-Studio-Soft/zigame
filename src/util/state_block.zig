@@ -8,7 +8,8 @@
 //! The block keeps its own books inside itself (where the next piece is cut,
 //! which pieces are free), so they go back with the rest. Small pieces come
 //! back through one list per size; large ones through a list of free stretches,
-//! which a save leaves out.
+//! which a save leaves out. It leaves out what is idle in a large piece too
+//! (`Idle`): the rest of a table that is nearly empty.
 //!
 //! What must survive a restore (a model read from a file) does not belong in
 //! here. When the block is full, a piece comes from the ordinary heap instead
@@ -62,11 +63,31 @@ comptime {
     std.debug.assert(sizeOfClass(class_count - 1) == max_small);
 }
 
+/// **A stretch of a piece with nothing in it now**: the rest of a table.
+pub const Idle = struct {
+    bytes: []const u8,
+    /// What every byte of it is, and is again after going back. Null where the table
+    /// is written before it is read: there stays what stood there last.
+    blank: ?u8 = null,
+};
+
+/// Stretches one save can leave out.
+pub const max_idle: usize = 8;
+
 /// A copy of a block as it was.
 pub const Save = struct {
     /// The whole buffer, which may be longer than what is used of it.
     buffer: []align(grain) u8,
     len: usize,
+    /// What it left out of the pieces, in the order they stand.
+    holes: [max_idle]Hole = undefined,
+    hole_count: usize = 0,
+
+    const Hole = struct { start: usize, len: usize, blank: ?u8 };
+
+    fn holesIn(self: *const Save) []const Hole {
+        return self.holes[0..self.hole_count];
+    }
 };
 
 pub const StateBlock = struct {
@@ -272,31 +293,49 @@ pub const StateBlock = struct {
 
     /// The block as it is now. Give it back with `drop`.
     pub fn save(self: *StateBlock) error{OutOfMemory}!Save {
-        var len: usize = first_piece;
-        var walk = self.parts();
-        while (walk.next()) |part| len += part.len;
-        const buffer = try self.bufferFor(len);
-        @memcpy(buffer[0..first_piece], self.memory[0..first_piece]);
-        var at: usize = first_piece;
-        walk = self.parts();
-        while (walk.next()) |part| {
-            @memcpy(buffer[at..][0..part.len], part);
-            at += part.len;
-        }
-        return .{ .buffer = buffer, .len = len };
+        return self.saveWithout(&.{});
     }
 
-    /// The block as it was at `save`.
+    /// `save`, without what is `idle` in its pieces (`max_idle` at most).
+    pub fn saveWithout(self: *StateBlock, idle: []const Idle) error{OutOfMemory}!Save {
+        var saved = Save{ .buffer = &.{}, .len = first_piece };
+        for (idle) |stretch| {
+            // What did not fit in the block stands in the heap.
+            if (stretch.bytes.len == 0 or !self.owns(stretch.bytes.ptr)) continue;
+            const hole = Save.Hole{ .start = self.offsetOf(stretch.bytes.ptr), .len = stretch.bytes.len, .blank = stretch.blank };
+            var index = saved.hole_count;
+            while (index > 0 and saved.holes[index - 1].start > hole.start) : (index -= 1) saved.holes[index] = saved.holes[index - 1];
+            saved.holes[index] = hole;
+            saved.hole_count += 1;
+        }
+        var walk = self.parts(saved.holesIn());
+        while (walk.next()) |part| saved.len += part.len;
+        saved.buffer = try self.bufferFor(saved.len);
+        @memcpy(saved.buffer[0..first_piece], self.memory[0..first_piece]);
+        var at: usize = first_piece;
+        walk = self.parts(saved.holesIn());
+        while (walk.next()) |part| {
+            @memcpy(saved.buffer[at..][0..part.len], part);
+            at += part.len;
+        }
+        return saved;
+    }
+
+    /// The block as it was at `save`. What the save left out is not looked at:
+    /// it is made blank, or it stays as it stands now.
     pub fn restore(self: *StateBlock, saved: *const Save) void {
         @memcpy(self.memory[0..first_piece], saved.buffer[0..first_piece]);
         var at: usize = first_piece;
         // The books are the saved ones by now: they say where the parts stood.
-        var walk = self.parts();
+        var walk = self.parts(saved.holesIn());
         while (walk.next()) |part| {
             @memcpy(part, saved.buffer[at..][0..part.len]);
             at += part.len;
         }
         std.debug.assert(at == saved.len);
+        for (saved.holesIn()) |hole| {
+            if (hole.blank) |blank| @memset(self.memory[hole.start..][0..hole.len], blank);
+        }
     }
 
     /// A save nobody goes back to any more.
@@ -304,28 +343,38 @@ pub const StateBlock = struct {
         self.spare.append(self.backing, saved.buffer) catch self.backing.free(saved.buffer);
     }
 
-    /// The used part between the free stretches.
+    /// The used part between the free stretches and `holes`, which stand inside
+    /// pieces: no two of them share a byte.
     const Parts = struct {
         block: *const StateBlock,
+        holes: []const Save.Hole,
         at: usize = first_piece,
-        index: usize = 0,
+        free_seen: usize = 0,
+        holes_seen: usize = 0,
 
         fn next(self: *Parts) ?[]u8 {
             const book = self.block.books();
             const end: usize = @intCast(book.end);
             while (self.at < end) {
                 const from = self.at;
-                const stop: usize = if (self.index < book.free_count) @intCast(book.free[self.index].start) else end;
-                self.at = if (self.index < book.free_count) stop + @as(usize, @intCast(book.free[self.index].len)) else end;
-                self.index += 1;
+                const free: usize = if (self.free_seen < book.free_count) @intCast(book.free[self.free_seen].start) else end;
+                const hole: usize = if (self.holes_seen < self.holes.len) self.holes[self.holes_seen].start else end;
+                const stop = @min(free, hole, end);
+                if (hole < free) {
+                    self.at = hole + self.holes[self.holes_seen].len;
+                    self.holes_seen += 1;
+                } else if (free < end) {
+                    self.at = free + @as(usize, @intCast(book.free[self.free_seen].len));
+                    self.free_seen += 1;
+                } else self.at = end;
                 if (stop > from) return self.block.memory[from..stop];
             }
             return null;
         }
     };
 
-    fn parts(self: *const StateBlock) Parts {
-        return .{ .block = self };
+    fn parts(self: *const StateBlock, holes: []const Save.Hole) Parts {
+        return .{ .block = self, .holes = holes };
     }
 
     fn bufferFor(self: *StateBlock, len: usize) error{OutOfMemory}![]align(grain) u8 {

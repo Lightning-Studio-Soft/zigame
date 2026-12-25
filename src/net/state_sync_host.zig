@@ -51,6 +51,7 @@ const NetSession = session_mod.NetSession;
 const InputFrame = input_frame_mod.InputFrame;
 const Entity = sparse_set.Entity;
 const EntityRef = @import("../ecs/entity_ref.zig").EntityRef;
+const Library = @import("../animation/library.zig").Library;
 const Record = replication.Record;
 const Layout = replication.Layout;
 const lag_comp = sync.lag_comp;
@@ -289,6 +290,8 @@ pub const Host = struct {
     layouts: replication.LayoutCache,
     /// The default record of each layout (the first send's baseline).
     defaults: std.AutoHashMapUnmanaged(u64, Record) = .empty,
+    /// The entities whose `Replicated.fields` can't be sent: said once each.
+    unsent: std.AutoHashMapUnmanaged(Entity, void) = .empty,
     /// Ticks run.
     tick: u64 = 0,
     links: std.ArrayList(Link) = .empty,
@@ -378,6 +381,7 @@ pub const Host = struct {
         var defaults = self.defaults.valueIterator();
         while (defaults.next()) |record| record.deinit(self.allocator);
         self.defaults.deinit(self.allocator);
+        self.unsent.deinit(self.allocator);
         self.replicated.deinit(self.allocator);
         self.first.deinit(self.allocator);
         if (self.now) |*record| record.deinit(self.allocator);
@@ -644,7 +648,7 @@ pub const Host = struct {
         session.stories.marks.reset();
         try story_share.tend(&session.stories.marks, session.allocator, &session.world);
         try self.lookAround(session);
-        try self.history.record(&session.world, self.tick);
+        try self.history.record(&session.world, modelsOf(session), self.tick);
         self.first = try .of(self.allocator, session);
         for (self.links.items) |*link| link.began = self.first.began;
         for (session.world.entitiesWith(components.Replicated)) |entity| {
@@ -972,7 +976,12 @@ pub const Host = struct {
             const replicated = world.getComponent(entity, components.Replicated) orelse continue;
             const layout = self.layouts.get(&session.registry, replicated) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                else => continue,
+                else => {
+                    if (!(try self.unsent.getOrPut(self.allocator, entity)).found_existing) {
+                        log.warn("net: entity {d} (\"{s}\") is not sent: {s}", .{ entity, world.getName(entity) orelse "", replication.whyNot(err) });
+                    }
+                    continue;
+                },
             };
             const velocity: ?[3]f32 = if (session.physics) |simulation| sync.wireVelocity(simulation, entity) else null;
             var record = try replication.capture(self.allocator, layout, world, entity, velocity, .{});
@@ -1156,6 +1165,10 @@ pub const Host = struct {
         var scratch_buffer: [message_limit]u8 = undefined;
         var count: usize = 0;
         var digest = std.hash.Wyhash.init(seq);
+        // The first of the others goes in parts too when it has no room behind this
+        // client's own, as those do, and may take all the message has left for what goes
+        // whole or not at all: it would never go.
+        var first = true;
         for (candidates.items) |candidate| {
             const entry = &current[candidate.index];
             const thing = link.roster.things.get(entry.entity) orelse continue;
@@ -1171,16 +1184,23 @@ pub const Host = struct {
                     baseline = &known.record;
                 }
             }
-            const limit = if (candidate.forced) room * 8 else budget_bits;
+            const must_go = candidate.forced or first;
+            if (!candidate.forced) first = false;
+            var limit = if (candidate.forced) room * 8 else budget_bits;
             var payload = quantize.BitWriter.init(&scratch_buffer);
             payload.flag(false);
             replication.encode(&payload, entry.layout, &entry.record, baseline);
             var part: ?state_sync_part.Part = null;
             defer if (part) |*piece| piece.record.deinit(self.allocator);
-            if (payload.overflow or payload.bit + entry_head > limit) {
+            if (payload.overflow or payload.bit + entry_head > limit - (if (must_go) @min(body.bit, limit) else 0)) {
                 // No snapshot carries it whole: what this one has room for.
                 const free = @min(limit, budget_bits) -| body.bit -| entry_head;
-                part = try state_sync_part.cut(self.allocator, entry.layout, &entry.record, baseline, from, free -| 1, free * 2 >= budget_bits) orelse continue;
+                part = try state_sync_part.cut(self.allocator, entry.layout, &entry.record, baseline, from, free -| 1, free * 2 >= budget_bits);
+                if (part == null and must_go) {
+                    limit = room * 8;
+                    part = try state_sync_part.cut(self.allocator, entry.layout, &entry.record, baseline, from, limit -| body.bit -| entry_head -| 1, false);
+                }
+                if (part == null) continue;
                 payload = quantize.BitWriter.init(&scratch_buffer);
                 payload.flag(true);
                 replication.encode(&payload, entry.layout, &part.?.record, baseline);
@@ -1299,7 +1319,14 @@ pub fn stepWithHistory(
     if (scripts) |runtime| runtime.lag_comp = null;
     if (session.scripts) |runtime| runtime.lag_comp = null;
     try story_share.tend(marks, session.allocator, &session.world);
-    try history.record(&session.world, tick + 1);
+    try history.record(&session.world, modelsOf(session), tick + 1);
+}
+
+/// What the characters of the past are posed from: none in a flat world, where
+/// nobody falls and a capsule is all there is to hit.
+fn modelsOf(session: *Session) ?*Library {
+    const simulation = session.physics orelse return null;
+    return if (simulation.engine() == .three_d) &session.animation_library else null;
 }
 
 /// What the clients are told of the things of one tick, written once and shared

@@ -508,7 +508,7 @@ test "create lays down the template, manifest, gitignore, agent files and schema
     try std.testing.expect(std.mem.indexOf(u8, guide, "get_schema") != null);
     try std.testing.expect(std.mem.indexOf(u8, guide, "`screenshot`") != null);
     try std.testing.expect(std.mem.indexOf(u8, guide, "`checkpoint`") != null);
-    try std.testing.expect(std.mem.indexOf(u8, guide, "`Spinner`") != null);
+    try std.testing.expect(std.mem.indexOf(u8, guide, " Spinner") != null);
     // The port is in .mcp.json (above) and never in the committed guide, so a
     // port that moves leaves it as it is (agent_guide_tests).
     try std.testing.expect(std.mem.indexOf(u8, guide, "5151") == null);

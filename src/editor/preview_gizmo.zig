@@ -457,6 +457,7 @@ pub fn buildDebugDraw(self: *PreviewPane, view: gizmo_mod.View) void {
         .world = &session.world,
         .physics = session.physics,
         .chunks = &session.procgen.registry,
+        .models = &session.animation_library,
         .toggles = session.debug_draw,
         .view = camera,
         .net = session.netView(),

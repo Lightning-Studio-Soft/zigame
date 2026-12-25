@@ -5,6 +5,8 @@ const math = @import("../math/vec.zig");
 const gltf = @import("../assets/gltf.zig");
 const face_mod = @import("face.zig");
 const animator_mod = @import("animator.zig");
+const bone_turns = @import("bone_turns.zig");
+const Pose = @import("pose.zig").Pose;
 const puppet = @import("puppet_fixture.zig");
 const Animator = @import("../components/animator.zig").Animator;
 
@@ -18,7 +20,7 @@ const span = [2]f32{ 0, 1.85 };
 const head_joint: u32 = @intCast(puppet.at(.head));
 
 fn faceOf(model: *const gltf.Model, playing: ?*const Animator) ?face_mod.Face {
-    return face_mod.of(model, math.identity(), span, playing);
+    return face_mod.of(model, math.identity(), span, playing, &.{});
 }
 
 fn expectAt(wanted: [3]f32, found: math.Vec) !void {
@@ -68,7 +70,7 @@ test "at rest the eyes are a third of the way up the head; a part of the mesh th
     try expect(faceOf(&model, null) == null);
     // A joint of that name at the hips is no head either.
     model.nodes[puppet.at(.leg)].name = "Head";
-    try expect(face_mod.of(&model, math.identity(), .{ 0, 2.4 }, null) == null);
+    try expect(face_mod.of(&model, math.identity(), .{ 0, 2.4 }, null, &.{}) == null);
 }
 
 test "with a neck the eyes are measured from it, wherever the rig has the head's own joint" {
@@ -140,4 +142,22 @@ test "between two clips the face is on its way as the body is; the travel of a c
     try expect(faceOf(&model, &walks).?.eyes[2] > 1);
     walks.root_motion = true;
     try expectAt(.{ 0, 1.6 + 0.35 * 0.25, 0 }, faceOf(&model, &walks).?.eyes);
+}
+
+test "a back bent by hand takes the face down with it, in whatever the clip plays, and it is the one of that pose" {
+    var model = try puppet.puppetModel(allocator);
+    defer model.deinit();
+    const half = std.math.pi / 6.0;
+    const bent = [_]bone_turns.Turned{.{ .node = @intCast(puppet.at(.spine)), .adds = 1, .weight = 1, .turn = .{ @sin(half), 0, 0, @cos(half) }, .move = .{ 0, 0, 0, 0 } }};
+    const upright = faceOf(&model, null).?.eyes;
+    const still = face_mod.of(&model, math.identity(), span, null, &bent).?.eyes;
+    try expect(still[1] < upright[1] - 0.2 and @abs(still[2]) > 0.3);
+    var pose = try Pose.initRest(allocator, &model);
+    defer pose.deinit(allocator);
+    try expectAt(.{ upright[0], upright[1], upright[2] }, face_mod.inPose(&model, math.identity(), span, &pose).?.eyes);
+    bone_turns.apply(&model, &pose, &bent);
+    try expectAt(.{ still[0], still[1], still[2] }, face_mod.inPose(&model, math.identity(), span, &pose).?.eyes);
+    // Over a clip too, a bone it does not move or one it does.
+    const breathing = face_mod.of(&model, math.identity(), span, &plays("Breathe", 0, true), &bent).?.eyes;
+    try expect(breathing[1] < faceOf(&model, &plays("Breathe", 0, true)).?.eyes[1] - 0.2);
 }

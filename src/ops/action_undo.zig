@@ -43,6 +43,10 @@ pub const Undo = struct {
     journal: WorldJournal,
     /// Bodies whose motion it changed, as they moved before.
     bodies: std.ArrayList(Body) = .empty,
+    /// Characters it pushed (`Ragdoll`), as they were before, and how many
+    /// pushes waited for ones that weren't known yet.
+    characters: std.ArrayList(physics.HeldCharacter) = .empty,
+    early: u8 = 0,
     /// What it pushed for the next step (`grant`).
     pushes: std.ArrayList(physics.Push) = .empty,
     /// How it found the game's dials, and how it left them (`keep`).
@@ -101,6 +105,7 @@ pub const Undo = struct {
 
     pub fn freeBodies(self: *Undo, allocator: Allocator) void {
         self.bodies.deinit(allocator);
+        self.characters.deinit(allocator);
         self.pushes.deinit(allocator);
     }
 
@@ -111,7 +116,10 @@ pub const Undo = struct {
         std.debug.assert(session.world.journal == null);
         session.world.journal = &self.journal;
         self.world = &session.world;
-        if (session.physics) |simulation| simulation.watch = .{ .ctx = self, .call = noteBody, .hold = holdPush };
+        if (session.physics) |simulation| {
+            simulation.watch = .{ .ctx = self, .call = noteBody, .hold = holdPush };
+            self.early = simulation.earlyPushes();
+        }
         self.dials = .read(session);
         self.left = self.dials;
         if (session.audio) |sound| self.first_sound = sound.next_handle;
@@ -145,12 +153,23 @@ pub const Undo = struct {
     fn noteBody(ctx: *anyopaque, simulation: *physics.PhysicsWorld, entity: Entity) void {
         const self: *Undo = @ptrCast(@alignCast(ctx));
         const world = self.world orelse return;
+        self.noteCharacter(simulation, entity);
         const who = EntityRef.of(world, entity);
         for (self.bodies.items) |*body| {
             if (body.who.eql(who)) return;
         }
         const before = simulation.motionOf(entity) orelse return;
         self.bodies.append(self.journal.allocator, .{ .who = who, .before = before }) catch {};
+    }
+
+    /// The one that `entity` is or carries: a push rocks it, or moves its parts
+    /// where it lies.
+    fn noteCharacter(self: *Undo, simulation: *const physics.PhysicsWorld, entity: Entity) void {
+        const held = simulation.heldOf(entity) orelse return;
+        for (self.characters.items) |*character| {
+            if (character.entity == held.entity) return;
+        }
+        self.characters.append(self.journal.allocator, held) catch {};
     }
 
     fn holdPush(ctx: *anyopaque, push: physics.Push) bool {
@@ -174,6 +193,10 @@ pub const Undo = struct {
         _ = self.journal.takeBackNow(&session.world);
         if (session.physics) |simulation| {
             for (self.bodies.items) |*body| simulation.putMotion(body.who.entity, body.before);
+            // The last one it woke sleeps first, as with their parts.
+            var characters = std.mem.reverseIterator(self.characters.items);
+            while (characters.nextPtr()) |held| simulation.putHeld(held);
+            simulation.forgetAsked(self.early);
         }
         self.pushes.clearRetainingCapacity();
         self.dials.putBack(session, &.read(session));
@@ -202,8 +225,10 @@ pub const Undo = struct {
     // ─── Back later ─────────────────────────────────────────────────────
 
     /// The handler is over and may be refused later: write down how it left
-    /// things.
+    /// things. (What it pushed of a character stays: the host says how those
+    /// lie that it sends.)
     pub fn keep(self: *Undo, session: *Session) void {
+        self.characters.clearAndFree(self.journal.allocator);
         self.journal.close(&session.world);
         self.left = .read(session);
         const simulation = session.physics orelse return;

@@ -22,6 +22,9 @@ pub const Kind = struct {
     curves: bool = false,
     /// Its clips move few of its nodes.
     still: bool = false,
+    /// Its clips are another file's, which also move a node its own file gives
+    /// as a matrix.
+    borrows: bool = false,
 };
 
 pub const Maker = struct {
@@ -101,6 +104,7 @@ pub const Maker = struct {
                 try samplers.append(self.arena, try self.keys(path, node.translation));
             };
             clip.* = .{ .channels = channels.items, .samplers = samplers.items, .duration = 1.2 };
+            if (self.kind.borrows) clip.source = .borrowed;
         }
         for (nodes, 0..) |*node, index| {
             var children: std.ArrayList(u32) = .empty;

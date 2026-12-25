@@ -11,6 +11,7 @@
 
 # the quickest to run
 animation_states 5000
+clip_file 5000
 cube_lut 5000
 cue 5000
 draco 5000
@@ -26,11 +27,13 @@ model_picture 5000
 pe_header 5000
 player_settings 5000
 png 5000
+pose_file 5000
 procgen_edits 5000
 progress 5000
 project_json 5000
 replay 5000
 script_words 5000
+skeleton_body 5000
 sound_recipe 5000
 strings 5000
 subtitles 5000

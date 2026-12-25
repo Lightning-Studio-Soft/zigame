@@ -19,6 +19,7 @@ const project_mod = @import("project.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gltf = @import("../assets/gltf.zig");
 const layers_mod = @import("../animation/layers.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
 const layer_names = @import("../animation/layer_names.zig");
 
 const Allocator = std.mem.Allocator;
@@ -139,10 +140,13 @@ pub const Loaded = struct {
             error.PathEscapesProject => return null,
         };
         defer allocator.free(absolute);
-        return gltf.loadFile(allocator, absolute, null) catch |err| switch (err) {
+        var model = gltf.loadFile(allocator, absolute, null) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
+        errdefer model.deinit();
+        try kept_clips.addTo(.disk, allocator, absolute, path, &model);
+        return model;
     }
 
     /// Let the model go.

@@ -23,12 +23,12 @@ const std = @import("std");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const gltf = @import("../assets/gltf.zig");
+const limb_ik = @import("limb_ik.zig");
 const pose_mod = @import("pose.zig");
 const sampling = @import("animator.zig");
 
 const Allocator = std.mem.Allocator;
 const Vec = math.Vec;
-const Mat = math.Mat;
 const Quat = math.Quat;
 
 /// The three joints of one leg, as node indices.
@@ -65,6 +65,9 @@ pub const Targets = struct {
     /// The chain each foot moves (resolved by the tick against the model).
     chains: [max_feet]Chain = @splat(.{ .hip = 0, .knee = 0, .foot = 0 }),
     weight: f32 = 0,
+    /// Whether a leg whose bones the file mirrors or gives as matrices bends
+    /// like any other (`plant_every_leg` in `project/behaviour.zig`).
+    every_leg: bool = true,
 
     /// Whether any foot is planted.
     pub fn any(self: *const Targets) bool {
@@ -130,9 +133,9 @@ pub fn solveTwoBone(hip: Vec, knee: Vec, foot: Vec, target: Vec, pole: Vec) Solu
     return .{ .hip = zm.qmul(open_hip, swing), .knee = bend_knee };
 }
 
-/// The rotation part of a world matrix (rows normalised, so a scaled parent
-/// does not skew it).
-fn rotationOf(matrix: Mat) Quat {
+/// How 1.0.0 read the turn of a world matrix, a mirrored one too: its rows made
+/// a unit long, and their quaternion.
+fn turnAsBefore(matrix: math.Mat) Quat {
     var rows = matrix;
     for (0..3) |row| {
         const length = math.length3(rows[row])[0];
@@ -140,15 +143,6 @@ fn rotationOf(matrix: Mat) Quat {
     }
     rows[3] = math.vec4(0, 0, 0, 1);
     return zm.normalize4(zm.quatFromMat(rows));
-}
-
-fn conjugate(quat: Quat) Quat {
-    return .{ -quat[0], -quat[1], -quat[2], quat[3] };
-}
-
-/// `delta` (world space, about the joint) into the joint's local rotation.
-fn applyWorldDelta(local: Quat, parent_rotation: Quat, delta: Quat) Quat {
-    return zm.normalize4(zm.qmul(zm.qmul(zm.qmul(local, parent_rotation), delta), conjugate(parent_rotation)));
 }
 
 /// Bend each active leg of `targets` in `pose` (model space) toward its
@@ -169,16 +163,20 @@ pub fn apply(allocator: Allocator, model: *const gltf.Model, pose: *pose_mod.Pos
         const foot = math.vec3(world[chain.foot][3][0], world[chain.foot][3][1], world[chain.foot][3][2]);
         const solution = solveTwoBone(hip, knee, foot, target, pole);
 
-        const hip_parent = if (model.nodes[chain.hip].parent) |parent| rotationOf(world[parent]) else math.qidentity;
-        const knee_parent = rotationOf(world[chain.hip]);
         const hip_before = pose.rotations[chain.hip];
         const knee_before = pose.rotations[chain.knee];
         // The knee's delta was measured before the hip moves, so it goes in
         // first; the hip's then carries the knee (and the foot) with it.
-        const knee_after = applyWorldDelta(knee_before, knee_parent, solution.knee);
-        const hip_after = applyWorldDelta(hip_before, hip_parent, solution.hip);
-        pose.rotations[chain.knee] = zm.slerp(knee_before, knee_after, targets.weight);
-        pose.rotations[chain.hip] = zm.slerp(hip_before, hip_after, targets.weight);
+        if (targets.every_leg) {
+            limb_ik.turnBy(model, pose, world, chain.knee, solution.knee);
+            limb_ik.turnBy(model, pose, world, chain.hip, solution.hip);
+        } else {
+            const above = if (model.nodes[chain.hip].parent) |parent| turnAsBefore(world[parent]) else math.qidentity;
+            pose.rotations[chain.knee] = limb_ik.applyWorldDelta(knee_before, turnAsBefore(world[chain.hip]), solution.knee);
+            pose.rotations[chain.hip] = limb_ik.applyWorldDelta(hip_before, above, solution.hip);
+        }
+        pose.rotations[chain.knee] = zm.slerp(knee_before, pose.rotations[chain.knee], targets.weight);
+        pose.rotations[chain.hip] = zm.slerp(hip_before, pose.rotations[chain.hip], targets.weight);
     }
 }
 

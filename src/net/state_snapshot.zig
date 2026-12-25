@@ -367,6 +367,7 @@ pub fn liveDigest(session: *Session) u64 {
 
 test {
     _ = @import("state_snapshot_tests.zig");
+    _ = @import("rollback_fall_tests.zig");
     _ = @import("rollback_ground_tests.zig");
     _ = @import("rollback_level_tests.zig");
     _ = @import("rollback_nav_ground_tests.zig");

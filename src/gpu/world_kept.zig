@@ -43,7 +43,9 @@ const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const components = @import("../components/mod.zig");
 const lod_mod = @import("../components/lod.zig");
+const body_pose = @import("../animation/body_pose.zig");
 const limb_ik = @import("../animation/limb_ik.zig");
+const ErasedStore = @import("../ecs/erased_store.zig").ErasedStore;
 const material_file = @import("../assets/material_file.zig");
 const caster_changes = @import("caster_changes.zig");
 const culling = @import("culling.zig");
@@ -376,7 +378,7 @@ fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores
             }
         }
         // Written every tick: what counts is whether they are there.
-        inline for (.{ components.Animator, components.AnimationLayers, limb_ik.Solve }) |T| {
+        inline for (.{ components.Animator, components.AnimationLayers, components.PosedBones, limb_ik.Solve, body_pose.BodyPose }) |T| {
             var changes = world.changesSince(T, from.world);
             switch (changes) {
                 .none => {},
@@ -443,8 +445,10 @@ fn hearWear(self: *WorldRenderer, arena: Allocator, world: *const World, revisio
 
 fn isAnimated(world: *const World, stores: *const Stores, entity: Entity) bool {
     if (world.getComponent(entity, components.Animator) != null) return true;
-    if (stores.layers) |store| if (store.getPtr(entity) != null) return true;
-    return if (stores.limbs) |store| store.getPtr(entity) != null else false;
+    for ([_]?*ErasedStore{ stores.layers, stores.bones, stores.limbs, stores.bodies }) |kept| {
+        if (kept) |store| if (store.getPtr(entity) != null) return true;
+    }
+    return false;
 }
 
 fn isFlashing(stores: *const Stores, entity: Entity) bool {

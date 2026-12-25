@@ -108,6 +108,31 @@ over the row's `fade`: the `fade` the character has of their own stays as it is.
 A character with `AnimationStates` is played by the time line while its clip is on,
 and goes back to its own states afterwards.
 
+### Somebody who falls
+
+An actor with a `Ragdoll` ([PHYSICS.md](PHYSICS.md) → "A character that falls") is on
+their feet for as long as the film moves them or gives them a clip: whoever lay is up at
+once (put that behind a cut), and neither a push nor a script fells them, though a push
+still rocks them. When the film is over or stopped they are the game's again, standing
+where it left them.
+
+A film has somebody fall with keys of its own, on the model that has the `Ragdoll`:
+
+```json
+{ "at": 0, "entity": "Guard Model", "field": "Ragdoll.state", "value": "animated" },
+{ "at": 3, "entity": "Guard Model", "field": "Ragdoll.state", "value": "limp" }
+```
+
+They fall from where the film has them in that moment. From then on the body goes its own
+way, and the keys of their place wait until the film says `animated` again, which is a cut
+to where those have them by then; `getting_up` has them get up where they lie. The first
+row is needed, as a track holds its first value from the start. After a skip that jumps
+they fall at its end, from the same spot.
+
+Whom the film neither moves nor gives a clip falls and lies as in the game, also with a
+clip on one of their layers (a face that speaks), and a shot that frames them looks for
+the face where it lies.
+
 ## Cameras
 
 A time line with shots films through its own entity: give it one of its own, and the
@@ -662,7 +687,7 @@ whoever comes from it may come into any scene.
 | names | nobody in the scene is called that: a warning, since a script may make them later |
 | cameras, clips, effects | one with no `Camera`, no `Animator`, no such clip or layer, no `ParticleEmitter` |
 | who plays it | a time line with shots on something that is seen, run into or has a `Camera` of its own: it is the film's camera, and goes where each shot is seen from |
-| `field` and `value` | no such component, field, row or field of the script; a value of another kind or out of range |
+| `field` and `value` | no such component, field, row or field of the script; a value of another kind or out of range; somebody who falls and has no key that says they stood before |
 | files | a sound, a voice, a prefab or an inner file that is not there; a screen the scene's `Screens` does not list |
 | keys | a film's `skip_action`, or a `Switch`'s `action`, that the project's input map does not have |
 | conditions and doings | a variable the scene does not declare, a word held against a number, a quest or a step there is none of, a time line or a conversation nobody has |

@@ -24,6 +24,7 @@
 //! cameras, texture samplers.
 const std = @import("std");
 const math = @import("../math/vec.zig");
+const matrix_parts = @import("../math/matrix_parts.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const gltf_material = @import("gltf_material.zig");
@@ -349,7 +350,8 @@ pub const Node = struct {
     parent: ?u32 = null,
     children: []const u32 = &.{},
     /// Rest-pose TRS. When `has_matrix` the file gave a `matrix` instead and
-    /// these hold its decomposition-free identity defaults — use `matrix`.
+    /// these hold its decomposition-free identity defaults — use `matrix`, or
+    /// `rest` for what turns it.
     translation: Vec = math.vec3(0, 0, 0),
     rotation: Quat = math.qidentity,
     scale: Vec = math.vec3(1, 1, 1),
@@ -359,6 +361,19 @@ pub const Node = struct {
     matrix: Mat = math.identity(),
     mesh: ?u32 = null,
     skin: ?u32 = null,
+
+    /// How it rests in what it hangs from as a move, a turn and a size: the
+    /// file's own three, or its `matrix` taken apart.
+    pub fn rest(self: *const Node) matrix_parts.Parts {
+        if (self.has_matrix) return matrix_parts.of(self.matrix);
+        return .{ .move = self.translation, .turn = self.rotation, .size = self.scale };
+    }
+
+    /// Whether the file gives it a `matrix` that no move, turn and size make.
+    /// Nothing turns such a bone: it stays as the file has it.
+    pub fn isSheared(self: *const Node) bool {
+        return self.has_matrix and !matrix_parts.comesApart(self.matrix);
+    }
 };
 
 /// A skin: the joint nodes and their inverse bind matrices.
@@ -400,6 +415,17 @@ pub const Channel = struct {
     sampler: u32,
 };
 
+/// Where one of a model's clips comes from.
+pub const ClipSource = enum {
+    /// The model's own file.
+    model,
+    /// A pose of the file beside it (`animation/pose_file.zig`): it stands still.
+    pose,
+    /// Another model's, made over for this one's skeleton
+    /// (`animation/retarget.zig`).
+    borrowed,
+};
+
 /// A named clip.
 pub const Animation = struct {
     name: []const u8 = "",
@@ -407,6 +433,7 @@ pub const Animation = struct {
     samplers: []const Sampler = &.{},
     /// The largest keyframe time over every sampler, in seconds.
     duration: f32 = 0,
+    source: ClipSource = .model,
 };
 
 /// A loaded file. All slices live in `arena`; call `deinit` once.
@@ -419,6 +446,9 @@ pub const Model = struct {
     /// relative to the model's folder in `externalPath`'s form: decoded,
     /// `/`-separated, inside the folder. Once per file.
     dependencies: []const []const u8 = &.{},
+    /// The other models it borrows clips from (`animation/kept_clips.zig`), by
+    /// their paths in the project: when one changes, so does this.
+    lenders: []const []const u8 = &.{},
     /// The file's node hierarchy in file order, parents resolved.
     nodes: []Node = &.{},
     skins: []Skin = &.{},
@@ -428,6 +458,9 @@ pub const Model = struct {
     /// What the file asks for that was left out (docs/ASSETS.md → "glTF
     /// extensions").
     notes: Notes = .{},
+    /// What its import settings put between the file's space and the entity's
+    /// (scale, up axis): what `applyImport` composed onto every primitive.
+    import_root: Mat = math.identity(),
 
     fn init(parent: Allocator) error{OutOfMemory}!Model {
         const arena = try parent.create(std.heap.ArenaAllocator);
@@ -533,6 +566,7 @@ pub const Model = struct {
         if (options.merge) try self.mergeStatic();
         const root = options.rootMatrix();
         for (self.primitives) |*primitive| primitive.transform = math.mul(primitive.transform, root);
+        self.import_root = math.mul(self.import_root, root);
     }
 
     /// The `merge` half of `applyImport`.

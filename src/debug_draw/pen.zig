@@ -266,6 +266,50 @@ pub const Pen = struct {
         }
     }
 
+    /// A ball: a circle in each plane, and the outline it shows the camera.
+    pub fn sphere(self: *Pen, centre: Vec, radius: f32, color: Color, style: Style) !void {
+        try self.circle(centre, math.vec3(1, 0, 0), math.vec3(0, 1, 0), radius, color, style);
+        try self.circle(centre, math.vec3(0, 1, 0), math.vec3(0, 0, 1), radius, color, style);
+        try self.circle(centre, math.vec3(1, 0, 0), math.vec3(0, 0, 1), radius, color, style);
+        try self.silhouette(centre, radius, color, style);
+    }
+
+    /// The outline a sphere shows the camera, so a ball reads as a ball from
+    /// any angle and not as three ellipses.
+    pub fn silhouette(self: *Pen, centre: Vec, radius: f32, color: Color, style: Style) !void {
+        const toward = self.view.towardEye(centre);
+        const axes = perpendiculars(toward);
+        if (self.view.orthographic) return self.circle(centre, axes[0], axes[1], radius, color, style);
+        const distance = math.length3(self.view.eye - centre)[0];
+        if (distance <= radius * 1.001) return;
+        // The tangent circle: nearer the eye than the centre, a little smaller.
+        const shift = radius * radius / distance;
+        const outline = radius * @sqrt(@max(0, 1 - (radius / distance) * (radius / distance)));
+        try self.circle(centre + toward * math.splat3(shift), axes[0], axes[1], outline, color, style);
+    }
+
+    /// A capsule standing on its own Y, turned by `rotation`: `half` is from its
+    /// middle to the middle of each round end.
+    pub fn capsule(self: *Pen, centre: Vec, rotation: Quat, radius: f32, half: f32, color: Color, style: Style) !void {
+        const axis = math.rotate(rotation, math.vec3(0, 1, 0));
+        const across = math.rotate(rotation, math.vec3(1, 0, 0));
+        const depth = math.rotate(rotation, math.vec3(0, 0, 1));
+        const top = centre + axis * math.splat3(half);
+        const bottom = centre - axis * math.splat3(half);
+        try self.circle(top, across, depth, radius, color, style);
+        try self.circle(bottom, across, depth, radius, color, style);
+        inline for (.{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } }) |sides| {
+            const offset = across * math.splat3(radius * sides[0]) + depth * math.splat3(radius * sides[1]);
+            try self.line(bottom + offset, top + offset, color, style);
+        }
+        // The two caps, as half circles in both planes through the axis.
+        const segments = circle_segments / 2;
+        try self.arc(top, across, axis, radius, 0, std.math.pi, segments, color, style);
+        try self.arc(top, depth, axis, radius, 0, std.math.pi, segments, color, style);
+        try self.arc(bottom, across, axis, radius, std.math.pi, std.math.tau, segments, color, style);
+        try self.arc(bottom, depth, axis, radius, std.math.pi, std.math.tau, segments, color, style);
+    }
+
     /// A rectangle of half-extents `half_x` × `half_y` in the plane spanned by
     /// the unit vectors `u` and `v` — a 2D box.
     pub fn rectangle(self: *Pen, centre: Vec, u: Vec, v: Vec, half_x: f32, half_y: f32, color: Color, style: Style) !void {

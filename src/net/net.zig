@@ -92,6 +92,12 @@ test {
     _ = live;
     _ = game_id;
     _ = lan_discovery;
+    _ = @import("ragdoll_flips_tests.zig");
+    _ = @import("ragdoll_gate_tests.zig");
+    _ = @import("ragdoll_hit_tests.zig");
+    _ = @import("ragdoll_respawn_tests.zig");
+    _ = @import("ragdoll_sync_tests.zig");
+    _ = @import("ragdoll_told_of_tests.zig");
     _ = @import("upgrades_tests.zig");
     _ = @import("review_net_tests.zig");
     _ = @import("ground_worlds_tests.zig");

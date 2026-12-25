@@ -27,6 +27,13 @@
 //! elsewhere. The ticks written down since are shifted by it too, so the next
 //! snapshot measures only what is new.
 //!
+//! **A character that falls is the host's** (`physics/jolt_told.zig`), the own
+//! player's too. From when the render clock comes to its fall until it stands
+//! again, everything the own character is made of goes where the snapshots have
+//! it, and nothing is predicted, written down or corrected. Its rise is shown
+//! faster until it is as far as the host's will be on this tick, so it stands,
+//! and walks, from the same tick on.
+//!
 //! **The props the player touches are predicted too.** A replicated body that
 //! is dynamic on the host is drawn in the past like everything else — until it
 //! comes within `prediction_radius` of the own player. Then it is brought to
@@ -37,6 +44,7 @@
 //! it goes back to being drawn from the snapshots.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const body_pose = @import("../animation/body_pose.zig");
 const components = @import("../components/mod.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
@@ -88,6 +96,9 @@ pub const demote_after_ticks: u32 = 30;
 pub const rest_speed: f32 = 0.2;
 /// How much of a smoothed jump is left after a frame: about 15 frames to a tenth.
 pub const smoothing: f32 = 0.85;
+/// Ticks the own player's character goes on by itself at most when it falls, if
+/// no body of its own begins (a game with no 3D physics).
+const goes_on_for = 10;
 
 const Received = struct {
     /// The snapshot it came with; null: what the client was told of the thing
@@ -212,6 +223,10 @@ pub const Remote = struct {
     drawn: ?[3]f32 = null,
     /// What is still to be smoothed away of a jump fresher data made.
     offset: [3]f32 = .{ 0, 0, 0 },
+    /// The own player's, drawn from the snapshots while its character lies, and
+    /// the turn it was ahead of them by.
+    led: bool = false,
+    turned: math.Quat = math.qidentity,
     // ── a predicted prop ──
     far_ticks: u32 = 0,
     pending: [3]f32 = .{ 0, 0, 0 },
@@ -425,6 +440,10 @@ pub const Client = struct {
     pending_position: [3]f32 = .{ 0, 0, 0 },
     pending_velocity: [3]f32 = .{ 0, 0, 0 },
     last_reconciled: ?u64 = null,
+    /// A character of the own player lies or gets up: the host moves it. How
+    /// many ticks it has.
+    led: bool = false,
+    led_ticks: u32 = 0,
     /// Snapshots read whole, oldest first, until someone drains them.
     decoded_log: std.ArrayList(Decoded) = .empty,
     /// Keep `decoded_log` (the harness's stream check); off live.
@@ -575,6 +594,7 @@ pub const Client = struct {
         self.advanceClock();
         try self.roster.comeAndGo(self, session);
         try self.updateBubble(session);
+        try self.leadOwn(session, &session.world);
         try self.drawOthers(session);
         self.actions.overlay(session);
         self.correct(session);
@@ -712,13 +732,14 @@ pub const Client = struct {
                 const layout = self.layouts.get(&session.registry, spec) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => {
-                        log.warn("net: entity {d}'s Replicated names what this engine has not", .{entity});
+                        log.warn("net: entity {d} is not shown as the host has it: {s}", .{ entity, replication.whyNot(err) });
                         continue;
                     },
                 };
                 const dynamic = if (world.getComponent(entity, components.RigidBody)) |body| body.motion == .dynamic else false;
                 try self.remotes.put(self.allocator, entity, .{ .local = entity, .layout = layout, .mode = if (owned) .owned else .proxy, .dynamic = dynamic, .player = sync.ownerSlot(world, entity) != 0, .late = self.laterOf(spec, layout) });
                 if (owned) try self.owned.append(self.allocator, entity);
+                try awaitWord(world, layout, entity);
             }
             if (!owned and (whole or replicated != null)) self.actions.strip(session, entity, replicated != null);
         }
@@ -986,10 +1007,12 @@ pub const Client = struct {
 
     /// Whether the host **put it elsewhere** between its records `from` and
     /// `to`: a respawn, a portal, a bullet out of its pool. It is drawn here,
-    /// then there, and nowhere between.
+    /// then there, and nowhere between. Of a character that lies the host says so
+    /// itself.
     fn wasPut(self: *const Client, remote: *const Remote, from: usize, to: usize) bool {
         const older = &remote.history[from];
         const newer = &remote.history[to];
+        if (remote.layout.fallIsPut(&older.record, &newer.record)) |is_put| return is_put;
         const was = replication.positionOf(remote.layout, &older.record) orelse return false;
         const now = replication.positionOf(remote.layout, &newer.record) orelse return false;
         const way = distance(was, now);
@@ -1030,6 +1053,7 @@ pub const Client = struct {
                 try replication.apply(world, remote.layout, remote.local, &latest.record, .{
                     .map = self.entityMap(),
                     .skip_transform = true,
+                    .skip_fall = remote.layout.fall != null,
                 });
                 continue;
             }
@@ -1047,8 +1071,11 @@ pub const Client = struct {
                 try replication.apply(world, remote.layout, remote.local, &latest.record, .{
                     .map = self.entityMap(),
                     .skip_transform = true,
+                    .skip_fall = remote.layout.fall != null,
                     .start = self.startOf(session),
                 });
+                const view = self.viewOf(session, remote);
+                try tellFall(world, remote, &view, 0);
                 if (world.getComponentMut(remote.local, components.RigidBody)) |body| sync.predictedBody(body);
                 continue;
             }
@@ -1069,7 +1096,7 @@ pub const Client = struct {
         const record = &remote.history[view.index].record;
         const carried_ticks = view.carried_ticks;
         self.breakIfBroken(session, remote, record);
-        try replication.apply(world, remote.layout, remote.local, record, view.options);
+        try show(world, remote, record, view.options, 0);
         self.runStories(world, remote, &view);
         // Proxy transforms are already driven by snapshots; disable root_motion
         // so the animation pass does not double-move the proxy.
@@ -1084,7 +1111,7 @@ pub const Client = struct {
         }
         const went_on = if (carried_ticks > 0) remote.wentOnWith(self.options.snapshot_interval) else null;
         const velocity = went_on orelse replication.velocityOf(remote.layout, record);
-        const moving = velocity[0] != 0 or velocity[1] != 0 or velocity[2] != 0;
+        const moving = remote.layout.position != null and (velocity[0] != 0 or velocity[1] != 0 or velocity[2] != 0);
         if (carried_ticks > 0 and moving) {
             self.stats.extrapolated_frames += 1;
             if (world.getComponentMut(remote.local, components.Transform)) |transform| {
@@ -1103,9 +1130,10 @@ pub const Client = struct {
         remote.shown_index = view.index;
         const record = &remote.history[view.index].record;
         var options = view.options;
-        options.skip_transform = true;
+        // One that lies is where the host's body has it, whatever moved it here.
+        options.skip_transform = !lies(&session.world, remote.local);
         options.skip = client_actions.ClientActions.movesItself;
-        try replication.apply(&session.world, remote.layout, remote.local, record, options);
+        try show(&session.world, remote, record, options, 0);
         self.runStories(&session.world, remote, &view);
         self.actions.handBack(session, remote, replication.placeOf(remote.layout, record, view.options));
     }
@@ -1158,6 +1186,112 @@ pub const Client = struct {
         remote.forgetDrawn();
         remote.mode = .waiting;
         try self.roster.make(self, session, host_id, remote);
+    }
+
+    // ─── Characters that fall ───────────────────────────────────────────────
+
+    /// From now on it is the host that says whether `entity` falls.
+    pub fn awaitWord(world: *World, layout: *const Layout, entity: Entity) error{OutOfMemory}!void {
+        if (layout.fall != null) try components.ragdoll_mod.awaitWord(world, entity);
+    }
+
+    /// Write `record` on `remote`, and when there is a fall in it say that it
+    /// was heard: this machine is `ahead` seconds before it.
+    fn show(world: *World, remote: *const Remote, record: *const Record, options: replication.ApplyOptions, ahead: f32) error{OutOfMemory}!void {
+        const falls = remote.layout.fall != null;
+        if (falls) components.ragdoll_mod.listen(world, remote.local);
+        try replication.apply(world, remote.layout, remote.local, record, options);
+        if (falls) try components.ragdoll_mod.heard(world, remote.local, ahead);
+    }
+
+    /// Put what the host says of a character's `Ragdoll`, and nothing else of
+    /// `view`, on a remote this client moves itself.
+    fn tellFall(world: *World, remote: *const Remote, view: *const View, ahead: f32) error{OutOfMemory}!void {
+        if (remote.layout.fall == null) return;
+        var options = view.options;
+        options.only = "Ragdoll";
+        try show(world, remote, &remote.history[view.index].record, options, ahead);
+    }
+
+    /// **The own player's character that lies**: it, what carries it and what
+    /// that carries go where the snapshots have them until it stands. What they
+    /// were ahead of that fades.
+    fn leadOwn(self: *Client, session: *const Session, world: *World) error{OutOfMemory}!void {
+        if (!self.clock_set) return;
+        // The rise ends here on the tick it ends on there.
+        const ahead: f32 = @floatCast((@as(f64, @floatFromInt(self.tick + 1)) - self.render_tick) * @as(f64, sync.tick_seconds));
+        var lying: [max_owned]Entity = undefined;
+        var count: usize = 0;
+        var begun = true;
+        for (self.owned.items) |host_id| {
+            const remote = self.remotes.getPtr(host_id) orelse continue;
+            if (remote.layout.fall == null or remote.count == 0 or !world.isAlive(remote.local)) continue;
+            const view = self.viewOf(session, remote);
+            try tellFall(world, remote, &view, @max(ahead, 0));
+            if (count < lying.len and lies(world, remote.local)) {
+                lying[count] = components.ragdoll_mod.carrierOf(world, remote.local);
+                count += 1;
+                const pose = world.getComponent(remote.local, body_pose.BodyPose);
+                if (pose == null or pose.?.hold == .none) begun = false;
+            }
+        }
+        if (count == 0 and !self.led) return;
+        if (!self.led) {
+            self.pending_position = .{ 0, 0, 0 };
+            self.pending_velocity = .{ 0, 0, 0 };
+        }
+        self.led = count > 0;
+        self.led_ticks = if (self.led) self.led_ticks +| 1 else 0;
+        // Its body begins where it was last drawn, going as it went, a tick
+        // after this machine hears of it: until then it goes on by itself.
+        const goes_on = !begun and self.led_ticks <= goes_on_for;
+        for (self.owned.items) |host_id| {
+            const remote = self.remotes.getPtr(host_id) orelse continue;
+            if (remote.count == 0 or !world.isAlive(remote.local)) continue;
+            const fades = remote.led and !goes_on;
+            remote.led = isUnder(world, remote.local, lying[0..count]);
+            if (remote.led) try self.drawLed(session, world, remote, fades);
+        }
+    }
+
+    /// Put `remote` where the snapshots have it, and what it was ahead of that,
+    /// which `fades` or keeps it where it is.
+    fn drawLed(self: *Client, session: *const Session, world: *World, remote: *Remote, fades: bool) error{OutOfMemory}!void {
+        if (remote.layout.position == null) return;
+        const was = (world.getComponent(remote.local, components.Transform) orelse return).*;
+        const view = self.viewOf(session, remote);
+        var options = view.options;
+        options.only = "Transform";
+        try replication.apply(world, remote.layout, remote.local, &remote.history[view.index].record, options);
+        const transform = world.getComponentMut(remote.local, components.Transform) orelse return;
+        for (&remote.offset, 0..) |*lane, axis| {
+            if (fades) lane.* *= smoothing else lane.* = @as([4]f32, was.position)[axis] - @as([4]f32, transform.position)[axis];
+        }
+        transform.position += math.vec3(remote.offset[0], remote.offset[1], remote.offset[2]);
+        if (remote.layout.rotation == null) return;
+        // The host turns it at once when it gets up, and so does this one: the
+        // body lies where it lies.
+        const told = transform.rotation;
+        remote.turned = if (fades) replication.nlerp(remote.turned, math.qidentity, 1 - smoothing) else math.qmul(was.rotation, told * math.vec4(-1, -1, -1, 1));
+        transform.rotation = math.qmul(remote.turned, told);
+    }
+
+    /// Whether the character `entity` is or carries lies or gets up.
+    fn lies(world: *const World, entity: Entity) bool {
+        const owner = components.ragdoll_mod.below(world, entity) orelse return false;
+        const ragdoll = world.getComponent(owner, components.Ragdoll) orelse return false;
+        return ragdoll.state != .animated;
+    }
+
+    fn isUnder(world: *const World, entity: Entity, tops: []const Entity) bool {
+        var at: ?Entity = entity;
+        var depth: usize = 0;
+        while (at) |candidate| : (depth += 1) {
+            if (std.mem.indexOfScalar(Entity, tops, candidate) != null) return true;
+            if (depth > 64) return false;
+            at = world.getParent(candidate);
+        }
+        return false;
     }
 
     fn isStill(layout: *const Layout, record: *const Record) bool {
@@ -1281,8 +1415,8 @@ pub const Client = struct {
                 // Only a prop at rest: one that moves is moved by someone
                 // else (a remote player carrying it), whose input this client
                 // has not got — brought to the present it would be wrong.
-                .proxy => if (nearest < radius and hostAtRest(remote)) try self.promote(session, remote),
-                .predicted => {
+                .proxy => if (nearest < radius and hostAtRest(remote) and !lies(world, remote.local)) try self.promote(session, remote),
+                .predicted => if (lies(world, remote.local)) self.demote(world, remote) else {
                     remote.far_ticks = if (nearest > radius * 2) remote.far_ticks + 1 else 0;
                     if (remote.far_ticks > demote_after_ticks and self.atRest(session, remote)) self.demote(world, remote);
                 },
@@ -1433,7 +1567,7 @@ pub const Client = struct {
     }
 
     fn writeDown(self: *Client, session: *Session) void {
-        if (self.measure(session)) |centre| {
+        if (if (self.led) null else self.measure(session)) |centre| {
             const entry = &self.history[@intCast(self.tick % history_len)];
             entry.* = .{ .tick = self.tick, .set = true, .part_count = centre.count };
             for (&entry.com, centre.com, self.pending_position) |*lane, value, owed| lane.* = value + owed;
@@ -1465,6 +1599,13 @@ pub const Client = struct {
         const predicted = &self.history[@intCast(applied % history_len)];
         if (!predicted.set or predicted.tick != applied) return;
         const world = &session.world;
+        // Where one lies says nothing of where it would walk.
+        for (self.owned.items) |host_id| {
+            const remote = self.remotes.getPtr(host_id) orelse continue;
+            const state = remote.layout.fall orelse continue;
+            const received = remote.find(seq) orelse continue;
+            if (received.record.values[state] != 0) return;
+        }
         var com: [3]f32 = .{ 0, 0, 0 };
         var velocity: [3]f32 = .{ 0, 0, 0 };
         var mass: f32 = 0;

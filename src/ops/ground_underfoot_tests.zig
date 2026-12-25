@@ -9,6 +9,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const voxel_ground_ops = @import("voxel_ground_ops.zig");
+const climb = @import("../animation/climb_fixture.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 
@@ -755,5 +756,49 @@ test "ground_underfoot: a ray far from every camera meets the finest ground, on 
             try expectEqual(@as(usize, 0), differ);
             if (first) |before| try std.testing.expectEqualSlices(?f32, &before, &sounder.heights) else first = sounder.heights;
         }
+    }
+}
+
+test "ground_underfoot: no limb of one who falls goes into the ground, on hills, on steep slopes and on a planet" {
+    const glb = try climb.climberGlb(allocator);
+    defer allocator.free(glb);
+    for ([_]Land{ .plain, .steep, .planet }) |kind| {
+        var fixture = try Fixture.init(kind);
+        defer fixture.deinit();
+        const session = fixture.session;
+        try fixture.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "land/assets/climber.glb", .data = glb });
+        for (0..9) |index| {
+            const x = (@as(f32, @floatFromInt(index % 3)) - 1) * 4;
+            const z = (@as(f32, @floatFromInt(index / 3)) - 1) * 4;
+            try fixture.put(.person, x, z, 0.5);
+            _ = try session.ops().spawn(.{ .name = "Model", .parent = fixture.things.items[index].entity, .components_json =
+                \\{"Transform":{"position":[0,-0.9,0]},"MeshRenderer":{"mesh":"assets/climber.glb"},"Animator":{"clip":"Idle"},
+                \\ "Ragdoll":{"state":"limp","get_up_after":0}}
+            });
+        }
+        try session.ops().setPlayState(.playing);
+        var deepest: f32 = std.math.inf(f32);
+        var parts: usize = 0;
+        for (0..420) |tick| {
+            // Lifted a little and dropped again, hard.
+            if (tick % 140 == 100) for (fixture.things.items, 0..) |thing, index| {
+                const aside: f32 = @floatFromInt(@as(i32, @intCast(index % 3)) - 1);
+                _ = session.physics.?.setVelocity(thing.entity, math.vec3(aside * 3, 4, 2));
+            };
+            if (tick % 140 == 125) for (fixture.things.items) |thing| {
+                _ = session.physics.?.setVelocity(thing.entity, math.vec3(0, -14, 0));
+            };
+            try fixture.steps(1);
+            var records = session.physics.?.backend.three_d.skeletons.records.valueIterator();
+            while (records.next()) |record| for (record.*.parts[0..record.*.count]) |part| {
+                const middle = part.body.getCenterOfMassPosition();
+                deepest = @min(deepest, fixture.over(.{ @floatCast(middle[0]), @floatCast(middle[1]), @floatCast(middle[2]) }));
+                parts += 1;
+            };
+        }
+        std.debug.print("\n[limbs] {s}: the lowest middle of a limb was {d:.3} m over the ground", .{ @tagName(kind), deepest });
+        try expect(parts > 9 * 10 * 400);
+        // As far as the triangles are from the land they are cut from.
+        try expect(deepest > -0.12);
     }
 }

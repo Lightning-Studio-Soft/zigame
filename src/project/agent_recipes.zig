@@ -531,7 +531,7 @@ pub const all = [_]Recipe{
         .key = "animation",
         .title = "Animation: clips, trees, layers, state machines, limbs",
         .when = "before a clip, gait blends, arms acting as legs walk, idle-walk-run-jump, or a grab",
-        .budget = 7 * 1024 + 640,
+        .budget = 8 * 1024,
         .intro =
         \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
         \\by speed). What plays OVER it is `AnimationLayers` on the same entity, up to 8 rows, the
@@ -643,6 +643,90 @@ pub const all = [_]Recipe{
             .{ .tool = "limb_stats", .note = "Hand: free (nothing reached yet)" },
             .{ .tool = "stop" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero walks, runs, jumps and swings\"}" },
+        },
+    },
+    .{
+        .key = "characters",
+        .title = "Characters: falls, hits, get-ups, poses, another model's clips",
+        .when = "before characters are hit, fall, get up or play another model's clips",
+        .budget = 7 * 1024,
+        .intro =
+        \\`Ragdoll` on the entity whose `MeshRenderer` draws a skinned model lets it fall. Its clips
+        \\play until it is told to; then it goes limp from the pose it is in, every bone as fast as
+        \\it was, comes to rest and gets up where it lies. It needs nothing else: a body of capsules
+        \\and boxes is fitted to the skeleton as the model loads, for people, animals, tails, wings.
+        \\
+        \\- `get_up_after`: seconds it lies still before it rises by itself; 0 waits for
+        \\  `zigame.ragdoll.get_up(entity)`.
+        \\- `from_back`, `from_front`, `from_left`, `from_right`: its get-up clips, chosen by the side
+        \\  it lies on. Without one it rises into whatever its `Animator` plays.
+        \\- `knock_down`: the push that fells it, as the speed it gives the whole body, m/s. A lighter
+        \\  one rocks the limb it met, over the clip (`rock`, `recover`).
+        \\- `loose`: bones that hang while the clips play: `LeftUpperArm`, or `Tail 0.5`.
+        \\- `ActiveRagdoll` beside it: it stands by its own strength, and what touches it moves it.
+        \\  For the one or two in front of the camera.
+        \\
+        \\**A shot** meets the bones, not the capsule: the hit of a `raycast` has `bone`, `region`
+        \\("left arm") and `part`. Hand them on: `zigame.ragdoll.push(hit.entity, push, hit.part,
+        \\hit.point)`, in kg m/s. 8 is a heavy bullet and rocks an arm, 110 throws a person of 55 kg;
+        \\`zigame.ragdoll.fall` takes the same and always fells. Never move the body yourself: the
+        \\capsule follows it. Events: `ragdoll_hit`, `ragdoll_fell`, `ragdoll_settled`, `ragdoll_up`.
+        \\
+        \\**A pose by hand**: `pose_bones` turns bones over the clips, or adds to them, in degrees, and
+        \\`save_as` keeps the pose to play like a clip. In a script `zigame.animation.turn_bone(self,
+        \\"Head", { x = 0, y = 30, z = 0 }, { ease = 0.2 })`, `zigame.animation.release_bone`.
+        \\
+        \\**Another model's clips**: `borrow_clips` has this model play them, whatever its size and its
+        \\bones' names; they then play by name like its own. Look at each, and at a pose you kept:
+        \\`render_asset` with `clip` draws it picture by picture.
+        \\
+        \\**Over the network** the model's entity gets `Replicated` with `fields` "Animator, Ragdoll"
+        \\and `velocity` false. Push and fell in the host's scripts only.
+        ,
+        .category = "Animation",
+        .tools = &.{ "make_body", "get_body", "ragdoll_stats", "pose_bones", "borrow_clips", "render_asset", "check" },
+        .files = &.{
+            .{
+                .path = "scripts/target.lua",
+                .text =
+                \\-- Shot in the chest when fire is pressed: it falls, lies a second and gets up.
+                \\function on_start(self)
+                \\  zigame.on("ragdoll_fell", function(event)
+                \\    if event.source == self then zigame.log("down") end
+                \\  end)
+                \\  zigame.on("ragdoll_up", function(event)
+                \\    if event.source == self then zigame.log("up again") end
+                \\  end)
+                \\end
+                \\
+                \\function on_update(self, dt)
+                \\  if not zigame.input.pressed("fire") then return end
+                \\  local at = self:world_position()
+                \\  local from = { x = at.x, y = at.y + 1.2, z = at.z + 6 }
+                \\  local aim = { x = 0, y = 0, z = -1 }
+                \\  local hit = zigame.physics.raycast(from, aim, 20)
+                \\  if hit and hit.ragdoll then
+                \\    zigame.log("hit in the " .. hit.region)
+                \\    zigame.ragdoll.push(hit.entity, { x = 0, y = 20, z = -200 }, hit.part, hit.point)
+                \\  end
+                \\end
+                \\
+                ,
+            },
+        },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"ground\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"plane\"}}}" },
+            .{ .tool = "make_body", .args = "{\"model\":\"assets/models/hero.glb\"}", .note = "only to correct it by hand; without the file the same one is fitted" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Hero\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/hero.glb\"},\"Animator\":{\"clip\":\"Idle\"},\"Ragdoll\":{\"get_up_after\":1},\"Script\":{\"path\":\"scripts/target.lua\"}}}", .note = "a player's model goes under the entity with its CharacterBody" },
+        },
+        .verify = &.{
+            .{ .tool = "check", .note = "a clip, a bone or a body file it names that is not there" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"stands\",\"frames\":10},{\"name\":\"lies\",\"input\":\"fire\",\"until\":\"ragdoll_settled\"},{\"name\":\"up again\",\"until\":\"ragdoll_up\"}],\"end\":\"paused\"}", .note = "shot, lying still, up again where it lay: a picture of each" },
+            .{ .tool = "logs", .note = "hit in the chest, down, up again" },
+            .{ .tool = "ragdoll_stats", .note = "`animated` again; while it lies: `limp`, where its pelvis is, and whether it lacks the room to get up" },
+            .{ .tool = "screenshot", .args = "{\"debug\":\"bodies\"}", .note = "its body over it", .runs = false },
+            .{ .tool = "stop" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero can be shot down and gets up\"}" },
         },
     },
     .{
@@ -1242,6 +1326,8 @@ pub const all = [_]Recipe{
         \\- The talk's words, the quest's tracker, bars, subtitles and the skip prompt are the
         \\  engine's own screens in the game's theme. While a film or a talk is on, the players'
         \\  actions read as up: a movement script needs no line about it.
+        \\- Whom a film moves or gives a clip stands, whatever hits them. To have them fall in it,
+        \\  key `Ragdoll.state` on their model: `animated` at 0, `limp` when they are hit.
         ,
         .tools = &.{ "set_timeline", "timeline_strip", "get_timeline", "play_timeline", "play_look", "check" },
         .files = &.{

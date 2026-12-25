@@ -1,0 +1,12 @@
+{
+  "poses": {
+    "Aim": {
+      "Tail": {"turn": [0, 720, 0]},
+      "LeftArm": {"turn": [0, 0]},
+      "Head": {"twist": 4, "move": [1e30, 0, 0]}
+    },
+    "": {"Head": {"turn": [0, "a", 0]}},
+    "Aim": {"Head": {}}
+  },
+  "more": 1
+}

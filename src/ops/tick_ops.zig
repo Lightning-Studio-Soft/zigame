@@ -325,6 +325,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
             // The kit lays its entities out first (a rope's links), so
             // this frame's sync gives them bodies.
             if (self.kit) |*kit| kit.beforeStep(simulation, &self.world, dt);
+            simulation.useModels(&self.animation_library);
             simulation.sync(&self.world);
             // A spawner's new copies take the velocity their rows drew.
             spawner_ops.launchCopies(simulation, &self.world);

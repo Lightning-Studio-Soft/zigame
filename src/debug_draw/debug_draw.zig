@@ -11,6 +11,9 @@
 pub const toggles = @import("toggles.zig");
 pub const pen = @import("pen.zig");
 pub const builder = @import("builder.zig");
+/// A character's body over the character, and strokes on a picture already made.
+pub const body_draw = @import("body_draw.zig");
+pub const on_pixels = @import("on_pixels.zig");
 pub const net_layers = @import("net_layers.zig");
 
 pub const Toggles = toggles.Toggles;
@@ -30,6 +33,8 @@ test {
     _ = @import("toggles.zig");
     _ = @import("pen.zig");
     _ = @import("builder.zig");
+    _ = @import("body_draw.zig");
+    _ = @import("on_pixels.zig");
     _ = @import("views.zig");
     _ = @import("flow_field_draw_tests.zig");
     _ = @import("net_layers.zig");

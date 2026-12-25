@@ -19,6 +19,10 @@
 //! lights that turn with the camera so every view is lit alike, and a grey sky. The camera's
 //! own `PostProcess` is off, so the project's grading never reaches these pictures.
 //!
+//! With `clip` the model plays that clip instead, on a floor at the height it stands at rest:
+//! every view is a strip from the clip's start to its end (`clip_picture.zig` says which moments
+//! and how big a box they need), a row or more of the sheet each.
+//!
 //! Core tier: no GPU here. The pictures come from `Session.renderer`; without one the answer
 //! carries the numbers and says why nothing was drawn.
 const std = @import("std");
@@ -28,12 +32,16 @@ const gltf = @import("../assets/gltf.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const tripo_preview = @import("../assets/tripo_preview.zig");
 const import_settings = @import("../assets/import_settings.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
+const BodyPicture = @import("body_picture.zig").BodyPicture;
+const clip_picture = @import("clip_picture.zig");
 const png = @import("../image/png.zig");
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const euler = @import("../math/euler.zig");
+const footprint = @import("../scene/footprint.zig");
 const bench = @import("../harness/bench.zig");
 const log = @import("../util/log.zig").scoped(.assets);
 
@@ -54,6 +62,10 @@ pub const max_turntable_frames: u32 = 72;
 
 /// Most views one call asks for.
 pub const max_views: usize = 16;
+
+/// Most pictures one call draws of a clip: what a turntable and every other
+/// view come to.
+pub const max_clip_pictures: usize = max_turntable_frames + max_views;
 
 /// Where the camera looks from: degrees round +Y from the asset's front
 /// (+Z) toward its own left (+X), and degrees up from level.
@@ -219,9 +231,14 @@ const studio_lights = [_]StudioLight{
     .{ .along = .{ -0.2, -0.45, 0.9 }, .intensity = 1.0, .shadows = false },
 };
 
+/// The floor a clip is played on: matte, and under the studio's lights a
+/// little lighter than the backdrop, so a pale foot and its shadow both show.
+const floor_color = "#6c6c6c";
+
 /// The model's own world: the model, a camera, the studio lights, the sky.
 const Studio = struct {
     world: World,
+    model: @import("../ecs/world.zig").Entity,
     camera: @import("../ecs/world.zig").Entity,
     lights: [studio_lights.len]@import("../ecs/world.zig").Entity,
 
@@ -251,7 +268,23 @@ const Studio = struct {
             light.* = try world.createEntity();
             try world.setComponent(light.*, Transform, Transform.ident);
         }
-        return .{ .world = world, .camera = camera, .lights = lights };
+        return .{ .world = world, .model = model, .camera = camera, .lights = lights };
+    }
+
+    /// Lay a floor at `height` under everything in `bounds`, as wide as the
+    /// box is long from corner to corner.
+    fn layFloor(self: *Studio, height: f32, bounds: gltf.Bounds) !void {
+        const size = bounds.extent();
+        const across = @max(@sqrt(dot(size, size)), min_radius) / footprint.plane_size;
+        const floor = try self.world.createEntity();
+        try self.world.setComponent(floor, Transform, .{
+            .position = math.vec3((bounds.min[0] + bounds.max[0]) * 0.5, height, (bounds.min[2] + bounds.max[2]) * 0.5),
+            .scale = math.vec3(across, 1, across),
+        });
+        var drawn = components.MeshRenderer{ .cast_shadows = false };
+        drawn.setMesh("plane");
+        drawn.setMaterial(floor_color);
+        try self.world.setComponent(floor, components.MeshRenderer, drawn);
     }
 
     fn deinit(self: *Studio) void {
@@ -286,6 +319,9 @@ pub const sheet_gutter: u32 = 4;
 /// The longest side a sheet may have before its pictures are shrunk.
 pub const sheet_max_side: u32 = 2048;
 
+/// The same of a clip's sheet: four pictures of 512 side by side are not shrunk.
+pub const strip_max_side: u32 = 4 * 512 + 5 * sheet_gutter;
+
 const sheet_background = [4]u8{ 24, 24, 24, 255 };
 
 /// One picture of a sheet: tightly packed RGBA8, rows top to bottom.
@@ -302,46 +338,40 @@ pub const Sheet = struct {
     columns: u32,
     /// How many times smaller than the pictures the tiles are (1: not shrunk).
     scale: u32,
-    /// The size of every picture, and of its tile.
+    /// What a picture was, and what it is on the sheet, in pixels.
     picture: [2]u32,
     tile: [2]u32,
 
-    /// An empty sheet for `count` pictures of `width` x `height`. When it would
-    /// be longer than `max_side` the pictures are shrunk by the smallest whole
-    /// factor that fits (a box filter).
-    pub fn begin(allocator: Allocator, count: usize, width: u32, height: u32, max_side: u32) error{OutOfMemory}!Sheet {
-        const places: u32 = @intCast(@max(count, 1));
-        var columns: u32 = 1;
-        while (columns * columns < places) columns += 1;
-        const rows = (places + columns - 1) / columns;
-        var scale: u32 = 1;
-        var tile_width = width;
-        var tile_height = height;
-        while (true) {
-            tile_width = @max(width / scale, 1);
-            tile_height = @max(height / scale, 1);
-            const sheet_width = columns * tile_width + (columns + 1) * sheet_gutter;
-            const sheet_height = rows * tile_height + (rows + 1) * sheet_gutter;
-            if ((sheet_width <= max_side and sheet_height <= max_side) or (tile_width == 1 and tile_height == 1)) break;
-            scale += 1;
+    /// An empty sheet for `count` pictures of `width` x `height`, `columns` in a
+    /// row. When it would be longer than `max_side` the pictures are shrunk by the
+    /// smallest whole factor that fits (a box filter).
+    pub fn begin(allocator: Allocator, count: usize, width: u32, height: u32, max_side: u32, columns: u32) error{OutOfMemory}!Sheet {
+        const rows = (@as(u32, @intCast(@max(count, 1))) + columns - 1) / columns;
+        var self = Sheet{ .pixels = &.{}, .width = 0, .height = 0, .columns = columns, .scale = 1, .picture = .{ width, height }, .tile = undefined };
+        while (true) : (self.scale += 1) {
+            self.tile = .{ @max(width / self.scale, 1), @max(height / self.scale, 1) };
+            self.width = columns * self.tile[0] + (columns + 1) * sheet_gutter;
+            self.height = rows * self.tile[1] + (rows + 1) * sheet_gutter;
+            if (@max(self.width, self.height) <= max_side or @max(self.tile[0], self.tile[1]) == 1) break;
         }
-        const sheet_width = columns * tile_width + (columns + 1) * sheet_gutter;
-        const sheet_height = rows * tile_height + (rows + 1) * sheet_gutter;
-        const pixels = try allocator.alloc(u8, @as(usize, sheet_width) * sheet_height * 4);
-        for (0..@as(usize, sheet_width) * sheet_height) |index| @memcpy(pixels[index * 4 ..][0..4], &sheet_background);
-        return .{ .pixels = pixels, .width = sheet_width, .height = sheet_height, .columns = columns, .scale = scale, .picture = .{ width, height }, .tile = .{ tile_width, tile_height } };
+        self.pixels = try allocator.alloc(u8, @as(usize, self.width) * self.height * 4);
+        for (0..@as(usize, self.width) * self.height) |index| @memcpy(self.pixels[index * 4 ..][0..4], &sheet_background);
+        return self;
     }
 
-    /// Put picture `index` in its place, labelled.
+    pub fn deinit(self: *Sheet, allocator: Allocator) void {
+        allocator.free(self.pixels);
+        self.* = undefined;
+    }
+
+    /// Put `tile` in place `index`, shrunk by a box filter, with its label. The
+    /// sheet keeps nothing of it.
     pub fn put(self: *Sheet, index: usize, tile: Tile) void {
         const width, const height = self.picture;
-        const tile_width, const tile_height = self.tile;
-        const column: u32 = @intCast(index % self.columns);
-        const row: u32 = @intCast(index / self.columns);
-        const left = sheet_gutter + column * (tile_width + sheet_gutter);
-        const top = sheet_gutter + row * (tile_height + sheet_gutter);
-        for (0..tile_height) |y| {
-            for (0..tile_width) |x| {
+        const left = sheet_gutter + @as(u32, @intCast(index % self.columns)) * (self.tile[0] + sheet_gutter);
+        const top = sheet_gutter + @as(u32, @intCast(index / self.columns)) * (self.tile[1] + sheet_gutter);
+        for (0..self.tile[1]) |y| {
+            for (0..self.tile[0]) |x| {
                 var sum = [4]u32{ 0, 0, 0, 0 };
                 var samples: u32 = 0;
                 for (0..self.scale) |dy| {
@@ -359,24 +389,29 @@ pub const Sheet = struct {
                 for (0..4) |channel| self.pixels[out + channel] = @intCast(sum[channel] / @max(samples, 1));
             }
         }
-        drawLabel(self, left, top, tile_width, tile_height, tile.label);
-    }
-
-    pub fn deinit(self: *Sheet, allocator: Allocator) void {
-        allocator.free(self.pixels);
-        self.* = undefined;
+        drawLabel(self, left, top, self.tile[0], self.tile[1], tile.label);
     }
 };
 
-/// The sheet of pictures that are all there already. Every tile is `width × height`.
+/// How many pictures go in a row for a sheet of `count` as near square as that
+/// allows.
+fn columnsFor(count: usize) u32 {
+    var columns: u32 = 1;
+    while (columns * columns < count) columns += 1;
+    return columns;
+}
+
+/// The sheet of pictures that are all there already, in order, left to right and
+/// top to bottom, as near square as their number allows. Every tile is
+/// `width × height`.
 pub fn composeSheet(allocator: Allocator, tiles: []const Tile, width: u32, height: u32, max_side: u32) error{OutOfMemory}!Sheet {
-    var sheet = try Sheet.begin(allocator, tiles.len, width, height, max_side);
+    var sheet = try Sheet.begin(allocator, tiles.len, width, height, max_side, columnsFor(tiles.len));
     for (tiles, 0..) |tile, index| sheet.put(index, tile);
     return sheet;
 }
 
 /// A 3×5 pixel font for the labels: lower-case letters drawn as capitals,
-/// digits, `_` and `-`. Each row is three bits, the left pixel highest.
+/// digits, `_`, `-` and `.`. Each row is three bits, the left pixel highest.
 fn glyph(char: u8) [5]u3 {
     return switch (std.ascii.toLower(char)) {
         'a' => .{ 0b010, 0b101, 0b111, 0b101, 0b101 },
@@ -417,6 +452,7 @@ fn glyph(char: u8) [5]u3 {
         '9' => .{ 0b111, 0b101, 0b111, 0b001, 0b110 },
         '_' => .{ 0b000, 0b000, 0b000, 0b000, 0b111 },
         '-' => .{ 0b000, 0b000, 0b111, 0b000, 0b000 },
+        '.' => .{ 0b000, 0b000, 0b000, 0b000, 0b010 },
         else => .{ 0, 0, 0, 0, 0 },
     };
 }
@@ -459,16 +495,62 @@ fn drawLabel(sheet: *Sheet, left: u32, top: u32, tile_width: u32, tile_height: u
 /// Where the pictures of `reference` go by default.
 const views_folder = ".zigame/captures/views";
 
-/// `.zigame/captures/views/<stem>` or `<stem>-<node>`, every character that
-/// is not a letter, a digit, `-` or `_` made `_`.
-fn defaultOutDir(scratch: Allocator, ref: asset_path.Ref) error{OutOfMemory}![]const u8 {
+/// `.zigame/captures/views/<stem>`, with `-<node>`, `-<clip>` and `-body` for
+/// what is asked of it, every character that is not a letter, a digit, `-` or
+/// `_` made `_`.
+fn defaultOutDir(scratch: Allocator, ref: asset_path.Ref, clip: []const u8, body: bool) error{OutOfMemory}![]const u8 {
     const base = std.fs.path.basename(ref.path);
     const stem = base[0 .. base.len - std.fs.path.extension(base).len];
-    const name = if (ref.fragment) |node| try std.fmt.allocPrint(scratch, "{s}-{s}", .{ stem, node }) else try scratch.dupe(u8, stem);
+    const name = try std.fmt.allocPrint(scratch, "{s}{s}{s}{s}{s}{s}", .{
+        if (stem.len == 0 and ref.fragment == null) "model" else stem,
+        if (ref.fragment == null) "" else "-",
+        ref.fragment orelse "",
+        if (clip.len == 0) "" else "-",
+        clip,
+        if (body) "-body" else "",
+    });
     for (name) |*char| {
         if (!std.ascii.isAlphanumeric(char.*) and char.* != '-' and char.* != '_') char.* = '_';
     }
-    return std.fmt.allocPrint(scratch, "{s}/{s}", .{ views_folder, if (name.len == 0) "model" else name });
+    return std.fmt.allocPrint(scratch, "{s}/{s}", .{ views_folder, name });
+}
+
+/// One picture to draw.
+const Shot = struct {
+    /// Its file's name, and on the sheet its label.
+    name: []const u8,
+    label: []const u8,
+    angle: Angle,
+    /// Which moment of the clip it shows.
+    moment: usize = 0,
+};
+
+/// The pictures of `views`: a turntable's `frames`, and every moment of the clip.
+fn shotsOf(scratch: Allocator, views: []const []const u8, frames: u32, clip: ?*const clip_picture.ClipPicture) error{OutOfMemory}![]const Shot {
+    var shots: std.ArrayList(Shot) = .empty;
+    for (views) |view| {
+        const angle = viewAngle(view) orelse {
+            for (0..frames) |frame| {
+                const name = try std.fmt.allocPrint(scratch, "{s}_{d:0>2}", .{ turntable, frame });
+                try shots.append(scratch, .{ .name = name, .label = name, .angle = turntableAngle(@intCast(frame), frames) });
+            }
+            continue;
+        };
+        const strip = clip orelse {
+            try shots.append(scratch, .{ .name = view, .label = view, .angle = angle });
+            continue;
+        };
+        for (strip.times, 0..) |time, moment| {
+            const still = strip.times.len == 1;
+            try shots.append(scratch, .{
+                .name = if (still) view else try std.fmt.allocPrint(scratch, "{s}_{d:0>2}", .{ view, moment }),
+                .label = if (still) view else try std.fmt.allocPrint(scratch, "{s} {d:.2} s", .{ view, time }),
+                .angle = angle,
+                .moment = moment,
+            });
+        }
+    }
+    return shots.items;
 }
 
 /// A refusal: the answer with `refused` set.
@@ -605,6 +687,13 @@ pub fn tooMuch(count: u64, width: u32, height: u32) ?struct { count: u64, width:
     };
 }
 
+/// The refusal of a call that asks for more pixels than one call draws, or null. `frames` is what it
+/// may ask fewer of besides views.
+fn refuseTooMuch(result: *api.RenderAssetResult, count: u64, request: api.RenderAssetRequest, frames: []const u8) error{OutOfMemory}!?api.RenderAssetResult {
+    const instead = tooMuch(count, request.width, request.height) orelse return null;
+    return try refuse(result, "{d} pictures of {d}x{d} are more than one call draws: ask for {d} or fewer at that size (fewer views, or fewer {s}), or for all {d} at {d}x{d} or smaller", .{ count, request.width, request.height, instead.count, frames, count, instead.width, instead.height });
+}
+
 /// **`render_asset`**: see the file comment. Everything in the answer lives
 /// in its arena (`RenderAssetResult.deinit`).
 pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderAssetRequest) api.Error!api.RenderAssetResult {
@@ -630,11 +719,12 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
     if (request.file.len >= (components.MeshRenderer{}).mesh.len) {
         return refuse(&result, "{s} is longer than a MeshRenderer can name ({d} bytes)", .{ request.file, (components.MeshRenderer{}).mesh.len - 1 });
     }
-    const wanted: []const []const u8 = if (request.views.len == 0) &(named_views ++ .{turntable}) else request.views;
+    const wanted: []const []const u8 = if (request.views.len > 0) request.views else if (request.clip.len > 0) &clip_picture.default_views else &(named_views ++ .{turntable});
     if (wanted.len > max_views) return refuse(&result, "at most {d} views at once", .{max_views});
     for (wanted) |view| {
         if (!knownView(view)) return refuse(&result, "no view is called {s}: the views are front, back, left, right, top, three_quarter and turntable (or none alone, for the numbers only)", .{view});
         if (std.mem.eql(u8, view, no_view) and wanted.len != 1) return refuse(&result, "none draws nothing, so it is the only view asked for", .{});
+        if (std.mem.eql(u8, view, turntable) and request.clip.len > 0) return refuse(&result, "the turntable goes round a model that stands still: a clip is seen from front, back, left, right, top and three_quarter", .{});
     }
     const numbers_only = wanted.len == 1 and std.mem.eql(u8, wanted[0], no_view);
     if (request.width == 0 or request.height == 0 or request.width > api.max_render_side or request.height > api.max_render_side) {
@@ -647,14 +737,12 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
             return refuse(&result, "the pictures go under .zigame/ (never project content), not {s}", .{request.out_dir});
         }
         break :blk std.mem.trimEnd(u8, cleaned, "/");
-    } else try defaultOutDir(scratch, ref);
+    } else try defaultOutDir(scratch, ref, request.clip, request.body);
     const frames = std.math.clamp(request.turntable_frames, 1, max_turntable_frames);
     if (!numbers_only) {
         var count: u64 = 0;
         for (wanted) |view| count += if (std.mem.eql(u8, view, turntable)) frames else 1;
-        if (tooMuch(count, request.width, request.height)) |instead| {
-            return refuse(&result, "{d} pictures of {d}x{d} are more than one call draws: ask for {d} or fewer at that size (fewer views, or fewer turntable frames), or for all {d} at {d}x{d} or smaller", .{ count, request.width, request.height, instead.count, count, instead.width, instead.height });
-        }
+        if (try refuseTooMuch(&result, count, request, "turntable frames")) |refusal| return refusal;
     }
 
     // ── The file, read the way the renderer reads it ──
@@ -673,6 +761,7 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
     model.applyImport(settings) catch |err| {
         return refuse(&result, "{s}: its import settings could not be applied ({s})", .{ ref.path, @errorName(err) });
     };
+    try kept_clips.addTo(.disk, allocator, absolute, ref.path, &model);
     result.import_applied = !settings.isNone();
     if (ref.fragment) |node| {
         if (!model.hasPrimitiveNamed(node)) {
@@ -689,6 +778,18 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
         result.size[axis] = bounds.max[axis] - bounds.min[axis];
     }
     try measure(scratch, &result, &model, ref.fragment);
+    const strip: ?clip_picture.ClipPicture = if (request.clip.len > 0) blk: {
+        const found = clip_picture.ClipPicture.of(scratch, session.allocator, &model, ref.path, ref.fragment, request.clip, frames, &result.refused) catch return error.OutOfMemory;
+        const clip = found orelse return result;
+        if (wanted.len * clip.times.len > max_clip_pictures) {
+            return refuse(&result, "{d} pictures of a clip from {d} views are too many at once (at most {d} in all): ask for fewer of either", .{ clip.times.len, wanted.len, max_clip_pictures });
+        }
+        if (!numbers_only) {
+            if (try refuseTooMuch(&result, wanted.len * clip.times.len, request, "frames")) |refusal| return refusal;
+        }
+        result.clip = .{ .name = try scratch.dupe(u8, request.clip), .seconds = clip.seconds, .times = clip.times };
+        break :blk clip;
+    } else null;
     if (numbers_only) {
         result.ok = true;
         result.milliseconds = clock.lap() / std.time.ns_per_ms;
@@ -696,6 +797,11 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
     }
 
     // ── The pictures ──
+    var body: ?BodyPicture = if (request.body)
+        (try BodyPicture.read(scratch, session, &model, ref.path, settings.rootMatrix(), &result.refused)) orelse return result
+    else
+        null;
+    if (body) |*picture| result.body = picture.file;
     const renderer = session.renderer orelse {
         result.milliseconds = clock.lap() / std.time.ns_per_ms;
         return refuse(&result, "this session has no renderer (no GPU here): the numbers are the file's, nothing was drawn", .{});
@@ -710,41 +816,60 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
     renderer.invalidateAsset(ref.path);
     var studio = Studio.init(session.allocator, request.file) catch return error.OutOfMemory;
     defer studio.deinit();
+    const framed = if (strip) |*clip| clip.bounds else bounds;
+    if (strip) |*clip| studio.layFloor(clip.ground, framed) catch return error.OutOfMemory;
 
-    var names: std.ArrayList([]const u8) = .empty;
-    for (wanted) |view| {
-        if (std.mem.eql(u8, view, turntable)) {
-            for (0..frames) |frame| try names.append(scratch, try std.fmt.allocPrint(scratch, "turntable_{d:0>2}", .{frame}));
-        } else try names.append(scratch, view);
-    }
+    const shots = try shotsOf(scratch, wanted, frames, if (strip) |*clip| clip else null);
     const aspect = @as(f32, @floatFromInt(request.width)) / @as(f32, @floatFromInt(request.height));
-    var sheet = try Sheet.begin(session.allocator, names.items.len, request.width, request.height, sheet_max_side);
+    // Each picture goes to its place on the sheet as soon as it is drawn: all of
+    // them at once, as large as they may be, would be more than there is memory.
+    const row: u32 = if (strip) |*clip| clip_picture.columnsFor(@intCast(wanted.len), @intCast(clip.times.len)) else 0;
+    const places = try scratch.alloc(usize, shots.len);
+    var count: usize = 0;
+    for (shots, places) |*shot, *place| {
+        // A view's strip begins a row.
+        if (row > 0 and shot.moment == 0 and shots.len > wanted.len) {
+            while (count % row != 0) count += 1;
+        }
+        place.* = count;
+        count += 1;
+    }
+    var sheet = try if (row > 0)
+        Sheet.begin(session.allocator, count, request.width, request.height, strip_max_side, row)
+    else
+        Sheet.begin(session.allocator, count, request.width, request.height, sheet_max_side, columnsFor(count));
     defer sheet.deinit(session.allocator);
     var paths: std.ArrayList([]const u8) = .empty;
-    var turntable_frame: u32 = 0;
-    for (names.items, 0..) |name, index| {
-        const angle = viewAngle(name) orelse blk: {
-            const at = turntable_frame;
-            turntable_frame += 1;
-            break :blk turntableAngle(at, frames);
-        };
-        studio.place(frameCamera(bounds, angle, aspect)) catch return error.OutOfMemory;
+    const names = try scratch.alloc([]const u8, shots.len);
+    for (shots, names, places) |*shot, *name, place| {
+        name.* = shot.name;
+        var frame = frameCamera(framed, shot.angle, aspect);
+        if (strip) |*clip| {
+            // The floor comes nearer than the model does.
+            frame.near = @min(frame.near, frame.distance * 0.05);
+            studio.world.setComponent(studio.model, components.Animator, clip.playing(shot.moment)) catch return error.OutOfMemory;
+            if (body) |*picture| picture.follow(session.allocator, &model, clip.clip, clip.times[shot.moment]) catch return error.OutOfMemory;
+        }
+        studio.place(frame) catch return error.OutOfMemory;
         const pixels = renderer.render(session.allocator, &studio.world, .game, request.width, request.height, 0) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                log.err("render_asset: render {s} ({s})", .{ name, @errorName(err) });
+                log.err("render_asset: render {s} ({s})", .{ shot.name, @errorName(err) });
                 return error.RenderFailed;
             },
         };
         defer session.allocator.free(pixels);
-        sheet.put(index, .{ .pixels = pixels, .label = name });
-        const relative = try std.fmt.allocPrint(scratch, "{s}/{s}.png", .{ out_relative, name });
-        try writePng(session, try std.fmt.allocPrint(scratch, "{s}{c}{s}.png", .{ out_absolute, std.fs.path.sep, name }), request.width, request.height, pixels);
+        if (body) |*picture| {
+            const position = math.vec3(frame.position[0], frame.position[1], frame.position[2]);
+            try picture.over(session.allocator, pixels, request.width, request.height, position, frame.rotation, frame.fov_degrees, frame.near, frame.far);
+        }
+        const relative = try std.fmt.allocPrint(scratch, "{s}/{s}.png", .{ out_relative, shot.name });
+        try writePng(session, try std.fmt.allocPrint(scratch, "{s}{c}{s}.png", .{ out_absolute, std.fs.path.sep, shot.name }), request.width, request.height, pixels);
         try paths.append(scratch, relative);
+        sheet.put(place, .{ .pixels = pixels, .label = shot.label });
     }
     result.paths = paths.items;
-    result.views = names.items;
-
+    result.views = names;
     try writePng(session, try std.fmt.allocPrint(scratch, "{s}{c}sheet.png", .{ out_absolute, std.fs.path.sep }), sheet.width, sheet.height, sheet.pixels);
     result.sheet = try std.fmt.allocPrint(scratch, "{s}/sheet.png", .{out_relative});
     result.sheet_columns = sheet.columns;
@@ -783,6 +908,23 @@ pub fn writeJson(json: *Stringify, result: *const api.RenderAssetResult) Stringi
     try json.write(result.refused);
     try json.objectField("file");
     try json.write(result.file);
+    if (result.body.len > 0) {
+        try json.objectField("body");
+        try json.write(result.body);
+    }
+    if (result.clip) |*clip| {
+        try json.objectField("clip");
+        try json.beginObject();
+        try json.objectField("name");
+        try json.write(clip.name);
+        try json.objectField("seconds");
+        try json.write(rounded(clip.seconds));
+        try json.objectField("times");
+        try json.beginArray();
+        for (clip.times) |time| try json.write(rounded(time));
+        try json.endArray();
+        try json.endObject();
+    }
     try json.objectField("out_dir");
     try json.write(result.out_dir);
     try json.objectField("sheet");

@@ -1,0 +1,12 @@
+{
+  "assets/hero.glb": {
+    "clips": {"Go": "Run", "": "Walk", "Go": 3},
+    "bones": {"tail": "Hips", "pelvis": "", "head": "LeftFoot"},
+    "turns": {"thigh_l": [1e30, 0], "head": [900000, -720, 0.0004]},
+    "stride": -1,
+    "feet": "yes"
+  },
+  "../outside.glb": {},
+  "assets/picture.png": [],
+  "more": 1
+}

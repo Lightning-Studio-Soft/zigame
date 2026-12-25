@@ -350,6 +350,23 @@ pub const folders = [_]Folder{
         seed("animation_states", "refused-state-for-states.states.json"),
         seed("animation_states", "wrong-names.states.json"),
     } },
+    .{ .target = "skeleton_body", .seeds = &.{
+        seed("skeleton_body", "every-mistake.body.json"),
+        seed("skeleton_body", "person.body.json"),
+        seed("skeleton_body", "refused-no-mass.body.json"),
+    } },
+    .{ .target = "pose_file", .seeds = &.{
+        seed("pose_file", "extremes.poses.json"),
+        seed("pose_file", "person.poses.json"),
+        seed("pose_file", "refused-a-name-twice.poses.json"),
+        seed("pose_file", "refused-a-number-for-a-turn.poses.json"),
+    } },
+    .{ .target = "clip_file", .seeds = &.{
+        seed("clip_file", "extremes.clips.json"),
+        seed("clip_file", "fighter.clips.json"),
+        seed("clip_file", "refused-a-name-twice.clips.json"),
+        seed("clip_file", "refused-a-stride-for-a-list.clips.json"),
+    } },
     .{ .target = "ui_data", .seeds = &.{
         seed("ui_data", "by-key.json"),
         seed("ui_data", "one-list.json"),

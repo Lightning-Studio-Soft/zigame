@@ -14,6 +14,7 @@ const gltf = @import("../assets/gltf.zig");
 const vat = @import("../assets/vat.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const import_settings = @import("../assets/import_settings.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
 const bench = @import("../harness/bench.zig");
 const log = @import("../util/log.zig").scoped(.assets);
 
@@ -74,6 +75,7 @@ pub fn bake(session: *Session, allocator: Allocator, request: api.BakeVatRequest
         log.err("bake_vat: {s}: its import settings could not be applied ({s})", .{ reference.path, @errorName(err) });
         return error.InvalidField;
     };
+    try kept_clips.addTo(.disk, allocator, absolute, reference.path, &model);
     for (names[0..name_count]) |name| {
         if (model.findAnimation(name) == null) {
             log.err("bake_vat: {s} has no clip named \"{s}\"", .{ reference.path, name });

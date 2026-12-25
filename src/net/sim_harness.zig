@@ -856,7 +856,7 @@ fn replay(allocator: Allocator, io: std.Io, dir: []const u8, scene: []const u8, 
     var history = state_sync.lag_comp.History.init(allocator);
     defer history.deinit();
     history.fair = state_sync.lag_comp.Fair.of(&session.project.manifest().netSettings(), match.snapshot_interval);
-    try history.record(&session.world, 0);
+    try history.record(&session.world, &session.animation_library, 0);
     var players_actions = host_actions.HostActions.init(allocator, 1);
     defer players_actions.deinit();
     players_actions.rewind_cap = match.rewind_cap;

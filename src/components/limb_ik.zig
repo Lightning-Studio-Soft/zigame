@@ -54,7 +54,7 @@ pub const Limb = struct {
     bone: [32]u8 = @splat(0),
     bone_len: u8 = 0,
     /// How many bones above it bend: 2 for an arm or a leg (exact), more for
-    /// a spine.
+    /// a spine, a tail, a tentacle.
     bends: u8 = 2,
     mode: LimbMode = .free,
     /// `reach`: the point (world); `find`: the point to cast toward.
@@ -83,6 +83,9 @@ pub const Limb = struct {
     turn: f32 = 180,
     /// The most each bone of a longer chain turns from the clip's, degrees.
     bend: f32 = 45,
+    /// Each bone of a longer chain also keeps within its joint in the model's
+    /// body.
+    limits: bool = false,
     /// The first joint of each finger, separated by commas.
     fingers: [128]u8 = @splat(0),
     fingers_len: u8 = 0,
@@ -114,6 +117,9 @@ pub const Limb = struct {
     step_left: f32 = 0,
     step_from: Vec = .{ 0, 0, 0, 0 },
     step_from_normal: Vec = .{ 0, 0, 0, 0 },
+    /// Handed back from bones turned by hand: how far from `goal` its end was
+    /// then (world). It goes there as its bones do.
+    owed: Vec = .{ 0, 0, 0, 0 },
     /// How much of the IK shows now, fading toward `weight`.
     shown: f32 = 0,
     /// Held, or going, short of the point it wants: at the nearest point of
@@ -264,7 +270,7 @@ pub const Limb = struct {
 const limb_fields = [_]FieldDescriptor{
     .{ .name = "name", .display_name = "Name", .field_type = .string, .len_field = "name_len", .tooltip = "What scripts call this limb (zigame.animation.reach)." },
     .{ .name = "bone", .display_name = "Bone", .field_type = .string, .len_field = "bone_len", .tooltip = "The end bone: a hand, a foot, the head." },
-    .{ .name = "bends", .display_name = "Bends", .field_type = .int, .min = 1, .max = 6, .tooltip = "How many bones above it bend: 2 for an arm or a leg, more for a spine." },
+    .{ .name = "bends", .display_name = "Bends", .field_type = .int, .min = 1, .max = 24, .tooltip = "How many bones above it bend: 2 for an arm or a leg, more for a spine, a tail or a tentacle." },
     .{ .name = "mode", .display_name = "Mode", .field_type = .enum_field, .tooltip = "free leaves the limb to the clip; reach goes to Target; find goes to the surface a ray finds near Target." },
     .{ .name = "target", .display_name = "Target", .field_type = .vec3, .speed = 0.01, .tooltip = "reach: the point, in the world; find: the point to cast toward." },
     .{ .name = "normal", .display_name = "Normal", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "reach: the surface's normal at Target; zero leaves the palm's turn to the clip." },
@@ -276,6 +282,7 @@ const limb_fields = [_]FieldDescriptor{
     .{ .name = "pad", .display_name = "Pad", .field_type = .vec3, .speed = 0.001, .omit_default = true, .tooltip = "Where the palm's or sole's middle is from the end bone at rest, in metres in the model's space: what touches." },
     .{ .name = "turn", .display_name = "Turn", .field_type = .float, .min = 0.0, .max = 180.0, .speed = 1, .tooltip = "The most the palm or sole turns from the clip's, in degrees (180: always flat to the surface)." },
     .{ .name = "bend", .display_name = "Bend", .field_type = .float, .min = 0.0, .max = 180.0, .speed = 1, .omit_default = true, .tooltip = "The most each bone of a longer chain turns from the clip's, in degrees." },
+    .{ .name = "limits", .display_name = "Limits", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Each bone of a chain longer than 2 also keeps within its joint in the model's body (make_body writes them to a file), and all of them share the bend." },
     .{ .name = "fingers", .display_name = "Fingers", .field_type = .string, .len_field = "fingers_len", .omit_default = true, .tooltip = "The first joint of each finger, separated by commas: they close until they touch." },
     .{ .name = "curl", .display_name = "Curl", .field_type = .float, .min = 0.0, .max = 180.0, .speed = 1, .omit_default = true, .tooltip = "The most each finger joint closes looking for a touch, in degrees." },
     .{ .name = "grip", .display_name = "Grip", .field_type = .float, .min = 0.0, .max = 180.0, .speed = 1, .omit_default = true, .tooltip = "How far each finger joint closes when there is nothing to touch, in degrees." },
@@ -290,6 +297,7 @@ const limb_fields = [_]FieldDescriptor{
     .{ .name = "step_left", .display_name = "Step Left", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .omit_default = true, .tooltip = "Seconds left of the running step (0: none). Kept by the engine." },
     .{ .name = "step_from", .display_name = "Step From", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "Where the running step left from. Kept by the engine." },
     .{ .name = "step_from_normal", .display_name = "Step From Normal", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "The surface's normal it stepped from. Kept by the engine." },
+    .{ .name = "owed", .display_name = "Owed", .field_type = .vec3, .speed = 0.01, .omit_default = true, .since = "1.1.0", .tooltip = "How far from its goal its end was when it came back from being turned by hand; it goes there as its bones do. Kept by the engine." },
     .{ .name = "shown", .display_name = "Shown", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .tooltip = "How much of the IK shows now, fading toward Weight. Kept by the engine." },
     .{ .name = "stand_in", .display_name = "Stand In", .field_type = .bool, .omit_default = true, .tooltip = "Held short of the point it wants, where its bones clear what lies between (a ledge's lip), until that point clears. Kept by the engine." },
     .{ .name = "twist", .display_name = "Twist", .field_type = .float, .min = -180.0, .max = 180.0, .speed = 1, .omit_default = true, .tooltip = "How far its end bone is turned about the surface's normal from the clip's, in degrees: away from its first joint where the clip's way is blocked. Kept by the engine." },

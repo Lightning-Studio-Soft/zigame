@@ -21,9 +21,12 @@ const world_matrices = @import("../scene/world_matrices.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const motion = @import("motion.zig");
 const blend = @import("blend.zig");
+const bone_turns = @import("bone_turns.zig");
 const layers_mod = @import("layers.zig");
 const states_mod = @import("states.zig");
 const limb_ik_tick = @import("limb_ik_tick.zig");
+const body_pose = @import("body_pose.zig");
+const body_sample = @import("body_sample.zig");
 const gltf = @import("../assets/gltf.zig");
 
 pub const World = world_mod.World;
@@ -90,12 +93,18 @@ pub const MoveCharacter = struct {
 /// layers (`tickLayered`); a world without any is the first loop alone.
 pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
     defer if (hooks.library) |library| library.endFrame();
+    // How a character about to fall stands, before anything moves it on
+    // (docs/PHYSICS.md → "A character that falls").
+    if (hooks.library) |library| if (dt != 0) body_sample.begin(world, library);
+    const bodies = body_pose.storeOf(world);
     // The state machines first: the clips they choose play from this tick
     // (docs/RENDERING.md → "Animation" → "State machines").
     states_mod.step(world, hooks.library, hooks.on_event, dt);
+    if (dt != 0) bone_turns.tick(world, dt);
     const layered = layers_mod.storeOf(world);
     for (world.entitiesWith(Animator)) |entity| {
         if (layered) |store| if (store.getPtr(entity) != null) continue;
+        if (bodies != null and body_pose.holdOf(world, entity) == .limp) continue;
         const animator = world.getComponentMut(entity, Animator) orelse continue;
         if (!animator.playing or dt == 0) continue;
         const mesh = animatedMesh(world, entity) orelse continue;
@@ -112,13 +121,17 @@ pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
         updateFootTargets(world, entity, loaded, hooks);
     }
     if (layered != null and dt != 0) {
-        for (world.entitiesWith(components.AnimationLayers)) |entity| tickLayered(world, entity, hooks, dt);
+        for (world.entitiesWith(components.AnimationLayers)) |entity| {
+            if (bodies != null and body_pose.holdOf(world, entity) == .limp) continue;
+            tickLayered(world, entity, hooks, dt);
+        }
     }
     // Limbs after every clock, layer and foot (docs/RENDERING.md → "Limb IK"),
     // and before what hangs on a bone reads the pose.
     if (hooks.library) |lib| {
         if (dt != 0) {
             for (world.entitiesWith(components.LimbIk)) |entity| {
+                if (bodies != null and body_pose.holdOf(world, entity) == .limp) continue;
                 const mesh = animatedMesh(world, entity) orelse continue;
                 const entry = lib.get(mesh) orelse continue;
                 limb_ik_tick.update(world, entity, entry, hooks, dt);
@@ -390,7 +403,8 @@ fn updateFootTargets(
 ) void {
     const ik = (world.getComponent(entity, components.FootIk) orelse return).*;
     const scratch = (hooks.library orelse return).frameAllocator();
-    var targets = foot_ik.Targets{ .weight = std.math.clamp(ik.weight, 0, 1) };
+    // A foot is planted as far as its body lets go of it.
+    var targets = foot_ik.Targets{ .weight = std.math.clamp(ik.weight, 0, 1) * body_pose.freedom(world, entity), .every_leg = world.plants_every_leg };
     defer world.setComponent(entity, foot_ik.Targets, targets) catch {};
     const raycast = hooks.raycast orelse return;
     if (!ik.enabled or !(targets.weight > 0)) return;
@@ -432,6 +446,8 @@ fn moveByTravel(
     hooks: Hooks,
     dt: f32,
 ) void {
+    // What a clip travels under a body that gets up goes nowhere.
+    if (body_pose.holdOf(world, entity) != .none) return;
     const to_world = math.mul(entry.import_root, world_matrices.worldOf(world, entity));
     const moved = math.mul(math.vec4(travel[0], travel[1], travel[2], 0), to_world);
     const world_delta = math.vec3(moved[0], moved[1], moved[2]);

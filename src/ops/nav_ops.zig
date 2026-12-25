@@ -23,6 +23,7 @@ const world_mod = @import("../ecs/world.zig");
 const bench_mod = @import("../harness/bench.zig");
 const log = @import("../util/log.zig").scoped(.nav);
 
+const ragdoll_mod = components.ragdoll_mod;
 const Session = ops_mod.Session;
 const Entity = world_mod.Entity;
 const Shown = navmesh.shown.Shown;
@@ -36,12 +37,28 @@ const Stood = navmesh.told.Stood;
 /// nobody walks in costs a look at one list.
 pub fn tick(session: *Session, ctx: *reactions.Context, dt: f32) void {
     if (!session.nav.isNeeded(&session.world)) return;
+    const by_films = session.stories.moved.items.len;
+    layDown(session);
+    const all = session.stories.moved.items;
     var reader = readerOf(session);
-    reader.engaged = .{ .moved = session.stories.moved.items, .speaking = session.stories.speaking.items };
+    reader.engaged = .{ .moved = all[0..by_films], .fallen = all[by_films..], .speaking = session.stories.speaking.items };
     const pool = session.crowds.ensurePool() catch |err| return log.warn("navigation skipped ({s})", .{@errorName(err)});
     var clock = bench_mod.Stopwatch.startOn(session.perfClock());
     session.nav.tick(ctx, &reader, pool, dt) catch |err| log.warn("navigation cut short ({s})", .{@errorName(err)});
     session.nav.time.add(clock.lap());
+}
+
+/// Whoever fell goes nowhere until they stand (`components.Ragdoll`): the body
+/// says where they are. They come after those a film moves, in the same list.
+fn layDown(session: *Session) void {
+    const world = &session.world;
+    for (world.entitiesWith(components.Ragdoll)) |owner| {
+        if (world.getComponent(owner, components.Ragdoll).?.state == .animated) continue;
+        for (ragdoll_mod.moversOf(world, owner)) |mover| {
+            if (!world.hasComponent(mover, components.NavAgent)) continue;
+            session.stories.moved.append(session.stories.allocator, mover) catch {};
+        }
+    }
 }
 
 /// The agents and the ground they walk on as they were at `moment`

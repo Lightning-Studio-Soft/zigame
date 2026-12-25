@@ -141,7 +141,7 @@ above it retries, orders or acknowledges.
 ## Channels
 
 `channel.Channel` is one peer link. Every packet carries a 24-byte header — magic `ZGNT`,
-`protocol_version` (8 since 2026-12-22: predicted actions and their answers in the snapshot header, cues, and one stream for what appears and goes; 7 since 2026-12-09: a frame is its input map's own size, any number of actions, "Input frames"; 6 since 2026-12-09: an input frame carries 64 buttons, 24 bytes where it was 20,
+`protocol_version` (8 since 2026-12-22: predicted actions and their answers in the snapshot header, cues, one stream for what appears and goes, and a character's limbs, its bones turned by hand and its fall, told of by their rows, "Characters that fall"; 7 since 2026-12-09: a frame is its input map's own size, any number of actions, "Input frames"; 6 since 2026-12-09: an input frame carries 64 buttons, 24 bytes where it was 20,
 and the input message's button change may pass 32 bits; 5 since 2026-12-08: a `hello` may name no model and plays the host's, which
 the `welcome` names, `start` carries the digest interval, and another version is answered in
 its own, "Sessions" below; 4 since 2026-12-06: the `hello` names the joiner's sync model; 3 since
@@ -448,8 +448,8 @@ injectors do not count their presses down a second time: an injected `press` of 
 is still three real ticks long. A controller feels a rumble once, for as long as it was asked for.
 
 **The simulation goes back too**, in 3D and in 2D: bodies, contacts, joints, characters,
-vehicles, ropes, and the ground that stands in it, all of it to the bit
-(docs/PHYSICS.md → "Going back a few ticks"). Ground that can be dug is in it as well: a dig that a
+vehicles, ropes, characters that fall or lie or are rocked by a push, and the ground that stands in it,
+all of it to the bit (docs/PHYSICS.md → "Going back a few ticks"). Ground that can be dug is in it as well: a dig that a
 wrong guess made is filled again, the rocks on it are back, and what slept there sleeps, wherever
 each machine's camera looks. At the match's first tick every machine makes its
 simulation new, its bodies at rest where their `Transform`s say, whatever the game did before. A
@@ -547,10 +547,13 @@ decides the codec:
 | `bool`, a component's presence | nothing but the "changed" bit |
 | `string` | its bytes, when it changed |
 | a row table (`Variables`) | its count and every field of every row, as above |
+| the rows of a `Ragdoll`, a `LimbIk` or a `PosedBones` | how many there are, then those: one that isn't there costs nothing |
 
 An entity's state in its slots is a **record** of integers — what both ends compare bit for
 bit. A snapshot entry is the record as its difference from a **baseline**: one bit per slot
-(changed or not), then each changed slot's value. The baseline is the newest record that
+(changed or not; one for all of a `Ragdoll`, a `LimbIk` or a `PosedBones` in which nothing
+changed, and one for each row of it that stayed the same when something did), then each changed
+slot's value. The baseline is the newest record that
 client **acknowledged** (the host keeps every snapshot until then; a client acknowledges a
 snapshot only when it read all of it), or the layout's default record for a first send. It is
 good however old it is, until the client was sent thirty newer ones of that entity: a client
@@ -570,11 +573,17 @@ keeps the last 32.
   differs from that client's baselines by the **priority accumulator** — the entity's
   `priority` over `1 + distance / 10 m` from that client's player, added up for every
   snapshot the entity waits — until `snapshot_budget` bytes (1,000) are spent. What does not
-  fit waits, and its accumulator grows.
+  fit waits, and its accumulator grows. The client's own player may take the whole message
+  (1,168).
 - **What no snapshot could carry goes in parts** (`state_sync_part.zig`: 64 quests that all change
-  in one step, a full table of variables): as many whole rows as there is room for, the same
-  ones until the client has them, then those behind. A client keeps what it has of the rest
-  until it comes, one round trip later for each part.
+  in one step, a full table of variables, a character heard of for the first time that lies and
+  has every finger bent by hand): as many whole rows as there is room for, the same ones until
+  the client has them, then those behind. A client keeps what it has of the rest until it comes,
+  one round trip later for each part. Where the thing is goes in every part. A **fall** goes whole
+  or not at all, before the rest: never a body with half of its bones. When it alone is longer
+  than the budget, it may take the whole message once it is the first in turn.
+- An entity whose `fields` can't be sent (a name that isn't there, more than 2,048 slots) is left
+  out, and the log says so once, with the reason.
 - What appears and what goes is told beside the snapshots, out of the same budget: "What
   appears and what goes" below.
 
@@ -713,7 +722,8 @@ not for others.
   has their `PlayerSlot`, the one the engine walks or steers (a `CharacterBody`, a `PlayerController`, a
   `Vehicle`, a `Fighter`), else the oldest. A chest or a turret of theirs in another room opens that room
   to nobody.
-- **Sight is asked by the host**, with rays from the player's eyes to a thing's middle, top and sides, ten
+- **Sight is asked by the host**, with rays from the player's eyes to a thing's middle, top and sides (of a
+  character that lies, to the box round its limbs), ten
   times a second. A wall is a solid body no force moves with something opaque to see on it: a shut
   door hides, glass and an invisible fence do not. It looks **ahead by the player's own ping**, the way they run
   and a step to each side, so what is round the corner is there when they are. A team mate, and
@@ -827,6 +837,19 @@ rest of the world as it is now. The nearest hit wins.
 The attacker's own entities are never rewound (it is where it is now); pass `ignore =
 self.id` as with any ray. A mesh, convex or plane collider is not a player shape.
 
+**A character with a `Ragdoll` is met bone by bone, as that player saw it** (`past_figures.zig`):
+the ray answers `bone`, `region` and `part` as it does in the present (docs/PHYSICS.md → "A
+character that falls"), of the pose it was drawn in then. Beside the capsules the host keeps what each such
+character played in each tick (its clips and how far in, the bones turned by hand, the limbs that
+reach, the body it lay in: 1.4 KB, and 4 KB for one that lies), and makes a pose of it only when a ray comes near.
+A push at the point such a hit gives lands on that bone where it is now. `past_figures_tests.zig`
+walks a character past a client that fires when the left shin it draws is in its sights, at 150 ms,
+10 ms jitter and 2 % loss: all 13 shots hit that leg, where not one would have hit it at the place it
+has reached by then, and each part is posed within 4 mm of where the client drew it. A player that far
+off looks 31 ticks back, 517 ms. A host goes back 500 by default, 700 with fair hits: raise
+`rewind_max_ms` for such players without them, or a shot at a swinging shin misses it by the tick that
+is out of reach.
+
 ### Fair hits
 
 Lag compensation answers a script's ray at a player. With `fair_hits` on, the host judges **every
@@ -847,10 +870,16 @@ blow of a player where that player saw the others** (Settings → Network has it
 | a loose crate: a dynamic body no player drives | there or where it is, since near its player a client moves it in the present |
 | the rest: the player's own body, walls, what is not sent, a mesh or convex collider asked by a query | where it is |
 
+**A character with a `Ragdoll` is met by its bones, an enemy's as a player's.** A ray, a flying ball
+and a `Projectile` go to the parts it was drawn with at that moment, between its arm and its side too;
+a sphere or a box that asks who is somewhere, and a `Hitbox`, meet the capsule of one that stands. One
+that lay has no capsule: all of them meet its limbs, where they lay. Nobody's bones hide somebody else
+(`judge_bones_tests.zig`).
+
 **Cover.** Looking back is fair to whoever shoots and would be unfair to the one who ran behind a wall
 in time. So a player who is hit only where they *were* is spared once no part of them could be
 reached for `cover_ms` (200): not from where the blow came from, nor from the body of whoever struck. A
-door counts where it was at each moment. A hit where they stand now always counts, wall or not: that
+door counts where it was at each moment, and one that lay is reached at the pelvis. A hit where they stand now always counts, wall or not: that
 is the game's own rule. Only players are spared, not the game's enemies. With `cover_ms` at
 `rewind_max_ms` whoever shoots is always right; at 0 a wall saves at once.
 
@@ -905,6 +934,7 @@ player}`; it returns `false` and a reason to refuse, and anything else is yes.
 
 **A refusal puts everything back**: components and their fields, names and parents, what was
 spawned and what was destroyed, as it was before the action, bodies' motion and what pushed them,
+how a character stands or lies and what rocked it (docs/PHYSICS.md → "A character that falls"),
 gravity, the time scale, the mixer's levels, game variables, the script's `self`, its globals and
 the locals its functions share, timers, listeners, events not yet delivered, and the sounds it
 began. The reaction rows that answer what it said — `zigame.emit`, a variable it wrote — run in the
@@ -919,11 +949,12 @@ another thing, and is left alone.
 
 What stays: a save, a message and a change of scene that the handler itself asks for; a planet that was
 dug, a crowd's agents, a screen that was opened and a sound that was stopped, which no journal is
-kept of; some of what the script itself holds when that is over 4,096 values (the log says so) or its
-memory is full; and what scripts did after it: one that listened (`zigame.on`) for an event of the action hears
-of it in the tick after, and the script of a thing it made runs from then on. A burst of particles or a
-shake of the camera goes its way too: it is for the eye. Ask for all of these when `action_confirmed`
-comes (`action_refused` brings the `reason`; both carry `name`, `number`, `slot`, `target` and `player`).
+kept of; when the host refuses it later, a push on a character it doesn't send (`Ragdoll` not in a
+`Replicated`'s fields); some of what the script itself holds when that is over 4,096 values (the log
+says so) or its memory is full; and what scripts did after it: one that listened (`zigame.on`) for an
+event of the action hears of it in the tick after, and the script of a thing it made runs from then
+on. A burst of particles or a shake of the camera goes its way too: it is for the eye. Ask for all of
+these when `action_confirmed` comes (`action_refused` brings the `reason`; both carry `name`, `number`, `slot`, `target` and `player`).
 
 A script that holds much pays for it with each of its actions, for what it holds is written down first:
 4 µs on the client that asks when that is 30 values, 0.1 ms for 1,000 and 0.2 ms for 4,000, and half of
@@ -1089,6 +1120,81 @@ after their moment on average (`client_cues_tests.zig`). Sparks that are a cue c
 in the host's world and its digest for as long as they are seen.
 `net_simulate` and `net_status` count them: played by the host, shown by the clients, matched (a
 client had played it already), late, dropped.
+
+### Characters that fall
+
+A skinned character with a `Ragdoll` (docs/PHYSICS.md → "A character that falls") falls, lies and
+gets up on every machine. The body that carries it is `Replicated` as any player's; the entity
+with the model gets one of its own:
+
+```json
+"Replicated": { "fields": "Animator, Ragdoll", "velocity": false }
+```
+
+`zigame check` says when it is missing or names single fields: without it, or with less than the
+whole `Ragdoll`, a character stands on one machine and lies on the other. One whose hands reach or
+whose bones are turned by hand sends that too: `"Animator, LimbIk, PosedBones, Ragdoll"`. Hands that
+hold on and fingers that are bent cost a bit a snapshot each while they stay as they are.
+
+**The host decides** who falls, which way and where it lies. On a client `zigame.ragdoll.fall`,
+`.push` and `.get_up` do nothing for a character the host sends and return false, and nothing
+that machine simulates moves it. (A character that isn't sent falls by what happens on that
+machine, as offline.) Shoot and shove in the host's scripts, with `as_seen_by` for a shot.
+
+**What is sent, and what each machine fills in.** While it falls the host sends where the pelvis is
+and how the few joints bend that carry most of the body (six, `Ragdoll.joints`). A client moves
+those parts where it is told; the arms, shins and tail that hang from them are bodies of its own,
+on the same joints and over the same ground. Once it lies still the host sends every joint, so
+it ends as it lies there, and from then on nothing: a body that lies costs one bit a snapshot,
+and none while its `Animator` stands still too. One that is thrown, by a car or a blast, is told with
+every joint as long as it goes faster than 7 m/s: each limb flies its own way then.
+
+**It doesn't jump.** What a client draws when it first hears of a fall is not quite what the host
+had: its clips are some milliseconds off, and a player's own character is ahead of what it hears.
+- That difference is added to what it is told, and fades: over 0.3 s, over 0.5 s for the player's own,
+  which goes on as it went until its body begins to fall.
+- A lost snapshot is caught up with over 0.2 s. After four ticks without a word the body falls on by
+  itself, and is taken back over 0.4 s when it is heard of again.
+- It gets up from the pose it is seen lying in, by the host's clock. A player's own character goes
+  through that up to twice as fast and stands when the host's does, because from then on it moves by
+  what its player presses. From its fall until it stands nothing of it is predicted or corrected.
+- Where its limbs lay a little otherwise, its way up may be a longer one. It is not cut off when the
+  host's is over: what is left of it goes by within a quarter of a second.
+- Put elsewhere by the host (a respawn, a portal), it is there at once, all of it, as it falls, lies or
+  gets up. The host says so itself: `Ragdoll.puts` counts how often the game moved a body by more than
+  25 cm in one step, and goes with every word of it, so a lost one loses nothing. However hard one is
+  hit, its flight is not taken for a respawn (`ragdoll_respawn_tests.zig`, `ragdoll_hit_tests.zig`).
+
+**Once the match is over** each machine goes on by itself from what it shows: who is in the air
+lands, lies as long as `get_up_after` says and gets up, and `fall`, `push` and `get_up` do something
+again.
+
+**Events.** `ragdoll_fell`, `ragdoll_hit`, `ragdoll_settled` and `ragdoll_up` reach the scripts that
+run on a machine (on a client its own player's) once each, when that machine shows it. One who joins
+late finds a character lying where it lies or on its way up, and hears no `ragdoll_fell`.
+
+**A push that knocks nobody over** is sent as how hard and on which part, and each machine swings it.
+A `loose` limb hangs on each machine by itself: where it hangs is not the same to the centimetre.
+Standing by strength (`ActiveRagdoll`) is the host's: a client shows the clips, and rocks them.
+
+**Measured** (`ragdoll_sync_tests.zig`: three machines at 150 ms, 20 ms jitter and 5 % loss, two
+players shot off the ledges they stand on, the climber with sixteen parts): both lie within 4 mm of
+where the host has them, on every machine, and one who joins while they fall, lie or get up sees the
+same. Their own player stands within 4 ticks of the host's. No joint goes farther than 0.20 m in a tick,
+there as on the host (as it lands). `ragdoll_gate_tests.zig` does it with a person, a fox and a
+two-legged animal with a tail of twelve bones: each shot in the shoulder or the foreleg, knocked off its
+ledge, lying within 5 mm of the host's below and up again. No joint of theirs goes more than 2 cm farther
+in a tick than in the two ticks before and after it, on either machine.
+
+| while it | bytes a second to each client, beside its `Animator` |
+| --- | --- |
+| stands | 4 |
+| falls | about 1,560 |
+| lies | 0 |
+| gets up | about 280 |
+
+One whole fall, from the shot until it stands, is 4.2 kB a client. Two hands that hold on and ten
+bones turned by hand add 7 bytes a second while the character stands, and none while it lies.
 
 ### "Bit-identical", precisely
 

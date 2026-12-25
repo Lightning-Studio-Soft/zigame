@@ -28,6 +28,20 @@ pub const ragdoll = @import("ragdoll.zig");
 pub const kit = @import("kit.zig");
 pub const active_ragdoll = @import("active_ragdoll.zig");
 pub const ragdoll_pose = @import("ragdoll_pose.zig");
+/// The body of a skinned character (docs/PHYSICS.md -> "A body from a
+/// skeleton"): the file, that file on its model, and what fits one to any
+/// skeleton.
+pub const skeleton_body = @import("skeleton_body.zig");
+pub const body_plan = @import("body_plan.zig");
+pub const body_fit = @import("body_fit.zig");
+pub const body_words = @import("body_words.zig");
+/// The bodies a session's characters fall with, and how one that lies gets up.
+pub const body_cache = @import("body_cache.zig");
+pub const getting_up = @import("getting_up.zig");
+/// How a push rocks one that stays on its feet.
+pub const ragdoll_rocking = @import("ragdoll_rocking.zig");
+/// What a script and the agent do to one.
+pub const ragdoll_control = @import("ragdoll_control.zig");
 pub const state = @import("state.zig");
 
 /// The simulation the engine talks to, over whichever backend the project picked.
@@ -67,6 +81,7 @@ pub const WallInfo = types.WallInfo;
 /// How a body or a character moves at one moment.
 pub const Motion = types.Motion;
 pub const Push = types.Push;
+pub const HeldCharacter = types.HeldCharacter;
 /// The most memory a world that can go back may have.
 pub const rewind_capacity = world.rewind_capacity;
 /// The project's collision layers and the pairs that ignore each other.
@@ -107,6 +122,20 @@ test {
     _ = @import("state.zig");
     _ = @import("active_ragdoll.zig");
     _ = @import("ragdoll_pose.zig");
+    _ = @import("skeleton_body.zig");
+    _ = @import("body_plan.zig");
+    _ = @import("body_fit.zig");
+    _ = @import("body_words.zig");
+    _ = @import("body_cache.zig");
+    _ = @import("getting_up.zig");
+    _ = @import("jolt_skeletons.zig");
+    _ = @import("ragdoll_rocking.zig");
+    _ = @import("jolt_rocking.zig");
+    _ = @import("jolt_loose.zig");
+    _ = @import("jolt_standing.zig");
+    _ = @import("jolt_told.zig");
+    _ = @import("ragdoll_control.zig");
+    _ = @import("jolt_part_queries.zig");
     _ = @import("kit.zig");
     _ = @import("gate26a_tests.zig");
     _ = @import("limits_tests.zig");

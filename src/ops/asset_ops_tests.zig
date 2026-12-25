@@ -585,6 +585,22 @@ test "remove_asset refuses a used file and takes the sidecar with it when forced
     try std.testing.expectError(error.NotFound, fixture.ops().removeAsset(.{ .path = "assets/textures/nothing.png" }));
 }
 
+test "asset rm takes a character's body, poses and borrowed clips with its model, but not a body another falls with" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    const own = [_][]const u8{ "assets/hero.glb.body.json", "assets/hero.glb.poses.json", "assets/hero.glb.clips.json" };
+    for ([_]bool{ false, true }) |shared| {
+        try project.writeFile("assets/hero.glb", "glTF");
+        for (own) |file| try project.writeFile(file, "{}");
+        if (shared) _ = try fixture.ops().spawn(.{ .name = "Twin", .components_json = "{\"Ragdoll\":{\"body\":\"assets/hero.glb.body.json\"}}" });
+        try fixture.ops().removeAsset(.{ .path = "assets/hero.glb" });
+        try expect(!project.exists("assets/hero.glb"));
+        try expectEqual(shared, project.exists(own[0]));
+        for (own[1..]) |file| try expect(!project.exists(file));
+    }
+}
+
 test "list_assets names a material file as a material, and an unknown file as other" {
     var fixture = try Fixture.init("sandbox3d");
     defer fixture.deinit();

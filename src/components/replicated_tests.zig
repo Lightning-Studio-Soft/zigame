@@ -102,3 +102,16 @@ fn indexOf(name: []const u8) ?usize {
     }
     return null;
 }
+
+test "a Replicated says how much of a component it sends" {
+    var replicated = components.Replicated{};
+    try expectEqual(.all, replicated.howMuchOf("Transform"));
+    try expectEqual(.nothing, replicated.howMuchOf("Ragdoll"));
+    replicated.setFields("Animator, Ragdoll.state , RopeEnd");
+    try expectEqual(.all, replicated.howMuchOf("Animator"));
+    try expectEqual(.some, replicated.howMuchOf("Ragdoll"));
+    try expectEqual(.nothing, replicated.howMuchOf("Rope"));
+    try expectEqual(.nothing, replicated.howMuchOf("Transform"));
+    replicated.setFields("Ragdoll.state,Ragdoll");
+    try expectEqual(.all, replicated.howMuchOf("Ragdoll"));
+}

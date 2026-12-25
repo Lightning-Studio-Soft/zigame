@@ -16,8 +16,9 @@
 //! **A chain** is the end bone and the `bends` bones above it. Two bends (an
 //! arm, a leg) are solved exactly (`foot_ik.solveTwoBone`: the law of
 //! cosines, the clip's own bend plane, then a swivel toward `pole` when one is
-//! given); any other count by cyclic coordinate descent, a fixed number of
-//! passes, each joint held within `bend` of the clip. A goal out of reach
+//! given); any other count up to six by cyclic coordinate descent, a fixed
+//! number of passes, each joint held within `bend` of the clip; a longer one,
+//! and one with `limits`, in one curve (`limb_chain.zig`). A goal out of reach
 //! leaves the chain straight toward it: no bone is ever stretched.
 //!
 //! **The end bone** turns, by at most `turn`, so the way its palm or sole faced
@@ -35,6 +36,8 @@ const pose_mod = @import("pose.zig");
 const sampling = @import("animator.zig");
 const foot_ik = @import("foot_ik.zig");
 const look_at = @import("look_at.zig");
+const limb_chain = @import("limb_chain.zig");
+const mirrored = @import("mirrored.zig");
 
 const Allocator = std.mem.Allocator;
 const Vec = math.Vec;
@@ -45,7 +48,10 @@ const Pose = pose_mod.Pose;
 /// Most limbs one character bends (two arms, two legs and room to spare).
 pub const max_limbs = 8;
 /// Most bones one chain bends above its end.
-pub const max_bends = 6;
+pub const max_bends = limb_chain.max_bends;
+/// Up to here a chain without `limits` is solved by `descend`, as it always
+/// was; past it, and with them, by `limb_chain.zig`.
+const short_bends = 6;
 /// Most fingers one hand closes.
 pub const max_fingers = 5;
 /// Most joints one finger has, its root first.
@@ -91,6 +97,9 @@ pub const Limb = extern struct {
     fingers: [max_fingers]u32 = @splat(no_node),
     /// How far each joint of each finger closes, radians.
     curls: [max_fingers]f32 = @splat(0),
+    /// 1: a chain longer than two keeps each bone within its joint in the
+    /// model's body (`limb_chain.Ranges`).
+    limits: u32 = 0,
 
     /// The goal as a vector.
     pub fn goalOf(self: *const Limb) Vec {
@@ -100,6 +109,11 @@ pub const Limb = extern struct {
     /// Whether the end bone turns to a surface.
     pub fn turnsToSurface(self: *const Limb) bool {
         return math.length3(vec(self.normal))[0] > 0.5;
+    }
+
+    /// Whether it bends as a long chain does (`limb_chain.zig`).
+    pub fn isLong(self: *const Limb) bool {
+        return self.bends > short_bends or (self.limits != 0 and self.bends > 2);
     }
 };
 
@@ -113,6 +127,9 @@ pub const Solve = extern struct {
     /// How far it moves, model space.
     offset: [4]f32 = .{ 0, 0, 0, 0 },
     look: look_at.Look = .{},
+    /// Which joints its limbs keep within (`limb_chain.Ranges.digest`), 0 for
+    /// none: what tells two solves of two bodies apart.
+    ranges: u32 = 0,
 
     /// The limbs in use.
     pub fn list(self: *const Solve) []const Limb {
@@ -140,8 +157,8 @@ pub const Solve = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Limb) == 4 * 2 + 16 * 5 + 4 * 5 + 4 * max_fingers * 2);
-    std.debug.assert(@sizeOf(Solve) == @sizeOf(Limb) * max_limbs + 8 + 16 + @sizeOf(look_at.Look));
+    std.debug.assert(@sizeOf(Limb) == 4 * 3 + 16 * 5 + 4 * 5 + 4 * max_fingers * 2);
+    std.debug.assert(@sizeOf(Solve) == @sizeOf(Limb) * max_limbs + 12 + 16 + @sizeOf(look_at.Look));
 }
 
 // ─── Small vector and turn helpers (shared with `look_at.zig` and the tick) ──
@@ -192,9 +209,11 @@ pub fn conjugate(quat: Quat) Quat {
 }
 
 /// The rotation part of a world matrix (rows normalised, so a scaled parent
-/// does not skew it).
+/// does not skew it). One that mirrors turns as it says after a mirror across
+/// its own x (`mirrored.zig`).
 pub fn rotationOf(matrix: Mat) Quat {
     var rows = matrix;
+    if (mirrored.isMirror(matrix)) rows[0] = -rows[0];
     for (0..3) |row| {
         const length = math.length3(rows[row])[0];
         if (length > 1e-9) rows[row] = rows[row] * math.splat3(1 / length);
@@ -215,9 +234,31 @@ pub fn parentRotation(model: *const gltf.Model, world: []const Mat, node: u32) Q
 }
 
 /// A model-space turn `delta` about a joint, into the joint's local rotation
-/// (its parent's world rotation is `parent_rotation`).
+/// (its parent's world rotation is `parent_rotation`, and mirrors nothing).
 pub fn applyWorldDelta(local: Quat, parent_rotation: Quat, delta: Quat) Quat {
     return zm.normalize4(zm.qmul(zm.qmul(zm.qmul(local, parent_rotation), delta), conjugate(parent_rotation)));
+}
+
+/// How the own rotation of `node`, of this `scale`, reads in a pose whose world
+/// matrices are `world`.
+pub fn sideOf(model: *const gltf.Model, world: []const Mat, node: u32, scale: Vec) mirrored.Side {
+    const parent = model.nodes[node].parent orelse return .of(false, scale);
+    return .of(mirrored.isMirror(world[parent]), scale);
+}
+
+/// Turn `node` of `pose`, whose world matrices are `world`, by `delta` in the
+/// model's space.
+pub fn turnBy(model: *const gltf.Model, pose: *Pose, world: []const Mat, node: u32, delta: Quat) void {
+    pose.takeApart(node);
+    const side = sideOf(model, world, node, pose.scales[node]);
+    pose.rotations[node] = side.write(applyWorldDelta(side.read(pose.rotations[node]), parentRotation(model, world, node), delta));
+}
+
+/// Turn it until it stands as `turn` in the model's space.
+pub fn turnTo(model: *const gltf.Model, pose: *Pose, world: []const Mat, node: u32, turn: Quat) void {
+    pose.takeApart(node);
+    const side = sideOf(model, world, node, pose.scales[node]);
+    pose.rotations[node] = side.write(zm.normalize4(zm.qmul(turn, conjugate(parentRotation(model, world, node)))));
 }
 
 /// `from` toward `to` by `weight`, along the short arc.
@@ -226,6 +267,23 @@ pub fn slerpShort(from: Quat, to: Quat, weight: f32) Quat {
     if (!(weight > 0)) return from;
     const near = if (zm.dot4(from, to)[0] < 0) -to else to;
     return zm.normalize4(zm.slerp(from, near, weight));
+}
+
+/// From one turn of a joint to another by the side it `rest`s on: no joint goes
+/// half a turn from how it rests, so between two turns that are farther apart
+/// than that it goes back the way it came. The way stays the same while either
+/// end moves, where the shorter one would change sides.
+pub fn slerpByRest(rest: Quat, from: Quat, to: Quat, weight: f32) Quat {
+    const start = if (zm.dot4(rest, from)[0] < 0) -from else from;
+    const end = if (zm.dot4(rest, to)[0] < 0) -to else to;
+    if (!(weight < 1)) return end;
+    if (!(weight > 0)) return start;
+    // Two that are each half a turn off, on opposite sides: over the rest.
+    if (zm.dot4(start, end)[0] < -0.999) {
+        const between = if (weight < 0.5) zm.slerp(start, rest, weight * 2) else zm.slerp(rest, end, weight * 2 - 1);
+        return zm.normalize4(between);
+    }
+    return zm.normalize4(zm.slerp(start, end, weight));
 }
 
 /// One local matrix: `T·R·S`, as `Pose.locals` composes it.
@@ -291,11 +349,16 @@ pub fn nodeNamed(model: *const gltf.Model, name: []const u8) ?u32 {
 /// Bend `pose` (the clip's, with its layers) by `solve`: the body first, then
 /// each limb in order, then the look. Scratch comes from `allocator`.
 pub fn apply(allocator: Allocator, model: *const gltf.Model, pose: *Pose, solve: *const Solve) !void {
+    return applyWithin(allocator, model, pose, solve, null);
+}
+
+/// The same, a limb with `limits` kept within `ranges`.
+pub fn applyWithin(allocator: Allocator, model: *const gltf.Model, pose: *Pose, solve: *const Solve, ranges: ?*const limb_chain.Ranges) !void {
     if (!solve.any()) return;
     const rest = try restWorld(allocator, model);
     defer allocator.free(rest);
     try moveBody(allocator, model, pose, solve);
-    for (solve.list()) |*limb| try reach(allocator, model, pose, rest, limb);
+    for (solve.list()) |*limb| try reach(allocator, model, pose, rest, limb, ranges);
     try look_at.apply(allocator, model, pose, rest, &solve.look);
 }
 
@@ -305,6 +368,7 @@ fn moveBody(allocator: Allocator, model: *const gltf.Model, pose: *Pose, solve: 
     if (body >= model.nodes.len) return;
     const offset = vec(solve.offset);
     if (!(math.length3(offset)[0] > 0)) return;
+    pose.takeApart(body);
     const parent = model.nodes[body].parent orelse {
         pose.translations[body] += offset;
         return;
@@ -313,17 +377,23 @@ fn moveBody(allocator: Allocator, model: *const gltf.Model, pose: *Pose, solve: 
     defer allocator.free(world);
     const scale = math.length3(world[parent][0])[0];
     if (!(scale > 1e-9)) return;
-    pose.translations[body] += math.rotate(conjugate(rotationOf(world[parent])), offset) * math.splat3(1 / scale);
+    const along = math.rotate(conjugate(rotationOf(world[parent])), offset) * math.splat3(1 / scale);
+    pose.translations[body] += if (mirrored.isMirror(world[parent])) along * math.vec3(-1, 1, 1) else along;
 }
 
 /// One limb toward its goal, by its weight.
-fn reach(allocator: Allocator, model: *const gltf.Model, pose: *Pose, rest: []const Mat, limb: *const Limb) !void {
+fn reach(allocator: Allocator, model: *const gltf.Model, pose: *Pose, rest: []const Mat, limb: *const Limb, ranges: ?*const limb_chain.Ranges) !void {
     if (!(limb.weight > 0)) return;
     var buffer: [max_bends + 1]u32 = undefined;
     const joints = chainOf(model, limb.end, limb.bends, &buffer) orelse return;
     const weight = @min(limb.weight, 1);
     var before: [max_bends + 1]Quat = undefined;
     for (joints, 0..) |joint, index| before[index] = pose.rotations[joint];
+    if (limb.isLong()) {
+        try bendLong(allocator, model, pose, rest, limb, joints, before[0..joints.len], ranges);
+        for (limb.fingers, limb.curls) |finger, curl| curlFinger(model, pose, rest, finger, vec(limb.sole), curl * weight);
+        return;
+    }
 
     const end = limb.end;
     const target = blk: {
@@ -344,10 +414,34 @@ fn reach(allocator: Allocator, model: *const gltf.Model, pose: *Pose, rest: []co
     {
         const world = try worldOf(allocator, model, pose);
         defer allocator.free(world);
-        pose.rotations[end] = zm.normalize4(zm.qmul(end_final, conjugate(parentRotation(model, world, end))));
+        turnTo(model, pose, world, end, end_final);
     }
     for (joints, 0..) |joint, index| pose.rotations[joint] = slerpShort(before[index], pose.rotations[joint], weight);
     for (limb.fingers, limb.curls) |finger, curl| curlFinger(model, pose, rest, finger, vec(limb.sole), curl * weight);
+}
+
+/// A long chain toward its goal, by its weight. Its end goes with the bone
+/// above it (a tail's tip, a tentacle's), unless it turns to a surface.
+fn bendLong(allocator: Allocator, model: *const gltf.Model, pose: *Pose, rest: []const Mat, limb: *const Limb, joints: []const u32, before: []const Quat, ranges: ?*const limb_chain.Ranges) !void {
+    const world = try worldOf(allocator, model, pose);
+    defer allocator.free(world);
+    const target = endTarget(world, rest, limb);
+    const turns = limb.turnsToSurface();
+    const tip = if (turns) math.vec3_zero else vec(limb.goal) - target.origin;
+    var sides: [max_bends + 1]mirrored.Side = undefined;
+    var clips: [max_bends + 1]Quat = undefined;
+    for (joints, before, sides[0..joints.len], clips[0..joints.len]) |joint, own, *side, *clip| {
+        pose.takeApart(joint);
+        side.* = sideOf(model, world, joint, pose.scales[joint]);
+        clip.* = side.read(own);
+    }
+    var chain = limb_chain.Chain.init(world, rest, joints, clips[0..joints.len], .{ .now = parentRotation(model, world, joints[0]), .rest = parentRotation(model, rest, joints[0]) }, tip, limb.bend, if (limb.limits != 0) ranges else null);
+    chain.reach(if (turns) target.origin else vec(limb.goal));
+    const weight = @min(limb.weight, 1);
+    for (joints[0..chain.count], 0..) |joint, index| pose.rotations[joint] = slerpShort(before[index], sides[index].write(chain.locals[index]), weight);
+    if (!turns) return;
+    const own = zm.normalize4(zm.qmul(target.turn, conjugate(chain.turns[chain.count - 1])));
+    pose.rotations[limb.end] = slerpShort(before[chain.count], sides[chain.count].write(own), weight);
 }
 
 /// Where a limb's end bone goes: its world turn once solved (the clip's,
@@ -405,8 +499,8 @@ fn twoBone(allocator: Allocator, model: *const gltf.Model, pose: *Pose, joints: 
         const solution = foot_ik.solveTwoBone(root, middle, tip, goal, if (has_pole) pole else math.vec3(0, 0, 1));
         // The middle joint's turn was measured before the root moves, so it
         // goes in first; the root's then carries it.
-        pose.rotations[joints[1]] = applyWorldDelta(pose.rotations[joints[1]], rotationOf(world[joints[0]]), solution.knee);
-        pose.rotations[joints[0]] = applyWorldDelta(pose.rotations[joints[0]], parentRotation(model, world, joints[0]), solution.hip);
+        turnBy(model, pose, world, joints[1], solution.knee);
+        turnBy(model, pose, world, joints[0], solution.hip);
     }
     if (!has_pole) return;
     const world = try worldOf(allocator, model, pose);
@@ -421,7 +515,7 @@ fn twoBone(allocator: Allocator, model: *const gltf.Model, pose: *Pose, joints: 
     const angle = angleBetween(side, wanted);
     const sign: f32 = if (math.dot3(math.cross3(side, wanted), axis)[0] < 0) -1 else 1;
     const swivel = math.quatFromNormAxisAngle(axis * math.splat3(sign), angle);
-    pose.rotations[joints[0]] = applyWorldDelta(pose.rotations[joints[0]], parentRotation(model, world, joints[0]), swivel);
+    turnBy(model, pose, world, joints[0], swivel);
 }
 
 /// `value` without its part along the unit `axis`.
@@ -443,7 +537,7 @@ fn descend(allocator: Allocator, model: *const gltf.Model, pose: *Pose, joints: 
             defer allocator.free(world);
             const pivot = positionOf(world[joint]);
             const turn = arc(positionOf(world[end]) - pivot, goal - pivot, std.math.pi);
-            pose.rotations[joint] = applyWorldDelta(pose.rotations[joint], parentRotation(model, world, joint), turn);
+            turnBy(model, pose, world, joint, turn);
         }
     }
     for (joints[0 .. joints.len - 1], before[0 .. joints.len - 1]) |joint, clip| {
@@ -466,6 +560,13 @@ fn curlAxis(model: *const gltf.Model, rest: []const Mat, joints: []const u32, in
     return normalized(math.rotate(conjugate(rotationOf(rest[joint])), axis));
 }
 
+/// Finger joint `joint`, of this `scale` and turned `own`, closed `angle`
+/// radians more about `axis` of its frame.
+fn closed(model: *const gltf.Model, rest: []const Mat, joint: u32, scale: Vec, own: Quat, axis: Vec, angle: f32) Quat {
+    const side = sideOf(model, rest, joint, scale);
+    return side.write(zm.normalize4(zm.qmul(math.quatFromNormAxisAngle(axis, angle), side.read(own))));
+}
+
 /// Every joint of finger `root` closed `angle` radians more toward the palm.
 pub fn curlFinger(model: *const gltf.Model, pose: *Pose, rest: []const Mat, root: u32, sole: Vec, angle: f32) void {
     if (angle == 0 or root >= model.nodes.len) return;
@@ -473,7 +574,8 @@ pub fn curlFinger(model: *const gltf.Model, pose: *Pose, rest: []const Mat, root
     const joints = fingerJoints(model, root, &buffer);
     for (joints, 0..) |joint, index| {
         const axis = curlAxis(model, rest, joints, index, sole) orelse continue;
-        pose.rotations[joint] = zm.normalize4(zm.qmul(math.quatFromNormAxisAngle(axis, angle), pose.rotations[joint]));
+        pose.takeApart(joint);
+        pose.rotations[joint] = closed(model, rest, joint, pose.scales[joint], pose.rotations[joint], axis, angle);
     }
 }
 
@@ -488,7 +590,7 @@ pub fn fingerPoints(model: *const gltf.Model, pose: *const Pose, world: []const 
     var parent: Mat = if (model.nodes[root].parent) |hand| world[hand] else math.identity();
     for (joints, 0..) |joint, index| {
         var rotation = pose.rotations[joint];
-        if (curlAxis(model, rest, joints, index, sole)) |axis| rotation = zm.normalize4(zm.qmul(math.quatFromNormAxisAngle(axis, angle), rotation));
+        if (curlAxis(model, rest, joints, index, sole)) |axis| rotation = closed(model, rest, joint, pose.scales[joint], rotation, axis, angle);
         parent = math.mul(localMatrix(pose.translations[joint], rotation, pose.scales[joint]), parent);
         out[index] = positionOf(parent);
     }
@@ -541,7 +643,7 @@ pub const chain_points = max_bends + 3;
 /// the pad lies below the end joint at rest: a foot's instep over its toes),
 /// in the model's space, in `out`. Null when the chain is not in the model.
 /// What `limb_ik_clear.zig` casts along.
-pub fn chainPoints(allocator: Allocator, model: *const gltf.Model, pose: *const Pose, rest: []const Mat, body: u32, offset: Vec, limb: *const Limb, weight: f32, out: *[chain_points]Vec) !?[]const Vec {
+pub fn chainPoints(allocator: Allocator, model: *const gltf.Model, pose: *const Pose, rest: []const Mat, body: u32, offset: Vec, limb: *const Limb, weight: f32, ranges: ?*const limb_chain.Ranges, out: *[chain_points]Vec) !?[]const Vec {
     var buffer: [max_bends + 1]u32 = undefined;
     const joints = chainOf(model, limb.end, limb.bends, &buffer) orelse return null;
     var bent = try pose.clone(allocator);
@@ -551,7 +653,7 @@ pub fn chainPoints(allocator: Allocator, model: *const gltf.Model, pose: *const 
     solve.limbs[0].weight = weight;
     solve.limbs[0].fingers = @splat(no_node);
     try moveBody(allocator, model, &bent, &solve);
-    try reach(allocator, model, &bent, rest, &solve.limbs[0]);
+    try reach(allocator, model, &bent, rest, &solve.limbs[0], ranges);
     const world = try worldOf(allocator, model, &bent);
     defer allocator.free(world);
     for (joints, 0..) |joint, index| out[index] = positionOf(world[joint]);

@@ -1,0 +1,1 @@
+{"assets/hero.glb": {"bones": {"hand_l": "RightFoot", "foot_l": "LeftHand", "pelvis": "Head"}, "turns": {"calf_l": [0, 180, 90]}, "stride": [1, 2]}}

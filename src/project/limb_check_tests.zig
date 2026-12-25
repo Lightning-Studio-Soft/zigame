@@ -61,7 +61,7 @@ test "limb check: four limbs with fingers, a body and a look raise nothing" {
     const diagnostics = try checkLimbs(
         \\"limbs": [{"name": "LeftHand", "bone": "LeftHand", "fingers": "LeftIndex1, LeftMiddle1, LeftRing1, LeftPinky1, LeftThumb1"},
         \\          {"name": "RightHand", "bone": "RightHand"}, {"name": "LeftFoot", "bone": "LeftFoot"},
-        \\          {"name": "Head", "bone": "Head", "bends": 3}],
+        \\          {"name": "Head", "bone": "Head", "bends": 3, "limits": true}],
         \\"body": "Hips", "look_bones": "Neck 30, Head 50, LeftEye 25, RightEye 25", "look_weight": 1
     , "assets/climber.glb");
     defer validate.freeDiagnostics(allocator, diagnostics);
@@ -108,6 +108,14 @@ test "limb check: an unknown finger, body or look bone is a warning that names t
         \\"look_weight": 1
     , .warn,
         \\"Climber" (id 1): LimbIk looks at something with no look_bones to turn ("Neck 30, Head 50, LeftEye 25, RightEye 25")
+    );
+}
+
+test "limb check: joint limits are of a chain longer than an arm" {
+    try expectOnly(
+        \\"limbs": [{"name": "LeftHand", "bone": "LeftHand", "limits": true}]
+    , .warn,
+        \\"Climber" (id 1): limb "LeftHand" bends 2 bones, which `limits` does nothing for: an elbow or a knee is a hinge by itself, and `limits` is for a chain of 3 or more
     );
 }
 

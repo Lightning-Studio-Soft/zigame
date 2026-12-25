@@ -35,6 +35,8 @@ pub fn renderAsset(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .width = try optionalU32(args, "width", 512),
         .height = try optionalU32(args, "height", 512),
         .out_dir = (try args.optionalString("out_dir")) orelse "",
+        .body = (try args.optionalBool("body")) orelse false,
+        .clip = (try args.optionalString("clip")) orelse "",
     }) catch |err| return writeOpsError(out, err);
     defer result.deinit();
     var document: std.Io.Writer.Allocating = .init(ctx.arena);

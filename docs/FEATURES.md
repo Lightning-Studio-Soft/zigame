@@ -146,6 +146,13 @@ Characters that go limp, hands that grab, ropes, clothes that move with the body
 - **Where:** Ask for one. `/make_ragdoll` puts a ragdoll in the scene, and Play drops it.
 - **Say:** “Let the guard go limp when a barrel hits.”
 
+### Characters that fall, lie there and get up
+
+A character with a skeleton goes limp where it is hit, falls over what is in its way, lies there and gets up again. A push that does not knock it down rocks the part it meets. *New in 1.1.* [Read more](PHYSICS.md#a-character-that-falls)
+
+- **Where:** Ask for it. By hand: Add component, Animation, then Ragdoll, on a character whose model has a skeleton.
+- **Say:** “Let the guard fall down the stairs when an arrow hits, and get up again.”
+
 ### Enemies that find you, and crowds of thousands
 
 Enemies, guards and animals that find their own way to the player or along a patrol: around walls, up ladders, through doors and over gaps. And crowds of thousands that march on a target in waves. [Read more](NAVIGATION.md#agents)
@@ -341,6 +348,20 @@ Feet stand on stairs and slopes, hands reach and hold a wall, a ledge or a rung,
 
 - **Where:** Ask for it. The character needs a model with a skeleton.
 - **Say:** “Let the hero climb the rock wall, with hands and feet on the holds.”
+
+### Poses you set bone by bone
+
+Turn a head, an arm or a finger to where you want it, over what the character does or instead of it, and keep the pose under a name, to play like a walk or a jump. *New in 1.1.* [Read more](RENDERING.md#animation)
+
+- **Where:** Ask for the pose you want. By hand: Add component, Animation, then PosedBones, with a row for each bone.
+- **Say:** “Let the scarecrow point at the barn with its left arm.”
+
+### Gestures borrowed from another character
+
+A walk, a wave or a dance made for one character plays on another, whatever its size and whatever its bones are called, with its feet on the ground. *New in 1.1.* [Read more](RENDERING.md#animation)
+
+- **Where:** Ask for it and name the two models. The answer says which bones found no match, and you can say which they are.
+- **Say:** “Let the robot use the walk and the run of the knight model.”
 
 ### A camera that follows, frames and shakes
 
@@ -773,7 +794,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; and 15 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; and 18 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

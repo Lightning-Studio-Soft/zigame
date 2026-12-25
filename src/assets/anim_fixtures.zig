@@ -34,6 +34,7 @@ const Allocator = std.mem.Allocator;
 /// glTF component types used here.
 const float_type = 5126;
 const ubyte_type = 5121;
+const ushort_type = 5123;
 
 /// A binary buffer plus one bufferView + accessor per `add`, so a fixture
 /// names its data by accessor index and never computes an offset by hand.
@@ -71,6 +72,14 @@ pub const Builder = struct {
         try self.bin.appendSlice(self.allocator, values);
         while (self.bin.items.len % 4 != 0) try self.bin.append(self.allocator, 0);
         return self.finish(offset, ubyte_type, kind, count, null);
+    }
+
+    /// The same as unsigned shorts, for more bones than a byte counts.
+    pub fn unsignedShorts(self: *Builder, values: []const u16, kind: []const u8, count: usize) !u32 {
+        const offset = self.bin.items.len;
+        for (values) |value| try self.bin.appendSlice(self.allocator, &std.mem.toBytes(std.mem.nativeToLittle(u16, value)));
+        while (self.bin.items.len % 4 != 0) try self.bin.append(self.allocator, 0);
+        return self.finish(offset, ushort_type, kind, count, null);
     }
 
     fn finish(self: *Builder, offset: usize, component: u32, kind: []const u8, count: usize, values: ?[]const f32) !u32 {

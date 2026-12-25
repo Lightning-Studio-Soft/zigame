@@ -24,6 +24,9 @@ const subtitle_tools = @import("subtitle_tools.zig");
 const color_tools = @import("color_tools.zig");
 const system_tools = @import("system_tools.zig");
 const nav_tools = @import("nav_tools.zig");
+const body_tools = @import("body_tools.zig");
+const pose_tools = @import("pose_tools.zig");
+const clip_tools = @import("clip_tools.zig");
 const settings_tools = @import("settings_tools.zig");
 const asset_tools = @import("asset_tools.zig");
 const asset_render_tools = @import("asset_render_tools.zig");
@@ -167,9 +170,9 @@ pub const CheckpointReminder = struct {
     /// checkpoint of their own: the scene, the project's settings and
     /// files. Play-testing (input, steps, play, tests, snapshots), the
     /// selection and the live rows are not edits; the import, package and
-    /// prefab doors each make their own checkpoint. `run_lua` is judged by
-    /// call (`isEditCall`): over MCP it makes none, so a chunk that changed
-    /// the scene counts.
+    /// prefab doors each make their own checkpoint. `run_lua` and `pose_bones`
+    /// are judged by call (`isEditCall`): over MCP a chunk makes none, so one
+    /// that changed the scene counts, and so do bones that were turned.
     pub const edits = [_][]const u8{
         "spawn",                "set_component",     "remove_component",      "rename",             "destroy",
         "reparent",             "duplicate",         "transform",             "set_variable",       "set_theme",
@@ -293,6 +296,7 @@ pub const CheckpointReminder = struct {
         for (edits) |name| {
             if (std.mem.eql(u8, name, tool_name)) return true;
         }
+        if (std.mem.eql(u8, tool_name, "pose_bones")) return turnsBones(arguments);
         if (!std.mem.eql(u8, tool_name, "run_lua")) return false;
         if (arguments) |map| {
             if (map.get("running_only")) |value| {
@@ -300,6 +304,19 @@ pub const CheckpointReminder = struct {
             }
         }
         return std.mem.indexOf(u8, reply, "\\\"touched\\\":[{") != null or std.mem.indexOf(u8, reply, "\"touched\":[{") != null;
+    }
+
+    /// Whether a `pose_bones` call leaves something for a checkpoint: to ask
+    /// how a character stands changes nothing, and to keep a pose makes one of
+    /// its own, unless told not to.
+    fn turnsBones(arguments: ?std.json.ObjectMap) bool {
+        const map = arguments orelse return false;
+        if (map.get("save_as")) |name| if (name == .string and name.string.len > 0) {
+            const checkpoint = map.get("checkpoint") orelse return false;
+            return checkpoint == .bool and !checkpoint.bool;
+        };
+        if (map.get("release_all")) |all| if (all == .bool and all.bool) return true;
+        return map.contains("bones") or map.contains("limb");
     }
 
     /// The reminder's words for `count` edits.
@@ -658,6 +675,11 @@ const ToolName = enum {
     limb_stats,
     nav_report,
     nav_route,
+    ragdoll_stats,
+    pose_bones,
+    borrow_clips,
+    make_body,
+    get_body,
     instantiate,
     apply_prefab,
     revert_overrides,
@@ -712,7 +734,7 @@ const ToolName = enum {
 comptime {
     // One `mem.eql` per tool per handler name: the quota is a comptime budget,
     // not a runtime one, and it has to grow with the table.
-    @setEvalBranchQuota(200_000);
+    @setEvalBranchQuota(600_000);
     const handled = @typeInfo(ToolName).@"enum".field_names;
     if (handled.len != api.tools.len) @compileError("mcp/tools.zig: handler count differs from api.tools");
     for (api.tools) |tool| {
@@ -1187,6 +1209,11 @@ fn callTool(
         .limb_stats => try system_tools.limbStats(ctx, args, out),
         .nav_report => try nav_tools.navReport(ctx, args, out),
         .nav_route => try nav_tools.navRoute(ctx, args, out),
+        .make_body => try body_tools.makeBody(ctx, args, out),
+        .get_body => try body_tools.getBody(ctx, args, out),
+        .ragdoll_stats => try body_tools.ragdollStats(ctx, args, out),
+        .pose_bones => try pose_tools.poseBones(ctx, args, out),
+        .borrow_clips => try clip_tools.borrowClips(ctx, args, out),
         .apply_prefab => try scene_tools.applyPrefab(ctx, args, out),
         .revert_overrides => try scene_tools.revertOverrides(ctx, args, out),
         .transform => try scene_tools.transform(ctx, args, out),
@@ -1445,6 +1472,9 @@ test {
     // aim, place and make_texture through the agent's door (run 6).
     _ = @import("authoring_tools_tests.zig");
     _ = @import("timeline_tools.zig");
+    _ = @import("body_tools_tests.zig");
+    _ = @import("pose_tools_tests.zig");
+    _ = @import("clip_tools_tests.zig");
     // lane_new, lane_ls, lane_stop and `zigame lanes`.
     _ = @import("lane_tools_tests.zig");
     // Codex's lane sessions: lane_agent, lane_wait, a session pinned to its lane.

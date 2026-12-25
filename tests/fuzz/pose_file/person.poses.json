@@ -1,0 +1,13 @@
+{
+  "poses": {
+    "Look back": {
+      "Hips": {"move": [0, -0.12, 0.03]},
+      "Head": {"turn": [0, 60, 0]}
+    },
+    "Reach up": {
+      "LeftArm": {"turn": [0, 0, -120], "move": [0, 0.05, 0]},
+      "Head": {"turn": [-20, 0, 0]}
+    },
+    "Stand": {}
+  }
+}

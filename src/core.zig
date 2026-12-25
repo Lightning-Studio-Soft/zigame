@@ -521,6 +521,9 @@ test {
     _ = @import("assets/fbx_textures.zig");
     _ = @import("assets/model_convert.zig");
     _ = @import("project/packed_check.zig");
+    // `check` for the physics bodies and the borrowed clips beside skinned models.
+    _ = @import("project/body_check.zig");
+    _ = @import("project/clip_check.zig");
     _ = @import("project/texture_check.zig");
     _ = @import("image/picture_head.zig");
     _ = @import("project/carried_files.zig");
@@ -651,6 +654,7 @@ test {
     // test block names, so a filter found none of their tests, and CI's
     // shards are lists of filters (`tools/graph plan` refuses to split the
     // tier while one is left).
+    _ = @import("animation/mirrored.zig");
     _ = @import("components/player_slot.zig");
     // A player's own controls and options, and what the game does for them.
     _ = @import("ops/prompt_ops.zig");
@@ -714,6 +718,8 @@ test {
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
     _ = @import("video/avi.zig");
+    _ = @import("math/matrix_parts.zig");
+    _ = @import("math/steady.zig");
     _ = @import("mcp/jsonrpc.zig");
     _ = @import("mcp/lane_session_tools.zig");
     _ = @import("mcp/play_look_tool.zig");
@@ -763,7 +769,9 @@ test {
     _ = @import("project/doc_examples_tests.zig");
     _ = @import("procgen/terrain_window.zig");
     _ = @import("procgen/window_ground.zig");
+    _ = @import("project/pose_check.zig");
     _ = @import("project/procgen_check.zig");
+    _ = @import("project/ragdoll_check.zig");
     _ = @import("project/screen_files.zig");
     _ = @import("project/ui_validate_drags.zig");
     _ = @import("project/ui_validate_rich.zig");

@@ -30,9 +30,14 @@ const jolt_height_field = @import("jolt_height_field.zig");
 const jolt_ground_mesh = @import("jolt_ground_mesh.zig");
 const jolt_hold = @import("jolt_hold.zig");
 const Hold = jolt_hold.Hold;
-const StateBlock = @import("../util/state_block.zig").StateBlock;
+const state_block = @import("../util/state_block.zig");
+const StateBlock = state_block.StateBlock;
 const jolt_joints = @import("jolt_joints.zig");
 const jolt_ragdolls = @import("jolt_ragdolls.zig");
+const jolt_skeletons = @import("jolt_skeletons.zig");
+const jolt_touches = @import("jolt_touches.zig");
+const part_queries = @import("jolt_part_queries.zig");
+const skeleton_state = @import("jolt_skeleton_state.zig");
 const jolt_trial = @import("jolt_trial.zig");
 const water_mod = @import("water.zig");
 const jolt_vehicles = @import("jolt_vehicles.zig");
@@ -71,22 +76,36 @@ const closerHit = types.closerHit;
 /// decode it. `kind` keeps the rules that are structural — two static bodies
 /// never collide, a character solver never sees a probe — and `user` is the
 /// matrix a game author edits.
-const ObjectLayer = struct {
+pub const ObjectLayer = struct {
     const non_moving: u32 = 0;
     const moving: u32 = 1;
     /// The kinematic sensor body that gives a `CharacterBody` presence in the
     /// world (see `CharacterRecord.probe`). Its own kind so the character
     /// solver can skip every one of them in one filter.
     const character: u32 = 2;
-    const kind_count: u32 = 3;
+    /// A part of a character that fell (`jolt_skeletons.zig`): it meets the
+    /// world, and no character is stopped by it or stands on it.
+    pub const part: u32 = 3;
+    /// A part that moves by itself while its character's clips play
+    /// (`jolt_loose.zig`): it meets what a fallen one does, and no query meets
+    /// it, for that meets the pose the character is drawn in.
+    pub const live_part: u32 = 4;
+    /// A part the clips move, there for its own character's `live_part`s to
+    /// hang from and brush against. Nothing else meets it.
+    pub const held_part: u32 = 5;
+    /// A `live_part` of a limb that walks, on a character that stands by its
+    /// strength: its clips put its feet on the ground, or through it, and that
+    /// doesn't stop them.
+    pub const walking_part: u32 = 6;
+    const kind_count: u32 = 7;
     const count: u32 = kind_count * @as(u32, @intCast(layers.max_layers));
 
     /// Pack a kind and a user layer into the number Jolt stores.
-    fn pack(kind: u32, user: u8) zphy.ObjectLayer {
+    pub fn pack(kind: u32, user: u8) zphy.ObjectLayer {
         return @intCast(kind * @as(u32, @intCast(layers.max_layers)) + @min(user, layers.max_layers - 1));
     }
 
-    /// Which of the three kinds a packed layer is.
+    /// Which of the kinds a packed layer is.
     fn kindOf(layer: zphy.ObjectLayer) u32 {
         return @as(u32, @intCast(layer)) / @as(u32, @intCast(layers.max_layers));
     }
@@ -187,8 +206,15 @@ const ObjectLayerPairFilter = extern struct {
         const self: *const ObjectLayerPairFilter = @alignCast(@fieldParentPtr("interface", interface));
         // Static geometry is tested against everything that can move, which
         // includes the character probes (their own kind).
-        if (ObjectLayer.kindOf(first) == ObjectLayer.non_moving and
-            ObjectLayer.kindOf(second) == ObjectLayer.non_moving) return false;
+        const kinds = [2]u32{ ObjectLayer.kindOf(first), ObjectLayer.kindOf(second) };
+        if (kinds[0] == ObjectLayer.non_moving and kinds[1] == ObjectLayer.non_moving) return false;
+        // Nobody trips over who lies on the ground.
+        if (kinds[0] >= ObjectLayer.part and kinds[1] == ObjectLayer.character) return false;
+        if (kinds[1] >= ObjectLayer.part and kinds[0] == ObjectLayer.character) return false;
+        if (kinds[0] == ObjectLayer.held_part and kinds[1] != ObjectLayer.live_part) return false;
+        if (kinds[1] == ObjectLayer.held_part and kinds[0] != ObjectLayer.live_part) return false;
+        if (kinds[0] == ObjectLayer.walking_part and kinds[1] == ObjectLayer.non_moving) return false;
+        if (kinds[1] == ObjectLayer.walking_part and kinds[0] == ObjectLayer.non_moving) return false;
         return self.matrix.collide(ObjectLayer.userOf(first), ObjectLayer.userOf(second));
     }
 };
@@ -216,7 +242,9 @@ const CharacterCollisionFilter = extern struct {
         object_layer: zphy.ObjectLayer,
     ) callconv(.c) bool {
         const self: *const CharacterCollisionFilter = @alignCast(@fieldParentPtr("filter", filter));
-        if (ObjectLayer.kindOf(object_layer) == ObjectLayer.character and !self.collide_characters) return false;
+        const kind = ObjectLayer.kindOf(object_layer);
+        if (kind >= ObjectLayer.part) return false;
+        if (kind == ObjectLayer.character and !self.collide_characters) return false;
         return self.matrix.collide(self.layer, ObjectLayer.userOf(object_layer));
     }
 };
@@ -230,14 +258,18 @@ const NoCharacterFilter = extern struct {
         _: *const zphy.ObjectLayerFilter,
         object_layer: zphy.ObjectLayer,
     ) callconv(.c) bool {
-        return ObjectLayer.kindOf(object_layer) != ObjectLayer.character;
+        return ObjectLayer.kindOf(object_layer) < ObjectLayer.character;
     }
 };
 
-/// The one body a character must never collide with: its own probe.
+/// The one body a character must never collide with: its own probe. And, for
+/// one that stands by its own strength, what comes at it over its feet: that
+/// is for its body to meet (`jolt_standing.zig`).
 const OwnProbeFilter = extern struct {
     filter: zphy.BodyFilter = .init(@This()),
     probe: u32 = std.math.maxInt(u32),
+    /// A moving body whose top is over this is let by.
+    lets_by_over: f32 = std.math.inf(f32),
 
     pub fn shouldCollide(filter: *const zphy.BodyFilter, body_id: *const zphy.BodyId) callconv(.c) bool {
         const self: *const OwnProbeFilter = @alignCast(@fieldParentPtr("filter", filter));
@@ -246,7 +278,9 @@ const OwnProbeFilter = extern struct {
 
     pub fn shouldCollideLocked(filter: *const zphy.BodyFilter, body: *const zphy.Body) callconv(.c) bool {
         const self: *const OwnProbeFilter = @alignCast(@fieldParentPtr("filter", filter));
-        return @as(u32, @backingInt(body.getId())) != self.probe;
+        if (@as(u32, @backingInt(body.getId())) == self.probe) return false;
+        if (self.lets_by_over == std.math.inf(f32) or !body.isDynamic()) return true;
+        return body.getWorldSpaceBounds().max[1] <= self.lets_by_over;
     }
 };
 
@@ -289,7 +323,7 @@ const LineOfSightFilter = extern struct {
 
     pub fn shouldCollideLocked(filter: *const zphy.BodyFilter, body: *const zphy.Body) callconv(.c) bool {
         const self: *const LineOfSightFilter = @alignCast(@fieldParentPtr("filter", filter));
-        if (body.isSensor()) return false;
+        if (body.isSensor() or isLivePart(body)) return false;
         const entity = entityOf(body);
         if (entity == self.first or entity == self.second) return false;
         return !self.world.isPiece(@backingInt(body.getId()));
@@ -351,12 +385,20 @@ const ContactSink = extern struct {
         _: *const zphy.CollideShapeResult,
     ) callconv(.c) zphy.ValidateResult {
         const self: *ContactSink = @alignCast(@fieldParentPtr("listener", listener));
+        // An arm that hangs loose is no reason for the body it is on to move.
+        if (isLivePart(body1) != isLivePart(body2) and entityOf(body1) == entityOf(body2)) return .reject_all_contacts;
+        // A lift is ground as well.
+        if (walksOn(body1, body2) or walksOn(body2, body1)) return .reject_all_contacts;
         // Two bodies a joint holds together do not also collide, unless the
         // joint says `collide_connected` (docs/PHYSICS.md -> "Joints").
         if (jolt_joints.holdsApart(self.owner, entityOf(body1), entityOf(body2))) return .reject_all_contacts;
         if (self.owner.oneWayRejects(body1, body2)) return .reject_contact;
         if (self.owner.oneWayRejects(body2, body1)) return .reject_contact;
-        return .accept_all_contacts;
+        // The last of the room is for the ground. A trigger takes none.
+        if (jolt_glue.JPC_ZG_System_ContactCount(self.owner.system) < JoltWorld.max_contacts - JoltWorld.ground_contacts) return .accept_all_contacts;
+        if (!body1.isDynamic() or !body2.isDynamic() or body1.isSensor() or body2.isSensor()) return .accept_all_contacts;
+        self.owner.is_full = true;
+        return .reject_all_contacts;
     }
 
     pub fn onContactAdded(
@@ -367,6 +409,18 @@ const ContactSink = extern struct {
         _: *zphy.ContactSettings,
     ) callconv(.c) void {
         const self: *ContactSink = @alignCast(@fieldParentPtr("listener", listener));
+        // What a loose arm brushes is told to nobody.
+        if (isLivePart(body1) or isLivePart(body2)) return;
+        if (isPart(body1) or isPart(body2)) {
+            // Sixteen parts on one floor are one body on it.
+            if (!jolt_touches.begin(self.owner, entityOf(body1), entityOf(body2))) {
+                self.owner.recordContactPoints(body1, body2, manifold);
+                return;
+            }
+        } else if (jolt_touches.goesOn(self.owner, entityOf(body1), entityOf(body2))) {
+            self.owner.recordContactPoints(body1, body2, manifold);
+            return;
+        }
         // The manifold stores contact points relative to `base_offset` to keep
         // precision at large coordinates; the first point is representative
         // enough for gameplay.
@@ -402,6 +456,7 @@ const ContactSink = extern struct {
         _: *zphy.ContactSettings,
     ) callconv(.c) void {
         const self: *ContactSink = @alignCast(@fieldParentPtr("listener", listener));
+        if (isLivePart(body1) or isLivePart(body2)) return;
         self.owner.recordContactPoints(body1, body2, manifold);
     }
 
@@ -414,6 +469,10 @@ const ContactSink = extern struct {
         // gone — so the entity comes from our own side table.
         const first_ref = self.owner.body_to_entity.get(@backingInt(pair.first.body_id)) orelse return;
         const second_ref = self.owner.body_to_entity.get(@backingInt(pair.second.body_id)) orelse return;
+        if (first_ref.part != types.no_part or second_ref.part != types.no_part) {
+            const asleep = !first_ref.body.isActive() and !second_ref.body.isActive();
+            if (!jolt_touches.end(self.owner, first_ref.entity, second_ref.entity, asleep)) return;
+        }
         self.owner.pushEvent(.{
             .a = first_ref.entity,
             .b = second_ref.entity,
@@ -446,6 +505,21 @@ const WakeSink = extern struct {
 /// probe is NOT a trigger — it represents a solid character capsule).
 fn isTriggerBody(body: *const zphy.Body) bool {
     return body.isSensor() and ObjectLayer.kindOf(body.getObjectLayer()) != ObjectLayer.character;
+}
+
+/// True for a part of a character that fell.
+fn isPart(body: *const zphy.Body) bool {
+    return ObjectLayer.kindOf(body.getObjectLayer()) == ObjectLayer.part;
+}
+
+/// True for a part of a character whose clips play.
+fn isLivePart(body: *const zphy.Body) bool {
+    return ObjectLayer.kindOf(body.getObjectLayer()) > ObjectLayer.part;
+}
+
+/// True for a part of a limb that walks, on something that moves by itself.
+fn walksOn(body: *const zphy.Body, other: *const zphy.Body) bool {
+    return ObjectLayer.kindOf(body.getObjectLayer()) == ObjectLayer.walking_part and !other.isDynamic();
 }
 
 /// The entity id rides in the body's user data, so a callback holding only a
@@ -543,7 +617,7 @@ var shared_heap: CountedHeap = .{ .under = std.heap.c_allocator };
 pub const Shape = zphy.Shape;
 
 /// Room Jolt works in during a step, taken once for every world.
-const step_room_bytes = 16 * 1024 * 1024;
+const step_room_bytes = 24 * 1024 * 1024;
 
 /// What Jolt holds now for every world of this process: bodies, shapes,
 /// contacts. Not the room it works in. Null: it was given another heap than
@@ -958,6 +1032,13 @@ pub const JoltWorld = struct {
     /// allocation (docs/PHYSICS.md → "Seeing it: the debug draw").
     contact_points: [types.max_contact_points]types.ContactPoint = undefined,
     contact_point_count: usize = 0,
+    /// Steps since the last `reset` that had more contacts than there is room
+    /// for (`max_contacts`, `max_pairs`).
+    left_out: u32 = 0,
+    /// Room for the pairs of two people that touch, full again before each step.
+    crowd: jolt_glue.Crowd = .{},
+    /// Whether this step passed over a contact of two that move.
+    is_full: bool = false,
     /// World gravity, kept here because a character integrates it itself.
     gravity: math.Vec = math.vec3(0, -9.81, 0),
     /// Cleared whenever the body set changes, so the next step re-optimises.
@@ -989,6 +1070,8 @@ pub const JoltWorld = struct {
     warned_spin: bool = false,
     /// One more for a `Transform` that is no place at all (`placeOf`).
     warned_place: bool = false,
+    /// And for a character there is no room for (`jolt_skeletons.sayNoBodies`).
+    warned_full: bool = false,
     /// **Streamed terrain chunks** (docs/PROCGEN.md -> "Collision"): one
     /// static mesh body per chunk, keyed by the caller (a `Planet` entity and
     /// a chunk key), outside the entity map — `sync` never touches them, and
@@ -1007,16 +1090,35 @@ pub const JoltWorld = struct {
     /// (`jolt_ragdolls.zig`, docs/PHYSICS.md -> "Active ragdolls").
     ragdolls: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.Record) = .empty,
     grabs: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.GrabRecord) = .empty,
+    /// Every `Ragdoll`, and the bodies of the ones that fell
+    /// (`jolt_skeletons.zig`, docs/PHYSICS.md -> "A character that falls").
+    skeletons: jolt_skeletons.Table = .{},
     /// Set while a chunk of the agent's runs that may be taken back: the
     /// bodies it made and the ones it took away (`jolt_trial.zig`).
     trial: ?jolt_trial.Trial = null,
 
-    /// What a body id resolves to.
-    pub const BodyRef = struct { entity: Entity, body: *zphy.Body, is_trigger: bool = false, piece: bool = false };
+    /// What a body id resolves to. A character's part names what carries it as
+    /// its entity, and the one that has the `Ragdoll` as its `owner`.
+    pub const BodyRef = struct { entity: Entity, body: *zphy.Body, is_trigger: bool = false, piece: bool = false, part: u8 = types.no_part, owner: Entity = sparse_set_null };
 
     /// Bodies one scene may have at once. Jolt pre-allocates from this, so it is
     /// a ceiling, not a target; a scene that exceeds it logs and skips the rest.
     pub const max_bodies: u32 = 4096;
+    /// Contacts that one step has room for. A heap of people has more of them
+    /// than bodies: each is sixteen, and every one of those meets three others.
+    /// Jolt keeps each contact in 864 bytes of what a step may use
+    /// (`step_room_bytes`), and stops the program when those run out.
+    /// Below it nothing depends on it, not even the order of the events.
+    pub const max_contacts: u32 = 4 * max_bodies;
+    /// The part of that room which only what stands still gets, floors and
+    /// walls and lifts: past the rest of it, two that both move pass through
+    /// each other for a step, and nobody falls through the ground.
+    pub const ground_contacts: u32 = max_bodies;
+    /// Pairs of bodies near enough to touch that one step looks at. In a heap
+    /// most of them don't, and one of them costs 40 bytes.
+    pub const max_pairs: u32 = 8 * max_bodies;
+    /// How many of those may be parts of two people: the others are for the ground.
+    pub const max_crowd_pairs: u32 = max_pairs - max_bodies;
     /// Collision events kept per frame; beyond this the oldest are dropped so a
     /// pathological pile-up cannot exhaust memory.
     pub const max_events: usize = 4096;
@@ -1095,6 +1197,22 @@ pub const JoltWorld = struct {
         return self;
     }
 
+    /// **The rest of the tables Jolt keeps its contacts in**, which are made for
+    /// `max_contacts` and nearly empty in most games: what a save leaves out
+    /// (`StateBlock.saveWithout`). Jolt fills them from the front and writes an
+    /// entry whole before it reads it, so nothing depends on what stands there;
+    /// the ends of the lists of buckets it expects to be empty, and they are again
+    /// after going back.
+    pub fn idleRoom(self: *const JoltWorld, out: *[state_block.max_idle]state_block.Idle) []const state_block.Idle {
+        var starts: [jolt_glue.idle_stretches][*]const u8 = undefined;
+        var lens: [jolt_glue.idle_stretches]u32 = undefined;
+        jolt_glue.JPC_ZG_System_IdleRoom(self.system, &starts, &lens);
+        for (starts, lens, out[0..jolt_glue.idle_stretches], 0..) |start, len, *stretch, index| {
+            stretch.* = .{ .bytes = start[0..len], .blank = if (jolt_glue.idleIsBuckets(index)) 0xff else null };
+        }
+        return out[0..jolt_glue.idle_stretches];
+    }
+
     /// Take over what `other` was configured with and what it has read from
     /// files, before `other` is destroyed. This world is new, with nothing of
     /// its own.
@@ -1151,8 +1269,8 @@ pub const JoltWorld = struct {
             .{
                 .max_bodies = max_bodies,
                 .num_body_mutexes = 0,
-                .max_body_pairs = max_bodies,
-                .max_contact_constraints = max_bodies,
+                .max_body_pairs = max_pairs,
+                .max_contact_constraints = max_contacts,
             },
         ) catch return error.PhysicsInitFailed;
     }
@@ -1174,6 +1292,35 @@ pub const JoltWorld = struct {
         self.object_layer_pairs.matrix = matrix;
     }
 
+    /// Whose models the characters are, for the bodies they fall with
+    /// (`Ragdoll`). The same library the animation plays from.
+    pub fn useModels(self: *JoltWorld, library: *@import("../animation/library.zig").Library) void {
+        self.skeletons.library = library;
+    }
+
+    /// `PhysicsWorld.partCounts`.
+    pub const partCounts = jolt_skeletons.partCounts;
+    /// `PhysicsWorld.pushPart`.
+    pub const pushPart = jolt_skeletons.pushPart;
+    /// `PhysicsWorld.knocksOver`.
+    pub const knocksOver = jolt_skeletons.knocksOver;
+    /// `PhysicsWorld.lacksRoom`.
+    pub const lacksRoom = jolt_skeletons.lacksRoom;
+    /// `PhysicsWorld.meetsParts`.
+    pub const meetsParts = part_queries.meetsParts;
+    /// `PhysicsWorld.castPosed`.
+    pub const castPosed = part_queries.posed;
+    /// `PhysicsWorld.keepFallen` and `restoreFallen`.
+    pub const keepFallen = jolt_skeletons.keepSpeeds;
+    pub const restoreFallen = jolt_skeletons.restoreSpeeds;
+    /// `PhysicsWorld.heldOf`, `putHeld`, `earlyPushes` and `forgetAsked`.
+    pub const heldOf = jolt_skeletons.heldOf;
+    pub const putHeld = jolt_skeletons.putHeld;
+    pub const earlyPushes = jolt_skeletons.earlyPushes;
+    pub const forgetAsked = jolt_skeletons.forgetAsked;
+    /// Whether what is pushed is a character that lies.
+    pub const isLimp = jolt_skeletons.isLimp;
+
     pub fn destroy(self: *JoltWorld) void {
         const allocator = self.allocator;
         self.dropEverything();
@@ -1191,6 +1338,7 @@ pub const JoltWorld = struct {
         self.vehicles.deinit(allocator);
         self.ragdolls.deinit(allocator);
         self.grabs.deinit(allocator);
+        self.skeletons.deinit(allocator);
         self.woken.deinit(allocator);
         self.system.setContactListener(null);
         self.system.destroy();
@@ -1244,13 +1392,17 @@ pub const JoltWorld = struct {
         self.vehicles.clearAndFree(allocator);
         self.ragdolls.clearAndFree(allocator);
         self.grabs.clearAndFree(allocator);
+        self.skeletons.deinit(allocator);
+        self.skeletons = .{ .library = self.skeletons.library };
         self.touching.deinit(allocator);
         self.touching = .{};
         self.collisions.clearAndFree(allocator);
         self.water.clearAndFree(allocator);
+        self.left_out = 0;
         self.warned_speed = false;
         self.warned_spin = false;
         self.warned_place = false;
+        self.warned_full = false;
         self.renewSystem();
     }
 
@@ -1275,6 +1427,7 @@ pub const JoltWorld = struct {
         jolt_trial.keep(self);
         // Constraints hold raw body pointers: they go first.
         jolt_ragdolls.dropAll(self);
+        jolt_skeletons.dropAll(self);
         jolt_joints.dropAll(self);
         jolt_vehicles.dropAll(self);
         var iterator = self.bodies.valueIterator();
@@ -1587,6 +1740,10 @@ pub const JoltWorld = struct {
                 continue;
             }
             const reference = self.body_to_entity.get(mover.who) orelse continue;
+            if (reference.part != types.no_part) {
+                self.keepPartOut(hook, mover, reference);
+                continue;
+            }
             const record = self.bodies.getPtr(reference.entity) orelse continue;
             // Every other collider that moves has its middle inside it. Triangles have no
             // inside: a body of them falls through every mesh.
@@ -1605,6 +1762,19 @@ pub const JoltWorld = struct {
             }
             jolt_glue.JPC_ZG_Body_PutBack(@ptrCast(self.system), mover);
         }
+    }
+
+    /// The same for a part of a character that lies: its joints hold it, so it is where it
+    /// was.
+    fn keepPartOut(self: *JoltWorld, hook: types.GroundHook, mover: *types.Mover, reference: BodyRef) void {
+        const record = self.skeletons.find(reference.owner) orelse return;
+        if (record.mode != .limp or reference.part >= record.count) return;
+        if (!self.layer_matrix.collide(record.layer, 0)) return;
+        var middle: [3]f32 = undefined;
+        for (&middle, record.parts[reference.part].body.getCenterOfMassPosition()) |*lane, at| lane.* = @floatCast(at);
+        const normal = self.wentIn(hook, mover, reference.entity, middle) orelse return;
+        mover.kept[7..10].* = outOf(mover.kept[7..10].*, normal);
+        jolt_glue.JPC_ZG_Body_PutBack(@ptrCast(self.system), mover);
     }
 
     /// Have a body whose middle went from `before` into ground that faces along `normal` go
@@ -1804,6 +1974,7 @@ pub const JoltWorld = struct {
     /// again since then, so what this world holds for it is the old
     /// entity's (`PhysicsWorld.sync`).
     pub fn forgetReborn(self: *JoltWorld, world: *const World, revision: u64) void {
+        jolt_skeletons.forgetReborn(self, world, revision);
         var reborn: std.ArrayList(Entity) = .empty;
         defer reborn.deinit(self.allocator);
         var bodies = self.bodies.iterator();
@@ -1825,6 +1996,8 @@ pub const JoltWorld = struct {
     /// values, move static and kinematic bodies onto their `Transform`, and drop
     /// bodies whose entity or components are gone.
     pub fn sync(self: *JoltWorld, world: *World) void {
+        // Who falls and who gets up, first: it says which capsules are there.
+        jolt_skeletons.prepare(self, world);
         var iterator = self.bodies.valueIterator();
         while (iterator.next()) |record| record.seen = false;
         var characters = self.characters.valueIterator();
@@ -1846,6 +2019,7 @@ pub const JoltWorld = struct {
         }
 
         for (world.entitiesWith(CharacterBody)) |entity| {
+            if (self.skeletons.isOff(entity)) continue;
             const character = (world.getComponent(entity, CharacterBody) orelse continue).*;
             if (world.getComponent(entity, Transform) == null) continue;
             const transform = self.placeOf(world, entity) orelse continue;
@@ -1892,6 +2066,8 @@ pub const JoltWorld = struct {
         // A `mesh` or `convex` collider that names no file is the model its
         // entity draws (docs/PHYSICS.md).
         const collider = (world.getComponent(entity, Collider) orelse return).withOwnModel(world.getComponent(entity, components.MeshRenderer));
+        // Its character lies: the parts of that are what is there.
+        if (self.skeletons.isOff(entity)) return;
         // A collider switched off is out of the simulation entirely: an
         // open door, a platform that is not there yet. The sweep at the end
         // of `sync` removes whatever body it had.
@@ -2268,9 +2444,15 @@ pub const JoltWorld = struct {
         _ = self.body_to_entity.remove(@backingInt(record.id));
         self.destroyBody(record);
         _ = self.bodies.remove(entity);
-        // Jolt does not always deliver a contact-removed callback for a body
-        // that is destroyed, so the overlap set is cleaned up by hand.
-        self.touching.removeEntity(self.allocator, entity);
+        self.forgetBody(entity);
+    }
+
+    /// What `entity` was in the simulation is gone. Jolt does not always
+    /// deliver a contact-removed callback for a body that is destroyed, so what
+    /// it touched is cleaned up by hand; one that fell touches on, with the
+    /// body it lies with.
+    fn forgetBody(self: *JoltWorld, entity: Entity) void {
+        if (self.skeletons.isOff(entity)) jolt_touches.handOver(self, entity) else jolt_touches.forget(self, entity);
         self.broad_phase_ready = false;
     }
 
@@ -2481,8 +2663,7 @@ pub const JoltWorld = struct {
         _ = self.body_to_entity.remove(@backingInt(record.probe_id));
         self.destroyCharacter(record);
         _ = self.characters.remove(entity);
-        self.touching.removeEntity(self.allocator, entity);
-        self.broad_phase_ready = false;
+        self.forgetBody(entity);
     }
 
     /// Move the character solver and probe without touching `last_written` (used
@@ -2516,12 +2697,12 @@ pub const JoltWorld = struct {
     fn stepCharacters(self: *JoltWorld, dt: f32) void {
         if (self.sortCharacters()) {
             for (self.step_order.items) |entity| {
-                if (self.characters.getPtr(entity)) |record| if (!record.held) self.stepCharacter(record, dt);
+                if (self.characters.getPtr(entity)) |record| if (!record.held) self.stepCharacter(entity, record, dt);
             }
         } else {
             // No memory for the list: map order this frame rather than none.
-            var entries = self.characters.valueIterator();
-            while (entries.next()) |record| if (!record.held) self.stepCharacter(record, dt);
+            var entries = self.characters.iterator();
+            while (entries.next()) |entry| if (!entry.value_ptr.held) self.stepCharacter(entry.key_ptr.*, entry.value_ptr, dt);
         }
         self.separateCharacters();
     }
@@ -2605,7 +2786,7 @@ pub const JoltWorld = struct {
     /// Most characters one separation pass considers.
     const max_separated: usize = 64;
 
-    fn stepCharacter(self: *JoltWorld, record: *CharacterRecord, dt: f32) void {
+    fn stepCharacter(self: *JoltWorld, entity: Entity, record: *CharacterRecord, dt: f32) void {
         self.applyCrouch(record);
         const character = record.character;
         const tuning = record.tuning;
@@ -2644,16 +2825,21 @@ pub const JoltWorld = struct {
         );
         vertical += gravity[1] * dt;
         var jumped = false;
+        // One that gets up goes nowhere until it stands (`jolt_skeletons.zig`).
+        const rising = self.skeletons.isRising(entity);
+        const desired = if (rising) math.vec3_zero else record.desired;
         if (record.pending_vertical) |speed| {
-            vertical = speed;
+            if (!rising) {
+                vertical = speed;
+                jumped = true;
+            }
             record.pending_vertical = null;
-            jumped = true;
         }
         record.frame = frame;
         record.turn = turn;
 
-        const lateral_z = if (tuning.lock_2d) 0 else record.desired[2] + frame[2];
-        character.setLinearVelocity(.{ record.desired[0] + frame[0], vertical + frame[1], lateral_z });
+        const lateral_z = if (tuning.lock_2d) 0 else desired[2] + frame[2];
+        character.setLinearVelocity(.{ desired[0] + frame[0], vertical + frame[1], lateral_z });
         const before = character.getPosition();
 
         const update_settings = zphy.CharacterVirtual.ExtendedUpdateSettings{
@@ -2674,6 +2860,7 @@ pub const JoltWorld = struct {
             .collide_characters = tuning.collide_characters,
         };
         var body_filter = OwnProbeFilter{ .probe = @backingInt(record.probe_id) };
+        if (self.skeletons.isStanding(entity)) body_filter.lets_by_over = @as(f32, @floatCast(before[1])) - record.stature * 0.5 + tuning.step_height;
         character.extendedUpdate(dt, .{ gravity[0], gravity[1], gravity[2] }, &update_settings, .{
             .object_layer_filter = &object_filter.filter,
             .body_filter = &body_filter.filter,
@@ -2954,14 +3141,23 @@ pub const JoltWorld = struct {
         // Active ragdolls: pose motors and the balance controller's forces,
         // consumed by the step below.
         jolt_ragdolls.beforeStep(self, dt);
+        jolt_skeletons.beforeStep(self, dt);
         // One collision step per 1/60 s keeps contacts stable at the fixed rate;
         // a longer dt gets proportionally more, so a hitch cannot tunnel.
         const steps: i32 = @intFromFloat(@max(1, @ceil(dt * 60.0)));
-        self.system.update(dt, .{ .collision_steps = steps }) catch |err| {
-            log.err("physics step failed ({s})", .{@errorName(err)});
+        self.crowd = .{ .left = max_crowd_pairs };
+        self.is_full = false;
+        // All it can answer is that something had no room, one thing or more.
+        self.system.update(dt, .{ .collision_steps = steps }) catch {
+            self.is_full = true;
         };
+        if (self.is_full or self.crowd.passed_over > 0) {
+            if (self.left_out == 0) log.warn("more things touch in one place than the simulation has room for ({d} contacts): some of them sink into each other until they are fewer or lie apart", .{max_contacts});
+            self.left_out +|= 1;
+        }
         self.noteWaking(false);
         self.holdMovers(held.movers, false);
+        jolt_touches.afterStep(self);
         // The floors have moved: a rider of one that went down follows it.
         self.settleCharacters();
         self.keepOut(held.movers);
@@ -2978,30 +3174,38 @@ pub const JoltWorld = struct {
     /// Order-free: each impulse changes only its own body.
     fn applyWater(self: *JoltWorld, dt: f32) void {
         if (self.water.items.len == 0) return;
-        const up = [3]f32{ 0, 1, 0 };
-        const gravity = [3]f32{ self.gravity[0], self.gravity[1], self.gravity[2] };
         var entries = self.bodies.valueIterator();
         while (entries.next()) |record| {
             if (record.motion != .dynamic or record.signature.is_trigger) continue;
-            const bounds = record.body.getWorldSpaceBounds();
-            for (self.water.items) |pool| {
-                if (!pool.touches(bounds.min, bounds.max, 3)) continue;
-                const position = record.body.getPosition();
-                const surface = [3]f32{ @floatCast(position[0]), pool.surface(), @floatCast(position[2]) };
-                _ = jolt_glue.JPC_ZG_Body_ApplyBuoyancy(
-                    @ptrCast(self.system),
-                    @backingInt(record.id),
-                    &surface,
-                    &up,
-                    pool.buoyancy,
-                    pool.linear_drag,
-                    pool.angular_drag,
-                    &pool.flow,
-                    &gravity,
-                    dt,
-                );
-                break;
-            }
+            self.float(record.id, record.body, dt);
+        }
+        for (self.skeletons.order.items) |record| {
+            for (record.parts[0..record.count]) |part| self.float(part.id, part.body, dt);
+        }
+    }
+
+    /// One body in the first pool that holds it.
+    fn float(self: *JoltWorld, id: zphy.BodyId, body: *const zphy.Body, dt: f32) void {
+        const up = [3]f32{ 0, 1, 0 };
+        const gravity = [3]f32{ self.gravity[0], self.gravity[1], self.gravity[2] };
+        const bounds = body.getWorldSpaceBounds();
+        for (self.water.items) |pool| {
+            if (!pool.touches(bounds.min, bounds.max, 3)) continue;
+            const position = body.getPosition();
+            const surface = [3]f32{ @floatCast(position[0]), pool.surface(), @floatCast(position[2]) };
+            _ = jolt_glue.JPC_ZG_Body_ApplyBuoyancy(
+                @ptrCast(self.system),
+                @backingInt(id),
+                &surface,
+                &up,
+                pool.buoyancy,
+                pool.linear_drag,
+                pool.angular_drag,
+                &pool.flow,
+                &gravity,
+                dt,
+            );
+            return;
         }
     }
 
@@ -3083,6 +3287,7 @@ pub const JoltWorld = struct {
         // chassis's new transform.
         jolt_vehicles.writeBack(self, world);
         jolt_ragdolls.writeBack(self, world);
+        jolt_skeletons.writeBack(self, world);
     }
 
     /// Collisions recorded during the last `step`, oldest first.
@@ -3126,7 +3331,8 @@ pub const JoltWorld = struct {
         return self.collisions.items;
     }
 
-    fn pushEvent(self: *JoltWorld, event: CollisionEvent) void {
+    /// Tell of `event` in this step, and `overlaps` from here on.
+    pub fn pushEvent(self: *JoltWorld, event: CollisionEvent) void {
         if (event.began) {
             self.touching.add(self.allocator, event.a, event.b);
         } else {
@@ -3152,7 +3358,7 @@ pub const JoltWorld = struct {
 
     /// `PhysicsWorld.bodyBox`.
     pub fn bodyBox(self: *const JoltWorld, entity: Entity) ?types.BodyBox {
-        const record = self.bodies.getPtr(entity) orelse return null;
+        const record = self.bodies.getPtr(entity) orelse return self.skeletons.boxOf(entity);
         if (record.signature.is_trigger) return null;
         const bounds = record.body.getWorldSpaceBounds();
         return .{ .min = bounds.min, .max = bounds.max };
@@ -3185,6 +3391,11 @@ pub const JoltWorld = struct {
 
     /// Add a continuous force in newtons for the next step.
     pub fn applyForce(self: *JoltWorld, entity: Entity, force: math.Vec) bool {
+        if (jolt_skeletons.isLimp(self, entity)) {
+            // A force for the one step to come.
+            jolt_skeletons.pushAll(self, entity, force * math.splat3(1.0 / 60.0));
+            return true;
+        }
         const record = self.dynamicRecord(entity) orelse return false;
         self.system.getBodyInterfaceMut().activate(record.id);
         record.body.addForce(.{ force[0], force[1], force[2] });
@@ -3193,6 +3404,10 @@ pub const JoltWorld = struct {
 
     /// Add a force in newtons at a world-space point (produces linear force + torque).
     pub fn applyForceAtPoint(self: *JoltWorld, entity: Entity, force: math.Vec, point: math.Vec) bool {
+        if (jolt_skeletons.isLimp(self, entity)) {
+            jolt_skeletons.pushNear(self, entity, force * math.splat3(1.0 / 60.0), point);
+            return true;
+        }
         const record = self.dynamicRecord(entity) orelse return false;
         self.system.getBodyInterfaceMut().activate(record.id);
         record.body.addForceAtPosition(.{ force[0], force[1], force[2] }, .{ point[0], point[1], point[2] });
@@ -3201,7 +3416,12 @@ pub const JoltWorld = struct {
 
     /// Add an instantaneous impulse in newton-seconds at a world-space point.
     pub fn applyImpulseAtPoint(self: *JoltWorld, entity: Entity, impulse: math.Vec, point: math.Vec) bool {
-        const record = self.dynamicRecord(entity) orelse return false;
+        if (jolt_skeletons.isLimp(self, entity)) {
+            jolt_skeletons.pushNear(self, entity, impulse, point);
+            return true;
+        }
+        const rocks = jolt_skeletons.rockNear(self, entity, impulse, point);
+        const record = self.dynamicRecord(entity) orelse return rocks;
         self.system.getBodyInterfaceMut().activate(record.id);
         record.body.addImpulseAtPosition(.{ impulse[0], impulse[1], impulse[2] }, .{ point[0], point[1], point[2] });
         return true;
@@ -3265,6 +3485,8 @@ pub const JoltWorld = struct {
     /// Immediately move a simulated body or character to `position` (and optional `rotation`),
     /// clearing accumulated platform frame on characters.
     pub fn teleport(self: *JoltWorld, entity: Entity, position: math.Vec, rotation: ?math.Quat) bool {
+        // A limp body goes with what carries it (`jolt_skeletons.carryAlong`).
+        if (jolt_skeletons.isLimp(self, entity)) return true;
         if (self.characters.getPtr(entity)) |character| {
             self.moveCharacterBody(character, position);
             character.frame = math.vec3_zero;
@@ -3309,6 +3531,10 @@ pub const JoltWorld = struct {
                 velocity[2] - frame[2] + impulse[2] / mass,
             );
             character.pending_vertical = velocity[1] - frame[1] + impulse[1] / mass;
+            return true;
+        }
+        if (jolt_skeletons.isLimp(self, entity)) {
+            jolt_skeletons.pushAll(self, entity, impulse);
             return true;
         }
         const record = self.dynamicRecord(entity) orelse return false;
@@ -3380,6 +3606,10 @@ pub const JoltWorld = struct {
             character.pending_vertical = velocity[1];
             return true;
         }
+        if (jolt_skeletons.isLimp(self, entity)) {
+            jolt_skeletons.setSpeed(self, entity, velocity);
+            return true;
+        }
         const record = self.dynamicRecord(entity) orelse return false;
         self.system.getBodyInterfaceMut().activate(record.id);
         self.setSpeed(entity, record, .speed, velocity);
@@ -3419,6 +3649,10 @@ pub const JoltWorld = struct {
             self.moveCharacterBody(character, moved);
             return true;
         }
+        if (jolt_skeletons.isLimp(self, entity)) {
+            jolt_skeletons.shift(self, entity, delta);
+            return true;
+        }
         const record = self.dynamicRecord(entity) orelse return false;
         const body_interface = self.system.getBodyInterfaceMut();
         const at = body_interface.getPosition(record.id);
@@ -3436,6 +3670,7 @@ pub const JoltWorld = struct {
             const velocity = character.character.getLinearVelocity();
             return math.vec3(velocity[0], velocity[1], velocity[2]);
         }
+        if (jolt_skeletons.speedOf(self, entity)) |speed| return speed;
         const record = self.dynamicRecord(entity) orelse return null;
         const velocity = record.body.getLinearVelocity();
         return math.vec3(velocity[0], velocity[1], velocity[2]);
@@ -3459,10 +3694,19 @@ pub const JoltWorld = struct {
     const QueryContext = struct {
         world: *const JoltWorld,
         filter: types.QueryFilter,
+        /// Whether a part of a character that fell counts.
+        parts: bool = true,
+        /// A ray or a sphere's sweep: it meets the parts of a character that
+        /// has them, in place of its capsule (`jolt_part_queries.zig`).
+        precise: bool = false,
 
         fn accept(ctx: ?*anyopaque, body_id: u32, object_layer: u16, is_sensor: bool) callconv(.c) bool {
             const self: *const QueryContext = @ptrCast(@alignCast(ctx orelse return true));
-            const is_character = ObjectLayer.kindOf(object_layer) == ObjectLayer.character;
+            const kind = ObjectLayer.kindOf(object_layer);
+            const is_character = kind == ObjectLayer.character;
+            if (kind == ObjectLayer.part and !self.parts) return false;
+            if (kind > ObjectLayer.part) return false;
+            if (self.precise and part_queries.covers(self.world, body_id)) return false;
             if (is_character) {
                 if (!self.filter.include_characters) return false;
             } else if (is_sensor) {
@@ -3479,6 +3723,7 @@ pub const JoltWorld = struct {
                 if (self.world.body_to_entity.get(body_id)) |reference| {
                     for (self.filter.ignore) |skipped| {
                         if (reference.entity == skipped) return false;
+                        if (reference.part != types.no_part and reference.owner == skipped) return false;
                     }
                 }
             }
@@ -3508,12 +3753,37 @@ pub const JoltWorld = struct {
         max_distance: f32,
         filter: types.QueryFilter,
     ) ?RaycastHit {
-        const query_ctx = QueryContext{ .world = self, .filter = filter };
+        const query_ctx = QueryContext{ .world = self, .filter = filter, .precise = true };
+        var body_filter = QueryBodyFilter{ .ctx = &query_ctx };
+        const of_bodies = self.castRayFiltered(origin, direction, max_distance, .{ .body_filter = &body_filter.filter });
+        const hit = part_queries.nearer(self, of_bodies, origin, direction, max_distance, 0, filter);
+        if (!seesGround(filter)) return hit;
+        var question: Question = .of(.ray, .ray(origin, direction, max_distance, 0), max_distance, filter);
+        return self.askGround(&question, hit);
+    }
+
+    /// `raycastFiltered` through every character, whether it stands or lies:
+    /// what the ground beside a body is asked with.
+    pub fn raycastPast(self: *JoltWorld, origin: math.Vec, direction: math.Vec, max_distance: f32, filter: types.QueryFilter) ?RaycastHit {
+        const query_ctx = QueryContext{ .world = self, .filter = filter, .parts = false };
         var body_filter = QueryBodyFilter{ .ctx = &query_ctx };
         const hit = self.castRayFiltered(origin, direction, max_distance, .{ .body_filter = &body_filter.filter });
         if (!seesGround(filter)) return hit;
         var question: Question = .of(.ray, .ray(origin, direction, max_distance, 0), max_distance, filter);
         return self.askGround(&question, hit);
+    }
+
+    /// Whether anything but a character is in a level box.
+    pub fn boxMeets(self: *JoltWorld, center: math.Vec, half_extents: math.Vec, filter: types.QueryFilter) bool {
+        var raw_ids: [1]u32 = undefined;
+        var query_ctx = QueryContext{ .world = self, .filter = filter, .parts = false };
+        const center3 = [3]f32{ center[0], center[1], center[2] };
+        const half3 = [3]f32{ half_extents[0], half_extents[1], half_extents[2] };
+        const level = [4]f32{ 0, 0, 0, 1 };
+        if (jolt_glue.JPC_ZG_Query_OverlapBox(@ptrCast(self.system), &center3, &half3, &level, QueryContext.accept, &query_ctx, &raw_ids, raw_ids.len) > 0) return true;
+        var ground: [1]Entity = undefined;
+        const around = types.Sweep.around(center, lengthOf(half_extents) + 0.002);
+        return self.withGround(around, .{ .half = half3, .turn = level }, filter, 0, &ground) > 0;
     }
 
     /// Cast a ray and collect up to `out.len` hits sorted closest-first.
@@ -3529,7 +3799,7 @@ pub const JoltWorld = struct {
         // The glue answers the closest 64 (body id breaks a tie); the hits are
         // then put in `closerHit` order, as Box2D's are, before the cap.
         var raw_hits: [Question.Hits.most]jolt_glue.QueryHit = undefined;
-        var query_ctx = QueryContext{ .world = self, .filter = filter };
+        var query_ctx = QueryContext{ .world = self, .filter = filter, .precise = true };
         const origin3 = [3]f32{ origin[0], origin[1], origin[2] };
         const dir3 = [3]f32{ direction[0], direction[1], direction[2] };
         const found = jolt_glue.JPC_ZG_Query_RaycastAll(
@@ -3550,14 +3820,18 @@ pub const JoltWorld = struct {
                 .point = math.vec3(hit.point[0], hit.point[1], hit.point[2]),
                 .normal = math.vec3(hit.normal[0], hit.normal[1], hit.normal[2]),
                 .distance = hit.distance,
+                .part = reference.part,
+                .owner = reference.owner,
             });
         }
+        var parts: [part_queries.most_hits]RaycastHit = undefined;
+        for (parts[0..part_queries.all(self, origin, direction, max_distance, filter, &parts)]) |met| hits.add(met);
         if (seesGround(filter)) {
             var question: Question = .of(.{ .rays = &hits }, .ray(origin, direction, max_distance, 0), max_distance, filter);
             if (hits.count == hits.items.len) question.left = hits.items[hits.count - 1].distance / max_distance;
             _ = self.askGround(&question, null);
         }
-        const kept = @min(hits.count, out.len);
+        const kept = @min(part_queries.onePerBody(hits.items[0..hits.count]), out.len);
         @memcpy(out[0..kept], hits.items[0..kept]);
         return kept;
     }
@@ -3571,7 +3845,7 @@ pub const JoltWorld = struct {
         max_distance: f32,
         filter: types.QueryFilter,
     ) ?RaycastHit {
-        var query_ctx = QueryContext{ .world = self, .filter = filter };
+        var query_ctx = QueryContext{ .world = self, .filter = filter, .precise = true };
         const origin3 = [3]f32{ origin[0], origin[1], origin[2] };
         const dir3 = [3]f32{ direction[0], direction[1], direction[2] };
         var hit = jolt_glue.QueryHit{};
@@ -3594,9 +3868,16 @@ pub const JoltWorld = struct {
                 .point = math.vec3(hit.point[0], hit.point[1], hit.point[2]),
                 .normal = math.vec3(hit.normal[0], hit.normal[1], hit.normal[2]),
                 .distance = hit.distance,
+                .part = reference.part,
+                .owner = reference.owner,
             };
         }
+        const of_bodies = nearest;
+        nearest = part_queries.nearer(self, nearest, origin, direction, max_distance, radius, filter);
         if (!seesGround(filter)) return nearest;
+        if (nearest) |found| if (of_bodies == null or found.distance < of_bodies.?.distance) {
+            left = @min(left, found.distance / max_distance);
+        };
         var question: Question = .of(.ball, .ray(origin, direction, max_distance, radius), max_distance, filter);
         question.left = left;
         return self.askGround(&question, nearest);
@@ -3611,7 +3892,7 @@ pub const JoltWorld = struct {
         out: []Entity,
     ) usize {
         if (out.len == 0) return 0;
-        var raw_ids: [overlap_bodies]u32 = undefined;
+        var raw_ids: [max_bodies]u32 = undefined;
         var query_ctx = QueryContext{ .world = self, .filter = filter };
         const center3 = [3]f32{ center[0], center[1], center[2] };
         const found = jolt_glue.JPC_ZG_Query_OverlapSphere(
@@ -3623,7 +3904,7 @@ pub const JoltWorld = struct {
             &raw_ids,
             raw_ids.len,
         );
-        return self.withGround(.around(center, radius), null, filter, self.resolveUniqueEntities(raw_ids[0..found], out), out);
+        return self.withGround(.around(center, radius), null, filter, self.resolveUniqueEntities(raw_ids[0..found], filter.finds_all, out), out);
     }
 
     /// Collect all unique entities overlapping an oriented box, sorted by entity id.
@@ -3636,7 +3917,7 @@ pub const JoltWorld = struct {
         out: []Entity,
     ) usize {
         if (out.len == 0) return 0;
-        var raw_ids: [overlap_bodies]u32 = undefined;
+        var raw_ids: [max_bodies]u32 = undefined;
         var query_ctx = QueryContext{ .world = self, .filter = filter };
         const center3 = [3]f32{ center[0], center[1], center[2] };
         const half3 = [3]f32{ half_extents[0], half_extents[1], half_extents[2] };
@@ -3654,7 +3935,7 @@ pub const JoltWorld = struct {
         // However it is turned, the box is inside this sphere; a side has at least a
         // millimetre.
         const around = types.Sweep.around(center, lengthOf(half_extents) + 0.002);
-        return self.withGround(around, .{ .half = half3, .turn = rot4 }, filter, self.resolveUniqueEntities(raw_ids[0..found], out), out);
+        return self.withGround(around, .{ .half = half3, .turn = rot4 }, filter, self.resolveUniqueEntities(raw_ids[0..found], filter.finds_all, out), out);
     }
 
     /// The `count` entities found in a region, with those whose ground reaches into it.
@@ -3667,18 +3948,25 @@ pub const JoltWorld = struct {
         return region.count;
     }
 
-    /// How many bodies one overlap considers: the glue answers the lowest
-    /// body ids (a sorted list, so a broad-phase rebuild cannot change it),
-    /// and `resolveUniqueEntities` keeps the lowest entities among them. Twice
-    /// the 128 entities a script's answer holds, so a character's two bodies
-    /// do not crowd anyone out.
-    const overlap_bodies = 256;
+    /// How many bodies one overlap considered in 1.0.
+    const old_overlap_bodies = 256;
 
-    fn resolveUniqueEntities(self: *const JoltWorld, raw_ids: []const u32, out: []Entity) usize {
+    /// Whose the bodies `raw_ids` are, each once: the lowest entities when
+    /// there are more than `out` holds. An overlap takes every body there may
+    /// be, since one who lies is sixteen of them. In a game of 1.0 it stops after
+    /// `old_overlap_bodies` (`QueryFilter.finds_all`); the parts of one who lies,
+    /// which 1.0 did not have, don't count.
+    fn resolveUniqueEntities(self: *const JoltWorld, raw_ids: []const u32, finds_all: bool, out: []Entity) usize {
         var written: usize = 0;
+        var looked_at: usize = 0;
         for (raw_ids) |body_id| {
-            const reference = self.body_to_entity.get(body_id) orelse continue;
-            written = keepLowest(out, written, reference.entity);
+            const reference = self.body_to_entity.get(body_id);
+            const is_part = if (reference) |known| known.part != types.no_part else false;
+            if (!finds_all and !is_part) {
+                if (looked_at == old_overlap_bodies) continue;
+                looked_at += 1;
+            }
+            written = keepLowest(out, written, (reference orelse continue).entity);
         }
         std.mem.sort(Entity, out[0..written], {}, std.sort.asc(Entity));
         return written;
@@ -3772,6 +4060,8 @@ pub const JoltWorld = struct {
             .point = point,
             .normal = math.vec3(normal[0], normal[1], normal[2]),
             .distance = max_distance * result.hit.fraction,
+            .part = reference.part,
+            .owner = reference.owner,
         };
     }
 
@@ -3863,6 +4153,7 @@ pub const JoltWorld = struct {
         std.mem.sort(u64, pairs, {}, std.sort.asc(u64));
         try out.word(@intCast(pairs.len));
         for (pairs) |pair| try out.long(pair);
+        try skeleton_state.save(self, &out);
 
         const size = jolt_glue.JPC_ZG_System_SaveState(@ptrCast(self.system), null, 0);
         const blob = try scratch.alloc(u8, size);
@@ -3933,6 +4224,7 @@ pub const JoltWorld = struct {
         }
         const pair_count = try check.word();
         for (0..pair_count) |_| _ = try check.long();
+        try skeleton_state.restore(self, &check, false);
         _ = try check.blob();
         try check.finish();
 
@@ -3991,6 +4283,7 @@ pub const JoltWorld = struct {
             const high: Entity = @truncate(pair >> 32);
             self.touching.add(self.allocator, low, high);
         }
+        try skeleton_state.restore(self, &in, true);
         const blob = try in.blob();
         if (!jolt_glue.JPC_ZG_System_RestoreState(@ptrCast(self.system), blob.ptr, @intCast(blob.len))) return error.StateMismatch;
         self.collisions.clearRetainingCapacity();

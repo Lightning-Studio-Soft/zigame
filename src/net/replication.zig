@@ -10,10 +10,10 @@
 //! body's velocity. A **record** is one entity's state in those slots, as
 //! integers — the quantised form both ends compare bit for bit. `encode`
 //! writes a record as the difference from a baseline record (a changed bit
-//! per slot, then the changed slots: a position as a small signed step count,
-//! a flag as nothing at all, a text as its bytes); `decode` is its inverse,
-//! and `apply` puts a record — or the blend of two, for interpolation — back
-//! into a world.
+//! per slot, one for all of a `Table` in which nothing changed, then the
+//! changed slots: a position as a small signed step count, a flag as nothing
+//! at all, a text as its bytes); `decode` is its inverse, and `apply` puts a
+//! record — or the blend of two, for interpolation — back into a world.
 //!
 //! The format is the engine's own, between two peers of one build of one
 //! project (the channel's game identity refuses anything else); it is not
@@ -40,8 +40,10 @@ const Replicated = components.Replicated;
 const BitWriter = quantize.BitWriter;
 const BitReader = quantize.BitReader;
 
-/// Most slots one entity's layout may hold.
-pub const max_slots: usize = 512;
+/// Most slots one entity's layout may hold: a character that plays clips,
+/// reaches, has bones turned by hand and falls takes some 1,100, of which it
+/// uses few (`Table`).
+pub const max_slots: usize = 2048;
 /// The velocity's step, as a multiple of the position's: 1 cm/s at a millimetre.
 pub const velocity_scale: f32 = 10;
 
@@ -97,6 +99,89 @@ pub const Slot = struct {
     lane: u2 = 0,
     bits: u7 = 0,
     quantum: f32 = 0,
+    /// What it holds in a row of a `Table` that isn't there.
+    empty: u64 = 0,
+};
+
+/// **A component of many slots that change seldom, most of them of rows that
+/// aren't there**: a character's `Ragdoll`, its limbs that reach, its bones
+/// turned by hand. One bit says that nothing of it changed; when something did,
+/// its number of rows goes first and a bit for each of them, and only the rows
+/// that changed have slots with a bit of their own. A record holds what a new
+/// row begins with in those that aren't there, whatever the component has left
+/// lying in them.
+pub const Table = struct {
+    /// All of the component's slots.
+    slots: Span,
+    /// The one that says how many rows there are.
+    count: usize,
+    /// Those of its rows, `each` for one.
+    rows: Span,
+    each: usize,
+    /// Its rows may come later than the rest of a record, in their order; those
+    /// of one that doesn't wait, a fall, never without each other
+    /// (`state_sync_part.zig`).
+    waits: bool,
+
+    const names = [_][]const u8{ "Ragdoll", "LimbIk", "PosedBones" };
+    /// The most a layout has.
+    pub const most = names.len;
+    /// A bit for each row.
+    const RowSet = std.StaticBitSet(64);
+
+    fn isOne(meta: *const ComponentMeta) bool {
+        for (names) |name| if (std.mem.eql(u8, name, meta.name)) return meta.rows.len == 1 and meta.rows[0].capacity <= RowSet.bit_length;
+        return false;
+    }
+
+    pub fn capacity(self: *const Table) usize {
+        return self.rows.count / self.each;
+    }
+
+    /// The bits its number of rows takes.
+    fn countBits(self: *const Table) u7 {
+        return std.math.log2_int(usize, self.capacity()) + 1;
+    }
+
+    /// Whether `slot` is one of a row past the first `count`.
+    pub fn isPast(self: *const Table, slot: usize, count: u64) bool {
+        return (self.rowOf(slot) orelse return false) >= count;
+    }
+
+    /// The most that is said of it before the values, in bits, but for `each` for
+    /// a row that changed: how many rows, which of them changed, and which of its
+    /// other fields.
+    pub fn headBits(self: *const Table) usize {
+        return @as(usize, self.countBits()) + self.capacity() + (self.slots.count - self.rows.count - 1);
+    }
+
+    /// Whether anything of it is another in `to` than in `from`.
+    pub fn differs(self: *const Table, from: *const Record, to: *const Record) bool {
+        const span = self.slots;
+        return !std.mem.eql(u64, from.values[span.first..][0..span.count], to.values[span.first..][0..span.count]);
+    }
+
+    /// The row `slot` is of, or null.
+    pub fn rowOf(self: *const Table, slot: usize) ?usize {
+        return if (self.rows.has(slot)) (slot - self.rows.first) / self.each else null;
+    }
+
+    /// Its slots of `row` in `values`.
+    pub fn valuesOf(self: *const Table, row: usize, values: []const u64) []const u64 {
+        return values[self.rows.first + row * self.each ..][0..self.each];
+    }
+
+    /// Whether the row `slot` is of is there in both, and the same one: the same
+    /// limb, the same bone, by its words and whole numbers.
+    fn goesOn(self: *const Table, layout: *const Layout, slot: usize, from: *const Record, to: *const Record) bool {
+        if (self.isPast(slot, from.values[self.count]) or self.isPast(slot, to.values[self.count])) return false;
+        const first = slot - (slot - self.rows.first) % self.each;
+        for (layout.slots[first..][0..self.each], first..) |*other, index| switch (other.codec) {
+            .text, .integer => if (from.values[index] != to.values[index]) return false,
+            else => {},
+        };
+        return true;
+    }
 };
 
 /// One entity's slots, built from its `Replicated`.
@@ -108,6 +193,15 @@ pub const Layout = struct {
     rotation: ?usize = null,
     /// The first of the velocity's three slots, when it is sent.
     velocity: ?usize = null,
+    /// `Ragdoll.state`'s slot, when all of the component is sent: a client
+    /// shows what the host says that character does.
+    fall: ?usize = null,
+    /// And `Ragdoll.time`'s and `Ragdoll.puts`'.
+    fall_time: usize = 0,
+    fall_puts: usize = 0,
+    /// The components sent as a `Table`.
+    tables: [Table.most]Table = undefined,
+    table_count: usize = 0,
     /// How many slots are texts.
     text_slots: usize = 0,
     /// The spec it was built from, as a number (two layouts with one key are one).
@@ -118,12 +212,57 @@ pub const Layout = struct {
         self.* = undefined;
     }
 
+    pub fn tableList(self: *const Layout) []const Table {
+        return self.tables[0..self.table_count];
+    }
+
+    /// The table `slot` is of, if it is of one.
+    pub fn tableOf(self: *const Layout, slot: usize) ?*const Table {
+        for (self.tableList()) |*table| if (table.slots.has(slot)) return table;
+        return null;
+    }
+
+    /// Whether `slot` is one of a row that isn't there, by the numbers of rows in
+    /// `values`.
+    pub fn isEmpty(self: *const Layout, slot: usize, values: []const u64) bool {
+        const table = self.tableOf(slot) orelse return false;
+        return table.isPast(slot, values[table.count]);
+    }
+
+    /// Whether there is nothing between two records of a character's `Ragdoll`:
+    /// one that stands and one that lies are no two ends of a way, and one that
+    /// was told to fall in that very tick is nowhere yet.
+    fn fallLeaps(self: *const Layout, from: *const Record, to: *const Record) bool {
+        const state = self.fall orelse return false;
+        const limp = @backingInt(components.ragdoll_mod.State.limp);
+        return from.values[state] != to.values[state] or (from.values[state] == limp and from.values[self.fall_time] == 0);
+    }
+
+    /// Whether the host put the character elsewhere between two of its records, as
+    /// it says itself: null where it doesn't, of one that stands in either.
+    pub fn fallIsPut(self: *const Layout, from: *const Record, to: *const Record) ?bool {
+        const state = self.fall orelse return null;
+        if (from.values[self.fall_puts] != to.values[self.fall_puts]) return true;
+        const animated = @backingInt(components.ragdoll_mod.State.animated);
+        return if (from.values[state] == animated or to.values[state] == animated) null else false;
+    }
+
     /// Whether it sends anything of component `meta`, if only that it is there.
     pub fn sends(self: *const Layout, meta: *const ComponentMeta) bool {
         for (self.slots) |slot| {
             if (slot.source != .velocity and slot.meta.type_id == meta.type_id) return true;
         }
         return false;
+    }
+};
+
+/// Slots that follow each other.
+pub const Span = struct {
+    first: usize = 0,
+    count: usize = 0,
+
+    pub fn has(self: Span, slot: usize) bool {
+        return slot >= self.first and slot - self.first < self.count;
     }
 };
 
@@ -137,6 +276,15 @@ pub const BuildError = error{
     /// The list asks for more than `max_slots`.
     TooManySlots,
 };
+
+/// Why an entity whose layout can't be built is not sent, for a log.
+pub fn whyNot(err: BuildError) []const u8 {
+    return switch (err) {
+        error.UnknownComponent, error.UnknownField => "its Replicated.fields names what this engine has not",
+        error.TooManySlots => std.fmt.comptimePrint("its Replicated.fields names more than a snapshot can hold ({d} values)", .{max_slots}),
+        error.OutOfMemory => "there is no memory for it",
+    };
+}
 
 /// The layout key of a `Replicated`: two with one key build one layout.
 pub fn layoutKey(replicated: *const Replicated) u64 {
@@ -193,6 +341,7 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
     }
 
     for (wanted[0..wanted_count]) |*entry| {
+        const first = slots.items.len;
         try slots.append(allocator, .{ .meta = entry.meta, .source = .presence, .codec = .presence });
         for (entry.meta.fields) |*descriptor| {
             if (!entry.all) {
@@ -205,6 +354,11 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
             const is_transform = std.mem.eql(u8, entry.meta.name, "Transform");
             if (is_transform and std.mem.eql(u8, descriptor.name, "position")) layout.position = slots.items.len;
             if (is_transform and std.mem.eql(u8, descriptor.name, "rotation")) layout.rotation = slots.items.len;
+            if (entry.all and std.mem.eql(u8, entry.meta.name, "Ragdoll")) {
+                if (std.mem.eql(u8, descriptor.name, "state")) layout.fall = slots.items.len;
+                if (std.mem.eql(u8, descriptor.name, "time")) layout.fall_time = slots.items.len;
+                if (std.mem.eql(u8, descriptor.name, "puts")) layout.fall_puts = slots.items.len;
+            }
             try appendField(allocator, &slots, entry.meta, descriptor, .field, null, 0, quantum);
         }
         if (entry.all) {
@@ -219,6 +373,10 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
             }
         }
         if (slots.items.len > max_slots) return error.TooManySlots;
+        if (entry.all and Table.isOne(entry.meta)) {
+            layout.tables[layout.table_count] = tableIn(slots.items, first);
+            layout.table_count += 1;
+        }
     }
     if (replicated.velocity) {
         layout.velocity = slots.items.len;
@@ -235,6 +393,35 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
     }
     layout.slots = try slots.toOwnedSlice(allocator);
     return layout;
+}
+
+/// The table whose component's slots are those from `first` on, the last ones
+/// there are.
+fn tableIn(slots: []Slot, first: usize) Table {
+    var count = first;
+    while (slots[count].source != .row_count) count += 1;
+    const rows = Span{ .first = count + 1, .count = slots.len - count - 1 };
+    for (slots[rows.first..]) |*slot| slot.empty = emptyValue(slot.*);
+    return .{
+        .slots = .{ .first = first, .count = slots.len - first },
+        .count = count,
+        .rows = rows,
+        .each = rows.count / slots[count].rows.?.capacity,
+        // A fall is told of as a whole.
+        .waits = !std.mem.eql(u8, slots[count].meta.name, "Ragdoll"),
+    };
+}
+
+/// What `slot` holds in a row that isn't there: what a new one begins with, and
+/// no words.
+fn emptyValue(slot: Slot) u64 {
+    if (slot.codec == .text) return textHash("");
+    const row = slot.rows.?.default_row;
+    var value: u64 = 0;
+    var none: std.ArrayList(u8) = .empty;
+    // Only a text takes memory.
+    if (row.len == slot.rows.?.stride) readSlot(.failing, slot, row.ptr, &value, &none, .{}) catch {};
+    return value;
 }
 
 fn appendField(allocator: Allocator, slots: *std.ArrayList(Slot), meta: *const ComponentMeta, descriptor: *const FieldDescriptor, source: Source, rows: ?*const RowsDescriptor, row: u16, quantum: f32) error{OutOfMemory}!void {
@@ -431,8 +618,12 @@ pub fn capture(allocator: Allocator, layout: *const Layout, world: *const World,
     errdefer allocator.free(values);
     var texts: std.ArrayList(u8) = .empty;
     errdefer texts.deinit(allocator);
-    for (layout.slots, values) |slot, *value| {
+    for (layout.slots, values, 0..) |slot, *value, index| {
         value.* = 0;
+        if (layout.isEmpty(index, values)) {
+            try fillEmpty(allocator, slot, value, &texts);
+            continue;
+        }
         switch (slot.source) {
             .presence => value.* = @intFromBool(world.hasComponentByMeta(entity, slot.meta)),
             .velocity => {
@@ -454,6 +645,11 @@ pub fn capture(allocator: Allocator, layout: *const Layout, world: *const World,
         }
     }
     return .{ .values = values, .texts = try texts.toOwnedSlice(allocator) };
+}
+
+fn fillEmpty(allocator: Allocator, slot: Slot, value: *u64, texts: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    if (slot.codec == .text) return appendText(allocator, texts, value, "");
+    value.* = slot.empty;
 }
 
 fn appendText(allocator: Allocator, texts: *std.ArrayList(u8), value: *u64, bytes: []const u8) error{OutOfMemory}!void {
@@ -498,8 +694,12 @@ pub fn defaultRecord(allocator: Allocator, layout: *const Layout) error{OutOfMem
     errdefer allocator.free(values);
     var texts: std.ArrayList(u8) = .empty;
     errdefer texts.deinit(allocator);
-    for (layout.slots, values) |slot, *value| {
+    for (layout.slots, values, 0..) |slot, *value, index| {
         value.* = 0;
+        if (layout.isEmpty(index, values)) {
+            try fillEmpty(allocator, slot, value, &texts);
+            continue;
+        }
         switch (slot.source) {
             .presence, .velocity => {},
             .row_count => if (slot.meta.default_bytes) |defaults| {
@@ -518,16 +718,73 @@ pub fn defaultRecord(allocator: Allocator, layout: *const Layout) error{OutOfMem
     return .{ .values = values, .texts = try texts.toOwnedSlice(allocator) };
 }
 
-/// **Write `record` as its difference from `baseline`** (same layout): a bit
-/// per slot, then each changed slot's value.
+/// What goes before a record's slots: of each `Table` whether anything of it
+/// changed, and if so how many rows it has and which of those did.
+const Heads = struct {
+    changed: [Table.most]?Table.RowSet = @splat(null),
+
+    fn write(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record) Heads {
+        var self = Heads{};
+        for (layout.tableList(), self.changed[0..layout.table_count]) |*table, *changed| {
+            const same = !table.differs(baseline, record);
+            writer.flag(!same);
+            if (same) continue;
+            const count = record.values[table.count];
+            writer.bits(count, table.countBits());
+            var rows: Table.RowSet = .empty;
+            for (0..@intCast(count)) |row| {
+                const differs = !std.mem.eql(u64, table.valuesOf(row, record.values), table.valuesOf(row, baseline.values));
+                writer.flag(differs);
+                rows.setValue(row, differs);
+            }
+            changed.* = rows;
+        }
+        return self;
+    }
+
+    /// Read them, into what is `values` so far.
+    fn read(reader: *BitReader, layout: *const Layout, values: []u64) DecodeError!Heads {
+        var self = Heads{};
+        for (layout.tableList(), self.changed[0..layout.table_count]) |*table, *changed| {
+            if (!try reader.flag()) continue;
+            const count = try reader.bits(table.countBits());
+            if (count > table.capacity()) return error.Malformed;
+            var rows: Table.RowSet = .empty;
+            for (0..@intCast(count)) |row| rows.setValue(row, try reader.flag());
+            changed.* = rows;
+            values[table.count] = count;
+            const kept = @as(usize, @intCast(count)) * table.each;
+            const past = table.rows.first + kept;
+            for (layout.slots[past..][0 .. table.rows.count - kept], values[past..][0 .. table.rows.count - kept]) |*slot, *value| value.* = slot.empty;
+        }
+        return self;
+    }
+
+    /// Whether `slot` has a bit of its own after them.
+    fn leaves(self: *const Heads, layout: *const Layout, slot: usize) bool {
+        for (layout.tableList(), self.changed[0..layout.table_count]) |*table, changed| {
+            if (!table.slots.has(slot)) continue;
+            const rows = changed orelse return false;
+            return if (table.rowOf(slot)) |row| rows.isSet(row) else slot != table.count;
+        }
+        return true;
+    }
+};
+
+/// **Write `record` as its difference from `baseline`** (same layout): what is
+/// said of its tables, a bit per slot that is left, then each changed slot's
+/// value.
 pub fn encode(writer: *BitWriter, layout: *const Layout, record: *const Record, baseline: *const Record) void {
-    for (record.values, baseline.values) |value, old| writer.flag(value != old);
+    const heads = Heads.write(writer, layout, record, baseline);
+    for (record.values, baseline.values, 0..) |value, old, slot| {
+        if (heads.leaves(layout, slot)) writer.flag(value != old);
+    }
     var text_index: usize = 0;
-    for (layout.slots, record.values, baseline.values) |slot, value, old| {
+    for (layout.slots, record.values, baseline.values, 0..) |slot, value, old, index| {
         defer if (slot.codec == .text) {
             text_index += 1;
         };
-        if (value == old) continue;
+        if (value == old or !heads.leaves(layout, index)) continue;
         writeValue(writer, slot, value, old, if (slot.codec == .text) record.text(text_index) else "");
     }
 }
@@ -558,15 +815,17 @@ pub fn decode(allocator: Allocator, reader: *BitReader, layout: *const Layout, b
     errdefer allocator.free(values);
     var changed_buffer: [max_slots]bool = undefined;
     const changed = changed_buffer[0..layout.slots.len];
-    for (changed) |*flag| flag.* = try reader.flag();
+    const heads = try Heads.read(reader, layout, values);
+    for (changed, 0..) |*flag, slot| flag.* = heads.leaves(layout, slot) and try reader.flag();
     var texts: std.ArrayList(u8) = .empty;
     errdefer texts.deinit(allocator);
     var text_index: usize = 0;
-    for (layout.slots, values, changed) |slot, *value, was_changed| {
+    for (layout.slots, values, baseline.values, changed) |slot, *value, old, was_changed| {
         if (slot.codec == .text) {
             defer text_index += 1;
             if (!was_changed) {
-                const bytes = baseline.text(text_index);
+                // One of a row that went is empty now.
+                const bytes = if (value.* == old) baseline.text(text_index) else "";
                 try texts.append(allocator, @intCast(bytes.len));
                 try texts.appendSlice(allocator, bytes);
                 continue;
@@ -622,6 +881,10 @@ pub const ApplyOptions = struct {
     /// Skip `Transform` slots (used when applying host-authoritative non-position
     /// state such as Health, Variables, or Animator onto a client-predicted owned entity).
     skip_transform: bool = false,
+    /// Skip a `Ragdoll` too: an owned one is shown at the render clock.
+    skip_fall: bool = false,
+    /// Only the slots of this component, by name; empty for all.
+    only: []const u8 = "",
     /// Leave alone the components it answers true for.
     skip: ?*const fn (meta: *const ComponentMeta) bool = null,
     /// What a component the record brings begins as; without one, or when it
@@ -632,6 +895,13 @@ pub const ApplyOptions = struct {
         ctx: *anyopaque,
         call: *const fn (ctx: *anyopaque, entity: Entity, meta: *const ComponentMeta) ?[]const u8,
     };
+
+    fn skips(self: *const ApplyOptions, meta: *const ComponentMeta) bool {
+        if (self.only.len > 0) return !std.mem.eql(u8, meta.name, self.only);
+        if (self.skip_transform and std.mem.eql(u8, meta.name, "Transform")) return true;
+        if (self.skip_fall and std.mem.eql(u8, meta.name, "Ragdoll")) return true;
+        return if (self.skip) |leaves| leaves(meta) else false;
+    }
 };
 
 /// A slot's value as a float (a blendable codec's), for interpolation.
@@ -704,7 +974,7 @@ pub fn writeComponent(layout: *const Layout, meta: *const ComponentMeta, bytes: 
             .field, .row_field => {
                 const target = if (slot.source == .row_field) field_access.rowPtrMut(bytes, slot.rows.?, slot.row) else bytes;
                 const number: ?f64 = if (slot.codec.blends() and slot.codec != .quaternion) slotFloat(slot, record.values[index]) else null;
-                writeSlot(slot, target, record, index, text_index, number, .{ .map = map }) catch {};
+                writeSlot(slot, target, record, index, text_index, number, null, .{ .map = map }) catch {};
             },
             .presence, .velocity => {},
         }
@@ -753,18 +1023,17 @@ pub fn copySent(layout: *const Layout, meta: *const ComponentMeta, from: [*]cons
 /// record's velocity by `options.extrapolate_seconds`.
 pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *const Record, options: ApplyOptions) error{OutOfMemory}!void {
     var present = true;
+    var row_goes_on = false;
     var text_index: usize = 0;
     const velocity = velocityOf(layout, record);
+    const falls = if (options.toward) |toward| layout.fallLeaps(record, toward) else false;
     for (layout.slots, 0..) |slot, index| {
         defer if (slot.codec == .text) {
             text_index += 1;
         };
-        if (options.skip) |leave| {
-            if (leave(slot.meta)) continue;
-        }
         if (slot.source == .presence) {
             present = record.values[index] != 0;
-            if (options.skip_transform and std.mem.eql(u8, slot.meta.name, "Transform")) continue;
+            if (options.skips(slot.meta)) continue;
             if (!options.presence) {
                 present = world.hasComponentByMeta(entity, slot.meta);
                 continue;
@@ -788,8 +1057,15 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
             continue;
         }
         if (slot.source == .velocity or !present) continue;
-        if (options.skip_transform and std.mem.eql(u8, slot.meta.name, "Transform")) continue;
+        if (options.skips(slot.meta)) continue;
         const component = world.getComponentByMetaMut(entity, slot.meta) orelse continue;
+        var next = if (falls and slot.meta == layout.slots[layout.fall.?].meta) null else options.toward;
+        if (slot.source == .row_field) if (layout.tableOf(index)) |table| {
+            if (table.isPast(index, record.values[table.count])) continue;
+            // One limb is nowhere on the way to another.
+            if ((index - table.rows.first) % table.each == 0) row_goes_on = if (options.toward) |toward| table.goesOn(layout, index, record, toward) else false;
+            if (!row_goes_on) next = null;
+        };
         switch (slot.source) {
             .row_count => {
                 const count: usize = @intCast(@min(record.values[index], slot.rows.?.capacity));
@@ -802,7 +1078,7 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                     var number = slotFloat(slot, record.values[index]);
                     const is_variables = std.mem.eql(u8, slot.meta.name, "Variables") or isMachineParameter(slot);
                     const is_anim_time = isAnimationTime(slot);
-                    if (options.toward) |toward| {
+                    if (next) |toward| {
                         const other = slotFloat(slot, toward.values[index]);
                         if (is_variables) {
                             // Game counters/scores step discreetly instead of displaying 2.3333.
@@ -819,19 +1095,20 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                     }
                     value_float = number;
                 }
-                writeSlot(slot, bytes, record, index, text_index, value_float, options) catch {};
+                writeSlot(slot, bytes, record, index, text_index, value_float, next, options) catch {};
             },
             else => {},
         }
     }
 }
 
-/// An `Animator`'s or an `AnimationLayers` row's clock, or one of an
-/// `AnimationStates` row's: it only goes against the way it runs when the clip
-/// (or the state) starts again, and is never drawn half way between.
+/// An `Animator`'s or an `AnimationLayers` row's clock, one of an
+/// `AnimationStates` row's, or a `Ragdoll`'s: it only goes against the way it
+/// runs when the clip (or the state) starts again, and is never drawn half way
+/// between.
 fn isAnimationTime(slot: Slot) bool {
     const name = (slot.descriptor orelse return false).name;
-    if (std.mem.eql(u8, slot.meta.name, "Animator")) return std.mem.eql(u8, name, "time");
+    if (std.mem.eql(u8, slot.meta.name, "Animator") or std.mem.eql(u8, slot.meta.name, "Ragdoll")) return std.mem.eql(u8, name, "time");
     if (std.mem.eql(u8, slot.meta.name, "AnimationStates")) {
         return std.mem.eql(u8, name, "time") or std.mem.eql(u8, name, "from_time") or std.mem.eql(u8, name, "fade_time");
     }
@@ -866,7 +1143,7 @@ fn isMachineParameter(slot: Slot) bool {
     return std.mem.eql(u8, slot.meta.name, "AnimationStates") and std.mem.eql(u8, name, "value");
 }
 
-fn writeSlot(slot: Slot, bytes: [*]u8, record: *const Record, index: usize, text_index: usize, blended: ?f64, options: ApplyOptions) field_access.Error!void {
+fn writeSlot(slot: Slot, bytes: [*]u8, record: *const Record, index: usize, text_index: usize, blended: ?f64, next: ?*const Record, options: ApplyOptions) field_access.Error!void {
     const descriptor = slot.descriptor.?;
     const value = record.values[index];
     switch (slot.codec) {
@@ -887,7 +1164,7 @@ fn writeSlot(slot: Slot, bytes: [*]u8, record: *const Record, index: usize, text
         },
         .quaternion => {
             var lanes = quantize.unpackQuaternion(@truncate(value));
-            if (options.toward) |toward| {
+            if (next) |toward| {
                 const other = quantize.unpackQuaternion(@truncate(toward.values[index]));
                 lanes = nlerp(lanes, other, options.blend);
             }

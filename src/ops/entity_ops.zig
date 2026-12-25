@@ -17,6 +17,7 @@ const environment_ops = @import("environment_ops.zig");
 const settings_ops = @import("settings_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const script_ops = @import("script_ops.zig");
+const pose_ops = @import("pose_ops.zig");
 const variables_mod = @import("../components/variables.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const prefab_mod = @import("../scene/prefab.zig");
@@ -258,10 +259,12 @@ pub fn opAgentSetEnvironment(ctx: *anyopaque, json: []const u8) api.Error!void {
 
 /// One edit the agent made to the running game, to make again in the
 /// world Stop restores.
-const SnapshotEdit = union(enum) {
+pub const SnapshotEdit = union(enum) {
     set_component: api.SetComponentRequest,
     remove_component: []const u8,
     rename: []const u8,
+    /// What `pose_bones` did to a character's bones and limbs.
+    pose_bones: *const pose_ops.Done,
     /// A `set_environment` request, which is about the scene and no entity.
     environment: []const u8,
 };
@@ -272,7 +275,7 @@ const SnapshotEdit = union(enum) {
 /// while playing writes (`sceneWorld`). Stopped, there is nothing to do;
 /// an entity the game made while it played is not in the snapshot, so
 /// an edit to it stays the running game's alone, like the entity.
-fn editSnapshot(self: *Session, entity: Entity, edit: SnapshotEdit) api.Error!void {
+pub fn editSnapshot(self: *Session, entity: Entity, edit: SnapshotEdit) api.Error!void {
     if (self.play_state == .stopped) return;
     const json = self.snapshot orelse return;
     var scene_world = World.init(self.allocator);
@@ -289,6 +292,7 @@ fn editSnapshot(self: *Session, entity: Entity, edit: SnapshotEdit) api.Error!vo
             else => return err,
         },
         .rename => |name| scene_world.setName(entity, name) catch return error.OutOfMemory,
+        .pose_bones => |done| try done.again(&scene_world),
     }
     const fresh = try serialization.worldToJson(self.allocator, &scene_world, &self.registry);
     self.allocator.free(json);

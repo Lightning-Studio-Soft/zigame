@@ -27,6 +27,7 @@ const component_meta = @import("../ecs/component_meta.zig");
 const components = @import("../components/mod.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gltf = @import("../assets/gltf.zig");
+const body_pose = @import("body_pose.zig");
 const library_mod = @import("library.zig");
 const layers_mod = @import("layers.zig");
 const machine_mod = @import("states_machine.zig");
@@ -54,7 +55,11 @@ pub fn step(world: *World, library: ?*library_mod.Library, on_event: ?EventHook,
     if (dt == 0) return;
     const store = world.getStore(component_meta.typeId(AnimationStates)) orelse return;
     if (store.entities().len == 0) return;
-    for (world.entitiesWith(AnimationStates)) |entity| stepOne(world, entity, lib, on_event, dt);
+    for (world.entitiesWith(AnimationStates)) |entity| {
+        // One that lies limp stays in the state it fell in.
+        if (body_pose.holdOf(world, entity) == .limp) continue;
+        stepOne(world, entity, lib, on_event, dt);
+    }
 }
 
 /// The machine `states` runs, or null when it names none that reads.

@@ -117,6 +117,27 @@ test "play-testing and refused calls never count as edits" {
     try expectEqual(@as(u32, 0), fixture.reminder.since.load(.monotonic));
 }
 
+test "bones turned by hand are an edit, and asking how a character stands is none" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    for ([_]struct { []const u8, u32 }{
+        .{ "{\"entity\":3}", 0 },
+        .{ "{\"entity\":3,\"detail\":true}", 0 },
+        .{ "{\"entity\":3,\"bones\":{\"Head\":[0,30,0]}}", 1 },
+        .{ "{\"entity\":3,\"release_all\":true}", 1 },
+        .{ "{\"entity\":3,\"limb\":\"Left\",\"to\":\"fk\"}", 1 },
+        // It makes a checkpoint of its own.
+        .{ "{\"entity\":3,\"bones\":{\"Head\":[0,30,0]},\"save_as\":\"Look left\"}", 0 },
+        .{ "{\"entity\":3,\"save_as\":\"Look left\",\"checkpoint\":false}", 1 },
+    }) |case| {
+        errdefer std.debug.print("\n{s}\n", .{case[0]});
+        var reminder: tools.CheckpointReminder = .{};
+        const arguments = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), case[0], .{});
+        _ = reminder.note("pose_bones", arguments.object, "Model (entity 3)");
+        try expectEqual(case[1], reminder.since.load(.monotonic));
+    }
+}
+
 test "a checkpoint starts the count again" {
     const fixture = try Fixture.init(true);
     defer fixture.deinit();

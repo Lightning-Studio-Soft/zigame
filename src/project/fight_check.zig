@@ -15,6 +15,7 @@ const asset_usage = @import("../assets/usage.zig");
 const frame_data = @import("../fighting/frame_data.zig");
 const system = @import("../fighting/system.zig");
 const gltf = @import("../assets/gltf.zig");
+const kept_clips = @import("../animation/kept_clips.zig");
 const action_map = @import("../runtime/action_map.zig");
 
 const World = world_mod.World;
@@ -295,6 +296,7 @@ fn clips(collector: anytype, project: *const project_mod.Project, world: *const 
             else => continue,
         };
         defer model.deinit();
+        try kept_clips.addTo(.disk, allocator, absolute, model_path, &model);
         // Each missing clip once, where the moveset first names it (landing,
         // thrown and ko fall back to the clips of crouch, hitstun, knockdown).
         var reported: std.ArrayList([]const u8) = .empty;

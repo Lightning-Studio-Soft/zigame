@@ -3,6 +3,7 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const ops_mod = @import("../ops/ops.zig");
+const ragdoll_fixture = @import("../physics/ragdoll_fixture.zig");
 const sight = @import("sight.zig");
 const sync_project = @import("state_sync_test_project.zig");
 const test_match = @import("test_match.zig");
@@ -118,6 +119,25 @@ test "a window, a fence only bodies feel and an open door hide nothing, a shut d
         // The door slides open.
         try yard.move(yard.session.findEntityByName("Between").?, 20);
         try expect(try yard.sees(sight.ask_every));
+    }
+}
+
+test "a character that lies is looked for where its limbs are, not where it would stand" {
+    const stage = try ragdoll_fixture.Stage.init(.climber);
+    defer stage.deinit();
+    const space = sight.Space{ .world = &stage.world, .physics = stage.simulation };
+    stage.run(5);
+    try expect(sight.Size.of(space, stage.hero).?.up > 0.85);
+    stage.ragdoll().fall();
+    stage.run(240);
+    const lying = sight.Size.of(space, stage.hero).?;
+    const foot = try stage.boneAt("LeftFoot");
+    const head = try stage.boneAt("Head");
+    try expect(lying.up < 0.5);
+    try expect(lying.side > 0.4);
+    for ([_]math.Vec{ foot, head }) |joint| {
+        const away = @abs(joint - lying.middle);
+        try expect(away[0] <= lying.side + 0.01 and away[2] <= lying.side + 0.01 and away[1] <= lying.up + 0.01);
     }
 }
 

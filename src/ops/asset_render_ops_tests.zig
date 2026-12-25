@@ -8,11 +8,13 @@ const ops_mod = @import("ops.zig");
 const asset_render_ops = @import("asset_render_ops.zig");
 const gltf = @import("../assets/gltf.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
+const figures = @import("../animation/figure_fixture.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const World = @import("../ecs/world.zig").World;
 const validate = @import("../project/validate.zig");
+const CountingAllocator = @import("../harness/bench.zig").CountingAllocator;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -369,6 +371,63 @@ test "render_asset: a skinned file names its skin and clips, a morphed one its t
     try expectNear(0, morphed.morphs[0].default_weights[0]);
 }
 
+test "render_asset: a clip by its name says how long it is and which moments its strip shows, a kept pose just one" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const hero = try figures.heroGlb(allocator);
+    defer allocator.free(hero);
+    try fixture.write("assets/hero.glb", hero);
+    try fixture.write("assets/hero.glb.poses.json", "{\"poses\": {\"Wave\": {\"LeftArm\": [0, 0, 60]}}}");
+    try fixture.write("assets/stocky.glb.clips.json", "{\"assets/hero.glb\": {\"clips\": {\"Go\": \"Walk\"}}}");
+    const stocky = try figures.stockyGlb(allocator);
+    defer allocator.free(stocky);
+    try fixture.write("assets/stocky.glb", stocky);
+
+    var walk = try render(&fixture, .{ .file = "assets/hero.glb", .clip = "Walk", .views = &.{"none"}, .turntable_frames = 5 });
+    defer walk.deinit();
+    try std.testing.expectEqualStrings("", walk.refused);
+    try expect(walk.ok);
+    var document: std.Io.Writer.Allocating = .init(allocator);
+    defer document.deinit();
+    var json: std.json.Stringify = .{ .writer = &document.writer };
+    try asset_render_ops.writeJson(&json, &walk);
+    try expectContains(document.written(), "\"clip\":{\"name\":\"Walk\",\"seconds\":1,\"times\":[0,0.25,0.5,0.75,1]}");
+    // The numbers stay the ones of the model at rest.
+    var plain = try render(&fixture, .{ .file = "assets/hero.glb", .views = &.{"none"} });
+    defer plain.deinit();
+    try expect(plain.clip == null);
+    try std.testing.expectEqualDeep(plain.size, walk.size);
+
+    var wave = try render(&fixture, .{ .file = "assets/hero.glb", .clip = "Wave", .views = &.{"none"} });
+    defer wave.deinit();
+    try expectEqual(@as(usize, 1), wave.clip.?.times.len);
+    // What the command prints of the two.
+    document.clearRetainingCapacity();
+    try walk.clip.?.writeText(&document.writer);
+    try wave.clip.?.writeText(&document.writer);
+    try std.testing.expectEqualStrings(
+        \\Walk: 1.00 s, seen at 0.00 0.25 0.50 0.75 1.00
+        \\Wave stands still: one picture a view
+        \\
+    , document.written());
+    var borrowed = try render(&fixture, .{ .file = "assets/stocky.glb", .clip = "Go", .views = &.{"none"} });
+    defer borrowed.deinit();
+    try expectEqual(@as(usize, 8), borrowed.clip.?.times.len);
+
+    const cases = [_]Refusal{
+        .{ .request = .{ .file = "assets/hero.glb", .clip = "walk" }, .says = "assets/hero.glb has no clip \"walk\"; did you mean \"Walk\"?" },
+        .{ .request = .{ .file = "assets/hero.glb", .clip = "Walk", .views = &.{ "left", "turntable" } }, .says = "a clip is seen from front, back, left, right, top and three_quarter" },
+        .{ .request = .{ .file = "assets/hero.glb#Tail", .clip = "Walk" }, .says = "no node called \"Tail\"" },
+        .{ .request = .{ .file = "assets/hero.glb", .clip = "Walk", .turntable_frames = 72 }, .says = "72 pictures of a clip from 2 views are too many at once (at most 88 in all)" },
+    };
+    for (cases) |case| {
+        var refused = try render(&fixture, case.request);
+        defer refused.deinit();
+        try expect(!refused.ok);
+        try expectContains(refused.refused, case.says);
+    }
+}
+
 // ─── Refusals ───────────────────────────────────────────────────────────────
 
 const Refusal = struct { request: api.RenderAssetRequest, says: []const u8 };
@@ -476,6 +535,51 @@ test "render_asset: the contact sheet lays the pictures out in order, labelled, 
     try expectEqual(@as(u32, 2), small.scale);
     try expectEqual(2 * 20 + 3 * gutter, small.width);
     try std.testing.expectEqualSlices(u8, &.{ 0, 255, 0, 255 }, &pixelAt(&small, 2 * gutter + 20 + 18, gutter + 18));
+
+    // Three in a row, and a place left empty.
+    var rows = try asset_render_ops.Sheet.begin(allocator, 4, 40, 40, 4096, 3);
+    defer rows.deinit(allocator);
+    for ([_]usize{ 0, 2, 3 }, &tiles) |place, tile| rows.put(place, tile);
+    try expectEqual(3 * 40 + 4 * gutter, rows.width);
+    try expectEqual(2 * 40 + 3 * gutter, rows.height);
+    try std.testing.expectEqualSlices(u8, &pixelAt(&rows, 0, 0), &pixelAt(&rows, 2 * gutter + 40 + 38, gutter + 38));
+    try std.testing.expectEqualSlices(u8, &.{ 0, 255, 0, 255 }, &pixelAt(&rows, 3 * gutter + 80 + 38, gutter + 38));
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, &pixelAt(&rows, gutter + 38, 2 * gutter + 40 + 38));
+}
+
+/// A renderer that draws nothing: every picture is white.
+const Blank = struct {
+    var nothing: u8 = 0;
+    const renderer = ops_mod.Renderer{ .ctx = &nothing, .vtable = &.{ .render = white } };
+
+    fn white(_: *anyopaque, into: std.mem.Allocator, _: *const @import("../ecs/world.zig").World, _: api.CameraChoice, width: u32, height: u32, _: f32) anyerror![]u8 {
+        const pixels = try into.alloc(u8, @as(usize, width) * height * 4);
+        @memset(pixels, 0xff);
+        return pixels;
+    }
+};
+
+test "render_asset has one picture in memory at a time, however many it draws" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.writeMarked();
+    const session = fixture.session;
+    session.setRenderer(Blank.renderer);
+    defer session.setRenderer(null);
+    const own = session.allocator;
+    defer session.allocator = own;
+    var counting = CountingAllocator{ .child = own };
+    session.allocator = counting.allocator();
+    const side = 256;
+    var drawn = try render(&fixture, .{ .file = "assets/marked.glb", .views = &.{"turntable"}, .turntable_frames = 12, .width = side, .height = side });
+    defer drawn.deinit();
+    try expectEqual(@as(usize, 12), drawn.paths.len);
+    // Twelve of them are the sheet, on which so many of this size are not
+    // shrunk. The rest is the picture that is being drawn, and what a PNG takes.
+    const picture = side * side * 4;
+    const pictures = @as(f32, @floatFromInt(counting.peak_bytes)) / picture;
+    std.debug.print("[render_asset] at most {d:.1} pictures in memory, the sheet of twelve among them\n", .{pictures});
+    try expect(pictures < 18);
 }
 
 // ─── How much one call draws ────────────────────────────────────────────────

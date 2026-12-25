@@ -36,6 +36,8 @@ const gltf = @import("../assets/gltf.zig");
 const library_mod = @import("library.zig");
 const layers_mod = @import("layers.zig");
 const limb_ik = @import("limb_ik.zig");
+const limb_chain = @import("limb_chain.zig");
+const limb_match = @import("limb_match.zig");
 const look_at = @import("look_at.zig");
 const root_motion = @import("root_motion.zig");
 const system = @import("system.zig");
@@ -96,6 +98,7 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
     for (ik.listMut()) |*limb| clearMeasures(limb);
     if (!ik.enabled) {
         for (ik.listMut()) |*limb| limb.contact_held = false;
+        limb_match.follow(scratch, world, entity, &entry.model, &solve, null, dt);
         return;
     }
     const model = &entry.model;
@@ -116,6 +119,8 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
     var fitted: [limb_ik.max_limbs]?Surface = @splat(null);
     const rows = ik.listMut();
     solve.count = @intCast(rows.len);
+    const ranges = rangesFor(world, entity, library, rows);
+    if (ranges) |known| solve.ranges = known.digest;
     // Clearance (`limb_ik_clear.zig`): against the world's surfaces, the body
     // where the last tick left it.
     const check: ?clear_mod.Check = if (hooks.raycast) |ray| .{
@@ -129,6 +134,7 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
         .to_world = to_world,
         .to_model = to_model,
         .ray = ray,
+        .ranges = ranges,
     } else null;
     for (rows, 0..) |*limb, index| {
         const end = limb_ik.nodeNamed(model, limb.getBone()) orelse {
@@ -145,17 +151,7 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
         lengths[index] = length;
         const root = pointThrough(to_world, limb_ik.positionOf(clip_world[joints[0]]));
         const reach_world = (length + ik.body_reach / scale) * scale;
-        var goal = limb_ik.Limb{
-            .end = end,
-            .bends = limb.bends,
-            .sole = limb_ik.lanesOf(limb_ik.normalized(limb.sole)),
-            .pad = limb_ik.lanesOf(limb.pad),
-            .pole = limb_ik.lanesOf(limb.pole),
-            .turn = std.math.degreesToRadians(limb.turn),
-            .bend = std.math.degreesToRadians(limb.bend),
-            .twist = std.math.degreesToRadians(limb.twist),
-            .flat = 1 - limb.perch,
-        };
+        var goal = solverLimb(limb, end, ranges != null);
         const wanted = desiredOf(limb, root, hooks.raycast);
         limb.found = limb.mode == .find and wanted != null;
         // Where it can go without a bone through something, and whether where
@@ -214,7 +210,7 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
 
     // Measure the solve, and close the fingers on what they find.
     var solved = pose.clone(scratch) catch return;
-    limb_ik.apply(scratch, model, &solved, &solve) catch return;
+    limb_ik.applyWithin(scratch, model, &solved, &solve, ranges) catch return;
     const solved_world = limb_ik.worldOf(scratch, model, &solved) catch return;
     for (rows, 0..) |*limb, index| {
         const goal = &solve.limbs[index];
@@ -230,6 +226,41 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
             limb.planted = true;
         }
     }
+    limb_match.follow(scratch, world, entity, model, &solve, ranges, dt);
+}
+
+/// `limb` as the solver takes it, its goal still to be said; `within`, that
+/// the joints of the character's body are known.
+pub fn solverLimb(limb: *const Limb, end: u32, within: bool) limb_ik.Limb {
+    return .{
+        .end = end,
+        .bends = limb.bends,
+        .sole = limb_ik.lanesOf(limb_ik.normalized(limb.sole)),
+        .pad = limb_ik.lanesOf(limb.pad),
+        .pole = limb_ik.lanesOf(limb.pole),
+        .turn = std.math.degreesToRadians(limb.turn),
+        .bend = std.math.degreesToRadians(limb.bend),
+        .twist = std.math.degreesToRadians(limb.twist),
+        .flat = 1 - limb.perch,
+        .limits = @intFromBool(limb.limits and within),
+    };
+}
+
+/// The joints of the character's body, left beside it for every reader of its
+/// pose, when one of its limbs keeps within them; null when none does.
+fn rangesFor(world: *World, entity: Entity, library: *library_mod.Library, rows: []const Limb) ?*const limb_chain.Ranges {
+    const asked = for (rows) |*limb| {
+        if (limb.limits and limb.bends > 2) break true;
+    } else false;
+    if (!asked) {
+        if (world.hasComponent(entity, limb_chain.Ranges)) world.removeComponent(entity, limb_chain.Ranges);
+        return null;
+    }
+    const mesh = world.getComponent(entity, components.MeshRenderer) orelse return null;
+    const file = if (world.getComponent(entity, components.Ragdoll)) |ragdoll| ragdoll.getBody() else "";
+    const body = library.body(mesh.getMesh(), file) orelse return null;
+    world.setComponent(entity, limb_chain.Ranges, limb_chain.rangesOf(&body.plan, body.import_root)) catch return null;
+    return world.getComponent(entity, limb_chain.Ranges);
 }
 
 fn clearMeasures(limb: *Limb) void {

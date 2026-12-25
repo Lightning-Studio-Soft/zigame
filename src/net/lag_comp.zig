@@ -29,7 +29,8 @@
 //!
 //! A player collider is a `Collider` (box, sphere, capsule) or a
 //! `CharacterBody` capsule on an entity in a `PlayerSlot`'s tree; a mesh,
-//! convex or plane collider is not tested as a player.
+//! convex or plane collider is not tested as a player. A ray meets a character
+//! with a `Ragdoll` bone by bone, posed as it was then (`past_figures.zig`).
 //!
 //! **With `net.fair_hits`** (`History.fair`, docs/NETWORKING.md → "Fair hits")
 //! everything that is sent and moves is written down, not the players alone,
@@ -42,6 +43,8 @@ const net_settings = @import("../project/net_settings.zig");
 const shot_log = @import("shot_log.zig");
 const sync = @import("state_sync.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
+const Library = @import("../animation/library.zig").Library;
+const past_figures = @import("past_figures.zig");
 
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
@@ -75,6 +78,17 @@ pub const Shape = union(enum) {
     none,
 };
 
+/// How a character that has a `Ragdoll` is met (`past_figures.zig`).
+pub const Bones = enum(u8) {
+    /// It is none, or has no body: by its shape.
+    none,
+    /// It plays its clips: a ray and a moving sphere meet its parts, whatever
+    /// asks who is somewhere meets its shape.
+    lines,
+    /// It lies: its parts are all there is of it.
+    all,
+};
+
 /// One player collider at one tick, in world space.
 pub const Pose = struct {
     entity: Entity,
@@ -102,6 +116,9 @@ pub const Pose = struct {
     loose: bool = false,
     /// In a view: whether it was there at the time.
     there: bool = true,
+    /// How it is met when it is a character that can fall. The shape of one
+    /// that lies is a ball round its pelvis, which is where cover is asked of.
+    bones: Bones = .none,
 };
 
 /// What `net.fair_hits` adds to a `History`.
@@ -133,6 +150,10 @@ const Tick = struct {
     tick: u64 = 0,
     set: bool = false,
     poses: std.ArrayList(Pose) = .empty,
+    /// The characters met bone by bone, by what carries them; all they hold in
+    /// `memory`.
+    figures: std.ArrayList(past_figures.Figure) = .empty,
+    memory: ?std.heap.ArenaAllocator = null,
 };
 
 /// What `History.seenBy` worked out for a slot, good until the next `record`.
@@ -161,6 +182,8 @@ pub const History = struct {
     fair: ?Fair = null,
     /// Things past `max_poses`, the last tick: they are judged where they are.
     left_out: usize = 0,
+    /// The models `record` was given last, for whoever asks about bones.
+    models: ?*Library = null,
     /// Where the blows judged by looking back are written down: the Session's
     /// (`action_ops.State.shots`), for the step.
     log: ?*shot_log.Log = null,
@@ -171,13 +194,18 @@ pub const History = struct {
     }
 
     pub fn deinit(self: *History) void {
-        for (&self.ticks) |*tick| tick.poses.deinit(self.allocator);
+        for (&self.ticks) |*tick| {
+            tick.poses.deinit(self.allocator);
+            if (tick.memory) |*memory| memory.deinit();
+        }
         for (&self.views) |*view| view.poses.deinit(self.allocator);
     }
 
     /// Write down every player collider's pose as the world is now, as tick
-    /// `tick` (the host: the state its snapshots call `tick`).
-    pub fn record(self: *History, world: *const World, tick: u64) error{OutOfMemory}!void {
+    /// `tick` (the host: the state its snapshots call `tick`), and with the
+    /// models what its characters play. In a flat world nothing falls: no
+    /// models there.
+    pub fn record(self: *History, world: *const World, models: ?*Library, tick: u64) error{OutOfMemory}!void {
         const slot = &self.ticks[@intCast(tick % ring_len)];
         slot.set = false;
         slot.poses.clearRetainingCapacity();
@@ -185,9 +213,37 @@ pub const History = struct {
         if (self.fair) |fair| {
             self.left_out = try collectSent(self.allocator, world, fair.snapshot_interval, &slot.poses);
         } else try collect(self.allocator, world, &slot.poses);
+        slot.figures = .empty;
+        if (slot.memory) |*memory| _ = memory.reset(.retain_capacity);
+        self.models = models;
+        if (models) |library| if (world.entitiesWith(components.Ragdoll).len > 0) {
+            if (slot.memory == null) slot.memory = .init(self.allocator);
+            try past_figures.collect(slot.memory.?.allocator(), world, library, self.fair != null, &slot.figures);
+            try self.noteBones(world, slot);
+        };
         slot.tick = tick;
         slot.set = true;
         self.newest = tick;
+    }
+
+    /// Say of what carries a character how it is met, and write down where one
+    /// is that has no body of its own.
+    fn noteBones(self: *History, world: *const World, slot: *Tick) error{OutOfMemory}!void {
+        const count = slot.poses.items.len;
+        for (slot.figures.items) |*figure| {
+            const index = indexIn(slot.poses.items[0..count], figure.carrier) orelse added: {
+                const end = slot.poses.items.len;
+                // Two that one thing carries come one after the other.
+                if (end > count and slot.poses.items[end - 1].entity == figure.carrier) break :added end - 1;
+                if (end >= max_poses) continue;
+                var pose = placePose(world, figure.carrier, figure.slot);
+                if (self.fair) |fair| noteSent(world, &pose, sentWith(world, figure.carrier), fair.snapshot_interval);
+                try slot.poses.append(self.allocator, pose);
+                break :added end;
+            };
+            meetByBones(&slot.poses.items[index], figure);
+        }
+        if (slot.poses.items.len > count) std.mem.sort(Pose, slot.poses.items, {}, before);
     }
 
     /// Everything as it was at the end of `tick`, in entity order; null when
@@ -250,6 +306,25 @@ pub const History = struct {
         const slot = &self.ticks[@intCast(tick % ring_len)];
         if (!slot.set or slot.tick != tick) return null;
         return slot;
+    }
+
+    /// The characters around the moment `slot`'s person saw, or null for the
+    /// present (as `viewOf` does).
+    pub fn figuresOf(self: *const History, slot: u8) ?past_figures.View {
+        return self.figuresAt(self.viewTick(slot) orelse return null);
+    }
+
+    /// The characters around the tick (fractional) `view`, null when it is no
+    /// longer kept.
+    pub fn figuresAt(self: *const History, view: f64) ?past_figures.View {
+        const floor_tick: u64 = @intFromFloat(@floor(@max(view, 0)));
+        const older = self.at(floor_tick) orelse return null;
+        return .{
+            .older = older.figures.items,
+            .newer = if (self.at(floor_tick + 1)) |next| next.figures.items else &.{},
+            .after = if (self.at(floor_tick + 2)) |next| next.figures.items else &.{},
+            .blend = @floatCast(view - @floor(view)),
+        };
     }
 
     /// The tick (fractional) `slot`'s person saw the others at, or null for
@@ -330,9 +405,7 @@ fn collectOne(
     if (slot == 0 and sent == null) return 0;
     if (out.items.len >= max_poses) return 1;
     var pose = poseOf(world, entity, slot);
-    if (sent) |replicated| pose.late = @intCast(sync.drawnLater(replicated, snapshot_interval));
-    pose.birth = world.entity_table.birth(entity);
-    if (world.getComponent(entity, components.Transform)) |transform| pose.at = .{ transform.position[0], transform.position[1], transform.position[2] };
+    noteSent(world, &pose, sent, snapshot_interval);
     if (slot == 0 and !pose.character) {
         if (world.getComponent(entity, components.RigidBody)) |body| {
             pose.loose = body.motion == .dynamic;
@@ -343,8 +416,28 @@ fn collectOne(
     return 0;
 }
 
+/// What is asked of the past of a thing that is sent, beside its shape.
+fn noteSent(world: *const World, pose: *Pose, sent: ?*const components.Replicated, snapshot_interval: u32) void {
+    if (sent) |replicated| pose.late = @intCast(sync.drawnLater(replicated, snapshot_interval));
+    pose.birth = world.entity_table.birth(pose.entity);
+    if (world.getComponent(pose.entity, components.Transform)) |transform| pose.at = .{ transform.position[0], transform.position[1], transform.position[2] };
+}
+
+/// `pose` is what carries `figure`. A body that is met by its parts is no wall,
+/// and with no shape of its own it is looked for where its pelvis is.
+fn meetByBones(pose: *Pose, figure: *const past_figures.Figure) void {
+    pose.wall = false;
+    if (figure.lies) {
+        pose.bones = .all;
+        pose.shape = .{ .sphere = figure.thick };
+    } else if (pose.bones == .none) pose.bones = .lines;
+    if (!figure.lies and pose.shape != .none) return;
+    pose.centre = .{ figure.middle[0], figure.middle[1], figure.middle[2] };
+    pose.rotation = .{ 0, 0, 0, 1 };
+}
+
 /// The `Replicated` `entity` is sent with: its own, or the nearest above it.
-fn sentWith(world: *const World, entity: Entity) ?*const components.Replicated {
+pub fn sentWith(world: *const World, entity: Entity) ?*const components.Replicated {
     var current: ?Entity = entity;
     var depth: usize = 0;
     while (current) |here| : (depth += 1) {
@@ -444,11 +537,15 @@ fn blended(from: Pose, to: Pose, blend: f32) Pose {
 
 /// The pose of `entity` among `poses` (in entity order), or null.
 pub fn poseIn(poses: []const Pose, entity: Entity) ?*const Pose {
+    return &poses[indexIn(poses, entity) orelse return null];
+}
+
+fn indexIn(poses: []const Pose, entity: Entity) ?usize {
     var low: usize = 0;
     var high: usize = poses.len;
     while (low < high) {
         const middle = low + (high - low) / 2;
-        if (poses[middle].entity == entity) return &poses[middle];
+        if (poses[middle].entity == entity) return middle;
         if (poses[middle].entity < entity) low = middle + 1 else high = middle;
     }
     return null;
