@@ -1467,6 +1467,7 @@ test {
     _ = @import("run_lua_tool_tests.zig");
     // Lean answers: the seven largest answers held to a budget (round 16).
     _ = @import("lean_answers_tests.zig");
+    _ = @import("settings_file_tools_tests.zig");
     // A tool called by an old name, and what the answer says of it.
     _ = @import("old_name_note.zig");
     _ = @import("audio_tools_tests.zig");

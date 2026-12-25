@@ -154,6 +154,11 @@ pub const antigravity_cli: acp_cli.Cli = .{
 
 // ─── Starting ────────────────────────────────────────────────────────────────
 
+/// Antigravity CLI's argv, allocated from `arena`.
+pub fn buildArgv(arena: Allocator, config: api.SpawnConfig, extra_args: []const []const u8) Allocator.Error![]const []const u8 {
+    return std.mem.concat(arena, []const u8, &.{ &.{ config.executable, "acp" }, try launch.sessionArguments(arena, config.set_up, extra_args) });
+}
+
 /// `agy acp` in the environment of the person's set-up. It takes no settings on its
 /// command line, so what the person told it about asking is looked at first.
 fn prepare(host: *GeminiHost, arena: Allocator, config: api.SpawnConfig) api.Error!acp_cli.Start {
@@ -162,10 +167,7 @@ fn prepare(host: *GeminiHost, arena: Allocator, config: api.SpawnConfig) api.Err
     const has_home = !builtin.is_test or host.options.environ != null;
     if (has_home and try asksNobody(host.io, arena, &environ.map)) return .{ .refused = asks_nobody_text };
     try moveTempFolder(host.io, arena, &environ.map, config.cwd);
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(arena, &.{ config.executable, "acp" });
-    try argv.appendSlice(arena, try launch.sessionArguments(arena, config.set_up, host.options.extra_args));
-    return .{ .run = .{ .argv = argv.items, .environ = environ } };
+    return .{ .run = .{ .argv = try buildArgv(arena, config, host.options.extra_args), .environ = environ } };
 }
 
 /// Largest settings file of the program's that is looked at.

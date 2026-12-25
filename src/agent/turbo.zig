@@ -1080,13 +1080,18 @@ pub fn policiesDirWith(allocator: Allocator, env: Env) ?[]u8 {
 /// `<state>/zigame/turbo`: `%LOCALAPPDATA%`, `$XDG_STATE_HOME`, else
 /// `~/.local/state`. Caller frees.
 pub fn logsDirWith(allocator: Allocator, env: Env) ?[]u8 {
+    return stateDirWith(allocator, env, folder_name);
+}
+
+/// `<state>/zigame/<name>`. Caller frees.
+pub fn stateDirWith(allocator: Allocator, env: Env, name: []const u8) ?[]u8 {
     if (is_windows) {
-        if (nonEmpty(env.local_app_data)) |root| return joinPath(allocator, &.{ root, permissions.app_dir_name, folder_name });
-        if (nonEmpty(env.home)) |home| return joinPath(allocator, &.{ home, "AppData", "Local", permissions.app_dir_name, folder_name });
+        if (nonEmpty(env.local_app_data)) |root| return joinPath(allocator, &.{ root, permissions.app_dir_name, name });
+        if (nonEmpty(env.home)) |home| return joinPath(allocator, &.{ home, "AppData", "Local", permissions.app_dir_name, name });
         return null;
     }
-    if (nonEmpty(env.xdg_state_home)) |root| return joinPath(allocator, &.{ root, permissions.app_dir_name, folder_name });
-    if (nonEmpty(env.home)) |home| return joinPath(allocator, &.{ home, ".local", "state", permissions.app_dir_name, folder_name });
+    if (nonEmpty(env.xdg_state_home)) |root| return joinPath(allocator, &.{ root, permissions.app_dir_name, name });
+    if (nonEmpty(env.home)) |home| return joinPath(allocator, &.{ home, ".local", "state", permissions.app_dir_name, name });
     return null;
 }
 
@@ -1102,7 +1107,9 @@ pub fn logsDir(allocator: Allocator) ?[]u8 {
     return dirFromEnvironment(allocator, logs_override, logsDirWith);
 }
 
-fn dirFromEnvironment(allocator: Allocator, override: []const u8, comptime resolve: fn (Allocator, Env) ?[]u8) ?[]u8 {
+/// The folder `override` names, else what `resolve` makes of this process's environment.
+/// **Null in a test build without the override.** Caller frees.
+pub fn dirFromEnvironment(allocator: Allocator, override: []const u8, comptime resolve: fn (Allocator, Env) ?[]u8) ?[]u8 {
     var environ = permissions.readEnviron(allocator) orelse return null;
     defer environ.deinit();
     if (environ.get(override)) |requested| {

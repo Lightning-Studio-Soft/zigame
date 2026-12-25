@@ -1091,6 +1091,60 @@ test "with lanes the CLI gets the lane subagent type, the editor's hooks and the
     }
 }
 
+test "the settings file approves exactly the tools the command line named, and has the same hooks" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var config: api.SpawnConfig = .{
+        .provider = .claude,
+        .executable = "claude",
+        .cwd = "/p",
+        .mcp_url = "http://127.0.0.1:51800/mcp",
+        .allowed_tools = &api.default_allowed_tools,
+    };
+    const named = try ClaudeHost.spawnArgv(arena, config, "id", .{ .lanes = lanes_options });
+    config.settings_file = "/state/settings-1.json";
+    const filed = try ClaudeHost.spawnArgv(arena, config, "id", .{ .lanes = lanes_options });
+
+    // The line says where the file is, and nothing of what is in it.
+    try expect(argAfter(filed, "--allowedTools") == null);
+    try expectEqualStrings("/state/settings-1.json", argAfter(filed, "--settings").?);
+    // All the rest of it is as it was.
+    try expectEqual(named.len - 2, filed.len);
+    try expectEqualStrings(argAfter(named, "--agents").?, argAfter(filed, "--agents").?);
+
+    const text = try ClaudeHost.settingsJson(arena, &api.default_allowed_tools, lanes_options.hooks_url);
+    try expect(std.mem.indexOf(u8, text, lanes_options.token) == null);
+    const file = (try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{})).object;
+    const permissions = file.get("permissions").?.object;
+    try expectEqual(@as(usize, 2), file.count());
+    try expectEqual(@as(usize, 1), permissions.count());
+
+    // The same names in the same order, so nothing runs unasked that a person was asked
+    // about before.
+    const approved = permissions.get("allow").?.array.items;
+    var before = std.mem.splitScalar(u8, argAfter(named, "--allowedTools").?, ',');
+    for (approved) |tool| {
+        try expectEqualStrings(before.next().?, tool.string);
+        try expect(std.mem.indexOfAny(u8, tool.string, "*?(") == null);
+        for (api.asking_engine_tool_names) |asks| try expect(!std.mem.eql(u8, tool.string, try std.fmt.allocPrint(arena, "mcp__zigame__{s}", .{asks})));
+    }
+    try expect(before.next() == null);
+
+    const inline_hooks = (try std.json.parseFromSliceLeaky(std.json.Value, arena, argAfter(named, "--settings").?, .{})).object;
+    try expectEqual(@as(usize, 1), inline_hooks.count());
+    try expectEqualStrings(
+        try std.json.Stringify.valueAlloc(arena, inline_hooks.get("hooks").?, .{}),
+        try std.json.Stringify.valueAlloc(arena, file.get("hooks").?, .{}),
+    );
+}
+
+/// What follows `flag` in `argv`; null without it.
+fn argAfter(argv: []const []const u8, flag: []const u8) ?[]const u8 {
+    for (argv, 0..) |arg, index| if (std.mem.eql(u8, arg, flag)) return argv[index + 1];
+    return null;
+}
+
 test "with lanes the hooks' token is in the CLI's environment" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -514,7 +514,7 @@ claude -p \
   --mcp-config '{"mcpServers":{"zigame":{"type":"http","url":"http://127.0.0.1:PORT/mcp"}}}' \
   --permission-prompt-tool mcp__zigame__approve \
   --permission-mode default \
-  --allowedTools "Read,Grep,Glob,Edit,mcp__zigame__*" \
+  --settings <state>/zigame/claude/settings-PORT.json \
   --append-system-prompt-file .zigame/agent-system.md \
   --session-id <uuid>            # or --resume <id> on relaunch
 ```

@@ -7,6 +7,9 @@
 //! `survived`, and that stdout ends only once every process holding it has.
 const std = @import("std");
 const builtin = @import("builtin");
+const claude = @import("claude.zig");
+const codex = @import("codex.zig");
+const gemini = @import("gemini.zig");
 const process_tree = @import("process_tree.zig");
 
 const testing = std.testing;
@@ -179,6 +182,32 @@ test "a tree whose job is closed ends with it, what it started too, as when the 
     try stand_in.release();
     try stand_in.awaitEnded();
     try expect(!stand_in.survived());
+}
+
+test "a host that ends in a test waits for the child it gave up on, so nothing of the test's is touched after it" {
+    const Slow = struct {
+        fn read(done: *std.atomic.Value(bool)) void {
+            std.Io.sleep(testing.io, .fromMilliseconds(300), .awake) catch {};
+            done.store(true, .release);
+        }
+    };
+    inline for (.{ claude.ClaudeHost, codex.CodexHost, gemini.GeminiHost }) |Host| {
+        const host = try Host.create(testing.allocator, .{});
+        // A reader that ends late, as one does whose pipe a killed child's child still holds.
+        var done: std.atomic.Value(bool) = .init(false);
+        const orphan: process_tree.Orphan(Host) = .{
+            .host = host,
+            .label = "stand-in",
+            .child = .{ .id = null, .thread_handle = undefined, .stdin = null, .stdout = null, .stderr = null, .request_resource_usage_statistics = false },
+            .stdout_thread = try std.Thread.spawn(.{}, Slow.read, .{&done}),
+            .stderr_thread = null,
+            .stdin_writer = null,
+            .tree = .{},
+        };
+        orphan.handOff();
+        host.destroy();
+        try expect(done.load(.acquire));
+    }
 }
 
 test "a child that ends by itself leaves what it started running, on every system" {

@@ -165,6 +165,10 @@ pub const AgentSession = struct {
     lane_hooks: ?*lane_hooks.Hooks = null,
     /// Where those hooks post, made from `mcp_url` at spawn (owned).
     hooks_url: ?[]u8 = null,
+    /// Where Claude Code's settings are kept, and the file of the one that runs
+    /// (`agent/claude_settings.zig`). Null: on its command line.
+    claude_settings_folder: ?[]u8 = null,
+    claude_settings_file: ?[]u8 = null,
     /// **A Codex session per lane** (`lanes/codex_lanes.zig`) when the editor
     /// serves lanes: each spawn tells it the CLI a lane's session runs
     /// (Codex's, or none), and `poll` adds its sessions' events. Not owned.
@@ -426,6 +430,10 @@ pub const AgentSession = struct {
         errdefer self.threaded.deinit();
         self.permissions_file = permissions.filePath(allocator);
         errdefer if (self.permissions_file) |file| allocator.free(file);
+        // A test's is in its project, which is a sandbox: never this person's own.
+        self.claude_settings_folder = agent.claude_settings.folder(allocator) orelse
+            if (@import("builtin").is_test) project.resolve(allocator, ".zigame/claude") catch null else null;
+        errdefer if (self.claude_settings_folder) |folder| allocator.free(folder);
         self.host = try agent.Host.create(allocator, provider);
         self.session_bypass.store(options.skip_permissions, .release);
         self.refreshPolicy();
@@ -515,6 +523,8 @@ pub const AgentSession = struct {
         _ = self.stopTurbo();
         self.stop();
         self.host.destroy();
+        self.dropClaudeSettings();
+        if (self.claude_settings_folder) |folder| self.allocator.free(folder);
         self.accounts.deinit();
         for (&self.discoveries) |*found| discover.deinitDiscovery(self.allocator, found);
         self.dropHeld();
@@ -1349,6 +1359,8 @@ pub const AgentSession = struct {
         // bridge can refuse that one for a CLI whose bridge is a hook).
         const skip = self.bypassOn();
         self.fillDisallowed(caps.tool_name_prefix) catch return error.OutOfMemory;
+        const claude_lanes = if (self.provider == .claude) try self.claudeLanes(mcp_url) else null;
+        const settings_path = if (self.provider == .claude) try self.writeClaudeSettings(mcp_url, claude_lanes) else null;
         const config: api.SpawnConfig = .{
             .provider = self.provider,
             .executable = executable,
@@ -1359,6 +1371,7 @@ pub const AgentSession = struct {
             .allowed_tools = self.allowedTools(),
             .disallowed_tools = self.disallowed.items,
             .system_prompt_file = system_prompt_path,
+            .settings_file = settings_path,
             .approvals_via_mcp = caps.approvals_via_mcp and (!skip or caps.plan_turns or self.deniesCliTool()),
             // The person's pick; null leaves the CLI on its own default.
             .model = self.model_choice,
@@ -1373,7 +1386,7 @@ pub const AgentSession = struct {
         switch (self.host) {
             .claude => |host| {
                 host.options.auto_compact_tokens = self.auto_compact_tokens;
-                host.options.lanes = try self.claudeLanes(mcp_url);
+                host.options.lanes = claude_lanes;
             },
             .codex => |host| host.options.auto_compact_tokens = self.auto_compact_tokens,
             .gemini, .antigravity => {},
@@ -2175,6 +2188,48 @@ pub const AgentSession = struct {
         return .{ .hooks_url = url, .token = hooks.token() };
     }
 
+    /// Writes Claude Code's settings for a spawn (`agent/claude_settings.zig`) and answers
+    /// where. Null when they cannot be written: it is told on its command line then.
+    fn writeClaudeSettings(self: *AgentSession, mcp_url: []const u8, lanes: ?agent.claude.Lanes) error{OutOfMemory}!?[]const u8 {
+        const wanted = if (self.claude_settings_folder) |folder| try agent.claude_settings.pathFor(self.allocator, folder, mcp_url) else null;
+        const path = wanted orelse {
+            self.dropClaudeSettings();
+            return null;
+        };
+        // The one from the last start is written over, unless the port is another now.
+        if (self.claude_settings_file != null and std.mem.eql(u8, self.claude_settings_file.?, path)) {
+            self.allocator.free(self.claude_settings_file.?);
+        } else self.dropClaudeSettings();
+        self.claude_settings_file = path;
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const text = try agent.ClaudeHost.settingsJson(arena_state.allocator(), self.allowedTools(), if (lanes) |given| given.hooks_url else null);
+        agent.claude_settings.write(self.storeIo(), path, text) catch |err| {
+            log.warn("Claude Code's settings not written ({s}); they go on its command line", .{@errorName(err)});
+            self.dropClaudeSettings();
+        };
+        return self.claude_settings_file;
+    }
+
+    /// Removes the settings of a Claude Code that runs no more.
+    fn dropClaudeSettings(self: *AgentSession) void {
+        const path = self.claude_settings_file orelse return;
+        self.claude_settings_file = null;
+        defer self.allocator.free(path);
+        std.Io.Dir.cwd().deleteFile(self.storeIo(), path) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => log.debug("Claude Code's settings stay behind: {s}", .{@errorName(err)}),
+        };
+    }
+
+    /// Keeps Claude Code's settings in another folder (a test's own), or in none: they are
+    /// on its command line then. Copies `folder`.
+    pub fn setClaudeSettingsFolder(self: *AgentSession, folder: ?[]const u8) Allocator.Error!void {
+        const copy: ?[]u8 = if (folder) |given| try self.allocator.dupe(u8, given) else null;
+        if (self.claude_settings_folder) |old| self.allocator.free(old);
+        self.claude_settings_folder = copy;
+    }
+
     // ─── State file ─────────────────────────────────────────────────────────
 
     /// A parsed `agent.json` with owned strings.
@@ -2584,6 +2639,7 @@ test {
     _ = @import("agent_session_trust_tests.zig");
     _ = @import("agent_session_permissions_tests.zig");
     _ = @import("agent_session_bypass_tests.zig");
+    _ = @import("claude_settings_tests.zig");
     _ = @import("agent_session_turbo_tests.zig");
     _ = @import("agent_session_ask_tests.zig");
     _ = @import("agent_session_lane_tools_tests.zig");

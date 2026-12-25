@@ -134,6 +134,10 @@ pub const SpawnConfig = struct {
     disallowed_tools: []const []const u8 = &.{},
     /// Standing instructions appended to the provider's system prompt (a file path).
     system_prompt_file: ?[]const u8 = null,
+    /// **A file that says what is approved in place of the command line** (Claude Code:
+    /// `claude_settings.zig`, just written with `allowed_tools` and the lanes' hooks in it).
+    /// Null: they are on the line.
+    settings_file: ?[]const u8 = null,
     model: ?[]const u8 = null,
     /// The reasoning effort the person chose (`models.isEffortSafe`), passed in
     /// the CLI's own setting: Claude Code `--effort <level>`, Codex `-c
