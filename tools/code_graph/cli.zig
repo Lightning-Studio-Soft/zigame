@@ -46,7 +46,8 @@ pub const usage =
     \\  doc <path|word>       the doc that covers a folder or file; where the docs mention a word
     \\  plan [--tier core|engine] [--shards N] [file…]  a test tier as -Dtest-filter words in shards:
     \\                        every test file, or those importing a changed file at any depth (CI);
-    \\                        --weights <file> --budget <s>: the nearest ones that fit the time
+    \\                        --weights <file> --budget <s>: the nearest ones that fit the time;
+    \\                        --also <test file>: one that runs whatever the change is
     \\  stats                 the index: files, declarations, libraries, timings
     \\
     \\`--` puts several queries in one command: show a b -- refs c --no-tests.

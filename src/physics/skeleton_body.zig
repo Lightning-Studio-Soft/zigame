@@ -222,7 +222,8 @@ pub const Diag = struct {
 /// Read a body file into `out`.
 pub fn parse(allocator: Allocator, json: []const u8, out: *Body, diag: *Diag) ParseError!void {
     diag.length = 0;
-    diag.inner = .{};
+    // A place past its range has no length left in a float, and so no direction.
+    diag.inner = .{ .vectors_in_range = true };
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, json, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {

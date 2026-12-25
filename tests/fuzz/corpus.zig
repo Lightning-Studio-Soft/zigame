@@ -363,6 +363,7 @@ pub const folders = [_]Folder{
         seed("skeleton_body", "every-mistake.body.json"),
         seed("skeleton_body", "person.body.json"),
         seed("skeleton_body", "refused-no-mass.body.json"),
+        seed("skeleton_body", "repro-place-past-a-float-s-length.body.json"),
     } },
     .{ .target = "pose_file", .seeds = &.{
         seed("pose_file", "extremes.poses.json"),

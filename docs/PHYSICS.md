@@ -647,7 +647,7 @@ The file is meant to be corrected by hand:
 | --- | --- |
 | `bone` | the part moves this bone and every bone under it that has no part of its own. Take a row out and its bones go with the part above |
 | `shape` | `capsule` (`from`, `to`, `radius`; the default), `box` (`from`, `to`, `width` along the axis, `depth`), `sphere` (`from`, `radius`) |
-| `from`, `to` | places on the model as it stands at rest, in metres, its import settings applied: what a picture of it shows. A character drawn bigger has a bigger body |
+| `from`, `to` | places on the model as it stands at rest, in metres, its import settings applied: what a picture of it shows. None is farther than 100 km out. A character drawn bigger has a bigger body |
 | `mass` | kilograms, at the size the file is meant for: drawn at 1, or at 0.01 when the file is in centimetres (a body over 30 units long). Drawn twice as big it weighs eight times as much |
 | `axis`, `bend` | what the joint folds about, and the least and most degrees from the rest pose (the right-hand rule) |
 | `side`, `twist` | degrees sideways, square to the axis, and about the part's own length |

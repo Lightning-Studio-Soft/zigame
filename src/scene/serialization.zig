@@ -122,6 +122,9 @@ pub const Diag = struct {
     /// a person's file is refused. The engine's own clocks pass theirs: a looping
     /// clip's after an hour, or at once when it plays backwards.
     hold_range: bool = false,
+    /// Set by whoever reads a file whose vectors keep to their fields' ranges as single
+    /// numbers do. A scene's never had to, so an older one may hold any.
+    vectors_in_range: bool = false,
 
     /// The message (empty when no failure was recorded).
     pub fn message(self: *const Diag) []const u8 {
@@ -1029,6 +1032,7 @@ fn applyField(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, pt
                     diag.set("{s}.{s}[{d}] must be a number", .{ meta.name, descriptor.name, lane });
                     return error.InvalidValue;
                 };
+                if (diag.vectors_in_range) _ = try inRange(meta, descriptor, number, diag);
                 lanes[lane] = @floatCast(number);
                 if (!std.math.isFinite(lanes[lane])) {
                     diag.set("{s}.{s}[{d}] is past what a 32-bit float holds (got {d})", .{ meta.name, descriptor.name, lane, number });

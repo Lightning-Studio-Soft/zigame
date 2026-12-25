@@ -1,0 +1,6 @@
+{
+  "parts": [
+    {"bone":"Hips","shape":"box","from":[123456789012345678901234567890, 0.93, 0],"to":[0, 1.12, 0],"width":0.28,"depth":0.18,"mass":7.57},
+    {"bone":"Head","shape":"sphere","from":[0, 1.7, 0.02],"radius":0.11,"mass":5}
+  ]
+}

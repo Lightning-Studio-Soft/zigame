@@ -329,7 +329,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.everything == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.linux_matrix) }}
@@ -340,15 +340,27 @@ jobs:
         uses: ./.github/actions/zig-setup
 
       # Twice on a Windows runner `zig build test` went silent until the step's timeout, and it
-      # never hangs on a developer's machine: so a shard that passes 20 minutes has every zig,
+      # never hangs on a developer's machine: so a shard that passes 25 minutes has every zig,
       # build-runner and test process still alive printed with its command line, and fails.
       - name: Core tests, shard ${{ matrix.name }} (${{ matrix.tests }} tests)
-        timeout-minutes: 22
+        timeout-minutes: 27
         env:
           FILTERS: ${{ matrix.filters }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build test:core --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+
+      - name: Test times
+        if: ${{ !cancelled() }}
+        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times"
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-test-times-linux-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-times
+          if-no-files-found: ignore
+          retention-days: 14
 
   core-windows:
     name: core windows ${{ matrix.name }}
@@ -391,7 +403,20 @@ jobs:
           FILTERS: ${{ matrix.filters }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-warp.tsv ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-weights=tools/test_runner/slow-tests-warp.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+
+      - name: Test times
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times"
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-test-times-windows-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-times
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The same shards on an arm64 Mac, where the code under `builtin.os.tag == .macos` and the
   # tests that run only on a Mac run: the ad-hoc codesign of a launcher copy, the updater's real

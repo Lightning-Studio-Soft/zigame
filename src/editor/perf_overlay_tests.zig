@@ -133,10 +133,11 @@ test "the overlay looks like its fixture" {
     defer allocator.free(full);
     var shot = try cropTo(full, run_harness.width, run_harness.height, panel.physical);
     defer shot.deinit(allocator);
-    // The GPU's time is this machine's, and the memory lines move with every
-    // new component and every Lua table. Their text is asserted exactly by
-    // "the overlay's numbers are ...", so they are blank in the picture.
-    for (perf_overlay.counts_tags[perf_overlay.first_gpu_line..]) |tag| {
+    // All but the draws are blank in the picture: the GPU's time is this
+    // machine's, the memory lines move with every new component and every Lua
+    // table, and the allocations a frame with whatever the engine makes once as
+    // a run starts. "the overlay's numbers are ..." asserts their text exactly.
+    for (perf_overlay.counts_tags[1..]) |tag| {
         const line = perf_fixture.tagged(&dump, tag) orelse return error.NoCounts;
         maskRect(shot.pixels, shot.width, shot.height, relativeTo(line.physical, panel.physical));
     }

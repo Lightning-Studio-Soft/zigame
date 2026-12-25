@@ -138,7 +138,7 @@ fn smallCopies(slab: *Slab, there: bool) !void {
 
 // ─── The surfaces ───────────────────────────────────────────────────────────
 
-const Kind = enum {
+pub const Kind = enum {
     plain,
     /// Holes in its picture, and seen from both sides.
     cut_out,
@@ -319,13 +319,28 @@ pub fn keep(pixels: []const u8, wide: u32, name: []const u8) !void {
     try std.Io.Dir.cwd().writeFile(blocking_io.io(), .{ .sub_path = try std.fmt.bufPrint(&path, "{s}/{s}.png", .{ std.mem.span(folder), name }), .data = bytes });
 }
 
-test "small copies: near by, a surface of every kind is the same with and without them" {
+/// The surfaces in groups, a test file for each (`small_copies_flat_render_tests.zig` and those
+/// beside it): one file of them all took most of a minute, and a pull request that changed the
+/// shader they are for left it out, for want of time.
+pub const flat = [_]Kind{ .plain, .cut_out, .coated, .scattered, .detailed };
+pub const in_metres = [_]Kind{ .in_metres, .scattered_in_metres, .deep_in_metres, .all_of_it };
+pub const deep = [_]Kind{ .deep, .worn, .worn_deep, .decal, .decal_lit };
+
+comptime {
+    const every = flat ++ in_metres ++ deep;
+    for (std.enums.values(Kind)) |kind| {
+        if (std.mem.count(Kind, &every, &.{kind}) != 1) @compileError("small copies: " ++ @tagName(kind) ++ " belongs in one group");
+    }
+}
+
+/// Near by, each of `kinds` is the same with small copies of its textures and without.
+pub fn expectSameNearBy(kinds: []const Kind) !void {
     var slab: Slab = undefined;
     try slab.init();
     defer slab.deinit();
     try paintAll(&slab);
     var wrong: usize = 0;
-    for (std.enums.values(Kind)) |kind| {
+    for (kinds) |kind| {
         errdefer std.debug.print("small copies: {t}\n", .{kind});
         try dress(&slab, kind);
         try smallCopies(&slab, true);
@@ -343,7 +358,14 @@ test "small copies: near by, a surface of every kind is the same with and withou
         wrong += count;
     }
     try std.testing.expectEqual(@as(usize, 0), wrong);
-    // And from afar they are two pictures: the sidecar does what it says.
+}
+
+test "small copies: from afar a surface with them is another than without" {
+    // The sidecar does what it says.
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try paintAll(&slab);
     try dress(&slab, .plain);
     const afar = seen(.{ 0.5, 24, 1 }, .{ 0, 0, 0 }, 24);
     try smallCopies(&slab, true);

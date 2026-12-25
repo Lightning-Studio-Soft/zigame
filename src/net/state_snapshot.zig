@@ -382,6 +382,7 @@ test {
     _ = @import("rollback_ground_tests.zig");
     _ = @import("rollback_level_tests.zig");
     _ = @import("rollback_nav_ground_tests.zig");
+    _ = @import("rollback_nav_match_tests.zig");
     _ = @import("rollback_nav_tests.zig");
     _ = @import("rollback_screens_tests.zig");
     _ = @import("rollback_tour_tests.zig");
