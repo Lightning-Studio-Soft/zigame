@@ -40,6 +40,12 @@ const Fixture = struct {
             .{ "project/AGENTS.md", "guide" },
             .{ "project/.mcp.json", "{}" },
             .{ "project/.github/workflows/zigame-publish.yml", "on: push" },
+            .{ "project/.codex/config.toml", "key = \"dummy\"" },
+            .{ "project/.gemini/settings.json", "{}" },
+            .{ "project/.agents/mcp_config.json", "{}" },
+            // …anywhere: the file in which many tools look for their keys.
+            .{ "project/.env", "KEY=dummy" },
+            .{ "project/scripts/.env.local", "KEY=dummy" },
             // …anywhere: a certificate with its private key, and the art's sources.
             .{ "project/certs/studio.PFX", "private key" },
             .{ "project/assets/studio.p12", "private key" },

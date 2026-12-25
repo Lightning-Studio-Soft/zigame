@@ -297,6 +297,43 @@ test "a bundle leaves the art's .blend sources and any signing certificate behin
     try expect(has(result.root, &.{ "game", "art", "hero.blends" }));
 }
 
+test "a bundle leaves every .env and the agent CLIs' folders behind: a key may stand there" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Keyed");
+    defer allocator.free(project_dir);
+    const stays = [_][]const u8{ ".env", ".env.local", ".ENV", ".Env.production" };
+    const goes = [_][]const u8{ ".env.example", ".env.sample", ".environment", "level.env" };
+    for (stays ++ goes) |name| {
+        // On a file system that takes `.env` and `.ENV` for one, both stay all the same.
+        try writeInto(project_dir, &.{name}, "KEY=dummy");
+        try writeInto(project_dir, &.{ "data", "deep", name }, "KEY=dummy");
+    }
+    const folders = [_][]const u8{ ".claude", ".codex", ".gemini", ".agents", ".agent", "_agents", "_agent", ".antigravity" };
+    for (folders) |folder| {
+        try writeInto(project_dir, &.{ folder, "config.toml" }, "dummy");
+        try writeInto(project_dir, &.{ "data", folder, "note.txt" }, "the game's own, below the top");
+    }
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var report = bundle.Report{};
+    defer report.deinit(allocator);
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, &report);
+    defer result.deinit();
+    for (stays) |name| {
+        try expect(!has(result.root, &.{ "game", name }));
+        try expect(!has(result.root, &.{ "game", "data", "deep", name }));
+    }
+    for (goes) |name| {
+        try expect(has(result.root, &.{ "game", name }));
+        try expect(has(result.root, &.{ "game", "data", "deep", name }));
+    }
+    for (folders) |folder| {
+        try expect(!has(result.root, &.{ "game", folder }));
+        try expect(has(result.root, &.{ "game", "data", folder, "note.txt" }));
+    }
+}
+
 test "a bundle carries CREDITS.md beside its executable, written from credits.json" {
     // docs/ASSETS.md -> "Credits and licences": a CC-BY asset's attribution
     // must reach whoever plays the game, not stay in the workshop.

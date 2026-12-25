@@ -15,8 +15,9 @@
 //!
 //! The rules that matter, each covered by a test:
 //!   * a project that fails `zigame check` is not packaged (`Report` says why);
-//!   * `.zigame/`, `.git/`, `dist/`, `.claude/`, `AGENTS.md` and `.mcp.json`
-//!     stay behind — the bundle carries the game, not the workshop;
+//!   * `.zigame/`, `.git/`, `dist/`, the agent CLIs' folders, `AGENTS.md` and
+//!     `.mcp.json` stay behind — the bundle carries the game, not the workshop;
+//!   * so does every `.env`: it is where many tools look for their keys;
 //!   * a rebuild replaces the folder's contents, so stale files disappear, and
 //!     nothing outside the bundle folder is ever deleted;
 //!   * a folder that is not a previous bundle is never emptied.
@@ -62,8 +63,9 @@ pub const max_version_len = manifest_mod.metadata_settings.max_version_bytes;
 const update_scratch_name = "bundle" ++ update_mod.bundle_extension;
 
 /// Top-level project entries the bundle never carries: engine cache, version
-/// control, previous bundles, the agent files a shipped game has no use for,
-/// and `.github/` (the "Publish from GitHub" workflow is the workshop's too).
+/// control, previous bundles, the agent files a shipped game has no use for (an
+/// agent CLI's settings can hold a server's key), and `.github/` (the "Publish
+/// from GitHub" workflow is the workshop's too).
 pub const skipped_top_level = [_][]const u8{
     ".zigame",
     ".git",
@@ -72,6 +74,13 @@ pub const skipped_top_level = [_][]const u8{
     "AGENTS.md",
     ".mcp.json",
     ".github",
+    ".codex",
+    ".gemini",
+    ".agents",
+    ".agent",
+    "_agents",
+    "_agent",
+    ".antigravity",
 };
 
 /// Entries skipped at every depth (a nested cache or repository is never game data).
@@ -81,6 +90,10 @@ pub const skipped_anywhere = [_][]const u8{ ".zigame", ".git" };
 /// private key. Blender's `.blend` files are skipped too (`isSkipped`): the art
 /// a game's GLBs were exported from, which the engine cannot read.
 pub const skipped_extensions = [_][]const u8{ ".pfx", ".p12" };
+
+/// What stands behind `.env.` in the name of a file that says which keys there
+/// are, holds none, and is made to be shared.
+const shared_env = [_][]const u8{ "example", "sample", "template", "dist", "defaults" };
 
 /// Deepest directory nesting copied; a symlink loop stops here instead of
 /// filling the disk.
@@ -960,7 +973,10 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
     const io = copier.io;
     var iterator = source.iterate();
     while (try iterator.next(io)) |entry| {
-        if (isSkipped(entry.name, depth)) continue;
+        if (isSkipped(entry.name, depth)) {
+            noteLeftBehind(copier.currentPath(), entry.name);
+            continue;
+        }
         const restore = copier.path_len;
         defer copier.path_len = restore;
         if (!copier.push(entry.name)) return error.NameTooLong;
@@ -1005,6 +1021,7 @@ pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
         }
         return true;
     }
+    if (isEnv(entry_name)) return true;
     for (skipped_anywhere) |skipped| {
         if (pathEql(entry_name, skipped)) return true;
     }
@@ -1013,6 +1030,24 @@ pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
         if (pathEql(entry_name, skipped)) return true;
     }
     return false;
+}
+
+/// Whether a file or a folder has the name under which many tools look for their
+/// keys: `.env`, and `.env.local` and its like, but `.env.example` and the others
+/// of `shared_env`. It stays behind at every depth.
+pub fn isEnv(entry_name: []const u8) bool {
+    if (!std.ascii.startsWithIgnoreCase(entry_name, ".env")) return false;
+    const rest = entry_name[".env".len..];
+    if (rest.len == 0) return true;
+    if (rest[0] != '.') return false;
+    for (shared_env) |shared| if (std.ascii.eqlIgnoreCase(rest[1..], shared)) return false;
+    return true;
+}
+
+/// Says that this entry of `folder` stays behind when it is a `.env`: a game that reads it does
+/// not find it in its build.
+pub fn noteLeftBehind(folder: []const u8, entry_name: []const u8) void {
+    if (isEnv(entry_name)) log.info("left out of the game: {s}/{s}, it can hold keys (a game that reads it needs a file of another name)", .{ folder, entry_name });
 }
 
 /// Copy one file into `directory` under `file_name`; returns its size.
