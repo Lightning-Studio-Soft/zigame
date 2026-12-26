@@ -94,6 +94,9 @@ pub const Card = struct {
     asleep: bool = false,
     /// Every picture takes this, whatever is in it. Null: what is in it says.
     plain_ns: ?u64 = null,
+    /// Light that bounces: in every picture with another number of models than
+    /// it knows, it learns for this long.
+    learns: ?struct { models: usize, ns: u64 } = null,
     /// So many passes more in every picture, each of next to nothing.
     small_passes: u8 = 0,
     /// What the CPU takes for each picture to bring in what comes from the
@@ -170,9 +173,11 @@ pub const Card = struct {
         self.frame = .{};
         var main_ns: u64 = empty_ns;
         var casters: u64 = 0;
+        var models: usize = 0;
         for (world.entitiesWith(components.MeshRenderer)) |entity| {
             const model = world.getComponent(entity, components.MeshRenderer).?;
             if (!model.visible) continue;
+            models += 1;
             if (std.mem.eql(u8, model.getMaterial(), frame_trial.plain_color)) self.asleep = false;
             main_ns += model_ns;
             if (model.cast_shadows) casters += 1;
@@ -218,6 +223,10 @@ pub const Card = struct {
         if (self.pictures == 1) main_ns -= self.no_past_ns;
         self.frame.add(.of("main"), main_ns, 0);
         total_ns += main_ns;
+        if (self.learns) |light| if (light.models != models) {
+            self.frame.add(.of("probe_rays"), light.ns, 0);
+            total_ns += light.ns;
+        };
         if (self.plain_ns == null) total_ns += self.drawDecals(world);
         for (0..self.small_passes) |index| {
             var name: [24]u8 = undefined;

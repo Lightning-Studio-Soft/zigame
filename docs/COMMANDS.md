@@ -141,8 +141,9 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
 zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
                                                # is used, worn without its smaller sizes or in the wrong color space (docs/ASSETS.md ->
-                                               # "Pictures that cost more than they show"), and of a game past its download budget
-                                               # (perf.download_budget_mb). `info` lines at the end say what the game lacks for the
+                                               # "Pictures that cost more than they show"), of a glow too small to throw all its light where
+                                               # light bounces, as of a strip or a bulb (docs/RENDERING.md -> "What glows"), and of a game past
+                                               # its download budget (perf.download_budget_mb). `info` lines at the end say what the game lacks for the
                                                # people who play it (docs/CONTROLS.md -> "What a game lacks")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
@@ -654,9 +655,12 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
-                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                              [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]
                                                # --view draws what the picture costs in its place, and says what that shows
-                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs");
+                                               # --path-traced follows light's paths instead of drawing: soft shadows and light
+                                               # over many bounces, in seconds a picture (256 samples a pixel by default,
+                                               # 1 to 16384; docs/RENDERING.md -> "Path tracing")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, bodies, told, shots, nav_mesh —):
                                                # how you SEE a collider that is missing, thin, grey (no

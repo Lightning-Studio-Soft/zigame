@@ -535,9 +535,10 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\  `yellow`, `white`, `black`, `metal`, `gold`), `#rrggbb`, a PNG or JPEG under `assets/` used
         \\  as the base-colour texture, or a material file (`assets/materials/wood.json`); empty
         \\  keeps the glTF file's own materials.
-        \\- One `Environment` component is the sky, the light it throws and fog. `set_environment`
-        \\  with a `preset` (`noon`, `sunset`, `night`) sets the sky and the sun; colours are linear
-        \\  light: screenshot after a change.
+        \\- `Environment`: the sky, its light and fog. `set_environment` with a `preset` (`noon`,
+        \\  `sunset`, `night`) sets sky and sun; colours are linear. Indoors: `bounced_light`
+        \\  `medium` and lamps. A glow smaller than about a computer screen (a strip, a bulb)
+        \\  lights nothing: put a `Light` beside it, along a strip several. Screenshot after it.
         \\
         \\## Several scenes
         \\

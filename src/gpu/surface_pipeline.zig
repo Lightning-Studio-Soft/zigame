@@ -33,7 +33,7 @@ pub const surface_src = @embedFile("../shaders/surface_layout.wgsl") ++ @embedFi
 /// `source` with a slot more at the end of `VertexOut`, which `io` ends with.
 fn handingOnRest(comptime source: []const u8, comptime io: []const u8) []const u8 {
     const close = "};\n";
-    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + io.len - close.len;
+    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + @embedFile("../shaders/light_probes.wgsl").len + io.len - close.len;
     if (!std.mem.eql(u8, source[at..][0..close.len], close) or !std.mem.eql(u8, io[io.len - close.len ..], close)) @compileError("VertexOut is not the last thing of its file");
     return source[0..at] ++ "    @location(12) at_rest: vec3<f32>,\n" ++ source[at..];
 }
