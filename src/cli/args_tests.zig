@@ -552,6 +552,32 @@ test "screenshot --view names the view of what the picture costs" {
     try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--view", "wireframe" }));
 }
 
+test "screenshot --path-traced follows light's paths, as many as it says" {
+    const plain = try parse(&.{ "screenshot", "." });
+    try expect(plain.path_traced == null);
+    const asked = try parse(&.{ "screenshot", ".", "--path-traced", "--size", "64x48" });
+    try expectEqual(api.PathTraced.default_samples, asked.path_traced.?.samples);
+    try expectEqual(@as(?u32, 64), asked.width);
+    const many = try parse(&.{ "screenshot", ".", "--path-traced=1024" });
+    try expectEqual(@as(u32, 1024), many.path_traced.?.samples);
+    // As the options that have to have a value take it.
+    const apart = try parse(&.{ "screenshot", ".", "--path-traced", "64", "--size", "80x48" });
+    try expectEqual(@as(u32, 64), apart.path_traced.?.samples);
+    try expectEqual(@as(?u32, 80), apart.width);
+    // Before the folder, a number is the folder.
+    const folder = try parse(&.{ "screenshot", "--path-traced", "64" });
+    try expectEqualStrings("64", folder.dir.?);
+    for ([_][]const u8{ "0", "16385", "-5", "lots" }) |wrong| {
+        var buffer: [32]u8 = undefined;
+        const joined = try std.fmt.bufPrint(&buffer, "--path-traced={s}", .{wrong});
+        try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", joined }));
+    }
+    try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--path-traced", "0" }));
+    // What a person reads then names it, and what it takes.
+    const most = std.fmt.comptimePrint("--path-traced=1..{d}", .{api.PathTraced.most_samples});
+    try expect(std.mem.indexOf(u8, args.describeError(error.InvalidOptionValue), most) != null);
+}
+
 test "camera bookmarks have CLI list, set and remove commands" {
     const read = try parse(&.{ "camera", "demo", "ls", "--json" });
     try expectEqual(args.Command.camera, read.command);
@@ -1091,7 +1117,7 @@ test "fork actions take their arguments, with or without a directory" {
     try expectError(error.MissingArgument, parse(&.{"fork"}));
 }
 
-test "aside lists, restores and deletes" {
+test "aside lists and restores" {
     try expectError(error.MissingArgument, parse(&.{"aside"}));
 
     const here = try parse(&.{ "aside", "list" });
@@ -1103,12 +1129,6 @@ test "aside lists, restores and deletes" {
     try expectEqual(args.AsideAction.restore, restored.aside_action.?);
     try expectEqualStrings("games/demo", restored.dir.?);
     try expectEqualStrings("ffa9c72", restored.rest()[0]);
-
-    const deleted = try parse(&.{ "aside", "games/demo", "delete", "ffa9c72" });
-    try expectEqual(args.AsideAction.delete, deleted.aside_action.?);
-    try expectEqualStrings("ffa9c72", deleted.rest()[0]);
-    try expectError(error.MissingArgument, parse(&.{ "aside", "games/demo", "delete" }));
-    try expectError(error.TooManyArguments, parse(&.{ "aside", "games/demo", "delete", "ffa9c72", "e1b2c3d" }));
 
     try expectError(error.UnknownAsideAction, parse(&.{ "aside", "games/demo", "burn" }));
 }

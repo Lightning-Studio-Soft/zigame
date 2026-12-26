@@ -71,6 +71,7 @@ const update_scratch_name = "bundle" ++ update_mod.bundle_extension;
 /// What a build leaves behind, and how deep it looks: one rule, which the
 /// browser's `game.tar` and the download budget share.
 pub const isSkipped = carried_files.isSkipped;
+pub const isSampleSaves = carried_files.isSampleSaves;
 pub const max_depth = carried_files.max_depth;
 
 pub const Options = struct {
@@ -339,7 +340,7 @@ pub fn build(options: Options, report: ?*Report) !Result {
         return err;
     };
 
-    try out_folder.begin(io, root, &out_folder.bundle_marks);
+    try out_folder.begin(io, root, &.{launch_mod.file_name});
     var whole = false;
     errdefer if (!whole) out_folder.abandon(io, root);
 
@@ -414,7 +415,7 @@ pub fn build(options: Options, report: ?*Report) !Result {
     const game_root = try std.fs.path.join(allocator, &.{ root, game_dir });
     defer allocator.free(game_root);
     var totals = Totals{};
-    try copyProject(io, project.root, game_root, root, .of(&project), &totals);
+    try copyProject(io, project.root, game_root, root, &totals);
     // …with what its first load would make of it (`cook_assets.zig`):
     const made = if (options.cook_assets) try cook_assets.cookInto(allocator, io, project.root, game_root) else cook_assets.Report{};
     totals.files += made.files;
@@ -914,21 +915,12 @@ const Copier = struct {
     io: std.Io,
     /// Absolute bundle folder — skipped if the walk ever reaches it.
     bundle_root: []const u8,
-    /// What stays behind for what it is.
-    rule: carried_files.Rule,
-    /// How much of the path is the project's own folder.
-    project_len: usize,
     path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
     path_len: usize = 0,
     totals: *Totals,
 
     fn currentPath(self: *const Copier) []const u8 {
         return self.path_buffer[0..self.path_len];
-    }
-
-    /// Where it is in the project; "" at the top.
-    fn folder(self: *const Copier) []const u8 {
-        return std.mem.trimStart(u8, self.path_buffer[self.project_len..self.path_len], std.fs.path.sep_str);
     }
 
     /// Append `/name`; false when the path no longer fits.
@@ -941,10 +933,10 @@ const Copier = struct {
     }
 };
 
-/// Copy the project tree into `destination`, but what `rule` leaves behind and
+/// Copy the project tree into `destination`, skipping the workshop entries and
 /// the bundle itself.
-fn copyProject(io: std.Io, source_root: []const u8, destination: []const u8, bundle_root: []const u8, rule: carried_files.Rule, totals: *Totals) !void {
-    var copier = Copier{ .io = io, .bundle_root = bundle_root, .rule = rule, .project_len = source_root.len, .totals = totals };
+fn copyProject(io: std.Io, source_root: []const u8, destination: []const u8, bundle_root: []const u8, totals: *Totals) !void {
+    var copier = Copier{ .io = io, .bundle_root = bundle_root, .totals = totals };
     if (source_root.len > copier.path_buffer.len) return error.NameTooLong;
     @memcpy(copier.path_buffer[0..source_root.len], source_root);
     copier.path_len = source_root.len;
@@ -961,7 +953,7 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
     const io = copier.io;
     var iterator = source.iterate();
     while (try iterator.next(io)) |entry| {
-        if (copier.rule.leaves(io, source, copier.folder(), entry.name, entry.kind, depth) != null) continue;
+        if (isSkipped(entry.name, depth) or isSampleSaves(copier.currentPath(), entry.name, depth)) continue;
         const restore = copier.path_len;
         defer copier.path_len = restore;
         if (!copier.push(entry.name)) return error.NameTooLong;

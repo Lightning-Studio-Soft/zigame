@@ -100,8 +100,7 @@ pub fn writePackageListJson(json: *Stringify, listed: api.PackageList) Stringify
 fn writePackageChange(ctx: Context, out: *Stringify, verb: []const u8, change: api.PackageChange) CallError!void {
     const rev_short = change.rev[0..@min(change.rev.len, 12)];
     const behaviours = if (change.scripts.len == 0) "" else try std.fmt.allocPrint(ctx.arena, " Behaviours (a Script component's path): {s}.", .{try std.mem.join(ctx.arena, ", ", change.scripts)});
-    const edits = try change.editsText(ctx.arena);
-    const edited = if (edits.len > 0) try std.fmt.allocPrint(ctx.arena, " Its files had been edited by hand; {s}.", .{edits}) else "";
+    const edited = if (change.was_modified) " Its files had been edited by hand; those edits are gone." else "";
     const uses = if (change.used_by.len == 0) "" else try std.fmt.allocPrint(ctx.arena, " Still named by: {s}.", .{try std.mem.join(ctx.arena, ", ", change.used_by)});
     const commit_text = if (change.commit.len > 0)
         try std.fmt.allocPrint(ctx.arena, " Checkpoint {s} ({d} file(s)); Undo reverts it.", .{ change.commit[0..@min(change.commit.len, 7)], change.files_changed })

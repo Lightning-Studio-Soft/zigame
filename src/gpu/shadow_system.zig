@@ -655,8 +655,7 @@ pub const GpuShadowData = extern struct {
     camera_forward: [4]f32,
     /// World to light-clip, one per cascade (index 0 repeats `sun_view_proj`).
     cascade_view_proj: [MAX_SUN_CASCADES][4][4]f32,
-    /// Per cascade: .x texel_world, .y depth_range, .z window_world,
-    /// .w where its blocks begin (`SunBlocks.firstOf`), written as it is uploaded.
+    /// Per cascade: .x texel_world, .y depth_range, .z window_world, .w unused.
     cascade_params: [MAX_SUN_CASCADES][4]f32,
     /// Per cascade: .xy where in its layer its first corner is (it goes round).
     cascade_offsets: [MAX_SUN_CASCADES][4]f32,

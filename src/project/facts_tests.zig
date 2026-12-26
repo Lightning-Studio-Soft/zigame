@@ -224,7 +224,7 @@ const as_it_is = [_]Told{
     .{ .key = "import", .says = &.{ "not PSD", "not MP3" } },
     .{ .key = "materials", .says = &.{"there is no shader graph"} },
     .{ .key = "record", .says = &.{"MP4 or AVI, not GIF"} },
-    .{ .key = "light", .says = &.{"There is no ray tracing"} },
+    .{ .key = "bounced_light", .says = &.{"a room without a window or a lamp is dark"} },
     .{ .key = "agent", .says = &.{"The Stop button in the message box, or Esc there, ends a turn"} },
     .{ .key = "trouble", .says = &.{ "install the newest one", "More info, then Run anyway", "a PC with Smart App Control on refuses it", "Settings → Updates goes back", "no update touches a project" } },
     // Every folder that is left, on each system ("Removing zigame" in docs/PACKAGING.md).

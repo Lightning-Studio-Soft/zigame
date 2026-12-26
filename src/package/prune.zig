@@ -38,7 +38,6 @@ const single_file = @import("single_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
-const patient_lock = @import("../util/patient_lock.zig");
 const shared_file = @import("../util/shared_file.zig");
 const log = @import("../util/log.zig").scoped(.launch);
 
@@ -64,17 +63,14 @@ pub const InUse = struct {
 };
 
 /// Take the "in use" lock on the extraction folder `dir`
-/// (`<games>/<Name>-<id>`), creating its lock file beside it. Waits while a
+/// (`<games>/<Name>-<id>`), creating its lock file beside it. Blocks while a
 /// pruner is deleting that very folder, so a start never plays from a folder
-/// half gone (it finds it unmarked and unpacks it again instead). `Busy` when that
-/// one hangs: files go from the folder no more, and it still has the lock.
+/// half gone (it finds it unmarked and unpacks it again instead).
 pub fn hold(allocator: Allocator, io: std.Io, dir: []const u8) !InUse {
     const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ dir, lock_suffix });
     defer allocator.free(path);
     if (std.fs.path.dirname(path)) |parent| try Dir.cwd().createDirPath(io, parent);
-    const file = try shared_file.create(.cwd(), io, path, .{});
-    errdefer file.close(io);
-    if (!try patient_lock.take(io, file, .shared, &.{.{ .path = dir, .inside = true }})) return error.Busy;
+    const file = try shared_file.create(.cwd(), io, path, .{ .lock = .shared });
     return .{ .file = file, .io = io };
 }
 

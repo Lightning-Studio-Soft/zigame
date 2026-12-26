@@ -68,7 +68,7 @@ pub const Command = enum {
     version_history,
     /// `zigame fork [dir] new|list|switch|main|compare` — branches.
     fork,
-    /// `zigame aside [dir] list|restore|delete` — files that were kept aside.
+    /// `zigame aside [dir] list|restore` — files a rollback kept aside.
     aside,
     /// `zigame scenes <dir> ls|new|duplicate|rename|start|rm` — the scene
     /// FILES: list them, make one, copy one, rename one and every
@@ -354,7 +354,7 @@ pub const VersionAction = enum { save, list, delete };
 pub const ForkAction = enum { new, list, @"switch", main, compare };
 
 /// `zigame aside [dir] <action>`.
-pub const AsideAction = enum { list, restore, delete };
+pub const AsideAction = enum { list, restore };
 
 /// `zigame scenes <dir> <action>`. There is no `load` or `active`: which
 /// scenes are loaded, and which one new entities go to, is live session state
@@ -772,6 +772,8 @@ pub const Invocation = struct {
     debug_draw: ?api.DebugDraw = null,
     /// `screenshot --view overdraw`: what the picture costs, in its place.
     debug_view: api.DebugView = .none,
+    /// `screenshot --path-traced [<samples>]`: follow light's paths.
+    path_traced: ?api.PathTraced = null,
     template: Template = .sandbox3d,
     /// `new --example <name>`: a finished example instead of a template.
     example: ?Example = null,
@@ -1442,6 +1444,16 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.progress = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--path-traced")) {
+            invocation.path_traced = .{};
+            // Behind the folder a number can only say how many.
+            const counted = invocation.positional_count > 1 and index + 1 < args.len;
+            if (counted and !std.meta.isError(std.fmt.parseInt(i64, args[index + 1], 10))) {
+                index += 1;
+                try applyOption(&invocation, "path-traced", args[index]);
+            }
+            continue;
+        }
         // `--keep-world` is the default; naming it is allowed so a script can
         // be explicit, and `--local` is how you turn it off.
         if (std.mem.eql(u8, arg, "--keep-world")) {
@@ -1725,7 +1737,7 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = action_at + 1;
             try checkArity(found.len - invocation.rest_start, switch (action) {
                 .list => .{ .min = 0, .max = 0 },
-                .restore, .delete => .{ .min = 1, .max = 1 },
+                .restore => .{ .min = 1, .max = 1 },
             });
         },
         .asset => {
@@ -2592,6 +2604,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.debug_draw = api.DebugDraw.parse(value, null) catch return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "view")) {
         invocation.debug_view = api.DebugView.parse(value) orelse return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "path-traced")) {
+        const samples = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+        if (samples == 0 or samples > api.PathTraced.most_samples) return error.InvalidOptionValue;
+        invocation.path_traced = .{ .samples = samples };
     } else if (std.mem.eql(u8, key, "template")) {
         invocation.template = std.meta.stringToEnum(Template, value) orelse return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "example")) {
@@ -3060,7 +3076,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tripo <dir> budget [credits]", .text = "The project's cap on Tripo credits (art/tripo/budget.json; 500 until you name one): alone it prints the cap and what the jobs have spent and hold; with a number it sets it. Yours alone: no tool can raise it, and tripo_generate refuses a job past it." },
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
-    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden]", .tool = "screenshot" },
+    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]", .tool = "screenshot" },
     .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered, at the project's own render scale, into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
@@ -3163,11 +3179,11 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame history [dir] [--limit N] [--json]", .tool = "history" },
     .{ .syntax = "zigame start-history [dir] [--json]", .tool = "start_history" },
     .{ .syntax = "zigame trail <dir> [--since N] [--json]", .tool = "edit_trail" },
-    .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which moves them to .zigame/aside/) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
+    .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which copies them to .zigame/aside/ first) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
     .{ .syntax = "zigame rollback <dir> --latest (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Return to latest: roll forward to the checkpoint the line was at before the rollbacks. Same required flags, same plan." },
     .{ .syntax = "zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]", .text = "Name a checkpoint so it can be found again (an annotated git tag v/<slug>), list the names, or remove one. Deleting a version never touches the checkpoint. Bare `zigame version` prints the engine version instead." },
     .{ .syntax = "zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]", .text = "Try something on a branch. `new` creates fork/<slug> without switching to it; `list` shows every fork with how far ahead of and behind the main line it is; `switch` checks one out (same required flags as rollback, same plan); `main` promotes the fork you are on to the main line and keeps the old one as a fork; `compare` diffs two revisions by file and, for scenes, by entity and component field." },
-    .{ .syntax = "zigame aside [dir] list | restore <id> | delete <id> [--json]", .text = "The sets of files kept aside under .zigame/aside/: what a rollback or a switch would have deleted, what --discard threw away, and what was in no checkpoint where the history wrote a file (that comes back by itself once the project is where it was). `list` says how much room each takes. `restore` commits what it puts back, but for what was in no checkpoint, and removes the set. `delete` deletes one set for good; none goes by itself." },
+    .{ .syntax = "zigame aside [dir] list | restore <id> [--json]", .text = "The sets of files a rollback or a switch kept aside under .zigame/aside/ instead of deleting, and putting one back (which commits it and removes the set)." },
     .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views|graph] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
     .{ .syntax = "zigame ui lint <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--baseline <file>] [--json]", .text = "The same frame, run through the layout rules: a lone child off the centre of its button, text that does not fit, a value column that does not line up, a label off its row's centre line, a hit target under 24 px, a sibling gap off the 4 px grid, a child outside its parent, siblings overlapping, and edges off the physical pixel at fractional scales. One line per finding, then a count per rule; exit 1 when anything is found. --baseline names a lint-baseline.json whose findings are somebody else's to fix: they are listed apart and do not fail the run, and with no --pane or --scale every pane is measured at every scale, and at the interface sizes the ratchet measures (1.0 x 1.5, 1.75 x 1.25)." },
     .{ .syntax = "zigame ui shots <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out <dir>]", .text = "Render each pane headless to .zigame/ui/<pane>@<scale>.png (or into --out), to look at. --live draws the game's picture in the preview, as the running editor does, instead of \"preparing preview…\": for a screenshot of anything over it. zigame's own recorded pictures are written by its tests (ZIGAME_UI_FIXTURES=write)." },
@@ -3368,13 +3384,13 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownCommand => "unknown command",
         error.UnknownOption => "unknown option",
         error.MissingOptionValue => "option needs a value",
-        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
+        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8, --path-traced=1..16384)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
         error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, bones, shapes, aim, place, edit, read or unpack",
         error.UnknownVersionAction => "version action must be save, list or delete (`zigame version [dir] list`)",
         error.UnknownForkAction => "fork action must be new, list, switch, main or compare (`zigame fork [dir] list`)",
-        error.UnknownAsideAction => "aside action must be list, restore or delete (`zigame aside [dir] list`)",
+        error.UnknownAsideAction => "aside action must be list or restore (`zigame aside [dir] list`)",
         error.UnknownAssetAction => "asset action must be add, ls, rm, fetch, credit, render or borrow (`zigame asset <dir> ls`)",
         error.UnknownPrefabAction => "prefab action must be ls, make, instantiate, apply or revert (`zigame prefab <dir> ls`)",
         error.UnknownScenesAction => "scenes action must be ls, new, duplicate, rename, start or rm (`zigame scenes . ls`)",

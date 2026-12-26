@@ -10,7 +10,6 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const package = @import("../package/package.zig");
 const native_compiler = @import("../native/compiler.zig");
-const history_keys_check = @import("../project/history_keys_check.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const zigame_startup = @import("../runtime/startup.zig");
 const shell_word = @import("../util/shell_word.zig");
@@ -625,8 +624,6 @@ fn printUpdatePublished(out: *Writer, published: *const package.update.Emitted) 
     } else {
         try out.writeAll("  NOT SIGNED: a game with a public key configured will ignore this manifest\n");
     }
-    var others_buffer: [256]u8 = undefined;
-    if (published.others(&others_buffer)) |text| try out.print("  {s}\n", .{text});
     if (published.warning()) |text| try out.print("note: {s}\n", .{text});
 }
 
@@ -787,8 +784,8 @@ fn describeBuildError(init: std.process.Init, err: anyerror, dir: []const u8, re
         // that is THERE but unreadable is refused rather than silently
         // publishing unsigned (`manifest_sign.zig`).
         error.NoSigningKey => try out.print(
-            "zigame: --update needs a signing key: {s}/{s} is missing. {s} (an unsigned manifest is ignored by a game that HAS the key, and accepted from anybody by a game that does not).\n",
-            .{ dir, package.manifest_sign.secret_path, try history_keys_check.howToGetAKey(init.arena.allocator(), dir, dir) },
+            "zigame: --update needs a signing key: {s}/{s} is missing. Run `zigame build {f} --new-update-key` first (an unsigned manifest is ignored by a game that HAS the key, and accepted from anybody by a game that does not).\n",
+            .{ dir, package.manifest_sign.secret_path, shell_word.of(dir) },
         ),
         error.InsecureUpdateUrl => try out.writeAll("zigame: --update needs an https:// base URL (an update served over plain http can be watched and reshaped in transit)\n"),
         error.LauncherNotForTarget => try out.writeAll("zigame: the launcher is not an executable for that --target (a Windows .exe never ships as a Linux or macOS game)\n"),

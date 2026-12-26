@@ -60,6 +60,7 @@ const layer_source = forward.sky_shader_src ++ @embedFile("../shaders/cloud_laye
 pub fn begin(self: *WorldRenderer, input: world_air.Input, uniforms: *env_uniforms.EnvUniforms) void {
     self.pipeline.before_main = null;
     self.pipeline.over_sky = null;
+    self.sun_through = 1;
     // A picture of a sky has its own, and they would not be where these are.
     const drawn = input.environment.sky != .hdri and input.target.width != 0 and input.target.height != 0;
     const sky = (if (drawn) sky_clouds.of(input.world, input.time) else null) orelse return off(self);
@@ -116,6 +117,7 @@ pub fn begin(self: *WorldRenderer, input: world_air.Input, uniforms: *env_unifor
     uniforms.fog_params2[3] = under.gain;
     uniforms.fog_params2[1] = 0.8 * veil;
     const lit = cloud_cover.meanShade(&sky);
+    self.sun_through = lit;
     for (uniforms.air.ambient[0..3], uniforms.air.sun_color[0..3]) |*ambient, *direct| {
         ambient.* *= 1 - 0.55 * closed;
         // Past the air's grid nothing asks which of its places are in shadow.
@@ -127,6 +129,7 @@ pub fn begin(self: *WorldRenderer, input: world_air.Input, uniforms: *env_unifor
 pub fn off(self: *WorldRenderer) void {
     self.pipeline.before_main = null;
     self.pipeline.over_sky = null;
+    self.sun_through = 1;
     const state = if (self.clouds) |*held| held else return;
     if (!state.clouds.holdsMemory()) return;
     state.dropOver();

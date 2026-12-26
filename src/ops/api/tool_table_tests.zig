@@ -20,7 +20,7 @@ test "no history capability that needs a human is an MCP tool" {
 }
 
 test "the history tools that are allowed are all present" {
-    const allowed = [_][]const u8{ "history", "start_history", "plan_rollback", "save_version", "list_versions", "fork", "list_forks", "plan_switch", "compare", "list_aside", "delete_aside" };
+    const allowed = [_][]const u8{ "history", "start_history", "plan_rollback", "save_version", "list_versions", "fork", "list_forks", "plan_switch", "compare", "list_aside" };
     for (allowed) |wanted| {
         var found = false;
         for (tools) |tool| {

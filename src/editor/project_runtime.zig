@@ -53,7 +53,6 @@ const asset_cache = @import("../assets/cache.zig");
 const trust_card = @import("trust_card.zig");
 const driver_mod = @import("driver.zig");
 const closing_lock = @import("closing_lock.zig");
-const cut_off = @import("../history/cut_off.zig");
 const closing_question = @import("closing_question.zig");
 const child_run = @import("../util/child_run.zig");
 const process_tree = @import("../agent/process_tree.zig");
@@ -146,11 +145,6 @@ pub const ProjectRuntime = struct {
         const waited = closing_lock.waitFor(allocator, options.io, options.project_dir, closing_lock.wait_ms);
         // What is started for one answer from here on ends with the editor.
         child_run.open();
-
-        // Before anything reads the project: its files may be the ones that go back.
-        var mending: std.heap.ArenaAllocator = .init(allocator);
-        defer mending.deinit();
-        const mended = cut_off.mend(mending.allocator(), options.io, options.project_dir);
 
         const session = try Session.openWith(allocator, options.io, options.project_dir, session_options);
         errdefer session.deinit();
@@ -301,7 +295,6 @@ pub const ProjectRuntime = struct {
         runtime.shell.chat.trust_prompt = trust_prompt;
         if (trust_prompt == null) runtime.shell.chat.restoreChat();
         if (waited.sentence()) |words| runtime.shell.chat.convo.appendSystem(words) catch |err| log.warn("the wait for another zigame was not said: {s}", .{@errorName(err)});
-        if (mended) |done| if (done.any()) try runtime.shell.chat.convo.appendSystemFmt("{f}{s}", .{ done, if (done.keeps()) " It is in /history." else "" });
         prompt_owned = false;
         // Screenshots render with the preview's renderer on the live device;
         // the pointer is into `runtime.shell`.

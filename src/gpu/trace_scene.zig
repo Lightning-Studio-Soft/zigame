@@ -1,0 +1,1403 @@
+//! **The scene rays are traced through** (docs/RENDERING.md → "The scene rays are
+//! traced through"): what `shaders/trace_scene.wgsl` walks. It knows meshes,
+//! instances of them and lights, and nothing of the world they come from:
+//! `gpu/trace_collect.zig` tells it what a world has in it.
+//!
+//! - **A mesh** is asked for by a key and built once, off the frame where a build
+//!   has threads (`TraceScene.addMesh`). Until it is ready nothing meets it.
+//! - **An instance** is a mesh, where it stands and what it looks like. Those
+//!   that stand still are in one tree, made seldom; those that moved lately are in
+//!   a second, small one, made again whenever one of them moves.
+//! - **`commit`**, once a frame, brings the GPU up to date and leaves in `changes`
+//!   the boxes light may have changed in.
+//!
+//! Everything the shader reads is in bind group 1 (`layout`, `bindGroup`): two
+//! storage buffers, one small uniform buffer and the materials' pictures
+//! (`gpu/trace_tiles.zig`). Rays in hardware would keep this file's face and replace
+//! the trees behind it.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const zm = @import("zmath");
+const math = @import("../math/vec.zig");
+const mesh_mod = @import("../scene/mesh/mesh.zig");
+const loader_mod = @import("../assets/loader.zig");
+const blocking_io = @import("../util/blocking_io.zig");
+const culling = @import("culling.zig");
+const compute = @import("compute.zig");
+const constants = @import("constants.zig");
+const light_mod = @import("../scene/light/light.zig");
+const pipeline_share = @import("pipeline_share.zig");
+const trace_bvh = @import("trace_bvh.zig");
+const trace_mesh = @import("trace_mesh.zig");
+const trace_pass = @import("trace_pass.zig");
+const trace_pool = @import("trace_pool.zig");
+const trace_tiles = @import("trace_tiles.zig");
+const log = @import("../util/log.zig").scoped(.render);
+
+const Allocator = std.mem.Allocator;
+const Box = culling.Box;
+const Mat = math.Mat;
+const Word = trace_mesh.Word;
+const text = trace_pass.text;
+const dropBuffer = trace_pass.dropBuffer;
+
+/// Words of one instance (`TRACE_INSTANCE_WORDS`) and of one light.
+pub const instance_words = 8;
+pub const light_words = 4;
+/// The bind group every pass that traces gives to this scene.
+pub const group_index = 1;
+
+/// The most GPU memory meshes and trees take: what a storage buffer may be
+/// bound at in every WebGPU.
+pub const most_geometry_bytes: u64 = 128 << 20;
+/// The end of it, one part in so many, is kept for the trees: however many
+/// triangles there are, rays have to find their way to them.
+const tree_share = 16;
+
+/// Which mesh: what it was made from, which part of that, and how often that
+/// has changed since.
+pub const MeshKey = struct {
+    source: u64,
+    part: u32 = 0,
+    version: u32 = 0,
+};
+
+/// The triangles a mesh is built from. The scene owns them from `addMesh` on.
+pub const Triangles = struct {
+    vertices: []mesh_mod.Vertex,
+    indices: []u32,
+    paint: ?[][4]u8 = null,
+
+    pub fn deinit(self: *Triangles, allocator: Allocator) void {
+        allocator.free(self.vertices);
+        allocator.free(self.indices);
+        if (self.paint) |paint| allocator.free(paint);
+        self.* = undefined;
+    }
+};
+
+/// Triangles worked out where the mesh is built, off the frame: `make` from
+/// `numbers`, and from nothing else, because the world goes on meanwhile.
+pub const Recipe = struct {
+    numbers: [12]u32 = @splat(0),
+    make: *const fn (allocator: Allocator, numbers: *const [12]u32) Allocator.Error!Triangles,
+};
+
+/// One mesh of the scene. Its address doesn't change while anything uses it.
+pub const Mesh = struct {
+    key: MeshKey,
+    allocator: Allocator,
+    job: loader_mod.Job = .{ .run = run },
+    /// Until it is built.
+    triangles: ?Triangles,
+    recipe: ?Recipe = null,
+    built: ?trace_mesh.TraceMesh = null,
+    /// Its first word in the pool, once it is there.
+    at: ?u32 = null,
+    /// No ray can meet it: nothing in it, or no room for it.
+    empty: bool = false,
+    /// It found no room, and is put in the pool once there is some.
+    homeless: bool = false,
+    /// It is with the loader.
+    sent: bool = false,
+    /// Instances of it.
+    users: u32 = 0,
+    /// The commit somebody last asked for it or used it.
+    seen: u64 = 0,
+
+    fn run(job: *loader_mod.Job, _: std.Io) void {
+        const self: *Mesh = @alignCast(@fieldParentPtr("job", job));
+        self.build();
+    }
+
+    /// Refused the memory for it, it keeps what it is made from and can be built
+    /// another time.
+    fn build(self: *Mesh) void {
+        if (self.triangles == null) if (self.recipe) |*recipe| {
+            self.triangles = recipe.make(self.allocator, &recipe.numbers) catch return;
+        };
+        if (self.triangles == null) return;
+        const triangles = &self.triangles.?;
+        self.built = trace_mesh.build(self.allocator, .{
+            .vertices = triangles.vertices,
+            .indices = triangles.indices,
+            .paint = triangles.paint,
+        }) catch return;
+        triangles.deinit(self.allocator);
+        self.triangles = null;
+    }
+
+    fn destroy(self: *Mesh) void {
+        if (self.triangles) |*triangles| triangles.deinit(self.allocator);
+        if (self.built) |*built| built.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    /// Whether rays can meet it now.
+    pub fn ready(self: *const Mesh) bool {
+        return self.at != null;
+    }
+};
+
+/// What an instance looks like to a ray.
+pub const Surface = struct {
+    /// Linear colour, times the base picture's.
+    base: [3]f32 = .{ 0.8, 0.8, 0.8 },
+    metallic: f32 = 0,
+    roughness: f32 = 0.5,
+    /// Light the surface gives off, times the glow picture's.
+    glow: [3]f32 = .{ 0, 0, 0 },
+    uv_scale: [2]f32 = .{ 1, 1 },
+    uv_offset: [2]f32 = .{ 0, 0 },
+    /// Places in the scene's `tiles`.
+    base_tile: u32 = trace_tiles.no_tile,
+    glow_tile: u32 = trace_tiles.no_tile,
+    /// Metal in blue and roughness in green, as glTF has them.
+    numbers_tile: u32 = trace_tiles.no_tile,
+    normal_tile: u32 = trace_tiles.no_tile,
+    normal_scale: f32 = 1,
+    /// Above 0, what the base picture's alpha has to reach to be there at all.
+    alpha: f32 = 1,
+    cutoff: f32 = 0,
+    two_sided: bool = false,
+    /// It stops light on its way (`MeshRenderer.cast_shadows`).
+    casts: bool = true,
+    /// Its colour is what it shows, whatever the light (`Material.unlit`).
+    unlit: bool = false,
+    /// Its vertex colours count.
+    painted: bool = false,
+
+    /// The light it gives off in its brightest colour, taking its glow picture for white.
+    fn brightest(self: *const Surface) f32 {
+        const glow = @max(self.glow[0], self.glow[1], self.glow[2]);
+        return if (self.unlit) glow + @max(self.base[0], self.base[1], self.base[2]) else glow;
+    }
+
+    fn pictures(self: *const Surface) [4]u32 {
+        return .{ self.base_tile, self.glow_tile, self.numbers_tile, self.normal_tile };
+    }
+};
+
+/// Bits of an instance's flags (`TRACE_CASTS` and the rest in the shader).
+const flag_casts: u32 = 1;
+const flag_two_sided: u32 = 2;
+const flag_cutout: u32 = 4;
+const flag_painted: u32 = 8;
+const flag_unlit: u32 = 16;
+const flag_moves: u32 = 32;
+const flag_small_glow: u32 = 64;
+
+/// The longest side of what is taken for the glass of a lamp in it, in metres.
+const most_glass = 0.5;
+
+pub const InstanceId = u32;
+
+const Instance = struct {
+    mesh: *Mesh,
+    matrix: Mat,
+    surface: Surface,
+    /// In the world; whole once `place` is `still` or `loose`.
+    box: Box,
+    place: Place,
+    /// Which child of the still tree leads here: its node times four, and which.
+    child: u32 = 0,
+    /// The commit it last moved in.
+    moved: u64,
+    /// It hasn't moved since it was placed, so it is taken to stand still.
+    fresh: bool = true,
+    /// It moved lately, and rays that meet it are told so.
+    moves: bool = false,
+    /// How often it has begun to of late: one less for every `calm_commits` it stood.
+    starts: u8 = 0,
+    /// Its record is in `TraceScene.dirty`.
+    unsent: bool = false,
+
+    const Place = enum {
+        /// Nobody's: in the free list.
+        free,
+        /// Its mesh isn't built yet.
+        waiting,
+        /// Nothing to meet: an empty mesh, or a matrix that flattens it.
+        absent,
+        /// On its way into the still tree, which is being made off the frame.
+        joining,
+        /// In the tree of what stands still.
+        still,
+        /// In the tree of what moved lately.
+        loose,
+    };
+
+    /// Whether its mesh is there, and with it `box` and a record on the GPU.
+    fn isBuilt(self: *const Instance) bool {
+        return switch (self.place) {
+            .free, .waiting, .absent => false,
+            .joining, .still, .loose => true,
+        };
+    }
+};
+
+/// A stretch of the world where light may have changed.
+pub const Change = struct {
+    box: Box,
+    /// What stands still there is another shape now: something came, went,
+    /// started to move or came to rest.
+    shape: bool,
+    /// It starts and stops again and again, as a lift does.
+    usual: bool = false,
+    /// It did so from one picture to the next: it came, went or is somewhere else, or it
+    /// began or stopped to glow.
+    sudden: bool = false,
+    /// The light it gives off, or gave off until now, in its brightest colour.
+    glow: f32 = 0,
+};
+
+/// One of the two trees over instances.
+const TopTree = struct {
+    nodes: []trace_bvh.Node = &.{},
+    at: ?u32 = null,
+    room: u32 = 0,
+    /// Instances in it.
+    count: u32 = 0,
+
+    /// The number of its root among all nodes of the pool.
+    fn root(self: *const TopTree) u32 {
+        const at = self.at orelse return no_root;
+        return if (self.count == 0) no_root else at / trace_mesh.node_words;
+    }
+};
+
+/// A tree that isn't there (`TRACE_NOTHING`).
+const no_root: u32 = 0xffff_ffff;
+
+/// `TraceFrame` in the shader.
+const Frame = extern struct {
+    still_root: u32,
+    moving_root: u32,
+    lights_at: u32,
+    light_count: u32,
+    tile_size: u32,
+    tiles_across: u32,
+    sun_count: u32,
+    lamp_near: f32 = constants.POINT_SHADOW_NEAR,
+
+    comptime {
+        std.debug.assert(constants.POINT_SHADOW_NEAR == constants.SPOT_SHADOW_NEAR);
+    }
+};
+
+/// The still tree being made again, here or on the loader's thread.
+const StillJob = struct {
+    job: loader_mod.Job = .{ .run = run },
+    allocator: Allocator,
+    ids: []InstanceId,
+    boxes: []Box,
+    /// `Instance.moved` when the boxes were taken: one that moved since stays loose.
+    moved: []u64,
+    tree: ?trace_bvh.Tree = null,
+
+    fn create(allocator: Allocator, count: usize) Allocator.Error!*StillJob {
+        const self = try allocator.create(StillJob);
+        errdefer allocator.destroy(self);
+        const ids = try allocator.alloc(InstanceId, count);
+        errdefer allocator.free(ids);
+        const boxes = try allocator.alloc(Box, count);
+        errdefer allocator.free(boxes);
+        self.* = .{ .allocator = allocator, .ids = ids, .boxes = boxes, .moved = try allocator.alloc(u64, count) };
+        return self;
+    }
+
+    fn run(job: *loader_mod.Job, _: std.Io) void {
+        const self: *StillJob = @alignCast(@fieldParentPtr("job", job));
+        self.build();
+    }
+
+    fn build(self: *StillJob) void {
+        self.tree = topTree(self.allocator, self.boxes) catch null;
+    }
+
+    fn destroy(self: *StillJob) void {
+        const allocator = self.allocator;
+        if (self.tree) |*tree| tree.deinit(allocator);
+        allocator.free(self.ids);
+        allocator.free(self.boxes);
+        allocator.free(self.moved);
+        allocator.destroy(self);
+    }
+};
+
+/// A tree over instances, one in each leaf, which leaves a mesh's its half of
+/// the stack a ray keeps.
+fn topTree(allocator: Allocator, boxes: []const Box) Allocator.Error!trace_bvh.Tree {
+    var tree = try trace_bvh.build(allocator, boxes, .{ .leaf = 1 });
+    if (tree.stack < trace_bvh.stack_size / 2) return tree;
+    tree.deinit(allocator);
+    return trace_bvh.build(allocator, boxes, .{ .leaf = 1, .balanced = true });
+}
+
+/// Commits without moving before something may go back to the still tree.
+const rest_commits = 60;
+/// Commits without moving before rays no longer hear that something moves.
+pub const stop_commits = 10;
+/// What part of its size a thing has to be from where it was, and what part of its glow has
+/// to be another one, from one picture to the next, to be a sudden change.
+pub const leap_part = 0.25;
+const flare_part = 0.5;
+/// How often something may begin to move before that is what it does all the time, and
+/// commits without moving after which one of them counts no more.
+const most_starts = 3;
+const calm_commits = 300;
+/// Fewer than this many standing still in the moving tree are left there.
+const fewest_to_settle = 32;
+/// Commits the moving tree is only stretched for, while the same things move, and
+/// how much its nodes may grow by that.
+const most_stretches = 16;
+const most_stretched = 1.3;
+/// Commits a mesh nobody uses is kept for.
+const keep_commits = 240;
+
+pub const Options = struct {
+    /// Texels along a side of the picture each material map is kept as.
+    tile: u32 = 64,
+    /// Build off the frame. False builds every mesh before `commit` answers.
+    background: bool = true,
+    /// Up to this many instances the still tree is made inside `commit`, in about a
+    /// millisecond; more go to the loader's thread.
+    still_at_once: u32 = 2000,
+};
+
+pub const TraceScene = struct {
+    allocator: Allocator,
+    device: wgpu.WGPUDevice,
+    queue: wgpu.WGPUQueue,
+    options: Options,
+    loader: ?*loader_mod.Loader = null,
+    pool: trace_pool.Pool,
+    tiles: trace_tiles.Tiles,
+    meshes: std.AutoHashMapUnmanaged(MeshKey, *Mesh) = .empty,
+    instances: std.ArrayList(Instance) = .empty,
+    /// The GPU's instances, as they are there or will be after `commit`.
+    records: std.ArrayList([instance_words]Word) = .empty,
+    free: std.ArrayList(InstanceId) = .empty,
+    waiting: std.ArrayList(InstanceId) = .empty,
+    loose: std.ArrayList(InstanceId) = .empty,
+    /// Whose records the GPU doesn't have yet, each once.
+    dirty: std.ArrayList(InstanceId) = .empty,
+    /// Meshes the pool had no room for, and `Pool.chances` when they last looked.
+    homeless: usize = 0,
+    looked_at: ?u64 = null,
+    /// A mesh was refused the memory to build it.
+    unbuilt: bool = false,
+    /// Suns first.
+    lights: std.ArrayList(light_mod.GpuLight) = .empty,
+    sun_count: u32 = 0,
+    still: TopTree = .{},
+    /// The nodes of the still tree something left since the last `commit`: the first of
+    /// them, and the one behind the last.
+    emptied: [2]u32 = .{ 0, 0 },
+    moving: TopTree = .{},
+    still_job: ?*StillJob = null,
+    /// The commit in which there was no memory or no room for a new still tree.
+    still_refused: ?u64 = null,
+    /// The moving tree with its own numbers, whose boxes it was built over, how
+    /// large its nodes were together in the commit after that, and how often it has
+    /// been stretched.
+    moving_tree: ?trace_bvh.Tree = null,
+    moving_ids: std.ArrayList(InstanceId) = .empty,
+    moving_size: ?f32 = null,
+    stretches: u32 = 0,
+    /// Counts the still trees there have been: things joined it, or left it for good.
+    still_version: u64 = 0,
+    moving_stale: bool = false,
+    changes: std.ArrayList(Change) = .empty,
+    /// More changed than is worth listing: a new scene.
+    changed_all: bool = true,
+    /// Instances that came, went or left where they stood since the last commit, and
+    /// those that went on moving.
+    turnover: usize = 0,
+    wandered: usize = 0,
+    commits: u64 = 0,
+    /// How far from where it stands `move` may put what hasn't moved, in metres:
+    /// not at all, but in the picture in which the origin did (`shiftOrigin`).
+    slack: f32 = 0,
+    world_buffer: ?wgpu.WGPUBuffer = null,
+    /// Instances and lights `world_buffer` has room for.
+    world_room: u32 = 0,
+    light_room: u32 = 0,
+    frame_buffer: wgpu.WGPUBuffer,
+    frame: Frame = undefined,
+    frame_known: bool = false,
+    layout: wgpu.WGPUBindGroupLayout,
+    group: ?wgpu.WGPUBindGroup = null,
+    group_key: [3]u32 = .{ 0, 0, 0 },
+    world_generation: u32 = 0,
+    warned_full: bool = false,
+
+    pub fn init(allocator: Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, options: Options) TraceScene {
+        const entries = [_]wgpu.WGPUBindGroupLayoutEntry{
+            compute.storageBufferEntry(0, true),
+            compute.storageBufferEntry(1, true),
+            compute.uniformBufferEntry(2),
+            trace_tiles.layoutEntry(3),
+        };
+        return .{
+            .allocator = allocator,
+            .device = device,
+            .queue = queue,
+            .options = options,
+            .pool = .init(device, queue, "trace_geometry", most_geometry_bytes / trace_pool.word_bytes),
+            .tiles = .init(allocator, device, queue, options.tile),
+            .frame_buffer = wgpu.wgpuDeviceCreateBuffer(device, &.{
+                .nextInChain = null,
+                .label = text("trace_frame"),
+                .usage = wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst,
+                .size = @sizeOf(Frame),
+                .mappedAtCreation = 0,
+            }),
+            .layout = trace_pass.bindGroupLayout(device, "trace_scene", &entries),
+        };
+    }
+
+    pub fn deinit(self: *TraceScene) void {
+        const allocator = self.allocator;
+        self.stopBuilding();
+        if (self.loader) |loader| loader.destroy();
+        var meshes = self.meshes.valueIterator();
+        while (meshes.next()) |mesh| mesh.*.destroy();
+        self.meshes.deinit(allocator);
+        self.instances.deinit(allocator);
+        self.records.deinit(allocator);
+        self.free.deinit(allocator);
+        self.waiting.deinit(allocator);
+        self.loose.deinit(allocator);
+        self.dirty.deinit(allocator);
+        self.changes.deinit(allocator);
+        self.lights.deinit(allocator);
+        allocator.free(self.still.nodes);
+        allocator.free(self.moving.nodes);
+        if (self.moving_tree) |*tree| tree.deinit(allocator);
+        self.moving_ids.deinit(allocator);
+        if (self.group) |group| wgpu.wgpuBindGroupRelease(group);
+        dropBuffer(self.world_buffer);
+        dropBuffer(self.frame_buffer);
+        self.pool.deinit(allocator);
+        self.tiles.deinit();
+        pipeline_share.releaseBindGroupLayout(self.layout);
+        self.* = undefined;
+    }
+
+    /// Take every job back from the loader: what it was running is waited for.
+    fn stopBuilding(self: *TraceScene) void {
+        const loader = self.loader orelse {
+            if (self.still_job) |job| job.destroy();
+            self.still_job = null;
+            return;
+        };
+        loader.stop();
+        while (loader.takeQueued()) |_| {}
+        while (loader.takeDone()) |_| {}
+        if (self.still_job) |job| job.destroy();
+        self.still_job = null;
+    }
+
+    /// Bytes of GPU memory the scene holds.
+    pub fn byteCount(self: *const TraceScene) u64 {
+        const world: u64 = @as(u64, self.world_room) * instance_words + @as(u64, self.light_room) * light_words;
+        return self.pool.byteCount() + self.tiles.byteCount() + world * trace_pool.word_bytes;
+    }
+
+    /// Triangles rays can meet, each instance's its own.
+    pub fn triangleCount(self: *const TraceScene) u64 {
+        var total: u64 = 0;
+        for (self.instances.items) |*instance| {
+            if (instance.place != .still and instance.place != .loose) continue;
+            total += instance.mesh.built.?.triangles;
+        }
+        return total;
+    }
+
+    // ─── Meshes ───────────────────────────────────────────────────────────────
+
+    /// The mesh `key` names, or null when nobody has added it.
+    pub fn findMesh(self: *TraceScene, key: MeshKey) ?*Mesh {
+        const mesh = self.meshes.get(key) orelse return null;
+        mesh.seen = self.commits;
+        return mesh;
+    }
+
+    /// Start building `triangles` as the mesh `key` names. They are the scene's
+    /// now, whatever happens.
+    pub fn addMesh(self: *TraceScene, key: MeshKey, triangles: Triangles) Allocator.Error!*Mesh {
+        var owned = triangles;
+        errdefer owned.deinit(self.allocator);
+        return self.startMesh(key, owned, null);
+    }
+
+    /// `addMesh` for triangles that are work to make: `recipe` makes them on the
+    /// thread that builds the mesh.
+    pub fn addRecipe(self: *TraceScene, key: MeshKey, recipe: Recipe) Allocator.Error!*Mesh {
+        return self.startMesh(key, null, recipe);
+    }
+
+    fn startMesh(self: *TraceScene, key: MeshKey, triangles: ?Triangles, recipe: ?Recipe) Allocator.Error!*Mesh {
+        std.debug.assert(!self.meshes.contains(key));
+        const mesh = try self.allocator.create(Mesh);
+        errdefer self.allocator.destroy(mesh);
+        mesh.* = .{ .key = key, .allocator = self.allocator, .triangles = triangles, .recipe = recipe, .seen = self.commits };
+        try self.meshes.put(self.allocator, key, mesh);
+        self.build(mesh);
+        return mesh;
+    }
+
+    fn build(self: *TraceScene, mesh: *Mesh) void {
+        if (self.options.background) if (self.builder()) |loader| {
+            mesh.sent = true;
+            loader.submit(&mesh.job);
+            return;
+        };
+        mesh.build();
+        self.land(mesh);
+    }
+
+    /// Build those again that were refused the memory for it.
+    fn buildAgain(self: *TraceScene) void {
+        if (!self.unbuilt) return;
+        self.unbuilt = false;
+        var meshes = self.meshes.valueIterator();
+        while (meshes.next()) |entry| {
+            const mesh = entry.*;
+            if (!mesh.sent and mesh.built == null) self.build(mesh);
+        }
+    }
+
+    /// The loader that builds off the frame, started the first time it is
+    /// needed; null where a build has no threads.
+    fn builder(self: *TraceScene) ?*loader_mod.Loader {
+        if (self.loader) |loader| return loader;
+        const cores = std.Thread.getCpuCount() catch 1;
+        self.loader = loader_mod.Loader.createWith(self.allocator, @min(loader_mod.workersFor(cores), 2)) catch return null;
+        return self.loader;
+    }
+
+    /// Put a built mesh on the GPU.
+    fn land(self: *TraceScene, mesh: *Mesh) void {
+        mesh.sent = false;
+        if (mesh.built == null) {
+            self.unbuilt = true;
+            return;
+        }
+        const built = &mesh.built.?;
+        mesh.empty = true;
+        if (built.triangles == 0) return;
+        const at = self.pool.take(self.allocator, lengthOf(built), self.meshEnd()) catch null orelse {
+            if (!mesh.homeless) self.homeless += 1;
+            mesh.homeless = true;
+            return;
+        };
+        if (mesh.homeless) self.homeless -= 1;
+        mesh.homeless = false;
+        mesh.empty = false;
+        self.pool.write(at, built.words);
+        mesh.at = at;
+    }
+
+    /// The word of the pool behind the last that meshes may have.
+    fn meshEnd(self: *const TraceScene) u32 {
+        return self.pool.most - self.pool.most / tree_share;
+    }
+
+    /// Have the meshes that found no room look again when there may be some: what
+    /// nobody uses makes way for them.
+    fn findRoom(self: *TraceScene) void {
+        if (self.homeless == 0) return;
+        self.dropUnused(1);
+        if (self.looked_at == self.pool.chances) return self.sayFull();
+        self.looked_at = self.pool.chances;
+        var meshes = self.meshes.valueIterator();
+        while (meshes.next()) |entry| if (entry.*.homeless) self.land(entry.*);
+        for (self.instances.items, 0..) |*instance, id| {
+            if (instance.place != .absent or instance.mesh.empty) continue;
+            instance.place = .waiting;
+            self.waiting.appendAssumeCapacity(@intCast(id));
+        }
+    }
+
+    fn sayFull(self: *TraceScene) void {
+        if (self.warned_full) return;
+        self.warned_full = true;
+        log.warn("light bouncing off surfaces: {d} MB of triangles is all it keeps, so some things neither throw light back nor stand in its way", .{@as(u64, self.meshEnd()) * trace_pool.word_bytes >> 20});
+    }
+
+    fn dropMesh(self: *TraceScene, mesh: *Mesh) void {
+        std.debug.assert(mesh.users == 0);
+        // One still being built is waited for: its job is inside it.
+        if (self.loader) |loader| loader.claim(&mesh.job, blocking_io.io());
+        if (mesh.homeless) self.homeless -= 1;
+        if (mesh.at) |at| self.pool.release(self.allocator, .{ .at = at, .len = lengthOf(&mesh.built.?) });
+        _ = self.meshes.remove(mesh.key);
+        mesh.destroy();
+    }
+
+    // ─── Instances ────────────────────────────────────────────────────────────
+
+    /// Stand `mesh` in the world. Rays meet it from the next `commit` on, or
+    /// from when the mesh is built.
+    pub fn place(self: *TraceScene, mesh: *Mesh, matrix: Mat, surface: Surface) Allocator.Error!InstanceId {
+        const id = self.free.pop() orelse try self.another();
+        const instance = &self.instances.items[id];
+        const unsent = instance.unsent;
+        instance.* = .{ .mesh = mesh, .matrix = matrix, .surface = surface, .box = undefined, .place = .waiting, .moved = self.commits, .unsent = unsent };
+        for (surface.pictures()) |tile| self.tiles.hold(tile);
+        mesh.users += 1;
+        self.waiting.appendAssumeCapacity(id);
+        self.turnover += 1;
+        return id;
+    }
+
+    /// One more instance, with room for its number in every list it may ever be in:
+    /// nothing said of it later needs memory.
+    fn another(self: *TraceScene) Allocator.Error!InstanceId {
+        const count = self.instances.items.len + 1;
+        for ([_]*std.ArrayList(InstanceId){ &self.free, &self.waiting, &self.loose, &self.dirty }) |list| try list.ensureTotalCapacity(self.allocator, count);
+        try self.records.ensureTotalCapacity(self.allocator, count);
+        const instance = try self.instances.addOne(self.allocator);
+        instance.unsent = false;
+        self.records.appendAssumeCapacity(@splat(@splat(0)));
+        return @intCast(count - 1);
+    }
+
+    /// Move an instance. Nothing happens when `matrix` is where it stands.
+    pub fn move(self: *TraceScene, id: InstanceId, matrix: Mat) void {
+        const instance = &self.instances.items[id];
+        if (std.mem.eql(u8, std.mem.asBytes(&instance.matrix), std.mem.asBytes(&matrix))) return;
+        const same = self.slack > 0 and standsAs(instance.matrix, matrix, self.slack);
+        instance.matrix = matrix;
+        if (same) return if (instance.isBuilt()) self.refresh(id);
+        const stood = !instance.moves;
+        if (stood) {
+            const calm = std.math.lossyCast(u8, (self.commits - instance.moved) / calm_commits);
+            // `@min` alone has as few bits as `most_starts` needs, and no room for one more.
+            const before: u8 = @min(instance.starts -| calm, most_starts);
+            instance.starts = before + 1;
+        }
+        instance.moved = self.commits;
+        instance.fresh = false;
+        if (stood) self.turnover += 1 else self.wandered += 1;
+        instance.moves = self.options.background;
+        const leaps = stood and leapt(instance);
+        switch (instance.place) {
+            .free => unreachable,
+            .waiting => {},
+            .joining => self.loosen(id, true),
+            .absent => {
+                instance.place = .waiting;
+                self.waiting.appendAssumeCapacity(id);
+            },
+            .still => {
+                self.noteChange(instance, stood, leaps);
+                self.detach(instance);
+                self.loosen(id, leaps);
+            },
+            .loose => {
+                self.noteChange(instance, stood, leaps);
+                if (!self.settle(instance)) {
+                    self.dropLoose(id);
+                    instance.place = .absent;
+                    return;
+                }
+                self.noteChange(instance, !instance.moves, leaps);
+                self.moving_stale = true;
+                self.refresh(id);
+            },
+        }
+    }
+
+    /// Whether a built instance is a good part of its size from where it was, at once: what
+    /// swings or walks is not.
+    fn leapt(instance: *const Instance) bool {
+        if (!instance.isBuilt()) return false;
+        const now = culling.transformBox(instance.mesh.built.?.bounds, instance.matrix);
+        var off: f32 = 0;
+        var size: f32 = 0;
+        for (instance.box.min, instance.box.max, now.min, now.max) |low, high, lower, higher| {
+            off = @max(off, @abs(lower - low), @abs(higher - high));
+            size = @max(size, high - low);
+        }
+        return off > leap_part * size;
+    }
+
+    /// The world's origin moved (docs/PROCGEN.md -> "The floating origin"), and all
+    /// there is stands `by` metres from where it stood: the trees and what is in them
+    /// go along, and nothing changed. What `move` says of them before the next
+    /// `commit` may be off by a rounding.
+    pub fn shiftOrigin(self: *TraceScene, by: [3]f64) void {
+        // A tree on its way has its boxes where things stood.
+        self.finishStill();
+        for (self.instances.items, 0..) |*instance, id| {
+            if (instance.place == .free) continue;
+            var at: [4]f32 = instance.matrix[3];
+            shiftPlace(at[0..3], by);
+            instance.matrix[3] = at;
+            if (!instance.isBuilt()) continue;
+            shiftPlace(&instance.box.min, by);
+            shiftPlace(&instance.box.max, by);
+            self.refresh(@intCast(id));
+        }
+        for (self.still.nodes) |*node| shiftPlace(&node.origin, by);
+        if (self.still.at) |at| self.pool.write(at, @ptrCast(self.still.nodes));
+        self.moving_stale = true;
+        const farthest = @max(@abs(by[0]), @abs(by[1]), @abs(by[2]));
+        // Some roundings of a number as large as where things stood.
+        self.slack = @floatCast(farthest * 0x1p-20);
+    }
+
+    /// Change what an instance looks like.
+    pub fn repaint(self: *TraceScene, id: InstanceId, surface: Surface) void {
+        const instance = &self.instances.items[id];
+        if (std.meta.eql(instance.surface, surface)) return;
+        // What it gave off is gone with its old look.
+        const gave = instance.surface.brightest();
+        const gives = surface.brightest();
+        const flares = @abs(gives - gave) > flare_part * @max(gives, gave);
+        if (gave > gives and (instance.place == .still or instance.place == .loose)) self.noteChange(instance, false, flares);
+        for (surface.pictures()) |tile| self.tiles.hold(tile);
+        for (instance.surface.pictures()) |tile| self.tiles.drop(tile);
+        instance.surface = surface;
+        switch (instance.place) {
+            .free => unreachable,
+            .waiting, .absent => {},
+            .joining => self.refresh(id),
+            .still, .loose => {
+                self.noteChange(instance, false, flares);
+                self.refresh(id);
+            },
+        }
+    }
+
+    /// Take an instance out of the world. Its number is somebody else's next.
+    pub fn remove(self: *TraceScene, id: InstanceId) void {
+        const instance = &self.instances.items[id];
+        switch (instance.place) {
+            .free => unreachable,
+            .waiting => {
+                const index = std.mem.indexOfScalar(InstanceId, self.waiting.items, id).?;
+                _ = self.waiting.swapRemove(index);
+            },
+            .absent, .joining => {},
+            .still => {
+                self.noteChange(instance, !instance.moves, true);
+                self.detach(instance);
+            },
+            .loose => {
+                self.noteChange(instance, !instance.moves, true);
+                self.dropLoose(id);
+            },
+        }
+        for (instance.surface.pictures()) |tile| self.tiles.drop(tile);
+        instance.mesh.users -= 1;
+        instance.mesh.seen = self.commits;
+        instance.place = .free;
+        self.free.appendAssumeCapacity(id);
+        self.turnover += 1;
+    }
+
+    /// Where an instance is, or null while nothing can meet it.
+    pub fn boxOf(self: *const TraceScene, id: InstanceId) ?Box {
+        const instance = &self.instances.items[id];
+        return if (instance.place == .still or instance.place == .loose) instance.box else null;
+    }
+
+    /// Whether rays can't meet an instance yet, but will.
+    pub fn isComing(self: *const TraceScene, id: InstanceId) bool {
+        return switch (self.instances.items[id].place) {
+            .waiting, .joining => true,
+            .free, .absent, .still, .loose => false,
+        };
+    }
+
+    fn noteChange(self: *TraceScene, instance: *const Instance, shape: bool, sudden: bool) void {
+        if (self.changed_all) return;
+        const change: Change = .{ .box = instance.box, .shape = shape, .usual = instance.starts > most_starts, .sudden = sudden, .glow = instance.surface.brightest() };
+        // Without the memory to say what, it may have been anything.
+        self.changes.append(self.allocator, change) catch {
+            self.changed_all = true;
+        };
+    }
+
+    /// Work out where an instance is now; false when it is nowhere.
+    fn settle(self: *TraceScene, instance: *Instance) bool {
+        _ = self;
+        instance.box = culling.transformBox(instance.mesh.built.?.bounds, instance.matrix);
+        if (!trace_bvh.isWhole(instance.box)) return false;
+        const size = zm.determinant(instance.matrix)[0];
+        return std.math.isFinite(size) and @abs(size) > 1.0e-24;
+    }
+
+    /// Take an instance out of the still tree: its leaf leads nowhere now.
+    fn detach(self: *TraceScene, instance: *Instance) void {
+        const node = instance.child / trace_bvh.width;
+        self.still.nodes[node].children[instance.child % trace_bvh.width] = trace_bvh.no_child;
+        const none = self.emptied[0] == self.emptied[1];
+        self.emptied = .{ if (none) node else @min(self.emptied[0], node), @max(self.emptied[1], node + 1) };
+        self.still.count -= 1;
+    }
+
+    /// Send what left the still tree in one piece. A write for each would be a buffer
+    /// for each, and a hundred thousand of those in a frame are more than Metal takes.
+    fn sendEmptied(self: *TraceScene) void {
+        const first, const end = self.emptied;
+        self.emptied = .{ 0, 0 };
+        if (first == end) return;
+        if (self.still.at) |at| self.pool.write(at + first * trace_mesh.node_words, @ptrCast(self.still.nodes[first..end]));
+    }
+
+    fn dropLoose(self: *TraceScene, id: InstanceId) void {
+        const index = std.mem.indexOfScalar(InstanceId, self.loose.items, id).?;
+        _ = self.loose.swapRemove(index);
+        self.moving_stale = true;
+    }
+
+    /// Put an instance in the moving tree, or nowhere when it has no size. `sudden` as in
+    /// `Change`.
+    fn loosen(self: *TraceScene, id: InstanceId, sudden: bool) void {
+        const instance = &self.instances.items[id];
+        if (!self.settle(instance)) {
+            instance.place = .absent;
+            return;
+        }
+        self.loose.appendAssumeCapacity(id);
+        instance.place = .loose;
+        self.moving_stale = true;
+        self.noteChange(instance, !instance.moves, sudden);
+        self.refresh(id);
+    }
+
+    /// Write an instance's record again, and send it with the next `commit`.
+    fn refresh(self: *TraceScene, id: InstanceId) void {
+        const instance = &self.instances.items[id];
+        self.records.items[id] = recordOf(instance);
+        if (instance.unsent) return;
+        instance.unsent = true;
+        self.dirty.appendAssumeCapacity(id);
+    }
+
+    // ─── Lights ───────────────────────────────────────────────────────────────
+
+    /// The lights of this frame, from the next `commit` on.
+    pub fn setLights(self: *TraceScene, lights: []const light_mod.GpuLight) Allocator.Error!void {
+        try self.lights.ensureTotalCapacity(self.allocator, lights.len);
+        self.lights.clearRetainingCapacity();
+        for (lights) |light| if (light.dir_w < 0.5) self.lights.appendAssumeCapacity(light);
+        self.sun_count = @intCast(self.lights.items.len);
+        for (lights) |light| if (!(light.dir_w < 0.5)) self.lights.appendAssumeCapacity(light);
+    }
+
+    // ─── The frame ────────────────────────────────────────────────────────────
+
+    /// Meshes asked for and not yet built.
+    pub fn building(self: *TraceScene) usize {
+        const loader = self.loader orelse return 0;
+        return loader.outstanding();
+    }
+
+    /// Whether rays meet everything there is: no mesh and no tree is still on its way.
+    pub fn whole(self: *TraceScene) bool {
+        return self.building() == 0 and self.still_job == null and !self.unbuilt;
+    }
+
+    /// How many instances there are.
+    pub fn instanceCount(self: *const TraceScene) usize {
+        return self.instances.items.len - self.free.items.len;
+    }
+
+    /// Whether most of what stood still at the last commit is other things now, or
+    /// stands elsewhere. Somebody who runs, joint by joint, says nothing about that.
+    pub fn isAnother(self: *const TraceScene) bool {
+        return self.turnover * 2 > self.instanceCount() -| self.wandered;
+    }
+
+    /// What moved lately has only been taken along to somewhere else, and stands
+    /// there as it did before: a game may shift its whole world by itself.
+    pub fn standStill(self: *TraceScene) void {
+        for (self.waiting.items) |id| self.instances.items[id].moves = false;
+        for (self.loose.items) |id| {
+            const instance = &self.instances.items[id];
+            if (!instance.moves) continue;
+            instance.moves = false;
+            self.refresh(id);
+        }
+    }
+
+    /// The world is another one, whose things have the numbers of the last one's:
+    /// none of them moved there, each stands where it was put.
+    pub fn standAnew(self: *TraceScene) void {
+        for ([_][]const InstanceId{ self.waiting.items, self.loose.items }) |ids| {
+            for (ids) |id| self.instances.items[id].fresh = true;
+        }
+        self.standStill();
+    }
+
+    /// Wait for everything that is being built, or for what is done in about
+    /// `limit_ms`.
+    pub fn finishBuilding(self: *TraceScene, limit_ms: ?i64) void {
+        const loader = self.loader orelse return;
+        const io = blocking_io.io();
+        const began = std.Io.Timestamp.now(io, .awake);
+        self.finishStill();
+        var meshes = self.meshes.valueIterator();
+        while (meshes.next()) |entry| {
+            const mesh = entry.*;
+            if (mesh.at != null or mesh.empty) continue;
+            if (limit_ms) |most| if (began.untilNow(io, .awake).toMilliseconds() >= most) return;
+            loader.claim(&mesh.job, io);
+            if (mesh.built == null) mesh.build();
+            self.land(mesh);
+        }
+    }
+
+    /// Wait for the still tree that is being made, and use it.
+    fn finishStill(self: *TraceScene) void {
+        const job = self.still_job orelse return;
+        self.loader.?.claim(&job.job, blocking_io.io());
+        self.still_job = null;
+        self.installStill(job);
+        job.destroy();
+    }
+
+    /// Bring the GPU up to date with everything said since the last one. What
+    /// is in `changes` afterwards is the caller's to read and clear. One that fails
+    /// for want of memory is made good by the next.
+    pub fn commit(self: *TraceScene) Allocator.Error!void {
+        self.commits += 1;
+        self.turnover = 0;
+        self.wandered = 0;
+        self.slack = 0;
+        self.pool.may_grow = trace_pass.asksAgain(self.commits, self.pool.lost);
+        self.buildAgain();
+        if (self.options.background) self.takeBuilt() else self.finishBuilding(null);
+        if (self.commits % 16 == 0) self.dropUnused(keep_commits);
+        self.findRoom();
+        self.standUp();
+        self.comeToRest();
+        self.placeStill();
+        if (self.moving_stale) try self.placeMoving();
+        self.upload();
+    }
+
+    /// `commit` for a still picture, which has everything in it: a tree that goes
+    /// off the frame is waited for.
+    pub fn commitWhole(self: *TraceScene) Allocator.Error!void {
+        try self.commit();
+        if (self.still_job == null) return;
+        self.finishStill();
+        try self.commit();
+    }
+
+    fn takeBuilt(self: *TraceScene) void {
+        const loader = self.loader orelse return;
+        while (loader.takeDone()) |job| {
+            if (self.still_job) |still| if (job == &still.job) {
+                self.still_job = null;
+                self.installStill(still);
+                still.destroy();
+                continue;
+            };
+            const mesh: *Mesh = @alignCast(@fieldParentPtr("job", job));
+            self.land(mesh);
+        }
+    }
+
+    /// Give a place to what waited for its mesh and has it now.
+    fn standUp(self: *TraceScene) void {
+        var kept: usize = 0;
+        for (self.waiting.items) |id| {
+            const instance = &self.instances.items[id];
+            if (instance.mesh.empty) {
+                instance.place = .absent;
+                continue;
+            }
+            if (!instance.mesh.ready()) {
+                self.waiting.items[kept] = id;
+                kept += 1;
+                continue;
+            }
+            self.loosen(id, true);
+        }
+        self.waiting.shrinkRetainingCapacity(kept);
+    }
+
+    /// Whether an instance of the moving tree belongs in the still one.
+    fn rests(self: *const TraceScene, instance: *const Instance) bool {
+        return !self.options.background or instance.fresh or instance.moved + rest_commits <= self.commits;
+    }
+
+    /// Of what has stood long enough, rays no longer hear that it moves.
+    fn comeToRest(self: *TraceScene) void {
+        for (self.loose.items) |id| {
+            const instance = &self.instances.items[id];
+            if (!instance.moves or instance.moved + stop_commits > self.commits) continue;
+            instance.moves = false;
+            self.noteChange(instance, true, false);
+            self.refresh(id);
+        }
+    }
+
+    /// Make the still tree again when enough stands still beside it.
+    fn placeStill(self: *TraceScene) void {
+        if (self.still_job != null or self.loose.items.len == 0) return;
+        if (self.still_refused) |refused| if (refused + rest_commits > self.commits) return;
+        var rested: usize = 0;
+        for (self.loose.items) |id| rested += @intFromBool(self.rests(&self.instances.items[id]));
+        const few = rested < fewest_to_settle or rested * 16 < self.still.count;
+        if (rested == 0 or (few and self.options.background and self.still.count > 0)) return;
+
+        const total = self.still.count + rested;
+        const job = StillJob.create(self.allocator, total) catch {
+            self.still_refused = self.commits;
+            return;
+        };
+        var count: usize = 0;
+        for (self.instances.items, 0..) |*instance, id| {
+            if (instance.place != .still and !(instance.place == .loose and self.rests(instance))) continue;
+            job.ids[count] = @intCast(id);
+            job.boxes[count] = instance.box;
+            job.moved[count] = instance.moved;
+            count += 1;
+        }
+        std.debug.assert(count == total);
+        if (self.options.background and total > self.options.still_at_once) if (self.builder()) |loader| {
+            self.still_job = job;
+            loader.submit(&job.job);
+            // Nobody waits for a tree that may not come this time either.
+            if (self.still_refused == null) self.sendToJoin();
+            return;
+        };
+        job.build();
+        self.installStill(job);
+        job.destroy();
+    }
+
+    /// While the still tree is made, what is new to the world waits for it: the
+    /// moving tree is made every frame, and thousands would make it slow. As many as
+    /// gather in play stay where rays meet them, or ground would be gone meanwhile.
+    fn sendToJoin(self: *TraceScene) void {
+        if (self.loose.items.len <= @max(self.options.still_at_once, self.still.count / 8)) return;
+        var kept: usize = 0;
+        for (self.loose.items) |id| {
+            const instance = &self.instances.items[id];
+            if (instance.fresh) {
+                instance.place = .joining;
+                continue;
+            }
+            self.loose.items[kept] = id;
+            kept += 1;
+        }
+        self.loose.shrinkRetainingCapacity(kept);
+        self.moving_stale = true;
+    }
+
+    /// Make the tree of `job` the still tree: `job.ids` are its boxes' instances. One
+    /// that moved or went after the boxes were taken is not in it. Without the memory
+    /// or the room for it the old tree stays, and what waited goes loose.
+    fn installStill(self: *TraceScene, job: *StillJob) void {
+        const placed = if (job.tree) |*tree| self.makeRoom(&self.still, tree.nodes.len) else false;
+        self.still_refused = if (placed) null else self.commits;
+        // What the old tree held and the new one doesn't goes loose, and so does
+        // what waited for the new one.
+        for (self.instances.items) |*instance| {
+            if (instance.place == .joining) self.noteChange(instance, true, true);
+            if (instance.place == .joining or (placed and instance.place == .still)) instance.place = .loose;
+        }
+        if (placed) self.fillStill(job);
+        self.loose.clearRetainingCapacity();
+        for (self.instances.items, 0..) |*instance, id| {
+            if (instance.place == .loose) self.loose.appendAssumeCapacity(@intCast(id));
+        }
+        self.moving_stale = true;
+    }
+
+    fn fillStill(self: *TraceScene, job: *StillJob) void {
+        const tree = &job.tree.?;
+        self.allocator.free(self.still.nodes);
+        self.still.nodes = tree.nodes;
+        tree.nodes = &.{};
+        self.still.count = 0;
+        const base = self.still.at.? / trace_mesh.node_words;
+        for (self.still.nodes, 0..) |*node, index| {
+            for (&node.children, 0..) |*child, slot| {
+                if (child.* == trace_bvh.no_child) continue;
+                const leaf = trace_bvh.Leaf.of(child.*) orelse {
+                    child.* += base;
+                    continue;
+                };
+                const number = tree.order[leaf.first];
+                const id = job.ids[number];
+                const instance = &self.instances.items[id];
+                const same = instance.place == .loose and instance.moved == job.moved[number];
+                child.* = if (same) trace_bvh.leaf_bit | id else trace_bvh.no_child;
+                if (!same) continue;
+                instance.place = .still;
+                instance.child = @intCast(index * trace_bvh.width + slot);
+                self.still.count += 1;
+            }
+        }
+        self.pool.write(self.still.at.?, @ptrCast(self.still.nodes));
+        self.emptied = .{ 0, 0 };
+        self.still_version += 1;
+    }
+
+    /// Lead rays to what is loose. What fails is tried again at the next `commit`.
+    fn placeMoving(self: *TraceScene) Allocator.Error!void {
+        self.moving.count = 0;
+        if (self.loose.items.len == 0) {
+            self.moving_stale = false;
+            return;
+        }
+        const boxes = try self.allocator.alloc(Box, self.loose.items.len);
+        defer self.allocator.free(boxes);
+        for (boxes, self.loose.items) |*box, id| box.* = self.instances.items[id].box;
+        if (!try self.stretchMoving(boxes)) {
+            const built = try topTree(self.allocator, boxes);
+            if (self.moving_tree) |*old| old.deinit(self.allocator);
+            self.moving_tree = built;
+            self.moving_size = null;
+            self.stretches = 0;
+            self.moving_ids.clearRetainingCapacity();
+            try self.moving_ids.appendSlice(self.allocator, self.loose.items);
+        }
+        const tree = &self.moving_tree.?;
+        const nodes = try self.allocator.dupe(trace_bvh.Node, tree.nodes);
+        defer self.allocator.free(nodes);
+        const chances = self.pool.chances;
+        if (!self.makeRoom(&self.moving, nodes.len)) {
+            if (chances == self.pool.chances) self.sayFull();
+            return;
+        }
+        const base = self.moving.at.? / trace_mesh.node_words;
+        for (nodes) |*node| {
+            for (&node.children) |*child| {
+                if (child.* == trace_bvh.no_child) continue;
+                child.* = if (trace_bvh.Leaf.of(child.*)) |leaf| trace_bvh.leaf_bit | self.loose.items[tree.order[leaf.first]] else child.* + base;
+            }
+        }
+        self.pool.write(self.moving.at.?, @ptrCast(nodes));
+        self.moving.count = @intCast(tree.order.len);
+        self.moving_stale = false;
+    }
+
+    /// Put the moving tree there was around the things in it. Not when they are
+    /// others now, nor when it has got much looser by it or is some frames old:
+    /// then it is built anew.
+    fn stretchMoving(self: *TraceScene, boxes: []const Box) Allocator.Error!bool {
+        const tree = if (self.moving_tree) |*tree| tree else return false;
+        if (self.stretches == most_stretches or !std.mem.eql(InstanceId, self.moving_ids.items, self.loose.items)) return false;
+        self.stretches += 1;
+        const size = try trace_bvh.stretch(self.allocator, tree, boxes) orelse return false;
+        const first = self.moving_size orelse size;
+        self.moving_size = first;
+        return size <= first * most_stretched;
+    }
+
+    /// Room in the pool for `nodes` of a tree. False when there is none, and then the
+    /// tree has the room it had.
+    fn makeRoom(self: *TraceScene, tree: *TopTree, nodes: usize) bool {
+        if (tree.at != null and nodes <= tree.room) return true;
+        const room: u32 = @intCast(nodes + nodes / 2 + 16);
+        const at = self.pool.take(self.allocator, room * trace_mesh.node_words, self.pool.most) catch null orelse return false;
+        if (tree.at) |old| self.pool.release(self.allocator, .{ .at = old, .len = tree.room * trace_mesh.node_words });
+        tree.at = at;
+        tree.room = room;
+        return true;
+    }
+
+    /// Free the meshes nobody has asked for or used in the last `keep` commits, but
+    /// for those that are being built.
+    fn dropUnused(self: *TraceScene, keep: u64) void {
+        while (true) {
+            var stale: [32]*Mesh = undefined;
+            var count: usize = 0;
+            var meshes = self.meshes.valueIterator();
+            while (meshes.next()) |entry| {
+                const mesh = entry.*;
+                if (mesh.users > 0 or mesh.sent or mesh.seen + keep >= self.commits) continue;
+                stale[count] = mesh;
+                count += 1;
+                if (count == stale.len) break;
+            }
+            for (stale[0..count]) |mesh| self.dropMesh(mesh);
+            if (count < stale.len) return;
+        }
+    }
+
+    fn upload(self: *TraceScene) void {
+        self.sendEmptied();
+        const instances: u32 = @intCast(self.records.items.len);
+        const lights: u32 = @intCast(self.lights.items.len);
+        if (self.world_buffer == null or instances > self.world_room or lights > self.light_room) {
+            dropBuffer(self.world_buffer);
+            self.world_room = @max(instances + instances / 2, 256);
+            self.light_room = @max(lights + lights / 2, 16);
+            self.world_buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &.{
+                .nextInChain = null,
+                .label = text("trace_world"),
+                .usage = wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst,
+                .size = (@as(u64, self.world_room) * instance_words + @as(u64, self.light_room) * light_words) * trace_pool.word_bytes,
+                .mappedAtCreation = 0,
+            });
+            self.world_generation +%= 1;
+            self.writeRecords(0, instances);
+        } else {
+            self.uploadDirty();
+        }
+        for (self.dirty.items) |id| self.instances.items[id].unsent = false;
+        self.dirty.clearRetainingCapacity();
+        if (lights > 0) {
+            const bytes = std.mem.sliceAsBytes(self.lights.items);
+            wgpu.wgpuQueueWriteBuffer(self.queue, self.world_buffer.?, self.lightsAt() * trace_pool.word_bytes, bytes.ptr, bytes.len);
+        }
+        self.tiles.bake();
+        const frame: Frame = .{
+            .still_root = self.still.root(),
+            .moving_root = self.moving.root(),
+            .lights_at = @intCast(self.lightsAt()),
+            .light_count = lights,
+            .tile_size = self.tiles.size,
+            .tiles_across = self.tiles.across(),
+            .sun_count = self.sun_count,
+        };
+        if (!self.frame_known or !std.meta.eql(frame, self.frame)) {
+            wgpu.wgpuQueueWriteBuffer(self.queue, self.frame_buffer, 0, std.mem.asBytes(&frame), @sizeOf(Frame));
+            self.frame = frame;
+            self.frame_known = true;
+        }
+    }
+
+    fn lightsAt(self: *const TraceScene) u64 {
+        return @as(u64, self.world_room) * instance_words;
+    }
+
+    /// Send the changed records, near ones together.
+    fn uploadDirty(self: *TraceScene) void {
+        const ids = self.dirty.items;
+        if (ids.len == 0) return;
+        std.mem.sortUnstable(InstanceId, ids, {}, std.sort.asc(InstanceId));
+        var first = ids[0];
+        var last = ids[0];
+        for (ids[1..]) |id| {
+            if (id > last + 16) {
+                self.writeRecords(first, last + 1);
+                first = id;
+            }
+            last = id;
+        }
+        self.writeRecords(first, last + 1);
+    }
+
+    fn writeRecords(self: *TraceScene, first: u32, end: u32) void {
+        if (end <= first) return;
+        const bytes = std.mem.sliceAsBytes(self.records.items[first..end]);
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.world_buffer.?, @as(u64, first) * instance_words * trace_pool.word_bytes, bytes.ptr, bytes.len);
+    }
+
+    /// Bind group 1 of every pass that traces, as of the last `commit`.
+    pub fn bindGroup(self: *TraceScene) Allocator.Error!wgpu.WGPUBindGroup {
+        // A scene with nothing in it still has buffers to bind.
+        if (self.pool.buffer == null) {
+            const at = (try self.pool.take(self.allocator, trace_mesh.node_words, self.pool.most)).?;
+            self.pool.release(self.allocator, .{ .at = at, .len = trace_mesh.node_words });
+        }
+        const key = [3]u32{ self.pool.generation, self.world_generation, self.tiles.generation };
+        if (self.group) |group| {
+            if (std.mem.eql(u32, &key, &self.group_key)) return group;
+            wgpu.wgpuBindGroupRelease(group);
+        }
+        const entries = [_]wgpu.WGPUBindGroupEntry{
+            compute.bufferBindGroupEntry(0, self.pool.buffer.?, self.pool.byteCount()),
+            compute.bufferBindGroupEntry(1, self.world_buffer.?, wgpu.wgpuBufferGetSize(self.world_buffer.?)),
+            compute.bufferBindGroupEntry(2, self.frame_buffer, @sizeOf(Frame)),
+            self.tiles.groupEntry(3),
+        };
+        self.group = trace_pass.bindGroup(self.device, "trace_scene", self.layout, &entries);
+        self.group_key = key;
+        return self.group.?;
+    }
+
+    // ─── The same on the CPU ──────────────────────────────────────────────────
+
+    /// Where a ray meets the scene first, worked out here: the shader's answer,
+    /// for tests and for what the CPU asks itself. Pictures are left out, so a
+    /// cutout counts as whole.
+    pub fn trace(self: *const TraceScene, ray: trace_bvh.Ray, limit: f32) ?struct { instance: InstanceId, hit: trace_mesh.Hit } {
+        var nearest = limit;
+        var found: ?struct { instance: InstanceId, hit: trace_mesh.Hit } = null;
+        for (self.instances.items, 0..) |*instance, id| {
+            if (instance.place != .still and instance.place != .loose) continue;
+            const inverse = zm.inverse(instance.matrix);
+            const from: [4]f32 = zm.mul(math.vec4(ray.origin[0], ray.origin[1], ray.origin[2], 1), inverse);
+            const along: [4]f32 = zm.mul(math.vec4(ray.direction[0], ray.direction[1], ray.direction[2], 0), inverse);
+            const hit = instance.mesh.built.?.trace(.{ .origin = from[0..3].*, .direction = along[0..3].* }, nearest, false) orelse continue;
+            nearest = hit.at;
+            found = .{ .instance = @intCast(id), .hit = hit };
+        }
+        return if (found) |one| .{ .instance = one.instance, .hit = one.hit } else null;
+    }
+};
+
+fn shiftPlace(place: *[3]f32, by: [3]f64) void {
+    for (place, by) |*lane, metres| lane.* = @floatCast(@as(f64, lane.*) + metres);
+}
+
+/// Whether both are the same place, give or take `slack` metres, turned the same way.
+fn standsAs(first: Mat, second: Mat, slack: f32) bool {
+    if (!std.mem.eql(u8, std.mem.asBytes(first[0..3]), std.mem.asBytes(second[0..3]))) return false;
+    const apart: [4]f32 = @abs(first[3] - second[3]);
+    return apart[0] <= slack and apart[1] <= slack and apart[2] <= slack;
+}
+
+/// Words of the pool a mesh takes, rounded up so that a node can begin after it.
+fn lengthOf(built: *const trace_mesh.TraceMesh) u32 {
+    return @intCast(std.mem.alignForward(usize, built.words.len, trace_mesh.node_words));
+}
+
+fn halves(low: f32, high: f32) u32 {
+    const first: u32 = @intFromFloat(@round(std.math.clamp(low, 0, 1) * 65535));
+    const second: u32 = @intFromFloat(@round(std.math.clamp(high, 0, 1) * 65535));
+    return first | second << 16;
+}
+
+/// An instance as the shader reads it (`trace_record` there).
+fn recordOf(instance: *const Instance) [instance_words]Word {
+    const mesh = &instance.mesh.built.?;
+    const at = instance.mesh.at.?;
+    const surface = &instance.surface;
+    // Row vectors here, so the inverse's columns are the shader's rows.
+    const rows = zm.transpose(zm.inverse(instance.matrix));
+    var flags: u32 = 0;
+    if (surface.casts) flags |= flag_casts;
+    if (surface.two_sided) flags |= flag_two_sided;
+    if (surface.cutoff > 0) flags |= flag_cutout;
+    if (surface.painted) flags |= flag_painted;
+    if (surface.unlit) flags |= flag_unlit;
+    if (instance.moves) flags |= flag_moves;
+    const sides = @as(@Vector(3, f32), instance.box.max) - @as(@Vector(3, f32), instance.box.min);
+    if (surface.brightest() > 0 and @reduce(.Max, sides) <= most_glass) flags |= flag_small_glow;
+    const uv = [4]f32{
+        mesh.uv_box.lo[0] * surface.uv_scale[0] + surface.uv_offset[0],
+        mesh.uv_box.lo[1] * surface.uv_scale[1] + surface.uv_offset[1],
+        mesh.uv_box.size[0] * surface.uv_scale[0],
+        mesh.uv_box.size[1] * surface.uv_scale[1],
+    };
+    return .{
+        @bitCast(@as([4]f32, rows[0])),
+        @bitCast(@as([4]f32, rows[1])),
+        @bitCast(@as([4]f32, rows[2])),
+        .{ at / trace_mesh.node_words, at + mesh.shapesAt(), at + mesh.looksAt(), flags },
+        .{ @bitCast(surface.base[0]), @bitCast(surface.base[1]), @bitCast(surface.base[2]), halves(surface.metallic, surface.roughness) },
+        .{ @bitCast(surface.glow[0]), @bitCast(surface.glow[1]), @bitCast(surface.glow[2]), halves(surface.alpha, surface.cutoff) },
+        @bitCast(uv),
+        .{ surface.base_tile | surface.glow_tile << 16, surface.numbers_tile | surface.normal_tile << 16, @bitCast(surface.normal_scale), 0 },
+    };
+}
+
+test {
+    _ = @import("trace_scene_tests.zig");
+}

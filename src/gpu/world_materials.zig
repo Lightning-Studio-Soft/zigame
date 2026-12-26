@@ -19,6 +19,7 @@ const material_file = @import("../assets/material_file.zig");
 const texture_mod = @import("../assets/texture.zig");
 const gltf = @import("../assets/gltf.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
+const reflection_probes = @import("reflection_probes.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const gltf_material = @import("../assets/gltf_material.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
@@ -627,6 +628,11 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLo
     const entry = entryFor(self, path) orelse return .failed;
     if (entry.failed) return .failed;
     const variant = entry.variant(skinned);
+    // Bounced light went on or off since.
+    if (variant.*) |*made| if (made.pipelines.shape.probes != self.pipeline.probes) {
+        made.deinit(self.allocator);
+        variant.* = null;
+    };
     if (variant.* == null) {
         if (!buildCustom(self, entry, skinned)) {
             entry.failed = true;
@@ -737,8 +743,10 @@ pub fn takeShaderAnswers(self: *WorldRenderer) void {
     // frame: the probes wait for the last answer and take one for all of them.
     if (self.shaders_waiting or !self.probes_owed) return;
     self.probes_owed = false;
-    var probes = self.probes.valueIterator();
-    while (probes.next()) |capture| capture.captured_key = null;
+    for ([_]*reflection_probes.Captures{ &self.probes, &self.still_probes }) |captures| {
+        var probes = captures.valueIterator();
+        while (probes.next()) |capture| capture.captured_key = null;
+    }
 }
 
 /// The outline hull of one drawn mesh (docs/RENDERING.md → "Outlines"):
