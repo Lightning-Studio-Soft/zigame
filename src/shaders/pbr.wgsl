@@ -73,6 +73,10 @@ const UV1_OCCLUSION: u32 = 8u;
 // metallic-roughness one.
 override LIT_OCCLUSION_MAP: bool = false;
 
+// The scene's sun has a size (`LitVariant.soft_sun`): `sun_pcss` asks the blocks of its map before it
+// reads the map. Without, the shader holds nothing of them, and draws the same picture.
+override LIT_SOFT_SUN: bool = false;
+
 /// One axis of the tent: where the hardware-filtered taps go and what each
 /// weighs. A tent of comparisons `radius` texels either side, every one of them
 /// bilinear, gives the texels along an axis the weights 1-s, 2-s, 1+s, s
@@ -278,6 +282,79 @@ fn shadow_noise(point: vec3<f32>) -> f32 {
     return fract(sin(dot(point, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
 }
 
+// Texels along a side of a block of the sun's map (gpu/sun_blocks.zig).
+const SUN_BLOCK: i32 = 8;
+
+/// The nearest and the farthest depth of all texels up to `reach` from the one `at` of a layer whose
+/// blocks begin at `first`, and of some beyond: the blocks know as far as 2, 10, 18, 34 and 66 past their own.
+fn sun_around(at: vec2<i32>, reach: f32, first: f32, map_size: i32) -> vec2<f32> {
+    let level = i32(reach > 2.0) + i32(reach > 10.0) + i32(reach > 18.0) + i32(reach > 34.0);
+    let side = map_size / SUN_BLOCK;
+    let place = at / SUN_BLOCK;
+    let known = cluster_offsets[i32(first) + (level * side + place.y) * side + place.x];
+    return vec2<f32>(bitcast<f32>(known.offset), bitcast<f32>(known.count));
+}
+
+// Past 0 and 1, what `sun_known` may answer: only the reads tell; it is dark if the search finds anything;
+// or the filter may be too wide for a close look, and the search will tell how wide it is.
+const SUN_UNKNOWN: f32 = 2.0;
+const SUN_DARK_IF_BLOCKED: f32 = 3.0;
+const SUN_WIDE: f32 = 4.0;
+// Up to how wide a filter is looked at closely, texel by texel: 16 gathers at most.
+const SUN_CLOSE_TEXELS: f32 = 3.0;
+
+/// A close look at every texel that a filter `reach` texels wide about `uv` may read, four at once: 1 when all
+/// are lit, `SUN_DARK_IF_BLOCKED` when none is. Its reads and the filter's compare alike.
+fn sun_close(uv: vec2<f32>, layer: i32, compare_depth: f32, reach: f32, map_size: f32) -> f32 {
+    let first = floor(uv * map_size - reach - 0.5);
+    let last = floor(uv * map_size + reach + 0.5);
+    let looks = vec2<i32>(last - first + 2.0) / 2;
+    let corner = (first + 1.0) / map_size + shadow_data.cascade_offsets[layer].xy;
+    var lit: f32 = 0.0;
+    var seen: f32 = 0.0;
+    for (var y: i32 = 0; y < looks.y; y = y + 1) {
+        for (var x: i32 = 0; x < looks.x; x = x + 1) {
+            let at = corner + vec2<f32>(vec2<i32>(x, y) * 2) / map_size;
+            lit = lit + dot(textureGatherCompare(sun_shadow_map, shadow_wrap_sampler, at, layer, compare_depth), vec4<f32>(1.0));
+            seen = seen + 4.0;
+            if (lit > 0.0 && lit < seen) {
+                return SUN_UNKNOWN;
+            }
+        }
+    }
+    return select(SUN_DARK_IF_BLOCKED, 1.0, lit > 0.0);
+}
+
+/// What `sun_pcss` answers for the texel `at`, whose search is `search` texels wide, where the blocks
+/// of its map tell. Never another answer than its reads': a blocker is `depth < compare_depth` to the
+/// search, and to the sampler lit is all that isn't one.
+fn sun_known(at: vec2<i32>, uv: vec2<f32>, layer: i32, compare_depth: f32, search: f32, params: vec4<f32>, map_size: i32) -> f32 {
+    // A read beside a texel's middle takes its neighbours too: half a texel, and as much to spare.
+    let wide = sun_around(at, search + 1.0, params.w, map_size);
+    if (wide.x >= compare_depth) {
+        return 1.0;
+    }
+    if (wide.y < compare_depth) {
+        return 0.0;
+    }
+    // No blocker is nearer to the light than that, so the filter is no wider than this. A surface the
+    // light falls on aslant is before itself in the wide search, and not in the filter.
+    let gap_metres = (compare_depth - wide.x) * params.y;
+    let filter_reach = clamp(gap_metres * shadow_data.sun_penumbra / params.z * f32(map_size), 1.0, PCSS_MAX_TEXELS);
+    let close = sun_around(at, filter_reach + 1.0, params.w, map_size);
+    if (close.x >= compare_depth) {
+        return 1.0;
+    }
+    if (close.y < compare_depth) {
+        return SUN_DARK_IF_BLOCKED;
+    }
+    // Ground the light falls on aslant is before itself within a block, too: its own texels say more.
+    if (filter_reach > SUN_CLOSE_TEXELS) {
+        return SUN_WIDE;
+    }
+    return sun_close(uv, layer, compare_depth, filter_reach, f32(map_size));
+}
+
 /// PCSS in one cascade of the sun's (orthographic) map: depths are linear, so
 /// blocker-to-receiver metres are the NDC gap times the cascade's depth range.
 fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, phi: f32) -> f32 {
@@ -287,6 +364,16 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     let corner = vec2<i32>(round(shadow_data.cascade_offsets[layer].xy * map_size));
     // The widest penumbra anything between the light and here could throw.
     let search_uv = clamp(compare_depth * params.y * per_metre / params.z, texel_uv, PCSS_MAX_TEXELS * texel_uv);
+    // Nearly every pixel's reads are answered alike, and the blocks of the map know it without them.
+    var known = SUN_UNKNOWN;
+    if (LIT_SOFT_SUN && params.w > 0.0) {
+        let side = i32(map_size);
+        let here = min(vec2<i32>(uv * map_size), vec2<i32>(side - 1)) + corner;
+        known = sun_known(select(here, here - side, here >= vec2<i32>(side)), uv, layer, compare_depth, search_uv * map_size, params, side);
+        if (known <= 1.0) {
+            return known;
+        }
+    }
     let filter_taps = pcss_filter_taps();
     let blocker_taps = filter_taps / 2u;
     var blocker_sum: f32 = 0.0;
@@ -296,6 +383,9 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
         let coords = clamp(vec2<i32>(tap * map_size), vec2<i32>(0), vec2<i32>(i32(map_size) - 1));
         let depth = textureLoad(sun_shadow_map, (coords + corner) % i32(map_size), layer, 0);
         if (depth < compare_depth) {
+            if (LIT_SOFT_SUN && known == SUN_DARK_IF_BLOCKED) {
+                return 0.0;
+            }
             blocker_sum = blocker_sum + depth;
             blockers = blockers + 1.0;
         }
@@ -305,6 +395,13 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     }
     let gap_metres = (compare_depth - blocker_sum / blockers) * params.y;
     let filter_uv = clamp(gap_metres * per_metre / params.z, texel_uv, PCSS_MAX_TEXELS * texel_uv);
+    // Mostly narrower than the blocks could promise.
+    if (LIT_SOFT_SUN && known == SUN_WIDE && filter_uv * map_size <= SUN_CLOSE_TEXELS) {
+        let close = sun_close(uv, layer, compare_depth, filter_uv * map_size, map_size);
+        if (close != SUN_UNKNOWN) {
+            return select(0.0, 1.0, close == 1.0);
+        }
+    }
     var lit: f32 = 0.0;
     for (var i: u32 = 0u; i < filter_taps; i = i + 1u) {
         let tap = uv + vogel_disk(i, filter_taps, phi) * filter_uv;

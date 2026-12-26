@@ -544,7 +544,11 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
     if (pipeline.ground.made) |*made| bytes += try list.bytesOf(.{ made.blank_colors, made.blank_normals, made.blank_masks });
     if (pipeline.surfaced.made) |*made| bytes += try list.bytesOf(.{ made.params, made.wears, &made.blank, made.blank_color });
     if (renderer.small_particles) |*made| bytes += try list.bytesOf(made.uniforms);
-    try list.usedBy("lights, materials and settings", bytes);
+    if (pipeline.sun_blocks.made) |*made| bytes += try list.bytesOf(made.steps);
+    // They lie in the clusters' buffer.
+    const blocks = @min(pipeline.sun_blocks.bytes(), bytes);
+    try list.usedBy("the sun's shadows in blocks", blocks);
+    try list.usedBy("lights, materials and settings", bytes - blocks);
 }
 
 // ─── The game's screens ────────────────────────────────────────────────────

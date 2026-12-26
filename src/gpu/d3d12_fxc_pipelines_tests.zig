@@ -218,7 +218,8 @@ fn frameWorld(world: *World) !void {
     try world.setComponent(ground, components.MeshRenderer, floor);
     const sun = try world.createNamedEntity("Sun");
     try world.setComponent(sun, Transform, .{ .position = math.vec3(0, 10, 0), .rotation = math.quatFromNormAxisAngle(math.vec3(1, 0, 0), -1.2) });
-    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 3 });
+    // With a size: the blocks of its map have pipelines of their own.
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 3, .shadow_softness = 0.5 });
     const ball = try world.createNamedEntity("Ball");
     try world.setComponent(ball, Transform, Transform.ident.translate(math.vec3(2, 1, 0)));
     var ball_mesh = components.MeshRenderer{};
@@ -264,10 +265,13 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     // occlusion map included (`warmUp` leaves those two to the first model
     // that needs one) and those of a scene with a `Weather`, which no blended
     // draw asks for. One at a time, so each failure names its variant.
-    // Three ways to be weathered, in the highest bits.
-    for (0..3 << 8) |bits| {
-        const variant: forward.LitVariant = @bitCast(@as(u10, @intCast(bits)));
+    // Three ways to be weathered and two kinds of sun, in the highest bits.
+    for (0..2 << 10) |bits| {
+        if (bits >> 8 & 3 == 3) continue;
+        const variant: forward.LitVariant = @bitCast(@as(u11, @intCast(bits)));
         const weathered = variant.weather != .none;
+        // Nor do its toon steps, its weather or its maps change what a soft sun reads.
+        if (variant.soft_sun and (weathered or variant.uv1 or variant.occlusion_map or variant.double_sided or !variant.toon)) continue;
         if (variant.translucent and (!variant.holes or weathered)) continue;
         // The maps' own switches change nothing the weather's code reads.
         if (weathered and variant.uv1 != variant.occlusion_map) continue;
@@ -307,9 +311,11 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         }
     }
 
-    // Every layer together and every part, out in a weather.
+    // Every layer together and every part, out in a weather; the first of them under a soft sun.
+    defer renderer.pipeline.soft_sun = false;
     for ([_]forward.Weathering{ .plain, .full, .full }, [_]bool{ true, false, true }) |weathered, hdr| {
         renderer.pipeline.weathered = weathered;
+        renderer.pipeline.soft_sun = weathered == .plain;
         checker.open();
         layered_pipeline.LayeredPipelines.prepare(&renderer.pipeline, &.{layeredDraw(.full)}, hdr);
         checker.close("layered pipeline in a weather ({t}), hdr {}", .{ weathered, hdr });
@@ -323,6 +329,7 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     // A custom material, plain and skinned, with a weather and without.
     for ([_]forward.Weathering{ .plain, .full, .full, .none, .none }, [_]bool{ false, false, true, false, true }) |weathered, skinned| {
         renderer.pipeline.weathered = weathered;
+        renderer.pipeline.soft_sun = weathered == .plain;
         checker.open();
         var build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, gpu.instance);
         defer build.deinit();

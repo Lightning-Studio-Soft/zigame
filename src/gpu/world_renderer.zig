@@ -1284,11 +1284,13 @@ pub const WorldRenderer = struct {
         world_downfall.warmUp(self);
     }
 
-    /// `warmUp` for a host that has its first scene: one with a `Weather` is
-    /// drawn by other pipelines, built in the place of those it never asks for.
+    /// `warmUp` for a host that has its first scene: one with a `Weather`, or a
+    /// sun that has a size, is drawn by other pipelines, built in the place of those it never asks for.
     pub fn warmUpFor(self: *WorldRenderer, world: *const World, settings: rendering_settings.Settings) void {
         self.follows_all = settings.resolution != null;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
+        self.pipeline.soft_sun = world_lighting.sunIsSoft(world);
+        if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.ensureMade();
         self.warmUp();
     }
 
@@ -1330,10 +1332,14 @@ pub const WorldRenderer = struct {
             // nothing beside it, and waits for this too.
             self.pipeline.builder.begin(self.allocator, self.assets.loading == .background or (self.work.clock != null and !self.readback));
             lit_ahead.begin(&self.pipeline);
+            self.pipeline.watched = lit_ahead.possible and self.assets.loading == .background and !self.measured and !self.readback;
             self.pipeline.surfaced.waits = self.pipeline.sparing and !self.measured;
             try self.captureProbes(world, time, settings);
         }
-        defer if (!self.capturing) lit_ahead.end(&self.pipeline, self.assets.loading == .background and !self.measured and !self.readback, self.assets.root);
+        defer if (!self.capturing) {
+            lit_ahead.end(&self.pipeline, self.pipeline.watched, self.assets.root);
+            self.pipeline.new_scene = false;
+        };
         // The scene and its effects are drawn at `size.width` by `height`, the
         // rest at the target's own size (docs/RENDERING.md → "Render scale").
         const size: FrameSize = if (self.capturing) .native(target.width, target.height) else .of(settings.resolution, target.width, target.height);
@@ -1449,6 +1455,7 @@ pub const WorldRenderer = struct {
         // the component existed.
         const environment = components.environment_mod.active(world);
         world_downfall.choose(self, world, environment != null, settings);
+        self.pipeline.soft_sun = self.frame_sun.penumbraPerMetre() > 0;
         const shadow_size = if (environment) |value| value.shadow_quality.mapSize() else constants.CSM_CASCADE_SIZE;
         // One layer per cascade the sun asks for (docs/RENDERING.md → "Cascades").
         self.pipeline.ensureSunShadowMap(shadow_size, self.frame_sun.sanitized().cascades);
@@ -1458,6 +1465,7 @@ pub const WorldRenderer = struct {
             self.frame_sun,
             self.pipeline.sun_shadow_size,
         );
+        if (self.pipeline.askSunBlocks(&frame, self.capturing)) self.pipeline.uploadScene(&data);
         self.pipeline.uploadShadowData(&frame);
         // Which meshes stand between the game camera and its FollowCamera's
         // target (docs/RENDERING.md → "Fading what is in the way") — before
@@ -1680,6 +1688,7 @@ pub const WorldRenderer = struct {
         const translucent_plan = try self.planTranslucent(arena);
         errdefer self.shadow_maps.forget();
         try self.planShadowMaps(arena, &frame, if (environment) |value| value.shadow_memory else components.environment_mod.default_shadow_memory);
+        self.pipeline.planSunBlocks(&frame, if (self.shadow_maps.work) |*work| &work.sun else null);
         if (self.instances.items.len > self.instance_capacity) {
             var capacity = self.instance_capacity;
             while (capacity < self.instances.items.len) capacity *= 2;

@@ -27,6 +27,7 @@ const rendering_settings = @import("../project/rendering_settings.zig");
 const world_camera = @import("world_camera.zig");
 const world_downfall = @import("world_downfall.zig");
 const world_instances = @import("world_instances.zig");
+const world_lighting = @import("world_lighting.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_surface = @import("world_surface.zig");
@@ -54,6 +55,10 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     self.warmed = .{ .world = epoch, .whole = seen };
     // Which of them it asks for: a scene with a `Weather` has its own.
     world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
+    // And one whose sun has a size.
+    self.pipeline.soft_sun = world_lighting.sunIsSoft(world);
+    if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.ensureMade();
+    if (!seen) self.pipeline.new_scene = true;
 
     const builder = &self.pipeline.builder;
     builder.begin(self.allocator, true);
@@ -315,6 +320,7 @@ const Walk = struct {
             .uv1 = mesh.uv1,
             .occlusion_map = thing.separateOcclusion(material),
             .weather = if (translucent) .none else owner.weathered,
+            .soft_sun = owner.soft_sun,
         };
         if (thing.shaded) {
             variant.uv1 = false;
@@ -388,6 +394,7 @@ const Walk = struct {
             .translucent = translucent,
             .double_sided = material.double_sided,
             .weather = if (translucent) .none else owner.weathered,
+            .soft_sun = owner.soft_sun,
         });
     }
 

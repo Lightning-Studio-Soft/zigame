@@ -173,6 +173,26 @@ test "a run of a game with a dear light, a dear texture or dear glass names it f
     }
 }
 
+test "a run of a game whose sun has a size tells the blocks of its map as its shadow" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    for ([_][]const u8{ "Crate 1", "Crate 2", "Crate 3", "Crate 4" }) |name| {
+        _ = try fixture.spawn(name, "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}");
+    }
+    const sun = try fixture.spawn("Sun", "{\"Transform\":{},\"Light\":{\"kind\":\"directional\",\"cast_shadows\":true}}");
+    try fixture.session.ops().setComponent(.{ .entity = sun, .component = "Light", .fields_json = "{\"shadow_softness\":0.6}" });
+    try fixture.save();
+    const answer = try fixture.ask(.{ .frames = 70 });
+    defer answer.deinit();
+    const first = answer.report.culprit().?;
+    try testing.expectEqual(harness.frame_report.Kind.light, first.kind);
+    try testing.expectEqual(@as(?u32, sun), first.entity);
+    // One picture of four crates, the blocks, and what it lights.
+    try testing.expectApproxEqAbs(3.35, first.ms, 0.001);
+    // Nearly all of it is the shadow's, and not what it adds to every pixel.
+    try expectSays(&answer.report, "The light Sun takes 3.4 ms of the GPU a frame: its shadow is drawn again every frame, 1 picture");
+}
+
 fn expectSays(found: *const harness.frame_report.Report, part: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();

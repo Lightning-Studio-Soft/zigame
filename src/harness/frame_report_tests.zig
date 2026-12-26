@@ -596,6 +596,9 @@ test "frame report: a shadow that is kept is told by what was drawn of it again,
     for (found.findings) |*finding| try testing.expect(finding.kind != .light);
     // Finding the casters is a part of drawing the shadows, and nobody else's.
     try testing.expectEqual(words.Work.shadows, words.workOf(words.shadow_cull_pass));
+    // And so are the blocks of a soft sun's map (`gpu/sun_blocks.zig`), which are no model's.
+    try testing.expectEqual(words.Work.shadows, words.workOf(words.sun_blocks_pass));
+    try testing.expect(words.hasOwnName(words.sun_blocks_pass));
 }
 
 test "frame report: many lamps' shadows in one pass are told as such, and contact shadows by their setting" {

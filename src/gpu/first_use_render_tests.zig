@@ -7,6 +7,7 @@
 //! Counted and not timed: how many pipelines the frame's own thread asks for.
 //! These need a GPU; without an adapter they skip.
 const std = @import("std");
+const forward = @import("forward_pipeline.zig");
 const frame_costs = @import("frame_costs.zig");
 const headless = @import("headless.zig");
 const height_map = @import("../terrain/height_map.zig");
@@ -616,6 +617,91 @@ const New = enum {
         }
     }
 };
+
+test "first use: a sun that gets a size in the middle of a scene keeps no frame waiting for a surface, and the picture is right at once" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    // A plain surface, one with depth and one with a layer.
+    _ = try window.cube("Crate", math.vec3(0.3, 0.4, 0.5), gray);
+    var worn = gray;
+    worn.tiling = .scattered;
+    _ = try window.cube("Worn", math.vec3(-0.5, 0.2, 0.1), worn);
+    var varnished = gray;
+    varnished.clearcoat = 1;
+    _ = try window.cube("Varnished", math.vec3(-0.1, 0.2, -0.5), varnished);
+    try window.open();
+    window.slab.renderer.pipeline.builder.finish();
+    try window.settle();
+    window.asked = 0;
+    const pipeline = &window.slab.renderer.pipeline;
+    const own = forward.LitVariant{ .toon = false, .holes = false, .soft_sun = true };
+    try expect(!pipeline.soft_sun and pipeline.lit.get(own) == null);
+    const hard = try window.shown();
+    defer hard.deinit();
+
+    const light = window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?;
+    light.shadow_softness = 4;
+    try window.frame();
+    try expect(pipeline.soft_sun and pipeline.lit.get(own) == null);
+    try expectEqual(0, window.asked);
+    const first = try window.shown();
+    defer first.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    try expect(first.furthest(hard) > 5);
+    try expectEqual(0, first.furthest(still));
+
+    // Its own is made behind the frames, and gives that picture too.
+    for (0..4000) |_| {
+        if (pipeline.lit.get(own) != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        try window.frame();
+    } else return error.NeverMade;
+    try window.frame();
+    try expectEqual(0, window.asked);
+    const later = try window.shown();
+    defer later.deinit();
+    try expectEqual(0, later.furthest(still));
+
+    // Layers have theirs with the next scene, before its first frame is drawn.
+    const layered = pipeline.layered.built;
+    window.slab.renderer.warmed = .{};
+    try window.frame();
+    try expect(pipeline.layered.built > layered);
+    const next = try window.shown();
+    defer next.deinit();
+    try expectEqual(0, next.furthest(still));
+
+    // Hard again: all of it is there.
+    light.shadow_softness = 0;
+    window.asked = 0;
+    try window.frame();
+    try expectEqual(0, window.asked);
+    const again = try window.shown();
+    defer again.deinit();
+    try expectEqual(0, again.furthest(hard));
+}
+
+test "first use: a game that starts under a soft sun has its pipelines made in the place of a hard one's" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const shared = try headless.sharedDevice();
+    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 0.5;
+    var renderer = world_renderer.WorldRenderer.init(allocator, shared.device, shared.queue);
+    defer renderer.deinit();
+    renderer.pipeline.sparing = false;
+    const at_start = renderer.pipeline.lit.built;
+    renderer.warmUpFor(&window.slab.world, .{});
+    var variants: [forward.most_warmed]forward.LitVariant = undefined;
+    const warmed = forward.warmedVariants(.none, true, &variants);
+    try expectEqual(48, warmed.len);
+    for (warmed) |variant| try expect(renderer.pipeline.lit.get(variant) != null);
+    try expectEqual(at_start + 48, renderer.pipeline.lit.built);
+    // What makes the blocks too.
+    try expect(renderer.pipeline.sun_blocks.made != null);
+}
 
 test "first use: what comes later is made beside the frames, which go on without it and keep what they had" {
     for (std.enums.values(New)) |new| {

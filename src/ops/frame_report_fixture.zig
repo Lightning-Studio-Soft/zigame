@@ -37,6 +37,8 @@ pub const again_ns = 800 * std.time.ns_per_us;
 /// One picture of a shadow, for each model that casts one; six for a lamp,
 /// one for the sun.
 pub const shadow_ns = 200 * std.time.ns_per_us;
+/// And the blocks of the map of a sun that has a size (`gpu/sun_blocks.zig`).
+pub const soft_ns = 2500 * std.time.ns_per_us;
 /// What each lamp adds to the scene it lights.
 pub const shine_ns = 50 * std.time.ns_per_us;
 /// One of `small_passes`.
@@ -195,6 +197,10 @@ pub const Card = struct {
                 self.frame.add(.of(if (sun) "sun_shadow" else "point_shadow"), one_shadow_ns, 0);
                 self.frame.addOwned(entity, one_shadow_ns, 0);
                 total_ns += one_shadow_ns;
+            }
+            if (sun and light.shadow_softness > 0) {
+                self.frame.add(.of("sun_blocks"), soft_ns, 0);
+                total_ns += soft_ns;
             }
         }
         if (self.plain_ns) |ns| {

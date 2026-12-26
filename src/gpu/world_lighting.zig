@@ -328,6 +328,16 @@ fn castingSunFollows(world: *const World, entities: []const Entity) bool {
     return false;
 }
 
+/// Whether the sun that `collectLights` takes the shadow of has a size
+/// (`Light.shadow_softness`), before there is a frame.
+pub fn sunIsSoft(world: *const World) bool {
+    for (world.entitiesWith(components.LightComponent)) |entity| {
+        const light = world.getComponent(entity, components.LightComponent) orelse continue;
+        if (light.kind == .directional and light.cast_shadows) return light.shadow_softness > 0;
+    }
+    return false;
+}
+
 /// The scene's lights for this frame, the dark ones (`isDark`) left out. A
 /// scene with no `Light` at all gets a default sun; one whose lights are all
 /// switched off is dark.
