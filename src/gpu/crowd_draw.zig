@@ -43,6 +43,7 @@ const submit = @import("submit.zig");
 const compute = @import("compute.zig");
 const culling = @import("culling.zig");
 const crowd_motion = @import("crowd_motion.zig");
+const light_depth = @import("light_depth.zig");
 const depth_pyramid = @import("depth_pyramid.zig");
 const units_mod = @import("../crowd/units.zig");
 const simulation_mod = @import("../crowd/simulation.zig");
@@ -625,10 +626,10 @@ pub const CrowdDraw = struct {
     cull_layout: ?wgpu.WGPUBindGroupLayout = null,
     cull_pipeline: ?wgpu.WGPUComputePipeline = null,
     render_layout: ?wgpu.WGPUBindGroupLayout = null,
-    /// `[weather][hdr][toon][holes][soft sun]`: a crowd's own material says whether its pixels
-    /// need toon shading and an alpha test (`forward_pipeline.LitVariant`),
+    /// `[weather][hdr][toon][holes][probes][soft sun]`: a crowd's own material says whether
+    /// its pixels need toon shading and an alpha test (`forward_pipeline.LitVariant`),
     /// so a plain PBR crowd compiles only the cheapest set.
-    main: [3][2][2][2][2]MainPipelines = @splat(@splat(@splat(@splat(@splat(.{}))))),
+    main: [3][2][2][2][2][2]MainPipelines = @splat(@splat(@splat(@splat(@splat(@splat(.{})))))),
     /// Depth-only: a closed primitive's back faces culled (its light-facing
     /// side is the whole shadow), an open one's (a `plane`) kept, and a
     /// vertex-animated model's kept (a stranger's mesh need not be closed).
@@ -645,6 +646,11 @@ pub const CrowdDraw = struct {
     warned_lod: bool = false,
     /// A card's shadow: the unit's box outline turned to the sun, depth only.
     shadow_card: ?wgpu.WGPURenderPipeline = null,
+    /// The depth and the way it faces, for the picture of the bounced light (`IndirectDraw.seen`):
+    /// of a mesh, of a vertex-animated model and of its mid-distance mesh. Made with such light on.
+    seen: ?wgpu.WGPURenderPipeline = null,
+    seen_vat: ?wgpu.WGPURenderPipeline = null,
+    seen_vat_lod: ?wgpu.WGPURenderPipeline = null,
     bake: ?wgpu.WGPURenderPipeline = null,
     /// Bound where a crowd has no vertex animation / no atlas.
     dummy_vat: ?wgpu.WGPUBuffer = null,
@@ -680,12 +686,12 @@ pub const CrowdDraw = struct {
         self.ground_floors.deinit(self.allocator);
         for (self.vats.items) |entry| entry.release(self.allocator);
         self.vats.deinit(self.allocator);
-        for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*suns| for (suns) |*set| {
+        for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*lights| for (lights) |*suns| for (suns) |*set| {
             inline for (.{ &set.mesh, &set.vat, &set.vat_lod, &set.impostor }) |slot| {
                 if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
             }
         };
-        inline for (.{ &self.shadow, &self.shadow_open, &self.shadow_vat, &self.shadow_vat_closed, &self.shadow_vat_lod, &self.shadow_vat_lod_closed, &self.shadow_card, &self.bake }) |slot| {
+        inline for (.{ &self.shadow, &self.shadow_open, &self.shadow_vat, &self.shadow_vat_closed, &self.shadow_vat_lod, &self.shadow_vat_lod_closed, &self.shadow_card, &self.seen, &self.seen_vat, &self.seen_vat_lod, &self.bake }) |slot| {
             if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
         if (self.cull_pipeline) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
@@ -1030,7 +1036,7 @@ pub const CrowdDraw = struct {
 
         // 4. The draws.
         const mesh = if (look_now.vat) |vat| vat.mesh else look_now.mesh;
-        const main_set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)][@intFromBool(self.softSun(pipeline, hdr, toon, holes))];
+        const main_set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)][@intFromBool(pipeline.probes)][@intFromBool(self.softSun(pipeline, hdr, toon, holes))];
         state.mesh_draw = .{
             .main = if (hdr) .{ null, if (look_now.vat != null) main_set.vat else main_set.mesh } else .{ if (look_now.vat != null) main_set.vat else main_set.mesh, null },
             .main_group = state.render_groups[section_mesh],
@@ -1038,6 +1044,7 @@ pub const CrowdDraw = struct {
             .main_offset = section_mesh * args_words * 4,
             .indexed = true,
             .shadow = if (look_now.vat) |vat| (if (vat.closed) self.shadow_vat_closed else self.shadow_vat) else if (look_now.closed) self.shadow else self.shadow_open,
+            .seen = if (!pipeline.probes) null else if (look_now.vat != null) self.seen_vat else self.seen,
             .stage = if (look_now.vat != null) .vat else .mesh,
             .has_further = look_now.lod != null or cards,
             .shadow_copies = state.counts.shadow,
@@ -1071,6 +1078,7 @@ pub const CrowdDraw = struct {
                 .main_offset = section_lod * args_words * 4,
                 .indexed = true,
                 .shadow = if (lod.closed) self.shadow_vat_lod_closed else self.shadow_vat_lod,
+                .seen = if (pipeline.probes) self.seen_vat_lod else null,
                 .stage = .vat_lod,
                 .has_further = cards,
                 .shadow_copies = state.counts.lod_shadow,
@@ -1475,7 +1483,7 @@ pub const CrowdDraw = struct {
     /// scene's own, or while a person watches the ones that are there
     /// (`ForwardPipeline.makesDo`).
     fn softSun(self: *const CrowdDraw, pipeline: *const forward.ForwardPipeline, hdr: bool, toon: bool, holes: bool) bool {
-        const suns = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
+        const suns = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)][@intFromBool(pipeline.probes)];
         const wanted = pipeline.soft_sun;
         if (!pipeline.makesDo() or !std.meta.eql(suns[@intFromBool(wanted)], .{})) return wanted;
         return if (std.meta.eql(suns[@intFromBool(!wanted)], .{})) wanted else !wanted;
@@ -1486,7 +1494,7 @@ pub const CrowdDraw = struct {
     /// is a full compile of `pbr.wgsl`.
     fn ensurePipelines(self: *CrowdDraw, pipeline: *const forward.ForwardPipeline, hdr: bool, toon: bool, holes: bool, vat: bool, lod: bool, impostors: bool, card_shadows: bool) void {
         const soft_sun = self.softSun(pipeline, hdr, toon, holes);
-        const set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)][@intFromBool(soft_sun)];
+        const set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)][@intFromBool(pipeline.probes)][@intFromBool(soft_sun)];
         const needs_main = (if (vat) set.vat == null else set.mesh == null) or (lod and set.vat_lod == null) or (impostors and set.impostor == null);
         if (needs_main) {
             const module = createShaderModule(self.device, "crowd_main", main_source);
@@ -1494,11 +1502,13 @@ pub const CrowdDraw = struct {
             const format = if (hdr) pipeline.hdr_format else pipeline.surface_format;
             const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, self.render_layout.? };
             const fragment = if (hdr) "fs_main_hdr" else "fs_main";
-            const lit = forward.litConstants(toon, holes) ++ forward.weatherConstants(pipeline.weathered, false) ++ forward.sunConstants(soft_sun);
+            const lit = forward.litConstants(toon, holes) ++ forward.probeConstants(pipeline.probes, false) ++ forward.weatherConstants(pipeline.weathered, false) ++ forward.sunConstants(soft_sun);
+            // A card isn't in the picture of the bounced light (`IndirectDraw.seen`).
+            const card = forward.litConstants(toon, holes) ++ forward.probeConstants(pipeline.probes, true) ++ forward.weatherConstants(pipeline.weathered, false) ++ forward.sunConstants(soft_sun);
             if (!vat and set.mesh == null) set.mesh = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd", fragment, &.{format}, true, .back);
             if (vat and set.vat == null) set.vat = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd_vat", fragment, &.{format}, true, .back);
             if (lod and set.vat_lod == null) set.vat_lod = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd_vat_lod", fragment, &.{format}, true, .back);
-            if (impostors and set.impostor == null) set.impostor = createLitPipeline(self.device, module, &lit, &layouts, "vs_impostor", if (hdr) "fs_impostor_hdr" else "fs_impostor", &.{format}, false, .none);
+            if (impostors and set.impostor == null) set.impostor = createLitPipeline(self.device, module, &card, &layouts, "vs_impostor", if (hdr) "fs_impostor_hdr" else "fs_impostor", &.{format}, false, .none);
         }
         const needs_shadow = self.shadow == null or self.shadow_open == null or (vat and (self.shadow_vat == null or self.shadow_vat_closed == null)) or (lod and (self.shadow_vat_lod == null or self.shadow_vat_lod_closed == null)) or (card_shadows and self.shadow_card == null);
         if (needs_shadow) {
@@ -1512,6 +1522,15 @@ pub const CrowdDraw = struct {
             if (self.shadow == null) self.shadow = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow", null, &.{}, true, .back);
             if (self.shadow_open == null) self.shadow_open = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow", null, &.{}, true, .none);
             if (card_shadows and self.shadow_card == null) self.shadow_card = createRenderPipeline(self.device, module, &layouts, "vs_card_shadow", null, &.{}, false, .none);
+        }
+        if (pipeline.probes and ((if (vat) self.seen_vat == null else self.seen == null) or (lod and self.seen_vat_lod == null))) {
+            const module = createShaderModule(self.device, "crowd_seen", seen_source);
+            defer pipeline_share.releaseShaderModule(module);
+            const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.shadow_bind_group_layout, self.render_layout.? };
+            // As the main pass draws them: not from behind.
+            if (!vat and self.seen == null) self.seen = createRenderPipeline(self.device, module, &layouts, "vs_crowd_seen", "fs_crowd_seen", &.{light_depth.faces_format}, true, .back);
+            if (vat and self.seen_vat == null) self.seen_vat = createRenderPipeline(self.device, module, &layouts, "vs_crowd_seen_vat", "fs_crowd_seen", &.{light_depth.faces_format}, true, .back);
+            if (lod and self.seen_vat_lod == null) self.seen_vat_lod = createRenderPipeline(self.device, module, &layouts, "vs_crowd_seen_vat_lod", "fs_crowd_seen", &.{light_depth.faces_format}, true, .back);
         }
     }
 
@@ -1528,10 +1547,11 @@ const common_source = @embedFile("../shaders/crowd_common.wgsl");
 const placed_source = @embedFile("../shaders/crowd_placed.wgsl");
 const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++ depth_pyramid.hidden_source ++ @embedFile("../shaders/crowd_cull.wgsl");
 const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_shadow.wgsl");
+const seen_source = shadow_source ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/crowd_seen.wgsl");
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
 /// The crowd's main stages spliced into the forward pipeline's module, as a
 /// custom material is (`custom_module.zig`).
-pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
+pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
     common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 
 /// The atlas: normals in RGB, coverage in alpha (and the look's albedo +
@@ -1861,7 +1881,8 @@ fn createLitPipeline(
     var targets: [3]wgpu.WGPUColorTargetState = undefined;
     std.debug.assert(formats.len <= targets.len);
     for (formats, targets[0..formats.len]) |format, *target| {
-        target.* = .{ .nextInChain = null, .format = format, .blend = &blend, .writeMask = wgpu.WGPUColorWriteMask_All };
+        // Whole numbers don't blend.
+        target.* = .{ .nextInChain = null, .format = format, .blend = if (format == light_depth.faces_format) null else &blend, .writeMask = wgpu.WGPUColorWriteMask_All };
     }
     const keep = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
     const depth = wgpu.WGPUDepthStencilState{

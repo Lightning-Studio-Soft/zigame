@@ -1,0 +1,28 @@
+--- a/src/gpu/light_even_tests.zig
++++ b/src/gpu/light_even_tests.zig
+@@ -630,7 +630,7 @@
+         inline for (.{ "beside", "beside_most", "wall", "steps", "steps_most" }) |name| @field(worst, name) = @max(@field(worst, name), @field(even, name));
+         if (even.come >= 0.9) arrives = @min(arrives, at);
+         strongest = @max(strongest, even.come);
+-        if (shows) lab.say("  {d:2}: come {d:.3}, beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ at, even.come, even.beside, even.beside_most, even.wall, even.steps, even.steps_most });
++        lab.say("  {d:2}: come {d:.3}, beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ at, even.come, even.beside, even.beside_most, even.wall, even.steps, even.steps_most });
+     }
+     lab.say("even {s} {s} from {d}: 0.9 at {d}, most {d:.3}; beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ @tagName(event), @tagName(quality), turned, arrives, strongest, worst.beside, worst.beside_most, worst.wall, worst.steps, worst.steps_most });
+     if (shows) {
+@@ -793,7 +793,6 @@
+     try room.rest();
+     const whole = try room.squares();
+     const bright = brightness(&whole, &whole);
+-    const shows = lab.wants("even");
+     var last: Squares = undefined;
+     var passed = Passed{};
+     for (0..Passing.stops + 121) |at| {
+@@ -823,7 +822,7 @@
+         last = now;
+         std.mem.sort(f32, changes[0..count], {}, std.sort.asc(f32));
+         const change = changes[count - 1];
+-        if (shows and change > 3) lab.say("  passes {s} {d}: {d:.2} at most; worst {d:.2} where {d:.2} is right\n", .{ @tagName(quality), at, change, worst[1], worst[2] });
++        if (change > 1.5) lab.say("  passes {s} {d}: {d:.2} at most; worst {d:.2} where {d:.2} is right\n", .{ @tagName(quality), at, change, worst[1], worst[2] });
+         if (at <= Passing.stops) {
+             passed.walks = @max(passed.walks, change);
+             passed.over = @max(passed.over, worst[0]);

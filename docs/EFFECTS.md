@@ -271,6 +271,10 @@ puff, a spark or a beam as they do before a wall as far off, and what stands bet
 lamp or a spot shades it. A lamp that throws no shadow (docs/RENDERING.md -> "More lights with shadows")
 shines through walls on smoke as it does on the floor.
 
+**Where light bounces** (`bounced_light`, docs/RENDERING.md -> "Bounced light") smoke and live fire take
+what comes from all around from the light there, as the walls do, and not from the sky: in a closed room
+they are as dark as the room.
+
 A picture with many frames is a `sheet`: `columns`, `rows`, and how it is played (`once` over a life,
 `loop`, or one `random` frame each). Frames flow into each other.
 

@@ -755,7 +755,7 @@ file rather than leaving one that says nothing.
 | --- | --- | --- | --- |
 | `color_space` | `auto` `srgb` `linear` | `auto` | `auto` lets the slot decide (base colour and emissive sRGB, metallic-roughness and normals linear). Force it when a file holds *numbers* the engine would otherwise gamma-decode. |
 | `filter` | `linear` `nearest` | `linear` | The sampler every **material** use gets. `Sprite.filter`/`Tilemap.filter` are per-use and override it unless they say `auto` (their default). |
-| `mipmaps` | `true` `false` | `true` | Build the mip chain on load. Off for pixel art and sprite sheets, where a mip is bleed rather than detail. |
+| `mipmaps` | `true` `false` | `true` | Build the mip chain on load. Off for pixel art and sprite sheets, where a mip is bleed rather than detail. ⚠ Leave it on for a large `emissive_texture`: without its smaller sizes the whole mesh counts as glowing where light bounces ([RENDERING.md](RENDERING.md) → "What glows"). |
 | `sprite_sheet` | `"auto"`, `"none"`, `{"columns": N, "rows": M}` | `"none"` | How the image is cut into cells. `auto` detects the grid from transparent gutters. |
 | `scale` | a positive number | `1` | Uniform scale applied to a model when it loads — to the picture, its bounds and its colliders alike. |
 | `up_axis` | `y` `z` | `y` | The axis the model file calls up; `z` stands a Z-up file upright. |

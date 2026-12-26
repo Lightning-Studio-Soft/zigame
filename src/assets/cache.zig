@@ -123,6 +123,8 @@ pub const MeshAsset = struct {
     /// The maps of each material's layers (docs/RENDERING.md → "Surface
     /// layers"), by material; empty when no material of the file has any.
     layers: []?LayerTextures = &.{},
+    /// Which of the cache's loads made it: another one once the file was read again.
+    load: u32 = 0,
     /// Somebody was told of its shapes (`AssetCache.tellHeldBack`).
     told: bool = false,
 
@@ -1324,10 +1326,21 @@ pub const AssetCache = struct {
         const loose = decoded.uncooked and self.streamsLoose();
         if (loose) self.fit(chain, before);
         var uploaded = Texture.fromChain(self.device, self.queue, chain, space);
+        // Where nothing is made smaller for a material, its colours are any picture's.
+        const worn = kind == .color_map or (kind == .texture and self.prepare.textures == .exact);
+        if (worn) uploaded.small = .of(self.allocator, chain, decoded.encoding);
         if (loose or chain.rest != null) self.adopt(.{ .key = key, .chain = chain, .before = before }, &uploaded);
         self.noteLoad(key);
         log.info("{s}: texture {d}x{d} ({s}, {d} mip level(s), {s})", .{ key, uploaded.width, uploaded.height, @tagName(space), uploaded.mip_levels, @tagName(uploaded.coding) });
         return uploaded;
+    }
+
+    /// Whether something in `model` glows by its image `index`.
+    fn glowsBy(model: *const gltf.Model, index: usize) bool {
+        for (model.materials) |*material| {
+            if (material.imageOf(.emissive)) |worn| if (worn == index) return true;
+        }
+        return false;
     }
 
     fn noteLoad(self: *AssetCache, key: []const u8) void {
@@ -1427,6 +1440,7 @@ pub const AssetCache = struct {
                 const pixels = chain orelse continue;
                 slot.* = Texture.fromChain(self.device, self.queue, &pixels, space);
                 const held = &slot.*.?;
+                if (half == 0 and glowsBy(model, at)) held.small = .of(self.allocator, &pixels, .srgb);
                 const before = if (at < old.len) if (old[at]) |*there| there.stream else null else null;
                 if (pixels.rest != null) self.adopt(.{ .key = key, .chain = &pixels, .before = before }, held);
                 if (held.stream) |there| there.standAt(held);
@@ -1441,7 +1455,7 @@ pub const AssetCache = struct {
         decoded.freeImages(self.allocator);
         self.noteLoad(key);
         log.info("{s}: {d} primitives, {d} triangles, {d} textures", .{ key, model.primitives.len, model.triangleCount(), texture_count });
-        return .{ .model = decoded.model, .buffers = buffers, .textures = textures, .layers = layers };
+        return .{ .model = decoded.model, .buffers = buffers, .textures = textures, .layers = layers, .load = self.loads };
     }
 
     // ─── Background loading ───────────────────────────────────────────────

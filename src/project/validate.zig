@@ -35,6 +35,7 @@ const story_check = @import("story_check.zig");
 const pad_light = @import("../runtime/pad_light.zig");
 const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 const environment_check = @import("environment_check.zig");
+const glow_check = @import("glow_check.zig");
 const weather_check = @import("weather_check.zig");
 const render_check = @import("render_check.zig");
 const skin_check = @import("skin_check.zig");
@@ -99,6 +100,8 @@ const Collector = struct {
     stories: ?*story_check.Check = null,
     /// Who wears which picture, over every scene and prefab.
     textures: texture_check.Uses,
+    /// What glows in the models and the material files.
+    glowing: glow_check.Known,
     /// `input.contexts`: what an `InputContext` and an `enter_context` row name.
     contexts: action_context.Contexts = .{},
     /// `input` itself: what `{action:jump}` in a text names. Null when
@@ -203,9 +206,10 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
 /// The same with scenes open: what one of `open` plays, and the actions it waits for, are
 /// asked of it as it is there, saved or not. `patience` is for the archives in the project.
 pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, open: []const story_check.Open, patience: ?packed_files.Patience) error{OutOfMemory}![]Diagnostic {
-    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator), .patience = patience };
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator), .patience = patience, .glowing = .init(allocator) };
     defer collector.looked_into.deinit();
     defer collector.textures.deinit();
+    defer collector.glowing.deinit();
     errdefer collector.abandon();
     defer if (collector.map) |*map| map.deinit();
     defer if (collector.effects) |*known| known.deinit();
@@ -279,9 +283,10 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
 /// effect of that name: what `zigame effect <project> check` says, so the two
 /// never differ. Caller frees with `freeDiagnostics`.
 pub fn validateEffects(allocator: std.mem.Allocator, project: *const Project, only: ?[]const u8) error{OutOfMemory}![]Diagnostic {
-    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator) };
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator), .glowing = .init(allocator) };
     defer collector.looked_into.deinit();
     defer collector.textures.deinit();
+    defer collector.glowing.deinit();
     errdefer collector.abandon();
     try effects_check.checkFiles(allocator, &collector, project, only);
     return collector.finish();
@@ -924,6 +929,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try checkBehaviours(collector, project, registry, &world, rel);
     try checkLevels(collector, project, &world, rel);
     try environment_check.check(allocator, collector, project, &world, rel);
+    // Strips and bulbs that glow and light nothing (docs/RENDERING.md -> "What glows").
+    try glow_check.check(collector, &collector.glowing, &world, rel);
     // Weather and the lamps that come on at dusk (docs/RENDERING.md).
     try weather_check.check(collector, &world, rel, if (project.manifest().physicsSettings()) |settings| settings.mode == .@"2d" else |_| false);
     // Lod and the other scene-feature render components (docs/RENDERING.md).
@@ -1903,6 +1910,7 @@ fn checkMeshAsset(allocator: std.mem.Allocator, collector: *Collector, project: 
         try collector.add(.warn, rel, null, "{s}: mesh \"{s}\" has no triangle primitives; nothing will draw", .{ label, name });
     }
     try collector.textures.keepModel(project, path, &model);
+    try collector.glowing.keepModel(ref.path, &model);
     // A skin past what one draw can pose draws at rest (docs/RENDERING.md → "The joint cap").
     try skin_check.check(collector, rel, label, name, path, &model, ref.fragment);
     // Shapes that a project made with 1.0 does not reach (docs/RENDERING.md → "Morph targets").
@@ -1974,6 +1982,7 @@ fn checkMaterialFile(
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, path, null, "not a valid material: {s}", .{diag.message()}),
     };
+    try collector.glowing.keepMaterial(name, &material);
     // Its ramp and its custom shader, checked as an inline Material's are.
     try render_check.checkMaterial(allocator, collector, project, path, label, &material);
 }

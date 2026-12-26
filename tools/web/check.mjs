@@ -15,11 +15,13 @@
 //              through the bridge; test (b) is the engine's WorldRenderer on the same scene, at
 //              the target's size and at half its side (`rendering.resolution`); the page's
 //              pixels come back here and are compared with the native pictures
+//  5. light    the same for a courtyard with its light bounced, a still: the shaders that trace rays
 //
 // Captures land in --out (default .zig-cache/web-gpu-check/): smoke-*.png, web-render.png,
 // native.png, render-diff.png (|web - native| x 8), the same three of the smaller scene
-// (*-scaled.png), web-surface.png and page.png (the page as a person sees it). The compilers are
-// called directly (tools/web/zig.mjs), never the build runner.
+// (*-scaled.png), web-surface.png and page.png (the page as a person sees it); native-light.png,
+// web-light.png and light-diff.png are the courtyard. The compilers are called directly
+// (tools/web/zig.mjs), never the build runner.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -248,6 +250,23 @@ function nativeReference(project, name = "native") {
   return image;
 }
 
+/**
+ * The courtyard of tests/light, its light bounced. Its two textures are taken out: the page has no
+ * files to read them from.
+ */
+function prepareLight() {
+  const project = path.join(outDir, "light");
+  fs.rmSync(project, { recursive: true, force: true });
+  fs.cpSync(path.join(repoRoot, "tests", "light", "courtyard"), project, { recursive: true });
+  const scenePath = path.join(project, "scenes", "main.json");
+  const scene = JSON.parse(fs.readFileSync(scenePath, "utf8"));
+  for (const entity of scene.entities) delete entity.components.Material?.base_color_texture;
+  const text = `${JSON.stringify(scene, null, 2)}\n`;
+  fs.writeFileSync(scenePath, text);
+  fs.writeFileSync(path.join(outDir, "light.json"), text);
+  return project;
+}
+
 // ---- 4. browser ----------------------------------------------------------------------------------
 function chromePath() {
   const given = option("--chrome", process.env.CHROME);
@@ -404,6 +423,7 @@ async function main() {
   const { project, entities } = prepareProject();
   const wallEntities = prepareWall();
   const native = nativeReference(project);
+  const nativeLight = nativeReference(prepareLight(), "native-light");
   drawSmaller(project);
   const nativeScaled = nativeReference(project, "native-scaled");
   const constants = { WGPUBackendType_WebGPU: all.WGPUBackendType_WebGPU, WGPUErrorType_Validation: all.WGPUErrorType_Validation };
@@ -434,6 +454,15 @@ async function main() {
   if (page.images["web-render"] && page.images["web-present"]) {
     const result = compare(imageFrom(page.images["web-present"]), imageFrom(page.images["web-render"]));
     check("compare: the BGRA canvas the present pass filled is the offscreen frame, channel for channel", result.max === 0, `max |diff| ${result.max}`);
+  }
+  if (page.images["web-light"] && nativeLight) {
+    const web = imageFrom(page.images["web-light"]);
+    const result = compare(web, nativeLight);
+    fs.writeFileSync(path.join(outDir, "light-diff.png"), encodePng(web.width, web.height, result.diff));
+    // Learned from random rays, so one last bit rounded the other way makes other noise of the same size.
+    check(`compare: bounced light in the browser is the native one (mean |diff| <= ${tolerance.meanAbs}, <= ${tolerance.over8Percent}% of pixels off by more than 8)`,
+      result.meanAbs <= tolerance.meanAbs && result.over8Percent <= tolerance.over8Percent,
+      `mean |diff| ${result.meanAbs.toFixed(3)}/255, max ${result.max}, ${result.over8Percent.toFixed(3)}% of pixels > 8`);
   }
   console.log(`     info: ${JSON.stringify(page.info)}`);
   if (page.warnings.length) console.log(`     WGSL warnings: ${page.warnings.length} (first: ${page.warnings[0]})`);

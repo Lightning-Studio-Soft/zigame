@@ -232,6 +232,7 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .decals => "the decals",
         .probes => "the reflection probes",
         .air => "the air and the full sky",
+        .bounced_light => "light that bounces",
         .loading => "bringing in textures and models",
     };
 }
@@ -265,7 +266,7 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
         .decals => .{ "Decal", "Decals" },
         .probes => .{ "`realtime` ReflectionProbe", "`realtime` ReflectionProbes" },
         .air => .{ "Environment", "Environments" },
-        .native, .ground, .drawn_ground, .texts, .saving, .loading => null,
+        .native, .ground, .drawn_ground, .texts, .saving, .bounced_light, .loading => null,
     };
 }
 
@@ -287,13 +288,14 @@ pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
         .fights, .movers, .navigation, .effects, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
-        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_effects, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .loading => "takes",
+        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_effects, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .bounced_light, .loading => "takes",
     };
     // The graphics card may have a time for the same thing.
     const of_picture = if (part.kind.system() == .render) " of the CPU" else "";
     const start = try print(arena, "{c}{s} {s} {f} ms{s} a frame", .{ std.ascii.toUpper(name[0]), name[1..], takes, ms(part.ms), of_picture });
     if (part.kind == .loading) return loadingWhat(arena, start, &(part.textures orelse .{}));
-    if (part.named.len == 0) return print(arena, "{s}.", .{start});
+    // Whose light it is says nothing: a scene has one Environment.
+    if (part.named.len == 0 or part.kind == .bounced_light) return print(arena, "{s}.", .{start});
     const all = copiesOf(part.named);
     const noun = partNouns(part.kind) orelse return if (all == 1)
         print(arena, "{s}: that of {s}.", .{ start, part.named[0].name })
@@ -394,6 +396,10 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
             "Turn `realtime` off on the ReflectionProbes: with it, each takes six pictures of the scene for every one you see."
         else
             print(arena, "Turn `realtime` off on the ReflectionProbe of {s}: with it, it takes six pictures of the scene for every one you see.", .{who}),
+        .bounced_light => if (who.len == 0)
+            "Have fewer things move at once, or set `bounced_light` on the Environment to `low` or `off`: what moves is looked up again for every picture."
+        else
+            print(arena, "Have fewer things move at once, or set `bounced_light` on the Environment of {s} to `low` or `off`: what moves is looked up again for every picture.", .{who}),
         .loading => loadingNext(arena, &(part.textures orelse .{})),
     };
 }
@@ -980,7 +986,7 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
     if (std.mem.eql(u8, pass, "cloud_march")) return "the clouds (`Clouds`)";
     if (std.mem.eql(u8, pass, "cloud_noise")) return "the shapes of the clouds, made once (`Clouds`)";
     if (std.mem.eql(u8, pass, "sky_tables")) return "the full sky (`atmosphere_model`)";
-    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.kept.len == 0) print(arena, "`{s}`", .{effect.name}) else print(arena, "the picture at its full size (`{s}`)", .{effect.name});
+    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.drawn.len == 0) print(arena, "`{s}`", .{effect.name}) else print(arena, "{s} (`{s}`)", .{ effect.drawn, effect.name });
     return print(arena, "`{s}`", .{pass});
 }
 
@@ -1013,7 +1019,13 @@ pub fn goesByWindow(pass: []const u8, passes: []const report.Pass) bool {
 /// Whether a pass is drawn over the whole picture for an effect.
 pub fn isEffect(pass: []const u8) bool {
     if (sharedWork(pass)) |shared| return shared == .changes;
-    for (&effects) |*effect| if (effect.owns(pass)) return true;
+    for (&effects) |*effect| if (effect.owns(pass)) return !effect.of_rays;
+    return false;
+}
+
+/// Whether a pass follows rays through the scene, whatever the picture shows.
+pub fn followsRays(pass: []const u8) bool {
+    for (&effects) |*effect| if (effect.of_rays and effect.owns(pass)) return true;
     return false;
 }
 
@@ -1038,6 +1050,12 @@ pub const Effect = struct {
     /// The scene's `Weather`.
     of_weather: bool = false,
     kept: []const u8 = "",
+    /// What its passes draw, as a part of a sentence, where the setting's name
+    /// alone says too little.
+    drawn: []const u8 = "",
+    /// They follow rays through the scene, the same number whatever the size
+    /// of the picture.
+    of_rays: bool = false,
     /// It needs to know how each pixel moved.
     needs_motion: bool = false,
     /// It goes on from the frame before: it needs to know what changed too.
@@ -1087,16 +1105,18 @@ pub const effects = [_]Effect{
     .{ .name = "painterly", .title = "The painted look", .passes = &.{"painterly"}, .next = "Lower `painterly`, or set it to 0" },
     .{ .name = "edges", .title = "The edge lines", .takes = "take", .passes = &.{"edges"}, .next = "Set `edges` to 0" },
     .{ .name = "god_rays", .title = "The god rays", .takes = "take", .passes = &.{"god_rays"}, .next = "Set `god_rays` to 0" },
-    .{ .name = "resolution", .title = "Rebuilding the picture from the frames before it", .passes = &.{"temporal_"}, .of_post_process = false, .kept = project_rendering, .needs_motion = true, .keeps_past = true, .next = "Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp" },
-    .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .next = "It goes by the size of the window, whatever is in the picture" },
+    .{ .name = "resolution", .title = "Rebuilding the picture from the frames before it", .passes = &.{"temporal_"}, .of_post_process = false, .kept = project_rendering, .drawn = full_size, .needs_motion = true, .keeps_past = true, .next = "Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp" },
+    .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .drawn = full_size, .next = "It goes by the size of the window, whatever is in the picture" },
     .{ .name = "air", .title = "The air that light shines through", .passes = &.{"air_"}, .of_post_process = false, .next = "Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off" },
     .{ .name = "atmosphere_model", .title = "The full sky", .passes = &.{"sky_"}, .of_post_process = false, .next = "Set `atmosphere_model` to `simple`" },
     .{ .name = "kind", .title = "What falls out of the sky", .passes = &.{"rain"}, .of_post_process = false, .of_weather = true, .next = "Lower `weather_quality` in the project's rendering settings (each step has half as many drops), or lower `intensity`" },
     .{ .name = "coverage", .title = "The clouds in the sky", .takes = "take", .passes = &.{"cloud_"}, .of_post_process = false, .of_clouds = true, .next = "Lower `cloud_quality` in the project's rendering settings (`medium` takes about half of what `high` does), or set `coverage` and `high_clouds` to 0" },
     .{ .name = "contact_shadows", .title = "The contact shadows", .takes = "take", .passes = &.{"contact_shadows"}, .of_post_process = false, .next = "Lower `contact_shadows`, or set it to 0" },
+    .{ .name = "bounced_light", .title = "Light that bounces", .passes = &.{ "probe_rays", "probe_blend", "probe_shows", "trace_tiles", "light_depth", "light_air", "light_coarse", "light_asks", "light_few", "light_gathers", "light_shows", "light_few_shows" }, .of_post_process = false, .drawn = "the light that bounces", .of_rays = true, .next = "While the light changes, `medium` follows twice as many rays as `low` and `high` four times: set `bounced_light` to `low` or `off`" },
 };
 
 const project_rendering = " in the project's `rendering`";
+const full_size = "the picture at its full size";
 
 /// `on`: whose PostProcess or Environment the setting is of.
 pub fn effectWhat(arena: Allocator, effect: *const Effect, cost_ms: f64, on: *const report.Named) Text {

@@ -1,0 +1,69 @@
+name: try
+on:
+  push:
+    branches: ["proof/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  try:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Metal, light that comes evenly", os: macos-latest, backend: metal, step: "!mkdir -p .zig-cache/light_lab try-out; env -u ZIGAME_ADAPTER zig build test:engine -Dtest-filter=gpu.light_even --summary new -j4 $FLAGS; e=$?; cp -r .zig-cache/light_lab try-out/; cat .zig-cache/light_lab/said.txt; exit $e", filters: "", flags: "", patch: ".github/try/1.patch" }
+          - { name: "Metal, the probes", os: macos-latest, backend: metal, step: "!mkdir -p .zig-cache/light_lab try-out; env -u ZIGAME_ADAPTER zig build test:engine -Dtest-filter=gpu.light_probes --summary new -j4 $FLAGS; e=$?; cp -r .zig-cache/light_lab try-out/; cat .zig-cache/light_lab/said.txt; exit $e", filters: "", flags: "", patch: "" }
+    env:
+      ZIGAME_ADAPTER: software
+      ZIGAME_BACKEND: ${{ matrix.backend }}
+      SDL_VIDEO_DRIVER: ${{ startsWith(matrix.os, 'macos') && 'dummy' || 'offscreen' }}
+      GALLIVM_PERF: no_aos_sampling
+    steps:
+      - name: Real-time scanning off
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { Set-MpPreference -DisableRealtimeMonitoring $true; 'Real-time scanning is off for this job.' }
+          catch { "::warning::Real-time scanning stays as it was: $($_.Exception.Message)" }
+          exit 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Mesa's software Vulkan driver (lavapipe)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - id: zig
+        uses: ./.github/actions/zig-setup
+      - name: A change to try
+        if: matrix.patch != ''
+        shell: bash
+        run: git apply --verbose "${{ matrix.patch }}"
+      - name: Run
+        shell: bash
+        env:
+          STEP: ${{ matrix.step }}
+          FILTERS: ${{ matrix.filters }}
+          MORE: ${{ matrix.flags }}
+          FLAGS: ${{ steps.zig.outputs.flags }}
+        run: |
+          case "$STEP" in
+            '!'*) bash -c "${STEP#!}" ;;
+            *) bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 $FILTERS $MORE $FLAGS ;;
+          esac
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-${{ strategy.job-index }}
+          path: |
+            .zig-cache/ui-review
+            tests/ui/*.actual.png
+            tests/ui/*.diff.png
+            try-out
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 5

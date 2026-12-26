@@ -275,6 +275,30 @@ struct EnvUniforms {
     // sky it takes the place of; 0 = nothing. `fog_params2.w` is how much
     // brighter it is straight up.
     clouds_under: vec4<f32>,
+    // The light probes (light_probes.wgsl), read by nothing while they are off.
+    // A level each: .xyz the grid's number of its lowest probe, .w metres
+    // between two.
+    probe_levels: array<vec4<f32>, 5>,
+    // .xyz probes along a level's sides, .w how many levels.
+    probe_size: vec4<f32>,
+    // .x 1 = env_specular is a picture of this very place (a reflection
+    // probe's), .yz one texel of the probes' texture.
+    probe_flags: vec4<f32>,
+    // The part of each level surfaces ask: .xyz its middle, .w how far it has
+    // drawn in from the level's edges, 0 to 1.
+    probe_bands: array<vec4<f32>, 5>,
+    // .xyz where the levels' grids begin: not at the world's zero once its
+    // origin has moved.
+    probe_origin: vec4<f32>,
+    // The picture of the light that has bounced (light_picture.wgsl), in the probes' texture:
+    // .x the row it begins at, .yz the whole picture's sides, .w how many of its pixels a texel
+    // is wide and high; 0 = there is none.
+    probe_picture: vec4<f32>,
+    // The light in the air before that picture (`probe_in_air`), in the same texture: .x the row
+    // it begins at, .y how many metres away its first cells are, .z how often that doubles from
+    // one step to the next, or with .w = 1, where all rays go one way, how many metres more it
+    // is; 0 = there is none.
+    probe_air: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;
@@ -284,7 +308,8 @@ struct EnvUniforms {
 // while there is air, its atlas (`air_at`): only the sky ever shows the HDRI,
 // and then a pass of its own does (`sky_air.wgsl`).
 @group(0) @binding(10) var env_background: texture_2d<f32>;
-// The split sum's scale/bias table, u = N.V, v = roughness.
+// The split sum's scale/bias table, u = N.V, v = roughness. With the light
+// probes on it is their texture, and the table its corner (light_probes.wgsl).
 @group(0) @binding(11) var env_brdf_lut: texture_2d<f32>;
 // Repeat around, clamp top and bottom, trilinear.
 @group(0) @binding(12) var env_sampler: sampler;

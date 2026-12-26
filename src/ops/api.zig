@@ -123,6 +123,7 @@ pub const DebugView = api_media.DebugView;
 pub const DebugViewSeen = api_media.DebugViewSeen;
 pub const debug_view_names = api_media.debug_view_names;
 pub const max_render_side = api_media.max_render_side;
+pub const PathTraced = api_media.PathTraced;
 pub const ScreenshotRequest = api_media.ScreenshotRequest;
 pub const CaptureRequest = api_media.CaptureRequest;
 pub const CaptureProgress = api_media.CaptureProgress;
