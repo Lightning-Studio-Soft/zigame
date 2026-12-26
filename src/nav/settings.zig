@@ -105,7 +105,9 @@ fn within(value: f32, lo: f32, hi: f32, fallback: f32) f32 {
 
 /// The most pieces one tile is made of: one for every body in every cell of it,
 /// so a tower of a hundred and fifty floors is. No more memory goes into a
-/// tile, whatever a stranger's scene piles up.
+/// tile, whatever a stranger's scene piles up: such a tile takes half a
+/// gigabyte, and all that are built at one time take two of those
+/// (`Grounds.buildAll`).
 pub const most_pieces: u32 = 1 << 20;
 
 /// Cells past its own that a tile knows as well as its own: whatever takes

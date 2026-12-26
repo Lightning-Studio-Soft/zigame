@@ -3369,10 +3369,13 @@ and a notice on the run says how many it left and how to run them all. A test fi
 find could never be picked, so the plan fails on one by name ("A test file a filter cannot find"
 above).
 
-**The core tier at night** runs in two jobs a system, each `zig build test:core` with a list of
-`-Dtest-filter` words from `tools/graph plan --shards 2`, which splits the test files by the runner's
-own weights (`--weights`: the lavapipe, WARP and Mac files, "Shards" above). Once a shard's words no
-longer fit on a Windows command line, `tools/ci/plan.sh` makes one shard more. A job splits its share
+**The core tier at night** runs in two or more jobs a system, each `zig build test:core` with a list of
+`-Dtest-filter` words from `tools/graph plan --shards N`, which splits the test files by the runner's
+own weights (`--weights`: the lavapipe, WARP and Mac files, "Shards" above). There are as many jobs as it
+takes for none to be dealt more than ends in its time on a slow machine (`--most-seconds`,
+`tools/ci/plan.sh`): of two Windows machines in one night one took twice the other's time for the same
+tests. So a tier that grows gets another job, not a job that is cut off. One more is made, too, where a
+shard's words no longer fit on a Windows command line. A job splits its share
 again, into a process per core ("Shards": `-Dtest-jobs` is the cores unless given), so its steps are
 `run core tests, shard 3/4`. The job tells `zig build` to run as many steps at once (`-j`): unasked it
 runs one fewer than the cores, and the last shard would begin only when another has ended.

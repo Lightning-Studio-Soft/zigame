@@ -28,7 +28,7 @@ pub const FakeEngine = struct {
     files_begun: u32 = 0,
     snapshots: u32 = 0,
     loaded_snapshot: bool = false,
-    /// How long a look at the picture takes, and whether that is the driver compiling its shaders.
+    /// How long a look at the picture takes on `StillClock`, and whether that is the driver compiling its shaders.
     look_ms: u32 = 0,
     compiles: bool = false,
     compiled_ns: u64 = 0,
@@ -177,9 +177,9 @@ pub const FakeEngine = struct {
         _ = rect;
         const self = from(ctx);
         if (!self.has_renderer) return error.NotSupported;
-        const began: std.Io.Timestamp = .now(testing.io, .awake);
-        if (self.look_ms > 0) try testing.io.sleep(.fromMilliseconds(self.look_ms), .awake);
-        if (self.compiles) self.compiled_ns += @intCast(began.durationTo(.now(testing.io, .awake)).toNanoseconds());
+        const look_ns = @as(u64, self.look_ms) * std.time.ns_per_ms;
+        StillClock.now_ns += look_ns;
+        if (self.compiles) self.compiled_ns += look_ns;
         return .{ .pixels = 4, .luma_mean = 0.5, .luma_min = 0.4, .luma_max = 0.6, .red_mean = 0.5, .green_mean = 0.5, .blue_mean = 0.5, .alpha_mean = 1 };
     }
 
@@ -210,12 +210,34 @@ pub const FakeEngine = struct {
     }
 };
 
+/// The tests' own `Io` with a clock that stands still but for the looks a
+/// `FakeEngine` takes: what a run makes of its time is then the same on every
+/// machine, however busy.
+const StillClock = struct {
+    vtable: std.Io.VTable = undefined,
+
+    /// Not a field: `now` is not told whose clock it is.
+    var now_ns: i96 = 0;
+
+    fn io(self: *StillClock) std.Io {
+        self.vtable = testing.io.vtable.*;
+        self.vtable.now = now;
+        return .{ .userdata = testing.io.userdata, .vtable = &self.vtable };
+    }
+
+    fn now(_: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
+        return .{ .nanoseconds = now_ns };
+    }
+};
+
 /// A temp directory of `.lua` test files, plus the runner over the fake engine.
 pub const Harness = struct {
     tmp: std.testing.TmpDir,
     path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
     path_len: usize = 0,
     engine: FakeEngine,
+    /// What the files are read with and timed by.
+    io: std.Io = testing.io,
 
     pub fn init() !Harness {
         var self = Harness{ .tmp = std.testing.tmpDir(.{}), .engine = .{ .log = try events_mod.EventLog.init(testing.allocator, 128) } };
@@ -238,7 +260,7 @@ pub const Harness = struct {
     }
 
     pub fn run(self: *Harness, options: struct { filter: []const u8 = "", assert_frame_budgets: ?bool = true, timeout_seconds: f64 = runner.Options.default_timeout_seconds, helper: ?runner.Helper = null, update_golden: bool = false }) !runner.RunResult {
-        return runner.run(testing.allocator, testing.io, self.engine.host(), .{
+        return runner.run(testing.allocator, self.io, self.engine.host(), .{
             .dir = self.dir(),
             .filter = options.filter,
             // Explicit, never inherited from the environment: these tests must
@@ -649,8 +671,10 @@ test "a test that loops forever is stopped by the watchdog, not left to hang" {
 
 test "the watchdog leaves out what the driver took to compile a picture's shaders, and nothing else" {
     for ([_]bool{ true, false }) |compiles| {
+        var clock: StillClock = .{};
         var harness = try Harness.init();
         defer harness.deinit();
+        harness.io = clock.io();
         harness.engine.look_ms = 600;
         harness.engine.compiles = compiles;
         try harness.write("look.lua",
@@ -663,7 +687,7 @@ test "the watchdog leaves out what the driver took to compile a picture's shader
         try testing.expectEqual(@as(u32, if (compiles) 1 else 0), result.passed);
         try testing.expectEqual(!compiles, std.mem.indexOf(u8, result.cases[0].message, "watchdog") != null);
         // How long it took is said as it was.
-        try testing.expect(result.cases[0].duration_ms >= 600);
+        try testing.expectApproxEqAbs(600, result.cases[0].duration_ms, 0.001);
     }
 }
 

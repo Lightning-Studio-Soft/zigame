@@ -158,7 +158,11 @@ jobs:
 
       # Someone waits for the tests near a change: one job runs, in the order of their distance from it,
       # as many as four processes finish in two minutes. Nobody waits for the core tier's: two jobs a
-      # runner. The times are each runner's own: on a GPU machine other files are the slow ones.
+      # runner, or as many more as it takes for each to end in its time. A job is cut off after 25
+      # minutes (a Mac's after 40), the first two to six of which compile, and one night's machine
+      # takes up to twice another's time. So a job is dealt what ends in time where all goes 1.6 times
+      # as slowly as in the weights: 2,800 s for four processes, 3,600 s for a Mac's three.
+      # The times are each runner's own: on a GPU machine other files are the slow ones.
       - name: Plan the tests
         id: plan
         if: steps.modes.outputs.plan == 'true'
@@ -169,9 +173,9 @@ jobs:
           lavapipe=tools/test_runner/slow-tests-lavapipe.tsv warp=tools/test_runner/slow-tests-warp.tsv mac=tools/test_runner/slow-tests-mac.tsv
           {
             bash tools/ci/plan.sh near "$NEAR" --tier all --shards 1 --procs 4 --budget 120 --weights $lavapipe < changed.txt
-            bash tools/ci/plan.sh linux "$CORE" --shards 2 --weights $lavapipe
-            bash tools/ci/plan.sh windows "$CORE" --shards 2 --weights $warp
-            bash tools/ci/plan.sh macos "$CORE" --shards 2 --weights $mac
+            bash tools/ci/plan.sh linux "$CORE" --shards 2 --most-seconds 2800 --weights $lavapipe
+            bash tools/ci/plan.sh windows "$CORE" --shards 2 --most-seconds 2800 --weights $warp
+            bash tools/ci/plan.sh macos "$CORE" --shards 2 --most-seconds 3600 --weights $mac
           } >> "$GITHUB_OUTPUT"
 
       - name: Save the graph
