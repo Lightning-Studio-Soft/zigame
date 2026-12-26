@@ -178,32 +178,6 @@ test "build --web writes the page, the module and game.tar, and a zip with index
     try expectEqual(@as(usize, 13), result.total_files);
 }
 
-test "a browser build takes along what project.json names under publish.include, and leaves its like behind" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const project = try sandbox.project("empty", true);
-    defer allocator.free(project);
-    {
-        var opened = try project_mod.Project.open(allocator, project);
-        defer opened.deinit();
-        try opened.setManifestKey(allocator, "publish", "{\"include\":[\"server/prod.env\"]}");
-        try opened.writeFile("server/prod.env", "what the game itself reads");
-        try opened.writeFile("server/test.env", "a key of somebody's");
-    }
-    const module = try goodModule();
-    defer allocator.free(module);
-    const module_path = try sandbox.file("zigame.wasm", module);
-    defer allocator.free(module_path);
-    var result = try web.build(.{ .allocator = allocator, .io = io, .project_dir = project, .module_path = module_path, .zip = false }, null);
-    defer result.deinit();
-    const tar_path = try std.fs.path.join(allocator, &.{ result.root, "game.tar" });
-    defer allocator.free(tar_path);
-    const bytes = try readAll(tar_path);
-    defer allocator.free(bytes);
-    try expect(std.mem.indexOf(u8, bytes, "what the game itself reads") != null);
-    try expect(std.mem.indexOf(u8, bytes, "a key of somebody's") == null);
-}
-
 test "the faces the page paints its screens with go under fonts/, and into the zip" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

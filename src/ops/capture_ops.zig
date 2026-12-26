@@ -210,6 +210,8 @@ pub const Run = struct {
             },
         };
         errdefer runner.deinit();
+        // No two worlds of a process have the same.
+        runner.film = runner.world.write_revision;
         runner.event_log.sink = session.event_log.sink;
         runner.picture = .film;
         // As `replay` plays it: from no progress, and none of it kept. A run
@@ -456,17 +458,7 @@ pub fn freeCaptureResult(allocator: Allocator, result: api.CaptureResult) void {
 /// The `screenshot` op: `Session.ops()` calls it through the vtable.
 pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!void {
     const self = from(ctx);
-    try checkScreenshot(self, request);
-    // Inside the project and a .png, unless the command line asked:
-    // the tool runs without a prompt.
-    const absolute = if (request.allow_outside_project and std.fs.path.isAbsolute(request.path))
-        try self.allocator.dupe(u8, request.path)
-    else blk: {
-        if (!request.allow_outside_project and !std.ascii.endsWithIgnoreCase(request.path, ".png")) {
-            return opsFail("screenshot: the path must end in .png", request.path, error.InvalidField);
-        }
-        break :blk try self.resolveInside(request.path);
-    };
+    const absolute = try screenshotPath(self, request);
     defer self.allocator.free(absolute);
 
     const pixels = try screenshotPixels(self, request);
@@ -482,6 +474,18 @@ pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!v
         var buffer: [@import("../debug_draw/toggles.zig").max_list_len]u8 = undefined;
         ops_log.info("  with debug draw: {s}", .{drawn.format(&buffer)});
     }
+}
+
+/// Where `request`'s picture goes, once nothing about it is refused. Inside the
+/// project and a .png, unless the command line asked: the tool runs without a
+/// prompt. Free it with the session's allocator.
+pub fn screenshotPath(self: *Session, request: api.ScreenshotRequest) api.Error![]u8 {
+    try checkScreenshot(self, request);
+    if (request.allow_outside_project and std.fs.path.isAbsolute(request.path)) return self.allocator.dupe(u8, request.path);
+    if (!request.allow_outside_project and !std.ascii.endsWithIgnoreCase(request.path, ".png")) {
+        return opsFail("screenshot: the path must end in .png", request.path, error.InvalidField);
+    }
+    return self.resolveInside(request.path);
 }
 
 /// What a screenshot refuses before it draws: no renderer, a size the GPU has

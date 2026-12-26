@@ -35,8 +35,6 @@ const api = @import("../ops/api.zig");
 const args = @import("../cli/args.zig");
 const effect_args = @import("../cli/effect_args.zig");
 const mcp_tools = @import("../mcp/tools.zig");
-const history_cards = @import("history_cards.zig");
-const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const ops_mod = @import("../ops/ops.zig");
 const permissions = @import("../project/permissions.zig");
@@ -743,7 +741,6 @@ pub const commands = [_]Command{
     .{ .name = "plan_switch", .tool = "plan_switch", .usage = "/plan_switch <fork>", .positionals = &.{"fork"}, .required = 1 },
     .{ .name = "compare", .tool = "compare", .usage = "/compare <a> <b>", .positionals = &.{ "a", "b" }, .required = 2 },
     .{ .name = "list_aside", .tool = "list_aside", .usage = "/list_aside" },
-    .{ .name = "delete_aside", .tool = "delete_aside", .usage = "/delete_aside <id>", .help = "Delete one set of files kept aside, for good. Asks first; /history shows what each takes.", .positionals = &.{"id"}, .required = 1, .confirm = true, .checkpoint = .never },
     // What you changed in this copy, as the agent hears it (docs/HISTORY.md →
     // "The edit trail"). A person's own call: the agent is not told it was read.
     .{ .name = "edit_trail", .tool = "edit_trail", .usage = "/edit_trail [since]", .positionals = &.{"since"} },
@@ -2059,13 +2056,12 @@ fn runPerson(arena: Allocator, session: *Session, command: *const Command, perso
                 const reason: []const u8 = switch (err) {
                     error.NotAnUndo => "the last commit is not an undo",
                     error.WorkingTreeDirty => "save or undo your edits first, then redo",
-                    error.FileInTheWay => checkpoint_ops.in_the_way_of_redo,
                     error.OutOfMemory => return error.OutOfMemory,
                     else => |narrow| mcp_tools.describeOpsError(@errorCast(narrow)),
                 };
                 return .{ .done = .{ .failed = true, .text = try std.fmt.allocPrint(arena, "{s} → {s}", .{ shown, reason }) } };
             };
-            return .{ .done = .{ .text = try std.fmt.allocPrint(arena, "{s} → redone: \"{s}\" ({d} file{s}, scene reloaded){f}", .{ shown, result.caption(), result.files_changed, plural(result.files_changed), history_cards.AsideNote{ .note = result.aside.note } }) } };
+            return .{ .done = .{ .text = try std.fmt.allocPrint(arena, "{s} → redone: \"{s}\" ({d} file{s}, scene reloaded)", .{ shown, result.caption(), result.files_changed, plural(result.files_changed) }) } };
         },
         .lane_rm => {
             const answer = ops.laneRm(arena, .{ .name = first, .force = invocation.force }) catch |err| return failedWith(arena, shown, err);

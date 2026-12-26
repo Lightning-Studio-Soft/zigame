@@ -727,9 +727,6 @@ const StubOps = struct {
         _ = id;
         return error.NotFound;
     }
-    fn deleteAside(_: *anyopaque, _: std.mem.Allocator, _: []const u8) api.HistoryError!api.DeletedAside {
-        return error.NotFound;
-    }
 
     fn showScreen(_: *anyopaque, _: api.ShowScreenRequest) api.Error!void {
         return error.NotSupported;
@@ -983,7 +980,6 @@ const StubOps = struct {
         .listAside = listAside,
         .editTrail = editTrail,
         .restoreAside = restoreAside,
-        .deleteAside = deleteAside,
     };
 };
 

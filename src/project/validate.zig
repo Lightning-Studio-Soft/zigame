@@ -53,7 +53,6 @@ const shape_check = @import("shape_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
-const packed_files = @import("packed_files.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const prompts = @import("prompts.zig");
 const button_prompt = @import("../ui/button_prompt.zig");
@@ -109,12 +108,6 @@ const Collector = struct {
     effects: ?effects_mod.library.Library = null,
     /// What a networked game forgot, over all its scenes, prefabs and scripts.
     net: ?*net_check.Check = null,
-    /// How long the looks into the project's archives may take. Null: as long as it takes.
-    patience: ?packed_files.Patience = null,
-
-    pub fn archivePatience(self: *Collector) ?*packed_files.Patience {
-        return if (self.patience) |*patience| patience else null;
-    }
 
     pub fn effectLibrary(self: *Collector, project: *const Project) *effects_mod.library.Library {
         if (self.effects == null) self.effects = .init(self.allocator, project.root);
@@ -197,13 +190,13 @@ pub fn isOk(diagnostics: []const Diagnostic) bool {
 /// `assets/` that parse (and name an existing node), referenced textures are
 /// PNGs that decode, referenced scripts exist. Caller frees with `freeDiagnostics`.
 pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}![]Diagnostic {
-    return validateOpen(allocator, project, registry, &.{}, null);
+    return validateOpen(allocator, project, registry, &.{});
 }
 
 /// The same with scenes open: what one of `open` plays, and the actions it waits for, are
-/// asked of it as it is there, saved or not. `patience` is for the archives in the project.
-pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, open: []const story_check.Open, patience: ?packed_files.Patience) error{OutOfMemory}![]Diagnostic {
-    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator), .patience = patience };
+/// asked of it as it is there, saved or not.
+pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, open: []const story_check.Open) error{OutOfMemory}![]Diagnostic {
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator) };
     defer collector.looked_into.deinit();
     defer collector.textures.deinit();
     errdefer collector.abandon();

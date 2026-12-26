@@ -14,7 +14,6 @@ const manifest_mod = @import("../project/manifest.zig");
 const save_paths = @import("../save/paths.zig");
 const support = @import("signing_test_support.zig");
 const prune = @import("prune.zig");
-const patient_lock = @import("../util/patient_lock.zig");
 
 const io = std.testing.io;
 const allocator = std.testing.allocator;
@@ -134,50 +133,6 @@ test "a version a running copy holds is never removed" {
     const after = prune.pruneIn(allocator, io, games, "My Game", "bbbbbbbbbbbbbbbb", 0);
     try expectEqual(@as(usize, 1), after.deleted);
     try expect(!try hasVersion(games, "My Game", "aaaaaaaaaaaaaaaa"));
-}
-
-/// A start that wants a version somebody else has the lock of.
-const Holder = struct {
-    dir: []const u8,
-    held: anyerror!prune.InUse = error.StillWaiting,
-    done: std.atomic.Value(bool) = .init(false),
-
-    fn run(self: *Holder) void {
-        self.held = prune.hold(std.heap.page_allocator, io, self.dir);
-        self.done.store(true, .release);
-    }
-};
-
-test "a start whose version a clean-up hangs on does not wait for ever" {
-    const usual = patient_lock.quiet_ms;
-    patient_lock.quiet_ms = 300;
-    defer patient_lock.quiet_ms = usual;
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const games = try sandbox.sub("games");
-    defer allocator.free(games);
-    try fakeVersion(games, "My Game", "aaaaaaaaaaaaaaaa", 1);
-    const dir = try versionDir(games, "My Game", "aaaaaaaaaaaaaaaa");
-    defer allocator.free(dir);
-    const path = try std.mem.concat(allocator, u8, &.{ dir, prune.lock_suffix });
-    defer allocator.free(path);
-    const lock = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive });
-    var start: Holder = .{ .dir = dir };
-    const thread = std.Thread.spawn(.{}, Holder.run, .{&start}) catch |err| {
-        lock.close(io);
-        return err;
-    };
-    const began: std.Io.Timestamp = .now(io, .awake);
-    while (!start.done.load(.acquire) and began.durationTo(.now(io, .awake)).toMilliseconds() < 20_000) std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
-    const went_on = start.done.load(.acquire);
-    lock.close(io);
-    thread.join();
-    if (start.held) |held| {
-        var taken = held;
-        taken.release();
-    } else |_| {}
-    try expect(went_on);
-    try std.testing.expectError(error.Busy, start.held);
 }
 
 test "a running start holds its own folder until it ends" {

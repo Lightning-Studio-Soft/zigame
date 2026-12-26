@@ -9,7 +9,6 @@ const checkpoint_ops = @import("checkpoint_ops.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const history_mod = @import("../history/history.zig");
 const beginning = @import("../history/beginning.zig");
-const manifest_sign = @import("../package/manifest_sign.zig");
 const project_mod = @import("../project/project.zig");
 const carried_files = @import("../project/carried_files.zig");
 const private_files = @import("../project/private_files.zig");
@@ -147,8 +146,8 @@ pub const first_checkpoint = "zigame: the project as it was when its history beg
 /// What the first checkpoint and all after it leave out: what a new project's
 /// `.gitignore` names, the builds of the game, and what may hold a key
 /// (`private_files.zig`): a history that is pushed would send it.
-const never_the_game = project_mod.gitignore_contents ++ "/" ++ carried_files.build_folder ++ "/\n" ++ linesOf(private_files.settings) ++ private_files.nested_lines ++ private_files.env_lines;
-const paths_never_the_game: []const []const u8 = &[_][]const u8{ ".zigame", carried_files.build_folder } ++ private_files.settings ++ private_files.nested_pathspecs;
+const never_the_game = project_mod.gitignore_contents ++ "/" ++ carried_files.build_folder ++ "/\n" ++ linesOf(private_files.settings) ++ private_files.env_lines;
+const paths_never_the_game: []const []const u8 = &[_][]const u8{ ".zigame", carried_files.build_folder } ++ private_files.settings;
 
 /// Each of `paths` as a line of a `.gitignore`, at the top of the project alone.
 fn linesOf(comptime paths: []const []const u8) []const u8 {
@@ -201,7 +200,7 @@ pub fn planStart(self: *Session) api.HistoryError!?beginning.Request {
     log.info("the history begins: git takes in every file of the project, which takes a while for gigabytes", .{});
     var scratch: std.heap.ArenaAllocator = .init(self.allocator);
     defer scratch.deinit();
-    for (try private_files.leftBehind(scratch.allocator(), self.io, self.project.root, .{})) |found| log.warn("{s}: {f}", .{ found.file, found });
+    for (try private_files.leftBehind(scratch.allocator(), self.io, self.project.root)) |found| log.warn("{s}: {f}", .{ found.file, found });
     return .{
         .root = self.project.root,
         .has_repository = has_repository,
@@ -284,8 +283,6 @@ pub fn opRollback(ctx: *anyopaque, allocator: Allocator, request: api.RollbackRe
     defer subject.deinit();
     try saveBeforeHistoryWrite(self, request.choices);
     expectHistoryWrite(self, "rollback");
-    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
-    defer update_key.putBack();
     const result = try subject.rollback(allocator, request.id, request.choices);
     afterHistoryWrite(self, &.{ result.deleted, result.restored });
     log.info("rollback to {s} \"{s}\": {d} files", .{ history_mod.shortOf(result.target), result.target_caption, result.files_changed });
@@ -300,8 +297,6 @@ pub fn opReturnToLatest(ctx: *anyopaque, allocator: Allocator, choices: api.Roll
     defer subject.deinit();
     try saveBeforeHistoryWrite(self, choices);
     expectHistoryWrite(self, "return to latest");
-    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
-    defer update_key.putBack();
     const result = try subject.returnToLatest(allocator, choices);
     afterHistoryWrite(self, &.{ result.deleted, result.restored });
     log.info("returned to {s} \"{s}\"", .{ history_mod.shortOf(result.target), result.target_caption });
@@ -369,8 +364,6 @@ pub fn opSwitchTo(ctx: *anyopaque, allocator: Allocator, request: api.SwitchRequ
     defer subject.deinit();
     try saveBeforeHistoryWrite(self, request.choices);
     expectHistoryWrite(self, "switch");
-    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
-    defer update_key.putBack();
     // One that is refused may have saved first, and that stays.
     errdefer noteHistoryChanged(self);
     const result = try subject.switchTo(allocator, request.fork, request.choices);
@@ -426,21 +419,8 @@ pub fn opRestoreAside(ctx: *anyopaque, allocator: Allocator, id: []const u8) api
     var subject = try openHistory(self);
     defer subject.deinit();
     expectHistoryWrite(self, "restore");
-    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
-    defer update_key.putBack();
     const result = try subject.restoreAside(allocator, id);
     afterHistoryWrite(self, &.{ result.restored, result.overwritten });
     log.info("restored {d} file(s) kept aside as {s}", .{ result.restored.len, id });
     return result;
-}
-
-/// The `deleteAside` op: `Session.ops()` calls it through the vtable. No file of the
-/// game and no checkpoint changes, so it is done while the game plays too.
-pub fn opDeleteAside(ctx: *anyopaque, allocator: Allocator, id: []const u8) api.HistoryError!api.DeletedAside {
-    const self = from(ctx);
-    var subject = try openHistory(self);
-    defer subject.deinit();
-    const deleted = try subject.deleteAside(allocator, id);
-    self.noteHistoryChanged();
-    return deleted;
 }

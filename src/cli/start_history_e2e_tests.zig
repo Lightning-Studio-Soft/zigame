@@ -36,13 +36,7 @@ const Terminal = struct {
     /// Type `command` with the project's folder, and read what it said on the
     /// way to `code`.
     fn says(self: *const Terminal, command: []const u8, code: u8) ![]const u8 {
-        return self.saysOf(command, &.{}, code);
-    }
-
-    /// The same with more words behind the folder.
-    fn saysOf(self: *const Terminal, command: []const u8, words: []const []const u8, code: u8) ![]const u8 {
-        const argv = try std.mem.concat(self.arena, []const u8, &.{ &.{ zigame_exe.?, command, self.game }, words });
-        const result = try child_run.run(self.arena, io, .{ .argv = argv, .environ_map = &self.environ });
+        const result = try child_run.run(self.arena, io, .{ .argv = &.{ zigame_exe.?, command, self.game }, .environ_map = &self.environ });
         errdefer std.debug.print("zigame {s}\n{s}{s}\n", .{ command, result.stdout, result.stderr });
         try testing.expectEqual(std.process.Child.Term{ .exited = code }, result.term);
         return std.mem.concat(self.arena, u8, &.{ result.stdout, result.stderr });
@@ -68,92 +62,6 @@ test "start-history gives a project without a history its first checkpoint, and 
     try expectHas(try terminal.says("history", 0), "1 checkpoint(s)");
 }
 
-test "a checkpoint with nothing to save names the files that no checkpoint takes in for their name" {
-    if (comptime zigame_exe == null) return error.SkipZigTest;
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const terminal: Terminal = try .open(arena_state.allocator(), tmp.dir);
-    _ = try terminal.says("start-history", 0);
-    const nothing = "nothing to save: every change is in a checkpoint already";
-    try expectHas(try terminal.saysOf("checkpoint", &.{"a"}, 0), nothing ++ "\n");
-    try tmp.dir.createDirPath(io, "game/data");
-    // Nobody is told to put their keys into the history.
-    try tmp.dir.writeFile(io, .{ .sub_path = "game/.env", .data = "API_KEY=for this person alone\n" });
-    try expectHas(try terminal.saysOf("checkpoint", &.{"a"}, 0), nothing ++ "\n");
-    try tmp.dir.writeFile(io, .{ .sub_path = "game/data/forest.env", .data = "light = 3\n" });
-    try expectHas(try terminal.saysOf("checkpoint", &.{"a forest"}, 0), nothing ++ ", but data/forest.env. No checkpoint takes in a new file that is called like a .env");
-}
-
-test "an undo and a rollback say what of a person's they kept, and the command that gives it back" {
-    if (comptime zigame_exe == null) return error.SkipZigTest;
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const terminal: Terminal = try .open(arena, tmp.dir);
-    _ = try terminal.says("start-history", 0);
-    const list = "game/list.txt";
-    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = "of the history\n" });
-    _ = try terminal.saysOf("checkpoint", &.{"a list"}, 0);
-    try tmp.dir.deleteFile(io, list);
-    _ = try terminal.saysOf("checkpoint", &.{"no list"}, 0);
-    const exclude = "game/.git/info/exclude";
-    const lines = try tmp.dir.readFileAlloc(io, exclude, arena, .limited(1 << 16));
-    try tmp.dir.writeFile(io, .{ .sub_path = exclude, .data = try std.mem.concat(arena, u8, &.{ lines, "\n/list.txt\n" }) });
-    const mine = "for this person alone\n";
-    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = mine });
-
-    const kept = "list.txt was in no checkpoint, and the history has another one there (`zigame aside ";
-    try expectHas(try terminal.says("undo", 0), kept);
-    _ = try terminal.says("redo", 0);
-    try testing.expectEqualStrings(mine, try tmp.dir.readFileAlloc(io, list, arena, .limited(100)));
-    const back = try terminal.saysOf("rollback", &.{"HEAD~1"}, 0);
-    try expectHas(back, "yours, in no checkpoint, and one comes back there: list.txt\n  kept aside: 1 file(s), 22 B\n");
-    try expectHas(back, kept);
-    try testing.expectEqualStrings("of the history\n", try tmp.dir.readFileAlloc(io, list, arena, .limited(100)));
-    // The file of the checkpoint goes again, so the flag is asked for.
-    _ = try terminal.saysOf("rollback", &.{ "--latest", "--delete" }, 0);
-    try testing.expectEqualStrings(mine, try tmp.dir.readFileAlloc(io, list, arena, .limited(100)));
-
-    try tmp.dir.writeFile(io, .{ .sub_path = "game/project.json", .data = "{\"name\":\"Game\",\"engine_version\":\"0.1.0\",\"default_scene\":\"scenes/main.json\",\"extra\":1}\n" });
-    const discarded = try terminal.saysOf("rollback", &.{ "HEAD", "--discard" }, 0);
-    try expectHas(discarded, "--discard keeps the unsaved files aside: 86 B\n");
-    try expectHas(discarded, "what you discarded of project.json (`zigame aside ");
-
-    // What it takes is said, and the set goes when somebody names it.
-    const sets = try terminal.saysOf("aside", &.{"list"}, 0);
-    try expectHas(sets, "  1 file(s), 86 B\n    project.json  (86 bytes)\n1 set(s) kept aside, 86 B\n");
-    const id = sets[0..std.mem.indexOfScalar(u8, sets, ' ').?];
-    try expectHas(try terminal.saysOf("aside", &.{ "delete", id }, 0), "deleted 1 file(s), 86 B, that were kept aside as ");
-    try expectHas(try terminal.saysOf("aside", &.{"list"}, 0), "0 set(s) kept aside");
-    _ = try terminal.saysOf("aside", &.{ "delete", id }, 1);
-}
-
-test "an undo that stops at a new file names it, and says what to do" {
-    if (comptime zigame_exe == null) return error.SkipZigTest;
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const terminal: Terminal = try .open(arena, tmp.dir);
-    _ = try terminal.says("start-history", 0);
-    try tmp.dir.writeFile(io, .{ .sub_path = "game/plan.txt", .data = "of the history\n" });
-    _ = try terminal.saysOf("checkpoint", &.{"a plan"}, 0);
-    try tmp.dir.deleteFile(io, "game/plan.txt");
-    _ = try terminal.saysOf("checkpoint", &.{"no plan"}, 0);
-    try tmp.dir.writeFile(io, .{ .sub_path = "game/plan.txt", .data = "a new one\n" });
-    const stopped = try terminal.says("undo", 1);
-    try expectHas(stopped, "a new file, in no checkpoint, is where one comes back: plan.txt");
-    try expectHas(stopped, "zigame: a new file of yours is where one comes back (the log names it): move it away or make a checkpoint, then undo again\n");
-    try tmp.dir.rename("game/plan.txt", tmp.dir, "game/my-plan.txt", io);
-    _ = try terminal.says("undo", 0);
-    try testing.expectEqualStrings("of the history\n", try tmp.dir.readFileAlloc(io, "game/plan.txt", arena, .limited(100)));
-}
-
 test "start-history on a computer without Git begins nothing, and says what it needs" {
     if (comptime zigame_exe == null) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -174,44 +82,4 @@ test "start-history on a computer without Git begins nothing, and says what it n
 fn expectHas(text: []const u8, words: []const u8) !void {
     errdefer std.debug.print("\"{s}\" is not in: {s}\n", .{ words, text });
     try testing.expect(std.mem.indexOf(u8, text, words) != null);
-}
-
-test "a zigame that is killed once a rollback has moved files aside: the next command puts them back and says so" {
-    if (comptime zigame_exe == null) return error.SkipZigTest;
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // a git that is a script, and a signal
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var terminal: Terminal = try .open(arena, tmp.dir);
-    _ = try terminal.says("start-history", 0);
-    const list = "game/list.txt";
-    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = "of the history\n" });
-    _ = try terminal.saysOf("checkpoint", &.{"a list"}, 0);
-    const mine = "for this person alone\n";
-    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = mine });
-
-    // A git that ends whoever called it, where it is asked to write the files.
-    const git = try git_process.gitExecutable(io);
-    try tmp.dir.createDirPath(io, "bin");
-    try tmp.dir.writeFile(io, .{
-        .sub_path = "bin/git",
-        .data = try std.fmt.allocPrint(arena, "#!/bin/sh\nfor word; do case \"$word\" in checkout) kill -9 $PPID; exit 1;; esac; done\nexec '{s}' \"$@\"\n", .{git}),
-        .flags = .{ .permissions = .executable_file },
-    });
-    const bin = try tmp.dir.realPathFileAlloc(io, "bin", arena);
-    const path = terminal.environ.get("PATH") orelse "";
-    var killing = terminal;
-    killing.environ = try terminal.environ.clone(arena);
-    try killing.environ.put("PATH", try std.mem.concat(arena, u8, &.{ bin, ":", path }));
-    const argv = [_][]const u8{ zigame_exe.?, "rollback", terminal.game, "HEAD", "--discard" };
-    const killed = try child_run.run(arena, io, .{ .argv = &argv, .environ_map = &killing.environ });
-    errdefer std.debug.print("{s}{s}\n", .{ killed.stdout, killed.stderr });
-    try testing.expectEqual(std.process.Child.Term{ .signal = .KILL }, killed.term);
-    try testing.expectError(error.FileNotFound, tmp.dir.access(io, list, .{}));
-
-    try expectHas(try terminal.saysOf("aside", &.{"list"}, 0), "zigame was stopped while it wrote files of the history. Back where it was: list.txt.");
-    try testing.expectEqualStrings(mine, try tmp.dir.readFileAlloc(io, list, arena, .limited(100)));
-    try expectHas(try terminal.saysOf("aside", &.{"list"}, 0), "0 set(s) kept aside");
 }

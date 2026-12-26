@@ -83,25 +83,6 @@ test "what is made behind the frames: what the scene may show next, then what th
         lit.put(variant, made);
     }
     try expectEqual(32, count);
-    // One whose sun has a size has all 48 of its own, and what was noted for the other kind is not made.
-    plan.expected.set(lit_ahead.placeOf(.{ .toon = false, .uv1 = true }));
-    count = 0;
-    while (plan.next(&lit, .none, true, true)) |variant| : (count += 1) {
-        try expect(variant.soft_sun);
-        lit.put(variant, made);
-    }
-    try expectEqual(48, count);
-}
-
-test "a pipeline for one kind of sun stands in for the other, and for nothing else" {
-    var lit = forward.LitPipelines{};
-    const made: wgpu.WGPURenderPipeline = @ptrFromInt(0x1000);
-    const hard = LitVariant{ .toon = false, .hdr = true };
-    lit.put(hard, made);
-    try expectEqual(made, lit.standing(hard).?);
-    try expectEqual(made, lit.standing(hard.underOtherSun()).?);
-    try expectEqual(null, lit.get(hard.underOtherSun()));
-    try expectEqual(null, lit.standing(.{ .toon = true, .hdr = true, .soft_sun = true }));
 }
 
 test "what the project's files name is made before what nobody has" {
@@ -411,7 +392,7 @@ test "what a worker has in hand a frame waits for, and nothing is made twice" {
     // One is ordered and nobody makes it.
     try expectEqual(1, pipeline.builder.ahead);
     var places = pipeline.ahead.making.iterator(.{});
-    const ordered: LitVariant = @bitCast(@as(u11, @intCast(places.next().?)));
+    const ordered = lit_ahead.variantAt(places.next().?);
     try expect(pipeline.lit.get(ordered) == null and !pipeline.builder.busy());
     pipeline.builder.finish();
     try expect(pipeline.lit.get(ordered) == null);

@@ -348,32 +348,19 @@ fn drawOlderLine(self: *ChatPane) void {
 /// The first kept-aside sets that are left, by their place on the sheet.
 pub const aside_tags = [_][]const u8{ "history.aside-1", "history.aside-2" };
 
-/// What all of them take, over the first.
-pub const aside_total_tag = "history.aside-total";
-
 /// The kept-aside sets, above the checkpoints: a rollback that kept files
 /// instead of deleting them leaves them under `.zigame/aside/<id>/`, and a
-/// set nobody can see is a set nobody restores. **Restore** and **Delete** go
-/// through the same confirmation card everything else does, and each row says
-/// what it takes on the disk: none is deleted by itself. The words typed look for
+/// set nobody can see is a set nobody restores. **Restore** goes through
+/// the same confirmation card everything else does. The words typed look for
 /// them too: one stays after each such rollback, so they can be many. Returns how
 /// many are left. The keys go through the checkpoints only: Enter restores nothing.
 pub fn drawAsideRows(self: *ChatPane, query: []const u8) usize {
     const theme = ds.tokens.current;
     var shown: usize = 0;
-    if (query.len == 0 and self.aside_total.len > 0) theme_dvui.words(@src(), self.aside_total, .{
-        .tag = aside_total_tag,
-        .font = ds.font(theme.font_size_sm),
-        .color_text = .{ .color = theme.text_muted },
-        .padding = ds.paddingXY(theme.space_xs, theme.space_3xs),
-    });
     for (self.aside, 0..) |set, slot| {
         if (!history_cards.asideMatches(set, query)) continue;
         defer shown += 1;
-        // Made like a checkpoint's row: what it is, then what it takes, then its files, each on a
-        // line of its own, and the buttons under them. Beside the words they left them so little of
-        // a chat of the usual width that a set to delete read "1 file that was i…", without a name.
-        var block = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
+        var block = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
             .id_extra = slot,
             .tag = if (shown < aside_tags.len) aside_tags[shown] else null,
             .expand = .horizontal,
@@ -387,43 +374,36 @@ pub fn drawAsideRows(self: *ChatPane, query: []const u8) usize {
             .padding = ds.padding(theme.space_xs),
         });
         defer block.deinit();
-        {
-            var top = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
-            defer top.deinit();
-            ds.icon(@src(), ds.Source.namedIcon("aside-row", ds.icons.archive_restore)).style(.accent).size(.md).gravityY(0.5).draw();
-            var text = dvui.box(@src(), .{ .dir = .vertical, .gap = 0 }, .{ .expand = .horizontal, .gravity_y = 0.5 });
-            defer text.deinit();
-            theme_dvui.words(@src(), set.summary, .{
-                .font = ds.fontMedium(theme.font_size_md),
-                .color_text = .{ .color = theme.text_primary },
-            });
-            // The FILL's ink, never the neutral ladder's: the placeholder grey
-            // on this tonal blue was 1.08:1, nearly invisible (the clean-account
-            // live gate, 49-history-crate.png; `contrast_tests.zig` holds every
-            // text on a highlight to 4.5:1 in both palettes now).
-            // One line, as in a checkpoint's row: only the id at its end is ever cut.
-            var meta_buffer: [120]u8 = undefined;
-            const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s} · {s}", .{ set.size, set.when, set.id }) catch set.id;
-            theme_dvui.oneLine(@src(), meta, .{}, .{
-                .font = ds.font(theme.font_size_sm),
-                .color_text = .{ .color = theme.accentOnSoft() },
-                .expand = .horizontal,
-            });
-            // File paths, one line: the card that asks before a deletion lists them.
-            theme_dvui.oneLine(@src(), set.files, .{}, .{
-                .font = ds.fontMono(theme.font_size_sm),
-                .color_text = .{ .color = theme.accentOnSoft() },
-                .expand = .horizontal,
-            });
-        }
-        var actions = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
-        defer actions.deinit();
-        if (ds.button(@src(), "Restore").variant(.outlined).size(.sm).draw()) {
+        // **Restore first, packed from the right** (`gravityX(1)`), on the
+        // row's centre line beside a two-line text block (found by the
+        // Phase 16 gate, the first to lint a kept-aside row). dvui gives an
+        // overflowing row's LAST child what is left, and an ellipsized
+        // label still asks for its whole text: drawn last, Restore was the
+        // one squeezed (46.29 px wanted, 28 given at 1.75 once the meta line
+        // went to 12 px). Packed first it always has its width, and the
+        // text block, last, is the one that ellipsizes.
+        if (ds.button(@src(), "Restore").variant(.outlined).size(.sm).gravityX(1.0).gravityY(0.5).draw()) {
             self.queue(.{ .history_restore_aside = .from(set.id) });
         }
-        if (ds.button(@src(), "Delete").variant(.outlined).size(.sm).draw()) {
-            self.queue(.{ .history_delete_aside = .from(set.id) });
-        }
+        ds.icon(@src(), ds.Source.namedIcon("aside-row", ds.icons.archive_restore)).style(.accent).size(.md).gravityY(0.5).draw();
+        var text = dvui.box(@src(), .{ .dir = .vertical, .gap = 0 }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+        dvui.labelNoFmt(@src(), set.summary, .{ .ellipsize = true }, .{
+            .font = ds.fontMedium(theme.font_size_md),
+            .color_text = .{ .color = theme.text_primary },
+            .expand = .horizontal,
+        });
+        var meta_buffer: [220]u8 = undefined;
+        const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s} · {s}", .{ set.id, set.when, set.files }) catch set.id;
+        // The FILL's ink, never the neutral ladder's: the placeholder grey
+        // on this tonal blue was 1.08:1, nearly invisible (the clean-account
+        // live gate, 49-history-crate.png; `contrast_tests.zig` holds every
+        // text on a highlight to 4.5:1 in both palettes now).
+        dvui.labelNoFmt(@src(), meta, .{ .ellipsize = true }, .{
+            .font = ds.fontMono(theme.font_size_sm),
+            .color_text = .{ .color = theme.accentOnSoft() },
+            .expand = .horizontal,
+        });
+        text.deinit();
     }
     return shown;
 }

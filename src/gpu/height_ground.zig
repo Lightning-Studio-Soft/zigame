@@ -172,8 +172,7 @@ pub const GroundPipelines = struct {
     /// plain surface, for a draw without and one past `max_pipelines`.
     pub fn pipelineFor(self: *const GroundPipelines, owner: *const forward.ForwardPipeline, draw: forward.DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
         if (draw.ground == null) return null;
-        const variant = variantOf(owner, draw, hdr);
-        return self.find(variant) orelse self.find(variant.underOtherSun());
+        return self.find(variantOf(owner, draw, hdr));
     }
 
     fn variantOf(owner: *const forward.ForwardPipeline, draw: forward.DrawCommand, hdr: bool) forward.LitVariant {
@@ -189,7 +188,6 @@ pub const GroundPipelines = struct {
 
     fn ensurePipeline(self: *GroundPipelines, owner: *const forward.ForwardPipeline, variant: forward.LitVariant) void {
         if (self.built == max_pipelines or self.find(variant) != null or variant.skinned) return;
-        if (owner.makesDo() and self.find(variant.underOtherSun()) != null) return;
         const made = &self.made.?;
         if (made.module == null) made.module = forward.createShaderModule(owner.device, "height_ground_shader", module_src);
         self.keys[self.built] = variant;
