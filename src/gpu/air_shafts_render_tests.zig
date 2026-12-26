@@ -1,0 +1,386 @@
+//! **Thin shafts of light in the air** (docs/RENDERING.md → "Air that light
+//! shines through"), measured: a room of boards with narrow gaps between them, a
+//! low sun outside. Everything in it is black, so that all the light in a picture
+//! is the air's. What a picture should show is known: the same picture with every
+//! cell asking the sun's map at 256 points (`Air.map_points`).
+const std = @import("std");
+const headless = @import("headless.zig");
+const world_renderer = @import("world_renderer.zig");
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const components = @import("../components/mod.zig");
+const Transform = @import("../math/transform.zig").Transform;
+const math = @import("../math/vec.zig");
+const numbers = @import("../environment/air.zig");
+const air_blocks = @import("air_blocks.zig");
+
+const allocator = std.testing.allocator;
+const width: u32 = 640;
+const height: u32 = 360;
+/// Pixels along the squares two pictures are compared by.
+const square = 16;
+/// Points of a cell that say what is right.
+const many = 256;
+const qualities = [_]numbers.Quality{ .low, .medium, .high };
+
+/// How far one picture is from another, in steps of 255, over squares of 16x16
+/// pixels: a smear is as large as a cell or two, and a pixel's own noise is none.
+const Apart = struct {
+    worst: f64 = 0,
+    mean: f64 = 0,
+    /// The mean with its sign: below 0 the first picture is the darker one.
+    lighter: f64 = 0,
+
+    fn of(one: []const u8, other: []const u8) Apart {
+        var out = Apart{};
+        const across = width / square;
+        const down = height / square;
+        for (0..down) |row| for (0..across) |column| {
+            const off = brightness(one, column, row) - brightness(other, column, row);
+            out.worst = @max(out.worst, @abs(off));
+            out.mean += @abs(off) / (across * down);
+            out.lighter += off / (across * down);
+        };
+        return out;
+    }
+
+    fn brightness(pixels: []const u8, column: usize, row: usize) f64 {
+        var sum: u64 = 0;
+        for (row * square..(row + 1) * square) |y| for (column * square..(column + 1) * square) |x| {
+            for (pixels[(y * width + x) * 4 ..][0..3]) |channel| sum += channel;
+        };
+        return @as(f64, @floatFromInt(sum)) / (square * square * 3);
+    }
+
+    fn print(self: Apart, what: []const u8, quality: numbers.Quality) void {
+        std.debug.print("{s}, {s}: at worst {d:.2} of 255 apart, {d:.3} on average, {d:.3} lighter\n", .{ what, @tagName(quality), self.worst, self.mean, self.lighter });
+    }
+};
+
+/// A black world in lit fog under a sun, and a window that looks at it.
+const Place = struct {
+    device: *headless.HeadlessDevice,
+    renderer: world_renderer.WorldRenderer,
+    world: World,
+    target: world_renderer.ColorTarget,
+    view: world_renderer.EntityCamera,
+    sun: Entity,
+    quality: numbers.Quality = .high,
+    time: f32 = 0,
+
+    fn init(eye: [3]f32, toward: [3]f32, strength: f32) !Place {
+        const device = headless.sharedDevice() catch |err| {
+            std.debug.print("no GPU ({s}); skipping a test of thin shafts\n", .{@errorName(err)});
+            return error.SkipZigTest;
+        };
+        var world = World.init(allocator);
+        errdefer world.deinit();
+        const sky = try world.createNamedEntity("Sky");
+        try world.setComponent(sky, components.Environment, .{
+            .sky = .color,
+            .sky_color = .{ 0, 0, 0, 1 },
+            .ambient_intensity = 0,
+            .reflection_intensity = 0,
+            .air = true,
+            .air_density = 0.04,
+        });
+        const sun = try world.createNamedEntity("Sun");
+        try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = strength, .shadow_cascades = 3, .shadow_distance = 40 });
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        errdefer renderer.deinit();
+        var view = world_renderer.EntityCamera.lookingAt(math.vec3(eye[0], eye[1], eye[2]), math.vec3(toward[0], toward[1], toward[2]));
+        view.fov_y = math.toRadians(65.0);
+        view.near = 0.05;
+        view.far = 400;
+        var place = Place{
+            .device = device,
+            .renderer = renderer,
+            .world = world,
+            .target = try .create(device.device, width, height),
+            .view = view,
+            .sun = sun,
+        };
+        _ = try place.box(.{ 2.5, -0.25, 3 }, .{ 60, 0.5, 60 });
+        return place;
+    }
+
+    /// A room 5 m by 6, two sides of it boards 21 cm wide with gaps of 3 cm.
+    fn barn() !Place {
+        var place = try init(.{ 4.2, 1.6, 5.4 }, .{ 1.2, 1, 0.6 }, 40);
+        errdefer place.deinit();
+        try place.shine(100, 35);
+        for (0..25) |index| _ = try place.box(.{ -0.02, 1.6, 0.05 + 0.24 * @as(f32, @floatFromInt(index)) }, .{ 0.03, 3.2, 0.21 });
+        for (0..21) |index| _ = try place.box(.{ 0.1 + 0.24 * @as(f32, @floatFromInt(index)), 1.6, -0.02 }, .{ 0.21, 3.2, 0.03 });
+        _ = try place.box(.{ 5.1, 1.6, 3 }, .{ 0.2, 3.2, 6.2 });
+        _ = try place.box(.{ 2.5, 1.6, 6.1 }, .{ 5.2, 3.2, 0.2 });
+        _ = try place.box(.{ 2.5, 3.3, 3 }, .{ 5.4, 0.2, 6.4 });
+        return place;
+    }
+
+    fn deinit(self: *Place) void {
+        self.target.deinit();
+        self.renderer.deinit();
+        self.world.deinit();
+    }
+
+    fn box(self: *Place, at: [3]f32, size: [3]f32) !Entity {
+        const entity = try self.world.createNamedEntity("Board");
+        var renderer = components.MeshRenderer{};
+        renderer.setMesh("cube");
+        renderer.setMaterial("#000000");
+        try self.world.setComponent(entity, Transform, Transform.ident.translate(math.vec3(at[0], at[1], at[2])).withScaleVec(math.vec3(size[0], size[1], size[2])));
+        try self.world.setComponent(entity, components.MeshRenderer, renderer);
+        return entity;
+    }
+
+    fn move(self: *Place, entity: Entity, way: [3]f32) void {
+        self.world.getComponentMut(entity, Transform).?.position += math.vec3(way[0], way[1], way[2]);
+    }
+
+    /// The sun `height_degrees` over the ground; at 0 around it stands behind
+    /// the camera's +Z, at 90 over -X.
+    fn shine(self: *Place, around: f32, height_degrees: f32) !void {
+        const down = math.quatFromAxisAngle(math.vec3(1, 0, 0), math.toRadians(-height_degrees));
+        const turned = math.quatFromAxisAngle(math.vec3(0, 1, 0), math.toRadians(-around));
+        var placed = Transform.ident;
+        placed.rotation = math.qmul(down, turned);
+        try self.world.setComponent(self.sun, Transform, placed);
+    }
+
+    /// One more frame of the window.
+    fn frame(self: *Place) !void {
+        try self.renderer.renderWithSettings(&self.world, self.view.camera(), &self.target, self.time, .{ .air_quality = self.quality });
+        self.time += 1.0 / 60.0;
+    }
+
+    /// What the window shows. Caller frees.
+    fn shown(self: *Place) ![]u8 {
+        return headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, &self.target);
+    }
+
+    /// A picture by itself, with every cell asking the sun's map at `points`
+    /// points, one by one; 0: as it is drawn. Caller frees.
+    fn picture(self: *Place, points: u32) ![]u8 {
+        if (self.renderer.air == null) try self.frame();
+        const air = &self.renderer.air.?.air;
+        air.map_points = points;
+        defer air.map_points = 0;
+        return headless.renderToPixelsWithSettings(allocator, &self.renderer, self.device.instance, &self.world, self.view.camera(), width, height, self.time, null, .{ .air_quality = self.quality });
+    }
+
+    /// How far the window is from what is right at this moment.
+    fn off(self: *Place) !Apart {
+        const now = try self.shown();
+        defer allocator.free(now);
+        const right = try self.picture(many);
+        defer allocator.free(right);
+        return .of(now, right);
+    }
+};
+
+test "thin shafts are what many points of every cell say, in a picture and in a window at rest" {
+    // Of 16x16 pixels, in steps of 255: the most a square is off, and all of them on average.
+    const most = [_][2]f64{ .{ 14, 1 }, .{ 12, 0.65 }, .{ 6, 0.4 } };
+    var place = try Place.barn();
+    defer place.deinit();
+    for (qualities, most) |quality, limits| {
+        place.quality = quality;
+        const right = try place.picture(many);
+        defer allocator.free(right);
+        const picture = try place.picture(0);
+        defer allocator.free(picture);
+        for (0..30) |_| try place.frame();
+        const window = try place.shown();
+        defer allocator.free(window);
+        const still = Apart.of(picture, right);
+        const rest = Apart.of(window, right);
+        still.print("a picture", quality);
+        rest.print("a window at rest", quality);
+        for ([_]Apart{ still, rest }) |apart| {
+            try std.testing.expect(apart.worst < limits[0] and apart.mean < limits[1]);
+            // Nor is it darker than it should be.
+            try std.testing.expect(@abs(apart.lighter) < 0.5);
+        }
+    }
+}
+
+test "a shaft wider than a cell keeps its edge" {
+    // Along the wall of a hall: the light of an opening a metre wide crosses the picture.
+    var place = try Place.init(.{ 2.5, 1.6, 6.5 }, .{ 2.5, 1.6, 0 }, 40);
+    defer place.deinit();
+    try place.shine(100, 35);
+    _ = try place.box(.{ -0.05, 1.6, -4.5 }, .{ 0.1, 3.2, 13 });
+    _ = try place.box(.{ -0.05, 1.6, 9.5 }, .{ 0.1, 3.2, 13 });
+    _ = try place.box(.{ 6, 3.3, 3 }, .{ 12.2, 0.2, 20 });
+    _ = try place.box(.{ 6, 1.6, -6 }, .{ 12, 3.2, 0.2 });
+    _ = try place.box(.{ 12, 1.6, 3 }, .{ 0.2, 3.2, 20 });
+    for (qualities) |quality| {
+        place.quality = quality;
+        const right = try place.picture(many);
+        defer allocator.free(right);
+        for (0..30) |_| try place.frame();
+        const window = try place.shown();
+        defer allocator.free(window);
+        const apart = Apart.of(window, right);
+        apart.print("a wide shaft", quality);
+        const edge = steepest(window);
+        const right_edge = steepest(right);
+        std.debug.print("  its edge: {d:.1} of 255 over eight pixels, {d:.1} is right\n", .{ edge, right_edge });
+        try std.testing.expect(right_edge > 8);
+        try std.testing.expect(edge > right_edge * 0.85);
+        try std.testing.expect(apart.worst < 8 and apart.mean < 0.4);
+    }
+}
+
+/// The most that brightness changes from a square of 4x4 pixels to the second
+/// one below it, in the middle of the picture: nothing solid ends there.
+fn steepest(pixels: []const u8) f64 {
+    const step = 4;
+    const from = 240 / step;
+    var squares: [height / step][160 / step]f64 = @splat(@splat(0));
+    for (&squares, 0..) |*row, down| for (row, from..) |*value, across| {
+        for (0..step * step) |index| {
+            const at = ((down * step + index / step) * width + across * step + index % step) * 4;
+            for (pixels[at..][0..3]) |part| value.* += @as(f64, @floatFromInt(part)) / (3 * step * step);
+        }
+    };
+    var most: f64 = 0;
+    for (squares[2..], squares[0 .. squares.len - 2]) |*below, *above| {
+        for (below, above) |one, other| most = @max(most, @abs(one - other));
+    }
+    return most;
+}
+
+test "a thin post in full sun keeps its dark shaft" {
+    var place = try Place.init(.{ 0, 1.7, 5 }, .{ 0, 2.4, -4 }, 3);
+    defer place.deinit();
+    try place.shine(160, 18);
+    const post = try place.box(.{ 0.3, 2, -4 }, .{ 0.05, 4, 0.05 });
+    for (qualities) |quality| {
+        place.quality = quality;
+        const seen = try dark(&place, post, 0);
+        const right = try dark(&place, post, many);
+        std.debug.print("a thin post, {s}: its shaft takes {d:.3} of 255 from the picture, {d:.3} is right\n", .{ @tagName(quality), seen, right });
+        try std.testing.expect(right > 0.02);
+        try std.testing.expectApproxEqRel(right, seen, 0.25);
+    }
+}
+
+/// How much darker the picture is with `post` and its shaft than with the post
+/// far away.
+fn dark(place: *Place, post: Entity, points: u32) !f64 {
+    const with = try place.picture(points);
+    defer allocator.free(with);
+    place.move(post, .{ 0, 0, 200 });
+    defer place.move(post, .{ 0, 0, -200 });
+    const without = try place.picture(points);
+    defer allocator.free(without);
+    return Apart.of(without, with).lighter;
+}
+
+/// What moves in a film.
+const Motion = enum { walk, shaft };
+
+/// Draw 40 frames of `motion` and hold every eighth one of the window against
+/// what is right at that moment: the worst of them.
+fn film(motion: Motion, quality: numbers.Quality) !Apart {
+    var place = try Place.barn();
+    defer place.deinit();
+    place.quality = quality;
+    // A board of its own before the wall, with one gap behind it less.
+    const board: ?Entity = if (motion == .shaft) try place.box(.{ -0.3, 1.6, 3 }, .{ 0.02, 3.2, 1.2 }) else null;
+    var worst = Apart{};
+    for (0..40) |index| {
+        try place.frame();
+        if (index % 8 == 7) {
+            const now = try place.off();
+            worst.worst = @max(worst.worst, now.worst);
+            worst.mean = @max(worst.mean, now.mean);
+            if (@abs(now.lighter) > @abs(worst.lighter)) worst.lighter = now.lighter;
+        }
+        switch (motion) {
+            .walk => place.view.pos += math.vec3(0, 0, -0.02),
+            .shaft => place.move(board.?, .{ 0, 0, 0.02 }),
+        }
+    }
+    worst.print(@tagName(motion), quality);
+    return worst;
+}
+
+test "a camera that walks along the wall sees clean shafts" {
+    // On average off, and darker or lighter as a whole.
+    for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 3.7, 2.1 }, .{ 2.1, 1.2 } }) |quality, limits| {
+        const seen = try film(.walk, quality);
+        try std.testing.expect(seen.mean < limits[0] and @abs(seen.lighter) < limits[1]);
+    }
+}
+
+test "shafts narrower than a cell go and come without a smear" {
+    for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 4, 1.5 }, .{ 3, 1.5 } }) |quality, limits| {
+        const seen = try film(.shaft, quality);
+        try std.testing.expect(seen.mean < limits[0] and @abs(seen.lighter) < limits[1]);
+    }
+}
+
+test "blocks made where the map was drawn are those of the whole map" {
+    var parts = try Place.barn();
+    defer parts.deinit();
+    var whole = try Place.barn();
+    defer whole.deinit();
+    for (0..40) |index| {
+        try parts.frame();
+        if (whole.renderer.air) |*state| state.air.blocks.drew(null);
+        try whole.frame();
+        for ([_]*Place{ &parts, &whole }) |place| {
+            place.view.pos += math.vec3(-0.05, 0.01, -0.09);
+            if (index == 20) _ = try place.box(.{ 2, 1, 2 }, .{ 0.1, 1, 0.1 });
+        }
+    }
+    const one = try parts.shown();
+    defer allocator.free(one);
+    const other = try whole.shown();
+    defer allocator.free(other);
+    try std.testing.expectEqualSlices(u8, other, one);
+    const made = parts.renderer.air.?.air.blocks.made_tiles;
+    const all = whole.renderer.air.?.air.blocks.made_tiles;
+    std.debug.print("{d} tiles made in parts, {d} whole\n", .{ made, all });
+    try std.testing.expect(made * 2 < all);
+}
+
+test "without a sun that casts a shadow there are no blocks" {
+    var place = try Place.barn();
+    defer place.deinit();
+    try place.frame();
+    const blocks = &place.renderer.air.?.air.blocks;
+    try std.testing.expect(blocks.across > 0 and blocks.made_tiles > 0);
+    const made = blocks.made_tiles;
+    place.world.getComponentMut(place.sun, components.LightComponent).?.cast_shadows = false;
+    for (0..3) |_| try place.frame();
+    try std.testing.expectEqual(0, blocks.across);
+    try std.testing.expectEqual(made, blocks.made_tiles);
+}
+
+test "how fine a map is cut, and how much the blocks of it hold" {
+    const fine = 90;
+    const coarse = 45;
+    try std.testing.expectEqual(512, air_blocks.acrossOf(4096, fine));
+    try std.testing.expectEqual(512, air_blocks.acrossOf(2048, fine));
+    try std.testing.expectEqual(256, air_blocks.acrossOf(1024, fine));
+    try std.testing.expectEqual(256, air_blocks.acrossOf(4096, coarse));
+    // Too small, no power of two, or too wide for a coarse cell's blocks.
+    for ([_]u32{ 0, 128, 1000 }) |side| try std.testing.expectEqual(0, air_blocks.acrossOf(side, fine));
+    try std.testing.expectEqual(0, air_blocks.acrossOf(8192, coarse));
+    for ([_]struct { u32, u64 }{ .{ 512, 12 }, .{ 256, 4 } }) |held| {
+        const sides = air_blocks.sidesOf(held[0], air_blocks.most_layers);
+        try std.testing.expect(@as(u64, sides[0]) * sides[1] * 4 <= held[1] * 1024 * 1024);
+    }
+}
+
+test "the tiles that a drawn part of the map lies in, also where the map goes round" {
+    const Rect = @TypeOf(air_blocks.touched(undefined, 0, 0));
+    const expect = std.testing.expectEqual;
+    // Texels 60 to 70 lie in the first two tiles of 64, -1 in the one before them.
+    try expect(Rect{ .x0 = 0, .y0 = -1, .x1 = 2, .y1 = 1 }, air_blocks.touched(.{ .x0 = 60, .y0 = -1, .x1 = 70, .y1 = 64 }, 64, 16));
+    // Round the whole map: every tile once.
+    try expect(Rect{ .x0 = 0, .y0 = 3, .x1 = 16, .y1 = 4 }, air_blocks.touched(.{ .x0 = -10, .y0 = 200, .x1 = 1030, .y1 = 210 }, 64, 16));
+}

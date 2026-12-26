@@ -37,7 +37,8 @@ struct AirParams {
     previous_eye: vec4<f32>,
     // .xyz its forward axis, .w its reach.
     previous_forward: vec4<f32>,
-    // .x volumes, .y ambient strength; .zw spare.
+    // .x volumes, .y ambient strength, .z points of the sun's map a cell asks in
+    // place of its blocks (a test's; 0: none), .w blocks along that map (air_sheet.wgsl; 0: none).
     others: vec4<f32>,
 };
 
@@ -314,7 +315,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
             let onward = normalize(light.direction_kind.xyz);
             var lit = 1.0;
             if (light.params.z > 0.5) {
-                lit = sun_reaches(point);
+                lit = sun_here();
             }
             lit = lit * env_cloud_shade(point, -onward);
             if (lit > 0.0) {
@@ -407,6 +408,8 @@ fn cs_light(
     let middle = (vec3<f32>(cell) + 0.5) / cells;
     let samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5);
     let start = air.jitter.xyz + cell_offset(cell);
+    // Of the first slice only its near part (below).
+    sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z));
     for (var i = 0u; i < samples; i = i + 1u) {
         var place = spread_in_cell(start, i);
         if (samples == 2u) {

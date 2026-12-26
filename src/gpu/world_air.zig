@@ -20,6 +20,8 @@ const pipeline_share = @import("pipeline_share.zig");
 const cluster = @import("cluster.zig");
 const shadow = @import("shadow_system.zig");
 const air_mod = @import("air.zig");
+const air_blocks = @import("air_blocks.zig");
+const shadow_keep = @import("shadow_keep.zig");
 const world_downfall = @import("world_downfall.zig");
 const world_renderer = @import("world_renderer.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -192,6 +194,7 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .near = planes.near,
         .sun = sunOf(input.lights),
         .sky_light = .{ mean[0] * sky_scale, mean[1] * sky_scale, mean[2] * sky_scale },
+        .sun_map = if (sunCasts(input.lights)) .{ self.pipeline.sun_shadow_size, self.pipeline.sun_shadow_layers } else .{ 0, 0 },
     }) orelse {
         off(self);
         return null;
@@ -205,6 +208,12 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .air = begun.lookup,
         .sky = if (self.full_sky != null) sky_model.lookup(input.environment, &self.atmosphere_frame.?, begun.sky_row, planes.far) else .{},
     };
+}
+
+/// The sun's map is drawn in this frame, air or none: `drawn` of each of its
+/// layers, or null, all of it.
+pub fn drewSun(self: *WorldRenderer, drawn: ?*const [air_blocks.most_layers]shadow_keep.Region) void {
+    if (self.air) |*state| state.air.blocks.drew(drawn);
 }
 
 /// No air this frame: what it held is given back, and the scene's bind group
@@ -237,6 +246,12 @@ pub fn sunOf(lights: []const GpuLight) numbers.Sun {
         };
     }
     return .{};
+}
+
+/// Whether a sun has a map this frame.
+fn sunCasts(lights: []const GpuLight) bool {
+    for (lights) |light| if (light.dir_w == 0 and shadow.castsShadows(light)) return true;
+    return false;
 }
 
 fn label(text: []const u8) wgpu.WGPUStringView {

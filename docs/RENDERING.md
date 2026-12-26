@@ -3631,6 +3631,21 @@ from the camera's own rays (`Rays` in `environment/air.zig`), never from a point
 with planes at 0.1 and 60,000 m 32 bits place that a tenth off, another tenth at each turn of the
 camera, and the fog would swim.
 
+**Shafts thinner than a cell** (`gpu/air_blocks.zig`, `shaders/air_blocks.wgsl`, `air_sheet.wgsl`,
+`air_sun.wgsl`). A cell is long, and mostly wider than the gap between two boards. A few points of it that
+say lit or dark miss a thin shaft by chance, every cell in its own way, and the picture shows pale smears. So
+a cell asks how much of it the sun reaches. It is cut along its length into eight steps, and each asks blocks
+of the sun's map about half as wide as the cell: a block says which share of its texels lies in front, how
+deep that is, and how deep what is behind lies. Four of them are mixed. Nothing in it is random, so a window,
+a screenshot and a camera that moves see the same shafts.
+
+The `air_blocks` pass makes the blocks after the shadow passes, at five sizes, each twice as wide as the one
+before, and only where the map was drawn again: most often nowhere, and all of it while the sun turns. There
+are 512 along a layer (256 for `low`, whose cells are coarse), and twice as many in the first cascade, where
+the smallest cells are: 10.5 MB with four cascades, 2.6 MB for `low`. They are there only while the scene has
+`air` and a sun with a shadow. A map that can't be cut (less than 256 texels, or more than 16 to a block) is
+asked at each step's middle.
+
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
