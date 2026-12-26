@@ -27,7 +27,9 @@ pub const Page = struct {
     names: [capacity]Name = @splat(@splat(0)),
     gains: [capacity][64]u8 = @splat(@splat(0)),
     count: usize = 0,
+    /// The buses as they were read: Apply writes what is not so any more.
     original: [capacity]Name = @splat(@splat(0)),
+    original_gains: [capacity][64]u8 = @splat(@splat(0)),
     original_count: usize = 0,
     problem: []const u8 = "",
     scroll_to_end: u8 = 0,
@@ -53,6 +55,7 @@ pub const Page = struct {
             if (!model.isBuiltin(entry.key_ptr.*)) self.append(entry.key_ptr.*, entry.value_ptr.*);
         }
         self.original = self.names;
+        self.original_gains = self.gains;
         self.original_count = self.count;
     }
 
@@ -100,8 +103,18 @@ pub const Page = struct {
         self.gains[self.count] = @splat(0);
     }
 
+    /// The gain a bus was read with; null for a bus the page did not have then.
+    fn originalGain(self: *const Page, bus_name: []const u8) ?f32 {
+        for (0..self.original_count) |index| {
+            if (!std.mem.eql(u8, bus_name, std.mem.sliceTo(&self.original[index], 0))) continue;
+            return std.fmt.parseFloat(f32, std.mem.sliceTo(&self.original_gains[index], 0)) catch null;
+        }
+        return null;
+    }
+
+    /// Save what was changed. True when there was something and the file has it.
     fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
-        self.save(session, allocator) catch |err| {
+        const something = self.save(session, allocator) catch |err| {
             self.problem = switch (err) {
                 error.InvalidAudioSettings, error.InvalidCharacter, error.InvalidField => "Use unique bus names and gains of zero or more.",
                 error.PlayInProgress => "Stop the preview before applying.",
@@ -111,10 +124,10 @@ pub const Page = struct {
             return false;
         };
         self.show(session, allocator);
-        return true;
+        return something;
     }
 
-    fn save(self: *Page, session: *Session, allocator: std.mem.Allocator) !void {
+    fn save(self: *Page, session: *Session, allocator: std.mem.Allocator) !bool {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const scratch = arena.allocator();
@@ -132,12 +145,17 @@ pub const Page = struct {
             if (!self.contains(old_name)) try values.put(scratch, old_name, .null);
         }
         var entries = settings.buses.map.iterator();
-        while (entries.next()) |entry| try values.put(scratch, entry.key_ptr.*, .{ .float = entry.value_ptr.* });
+        while (entries.next()) |entry| {
+            const was = self.originalGain(entry.key_ptr.*);
+            if (was == null or was.? != entry.value_ptr.*) try values.put(scratch, entry.key_ptr.*, .{ .number_string = try std.fmt.allocPrint(scratch, "{d}", .{entry.value_ptr.*}) });
+        }
+        if (values.count() == 0) return false;
         var patch: std.json.ObjectMap = .empty;
         try patch.put(scratch, "buses", .{ .object = values });
         var writer: std.Io.Writer.Allocating = .init(scratch);
         try std.json.Stringify.value(std.json.Value{ .object = patch }, .{}, &writer.writer);
         try session.ops().setAudioSettings(writer.written());
+        return true;
     }
 
     pub const Outcome = union(enum) {

@@ -13,6 +13,7 @@ const Stringify = std.json.Stringify;
 const audio_buses = @import("../audio/buses.zig");
 const action_map = @import("../runtime/action_map.zig");
 const haptics = @import("../runtime/haptics.zig");
+const letters = @import("../ui/letters.zig");
 const ui_theme = @import("../ui/theme.zig");
 const ui_strings = @import("../ui/strings.zig");
 const environment_ops = @import("../ops/environment_ops.zig");
@@ -1372,8 +1373,8 @@ pub const StubOps = struct {
                 for (self.entities.keys(), self.entities.values()) |entity, *record| {
                     const hit = switch (filter.kind) {
                         .all => return error.InvalidField,
-                        .name => entity_filter.containsIgnoreCase(record.name, filter.needle),
-                        .tag => entity_filter.containsIgnoreCase(recordTag(arena.allocator(), record) orelse continue, filter.needle),
+                        .name => letters.contains(record.name, filter.needle),
+                        .tag => letters.contains(recordTag(arena.allocator(), record) orelse continue, filter.needle),
                         .id => filter.id != null and filter.id.? == entity,
                         .layer, .component => return error.NotSupported,
                     };

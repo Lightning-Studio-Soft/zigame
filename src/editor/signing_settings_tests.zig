@@ -156,6 +156,7 @@ test "Settings > Code signing drafts this computer's setup, explains a broken ru
         try expect(std.mem.indexOf(u8, with_pfx, second_thumbprint) == null);
 
         // macOS joins; Off takes Windows out whole.
+        try harness.wheelIntoView(&fixture, "signing.viewport", page_mod.identity_tag, 0);
         try fixture.type_(page_mod.identity_tag, "Developer ID Application: Jane Doe (TEAM123456)");
         try fixture.click(page_mod.method_tags[@backingInt(page_mod.WindowsMethod.off)]);
         try fixture.click(page_mod.apply_tag);

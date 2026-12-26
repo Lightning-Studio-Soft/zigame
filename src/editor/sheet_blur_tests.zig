@@ -66,6 +66,10 @@ pub const Editor = struct {
     /// The same with no scene open yet.
     pub fn createEmpty(template: []const u8, width: f32, height: f32, scale: f32) !*Editor {
         const self = try allocator.create(Editor);
+        errdefer allocator.destroy(self);
+        // The window first: without one the test is skipped, with nothing begun.
+        self.harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
+        errdefer self.harness.deinit();
         self.tmp = std.testing.tmpDir(.{});
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try self.tmp.dir.realPath(io, &buffer);
@@ -73,7 +77,7 @@ pub const Editor = struct {
         var project = try ops_mod.Project.createWithOptions(allocator, self.root, template, "Sky Jumper", .{ .git = false });
         project.deinit();
         self.session = try ops_mod.Session.open(allocator, blocking_io.io(), self.root);
-        self.harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
+        errdefer self.session.deinit();
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
         self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);

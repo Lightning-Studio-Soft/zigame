@@ -49,7 +49,6 @@
 110362436145	crowd.gate25c_tests
 108898830357	gpu.first_use_render_tests
 105891104905	editor.gate7_tests
-104050988448	editor.upgrade_card_tests
 103264254070	gpu.sky_render_tests
 102217538156	ops.climb_voxel_gate_tests
 102195329072	editor.settings_buses_tests
@@ -127,6 +126,7 @@
 46342765448	gpu.small_particles_render_tests
 46248193409	net.rollback_bandwidth_tests
 46235250851	nav.doorways_tests
+46040689498	editor.upgrade_card_tests
 45972779539	physics.ragdoll_crowd_tests
 45958062307	knowhow.asked_tests
 45510910545	net.screen_match_ways_tests

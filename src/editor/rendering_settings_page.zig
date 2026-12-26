@@ -53,7 +53,8 @@ pub const Page = struct {
     has_defaults: bool = false,
     /// The saved values the draft starts from, so the effects this page has
     /// no row for (SSAO, depth of field, …, set through the CLI or the agent)
-    /// survive an Apply instead of falling back to their defaults.
+    /// survive an Apply instead of falling back to their defaults. What has a
+    /// row is at its default here.
     base: model.PostProcess = .{},
     enabled: bool = false,
     tonemap: model.Tonemap = .aces,
@@ -88,7 +89,15 @@ pub const Page = struct {
         self.problem = "";
         self.has_defaults = effects != null;
         const post = effects orelse model.PostProcess{};
+        const plain = model.PostProcess{};
         self.base = post;
+        self.base.enabled = plain.enabled;
+        self.base.tonemap = plain.tonemap;
+        self.base.fxaa = plain.fxaa;
+        inline for (numbers) |spec| {
+            const field_name = if (spec.channel == null) spec.field else "color_tint";
+            @field(self.base, field_name) = @field(plain, field_name);
+        }
         self.enabled = self.has_defaults and post.enabled;
         self.tonemap = post.tonemap;
         self.fxaa = post.fxaa;
@@ -277,11 +286,11 @@ pub const Page = struct {
                 {
                     var line = card.row(@src(), .tone_mapping, .{ .control = .wide });
                     defer line.end();
-                    inline for (.{ model.Tonemap.aces, model.Tonemap.reinhard, model.Tonemap.none }, .{ "ACES", "Reinhard", "None" }) |mode, title| {
-                        if (ds.button(@src(), title).idExtra(@backingInt(mode)).tag("rendering.tonemap." ++ @tagName(mode)).size(.sm).variant(if (self.tonemap == mode) .filled else .outlined).draw()) {
-                            self.tonemap = mode;
-                            self.has_defaults = true;
-                        }
+                    const modes = [_]model.Tonemap{ .aces, .reinhard, .none };
+                    const tags = [_][]const u8{ "rendering.tonemap.aces", "rendering.tonemap.reinhard", "rendering.tonemap.none" };
+                    if (line.choose(&.{ "ACES", "Reinhard", "None" }, &tags, std.mem.findScalar(model.Tonemap, &modes, self.tonemap))) |index| {
+                        self.tonemap = modes[index];
+                        self.has_defaults = true;
                     }
                 }
                 self.number(&card, .exposure, 0);

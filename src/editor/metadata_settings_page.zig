@@ -4,6 +4,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const rows = @import("settings_rows.zig");
+const settings_patch = @import("settings_patch.zig");
 const model = @import("../project/metadata_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
 const Kept = @import("kept_settings_group.zig").Group;
@@ -18,9 +19,17 @@ pub const Page = struct {
     version: [model.max_version_bytes + 1]u8 = @splat(0),
     author: [model.max_author_bytes + 1]u8 = @splat(0),
     icon: [model.max_icon_bytes + 1]u8 = @splat(0),
+    /// The same as they were read: Apply writes what is not so any more.
+    was: Was = .{},
     problem: []const u8 = "",
     read_ok: bool = false,
     scroll: dvui.ScrollInfo = .{},
+
+    const Was = struct {
+        version: [model.max_version_bytes + 1]u8 = @splat(0),
+        author: [model.max_author_bytes + 1]u8 = @splat(0),
+        icon: [model.max_icon_bytes + 1]u8 = @splat(0),
+    };
 
     pub fn show(self: *Page, session: *Session, allocator: std.mem.Allocator) void {
         self.read_ok = false;
@@ -35,6 +44,7 @@ pub const Page = struct {
         };
         defer parsed.deinit();
         self.read(parsed.value);
+        settings_patch.keep(&self.was, self);
         self.read_ok = true;
     }
 
@@ -46,13 +56,19 @@ pub const Page = struct {
         self.scroll = .{};
     }
 
+    /// The details a draft (the page, or the page as it was read) has.
+    fn valueOf(draft: anytype) model.Settings {
+        return .{
+            .version = std.mem.sliceTo(&draft.version, 0),
+            .author = std.mem.sliceTo(&draft.author, 0),
+            .icon = std.mem.sliceTo(&draft.icon, 0),
+        };
+    }
+
+    /// Save what was changed. True when there was something and the file has it.
     fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
         self.problem = "";
-        const value: model.Settings = .{
-            .version = std.mem.sliceTo(&self.version, 0),
-            .author = std.mem.sliceTo(&self.author, 0),
-            .icon = std.mem.sliceTo(&self.icon, 0),
-        };
+        const value = valueOf(self);
         if (!model.validVersion(value.version)) {
             self.problem = "Version: use dotted numbers, for example 1.2.0.";
             return false;
@@ -65,16 +81,21 @@ pub const Page = struct {
             self.problem = "Author: use up to 255 bytes of plain text.";
             return false;
         };
-        const json = value.json(allocator) catch {
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        defer arena_state.deinit();
+        const patch = settings_patch.changed(arena_state.allocator(), value, valueOf(&self.was)) catch {
             self.problem = "Project details could not be prepared.";
             return false;
         };
-        defer allocator.free(json);
-        session.ops().setMetadataSettings(json) catch |err| {
+        if (patch) |json| session.ops().setMetadataSettings(json) catch |err| {
             self.problem = if (err == error.InvalidField) "Icon: use a readable square PNG (16 to 4096 px)." else "Project details could not be saved.";
             return false;
         };
-        return true;
+        // The file may have moved on since the page was read.
+        const scroll = self.scroll;
+        self.show(session, allocator);
+        self.scroll = scroll;
+        return patch != null;
     }
 
     pub fn draw(self: *Page, kept: *Kept, session: *Session, allocator: std.mem.Allocator, height: f32) Outcome {

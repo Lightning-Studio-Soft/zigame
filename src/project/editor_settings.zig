@@ -74,7 +74,7 @@ pub const snap_fields = [_][]const u8{ "grid", "angle_degrees", "scale_step" };
 /// printing it, so a step of 0.1 reached the file and the agent as
 /// 0.10000000149011612 — the same number, and not one a person wrote; `{d}` on
 /// the f32 itself is the shortest spelling that reads back as that f32.
-fn writeNumber(json: *std.json.Stringify, value: f32) std.json.Stringify.Error!void {
+pub fn writeNumber(json: *std.json.Stringify, value: f32) std.json.Stringify.Error!void {
     try json.print("{d}", .{value});
 }
 

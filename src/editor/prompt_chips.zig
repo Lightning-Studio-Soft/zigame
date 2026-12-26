@@ -72,8 +72,9 @@ pub fn draw(list: *const prompts.Prompts) Pressed {
             if (chip(index, list.get(index))) pressed = .{ .prompt = index };
         }
     }
-    // No chip: it opens a sheet and puts nothing in the box.
-    if (ds.button(@src(), "See what zigame can do").icon("compass", ds.icons.compass).iconFirst().tag(features_tag).variant(.ghost).size(.sm).draw()) pressed = .features;
+    // No chip: it opens a sheet and puts nothing in the box. Its picture begins
+    // where the lines above it begin.
+    if (layout.lineButton(@src(), "See what zigame can do").icon("compass", ds.icons.compass).iconFirst().tag(features_tag).draw()) pressed = .features;
     return pressed;
 }
 

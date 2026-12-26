@@ -14,12 +14,14 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
 # The fake graph: it writes its arguments down and answers from $scratch/answer.json (with
-# --json) or $scratch/answer.txt, exiting $scratch/code.
+# --json; $scratch/answer-<N>.json when that is there and N shards are asked for) or
+# $scratch/answer.txt, exiting $scratch/code.
 cat > "$scratch/graph" << 'EOF'
 #!/usr/bin/env bash
 here="$(dirname "$0")"
 printf '%s\n' "$*" >> "$here/args"
-if [ "$2" = --json ]; then cat "$here/answer.json"; else cat "$here/answer.txt"; fi
+shards="$(grep -oE -- '--shards [0-9]+' <<< "$*" | tail -n 1)"
+if [ "$2" = --json ]; then cat "$here/answer-${shards#--shards }.json" 2> /dev/null || cat "$here/answer.json"; else cat "$here/answer.txt"; fi
 exit "$(cat "$here/code")"
 EOF
 chmod +x "$scratch/graph"
@@ -72,6 +74,18 @@ run "" macos all --shards 2 --weights w.tsv
 check "all asks for every test file, in --shards shards by the weights" "$(grep -qxF -- "plan --json --shards 2 --weights w.tsv" "$scratch/args" && [ "$code" = 0 ]; echo $?)"
 check "each shard is an entry, and its words are -Dtest-filter flags" "$(line macos=true && line 'macos_matrix={"include":[{"name":"1/2","tests":3,"filters":"-Dtest-filter=a_tests -Dtest-filter=net.wire_tests.test"},{"name":"2/2","tests":2,"filters":"-Dtest-filter=b_tests"}]}'; echo $?)"
 check "the plan's own words go to the log, named by the runner" "$(grep -qF "macos: plan: the fake graph's words" "$scratch/stderr"; echo $?)"
+
+# As many files as Windows can't be given on one command line (32,767 characters with zig's own).
+words() { jq -nc --argjson files "$1" '[range($files) | "a_test_file_of_\(1000 + .)_tests"]'; }
+shards() { jq -nc --argjson words "$1" --argjson shards "$2" '{everything: true, shards: [range($shards) | {tests: 1, files: 1, filters: $words}]}'; }
+answer 0 "$(shards "$(words 760)" 2)"
+shards "$(words 507)" 3 > "$scratch/answer-3.json"
+run "" windows all --shards 2 --weights w.tsv
+check "words too long for a command line get another shard, not a failure" "$([ "$code" = 0 ] && [ "$(sed -n 's/^windows_matrix=//p' <<< "$out" | jq -r '.include | map(.name) | join(" ")')" = "1/3 2/3 3/3" ]; echo $?)"
+check "and the log says why" "$(grep -qF "characters of a command line, so there are 3 shards" "$scratch/stderr"; echo $?)"
+rm "$scratch/answer-3.json"
+run "" windows all --shards 2 --weights w.tsv
+check "words that never fit end with an error, not in a loop" "$(! [ "$code" = 0 ] && grep -qF "::error::windows" "$scratch/stderr"; echo $?)"
 
 # The tests near a change: one job's words, nearest first, from both tiers.
 near=(--tier all --shards 1 --procs 4 --budget 120 --weights w.tsv)

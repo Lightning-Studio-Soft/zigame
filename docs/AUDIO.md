@@ -365,7 +365,10 @@ One component, usually on the scene's `Game` entity:
 
 It fades in when the scene plays. Change `track` while it is playing and the two
 **crossfade** — the old one is still audible while the new one comes up. Set
-`playing` to `false` and it fades out instead of stopping mid-bar.
+`playing` to `false` and it fades out instead of stopping mid-bar. With `looping` off it is heard
+once and stays over until `playing` has been off and is on again, or `track` changes. (In a game
+begun with zigame 1.0 it repeats all the same, until its `sounds_end_once` behaviour is on:
+docs/PROJECT_FORMAT.md → "Behaviour".)
 
 Music is **not a sound in the world**: it plays flat into its bus, at its volume, wherever the
 listener stands — never spatialised. (Until 2026-10-13 a track kept miniaudio's default and
@@ -437,8 +440,10 @@ the last 16 ticks did to it:
   kept, and none of them counts as one of the 64 that `zigame.audio.play` may have at once.
 - **What they set**: `set_volume`, `set_pitch`, `set_position`, `set_paused`, `set_bus_volume` and
   `set_bus_paused`. Every tick notes how it found them. A volume that a player chose on a screen of
-  the game is theirs, and stands. `set_paused(handle, false)` leaves a sound that is over as it is;
-  outside a match it begins again if that comes in the frame it ended in.
+  the game is theirs, and stands. `set_paused(handle, false)` leaves a sound that is over as it is,
+  also in a game whose `sounds_end_once` is off.
+- **Music that is over** (`looping` off): a `playing` that a wrong guess turned off, or off and on,
+  does not play it again, and one that was turned off and on in a tick known late does, late.
 
 The mixer is told after the last tick that runs again, so a sound that rightly stopped is not heard
 in between. The sounds of a bus that was paused on a wrong guess go on from where the pause caught
@@ -1077,6 +1082,6 @@ Measured against the two alternatives:
 ## One-shot handle control and bus pausing
 
 - `zigame.audio.play(clip [, opts])` and `zigame.audio.play_at(clip, pos [, opts])` return a `u32` handle (`0` when unavailable or failed). `opts` accepts `volume`, `pitch`, `bus`, and (for spatial sounds) `min_distance`, `max_distance`, and `rolloff`.
-- Live one-shot handles can be controlled with `zigame.audio.stop(handle)`, `set_paused(handle, bool)`, `set_volume(handle, vol)`, `set_pitch(handle, pitch)`, `set_position(handle, pos)`, and queried with `is_playing(handle)`.
+- Live one-shot handles can be controlled with `zigame.audio.stop(handle)`, `set_paused(handle, bool)`, `set_volume(handle, vol)`, `set_pitch(handle, pitch)`, `set_position(handle, pos)`, and queried with `is_playing(handle)`. `set_paused(handle, false)` on a sound that is over does nothing: play it again with `play`.
 - Bus state can be queried and paused via `zigame.audio.get_bus_volume(bus)`, `set_bus_paused(bus, bool)`, and `is_bus_paused(bus)`. Changing a `Music` component's `bus` at runtime reloads the track onto the new bus group.
 - Showing a `pauses_world` screen calls `AudioEngine.setWorldPaused(true)`, pausing world buses (`sfx`, `voice`, custom room buses) while keeping `"ui"` and `"music"` audible.

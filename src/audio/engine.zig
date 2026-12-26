@@ -310,6 +310,12 @@ pub const Track = struct {
     moved: ?u64 = null,
     /// It goes on, and nobody hears it (`kept.zig`).
     quiet: bool = false,
+    /// `Music.playing` was off since the track ended: on again, it is played again.
+    let_go: bool = false,
+    /// The ticks of a rollback match that turned it off then, and that first found
+    /// the track at its end; null before the match.
+    let_go_in: ?u64 = null,
+    ended: ?u64 = null,
 
     pub fn is(self: *const Track, name: []const u8) bool {
         return std.mem.eql(u8, self.name[0..self.name_len], name);
@@ -319,6 +325,11 @@ pub const Track = struct {
         if (self.quiet == quiet) return;
         self.quiet = quiet;
         nodes.setHeard(@ptrCast(self.sound), !quiet);
+    }
+
+    /// `tick` finds it at its end, if it is there.
+    pub fn noteEnd(self: *Track, tick: ?u64) void {
+        if (self.ended == null and ma.ma_sound_at_end(self.sound) != 0) self.ended = tick;
     }
 };
 
@@ -472,6 +483,10 @@ pub const AudioEngine = struct {
     kept: std.ArrayList(kept_mod.Kept) = .empty,
     /// A tick of a rollback match is running: what happens now can be taken back.
     in_tick: bool = false,
+    /// What is over stays over: a track that isn't to repeat, and a sound that is
+    /// told to go on. A game of zigame 1.0 has it off (`sounds_end_once` in
+    /// `project/behaviour.zig`), set as a run begins.
+    ends_once: bool = true,
     /// Per-bus manual pause flags (`setBusPaused`) + global world-pause state.
     bus_paused: [buses_mod.max_buses]bool = @splat(false),
     world_paused: bool = false,
@@ -857,6 +872,16 @@ pub const AudioEngine = struct {
                 track.moved = self.rerun.tick;
                 record.previous = track.*;
                 record.active = null;
+            } else if (self.isOver(track)) {
+                if (if (music.looping) music.playing or music.gain > 0 else music.playing and track.let_go) {
+                    // It begins again, as a sound of its own: a tick that is taken back
+                    // finds the one that is over again.
+                    self.dropTrack(entity, track);
+                    record.active = null;
+                } else if (!music.playing and !track.let_go) {
+                    track.let_go = true;
+                    track.let_go_in = self.rerun.tick;
+                }
             } else if (track.bus != bus) {
                 // Runtime `Music.bus` change: rebuild the active track on the new group.
                 self.dropTrack(entity, track);
@@ -875,11 +900,14 @@ pub const AudioEngine = struct {
         }
 
         if (again) return;
-        if (record.active) |track| {
+        if (record.active) |*track| {
+            track.noteEnd(self.rerun.tick);
             ma.ma_sound_set_volume(track.sound, music.activeVolume() * track.gain);
             ma.ma_sound_set_looping(track.sound, @intFromBool(music.looping));
             if (music.gain <= 0 and !music.playing) {
                 _ = ma.ma_sound_stop(track.sound);
+            } else if (self.isOver(track)) {
+                // The mixer would begin it from the top.
             } else if (ma.ma_sound_is_playing(track.sound) == 0) {
                 if (ma.ma_sound_start(track.sound) != ma.MA_SUCCESS)
                     log.warn("could not start music \"{s}\"", .{track.name[0..track.name_len]});
@@ -1523,6 +1551,13 @@ pub const AudioEngine = struct {
         return true;
     }
 
+    /// Whether a track has been played to its end, and stays there. A tick that runs
+    /// again asks whether it had been by then.
+    fn isOver(self: *const AudioEngine, track: *const Track) bool {
+        if (!self.ends_once or ma.ma_sound_at_end(track.sound) == 0) return false;
+        return !self.rerun.again or (track.ended orelse return false) <= self.rerun.tick.?;
+    }
+
     /// Pause or resume a live one-shot sound by handle.
     pub fn setSoundPaused(self: *AudioEngine, handle: u32, paused: bool) bool {
         const index = self.findOneShot(handle) orelse return false;
@@ -1536,8 +1571,9 @@ pub const AudioEngine = struct {
         } else {
             if (item.paused) item.paused_when = self.mixedFrames();
             // The mixer begins one that is over from the top. A tick that is taken
-            // back could not undo that, so in a match it stays over.
-            const over = self.in_tick and ma.ma_sound_at_end(item.sound) != 0;
+            // back could not undo that, so in a match it stays over whatever
+            // `ends_once` says.
+            const over = (self.ends_once or self.in_tick) and ma.ma_sound_at_end(item.sound) != 0;
             if (!self.rerun.again and !over) _ = ma.ma_sound_start(item.sound);
         }
         item.paused = paused;

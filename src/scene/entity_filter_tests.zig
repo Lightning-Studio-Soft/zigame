@@ -92,6 +92,29 @@ test "filter: %layer matches the layer by substring in any case, and %default fi
     try expect(!entity_filter.matches(&world, metas, plain, by_default));
 }
 
+test "filter: capital and small letters are alike in a name, a tag and a layer, and accents don't count" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sword = try tagged(&world, "Épée", "Ennemi_Blessé");
+    const other = try tagged(&world, "Меч", "Ήρωας");
+    const wall = try withCollider(&world, "Mur", "Décor");
+
+    for ([_]struct { typed: []const u8, finds: Entity }{
+        .{ .typed = "épée", .finds = sword },
+        .{ .typed = "EPEE", .finds = sword },
+        .{ .typed = "меч", .finds = other },
+        .{ .typed = "@blessé", .finds = sword },
+        .{ .typed = "@ηρωασ", .finds = other },
+        .{ .typed = "%DÉCOR", .finds = wall },
+    }) |case| {
+        var found: std.ArrayList(Entity) = .empty;
+        defer found.deinit(allocator);
+        try entity_filter.collect(allocator, &world, metas, Filter.parse(case.typed), &found);
+        errdefer std.debug.print("\"{s}\"\n", .{case.typed});
+        try std.testing.expectEqualSlices(Entity, &.{case.finds}, found.items);
+    }
+}
+
 test "filter: collect answers every match in id order, and an empty filter selects nothing" {
     var world = World.init(allocator);
     defer world.deinit();

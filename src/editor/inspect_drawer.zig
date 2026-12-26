@@ -823,6 +823,8 @@ pub const InspectDrawer = struct {
     /// The card that held the keyboard on the last pass (`panel_cards.Card.key`):
     /// never a spacer, or a number half typed would lose its field.
     focused_card: ?usize = null,
+    /// What a level's reactions are judged by (`rowContext`).
+    start_scene: drawer_reactions.StartScene = .{},
 
     /// Release the tree's storage. Nothing calls this yet: the drawer lives in
     /// the heap-allocated `ProjectRuntime` for the life of the process, so the
