@@ -323,6 +323,31 @@ test "the maps of many lamps and the contact shadows are in the list too" {
     _ = try find(list.held.items, .picture, "the picture before its contact shadows");
 }
 
+test "what a soft sun's shadows in blocks are made with is in the list too" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    _ = try scene.spawn("Crate", "{\"Transform\":{\"position\":[0,1,0]},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+    // Only the first sun that casts has a map of its own, and this scene has one already.
+    const world = &scene.session.world;
+    const sun = for (world.entitiesWith(components.LightComponent)) |entity| {
+        const light = world.getComponentMut(entity, components.LightComponent).?;
+        if (light.kind == .directional and light.cast_shadows) break light;
+    } else return error.NoSun;
+    sun.shadow_softness = 1;
+    const renderer = scene.session.renderer.?;
+    // Also in so small a picture.
+    scene.renderer.world.pipeline.sun_blocks.worth = std.math.maxInt(u64);
+    for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+    try testing.expect(scene.renderer.world.pipeline.sun_blocks.made_blocks > 0);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const list = try scene.renderer.heldMemory(arena.allocator(), world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    _ = try find(list.held.items, .picture, "the sun's shadows in blocks");
+}
+
 test "the 3D models on a screen, and what draws them, are in the list too" {
     const device = try headless.sharedDevice();
     const before = headless.census(device.instance);

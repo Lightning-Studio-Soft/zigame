@@ -59,6 +59,7 @@ const culling = @import("culling.zig");
 const custom_module = @import("custom_module.zig");
 const shadow_cull = @import("shadow_cull.zig");
 const shadow_atlas = @import("shadow_atlas.zig");
+const shadow_keep = @import("shadow_keep.zig");
 const shadow_system = @import("shadow_system.zig");
 const gltf = @import("../assets/gltf.zig");
 const outline_normals = @import("outline_normals.zig");
@@ -68,6 +69,7 @@ const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const adapter_class = @import("adapter_class.zig");
 const lit_ahead = @import("lit_ahead.zig");
+const sun_blocks_mod = @import("sun_blocks.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 const morph_pass = @import("morph_pass.zig");
@@ -454,7 +456,7 @@ pub const Weathering = enum(u2) {
 };
 
 /// One lit pipeline: which draws go through it.
-pub const LitVariant = packed struct(u10) {
+pub const LitVariant = packed struct(u11) {
     /// With toon and face shading. A GPU gives every pixel the registers of
     /// the shader's worst path, so that code costs a PBR pixel a third of its
     /// time without running: a draw with no toon material goes without it
@@ -486,11 +488,23 @@ pub const LitVariant = packed struct(u10) {
     /// shader holds nothing of the weather. What blends goes without: rain on
     /// glass or on water is not seen as wet glass.
     weather: Weathering = .none,
+    /// The scene's sun has a size, and a pixel asks the blocks of its map
+    /// before it reads the map (`gpu/sun_blocks.zig`). Off, the shader holds
+    /// nothing of the blocks. Either draws both kinds of sun, and the same
+    /// picture: one stands in for the other until that is made.
+    soft_sun: bool = false,
 
     /// Whether a scene with this weather draws with it: another's may be noted
     /// from before the weather changed.
     pub fn suits(self: LitVariant, weathered: Weathering) bool {
         return self.translucent or self.weather == weathered;
+    }
+
+    /// The one that can stand in for it.
+    pub fn underOtherSun(self: LitVariant) LitVariant {
+        var other = self;
+        other.soft_sun = !self.soft_sun;
+        return other;
     }
 };
 
@@ -524,6 +538,12 @@ pub const LitPipelines = struct {
     /// The pipeline `v` names, or null before it was first asked for.
     pub fn get(self: *const LitPipelines, v: LitVariant) ?wgpu.WGPURenderPipeline {
         return @constCast(self).slot(v).*;
+    }
+
+    /// The pipeline a draw that asks for `v` goes through: its own, or while
+    /// that is not there the one for the other kind of sun.
+    pub fn standing(self: *const LitPipelines, v: LitVariant) ?wgpu.WGPURenderPipeline {
+        return self.get(v) orelse self.get(v.underOtherSun());
     }
 
     fn deinit(self: *LitPipelines) void {
@@ -606,6 +626,13 @@ pub const ForwardPipeline = struct {
     /// This frame's scene has a `Weather` (`LitVariant.weather`), and what is
     /// out in it is wet enough to mirror (`post_reflection_surface.zig`).
     weathered: Weathering = .none,
+    /// The scene's sun has a size (`world_shadows.chooseSun`): which pipelines are made for it.
+    soft_sun: bool = false,
+    /// A person watches these frames (`WorldRenderer.render` says): none waits for a
+    /// pipeline while the one for the other kind of sun stands in.
+    watched: bool = false,
+    /// The first frame of a scene, which may take its time.
+    new_scene: bool = false,
     wet: bool = false,
     rain_map: ?RainMap = null,
     /// The outline pass's pipelines (docs/RENDERING.md → "Outlines"),
@@ -648,6 +675,8 @@ pub const ForwardPipeline = struct {
     sun_shadow_layers: u32 = CSM_CASCADE_COUNT,
     /// How many textures there have been for the sun's maps: a new one may have the address of the last.
     sun_shadow_made: u32 = 0,
+    /// What is known of the sun's map in blocks, for a sun with a size.
+    sun_blocks: sun_blocks_mod.SunBlocks,
     /// Whether a game's own shader looks into the sun's map itself.
     sun_map_read: bool = false,
 
@@ -1047,6 +1076,7 @@ pub const ForwardPipeline = struct {
             .cluster_indices_buffer = cluster_indices_buffer,
             .cluster_indices_capacity = initial_indices_capacity,
             .cluster_offsets_buffer = cluster_offsets_buffer,
+            .sun_blocks = .init(device, queue),
             .shadow_data_buffer = shadow_data_buffer,
             .shadow_atlas_buffer = shadow_atlas_buffer,
             .shadow_pass_uniform_buffer = shadow_pass_uniform_buffer,
@@ -1117,7 +1147,8 @@ pub const ForwardPipeline = struct {
 
     /// Upload shadow frame data (CSM + local shadow matrices) to the GPU uniform buffer.
     pub fn uploadShadowData(self: *ForwardPipeline, frame: *const shadow_system.ShadowFrameData) void {
-        const gpu_data = shadow_system.toGpuShadowData(frame);
+        var gpu_data = shadow_system.toGpuShadowData(frame);
+        for (&gpu_data.cascade_params, 0..) |*params, layer| params[3] = self.sun_blocks.firstOf(layer);
         const bytes: *const [@sizeOf(GpuShadowData)]u8 = @ptrCast(&gpu_data);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.shadow_data_buffer, 0, bytes, @sizeOf(GpuShadowData));
     }
@@ -1183,12 +1214,54 @@ pub const ForwardPipeline = struct {
         self.rebuildSceneBindGroup();
     }
 
+    /// Whether this frame's soft sun asks the blocks of its map (`gpu/sun_blocks.zig`), and the room for
+    /// them behind the clusters: held only for a sun with a size. True when that made the buffer another
+    /// one, and the scene has to be uploaded again. A probe's capture draws maps of its own without them.
+    pub fn askSunBlocks(self: *ForwardPipeline, frame: *const shadow_system.ShadowFrameData, capturing: bool) bool {
+        const blocks = &self.sun_blocks;
+        const soft = frame.has_directional and frame.sun_penumbra > 0 and sun_blocks_mod.SunBlocks.suits(self.sun_shadow_size);
+        blocks.asked = soft and !capturing and blocks.on;
+        if (capturing or !blocks.resize(if (soft) self.sun_shadow_size else 0, self.sun_shadow_layers)) return false;
+        wgpu.wgpuBufferRelease(self.cluster_offsets_buffer);
+        const usage = wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst;
+        self.cluster_offsets_buffer = createBuffer(self.device, "cluster_offsets", usage, @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) + blocks.bytes());
+        wgpu.wgpuBindGroupRelease(self.scene_bind_group);
+        self.rebuildSceneBindGroup();
+        return true;
+    }
+
+    /// What of the sun's map this frame draws is known, or null, all of it: which of its layers are worth
+    /// their blocks (`SunBlocks.plan`), told to the lit shader.
+    pub fn planSunBlocks(self: *ForwardPipeline, frame: *const shadow_system.ShadowFrameData, drawn: ?*const [constants.MAX_SUN_CASCADES]shadow_keep.Region) void {
+        if (self.sun_blocks.side == 0) return;
+        self.sun_blocks.plan(drawn, @as(u64, self.width) * self.height);
+        self.uploadShadowData(frame);
+    }
+
     /// Build the pipeline `v` names unless it is there.
     pub fn ensureLit(self: *ForwardPipeline, v: LitVariant) void {
         const slot = self.lit.slot(v);
         if (slot.* != null) return;
         slot.* = self.base().createLit(self.litModule(v.skinned), v);
         self.lit.built += 1;
+    }
+
+    /// Have what a draw goes through there: its own pipeline, but for a frame
+    /// that a person watches while another stands in. Then its own is made behind.
+    fn ensureDrawn(self: *ForwardPipeline, v: LitVariant) void {
+        if (self.standsIn(v)) lit_ahead.expect(self, v) else self.ensureLit(v);
+    }
+
+    /// Whether a frame that a person watches draws `v` with the pipeline for the
+    /// other kind of sun and goes on.
+    pub fn standsIn(self: *const ForwardPipeline, v: LitVariant) bool {
+        return self.watched and self.lit.get(v) == null and self.lit.standing(v) != null;
+    }
+
+    /// The same of a pipeline that is made in the frame that asks for it (a
+    /// crowd's, layers, ground materials): a scene's first frame makes its own.
+    pub fn makesDo(self: *const ForwardPipeline) bool {
+        return self.watched and !self.new_scene;
     }
 
     /// The module that every lit pipeline of such a mesh is made from.
@@ -1241,7 +1314,9 @@ pub const ForwardPipeline = struct {
     pub fn ensureLitSet(self: *ForwardPipeline, toon: bool, hdr: bool) void {
         for ([_]bool{ false, true }) |translucent| {
             for ([_]bool{ false, true }) |double_sided| {
-                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered });
+                const v = LitVariant{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered, .soft_sun = self.soft_sun };
+                // Nobody draws it yet, so the one for the other kind of sun will do.
+                if (self.lit.standing(v) == null) self.ensureLit(v);
             }
         }
         if (hdr) self.ensureHdrSky();
@@ -1260,11 +1335,11 @@ pub const ForwardPipeline = struct {
         for (draws) |draw| {
             if (draw.custom != null or draw.indirect != null) continue;
             var variant = self.litVariant(draw, hdr);
-            self.ensureLit(variant);
+            self.ensureDrawn(variant);
             // With its twin: a wall that starts to fade changes pipelines in
             // that frame, which must find it there and not compile it.
             variant.holes = true;
-            self.ensureLit(variant);
+            self.ensureDrawn(variant);
         }
         layered_pipeline.LayeredPipelines.prepare(self, draws, hdr);
         surface_pipeline.SurfacePipelines.prepare(self, draws, hdr);
@@ -1307,6 +1382,7 @@ pub const ForwardPipeline = struct {
             .uv1 = draw.uv_pair_buffer != null,
             .occlusion_map = draw.occlusion_map,
             .weather = if (draw.translucent) .none else self.weathered,
+            .soft_sun = self.soft_sun,
         };
     }
 
@@ -1332,7 +1408,7 @@ pub const ForwardPipeline = struct {
             return;
         }
         var variants: [most_warmed]LitVariant = undefined;
-        self.ensureLitTogether(warmedVariants(self.weathered, &variants));
+        self.ensureLitTogether(warmedVariants(self.weathered, self.soft_sun, &variants));
         // The HDR sky.
         self.ensureLitSet(true, true);
     }
@@ -1486,7 +1562,7 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(0, .{ .buffer = .{ .buffer = self.uniform_buffer, .offset = 0, .size = @sizeOf(SceneUniforms) } }),
             bindGroupEntry(1, .{ .buffer = .{ .buffer = self.light_buffer, .offset = 0, .size = @as(u64, self.light_buffer_capacity) * @sizeOf(GpuLight) } }),
             bindGroupEntry(2, .{ .buffer = .{ .buffer = self.cluster_indices_buffer, .offset = 0, .size = @as(u64, self.cluster_indices_capacity) * @sizeOf(u32) } }),
-            bindGroupEntry(3, .{ .buffer = .{ .buffer = self.cluster_offsets_buffer, .offset = 0, .size = @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) } }),
+            bindGroupEntry(3, .{ .buffer = .{ .buffer = self.cluster_offsets_buffer, .offset = 0, .size = @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) + self.sun_blocks.bytes() } }),
             bindGroupEntry(4, .{ .buffer = .{ .buffer = self.shadow_data_buffer, .offset = 0, .size = @sizeOf(GpuShadowData) } }),
             bindGroupEntry(5, .{ .textureView = self.csm_view }),
             bindGroupEntry(6, .{ .textureView = self.point_shadow_view }),
@@ -1550,7 +1626,7 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(0, .{ .buffer = .{ .buffer = self.uniform_buffer, .offset = 0, .size = @sizeOf(SceneUniforms) } }),
             bindGroupEntry(1, .{ .buffer = .{ .buffer = self.light_buffer, .offset = 0, .size = @as(u64, self.light_buffer_capacity) * @sizeOf(GpuLight) } }),
             bindGroupEntry(2, .{ .buffer = .{ .buffer = self.cluster_indices_buffer, .offset = 0, .size = @as(u64, self.cluster_indices_capacity) * @sizeOf(u32) } }),
-            bindGroupEntry(3, .{ .buffer = .{ .buffer = self.cluster_offsets_buffer, .offset = 0, .size = @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) } }),
+            bindGroupEntry(3, .{ .buffer = .{ .buffer = self.cluster_offsets_buffer, .offset = 0, .size = @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) + self.sun_blocks.bytes() } }),
             bindGroupEntry(4, .{ .buffer = .{ .buffer = self.shadow_data_buffer, .offset = 0, .size = @sizeOf(GpuShadowData) } }),
             bindGroupEntry(5, .{ .textureView = self.csm_view }),
             bindGroupEntry(6, .{ .textureView = self.point_shadow_view }),
@@ -1630,6 +1706,7 @@ pub const ForwardPipeline = struct {
         self.shadow_work = null;
         if (kept_work) |work| {
             work.drawer.encode(encoder, &work, self);
+            self.sun_blocks.record(encoder, self.csm_view, self.cluster_offsets_buffer);
         } else if (shadow_frame) |frame| {
             // ⚠ Every pass of the frame gets its OWN uniform slot, written once
             // before any pass is recorded and bound by dynamic offset. They used
@@ -1685,6 +1762,7 @@ pub const ForwardPipeline = struct {
                 slot += 1;
             }
             passes.ofNobody();
+            self.sun_blocks.record(encoder, self.csm_view, self.cluster_offsets_buffer);
         }
 
         if (self.after_shadows) |step| step.record(step.context, encoder, self);
@@ -1821,7 +1899,7 @@ pub const ForwardPipeline = struct {
         else if (surfaced) |with_depth|
             with_depth
         else
-            self.lit.get(self.litVariant(draw, hdr)).?;
+            self.lit.standing(self.litVariant(draw, hdr)).?;
         if (current.* != pipeline) {
             wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
             current.* = pipeline;
@@ -2074,7 +2152,7 @@ pub const ForwardPipeline = struct {
     /// The pipeline of such a module for one kind of picture, on whatever thread.
     pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, skinned: bool, hdr: bool) wgpu.WGPURenderPipeline {
         const format = if (hdr) self.hdr_format else self.surface_format;
-        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, self.weathered, if (hdr) "fs_custom_hdr" else "fs_custom");
+        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, self.weathered, self.soft_sun, if (hdr) "fs_custom_hdr" else "fs_custom");
     }
 
     /// Have the kind of a custom material there that this picture asks for. The
@@ -2257,6 +2335,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuBufferRelease(self.light_buffer);
         wgpu.wgpuBufferRelease(self.cluster_indices_buffer);
         wgpu.wgpuBufferRelease(self.cluster_offsets_buffer);
+        self.sun_blocks.deinit();
         wgpu.wgpuBufferRelease(self.shadow_data_buffer);
         wgpu.wgpuBufferRelease(self.shadow_atlas_buffer);
         wgpu.wgpuBufferRelease(self.shadow_pass_uniform_buffer);
@@ -2574,6 +2653,7 @@ fn createCustomPipeline(
     color_format: wgpu.WGPUTextureFormat,
     skinned: bool,
     weather: Weathering,
+    soft_sun: bool,
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
@@ -2642,7 +2722,7 @@ fn createCustomPipeline(
     };
     const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
     // `custom_material.wgsl` hands `shade` style 0: never toon.
-    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned);
+    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned) ++ sunConstants(soft_sun);
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },
@@ -2962,9 +3042,9 @@ pub fn createLitModule(device: wgpu.WGPUDevice, skinned: bool) wgpu.WGPUShaderMo
 /// How many `warmedVariants` can be.
 pub const most_warmed = 64;
 
-/// Each variant a draw can ask for in a scene with this weather, but for those
+/// Each variant a draw can ask for in a scene with this weather and sun, but for those
 /// with a second UV layout or an occlusion texture of its own.
-pub fn warmedVariants(weathered: Weathering, buffer: *[most_warmed]LitVariant) []const LitVariant {
+pub fn warmedVariants(weathered: Weathering, soft_sun: bool, buffer: *[most_warmed]LitVariant) []const LitVariant {
     var count: usize = 0;
     for (0..buffer.len) |bits| {
         const v = LitVariant{
@@ -2976,6 +3056,7 @@ pub fn warmedVariants(weathered: Weathering, buffer: *[most_warmed]LitVariant) [
             .double_sided = bits & 32 != 0,
             // In a scene with a `Weather` no solid draw asks for the others.
             .weather = if (bits & 16 != 0) .none else weathered,
+            .soft_sun = soft_sun,
         };
         // A blended draw always keeps its holes.
         if (v.translucent and !v.holes) continue;
@@ -3027,7 +3108,7 @@ fn vertexEntry(layered: ?LayeredStage) wgpu.WGPUStringView {
 /// The entry point and the switches of `v`'s fragment stage, with `layered`'s.
 const LitFragment = struct {
     entry: wgpu.WGPUStringView,
-    constants: [16]wgpu.WGPUConstantEntry = undefined,
+    constants: [24]wgpu.WGPUConstantEntry = undefined,
     count: usize,
 
     fn of(v: LitVariant, layered: ?LayeredStage) LitFragment {
@@ -3055,8 +3136,8 @@ pub fn litConstants(toon: bool, holes: bool) [2]wgpu.WGPUConstantEntry {
 }
 
 /// Every switch of `pbr.wgsl` that `v` decides.
-fn variantConstants(v: LitVariant) [7]wgpu.WGPUConstantEntry {
-    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned);
+fn variantConstants(v: LitVariant) [8]wgpu.WGPUConstantEntry {
+    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned) ++ sunConstants(v.soft_sun);
 }
 
 /// The three switches of the weather on a surface (docs/RENDERING.md → "Wet and
@@ -3065,6 +3146,12 @@ fn variantConstants(v: LitVariant) [7]wgpu.WGPUConstantEntry {
 /// lies on what is drawn.
 pub fn weatherConstants(weather: Weathering, lies: bool) [3]wgpu.WGPUConstantEntry {
     return .{ constantEntry("LIT_WEATHER", weather != .none), constantEntry("LIT_WEATHER_PLAIN", weather == .plain), constantEntry("LIT_WEATHER_LIES", lies) };
+}
+
+/// The switch of a sun with a size (docs/RENDERING.md → "Soft shadows"), for any
+/// pipeline whose module holds `pbr.wgsl`.
+pub fn sunConstants(soft_sun: bool) [1]wgpu.WGPUConstantEntry {
+    return .{constantEntry("LIT_SOFT_SUN", soft_sun)};
 }
 
 /// The two switches about a material's maps, for any pipeline whose module
@@ -3728,4 +3815,5 @@ test {
     // Named here, so a filtered build finds its tests (docs/TESTING.md ->
     // "A test file a filter cannot find").
     _ = @import("lit_ahead.zig");
+    _ = @import("sun_blocks.zig");
 }

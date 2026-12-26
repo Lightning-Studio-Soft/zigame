@@ -696,7 +696,8 @@ variant 4.5 ms, the HDR set 20.4 ms) — a skinned enemy's first spawn, or post-
 switched on, mid-game. So **the native window hosts build them before their first frame**:
 `WorldRenderer.warmUpFor` (every variant of the lit pipeline a draw can ask for, 48 of them,
 compiled on up to eight threads, and FXAA's; for a first scene with a `Weather` its own solid variants in the
-place of the others, and the drops' pipelines, which then stay over a dry hour) from
+place of the others, and the drops' pipelines, which then stay over a dry hour; for one whose sun has a size
+those of a soft sun, → "Soft shadows") from
 `standalone.Graphics.init` (`zigame run`, a packaged game) and `ProjectRuntime.start` (the
 editor). The browser game never calls it — its start-up waits on every compile ("Screen-space
 effects") — and neither does `WorldRenderer.init`, so a headless renderer still builds only
@@ -4281,6 +4282,79 @@ the same ray: **4.0 / 5.0 px** hard, **4.3 / 13.7 px** with a 0.3 m radius. The 
 little wider than the hard shadow's because the blocker search averages in some of the pole
 above the contact — PCSS's usual overestimate.
 
+**Only an edge reads the map.** Nearly every pixel's 48 reads are answered alike: in a room all of them
+hit the roof, on open ground none hits anything. The sun's map is therefore known in **blocks** of 8x8
+texels as well (`gpu/sun_blocks.zig`, `sun_blocks.wgsl`): for each the nearest and the farthest depth
+within 2, 10, 18, 34 and 66 texels of it. `sun_known` in `pbr.wgsl` asks them first:
+
+- nothing within the search is nearer to the light than the pixel: lit; all of it is: dark;
+- else the nearest depth says how wide the filter can be at most. All lit within that: lit, since a
+  surface the light falls on aslant stands before itself in the wide search and not in the filter. All
+  dark within it: dark as soon as one read of the search meets a blocker, which the first nearly always
+  does;
+- else, for a filter of up to three texels, `sun_close` compares every texel it can touch, four at once
+  and 16 times at most: ground under a low sun stands before itself within a block, too. All alike: that
+  is the answer;
+- else the search's 16 reads say how wide the filter is, most often far narrower than the blocks could
+  promise, and `sun_close` looks once more;
+- else the pixel is in an edge, and the filter reads its 32.
+
+At 1920x1080, four to six pixels of a hundred make all 48 reads in a field of cubes under a sun 0.6 to 3
+degrees wide, and seven in a furnished room.
+
+The answer is the one the reads would give, to the bit: the search calls `depth < compare` a blocker and
+the sampler calls everything else lit, the reaches count the texel a read beside a texel's middle takes
+along, and where the window's edge would hold a read back the blocks know more than it sees, never less.
+`sun_blocks_render_tests.zig` draws a room, a fence, a wire, a low sun, things that move and one to four
+cascades both ways and holds them to each other byte for byte, and `sun_blocks_lookup_tests.zig` asks the
+lookup itself at four million places of made-up maps.
+
+A frame makes the blocks anew where it drew the map, in one compute pass (`sun_blocks`) and most often
+not at all (→ "Kept shadow maps"); a layer nobody made them for is made whole.
+
+**They can cost more than they save where the map is drawn again and again.** So `SunBlocks.plan` has each
+layer pay for its own. In every frame a layer saves up three blocks for each pixel of its share of the
+picture (`blocks_a_pixel`; having them saves a pixel what 3.3 to 3.5 of them take, on an M5), and one that
+can't pay for what is drawn of it is read as if it had none. A layer that isn't drawn keeps those it has.
+
+A sun that turns has whole layers drawn, the near ones in every frame or every few, the far ones by turns. Then
+all pay together, for the blocks of all or for none: nobody knows in which layer the pixels lie, and in a room
+the far layers' blocks save nothing. This holds until no layer was drawn whole for 30 frames. A picture without
+blocks saves up an eighth as fast meanwhile, and makes them only when enough is left to follow the next turn,
+so that they are not thrown away at once. Once the sun stands, at `high` with four cascades, a picture of
+1920x1080 has them in the next frame, one of 1280x720 after 16 and one of 640x360 after 33. On average a frame
+of the room below takes 10.1 ms of the GPU in place of 12.5 at 1920x1080 while the sun turns; at 1280x720 none
+are made there, and in the cubes they save 0.7 of 8.2 ms.
+
+**Their room**: 2.5 MB a cascade at `medium` and 10 MB at `high`, so 40 MB at `high` with four cascades.
+It lies behind the clusters in the buffer of `cluster_offsets`, since a height ground names every texture
+a shader may already; that buffer stays under the 128 MB a browser binds. It is held from the first frame
+under a sun that has a size to the first without, and `zigame perf` names it ("the sun's shadows in
+blocks").
+
+**Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`): it is a
+tenth more instructions on a Radeon 8060S, which a hard sun would carry for nothing. A scene has the one
+kind or the other made, 48 at the start either way (→ "Spikes"). Both draw both kinds of sun, and the same
+picture, so when a script gives the sun its size in the middle of a scene no frame waits: a surface goes on
+with the pipeline it has until its own is made behind the frames. Layers, ground materials, crowds and
+surfaces with depth or wear keep theirs until the next scene, and a shader of a game's own for as long as it
+is loaded: they read the map for every pixel until then, as all did before. Three small compute pipelines
+are made in that frame. The browser, which makes everything as it first draws it, makes the kind it draws.
+
+The main pass on an M5 at 1920x1080, the fastest tenth of 250 frames:
+
+| Scene | All 48 reads | With the blocks | A hard sun |
+| --- | --- | --- | --- |
+| A furnished room, 280 objects | 11.4 ms | 2.3 ms | 1.8 ms |
+| 100,000 cubes | 4.9 ms | 3.5 ms | 2.1 ms |
+| The room, a sun that turns, `high`, four cascades | 8.7 ms | 2.2 ms, and 2.7 ms for the blocks | |
+| The cubes, a camera that runs, `high`, four cascades | 5.8 ms | 3.2 ms, and 0.3 ms for the blocks | |
+
+What is left over a hard sun is the edges, and in the cubes the close looks at the ground between them.
+
+A reflection probe's capture reads its maps without blocks, and so do spots and lamps with a radius: each has
+a map of its own, at another scale from pixel to pixel, and most are small.
+
 ### Point lights
 
 Up to `MAX_SHADOW_CASTING_LIGHTS` (8) point lights get a 512² cubemap, chosen per frame by
@@ -4396,7 +4470,8 @@ same kind (`override LIT_UV1`, `override LIT_OCCLUSION_MAP`), their pipelines bu
 whose materials name an occlusion picture, or when one of the two is first drawn (→ "Spikes"). An
 occlusion picture is one more read; a second layout under it 32 more instructions; a wall of either
 filling a 3840x2160 picture took as long as without, within the 0.1 ms five rounds agree to.
-`override LIT_WEATHER` is one more: wet and snowed-on ground, only in a scene with a `Weather`. At
+`override LIT_WEATHER` is one more: wet and snowed-on ground, only in a scene with a `Weather`; and
+`override LIT_SOFT_SUN`, the blocks of the sun's map, only under a sun that has a size. At
 3840x2160 on the Radeon 8060S the main pass went:
 
 | Game | All PBR draws with toon code | Without |

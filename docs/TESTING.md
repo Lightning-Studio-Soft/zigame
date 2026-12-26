@@ -1063,7 +1063,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
   Shadow maps are kept from frame to frame (docs/RENDERING.md → "Kept shadow maps"): a light whose map
   nothing changed in has no pass and costs nothing, and of any other the report says how many pictures
-  were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures.
+  were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures, and the
+  blocks of the map of a sun that has a size (`sun_blocks`) are the sun's.
   With `Environment.shadow_lights` many lamps' shadows are one pass, `lamp_shadows`, told by itself.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
   `Terrain`, a `Water`, a `Cloth`, a `Crowd`, what grows without being an entity, and the pieces effects

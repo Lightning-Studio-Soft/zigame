@@ -73,7 +73,8 @@ struct ShadowData {
     // .w how many taps a soft shadow's filter takes (`pcss_filter_taps`).
     camera_forward: vec4<f32>,
     cascade_view_proj: array<mat4x4<f32>, 4>,
-    // .x texel_world, .y depth_range, .z window_world (the map's side in metres).
+    // .x texel_world, .y depth_range, .z window_world (the map's side in metres), .w where in
+    // `cluster_offsets` the blocks of the map begin (gpu/sun_blocks.zig), 0 = nobody made them.
     cascade_params: array<vec4<f32>, 4>,
     // .xy where in its layer a cascade's first corner is, as a part of the layer: a kept map
     // goes round at its edges (docs/RENDERING.md -> "Kept shadow maps").
@@ -83,6 +84,7 @@ struct ShadowData {
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
 @group(0) @binding(1) var<storage, read> lights: array<GpuLight>;
 @group(0) @binding(2) var<storage, read> cluster_light_indices: array<u32>;
+// Behind the clusters lie the blocks of a soft sun's map, two floats each (`sun_around` in pbr.wgsl).
 @group(0) @binding(3) var<storage, read> cluster_offsets: array<ClusterOffset>;
 @group(0) @binding(4) var<uniform> shadow_data: ShadowData;
 @group(0) @binding(5) var sun_shadow_map: texture_depth_2d_array;

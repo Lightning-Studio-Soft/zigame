@@ -918,12 +918,15 @@ pub const Work = enum { shadows, models, particles, effect_files, decals, other 
 /// drawn again, for all lights at once.
 pub const shadow_cull_pass = "shadow_cull";
 
+/// What makes the blocks of the map of a sun that has a size, where the map was drawn (`gpu/sun_blocks.zig`).
+pub const sun_blocks_pass = "sun_blocks";
+
 /// The maps of more than eight lamps and spots, many of them in one pass, so
 /// its time is no one light's (`Environment.shadow_lights`).
 pub const lamp_shadows_pass = "lamp_shadows";
 
 pub fn workOf(pass: []const u8) Work {
-    if (std.mem.endsWith(u8, pass, "_shadow") or std.mem.eql(u8, pass, lamp_shadows_pass) or std.mem.eql(u8, pass, shadow_cull_pass)) return .shadows;
+    if (std.mem.endsWith(u8, pass, "_shadow") or std.mem.eql(u8, pass, lamp_shadows_pass) or std.mem.eql(u8, pass, shadow_cull_pass) or std.mem.eql(u8, pass, sun_blocks_pass)) return .shadows;
     if (std.mem.eql(u8, pass, "main") or std.mem.eql(u8, pass, "translucent")) return .models;
     if (std.mem.startsWith(u8, pass, "particles")) return .particles;
     if (std.mem.startsWith(u8, pass, "effects")) return .effect_files;

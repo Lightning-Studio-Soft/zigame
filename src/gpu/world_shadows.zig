@@ -771,6 +771,11 @@ fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, movi
         back.* = .{ .texture = texture, .view = forward.createArrayLayerView(texture, 0, "shadow_back"), .side = wanted.side };
     }
     if (plan.isEmpty()) return;
+    if (wanted.sun != null) {
+        const drawn = &work.sun[wanted.map];
+        drawn.addAll(&plan.front);
+        drawn.addAll(&plan.movers);
+    }
     if (!plan.back.isEmpty()) try addPass(arena, work, wanted, .{ .view = back.*.?.view, .name = wanted.name, .whose = wanted.whose, .list = wanted.list }, &plan.back, .far, &.none);
     const array, const layer = if (wanted.map < lamps_from)
         .{ self.pipeline.csm_texture, wanted.map }
