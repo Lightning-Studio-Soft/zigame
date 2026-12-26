@@ -281,9 +281,6 @@ a name to find one, there as in Settings. A project remembers its own, and a new
 one you used last. Each account keeps its own conversations, so zigame asks before it changes to one
 with another folder; two accounts with one folder go on with the same conversation. An account that was
 removed is never replaced by another silently: the chat asks which one to use, and sends nothing before.
-What you change in one window or at a terminal counts for the chat of every other window, from its
-agent's next pause. A page of accounts that stands open there shows it when you open it again, and a form
-that stands open there still saves the account it shows.
 
 **The ways in**, each offered when the version you have knows it:
 
@@ -633,8 +630,8 @@ eleventh entry.
 
 Type what you call the thing. Every word is looked for in the name, the group and the description, and
 at the start of the other words people use for it: in *Add component*, "hit points" finds Health and
-"collision" finds Collider. Capital and small letters are alike, and accents don't count, in Latin,
-Greek and Cyrillic: "épée" and "epee" both find "Épée". A name that starts with what you typed comes first, and what only mentions it in its
+"collision" finds Collider. Capital and small letters are alike for A to Z only: "épée" does not find
+"Épée". A name that starts with what you typed comes first, and what only mentions it in its
 description comes last.
 
 A list opens with the keyboard in its search (the tree, the pages of Settings and a card in the chat
@@ -665,8 +662,7 @@ keys walk the list.
 
 A change applies at once. Where several values are written together (Game window, Project details,
 Rendering, Performance, Physics, the volumes a game starts with, Network, Snapping and Code signing), **Apply**
-writes them, and the page says when they count. In `project.json` it touches only what you changed: what
-somebody else wrote there while the page was open stays.
+writes them, and the page says when they count.
 
 **Rendering** begins with how large the scene is drawn against the window, how a smaller one fills it,
 and a frame rate that the game's own window holds by changing the size (docs/RENDERING.md → "Render

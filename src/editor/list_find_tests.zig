@@ -97,34 +97,6 @@ test "list_find: a name of several words is found with and without what stands b
     }
 }
 
-test "list_find: capital and small letters are alike in every alphabet with both, and accents don't count" {
-    const cases = [_]struct { query: []const u8, entry: Entry, rank: list_find.Rank }{
-        .{ .query = "épée", .entry = .{ .name = "Épée" }, .rank = .name_starts },
-        .{ .query = "ÉPÉE", .entry = .{ .name = "épée" }, .rank = .name_starts },
-        .{ .query = "epee", .entry = .{ .name = "Grande Épée" }, .rank = .name_holds },
-        .{ .query = "épée", .entry = .{ .name = "Epee" }, .rank = .name_starts },
-        .{ .query = "меч", .entry = .{ .name = "Меч героя" }, .rank = .name_starts },
-        .{ .query = "мечгероя", .entry = .{ .name = "Меч_героя" }, .rank = .name_starts },
-        .{ .query = "ГЕРОЯ меч", .entry = .{ .name = "Меч героя" }, .rank = .called_so },
-        .{ .query = "σπαθί", .entry = .{ .name = "x", .about = "ΣΠΑΘΊ" }, .rank = .mentioned },
-        .{ .query = "äpfel", .entry = .{ .name = "x", .group = "ÄPFEL" }, .rank = .called_so },
-        // The middle of a word that is not shown is no beginning, whatever stands before it.
-        .{ .query = "épée", .entry = .{ .name = "x", .also = "arme Épée" }, .rank = .called_so },
-        .{ .query = "pée", .entry = .{ .name = "x", .also = "Épée" }, .rank = .not_found },
-        .{ .query = "еч", .entry = .{ .name = "x", .also = "Меч" }, .rank = .not_found },
-        .{ .query = "剑", .entry = .{ .name = "长剑" }, .rank = .name_holds },
-        .{ .query = "œuf", .entry = .{ .name = "Œuf" }, .rank = .name_starts },
-        // Its accents stand behind their letters.
-        .{ .query = "épée", .entry = .{ .name = "E\u{301}pe\u{301}e.glb" }, .rank = .name_starts },
-        // A name that is no text is an answer to nothing, and no crash.
-        .{ .query = "épée", .entry = .{ .name = "\xC3", .also = "\xFF\xC3", .about = "p\xE9e" }, .rank = .not_found },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("\"{s}\" in \"{s}\"\n", .{ case.query, case.entry.name });
-        try expectEqual(case.rank, list_find.rankOf(case.query, case.entry));
-    }
-}
-
 /// Entries under headings: a name in capitals is one, "+" is never drawn.
 const Groups = struct {
     names: []const []const u8,

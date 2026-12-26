@@ -307,6 +307,8 @@ pub const assets = struct {
     pub const mesh_prepare = @import("assets/mesh_prepare.zig");
     /// A texture's mip chain, built on the CPU.
     pub const mip_chain = @import("assets/mip_chain.zig");
+    /// One of a picture's small levels, for whoever asks what is in it.
+    pub const small_picture = @import("assets/small_picture.zig");
     /// Streaming a big tile map: the chunks a camera sees, the ones to keep.
     pub const tilemap_chunks = @import("assets/tilemap_chunks.zig");
     /// A skinned model's clips baked to vertex animation (docs/SCALE.md ->
@@ -413,6 +415,14 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // The trees rays are traced through, and a mesh packed for them: pure, and
+    // only the traced scene (not in this tier) uses them.
+    _ = @import("gpu/trace_bvh.zig");
+    _ = @import("gpu/trace_mesh.zig");
+    // How much of its glow a thing throws on others: pure, and `zigame check` asks it too.
+    _ = @import("gpu/glow_groups.zig");
+    _ = @import("gpu/glow_share.zig");
+    _ = @import("gpu/painted_glows.zig");
     // A kept texture, level by level: pure, and only the texture cook reads it.
     _ = @import("assets/level_file.zig");
     // Which levels of which textures are held: pure, for the texture stream.
@@ -483,6 +493,7 @@ test {
     _ = @import("project/scene_files.zig");
     _ = @import("scene/mesh/cone.zig");
     _ = @import("scene/mesh/cube.zig");
+    _ = @import("scene/mesh/primitive.zig");
     _ = @import("scene/mesh/cylinder.zig");
     _ = @import("scene/mesh/plane.zig");
     _ = @import("scene/mesh/sphere.zig");
@@ -496,6 +507,7 @@ test {
     _ = @import("editor/frame_phases.zig");
     _ = @import("environment/environment.zig");
     _ = @import("project/environment_check.zig");
+    _ = @import("project/glow_check.zig");
     _ = @import("project/weather_check.zig");
     // `check` for Lod and the other scene-feature render components.
     _ = @import("project/render_check.zig");
@@ -535,7 +547,6 @@ test {
     _ = @import("project/texture_check.zig");
     _ = @import("image/picture_head.zig");
     _ = @import("project/carried_files.zig");
-    _ = @import("project/packed_files.zig");
     _ = @import("project/private_files.zig");
     _ = @import("project/history_keys_check.zig");
     _ = @import("project/download_check.zig");
@@ -593,7 +604,6 @@ test {
     _ = @import("util/staged_file.zig");
     // A lock that two zigames make at the same moment is there for both.
     _ = @import("util/shared_file.zig");
-    _ = @import("util/patient_lock.zig");
     // A test that makes allocations fail counts the same ones on every run.
     _ = @import("util/steady_memory_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.
@@ -724,8 +734,6 @@ test {
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
     _ = @import("history/left_out.zig");
-    _ = @import("history/written_over.zig");
-    _ = @import("history/cut_off.zig");
     _ = @import("history/beginning.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");

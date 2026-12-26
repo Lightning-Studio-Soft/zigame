@@ -168,7 +168,7 @@ pub fn describeError(err: api.PublishError) []const u8 {
         error.ProjectInvalid => "ProjectInvalid: check finds errors in the project (run check); nothing was built",
         error.VersionNotNewer => "VersionNotNewer: that version is not newer than the last release, so installed copies would never update to it; bump the version",
         error.AlreadyReleased => "AlreadyReleased: that version is already released (its v<version> tag exists); bump the version",
-        error.NoSigningKey => "NoSigningKey: publish.update_url is set but the project has no update key; run `zigame build <dir> --new-update-key` once, or, where the history holds the old one, bring that back (plan_publish says which)",
+        error.NoSigningKey => "NoSigningKey: publish.update_url is set but the project has no update key; run `zigame build <dir> --new-update-key` once",
         error.NothingToBuild => "NothingToBuild: none of publish.targets can be built on this machine (another OS's target needs its runtime)",
         error.NoRelease => "NoRelease: no release of that version is built; publish first",
         error.ButlerMissing => "ButlerMissing: butler is not installed; Connect itch.io in /publish (or `zigame publish <dir> connect`) installs it from itch.io, or put your own on PATH (or set ZIGAME_BUTLER)",

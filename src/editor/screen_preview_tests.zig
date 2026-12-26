@@ -147,16 +147,7 @@ fn crateScene(snow: []const u8) ![]u8 {
     , .{ snow, snow });
 }
 
-test "the preview's first scene is made whole before it is seen; one opened later holds a frame up only where the driver is slow" {
-    for ([_]bool{ false, true }) |slow| for ([_]bool{ true, false }) |first| try openSnowy(slow, first);
-}
-
-/// Open the snowy crate, `first` of all or after a bare one. `slow` is a card
-/// whose driver takes seconds for one pipeline, as Direct3D 12's does
-/// (docs/RENDERING.md → "Spikes"): there a frame waits for what it draws with,
-/// and for nothing else.
-fn openSnowy(slow: bool, first: bool) !void {
-    const components = @import("../components/mod.zig");
+test "the preview's first scene is made whole before it is seen; one opened later never holds a frame up" {
     const device = try headless.sharedDevice();
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -167,49 +158,43 @@ fn openSnowy(slow: bool, first: bool) !void {
     try fixture.session.project.writeFile("scenes/bare.json", bare);
     try fixture.session.project.writeFile("scenes/snowy.json", snowy);
 
-    var preview = PreviewScene.init(allocator, device.device, device.queue, device.instance, fixture.session);
-    defer preview.deinit();
-    preview.active_camera = .game;
-    try preview.recreateTarget(320, 180);
-    const pipeline = &preview.renderer.pipeline;
-    if (slow) pipeline.sparing = true;
-    // As the editor has it once a project is open.
-    preview.renderer.setAssetLoading(project_runtime.preview_asset_loading);
-    preview.renderer.warmUp();
-    const builder = &pipeline.builder;
-    if (!first) {
-        try fixture.session.ops().loadScene("scenes/bare.json");
-        preview.warm(true);
+    for ([_]bool{ true, false }) |first| {
+        var preview = PreviewScene.init(allocator, device.device, device.queue, device.instance, fixture.session);
+        defer preview.deinit();
+        preview.active_camera = .game;
+        try preview.recreateTarget(320, 180);
+        // As the editor has it once a project is open.
+        preview.renderer.setAssetLoading(project_runtime.preview_asset_loading);
+        preview.renderer.warmUp();
+        const builder = &preview.renderer.pipeline.builder;
+        if (!first) {
+            try fixture.session.ops().loadScene("scenes/bare.json");
+            preview.warm(true);
+            try preview.render();
+            try std.testing.expectEqual(0, builder.lacked);
+            try first_use.hold(builder);
+        }
+        try fixture.session.ops().loadScene("scenes/snowy.json");
+        if (first) preview.warm(true);
+        const asked = pipeline_share.asked;
         try preview.render();
-        try std.testing.expectEqual(0, builder.lacked);
-        try first_use.hold(builder);
+        // Nothing on the frame's own thread, and only the later one is bare at first.
+        if (!first) try std.testing.expectEqual(asked, pipeline_share.asked);
+        try std.testing.expectEqual(!first, builder.lacked > 0);
+        builder.finish();
+        // What it hides was made with the rest.
+        const components = @import("../components/mod.zig");
+        const world = &fixture.session.world;
+        for (world.entitiesWith(components.MeshRenderer)) |entity| world.getComponentMut(entity, components.MeshRenderer).?.visible = true;
+        const lacked = builder.lacked;
+        try preview.render();
+        try std.testing.expectEqual(lacked, builder.lacked);
+        const shown = try headless.readback(allocator, device.instance, device.device, device.queue, &preview.target.?);
+        defer allocator.free(shown);
+        const still = try preview.sessionRenderer().renderSession(allocator, fixture.session, .game, 320, 180);
+        defer allocator.free(still);
+        try reference_picture.expectSame(still, shown);
     }
-    try fixture.session.ops().loadScene("scenes/snowy.json");
-    if (first) preview.warm(true);
-    const asked = pipeline_share.asked;
-    const waited_for = builder.waited_for;
-    try preview.render();
-    if (!first) {
-        // What the crate in sight is drawn through, or nothing on the frame's own
-        // thread. For what the hidden one needs no card has it wait.
-        const in_sight = @intFromBool(pipeline.sparing);
-        try std.testing.expectEqual(asked + in_sight, pipeline_share.asked);
-        try std.testing.expectEqual(waited_for + in_sight, builder.waited_for);
-    }
-    // Only the later one is bare at first, and not where the frame waited.
-    try std.testing.expectEqual(!first and !pipeline.sparing, builder.lacked > 0);
-    builder.finish();
-    // What it hides was made with the rest.
-    const world = &fixture.session.world;
-    for (world.entitiesWith(components.MeshRenderer)) |entity| world.getComponentMut(entity, components.MeshRenderer).?.visible = true;
-    const lacked = builder.lacked;
-    try preview.render();
-    try std.testing.expectEqual(lacked, builder.lacked);
-    const shown = try headless.readback(allocator, device.instance, device.device, device.queue, &preview.target.?);
-    defer allocator.free(shown);
-    const still = try preview.sessionRenderer().renderSession(allocator, fixture.session, .game, 320, 180);
-    defer allocator.free(still);
-    try reference_picture.expectSame(still, shown);
 }
 
 test "shown screens and authored UI scenes are painted in the preview and its screenshots" {

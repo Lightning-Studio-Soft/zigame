@@ -44,10 +44,8 @@ const quiet_ticks = 6;
 const patience_ticks = 45;
 /// Tiles built side by side, each in memory of its own.
 const batch_size = jobs.max_threads;
-/// Tiles of as many pieces as one may have that there is memory for at one time.
-const most_at_once = 2;
 /// What one of them keeps for the next tile; a tile takes about 4 MB.
-pub const keep_bytes = 8 << 20;
+const keep_bytes = 8 << 20;
 /// Ticks without a build before that memory goes back.
 const idle_ticks = 120;
 
@@ -105,8 +103,7 @@ pub const Grounds = struct {
     cell: f32 = 0,
     /// Tiles a mesh keeps before some go.
     most: usize = most_tiles,
-    /// The most pieces one tile is made of. All that are in work at one time are
-    /// made of `most_at_once` times as many.
+    /// The most pieces one tile is made of.
     most_pieces: u32 = settings_mod.most_pieces,
     /// Whether the level is a side view.
     flat: bool = false,
@@ -331,7 +328,6 @@ pub const Grounds = struct {
         place: [2]i32,
         at: u64,
         ahead: bool = false,
-        /// Made with `Grounds.shared` once it is built.
         tile: ?builder.Tile = null,
 
         /// The order tiles are built in: what somebody needs, and of that the
@@ -348,67 +344,19 @@ pub const Grounds = struct {
     const Batch = struct {
         grounds: *Grounds,
         sources: *const Sources,
-        works: []const *Work,
-        /// How many of them are in work at one time.
-        side_by_side: u32,
+        works: []Work,
 
         fn run(self: *Batch, partition: u32, start: usize, end: usize) void {
-            const arena = &self.grounds.arenas[partition];
-            for (self.works[start..end]) |work| {
-                work.tile = self.build(arena.allocator(), work) catch null;
-                // The others are not done yet, and may need as much.
-                _ = arena.reset(.{ .retain_with_limit = keep_bytes });
+            for (self.works[start..end]) |*work| {
+                const arena = self.grounds.arenas[partition].allocator();
+                const ground = self.grounds.at(work.ground);
+                const settings = &ground.mesh.settings;
+                const bounds = builder.boundsOf(settings, work.place[0], work.place[1]);
+                const near = self.sources.near(arena, &bounds, ground.mask) catch continue;
+                work.tile = builder.build(arena, settings, near.shapes, near.volumes, work.place[0], work.place[1], null) catch null;
             }
-        }
-
-        /// Null for a tile of more pieces than its share.
-        fn build(self: *Batch, arena: Allocator, work: *const Work) Allocator.Error!?builder.Tile {
-            const ground = self.grounds.at(work.ground);
-            const settings = &ground.mesh.settings;
-            const bounds = builder.boundsOf(settings, work.place[0], work.place[1]);
-            const near = try self.sources.near(arena, &bounds, ground.mask);
-            const within = shareOf(settings.most_pieces, self.side_by_side);
-            const tile = try builder.buildWithin(arena, settings, near.shapes, near.volumes, work.place[0], work.place[1], within, null) orelse return null;
-            return try tile.clone(self.grounds.shared);
         }
     };
-
-    /// The pieces there is room for in each of so many tiles in work at one time.
-    pub fn shareOf(most_pieces: u32, side_by_side: u32) u32 {
-        return @min(most_pieces, most_at_once * most_pieces / side_by_side);
-    }
-
-    /// Build every one of `works`. All that are in work at one time have no more
-    /// pieces together than two tiles may have, or eight towers would take eight
-    /// times the memory of one. Few tiles have more than their share: those are
-    /// begun again with fewer beside them, down to two at a time. One that there
-    /// was no memory for is begun again too, in the end alone.
-    fn buildAll(self: *Grounds, sources: *const Sources, pool: *jobs.Pool, works: []Work) void {
-        var side_by_side: u32 = @min(pool.threadCount(), @as(u32, @intCast(works.len)));
-        // The threads take one after another; later no more are handed out than may be in work.
-        var handed_out: usize = works.len;
-        while (side_by_side > 0) : ({
-            side_by_side = if (side_by_side > 4) (side_by_side + 1) / 2 else side_by_side - 1;
-            handed_out = side_by_side;
-        }) {
-            var left: [batch_size]*Work = undefined;
-            var count: usize = 0;
-            for (works) |*work| if (work.tile == null) {
-                left[count] = work;
-                count += 1;
-            };
-            var at_work: usize = 0;
-            while (at_work < count) : (at_work += handed_out) {
-                var batch: Batch = .{
-                    .grounds = self,
-                    .sources = sources,
-                    .works = left[at_work..@min(count, at_work + handed_out)],
-                    .side_by_side = side_by_side,
-                };
-                pool.run(batch.works.len, @intCast(batch.works.len), &batch, Batch.run);
-            }
-        }
-    }
 
     /// Build the first `most` tiles that are due. Answers how many it built.
     pub fn build(self: *Grounds, sources: *Sources, pool: *jobs.Pool, now: u64, most: usize) Allocator.Error!usize {
@@ -489,14 +437,14 @@ pub const Grounds = struct {
         var at_work: usize = 0;
         while (at_work < chosen.len) : (at_work += batch_size) {
             const works = chosen[at_work..@min(chosen.len, at_work + batch_size)];
-            defer for (works) |*work| if (work.tile) |*tile| tile.deinit(self.shared);
+            defer for (self.arenas[0..works.len]) |*arena| {
+                _ = arena.reset(.{ .retain_with_limit = keep_bytes });
+            };
             var areas: [batch_size]Bounds = undefined;
             for (works, areas[0..works.len]) |*work, *area| area.* = builder.boundsOf(&self.at(work.ground).mesh.settings, work.place[0], work.place[1]);
-            {
-                defer _ = self.arenas[0].reset(.{ .retain_with_limit = keep_bytes });
-                try sources.prepare(self.arenas[0].allocator(), pool, areas[0..works.len]);
-            }
-            self.buildAll(sources, pool, works);
+            try sources.prepare(self.arenas[0].allocator(), pool, areas[0..works.len]);
+            var batch: Batch = .{ .grounds = self, .sources = sources, .works = works };
+            pool.run(works.len, @intCast(works.len), &batch, Batch.run);
             for (works) |*work| {
                 const tile = work.tile orelse return error.OutOfMemory;
                 const ground = self.at(work.ground);

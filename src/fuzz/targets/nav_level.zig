@@ -41,11 +41,9 @@ pub const target = Target{
     .name = "nav_level",
     .format = .binary,
     .run = run,
-    // The tiles in work at one time are made of as many pieces as two may have
-    // (`Grounds.shareOf`), and that is what holds their memory down, not the
-    // numbers of the level. Two of `most_pieces` take 134 MiB, and what the
-    // threads keep for the next ones and the level about 12. Three do not fit.
-    .budget = .{ .base = 160 << 20, .per_input_byte = 4096 },
+    // A few tiles are worked on at a time, each with memory of its own, and
+    // `most_pieces` is what holds that down, not the numbers of the level.
+    .budget = .{ .base = 128 << 20, .per_input_byte = 4096 },
     .share = 8,
     .max_input_bytes = 2048,
     .dictionary = &.{
@@ -179,8 +177,7 @@ const Level = struct {
 
     fn init(allocator: Allocator) Level {
         var navigation: system.Navigation = .init(allocator, allocator);
-        // More tiles at first than there is memory for side by side.
-        navigation.pace = .{ .at_first = 4, .a_tick = 1, .asked = 1 };
+        navigation.pace = .{ .at_first = 2, .a_tick = 1, .asked = 1 };
         navigation.grounds.most_pieces = 150_000;
         return .{ .world = .init(allocator), .bus = .init(allocator), .navigation = navigation };
     }

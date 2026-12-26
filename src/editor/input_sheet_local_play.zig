@@ -180,8 +180,6 @@ pub const Card = struct {
     /// every other is read from the map again.
     name_focused: [max_hands]bool = @splat(false),
     join_focused: bool = false,
-    /// `InputSheet.narrow`.
-    narrow: bool = false,
     /// A caption for the strip, written by the last write.
     caption: [96]u8 = @splat(0),
     caption_len: usize = 0,
@@ -229,17 +227,18 @@ pub const Card = struct {
 
         {
             // Exactly one control height, as the Controllers card's head.
-            var head = headLine(@src());
+            var head = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
+            });
             defer head.deinit();
             dvui.labelNoFmt(@src(), "Local play", .{}, .{
                 .font = ds.fontMedium(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.primary) },
                 .gravity_y = 0.5,
             });
-            if (self.narrow) {
-                head.deinit();
-                head = headLine(@src());
-            } else ds.spacer(@src());
+            ds.spacer(@src());
             var switch_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .tag = join_screen_tag });
             defer switch_box.deinit();
             var on = map.join_screen;
@@ -264,28 +263,15 @@ pub const Card = struct {
         return written;
     }
 
-    fn headLine(src: std.builtin.SourceLocation) *dvui.BoxWidget {
-        return dvui.box(src, .{ .dir = .horizontal, .gap = ds.tokens.current.space_sm }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-            .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-        });
-    }
-
-    fn lane(self: *const Card, src: std.builtin.SourceLocation, index: usize) *dvui.BoxWidget {
-        return dvui.box(src, .{ .dir = if (self.narrow) .vertical else .horizontal, .gap = ds.tokens.current.space_2xs }, .{
+    fn lane(src: std.builtin.SourceLocation, index: usize) *dvui.BoxWidget {
+        return dvui.box(src, .{ .dir = .horizontal, .gap = ds.tokens.current.space_2xs }, .{
             .id_extra = index,
             .expand = .horizontal,
             .min_size_content = .{ .w = 0, .h = layout.control_height },
         });
     }
 
-    /// Where a lane's words stand in it (`InputSheet.beside`).
-    fn beside(self: *const Card) f32 {
-        return if (self.narrow) 0 else 0.5;
-    }
-
-    fn laneCaption(self: *const Card, src: std.builtin.SourceLocation, index: usize, words: []const u8) void {
+    fn laneCaption(src: std.builtin.SourceLocation, index: usize, words: []const u8) void {
         const theme = ds.tokens.current;
         dvui.labelNoFmt(src, words, .{ .ellipsize = true }, .{
             .id_extra = index,
@@ -293,7 +279,7 @@ pub const Card = struct {
             .color_text = .{ .color = theme_dvui.onGlass(.weak) },
             .min_size_content = .{ .w = lane_label_width, .h = 0 },
             .max_size_content = .{ .w = lane_label_width, .h = dvui.max_float_safe },
-            .gravity_y = self.beside(),
+            .gravity_y = 0.5,
         });
     }
 
@@ -302,9 +288,9 @@ pub const Card = struct {
         const theme = ds.tokens.current;
         const map = &session.input_map;
         const found = Prefixes.of(map);
-        var row = self.lane(@src(), 0);
+        var row = lane(@src(), 0);
         defer row.deinit();
-        self.laneCaption(@src(), 0, "Keyboard");
+        laneCaption(@src(), 0, "Keyboard");
         var state_buffer: [48]u8 = undefined;
         const state: []const u8 = if (map.hand_count > 0)
             std.fmt.bufPrint(&state_buffer, "Split into {d} hands", .{map.hand_count}) catch "Split"
@@ -312,13 +298,12 @@ pub const Card = struct {
             "Whole, player 1's"
         else
             "Whole. Name actions p1_…, p2_… to split it";
-        const said: dvui.Options = .{
+        dvui.labelNoFmt(@src(), state, .{ .ellipsize = true }, .{
             .expand = .horizontal,
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-            .gravity_y = self.beside(),
-        };
-        if (self.narrow) theme_dvui.words(@src(), state, said) else dvui.labelNoFmt(@src(), state, .{ .ellipsize = true }, said);
+            .gravity_y = 0.5,
+        });
         if (map.hand_count == 0) {
             if (found.count < 2) return null;
             var label_buffer: [64]u8 = undefined;
@@ -375,10 +360,10 @@ pub const Card = struct {
     /// One hand: its prefix in the caption column, its label in a field.
     fn drawHand(self: *Card, session: *Session, index: usize) ?[]const u8 {
         const map = &session.input_map;
-        var row = self.lane(@src(), index + 1);
+        var row = lane(@src(), index + 1);
         defer row.deinit();
-        self.laneCaption(@src(), index + 1, map.handPrefix(index));
-        var cell = fieldCell(@src(), self.beside(), index);
+        laneCaption(@src(), index + 1, map.handPrefix(index));
+        var cell = fieldCell(@src(), index);
         const result = drawer.textFieldEx(@src(), name_field_id + index, &self.names[index], .{
             // What the join screen says when the field is left empty.
             .placeholder = defaultHandName(map.hand_count, index),
@@ -412,13 +397,12 @@ pub const Card = struct {
     fn drawJoinActions(self: *Card, session: *Session) ?[]const u8 {
         const map = &session.input_map;
         const index = max_hands + 1;
-        var row = self.lane(@src(), index);
+        var row = lane(@src(), index);
         defer row.deinit();
-        self.laneCaption(@src(), index, "Joins with");
-        var cell = fieldCell(@src(), self.beside(), index);
+        laneCaption(@src(), index, "Joins with");
+        var cell = fieldCell(@src(), index);
         const result = drawer.textFieldEx(@src(), join_field_id, &self.join, .{
-            // What takes one when the field is left empty.
-            .placeholder = "ui_accept ui_join_start",
+            .placeholder = "ui_accept ui_join_start (the defaults)",
             .tag = join_actions_tag,
         });
         cell.deinit();
@@ -455,8 +439,8 @@ pub const Card = struct {
 /// **The cell a lane's field sits in**: the row's first value starts where
 /// the other lanes' do, and the field's own margin is inside it
 /// (`ui_lint.column`).
-fn fieldCell(src: std.builtin.SourceLocation, gravity_y: f32, index: usize) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .gravity_y = gravity_y });
+fn fieldCell(src: std.builtin.SourceLocation, index: usize) *dvui.BoxWidget {
+    return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .gravity_y = 0.5 });
 }
 
 /// A small outlined button with a tag, as the Controllers card's.

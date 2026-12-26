@@ -6,7 +6,6 @@ test {
     _ = @import("metadata_settings_tests.zig");
     _ = @import("editor_settings_tests.zig");
     _ = @import("tag_colors_tests.zig");
-    _ = @import("json_patch_tests.zig");
     _ = @import("prompts.zig");
 }
 const project_mod = @import("project.zig");

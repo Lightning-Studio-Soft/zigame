@@ -8,7 +8,6 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const conversation = @import("conversation.zig");
 const chat_pane = @import("chat_pane.zig");
-const theme_dvui = @import("theme_dvui.zig");
 const ChatPane = chat_pane.ChatPane;
 const drawWrapped = chat_pane.drawWrapped;
 
@@ -20,7 +19,6 @@ const drawWrapped = chat_pane.drawWrapped;
 pub fn drawHistoryConfirmCard(self: *ChatPane, card: *conversation.HistoryConfirm, index: usize) void {
     const theme = ds.tokens.current;
     const dangerous = card.deleted.len > 0;
-    const totals = card.totals;
     const tint: dvui.Color = if (dangerous) theme.destructive else theme.accent;
 
     var box = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
@@ -58,27 +56,23 @@ pub fn drawHistoryConfirmCard(self: *ChatPane, card: *conversation.HistoryConfir
             .size(.md)
             .gravityY(0.5)
             .draw();
-        // It wraps, as all this card says: cut to a line, in a chat of the usual width at 175 %,
-        // the card before a deletion ended "…: this can't be".
-        theme_dvui.words(@src(), card.headline, .{
+        dvui.labelNoFmt(@src(), card.headline, .{ .ellipsize = true }, .{
             .color_text = .{ .color = tint },
             .font = ds.fontMedium(theme.font_size_md),
             .gravity_y = 0.5,
+            .expand = .horizontal,
         });
     }
-    theme_dvui.words(@src(), card.counts_text, .{
+    dvui.labelNoFmt(@src(), card.counts_text, .{ .ellipsize = true }, .{
         .color_text = .{ .color = theme.text_secondary },
         .font = ds.font(theme.font_size_md),
+        .expand = .horizontal,
     });
 
-    drawConfirmFiles(0, card.deleted, totals.deleted, "These files will be DELETED", "", theme.destructive);
-    drawConfirmFiles(1, card.restored, totals.restored, "These come back", "", theme.text_muted);
-    drawConfirmFiles(2, card.modified, totals.modified, "These change", "", theme.text_muted);
-    drawConfirmFiles(3, card.dirty, totals.dirty, "Unsaved edits", card.dirty_size, theme.text_muted);
-    const aside = card.keptAside();
-    drawConfirmFiles(4, aside.names, aside.count, "Yours, in no checkpoint: kept aside", aside.size, theme.text_muted);
-    const saved = card.goIn();
-    drawConfirmFiles(5, saved.names, saved.count, "Yours, new: saved first with your edits", saved.size, theme.text_muted);
+    drawConfirmFiles(0, card.deleted, "These files will be DELETED", theme.destructive);
+    drawConfirmFiles(1, card.restored, "These come back", theme.text_muted);
+    drawConfirmFiles(2, card.modified, "These change", theme.text_muted);
+    drawConfirmFiles(3, card.dirty, "Unsaved edits", theme.text_muted);
 
     if (card.answered) return;
 
@@ -87,10 +81,10 @@ pub fn drawHistoryConfirmCard(self: *ChatPane, card: *conversation.HistoryConfir
         defer section.deinit();
         var choice_buffer: [64]u8 = undefined;
         const question = std.fmt.bufPrint(&choice_buffer, "What happens to the {d} file{s}?", .{
-            totals.deleted,
-            if (totals.deleted == 1) "" else "s",
+            card.deleted.len,
+            if (card.deleted.len == 1) "" else "s",
         }) catch "What happens to them?";
-        theme_dvui.words(@src(), question, .{
+        dvui.labelNoFmt(@src(), question, .{}, .{
             .color_text = .{ .color = theme.text_primary },
             .font = ds.fontMedium(theme.font_size_md),
             .padding = ds.paddingXY(0, theme.space_2xs),
@@ -98,8 +92,8 @@ pub fn drawHistoryConfirmCard(self: *ChatPane, card: *conversation.HistoryConfir
         var choices = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         var delete_buffer: [32]u8 = undefined;
         const delete_label = std.fmt.bufPrint(&delete_buffer, "Delete {d} file{s}", .{
-            totals.deleted,
-            if (totals.deleted == 1) "" else "s",
+            card.deleted.len,
+            if (card.deleted.len == 1) "" else "s",
         }) catch "Delete them";
         if (ds.button(@src(), delete_label)
             .variant(if (card.deleted_choice == .delete) .danger else .outlined)
@@ -119,18 +113,19 @@ pub fn drawHistoryConfirmCard(self: *ChatPane, card: *conversation.HistoryConfir
         // Wrapped, and pointing at the editor's own door: a person who
         // has never opened a terminal is not sent to one (the CLI form,
         // `zigame aside restore <id>`, is in docs/HISTORY.md).
-        drawWrapped(@src(), "Kept aside means moved into .zigame/aside/; /history lists them, and its Restore puts them back.", ds.font(theme.font_size_md), theme.text_muted);
+        drawWrapped(@src(), "Kept aside means copied into .zigame/aside/ first; /history lists them, and its Restore puts them back.", ds.font(theme.font_size_md), theme.text_muted);
     }
 
     if (card.needs_dirty) {
         var section = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer section.deinit();
-        theme_dvui.words(@src(), "You have unsaved edits this would overwrite.", .{
+        dvui.labelNoFmt(@src(), "You have unsaved edits this would overwrite.", .{}, .{
             .color_text = .{ .color = theme.text_primary },
             .font = ds.fontMedium(theme.font_size_md),
             .padding = ds.paddingXY(0, theme.space_2xs),
         });
         var choices = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
+        defer choices.deinit();
         if (ds.button(@src(), "Save first")
             .variant(if (card.dirty_choice == .save_first) .filled else .outlined)
             .size(.sm)
@@ -145,28 +140,31 @@ pub fn drawHistoryConfirmCard(self: *ChatPane, card: *conversation.HistoryConfir
         {
             self.queue(.{ .history_confirm = .{ .index = index, .click = .discard } });
         }
-        choices.deinit();
-        drawWrapped(@src(), "Discarded files are moved into .zigame/aside/, where they stay; /history can restore or delete them.", ds.font(theme.font_size_md), theme.text_muted);
     }
 
     if (card.playing) {
-        var section = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .expand = .horizontal });
+        var section = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
         defer section.deinit();
-        theme_dvui.words(@src(), "The game is playing, and this rewrites files under it.", .{
+        var playing = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+        defer playing.deinit();
+        dvui.labelNoFmt(@src(), "The game is playing, and this rewrites files under it.", .{ .ellipsize = true }, .{
             // On the card's own wash, so the lightened status ink rather
             // than the base red (which is 2.32:1 on the accent-tinted
             // variant of this same card).
             .color_text = .{ .color = theme.onDangerSoft() },
             .font = ds.font(theme.font_size_md),
+            .gravity_y = 0.5,
+            .expand = .horizontal,
         });
         if (ds.button(@src(), "Stop").variant(.outlined).size(.sm).draw()) {
             self.queue(.{ .history_confirm = .{ .index = index, .click = .stop_play } });
         }
     }
     if (card.problem.len > 0) {
-        theme_dvui.words(@src(), card.problem, .{
+        dvui.labelNoFmt(@src(), card.problem, .{ .ellipsize = true }, .{
             .color_text = .{ .color = theme.onDangerSoft() },
             .font = ds.font(theme.font_size_md),
+            .expand = .horizontal,
         });
     }
 
@@ -195,14 +193,13 @@ pub fn confirmIcon(action: conversation.HistoryAction) ds.Source {
         .return_to_latest => ds.Source.namedIcon("confirm-return", ds.icons.clock_arrow_up),
         .switch_fork => ds.Source.namedIcon("confirm-switch", ds.icons.git_branch),
         .restore_aside => ds.Source.namedIcon("confirm-restore", ds.icons.archive_restore),
-        .delete_aside => ds.Source.namedIcon("confirm-delete", ds.icons.trash_2),
     };
 }
 
 /// One named list on the confirmation card. Every path is spelled: a count
 /// is what a person clicks past, and the whole point of this card is that
-/// they do not. `paths` are the first of `total`; `size` is what they all take, or "".
-pub fn drawConfirmFiles(group: usize, paths: []const []const u8, total: usize, title: []const u8, size: []const u8, color: dvui.Color) void {
+/// they do not.
+pub fn drawConfirmFiles(group: usize, paths: []const []const u8, title: []const u8, color: dvui.Color) void {
     if (paths.len == 0) return;
     const theme = ds.tokens.current;
     var block = dvui.box(@src(), .{ .dir = .vertical, .gap = 0 }, .{
@@ -211,9 +208,9 @@ pub fn drawConfirmFiles(group: usize, paths: []const []const u8, total: usize, t
         .padding = ds.paddingXY(0, theme.space_3xs),
     });
     defer block.deinit();
-    var title_buffer: [128]u8 = undefined;
-    const heading = std.fmt.bufPrint(&title_buffer, "{s}{s}{s} ({d})", .{ title, if (size.len > 0) ", " else "", size, total }) catch title;
-    theme_dvui.words(@src(), heading, .{
+    var title_buffer: [64]u8 = undefined;
+    const heading = std.fmt.bufPrint(&title_buffer, "{s} ({d})", .{ title, paths.len }) catch title;
+    dvui.labelNoFmt(@src(), heading, .{}, .{
         .color_text = .{ .color = color },
         .font = ds.fontMedium(theme.font_size_md),
     });
@@ -227,15 +224,6 @@ pub fn drawConfirmFiles(group: usize, paths: []const []const u8, total: usize, t
             .margin = dvui.Rect.all(0),
         });
     }
-    if (total <= paths.len) return;
-    var more_buffer: [48]u8 = undefined;
-    const more = std.fmt.bufPrint(&more_buffer, "and {d} more", .{total - paths.len}) catch return;
-    dvui.labelNoFmt(@src(), more, .{}, .{
-        .color_text = .{ .color = color },
-        .font = ds.font(theme.font_size_sm),
-        .padding = ds.paddingXY(theme.space_sm, 0),
-        .margin = dvui.Rect.all(0),
-    });
 }
 
 /// `compare`'s answer: the files with their sizes, then per scene the

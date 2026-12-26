@@ -362,7 +362,7 @@ pub const Section = struct {
     /// **Where the person's policies are**, and what to do with one.
     pub fn whereText(self: *const Section, buffer: []u8) []const u8 {
         const folder = self.dir orelse return "This computer names no config folder, so safe is the only policy here.";
-        return std.fmt.bufPrint(buffer, "Your policies are files in {s}, one <name>.json each. A copy of safe below, called night or weekend, is one to edit; `zigame turbo check <name>` says what a policy allows, or why it does not load.", .{folder}) catch "Your policies are files in your config folder.";
+        return std.fmt.bufPrint(buffer, "Your policies are files in {s}, one <name>.json each. A copy of safe below is one to edit; `zigame turbo check <name>` says what a policy allows, or why it does not load.", .{folder}) catch "Your policies are files in your config folder.";
     }
 
     // ─── The draw ───────────────────────────────────────────────────────────
@@ -430,9 +430,7 @@ pub const Section = struct {
                 const name_font = ds.fontMono(theme.font_size_md);
                 var title_buffer: [turbo.max_name_bytes + 32]u8 = undefined;
                 const title = std.fmt.bufPrint(&title_buffer, "{s}{s}", .{ entry.name, if (on) " · on" else if (entry.built_in) " · built in" else "" }) catch entry.name;
-                // A narrow page has no room for the button beside the name.
-                const beside = if (settings_rows.narrow()) 0 else buttonWidth() + layout.snap(theme.space_sm);
-                const room = layout.snapDown(@max(0, line.data().contentRect().w - beside - 12));
+                const room = layout.snapDown(@max(0, line.data().contentRect().w - buttonWidth() - layout.snap(theme.space_sm) - 12));
                 var fitted_buffer: [turbo.max_name_bytes + 40]u8 = undefined;
                 dvui.labelNoFmt(@src(), fitText(name_font, title, room, &fitted_buffer), .{}, .{
                     .id_extra = index,
@@ -440,7 +438,7 @@ pub const Section = struct {
                     .font = name_font,
                     .color_text = .{ .color = if (on) theme.accent else chrome.onGlass(.primary) },
                 });
-                if (settings_rows.narrow()) page_mod.nextRow(&line, @src(), 610 + index) else ds.spacer(@src());
+                ds.spacer(@src());
                 if (on) {
                     if (actionButton("Turn off", off_tag, index, false)) clicked = .off;
                 } else {
@@ -471,7 +469,6 @@ pub const Section = struct {
         var line = page_mod.row(@src(), 700, layout.control_height);
         defer line.deinit();
         var pressed = self.nameField();
-        if (settings_rows.narrow()) page_mod.nextRow(&line, @src(), 701);
         if (ds.button(@src(), "Copy safe").tag(copy_tag).size(.sm).gravityY(0.5).disabled(self.typedName().len == 0).draw()) pressed = true;
         return pressed;
     }
@@ -491,7 +488,7 @@ pub const Section = struct {
         var entry: dvui.TextEntryWidget = undefined;
         entry.init(@src(), .{
             .text = .{ .buffer = &self.typed },
-            .placeholder = "A name for your copy…",
+            .placeholder = "A name for your copy: night, weekend…",
             .placeholder_color = theme.text_ghost,
             .focus_border = false,
         }, options);

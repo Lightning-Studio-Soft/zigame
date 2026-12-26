@@ -57,8 +57,6 @@ pub const sheet_tag = "input-sheet";
 pub const filter_tag = "input-filter";
 /// The button that clears it.
 pub const filter_clear_tag = "input-filter-clear";
-/// What the list scrolls in.
-pub const view_tag = "input-view";
 /// The FIRST binding chip drawn, which is the one a scenario clicks (a dvui tag
 /// has to be unique within a frame).
 pub const first_binding_tag = "input-binding";
@@ -436,12 +434,6 @@ pub const InputSheet = struct {
     /// question a person is asking when they press it.
     tested_pad: ?usize = null,
     tested: api.RumbleResult = .{ .connected = 0, .delivered = 0, .muted = false, .frame = 0 },
-    /// A page of Settings too narrow for an action on one line: what has no room
-    /// beside the rest goes on a line under it, and nothing is cut.
-    narrow: bool = false,
-    /// A page with room for all of that but the action's description, which is
-    /// on a line of its own there.
-    description_under: bool = false,
     /// The Local play card's fields (`input_sheet_local_play.zig`).
     local_play: local_play.Card = .{},
     /// The project's settings revision the rows were read at
@@ -762,9 +754,6 @@ pub const InputSheet = struct {
         // As a page of Settings it keeps that page's column: words start where
         // its title does, and nothing is wider than another page's cards.
         const hosted = !show_close;
-        self.narrow = hosted and settings_rows.pageWidth() < one_line_width;
-        self.description_under = hosted and settings_rows.narrow();
-        self.local_play.narrow = self.narrow;
         const words_x: f32 = if (hosted) settings_rows.textColumn() - settings_rows.text_inset else 0;
         const right: f32 = if (hosted) settings_rows.gutter() else 0;
         {
@@ -807,7 +796,7 @@ pub const InputSheet = struct {
                 },
             );
             ds.spacer(@src());
-            if (ds.button(@src(), if (self.narrow) "Reset" else "Reset to defaults")
+            if (ds.button(@src(), "Reset to defaults")
                 .variant(.outlined)
                 .size(.sm)
                 .tag(reset_tag)
@@ -847,27 +836,26 @@ pub const InputSheet = struct {
                 .color_fill = .{ .color = theme.statusWash(theme.accent) },
                 .corners = dvui.CornerRect.round(theme.radius_sm),
                 .min_size_content = .{ .h = layout.snap(layout.control_height) - 2 * layout.snap(theme.space_2xs) },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = if (self.narrow) dvui.max_float_safe else layout.snap(layout.control_height) - 2 * layout.snap(theme.space_2xs) },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) - 2 * layout.snap(theme.space_2xs) },
                 .padding = ds.paddingXY(layout.snap(theme.space_sm), layout.snap(theme.space_2xs)),
                 .margin = .{ .y = layout.snap(theme.space_sm), .h = layout.snap(theme.space_sm) },
                 .tag = listening_tag,
             });
             defer banner.deinit();
             const prompt = if (self.listening.?.which == .mouse) "Press a mouse button. Escape cancels." else "Press a key, button or move a stick. Escape cancels.";
-            const said: dvui.Options = .{
+            dvui.labelNoFmt(@src(), prompt, .{}, .{
                 .expand = .horizontal,
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = theme.onStatusSoft(theme.accent) },
                 .gravity_y = 0.5,
-            };
-            if (self.narrow) theme_dvui.words(@src(), prompt, said) else dvui.labelNoFmt(@src(), prompt, .{}, said);
+            });
         }
 
         var scroll = dvui.scrollArea(@src(), .{
             .scroll_info = &self.scroll,
             .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) },
             .vertical_bar = .auto_overlay,
-        }, .{ .expand = .both, .background = false, .color_text = .{ .color = theme_dvui.onGlass(.weak) }, .tag = view_tag });
+        }, .{ .expand = .both, .background = false, .color_text = .{ .color = theme_dvui.onGlass(.weak) } });
         defer scroll.deinit();
         // ⚠ `space_sm` (8), never `space_xs`: the design system's `xs` is **6**,
         // which is off the editor's 4 px grid and off a whole physical pixel at
@@ -893,7 +881,7 @@ pub const InputSheet = struct {
         } else {
             // Gone from the sheet (the agent set one player): no field of it
             // has the keyboard any more.
-            self.local_play = .{ .narrow = self.narrow };
+            self.local_play = .{};
         }
 
         const filter = std.mem.sliceTo(&self.filter, 0);
@@ -935,29 +923,25 @@ pub const InputSheet = struct {
         defer card.deinit();
 
         {
-            var head = headLine(@src(), row_index);
-            defer head.deinit();
-            const named: dvui.Options = .{
+            var head = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
                 .id_extra = row_index,
-                .expand = if (self.narrow) .horizontal else null,
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+            });
+            defer head.deinit();
+            dvui.labelNoFmt(@src(), row.name(), .{}, .{
+                .id_extra = row_index,
                 .font = ds.fontMedium(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.primary) },
                 .gravity_y = 0.5,
-            };
-            if (self.narrow) {
-                // A game's own name for an action can be longer than a narrow page.
-                theme_dvui.oneLine(@src(), row.name(), .{}, named);
-                head.deinit();
-                describe(row, row_index);
-                head = headLine(@src(), row_index);
-            } else dvui.labelNoFmt(@src(), row.name(), .{}, named);
+            });
             dvui.labelNoFmt(@src(), if (row.kind == .axis) "axis" else "digital", .{}, .{
                 .id_extra = row_index,
                 .font = ds.fontMono(theme.font_size_sm),
                 .color_text = .{ .color = theme_dvui.onGlass(.weak) },
                 .gravity_y = 0.5,
             });
-            if (row.description().len > 0 and !self.narrow and !self.description_under) {
+            if (row.description().len > 0) {
                 dvui.labelNoFmt(@src(), row.description(), .{ .ellipsize = true }, .{
                     .id_extra = row_index,
                     .expand = .horizontal,
@@ -969,11 +953,10 @@ pub const InputSheet = struct {
                 ds.spacer(@src());
             }
             // The live bar: what this action reads RIGHT NOW.
-            const bar_width = if (self.narrow) live_bar_width / 2 else live_bar_width;
             var meter = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .id_extra = row_index,
-                .min_size_content = .{ .w = bar_width, .h = live_bar_height },
-                .max_size_content = .{ .w = bar_width, .h = live_bar_height },
+                .min_size_content = .{ .w = live_bar_width, .h = live_bar_height },
+                .max_size_content = .{ .w = live_bar_width, .h = live_bar_height },
                 .gravity_y = 0.5,
                 .background = true,
                 .color_fill = .{ .color = theme.surface_3 },
@@ -982,8 +965,8 @@ pub const InputSheet = struct {
             const fraction = std.math.clamp(@abs(row.value), 0, 1);
             var lit = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .id_extra = row_index,
-                .min_size_content = .{ .w = bar_width * fraction, .h = live_bar_height },
-                .max_size_content = .{ .w = bar_width * fraction, .h = live_bar_height },
+                .min_size_content = .{ .w = live_bar_width * fraction, .h = live_bar_height },
+                .max_size_content = .{ .w = live_bar_width * fraction, .h = live_bar_height },
                 .background = true,
                 .color_fill = .{ .color = if (row.lit()) theme.accent else theme.surface_3 },
                 .corners = dvui.CornerRect.round(theme.radius_sm),
@@ -1006,8 +989,6 @@ pub const InputSheet = struct {
             );
         }
 
-        if (self.description_under and !self.narrow) describe(row, row_index);
-
         var written: ?[]const u8 = null;
         // ⚠ **The binding lanes live in their own box, under the header row.**
         // The card's label column is a property of the LANES, and the header —
@@ -1028,8 +1009,7 @@ pub const InputSheet = struct {
             // person adds the first binding of an action that has none.
             if (names.count == 0 and which != .keys) continue;
             lane += 1;
-            // On a narrow page the caption is over its values.
-            var line = dvui.box(@src(), .{ .dir = if (self.narrow) .vertical else .horizontal, .gap = theme.space_2xs }, .{
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
                 .id_extra = row_index * 16 + lane,
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
@@ -1041,59 +1021,43 @@ pub const InputSheet = struct {
                 .color_text = .{ .color = theme_dvui.onGlass(.weak) },
                 .min_size_content = .{ .w = lane_label_width, .h = 0 },
                 .max_size_content = .{ .w = lane_label_width, .h = dvui.max_float_safe },
-                .gravity_y = self.beside(),
+                .gravity_y = 0.5,
             });
             // Each source has one value column. Binding widths can differ;
             // their add buttons are not separate columns of the action table.
-            var bindings = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .expand = .horizontal });
+            var bindings = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
             defer bindings.deinit();
-            // A box does not know its width on its first frame.
-            const given = bindings.data().contentRect().w;
-            const room = if (given > 0) given else dvui.max_float_safe;
-            // The names, then the button that adds one: those that have no room
-            // beside the others stand on a line under them.
-            var index: usize = 0;
-            while (index <= names.count) {
-                const first = index;
-                var together = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .id_extra = first });
-                defer together.deinit();
-                var used: f32 = 0;
-                while (index <= names.count) : (index += 1) {
-                    const adds = index == names.count;
-                    const waiting = if (self.listening) |slot|
-                        slot.row == row_index and slot.which == which and slot.index == index
-                    else
-                        false;
-                    const text = if (adds) "" else if (waiting) "…" else names.get(index);
-                    used += if (adds) layout.control_height else settings_rows.buttonWidth(text);
-                    if (index > first and used > room + 0.01) break;
-                    used += theme.space_2xs;
-                    if (adds) {
-                        var add = ds.iconButton(@src(), "add_binding", ds.icons.plus)
-                            .variant(.ghost)
-                            .size(.sm)
-                            .idExtra(row_index * 128 + lane * 16 + 15);
-                        if (lane == 1 and row_index == 0) add = add.tag(first_add_tag);
-                        if (add.draw()) self.listening = .{ .row = row_index, .which = which, .index = names.count };
-                        continue;
-                    }
-                    var chip = ds.button(@src(), text)
-                        .variant(if (waiting) .filled else .outlined)
-                        .size(.sm)
-                        .idExtra(row_index * 128 + lane * 16 + index);
-                    if (first_chip.*) {
-                        chip = chip.tag(first_binding_tag);
-                        first_chip.* = false;
-                    }
-                    if (chip.draw()) self.listening = .{ .row = row_index, .which = which, .index = index };
+            for (0..names.count) |index| {
+                const waiting = if (self.listening) |slot|
+                    slot.row == row_index and slot.which == which and slot.index == index
+                else
+                    false;
+                var chip = ds.button(@src(), if (waiting) "…" else names.get(index))
+                    .variant(if (waiting) .filled else .outlined)
+                    .size(.sm)
+                    .idExtra(row_index * 128 + lane * 16 + index);
+                if (first_chip.*) {
+                    chip = chip.tag(first_binding_tag);
+                    first_chip.* = false;
                 }
+                if (chip.draw()) {
+                    self.listening = .{ .row = row_index, .which = which, .index = index };
+                }
+            }
+            var add = ds.iconButton(@src(), "add_binding", ds.icons.plus)
+                .variant(.ghost)
+                .size(.sm)
+                .idExtra(row_index * 128 + lane * 16 + 15);
+            if (lane == 1 and row_index == 0) add = add.tag(first_add_tag);
+            if (add.draw()) {
+                self.listening = .{ .row = row_index, .which = which, .index = names.count };
             }
         }
 
         // The numbers that shape an analogue source. A digital action has no
         // dead zone to speak of, so it does not pretend to.
         if (row.kind == .axis) {
-            var line = dvui.box(@src(), .{ .dir = if (self.narrow) .vertical else .horizontal, .gap = theme.space_2xs }, .{
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
                 .id_extra = row_index,
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
@@ -1107,19 +1071,20 @@ pub const InputSheet = struct {
                 .color_text = .{ .color = theme_dvui.onGlass(.weak) },
                 .min_size_content = .{ .w = lane_label_width, .h = 0 },
                 .max_size_content = .{ .w = lane_label_width, .h = dvui.max_float_safe },
-                .gravity_y = self.beside(),
+                .gravity_y = 0.5,
             });
-            const shape: dvui.Options = .{
-                .id_extra = row_index,
-                .font = ds.fontMono(theme.font_size_sm),
-                .color_text = .{ .color = theme_dvui.onGlass(.weak) },
-                .gravity_y = self.beside(),
-            };
             var numbers: [64]u8 = undefined;
-            if (self.narrow) {
-                dvui.labelNoFmt(@src(), std.fmt.bufPrint(&numbers, "dead zone {d:.2}", .{row.dead_zone}) catch "", .{}, shape);
-                dvui.labelNoFmt(@src(), std.fmt.bufPrint(&numbers, "scale {d:.2}", .{row.scale}) catch "", .{}, shape);
-            } else dvui.labelNoFmt(@src(), std.fmt.bufPrint(&numbers, "dead zone {d:.2}  ·  scale {d:.2}", .{ row.dead_zone, row.scale }) catch "", .{}, shape);
+            dvui.labelNoFmt(
+                @src(),
+                std.fmt.bufPrint(&numbers, "dead zone {d:.2}  ·  scale {d:.2}", .{ row.dead_zone, row.scale }) catch "",
+                .{},
+                .{
+                    .id_extra = row_index,
+                    .font = ds.fontMono(theme.font_size_sm),
+                    .color_text = .{ .color = theme_dvui.onGlass(.weak) },
+                    .gravity_y = 0.5,
+                },
+            );
             var inverted = row.invert;
             if (ds.checkbox(@src(), &inverted).size(.sm).idExtra(row_index).label("invert").draw()) {
                 session.ops().setInputMap(.{ .action = row.name(), .invert = inverted }) catch |err| {
@@ -1163,27 +1128,24 @@ pub const InputSheet = struct {
             // line box is not a whole number of pixels, and every line below
             // would inherit the fraction (the sheet's own header caps itself
             // for the same reason).
-            var head = cappedLine(@src());
+            var head = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
+            });
             defer head.deinit();
             dvui.labelNoFmt(@src(), "Controllers", .{}, .{
                 .font = ds.fontMedium(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.primary) },
                 .gravity_y = 0.5,
             });
-            if (self.narrow) {
-                head.deinit();
-                head = cappedLine(@src());
-            }
             var count_buffer: [24]u8 = undefined;
             dvui.labelNoFmt(@src(), std.fmt.bufPrint(&count_buffer, "{d} connected", .{count}) catch "", .{}, .{
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.muted) },
                 .gravity_y = 0.5,
             });
-            if (self.narrow) {
-                head.deinit();
-                head = cappedLine(@src());
-            } else ds.spacer(@src());
+            ds.spacer(@src());
             const said = session.input_map.local_players;
             var players_buffer: [16]u8 = undefined;
             const text = if (said == 1) "1 player" else std.fmt.bufPrint(&players_buffer, "{d} players", .{said}) catch "Players";
@@ -1199,10 +1161,6 @@ pub const InputSheet = struct {
                 };
                 written = self.note("Set {d} {s} at this machine", .{ wanted, if (wanted == 1) "player" else "players" });
                 self.refresh(session, allocator);
-            }
-            if (self.narrow) {
-                head.deinit();
-                head = cappedLine(@src());
             }
             // The checkbox carries no tag of its own, so a box around it does.
             var switch_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .tag = haptics_tag });
@@ -1231,7 +1189,8 @@ pub const InputSheet = struct {
                 .tag = no_controller_tag,
             });
             defer line.deinit();
-            theme_dvui.words(@src(), "No controller connected. Plug one in to test its rumble.", .{
+            dvui.labelNoFmt(@src(), "No controller connected. Plug one in to test its rumble.", .{ .ellipsize = true }, .{
+                .expand = .horizontal,
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.muted) },
                 .gravity_y = 0.5,
@@ -1240,7 +1199,7 @@ pub const InputSheet = struct {
         }
 
         for (0..count) |index| {
-            var line = dvui.box(@src(), .{ .dir = if (self.narrow) .vertical else .horizontal, .gap = theme.space_2xs }, .{
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
                 .id_extra = index,
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
@@ -1256,7 +1215,7 @@ pub const InputSheet = struct {
                 .color_text = .{ .color = theme_dvui.onGlass(.weak) },
                 .min_size_content = .{ .w = lane_label_width, .h = 0 },
                 .max_size_content = .{ .w = lane_label_width, .h = dvui.max_float_safe },
-                .gravity_y = self.beside(),
+                .gravity_y = 0.5,
             });
             var name_buffer: [haptics.max_name_len + 1]u8 = undefined;
             const name = device.name(index, &name_buffer);
@@ -1265,17 +1224,17 @@ pub const InputSheet = struct {
                 .expand = .horizontal,
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = self.beside(),
+                .gravity_y = 0.5,
             });
             if (self.tested_pad == index) {
                 dvui.labelNoFmt(@src(), testedText(self.tested), .{}, .{
                     .id_extra = index,
                     .font = ds.font(theme.font_size_md),
                     .color_text = .{ .color = if (self.tested.delivered > 0) theme.accent else theme_dvui.onGlass(.muted) },
-                    .gravity_y = self.beside(),
+                    .gravity_y = 0.5,
                 });
             }
-            self.drawPlayer(session, allocator, index, number, players);
+            drawPlayer(session, allocator, index, number, players);
             if (ds.button(@src(), "Test rumble")
                 .variant(.outlined)
                 .size(.sm)
@@ -1297,69 +1256,34 @@ pub const InputSheet = struct {
         }
         return written;
     }
-
-    /// Where a line's words stand in it: beside the others in the middle, and on a
-    /// narrow page, where the line is a column, in their turn. In a column dvui lays
-    /// what is centred over the rest.
-    fn beside(self: *const InputSheet) f32 {
-        return if (self.narrow) 0 else 0.5;
-    }
-
-    /// The player controller `number` drives. With more than one at this machine
-    /// it is a button: a click gives the controller to the next.
-    fn drawPlayer(self: *const InputSheet, session: *Session, allocator: Allocator, index: usize, number: usize, players: u8) void {
-        const player: u8 = if (players == 1 or number > session.controllers.count) 1 else session.controllers.rows[number - 1].player;
-        var buffer: [16]u8 = undefined;
-        const text = if (player == 0) "Nobody" else std.fmt.bufPrint(&buffer, "Player {d}", .{player}) catch "Player";
-        if (players == 1) return dvui.labelNoFmt(@src(), text, .{}, .{
-            .id_extra = index,
-            .font = ds.font(ds.tokens.current.font_size_md),
-            .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-            .gravity_y = self.beside(),
-            .tag = player_tags[index],
-        });
-        // One width for "Player 1", "Player 2" and "Nobody", so the buttons line up.
-        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .id_extra = index,
-            .min_size_content = .{ .w = player_width, .h = 0 },
-            .gravity_y = self.beside(),
-        });
-        defer cell.deinit();
-        if (!ds.button(@src(), text).variant(.outlined).size(.sm).expand(.horizontal).tag(player_tags[index]).draw()) return;
-        const moved = session.ops().controllers(allocator, .{
-            .controller = @intCast(number),
-            .player = if (player >= players) 0 else player + 1,
-        }) catch |err| return log.err("/input: controller {d}: {s}", .{ number, @errorName(err) });
-        Session.freeControllers(allocator, moved);
-    }
 };
 
-/// What an action is for, on lines of its own.
-fn describe(row: *const Row, row_index: usize) void {
-    if (row.description().len == 0) return;
-    theme_dvui.words(@src(), row.description(), .{
-        .id_extra = row_index,
+/// The player controller `number` drives. With more than one at this machine
+/// it is a button: a click gives the controller to the next.
+fn drawPlayer(session: *Session, allocator: Allocator, index: usize, number: usize, players: u8) void {
+    const player: u8 = if (players == 1 or number > session.controllers.count) 1 else session.controllers.rows[number - 1].player;
+    var buffer: [16]u8 = undefined;
+    const text = if (player == 0) "Nobody" else std.fmt.bufPrint(&buffer, "Player {d}", .{player}) catch "Player";
+    if (players == 1) return dvui.labelNoFmt(@src(), text, .{}, .{
+        .id_extra = index,
         .font = ds.font(ds.tokens.current.font_size_md),
         .color_text = .{ .color = theme_dvui.onGlass(.muted) },
+        .gravity_y = 0.5,
+        .tag = player_tags[index],
     });
-}
-
-/// A line of an action's head.
-fn headLine(src: std.builtin.SourceLocation, row_index: usize) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal, .gap = ds.tokens.current.space_sm }, .{
-        .id_extra = row_index,
-        .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = layout.control_height },
+    // One width for "Player 1", "Player 2" and "Nobody", so the buttons line up.
+    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .id_extra = index,
+        .min_size_content = .{ .w = player_width, .h = 0 },
+        .gravity_y = 0.5,
     });
-}
-
-/// A line of a card's head that is exactly one control tall.
-fn cappedLine(src: std.builtin.SourceLocation) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal, .gap = ds.tokens.current.space_sm }, .{
-        .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = layout.control_height },
-        .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-    });
+    defer cell.deinit();
+    if (!ds.button(@src(), text).variant(.outlined).size(.sm).expand(.horizontal).tag(player_tags[index]).draw()) return;
+    const moved = session.ops().controllers(allocator, .{
+        .controller = @intCast(number),
+        .player = if (player >= players) 0 else player + 1,
+    }) catch |err| return log.err("/input: controller {d}: {s}", .{ number, @errorName(err) });
+    Session.freeControllers(allocator, moved);
 }
 
 /// The most players the card's button counts to; a project may say more.
@@ -1377,9 +1301,6 @@ pub fn testedText(result: api.RumbleResult) []const u8 {
 /// The live bar's size, logical pixels — on the 4 px grid, and an even number
 /// of them, so it lands on a physical pixel at 175 %.
 const live_bar_width: f32 = 64;
-/// From this width on a page of Settings has room for a line of an action, or of a
-/// controller, as the sheet of its own has it.
-const one_line_width: f32 = 400;
 /// ⚠ **12, not 8.** A 28 px row is 49 physical pixels at 175 %, which is ODD,
 /// so a child centred in it lands on a half pixel unless its own height is odd
 /// too: 8 logical is 14 physical (even, ✗), 12 is 21 (odd, ✓). The same parity

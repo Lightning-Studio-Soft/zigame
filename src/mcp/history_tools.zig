@@ -8,7 +8,6 @@ const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
 const answer_budget = @import("answer_budget.zig");
 const history_json = @import("../ops/history_json.zig");
-const bundle = @import("../package/bundle.zig");
 
 const Stringify = std.json.Stringify;
 const Context = tools.Context;
@@ -143,16 +142,15 @@ pub fn keepPlayChanges(ctx: Context, out: *Stringify) CallError!void {
 
 // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────────────────
 //
-// `rollback`, `switch_to`, `return_to_latest`, `make_main_line`,
-// `delete_version` and `restore_aside` are the person's answer
+// Nine tools, and NOT one more: `rollback`, `switch_to`, `return_to_latest`,
+// `make_main_line`, `delete_version` and `restore_aside` are the person's
 // answer to what the agent did, so they have no tool at all (`api.tools` has a
 // test that asserts their absence). What is here either only reads, or adds
-// something that takes nothing away — a tag, a branch nobody is on; and
-// `delete_aside` deletes a set the person has no more use for, and asks them.
+// something that takes nothing away — a tag, a branch nobody is on.
 //
-// Every answer is the JSON of `ops/history_json.zig`, in the shape that
-// `zigame history --json` prints, so an agent that learned one door can
-// read the other. A long list of files is cut there, and its count is not.
+// Every answer is the JSON of `ops/history_json.zig`, byte for byte the same
+// shape `zigame history --json` prints, so an agent that learned one door can
+// read the other.
 
 /// A refused or failed history call: an `isError` result carrying the named
 /// refusal, not a protocol error, so the model can read it and stop.
@@ -229,7 +227,7 @@ pub fn planRollback(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const id = try args.requiredString("id");
     const plan = ctx.ops.planRollback(ctx.arena, id) catch |err| return writeHistoryError(out, err);
     defer plan.deinit();
-    try writeHistoryJson(ctx, out, history_json.writePlanShort, plan);
+    try writeHistoryJson(ctx, out, history_json.writePlan, plan);
 }
 
 /// The `save_version` tool.
@@ -267,7 +265,7 @@ pub fn planSwitch(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const wanted = try args.requiredString("fork");
     const plan = ctx.ops.planSwitch(ctx.arena, wanted) catch |err| return writeHistoryError(out, err);
     defer plan.deinit();
-    try writeHistoryJson(ctx, out, history_json.writePlanShort, plan);
+    try writeHistoryJson(ctx, out, history_json.writePlan, plan);
 }
 
 /// The `compare` tool.
@@ -283,22 +281,7 @@ pub fn compare(ctx: Context, args: Args, out: *Stringify) CallError!void {
 pub fn listAside(ctx: Context, out: *Stringify) CallError!void {
     const sets = ctx.ops.listAside(ctx.arena) catch |err| return writeHistoryError(out, err);
     defer sets.deinit();
-    try writeHistoryJson(ctx, out, history_json.writeAsideListShort, sets);
-}
-
-/// The `delete_aside` tool: the one of these that takes something away, so it asks by the
-/// ordinary permission (`agent/api.zig` approves no writer by itself but the listed ones).
-pub fn deleteAside(ctx: Context, args: Args, out: *Stringify) CallError!void {
-    const id = try args.requiredString("id");
-    const deleted = ctx.ops.deleteAside(ctx.arena, id) catch |err| return writeHistoryError(out, err);
-    var size: [32]u8 = undefined;
-    try writeSentence(ctx, out, "Deleted {d} file{s}, {s}, that {s} kept aside as {s}. Nothing brings the set back.", .{
-        deleted.files,
-        if (deleted.files == 1) "" else "s",
-        bundle.humanSize(&size, deleted.bytes),
-        if (deleted.files == 1) "was" else "were",
-        id,
-    });
+    try writeHistoryJson(ctx, out, history_json.writeAsideList, sets);
 }
 
 /// The `edit_trail` tool (docs/HISTORY.md → "The edit trail"): what the person

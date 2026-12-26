@@ -88,10 +88,6 @@ pub const Editor = struct {
     /// A window `width` x `height` in logical pixels, drawn at `scale`.
     pub fn create(template: []const u8, width: f32, height: f32, scale: f32) !*Editor {
         const self = try allocator.create(Editor);
-        errdefer allocator.destroy(self);
-        // The window first: without one the test is skipped, with nothing begun.
-        self.harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
-        errdefer self.harness.deinit();
         self.tmp = std.testing.tmpDir(.{});
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try self.tmp.dir.realPath(std.testing.io, &buffer);
@@ -99,7 +95,6 @@ pub const Editor = struct {
         var project = try ops.Project.createWithOptions(allocator, self.root, template, "Sky Jumper", .{ .git = true });
         project.deinit();
         self.session = try ops.Session.open(allocator, blocking_io.io(), self.root);
-        errdefer self.session.deinit();
         const pictures = wantsPictures();
         // The page shows where the key is kept: in a picture, no folder of the
         // computer it was taken on.
@@ -119,6 +114,7 @@ pub const Editor = struct {
         // And no itch.io.
         self.session.publish_host.env = .{};
         try self.session.loadDefaultScene();
+        self.harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
         // Only measured, unless somebody will look at it. A test that reads a

@@ -186,7 +186,7 @@ pub const plain = [_]Mined{
     .{ .ask = "a quest with steps", .hits = &.{ "Quests", story_recipe } },
     .{ .ask = "give the player a mission", .hits = &.{ "Quests", "zigame.quest.start", story_recipe } },
     .{ .ask = "subtitles under the picture", .hits = &.{ "subtitles", "Subtitles", "The picture" } },
-};
+} ++ around_corners;
 const story_recipe = "A story: a conversation, a quest and a film";
 
 /// What a game with more than a menu asks of its screens (docs/UI.md), in the words of
@@ -215,6 +215,18 @@ const on_screens = [_]Mined{
     .{ .ask = "cooldown on an action button", .hits = &.{ "Bar", "Bars and cooldowns" } },
     .{ .ask = "do my screens fit every window size", .hits = &.{ "screen_check", "Checking every screen" } },
     .{ .ask = "click a button by its name in a play test", .hits = &.{"t.click"} },
+};
+
+/// `Environment.bounced_light`, in the words of other engines and of nobody's.
+const around_corners = [_]Mined{
+    .{ .ask = "global illumination", .hits = &.{"Environment"} },
+    .{ .ask = "realistic lighting", .hits = &.{"Environment"} },
+    .{ .ask = "indirect lighting", .hits = &.{"Environment"} },
+    .{ .ask = "lightmaps", .hits = &.{"Environment"} },
+    .{ .ask = "ray tracing", .hits = &.{"Environment"} },
+    .{ .ask = "ray traced global illumination", .hits = &.{"Environment"} },
+    .{ .ask = "make light bounce", .hits = &.{"Environment"} },
+    .{ .ask = "my room is too bright", .hits = &.{"Environment"} },
 };
 
 /// The index of this test binary, once it has one.
@@ -375,7 +387,6 @@ const denied = [_]struct { ask: []const u8, says: []const u8 }{
     .{ .ask = "unlock a steam achievement", .says = "achievements, friends, cloud saves, ads and purchases inside a game are not in zigame" },
     .{ .ask = "in app purchases", .says = "purchases inside a game are not in zigame" },
     .{ .ask = "voice chat between players", .says = "No accounts, lobbies, matchmaking, leaderboards or chat" },
-    .{ .ask = "ray traced global illumination", .says = "There is no ray tracing" },
     .{ .ask = "export to ios", .says = "No app for iPhone or Android" },
     .{ .ask = "nintendo switch build", .says = "No: a game made with zigame runs on" },
     .{ .ask = "does it have split screen", .says = "there is no split screen" },
@@ -412,6 +423,20 @@ test "how_to: what the engine does not have is said first, with the nearest it h
         if (!std.mem.startsWith(u8, text, "The engine has no")) continue;
         wrong += 1;
         std.debug.print("\"{s}\" answers: {s}\n", .{ question.ask, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len] });
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "how_to: who wants light around corners is led to bounced_light, with what it is" {
+    var found = try Found.init();
+    defer found.deinit();
+    var wrong: usize = 0;
+    for (around_corners) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        const led = std.mem.indexOf(u8, text, "bounced_light") != null and std.mem.indexOf(u8, text, "without lightmaps or a ray tracing card") != null;
+        if (led and !std.mem.startsWith(u8, text, "The engine has no")) continue;
+        wrong += 1;
+        std.debug.print("\"{s}\" answers:\n{s}\n", .{ question.ask, text });
     }
     try testing.expectEqual(@as(usize, 0), wrong);
 }

@@ -13,11 +13,9 @@ const ask_ops = @import("../ops/ask_ops.zig");
 const turn_summary = @import("turn_summary.zig");
 const trust_card = @import("trust_card.zig");
 const Session = @import("../ops/ops.zig").Session;
-const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const AgentSession = agent_session.AgentSession;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
-const history_cards = @import("history_cards.zig");
 const tip_line = @import("tip_line.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
@@ -176,7 +174,6 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
             const result = self.session.undoLastCheckpoint(self.allocator) catch |err| {
                 const reason: []const u8 = switch (err) {
                     error.NotAnAgentCheckpoint => "the last commit is not an agent checkpoint",
-                    error.FileInTheWay => checkpoint_ops.in_the_way_of_undo,
                     error.GitFailed => "git could not revert it (unsaved edits to the same files? see the log drawer)",
                     else => @errorName(err),
                 };
@@ -186,11 +183,10 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
             defer Session.freeUndoResult(self.allocator, result);
             tip_line.noteUndo(self);
             const subject = if (std.mem.startsWith(u8, result.subject, Session.checkpoint_prefix)) result.subject[Session.checkpoint_prefix.len..] else result.subject;
-            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded){f}", .{
+            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded)", .{
                 subject,
                 result.files_changed,
                 if (result.files_changed == 1) "" else "s",
-                history_cards.AsideNote{ .note = result.aside.note },
             }));
             self.latest_checkpoint = null;
         },
@@ -255,7 +251,6 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
         .history_delete_version,
         .history_fork,
         .history_restore_aside,
-        .history_delete_aside,
         .history_compare,
         .history_make_main,
         .history_keep_both,
@@ -549,7 +544,6 @@ pub fn applyDemo(self: *ChatPane, followup: Followup) !void {
         .history_delete_version,
         .history_fork,
         .history_restore_aside,
-        .history_delete_aside,
         .history_compare,
         .history_make_main,
         .history_keep_both,
@@ -606,7 +600,6 @@ pub fn applyDemo(self: *ChatPane, followup: Followup) !void {
         .history_delete_version,
         .history_fork,
         .history_restore_aside,
-        .history_delete_aside,
         .history_compare,
         .history_make_main,
         .history_keep_both,

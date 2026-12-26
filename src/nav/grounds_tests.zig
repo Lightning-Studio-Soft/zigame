@@ -7,42 +7,12 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const jobs = @import("../util/jobs.zig");
 const grounds_mod = @import("grounds.zig");
-const settings_mod = @import("settings.zig");
 const sources_mod = @import("sources.zig");
 
 const Grounds = grounds_mod.Grounds;
 const Sources = sources_mod.Sources;
 const World = sources_mod.World;
 const Entity = sources_mod.Entity;
-
-/// The tests' memory, with the most that was taken of it at one time by
-/// whatever threads.
-const Meter = struct {
-    live: std.atomic.Value(usize) = .init(0),
-    most: std.atomic.Value(usize) = .init(0),
-
-    fn allocator(self: *Meter) std.mem.Allocator {
-        return .{ .ptr = self, .vtable = &.{
-            .alloc = alloc,
-            .resize = std.mem.Allocator.noResize,
-            .remap = std.mem.Allocator.noRemap,
-            .free = free,
-        } };
-    }
-
-    fn alloc(context: *anyopaque, length: usize, alignment: std.mem.Alignment, address: usize) ?[*]u8 {
-        const self: *Meter = @ptrCast(@alignCast(context));
-        const memory = testing.allocator.rawAlloc(length, alignment, address) orelse return null;
-        _ = self.most.fetchMax(self.live.fetchAdd(length, .monotonic) + length, .monotonic);
-        return memory;
-    }
-
-    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, address: usize) void {
-        const self: *Meter = @ptrCast(@alignCast(context));
-        testing.allocator.rawFree(memory, alignment, address);
-        _ = self.live.fetchSub(memory.len, .monotonic);
-    }
-};
 
 const Town = struct {
     world: World,
@@ -224,50 +194,4 @@ test "navmesh grounds: a body of a new size gets a mesh of its own, until there 
     const tenth = try town.grounds.groundFor(.{ .radius = 0.3 }, 0b1, .{}, later);
     try testing.expect(town.grounds.at(tenth).mask != 0b1);
     try testing.expectEqual(@as(usize, 8), town.grounds.list.items.len);
-}
-
-/// The ground of `tiles` tiles of a tower, built in one tick on `threads`
-/// threads, and the most memory that took at one time.
-fn towerOf(tiles: u8, threads: u32) !struct { ground: u64, memory: usize } {
-    var meter: Meter = .{};
-    var town = try Town.init(threads);
-    defer town.deinit();
-    town.grounds.deinit();
-    town.grounds = .init(testing.allocator, meter.allocator());
-    // One tile of it is as much as a tile may be.
-    town.grounds.most_pieces = 84_000;
-    for (0..13) |floor| _ = try town.add(.{ 0, 6 + @as(f32, @floatFromInt(floor)) * 3, 0 }, .{ 100, 0.1, 100 }, 0);
-    const number = try town.grounds.groundFor(.{}, 0xffff, .{}, 0);
-    for (0..tiles) |tile| try town.grounds.want(number, -3 - @as(i32, @intCast(tile % 4)), -3 - @as(i32, @intCast(tile / 4)), town.now);
-    try testing.expectEqual(@as(usize, tiles), try town.tick(tiles));
-    const stats = town.grounds.stats();
-    try testing.expect(!town.grounds.warned_overfull and stats.polygons >= 7 * @as(usize, tiles));
-    return .{ .ground = town.grounds.digest(), .memory = meter.most.load(.monotonic) };
-}
-
-test "navmesh grounds: the tiles in work share the pieces of two, and none has more than one may have" {
-    const most = settings_mod.most_pieces;
-    for (1..jobs.max_threads + 1) |count| {
-        const side_by_side: u32 = @intCast(count);
-        const share = Grounds.shareOf(most, side_by_side);
-        try testing.expect(share <= most and share * side_by_side <= 2 * most);
-        try testing.expect(share == most or (share + 1) * side_by_side > 2 * most);
-    }
-    try testing.expectEqual(most, Grounds.shareOf(most, 1));
-    try testing.expectEqual(most, Grounds.shareOf(most, 2));
-    try testing.expectEqual(most / 4, Grounds.shareOf(most, 8));
-}
-
-test "navmesh grounds: eight tiles with many floors take little more memory than two, on any number of threads" {
-    const one = try towerOf(1, 1);
-    var ground: ?u64 = null;
-    for ([_]u32{ 1, 2, 3, 8 }) |threads| {
-        const eight = try towerOf(8, threads);
-        errdefer std.debug.print("{d} threads: {d} KiB, one tile {d} KiB\n", .{ threads, eight.memory >> 10, one.memory >> 10 });
-        // Beside the two in work the other six keep a little for the next, and
-        // the tiles that are done take less than one of those.
-        try testing.expect(eight.memory < 2 * one.memory + 7 * grounds_mod.keep_bytes);
-        try testing.expectEqual(ground orelse eight.ground, eight.ground);
-        ground = eight.ground;
-    }
 }

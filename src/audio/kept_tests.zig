@@ -37,7 +37,7 @@ const in_hand = 1 * 2;
 const read_ahead = 512 * 2;
 
 /// A folder with clips of five seconds, of tones no tick is a whole number of
-/// waves of, one that is over soon and one that is over in nine ticks.
+/// waves of, and one that is over soon.
 const Clips = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
@@ -48,7 +48,7 @@ const Clips = struct {
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const root = try allocator.dupe(u8, buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)]);
         errdefer allocator.free(root);
-        for ([_][]const u8{ "long.wav", "other.wav", "short.wav", "jingle.wav" }, [_]f32{ 5, 5, 0.5, 0.15 }, [_]f32{ 437.3, 291.7, 611.9, 523.1 }) |name, seconds, tone| {
+        for ([_][]const u8{ "long.wav", "other.wav", "short.wav" }, [_]f32{ 5, 5, 0.5 }, [_]f32{ 437.3, 291.7, 611.9 }) |name, seconds, tone| {
             const file = try std.fs.path.join(allocator, &.{ root, name });
             defer allocator.free(file);
             try wav.writeBlip(allocator, file, .{ .sample_rate = 48_000, .channels = 1 }, seconds, tone);
@@ -115,8 +115,6 @@ const Heard = struct {
     unlike: usize = 0,
     /// Those in which the one who knew heard something.
     loud: usize = 0,
-    /// Those in which the one who guessed did.
-    loud_too: usize = 0,
     /// Those until going back in which the guess was heard.
     guessed: usize = 0,
     /// Sounds kept in silence once nothing can be taken back.
@@ -165,8 +163,7 @@ fn compare(clips: *const Clips, case: Case, kind: Kind) !Heard {
         } else if (tick >= case.from) {
             const first: usize = if (tick == known) case.before else 0;
             heard.unlike += @intFromBool(between(right[first..], left[first..]) > 0);
-            heard.loud += @intFromBool(loudness(right[first..]) > 0.01);
-            heard.loud_too += @intFromBool(loudness(left[first..]) > 0.01);
+            heard.loud += @intFromBool(loudness(&right) > 0.01);
         }
     }
     heard.left = guesses.engine.kept.items.len;
@@ -326,47 +323,6 @@ const acts = struct {
         }
     }
 
-    /// Music that is played once, from tick `first` on; null while there is none.
-    fn jingle(machine: *Machine, tick: u64, first: u64) !?*Music {
-        if (tick == first) {
-            machine.thing = try machine.world.createNamedEntity("Player");
-            var music = trackOf("jingle.wav");
-            music.looping = false;
-            // Off, it dies away, and until then it is still this music.
-            music.fade_out = 0.25;
-            try machine.world.setComponent(machine.thing, Music, music);
-        }
-        return if (tick < first) null else machine.world.getComponentMut(machine.thing, Music);
-    }
-
-    /// It is over, and is turned off for good.
-    fn jingleOff(machine: *Machine, tick: u64, does: bool) !void {
-        const music = try jingle(machine, tick, 2) orelse return;
-        if (does) music.playing = false;
-    }
-
-    /// Off, and on again in the next tick: it is played again.
-    fn jingleAgain(machine: *Machine, tick: u64, does: bool) !void {
-        const music = try jingle(machine, tick, 2) orelse return;
-        if (does) music.playing = false;
-        if (tick == happens + 1) music.playing = true;
-    }
-
-    /// It is to repeat, in that one tick.
-    fn jingleRepeats(machine: *Machine, tick: u64, does: bool) !void {
-        const music = try jingle(machine, tick, 2) orelse return;
-        if (tick >= happens) music.looping = does;
-    }
-
-    /// Whatever is guessed, it was off for a tick before it ended, and it ends
-    /// before the match goes back over both.
-    fn jingleEnds(machine: *Machine, tick: u64, does: bool) !void {
-        const music = try jingle(machine, tick, 13) orelse return;
-        if (tick == back_to + 1) music.playing = false;
-        if (tick == back_to + 2) music.playing = true;
-        if (does) machine.world.destroyEntity(machine.thing);
-    }
-
     /// Every kind at once, and the entity's own starts anew.
     fn everything(machine: *Machine, tick: u64, does: bool) !void {
         play(machine, tick);
@@ -447,39 +403,6 @@ test "what did happen to a sound stays when an earlier tick is taken back" {
 
 test "a sound that ended before the news of it came is silent at once" {
     try runCases(.late);
-}
-
-test "music that is over is played again for both players or for neither, whatever was guessed" {
-    var clips = try Clips.init();
-    defer clips.deinit();
-    var bad: usize = 0;
-    for ([_]struct { act: Act, kind: Kind, guessed: bool, again: bool }{
-        // Off on a wrong guess, and on when the match goes back.
-        .{ .act = acts.jingleOff, .kind = .wrong, .guessed = false, .again = false },
-        .{ .act = acts.jingleOff, .kind = .same, .guessed = false, .again = false },
-        .{ .act = acts.jingleOff, .kind = .late, .guessed = false, .again = false },
-        // The guess has played it again already.
-        .{ .act = acts.jingleAgain, .kind = .wrong, .guessed = true, .again = false },
-        .{ .act = acts.jingleAgain, .kind = .same, .guessed = false, .again = true },
-        // It is played again in a tick that is known too late: late, but played.
-        .{ .act = acts.jingleAgain, .kind = .late, .guessed = true, .again = true },
-        .{ .act = acts.jingleRepeats, .kind = .wrong, .guessed = true, .again = false },
-        .{ .act = acts.jingleRepeats, .kind = .same, .guessed = false, .again = true },
-        .{ .act = acts.jingleRepeats, .kind = .late, .guessed = true, .again = true },
-        // Turned off and on before its end, which the ticks that run again are too.
-        .{ .act = acts.jingleEnds, .kind = .wrong, .guessed = true, .again = false },
-    }, 0..) |case, index| {
-        const heard = try compare(&clips, .{ .name = "music that is over", .act = case.act }, case.kind);
-        const alike = heard.unlike == 0 or (case.kind == .late and case.again);
-        const right = alike and heard.left == 0 and (heard.guessed > 0) == case.guessed and
-            (heard.loud > 0) == case.again and (heard.loud_too > 0) == case.again;
-        if (right) continue;
-        bad += 1;
-        std.debug.print("\nWRONG {d} ({t}): {d} ticks unlike, heard in {d} by the one who knew and in {d} by the other, the guess in {d}, {d} kept at the end\n", .{
-            index, case.kind, heard.unlike, heard.loud, heard.loud_too, heard.guessed, heard.left,
-        });
-    }
-    try expectEqual(@as(usize, 0), bad);
 }
 
 test "a sound ends in a rollback match as it does out of one, to the sample" {

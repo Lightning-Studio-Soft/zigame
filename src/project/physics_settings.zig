@@ -25,36 +25,6 @@ pub const Collision = struct {
         return false;
     }
 
-    /// Whether the layers of `pair` pass through each other.
-    pub fn ignores(self: Collision, pair: [2][]const u8) bool {
-        for (self.ignore) |one| {
-            if (std.mem.eql(u8, pair[0], one[0]) and std.mem.eql(u8, pair[1], one[1])) return true;
-            if (std.mem.eql(u8, pair[0], one[1]) and std.mem.eql(u8, pair[1], one[0])) return true;
-        }
-        return false;
-    }
-
-    /// **What two changes of the same layers come to**, its lists in `arena`: `ours`, with
-    /// what `theirs` has changed since `before`. A layer or a pair that was added there is
-    /// in it, and one that was taken out there is not.
-    pub fn merged(arena: std.mem.Allocator, before: Collision, ours: Collision, theirs: Collision) error{OutOfMemory}!Collision {
-        var layers: std.ArrayList([]const u8) = .empty;
-        for (ours.layers) |name| if (!before.contains(name) or theirs.contains(name)) try layers.append(arena, name);
-        for (theirs.layers) |name| if (!before.contains(name) and !ours.contains(name)) try layers.append(arena, name);
-        var both: Collision = .{ .layers = layers.items };
-        var pairs: std.ArrayList([2][]const u8) = .empty;
-        for ([_]Collision{ ours, theirs }, [_]Collision{ theirs, ours }, 0..) |one, other, index| {
-            for (one.ignore) |pair| {
-                if (!both.contains(pair[0]) or !both.contains(pair[1])) continue;
-                // Ours stays unless they took it out; theirs is taken when it is new.
-                const goes = if (index == 0) before.ignores(pair) and !other.ignores(pair) else before.ignores(pair) or other.ignores(pair);
-                if (!goes) try pairs.append(arena, pair);
-            }
-        }
-        both.ignore = pairs.items;
-        return both;
-    }
-
     pub fn layerCount(self: Collision) usize {
         for (self.layers) |name| if (std.mem.eql(u8, name, "default")) return self.layers.len;
         return self.layers.len + 1;

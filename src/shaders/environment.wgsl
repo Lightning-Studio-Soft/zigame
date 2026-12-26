@@ -17,6 +17,20 @@
 
 const ENV_PI: f32 = 3.14159265359;
 
+// Light that has bounced comes from the light probes (light_probes.wgsl), and
+// `env_brdf_lut` is their texture. A pipeline without them carries none of it.
+override PROBE_LIT: bool = false;
+// The surface isn't in the picture of that light: glass, water, and what cuts holes into itself.
+// It has the light of the air before it (`probe_in_air`). No lit shader asks the probes itself,
+// for that costs more than all else a pixel does.
+override PROBE_IN_AIR: bool = false;
+// They are asked for the picture of that light (light_picture.wgsl), which darkens it where
+// things touch: then they needn't guess how closed in a surface is. And it has what other
+// normals would get.
+override PROBE_PICTURE: bool = false;
+// Texels along a side of the split sum's table.
+const PROBE_TABLE: f32 = 32.0;
+
 /// True when the scene has an `Environment`: image-based lighting replaces the
 /// flat `scene.ambient` term.
 fn env_active() -> bool {
@@ -238,6 +252,10 @@ fn env_specular_sample(reflect_direction: vec3<f32>, roughness: f32) -> vec3<f32
 /// repeats across u (the panorama wraps), so the lookup stays half a texel
 /// inside the table's edges rather than blending N·V = 1 with N·V = 0.
 fn env_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
+    if (PROBE_LIT) {
+        let inside = clamp(vec2<f32>(n_dot_v, roughness) * PROBE_TABLE, vec2<f32>(0.5), vec2<f32>(PROBE_TABLE - 0.5));
+        return textureSampleLevel(env_brdf_lut, env_sampler, inside * env.probe_flags.yz, 0.0).rg;
+    }
     let half_texel = 0.5 / f32(textureDimensions(env_brdf_lut).x);
     let uv = vec2<f32>(
         clamp(n_dot_v, half_texel, 1.0 - half_texel),

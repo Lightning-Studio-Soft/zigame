@@ -61,11 +61,11 @@ pub const Page = struct {
             defer card.end();
             var line = card.row(@src(), .compact_at, .{ .control = .wide });
             defer line.end();
-            const chosen = for (settings.agent_compact_choices, 0..) |choice, index| {
-                if (std.meta.eql(current.agent_compact_tokens, choice)) break index;
-            } else null;
-            if (line.choose(&agent_compact_labels, &agent_compact_tags, chosen)) |index| {
-                if (chosen != index) outcome = .{ .compact = index };
+            for (settings.agent_compact_choices, 0..) |choice, index| {
+                const chosen = std.meta.eql(current.agent_compact_tokens, choice);
+                if (ds.button(@src(), agent_compact_labels[index]).tag(agent_compact_tags[index]).idExtra(index).variant(if (chosen) .filled else .outlined).size(.sm).draw() and !chosen) {
+                    outcome = .{ .compact = index };
+                }
             }
             if (outcome == .compact) current.agent_compact_tokens = settings.agent_compact_choices[outcome.compact];
         }

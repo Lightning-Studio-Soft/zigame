@@ -35,27 +35,8 @@ pub fn build(
     z: i32,
     report: ?*Report,
 ) Allocator.Error!Tile {
-    return (try buildWithin(arena, settings, shapes, volumes, x, z, settings.most_pieces, report)).?;
-}
-
-/// The same tile, or null when it is made of more than `within` pieces and of
-/// no more than it may be: whoever builds others beside it has no room for it.
-pub fn buildWithin(
-    arena: Allocator,
-    settings: *const Settings,
-    shapes: []const *const Shape,
-    volumes: []const Volume,
-    x: i32,
-    z: i32,
-    within: u32,
-    report: ?*Report,
-) Allocator.Error!?Tile {
     var rasterizer = try voxels.Rasterizer.init(arena, settings, .of(settings, x, z));
-    rasterizer.within = within;
-    for (shapes) |shape| {
-        try shape.emit(arena, &rasterizer);
-        if (rasterizer.outgrown) return null;
-    }
+    for (shapes) |shape| try shape.emit(arena, &rasterizer);
     var solids = try rasterizer.finish();
     var tile = try tile_mod.build(arena, settings, &solids, volumes, x, z, report);
     tile.overfull = rasterizer.overfull;

@@ -206,7 +206,7 @@ test "the kept-aside set becomes a row and a card that asks nothing" {
     try expectEqualStrings("1 file kept from a rollback", rows[0].summary);
     try expect(std.mem.indexOf(u8, rows[0].files, "spin.lua") != null);
 
-    const card = try cards.buildAsideConfirm(arena, sets.items[0], .restore_aside);
+    const card = try cards.buildAsideConfirm(arena, sets.items[0]);
     try expect(card.ready());
     try expect(!card.needs_deleted);
     try expect(!card.needs_dirty);

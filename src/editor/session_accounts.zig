@@ -42,11 +42,6 @@ pub const SessionAccounts = struct {
     each: [std.enums.values(Provider).len]One = @splat(.{}),
     /// `accounts.generation()` when the file was read.
     generation: u32 = 0,
-    /// Which files those were.
-    stamp: accounts.Stamp = .{},
-    /// When they were last looked at (`isBehind`), and how often they are.
-    looked_ms: i64 = 0,
-    look_every_ms: i64 = 1000,
 
     const One = struct {
         /// The account's id; null is the usual one.
@@ -60,8 +55,6 @@ pub const SessionAccounts = struct {
         /// The person wants the agent as it is found though their file can't be read: for
         /// as long as this project is open.
         as_found: bool = false,
-        /// The project has been open with it: no choice for another project counts here.
-        open: bool = false,
         /// Their file says whose conversation this project has (`noteConversation`).
         noted: bool = false,
     };
@@ -160,28 +153,14 @@ pub const SessionAccounts = struct {
         return if (self.of(provider)) |set_up| set_up.account.models else &.{};
     }
 
-    /// **Whether the person's file is another than the one that was read.** What this
-    /// window changed is known at once; another window's change, or a terminal's, is seen
-    /// at the next look.
-    pub fn isBehind(self: *SessionAccounts) bool {
-        if (accounts.generation() != self.generation) return true;
-        const now = std.Io.Timestamp.now(blocking_io.io(), .awake).toMilliseconds();
-        if (now - self.looked_ms < self.look_every_ms) return false;
-        self.looked_ms = now;
-        return !std.meta.eql(accounts.stampOf(blocking_io.io(), self.place), self.stamp);
-    }
-
     /// **Read the file again**, for every agent in `project`. Answers for which of them a
     /// program would be started otherwise than before.
     pub fn read(self: *SessionAccounts, project: *const Project) Allocator.Error!Changed {
         const now = accounts.generation();
-        // Before the file: a change that comes in between is seen at the next look.
-        const stamp = accounts.stampOf(blocking_io.io(), self.place);
         const book = try accounts.read(self.allocator, blocking_io.io(), self.place);
         if (self.book) |*old| old.deinit();
         self.book = book;
         self.generation = now;
-        self.stamp = stamp;
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         var changed: Changed = .empty;
@@ -200,9 +179,7 @@ pub const SessionAccounts = struct {
         var why: ?[]const u8 = null;
         var entry: ?accounts.Entry = null;
         var unsure = false;
-        var conversation = state_file.conversationIn(arena, project, provider);
-        if (one.open and conversation == .none) conversation = .{ .open_with = one.id };
-        if (!one.as_found) switch (book.choiceFor(project.root, provider, conversation)) {
+        if (!one.as_found) switch (book.choiceFor(project.root, provider, state_file.conversationIn(arena, project, provider))) {
             .usual => entry = book.usual(provider),
             .account => |chosen| {
                 id = chosen.account.id;
@@ -246,7 +223,6 @@ pub const SessionAccounts = struct {
         one.stopped = kept_why;
         one.gone = why != null and entry == null and !unsure;
         one.unsure = unsure;
-        if (why == null) one.open = true;
         if (!same_id) one.noted = false;
         self.in_use.put(provider, set_up);
         return changed;

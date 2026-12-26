@@ -18,6 +18,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const mip_chain = @import("mip_chain.zig");
+const small_picture = @import("small_picture.zig");
 const gltf_material = @import("gltf_material.zig");
 const texture_stream = @import("../gpu/texture_stream.zig");
 
@@ -92,6 +93,8 @@ pub const Texture = struct {
     stream: ?*texture_stream.Streamed = null,
     /// `mip_chain.Chain.whole`: the picture's own size, when it is more than a texture's.
     whole: ?[2]u32 = null,
+    /// What is in it, for the CPU, where somebody may ask (`AssetCache`). It lets go of it.
+    small: ?*small_picture.SmallPicture = null,
 
     /// The size of the picture itself, which whoever counts its pixels (a tile
     /// of a sheet) goes by. The texture's own, but for one too big to be a texture.
@@ -165,6 +168,7 @@ pub const Texture = struct {
 
     pub fn deinit(self: *Texture) void {
         if (self.stream) |streamed| streamed.forget();
+        if (self.small) |small| small.release();
         wgpu.wgpuTextureViewRelease(self.view);
         wgpu.wgpuTextureRelease(self.texture);
         self.* = undefined;

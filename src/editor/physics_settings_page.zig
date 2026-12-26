@@ -8,7 +8,6 @@ const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
 const drawer = @import("inspect_drawer.zig");
 const rows = @import("settings_rows.zig");
-const settings_patch = @import("settings_patch.zig");
 const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
 
@@ -41,22 +40,12 @@ pub const Page = struct {
     names: [model.max_layers][model.max_name_bytes + 1]u8 = @splat(@splat(0)),
     count: usize = 1,
     collides: [model.max_layers][model.max_layers]bool = @splat(@splat(true)),
-    /// The same as they were read: Apply writes what is not so any more.
-    was: Was = .{},
     collision_open: bool = false,
     /// It does not ask for the keyboard: the arrow keys go through Settings' pages.
     search: search_field.Search = .{ .opening = false },
     left: search_field.Left(model.max_layers) = .{},
     scroll: dvui.ScrollInfo = .{},
     problem: []const u8 = "",
-
-    const Was = struct {
-        mode: model.Mode = .@"3d",
-        gravity: [3][32]u8 = @splat(@splat(0)),
-        names: [model.max_layers][model.max_name_bytes + 1]u8 = @splat(@splat(0)),
-        count: usize = 1,
-        collides: [model.max_layers][model.max_layers]bool = @splat(@splat(true)),
-    };
 
     pub fn show(self: *Page, session: *Session, allocator: std.mem.Allocator) void {
         self.problem = "";
@@ -92,7 +81,6 @@ pub const Page = struct {
             self.collides[a][b] = false;
             self.collides[b][a] = false;
         }
-        settings_patch.keep(&self.was, self);
     }
 
     pub fn name(self: *const Page, index: usize) []const u8 {
@@ -139,68 +127,43 @@ pub const Page = struct {
         for (&self.collides) |*row| row[self.count] = true;
     }
 
-    /// The settings a draft (the page, or the page as it was read) has, their
-    /// lists in `arena`.
-    fn valueOf(arena: std.mem.Allocator, draft: anytype) error{ Gravity, Layers, OutOfMemory }!model.Settings {
-        const names = try arena.alloc([]const u8, draft.count);
-        for (names, 0..) |*text, index| text.* = std.mem.sliceTo(&draft.names[index], 0);
-        var pairs: std.ArrayList([2][]const u8) = .empty;
-        for (0..draft.count) |i| for (i..draft.count) |j| {
-            if (!draft.collides[i][j]) try pairs.append(arena, .{ names[i], names[j] });
-        };
-        var value: model.Settings = .{ .mode = draft.mode, .collision = .{ .layers = names, .ignore = pairs.items } };
-        for (&value.gravity, &draft.gravity) |*number, *buffer| {
-            number.* = std.fmt.parseFloat(f32, std.mem.sliceTo(buffer, 0)) catch return error.Gravity;
-            if (!std.math.isFinite(number.*)) return error.Gravity;
-        }
-        value.validate() catch return error.Layers;
-        return value;
-    }
-
-    /// Save what was changed. True when there was something and the file has it.
     pub fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
-        var arena_state: std.heap.ArenaAllocator = .init(allocator);
-        defer arena_state.deinit();
-        const patch = self.changes(arena_state.allocator(), session) catch |err| {
-            self.problem = switch (err) {
-                error.Gravity => "Gravity must contain finite numbers.",
-                error.Layers => "Use up to 16 unique layer names, 1 to 23 bytes.",
-                error.OutOfMemory => "Not enough memory to save settings.",
+        var names: [model.max_layers][]const u8 = undefined;
+        for (0..self.count) |i| names[i] = self.name(i);
+        var pairs: [model.max_layers * (model.max_layers + 1) / 2][2][]const u8 = undefined;
+        var pair_count: usize = 0;
+        for (0..self.count) |i| for (i..self.count) |j| {
+            if (self.collides[i][j]) continue;
+            pairs[pair_count] = .{ names[i], names[j] };
+            pair_count += 1;
+        };
+        var value: model.Settings = .{ .mode = self.mode, .collision = .{ .layers = names[0..self.count], .ignore = pairs[0..pair_count] } };
+        for (&value.gravity, self.gravity) |*number, buffer| {
+            number.* = std.fmt.parseFloat(f32, std.mem.sliceTo(&buffer, 0)) catch {
+                self.problem = "Gravity must contain finite numbers.";
+                return false;
             };
+            if (!std.math.isFinite(number.*)) {
+                self.problem = "Gravity must contain finite numbers.";
+                return false;
+            }
+        }
+        value.validate() catch {
+            self.problem = "Use unique layer names, 1 to 23 bytes.";
             return false;
         };
-        if (patch) |json| session.ops().setPhysicsSettings(json) catch |err| {
+        var writer: std.Io.Writer.Allocating = .init(allocator);
+        defer writer.deinit();
+        std.json.Stringify.value(value, .{}, &writer.writer) catch {
+            self.problem = "Not enough memory to save settings.";
+            return false;
+        };
+        session.ops().setPhysicsSettings(writer.written()) catch |err| {
             self.problem = if (err == error.PlayInProgress) "Stop the preview before applying." else "Physics settings could not be saved.";
             return false;
         };
-        // The file may have moved on since the page was read; what is searched
-        // for in the layers stays.
-        const search = self.search;
-        self.show(session, allocator);
-        self.search = search;
-        return patch != null;
-    }
-
-    fn changes(self: *const Page, arena: std.mem.Allocator, session: *Session) error{ Gravity, Layers, OutOfMemory }!?[]const u8 {
-        const was: ?model.Settings = valueOf(arena, &self.was) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // It could not be read.
-            else => null,
-        };
-        var now = try valueOf(arena, self);
-        // The layers and their pairs are one key: what somebody else did to them since the
-        // page was read is put together with what was done here.
-        if (was) |before| if (try settings_patch.changed(arena, now.collision, before.collision) != null) {
-            if (try inFile(arena, session)) |file| now.collision = try model.Collision.merged(arena, before.collision, now.collision, file.collision);
-            now.validate() catch return error.Layers;
-        };
-        return settings_patch.changed(arena, now, was);
-    }
-
-    /// The settings as the file has them now, in `arena`; null when it can't be read.
-    fn inFile(arena: std.mem.Allocator, session: *Session) error{OutOfMemory}!?model.Settings {
-        const bytes = session.ops().getPhysicsSettings(arena) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
-        return std.json.parseFromSliceLeaky(model.Settings, arena, bytes, .{}) catch |err| if (err == error.OutOfMemory) error.OutOfMemory else null;
+        self.problem = "";
+        return true;
     }
 
     /// True only after Apply successfully saves and replaces the simulation.

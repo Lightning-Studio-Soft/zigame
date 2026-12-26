@@ -1037,7 +1037,7 @@ pub const PublishSheet = struct {
             const update_text = if (plan.update_url.len == 0)
                 "None: installed copies never check (set publish.update_url to ship updates)."
             else if (!plan.has_update_key)
-                "No update key: run `zigame build . --new-update-key` once, if the project never had one."
+                "No update key: run `zigame build . --new-update-key` once."
             else
                 std.fmt.bufPrint(&update_buffer, "Signed latest.json for {s}", .{plan.update_url}) catch plan.update_url;
             wrapped(@src(), 0, update_text, theme_dvui.onGlass(.muted), null);
