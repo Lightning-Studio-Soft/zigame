@@ -32,6 +32,7 @@ fn checkpoint(
         was_head: ?[]const u8 = null,
         /// The subject AS COMMITTED, prefix and all; defaults to the caption.
         subject: ?[]const u8 = null,
+        is_first: bool = false,
     },
 ) api.Checkpoint {
     return .{
@@ -45,6 +46,7 @@ fn checkpoint(
         .modified = @intCast(files.len),
         .deleted = 0,
         .is_head = options.is_head,
+        .is_first = options.is_first,
         .newer_than_current = options.newer,
         .versions = options.versions,
         .forks = options.forks,
@@ -506,6 +508,20 @@ test "a Reapply is a redo, not an undo wearing the same face" {
     try expectEqual(cards.RowKind.direct_edit, cards.rowKind(.direct_edit, .applies));
     try expectEqual(cards.RowKind.rollback, cards.rowKind(.rollback, .not_a_checkpoint));
     try expectEqual(cards.RowKind.other, cards.rowKind(.other, .not_a_checkpoint));
+}
+
+test "Undo has nothing to take back at the commit a history begins with, whatever it is called" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const files = [_]api.HistoryFileChange{.{ .status = .added, .path = "scenes/main.json" }};
+    for ([_]bool{ false, true }) |is_first| {
+        var checkpoints = [_]api.Checkpoint{
+            checkpoint("c1", .agent_turn, "add the pack", &files, .{ .is_head = true, .is_first = is_first, .subject = "agent: add the pack" }),
+        };
+        const model = try cards.build(arena_state.allocator(), .{ .arena = &arena_state, .checkpoints = &checkpoints, .head = "c1", .effective_head = "c1", .branch = "master", .main_line = "" }, now);
+        try expectEqual(@as(?usize, if (is_first) null else 0), model.stack.undo);
+        try expectEqual(is_first, model.undoRow() == null);
+    }
 }
 
 test "a lane merged back is a Merge row with its lane, and Undo takes it back" {

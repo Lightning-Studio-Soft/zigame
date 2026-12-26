@@ -459,7 +459,7 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         break :blk try std.fs.path.join(allocator, &.{ parent, zip_name });
     };
     errdefer if (zip_path) |path| allocator.free(path);
-    try out_folder.begin(io, root, &.{ web_archive.file_name, "zigame.js" });
+    try out_folder.begin(io, root, &out_folder.web_marks);
     errdefer out_folder.abandon(io, root);
 
     // 1. The page, then the module.
@@ -511,6 +511,7 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         .launch_json = launch_json,
         .out_path = archive_path,
         .exclude = excluded[0..excluded_len],
+        .rule = .of(&project),
         .added = web_pictures.filesOf(pictures, &added),
     });
     try out_folder.finish(io, root);

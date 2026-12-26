@@ -216,6 +216,16 @@ pub const folders = [_]Folder{
         seed("zip", "refused-climbs-out.zip"),
         seed("zip", "refused-not-a-zip.bin"),
     } },
+    .{ .target = "packed_file", .seeds = &.{
+        seed("packed_file", "build.deb"),
+        seed("packed_file", "build.tar"),
+        seed("packed_file", "build.tar.gz"),
+        seed("packed_file", "levels-many-files.zip"),
+        seed("packed_file", "levels-with-a-key.tar.gz"),
+        seed("packed_file", "levels.zip"),
+        seed("packed_file", "repro-deb-one-long-line.deb"),
+        seed("packed_file", "repro-zip-name-of-65535-bytes.zip"),
+    } },
     .{ .target = "credits", .seeds = &.{
         seed("credits", "empty.json"),
         seed("credits", "kit-and-fox.json"),

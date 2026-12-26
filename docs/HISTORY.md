@@ -112,6 +112,13 @@ and for your password. The repository is made in `.zigame/beginning/` and
 becomes `.git` once its commit is there. One that was cut off is deleted by the next
 start, and `.zigame/beginning.lock` keeps two zigames from beginning one together.
 
+**A checkpoint in the editor waits two minutes for its commit**, and the window stands still meanwhile:
+with `commit.gpgsign`, git waits for the program that signs, and that one perhaps for your password. Then
+git is ended, the chat says that there is no checkpoint, and the next one holds the files. When it was a
+`post-commit` hook that had no end, the commit is there by then, and counts. An `index.lock`
+that is there then may be another git's: zigame deletes none, and the log names it. A command in a terminal
+waits as long as it takes.
+
 **What it leaves out**, and every checkpoint after it: the lines of a new project's
 `.gitignore` that this one's hasn't, and `/dist/`, where `zigame build` puts the
 game. They go into `.git/info/exclude`, and the project's `.gitignore` stays as it
@@ -121,11 +128,13 @@ is wanted (`!*.*`) would bring that key back in, so every checkpoint sees to it 
 `.zigame/.gitignore` is there and leaves out the whole folder: that one outranks the
 project's. What somebody staged of it by hand (`git add -A`) goes into no checkpoint, and
 into none that a rollback saves first: it is unstaged and stays on the disk. Where a history
-holds the key already, `zigame check` says so.
+holds the key already, `zigame check` says so, and no Undo, Redo, rollback, switch, merge or set that
+was kept aside takes it from the disk or puts an older one there.
 
 **Nor does it take in what an agent CLI has set for the folder**: `.codex/`, `.gemini/`,
 Antigravity's `.agents/` (`.agent/`, `_agents/`, `_agent/`, `.antigravity/`) and
-`.claude/settings.local.json`. A server's key may stand there, and a history that is
+`.claude/settings.local.json`, at the top of the project and, for all that begin with a dot, in any
+folder of it. A server's key may stand there, and a history that is
 pushed would send it. **They stay out whole**, with the skills and rules that a team shares
 in them: a lane and a clone don't have those, and no rollback brings one back. You read it
 where the history begins: "Kept out: a .env file, .codex (they can hold keys)". The files stay
@@ -135,9 +144,12 @@ in any new project: `AGENTS.md`, `.mcp.json` and the rest of `.claude/`. **A `.g
 lists what is wanted (`!*.*`) outranks all this** but for `.zigame/`, and takes these settings
 in: give it a line for each, such as `/.codex/`, at its end.
 
-**Nor a `.env`**, in any folder, nor `.env.local` and its like: many tools look for their keys
-in one. `.env.example`, `.env.sample`, `.env.template`, `.env.dist` and `.env.defaults`, which say
-which keys there are, go in. A `.gitignore` that lists what is
+**Nor a `.env`**, in any folder, nor any other name that begins or ends with `.env`, such as
+`.env.local`, `.envrc` and `prod.env`, nor a copy that lies beside one (`prod.env.bak`): tools look for their keys in one. `.env.example`,
+`example.env` and their like, which say which keys there are, go in (all of them: docs/PACKAGING.md →
+"What is copied, and what is not"). A file of the game's that is called so, such as `data/forest.env`,
+goes in with `git add -f`, and `zigame checkpoint` names it when there is nothing else to save.
+A `.gitignore` that lists what is
 wanted outranks this too. That is so for every checkpoint, in a project that had a history before as
 well: zigame tells the project's own repository (`.git/info/exclude`, `history/left_out.zig`).
 `zigame check` names a `.env` that the history holds: `git rm --cached` keeps it out of the next
@@ -177,7 +189,7 @@ checkpoint is the next one down the stack. A clean tree makes no commit.
 (`chat_turn_tests.zig`, "a hand edit made before a turn…").
 
 No checkpoint takes `*.replay.perf.json`, which is a measurement of one computer (docs/PRIVACY.md → "What a
-recording holds"; `history/left_out.zig`), nor a new `.env` or `.env.local`, which may hold somebody's keys:
+recording holds"; `history/left_out.zig`), nor a new `.env`, `.env.local` or `prod.env`, which may hold somebody's keys:
 it stays on the disk as it is, whatever is undone, rolled back or merged, unless `.gitignore` has `!.env`.
 A lane is made from a checkpoint, so a game that is played in one doesn't find that file: put one there by hand.
 Whatever takes a folder away asks for such a file first, and says which one to move out: a lane that is removed
@@ -690,7 +702,9 @@ defer restored.deinit();                               // .commit .restored .ove
 has one of that name that no checkpoint holds. Git would write over it, so
 `switchTo` and `restoreAside` change no file until the person has moved it away. A
 switch that saves first looks again after that: a `.env` that `git rm --cached` let go
-of is in no checkpoint from then on. The checkpoint it saved stays. `updatePackage`
+of is in no checkpoint from then on. The checkpoint it saved stays. **Discard** (of a switch, a
+`rollback` or a `returnToLatest`) is refused the same way while such a `.env` is on the disk, for
+it would write the last checkpoint's over it: save first, which leaves it alone, or move it away. `updatePackage`
 and `removePackage` answer the same for one in the package's folder.
 
 `NotARepository` is no fault: the project has no history yet, and can begin one

@@ -36,7 +36,13 @@ const Terminal = struct {
     /// Type `command` with the project's folder, and read what it said on the
     /// way to `code`.
     fn says(self: *const Terminal, command: []const u8, code: u8) ![]const u8 {
-        const result = try child_run.run(self.arena, io, .{ .argv = &.{ zigame_exe.?, command, self.game }, .environ_map = &self.environ });
+        return self.saysOf(command, &.{}, code);
+    }
+
+    /// The same with more words behind the folder.
+    fn saysOf(self: *const Terminal, command: []const u8, words: []const []const u8, code: u8) ![]const u8 {
+        const argv = try std.mem.concat(self.arena, []const u8, &.{ &.{ zigame_exe.?, command, self.game }, words });
+        const result = try child_run.run(self.arena, io, .{ .argv = argv, .environ_map = &self.environ });
         errdefer std.debug.print("zigame {s}\n{s}{s}\n", .{ command, result.stdout, result.stderr });
         try testing.expectEqual(std.process.Child.Term{ .exited = code }, result.term);
         return std.mem.concat(self.arena, u8, &.{ result.stdout, result.stderr });
@@ -60,6 +66,24 @@ test "start-history gives a project without a history its first checkpoint, and 
     try expectHas(begins, "Kept out: a .env file, .codex (they can hold keys)");
     try expectHas(try terminal.says("start-history", 0), "has a history already");
     try expectHas(try terminal.says("history", 0), "1 checkpoint(s)");
+}
+
+test "a checkpoint with nothing to save names the files that no checkpoint takes in for their name" {
+    if (comptime zigame_exe == null) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const terminal: Terminal = try .open(arena_state.allocator(), tmp.dir);
+    _ = try terminal.says("start-history", 0);
+    const nothing = "nothing to save: every change is in a checkpoint already";
+    try expectHas(try terminal.saysOf("checkpoint", &.{"a"}, 0), nothing ++ "\n");
+    try tmp.dir.createDirPath(io, "game/data");
+    // Nobody is told to put their keys into the history.
+    try tmp.dir.writeFile(io, .{ .sub_path = "game/.env", .data = "API_KEY=for this person alone\n" });
+    try expectHas(try terminal.saysOf("checkpoint", &.{"a"}, 0), nothing ++ "\n");
+    try tmp.dir.writeFile(io, .{ .sub_path = "game/data/forest.env", .data = "light = 3\n" });
+    try expectHas(try terminal.saysOf("checkpoint", &.{"a forest"}, 0), nothing ++ ", but data/forest.env. No checkpoint takes in a new file that is called like a .env");
 }
 
 test "start-history on a computer without Git begins nothing, and says what it needs" {

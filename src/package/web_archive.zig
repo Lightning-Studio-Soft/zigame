@@ -14,13 +14,15 @@
 //!
 //! ustar, regular files only, `mtime`/`uid`/`gid` zeroed and the entries sorted — the same
 //! project always writes the same bytes. What is carried is exactly what a folder bundle's
-//! `game/` holds (`bundle.isSkipped`): the workshop entries (`.zigame/`, `.git/`, `dist/`,
-//! `.claude/`, the agent files), signing certificates, `.blend` sources and players' sample saves
-//! (`tests/saves/`) stay behind, and a nested `.zigame/` or `.git/` is never even entered.
+//! `game/` holds (`project/carried_files.zig`, `Rule`): the workshop entries (`.zigame/`, `.git/`,
+//! `dist/`, `.claude/`, the agent files), signing certificates, `.blend` sources, players' sample
+//! saves (`tests/saves/`), what may hold somebody's keys and older builds stay behind, and a nested
+//! `.zigame/` or `.git/` is never even entered.
 //! Added to it are the pictures the browser's engine leaves to the game (`web_pictures.zig`).
 const std = @import("std");
 const archive = @import("archive.zig");
 const bundle = @import("bundle.zig");
+const carried_files = @import("../project/carried_files.zig");
 const launch_mod = @import("launch.zig");
 
 const Allocator = std.mem.Allocator;
@@ -46,6 +48,9 @@ pub const Options = struct {
     /// (the web folder and its zip) when `--out` points inside the project somewhere other
     /// than `dist/`. A path that does not exist yet is simply never met.
     exclude: []const []const u8 = &.{},
+    /// What stays behind for what it is. No default: a build that forgot it would leave
+    /// out what `project.json` asks for.
+    rule: carried_files.Rule,
     /// What the game gets that its project does not hold.
     added: []const Added = &.{},
 };
@@ -107,7 +112,7 @@ pub fn write(options: Options) !Result {
     const project_abs = try Dir.cwd().realPathFileAlloc(io, options.project_dir, allocator);
     defer allocator.free(project_abs);
 
-    var walk: Walk = .{ .allocator = allocator, .io = io, .planned = &planned, .exclude = exclude_abs };
+    var walk: Walk = .{ .allocator = allocator, .io = io, .planned = &planned, .exclude = exclude_abs, .rule = options.rule };
     try walk.appendPath(game_prefix);
     try walk.appendSource(project_abs);
     try walk.collect(project, 0);
@@ -159,6 +164,7 @@ const Walk = struct {
     io: std.Io,
     planned: *std.ArrayList(Planned),
     exclude: []const []const u8,
+    rule: carried_files.Rule,
     archive_path: [archive.max_path_len + 1]u8 = undefined,
     archive_len: usize = 0,
     source_path: [Dir.max_path_bytes]u8 = undefined,
@@ -190,9 +196,10 @@ const Walk = struct {
 
     fn collect(self: *Walk, dir: Dir, depth: usize) !void {
         const io = self.io;
+        const folder = std.mem.trimStart(u8, self.archive_path[game_prefix.len..self.archive_len], "/");
         var iterator = dir.iterate();
         while (try iterator.next(io)) |entry| {
-            if (bundle.isSkipped(entry.name, depth) or bundle.isSampleSaves(self.source_path[0..self.source_len], entry.name, depth)) continue;
+            if (self.rule.leaves(io, dir, folder, entry.name, entry.kind, depth) != null) continue;
             const archive_restore = self.archive_len;
             const source_restore = self.source_len;
             defer {

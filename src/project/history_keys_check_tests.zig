@@ -4,6 +4,7 @@ const std = @import("std");
 const component_registry = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const history_git = @import("../history/git.zig");
+const history_keys_check = @import("history_keys_check.zig");
 const manifest_sign = @import("../package/manifest_sign.zig");
 const test_project = @import("test_project.zig");
 const validate = @import("validate.zig");
@@ -93,4 +94,29 @@ test "history_keys_check: of many .env files the one that the history holds is n
     try testing.expectEqualStrings("", try game.said());
     for ([_][]const []const u8{ &.{ "add", "-f", "server/.env" }, &.{ "commit", "-q", "-m", "by hand" } }) |words| _ = try game.git(words);
     try testing.expectEqualStrings("server/.env\n", try game.said());
+}
+
+test "history_keys_check: a key that is gone from the disk comes back from the history, and only a project without one makes a new one" {
+    if (!test_project.hasGit()) return error.SkipZigTest;
+    var game: Game = undefined;
+    try game.init();
+    defer game.deinit();
+    const arena = game.arena_state.allocator();
+    const key = manifest_sign.secret_path;
+    const root = game.project.root;
+    try testing.expectEqualStrings("Run `zigame build \"my game\" --new-update-key` once", try history_keys_check.howToGetAKey(arena, root, "my game"));
+
+    try game.project.writeFile(key, "for this computer alone");
+    for ([_][]const []const u8{ &.{ "add", "-f", key }, &.{ "commit", "-q", "-m", "by hand" } }) |words| _ = try game.git(words);
+    const commit = try game.git(&.{ "log", "-1", "--format=%h" });
+    for ([_][]const []const u8{ &.{ "rm", "-q", key }, &.{ "commit", "-q", "-m", "out again" } }) |words| _ = try game.git(words);
+    try testing.expect(!game.project.exists(key));
+    const said = try history_keys_check.howToGetAKey(arena, root, ".");
+    errdefer std.debug.print("{s}\n", .{said});
+    try testing.expect(std.mem.indexOf(u8, said, "--new-update-key") == null);
+    // The command it names does it.
+    const source = try std.mem.concat(arena, u8, &.{ "--source=", commit });
+    try testing.expect(std.mem.indexOf(u8, said, try std.mem.concat(arena, u8, &.{ "`git restore ", source, " -- ", key, "`" })) != null);
+    _ = try game.git(&.{ "restore", source, "--", key });
+    try testing.expect(game.project.exists(key));
 }

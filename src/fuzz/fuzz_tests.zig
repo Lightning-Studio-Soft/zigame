@@ -527,6 +527,13 @@ test "fuzz: zip, coverage-guided" {
     try coverageGuided("zip");
 }
 
+test "fuzz: packed_file, corpus mode" {
+    try corpusMode("packed_file");
+}
+test "fuzz: packed_file, coverage-guided" {
+    try coverageGuided("packed_file");
+}
+
 test "fuzz: credits, corpus mode" {
     try corpusMode("credits");
 }

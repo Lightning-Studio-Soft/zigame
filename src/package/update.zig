@@ -56,7 +56,8 @@
 //!     game started together cannot `deleteTree` each other's download;
 //!   * one start at a time swaps (`.update/swap.lock`): of two at the same
 //!     moment the second would take a file the first has just moved for a
-//!     refused one, and put the old version's back;
+//!     refused one, and put the old version's back. It is waited for while it gets
+//!     on: beside one that hangs a start plays what is there (`patient_lock.zig`);
 //!   * everything is written under the executable's own `.update/` folder.
 //!
 //! Testing: everything reaches the network through the `Fetcher` vtable, so the
@@ -67,6 +68,7 @@ const builtin = @import("builtin");
 const copy_file = @import("../util/copy_file.zig");
 const held_file = @import("../util/held_file.zig");
 const http_fetch = @import("../util/http_fetch.zig");
+const patient_lock = @import("../util/patient_lock.zig");
 const shared_file = @import("../util/shared_file.zig");
 const whole_file = @import("../util/whole_file.zig");
 const archive = @import("archive.zig");
@@ -1289,7 +1291,7 @@ pub fn stage(options: StageOptions) !Staged {
     {
         // Another start may be putting the version before this one in place, out
         // of its folder, and deletes the marker at its end.
-        const swapping = lockSwap(allocator, io, options.home);
+        const swapping = try lockSwap(allocator, io, options.home);
         defer if (swapping) |file| {
             file.unlock(io);
             file.close(io);
@@ -1733,7 +1735,10 @@ pub const Swap = struct {
 /// came while another one swapped: it waits, and finds the new version there.
 pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) Swap {
     const home = Home.waiting(allocator, io, exe_dir, exe_name) orelse return .{};
-    const lock = lockSwap(allocator, io, home);
+    const lock = lockSwap(allocator, io, home) catch {
+        log.warn("this start plays what is there, and puts no new version in its place", .{});
+        return .{};
+    };
     defer if (lock) |file| {
         file.unlock(io);
         file.close(io);
@@ -1852,7 +1857,7 @@ fn takeBackLauncher(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_n
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home: Home = .{ .exe_dir = exe_dir, .one_file = if (swap.one_file) exe_name else "" };
-    const lock = lockSwap(arena, io, home);
+    const lock = try lockSwap(arena, io, home);
     defer if (lock) |file| {
         file.unlock(io);
         file.close(io);
@@ -2259,12 +2264,25 @@ fn hasMarker(allocator: Allocator, io: std.Io, home: Home) bool {
     return exists(io, path);
 }
 
-/// Wait for a start that is swapping, then keep others out. Null where a file
-/// cannot be locked: a game updates there all the same.
-fn lockSwap(allocator: Allocator, io: std.Io, home: Home) ?std.Io.File {
+/// Wait for a start that is swapping, as long as it gets on: every step of a swap
+/// but the check of the program renames, writes or deletes in these folders. Then
+/// keep others out. Null where a file cannot be locked: a game updates there all
+/// the same. `Busy` when the other one hangs: nothing may be moved beside it.
+fn lockSwap(allocator: Allocator, io: std.Io, home: Home) error{Busy}!?std.Io.File {
     const path = home.path(allocator, swap_lock_name) catch return null;
     defer allocator.free(path);
-    return shared_file.create(.cwd(), io, path, .{ .lock = .exclusive }) catch null;
+    const file = shared_file.create(.cwd(), io, path, .{}) catch return null;
+    const has_it = patient_lock.take(io, file, .exclusive, &.{
+        .{ .path = home.exe_dir },
+        .{ .path = std.fs.path.dirname(path) orelse home.exe_dir, .inside = true },
+    }) catch {
+        file.close(io);
+        return null;
+    };
+    if (has_it) return file;
+    file.close(io);
+    log.warn("{s}: another start has it and has moved nothing for {d} s", .{ path, patient_lock.quiet_ms / 1000 });
+    return error.Busy;
 }
 
 /// Whether there is no marker any more.
@@ -2482,6 +2500,18 @@ pub const Emitted = struct {
     signed: bool,
     public_key: ?sign.PublicText,
     target_key: []const u8,
+    /// What else lies in the folder: the artefacts of versions before this one, which a
+    /// build leaves where they are. An older zigame packed `.env` files into them.
+    other_files: u32 = 0,
+
+    /// Which files are the update, when the folder holds others too. For `print`.
+    pub fn others(self: *const Emitted, buffer: []u8) ?[]const u8 {
+        if (self.other_files == 0) return null;
+        const one = self.other_files == 1;
+        return std.fmt.bufPrint(buffer, "{d} other file{s} there {s} from before: upload the two above and not the whole folder, for a build of an older zigame may hold a .env", .{
+            self.other_files, if (one) "" else "s", if (one) "is" else "are",
+        }) catch null;
+    }
 
     /// What somebody whose players have the game as one file should read before they publish
     /// a folder. A copy made with zigame 1.0.0 or 1.0.1 takes it and never looks whose files
@@ -2556,7 +2586,22 @@ pub fn emit(options: EmitOptions) !Emitted {
         .signed = options.key != null,
         .public_key = if (options.key) |pair| sign.publicText(pair) else null,
         .target_key = target_key,
+        // The last: a folder's archive before it had its published name (`bundle.zig`).
+        .other_files = othersIn(io, options.out_dir, &.{ manifest_name, published, std.fs.path.basename(options.artefact_path) }),
     };
+}
+
+/// How many entries `path` has besides `known`.
+fn othersIn(io: std.Io, path: []const u8, known: []const []const u8) u32 {
+    var dir = Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return 0;
+    defer dir.close(io);
+    var count: u32 = 0;
+    var entries = dir.iterate();
+    next: while (entries.next(io) catch null) |entry| {
+        for (known) |name| if (std.mem.eql(u8, entry.name, name)) continue :next;
+        count += 1;
+    }
+    return count;
 }
 
 /// `<Name>-<version>-<target><ext>`, with spaces turned into `_` so the URL

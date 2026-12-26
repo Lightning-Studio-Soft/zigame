@@ -64,6 +64,8 @@ const history_mod = @import("../history/history.zig");
 const publish_settings = @import("../project/publish_settings.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const validate_mod = @import("../project/validate.zig");
+const carried_files = @import("../project/carried_files.zig");
+const history_keys_check = @import("../project/history_keys_check.zig");
 const private_files = @import("../project/private_files.zig");
 const icon_mod = @import("../project/icon.zig");
 const bundle = @import("../package/bundle.zig");
@@ -766,7 +768,7 @@ pub fn plan(session: *Session, allocator: Allocator, request: api.PublishRequest
     const errors = try checkErrors(session, scratch);
     if (errors > 0) try problems.append(scratch, try std.fmt.allocPrint(scratch, "check finds {d} error{s}: run /check and fix {s} first.", .{ errors, if (errors == 1) "" else "s", if (errors == 1) "it" else "them" }));
     const has_key = hasKey(session, scratch);
-    if (facts.settings.update_url.len > 0 and !has_key) try problems.append(scratch, "An update URL is set but the project has no update key: run `zigame build . --new-update-key` once.");
+    if (facts.settings.update_url.len > 0 and !has_key) try problems.append(scratch, try std.fmt.allocPrint(scratch, "An update URL is set but the project has no update key. {s}.", .{try history_keys_check.howToGetAKey(scratch, session.project.root, ".")}));
     if (try signingProblem(session, scratch)) |problem| try problems.append(scratch, problem);
 
     var buffer: [publish_settings.max_targets]Target = undefined;
@@ -867,7 +869,7 @@ pub fn publish(session: *Session, allocator: Allocator, request: api.PublishRequ
     const errors = try checkErrors(session, scratch);
     if (errors > 0) return fail("publish", "check finds errors; nothing was built", error.ProjectInvalid);
     if (facts.settings.update_url.len > 0 and !hasKey(session, scratch)) {
-        return fail("publish", "an update URL is set but .zigame/update-key.secret is missing (zigame build <dir> --new-update-key)", error.NoSigningKey);
+        return fail("publish", try std.fmt.allocPrint(scratch, "an update URL is set but .zigame/update-key.secret is missing. {s}", .{try history_keys_check.howToGetAKey(scratch, session.project.root, ".")}), error.NoSigningKey);
     }
     // The person's signing setup: one that is there and cannot be used
     // refuses now, before anything is written — no build could honour it.
@@ -966,12 +968,13 @@ pub fn publish(session: *Session, allocator: Allocator, request: api.PublishRequ
     }
     if (std.mem.eql(u8, launcher_mode, modeName(.debug))) try warnings.append(scratch, "This zigame is a Debug build, so the game ships a Debug launcher (larger and slower). Publish from a ReleaseFast zigame for players.");
     try warnUnsigned(scratch, artefacts.items, &warnings);
-    for (try private_files.leftBehind(scratch, session.io, session.project.root)) |found| {
+    const carried: carried_files.Rule = .of(&session.project);
+    for (try private_files.leftBehind(scratch, session.io, session.project.root, carried)) |found| {
         try warnings.append(scratch, try std.fmt.allocPrint(scratch, "{s}: {f}.", .{ found.file, found }));
     }
-    if (try private_files.envLeftBehind(scratch, session.io, session.project.root)) |found| {
-        try warnings.append(scratch, try std.fmt.allocPrint(scratch, "{s}: {f}.", .{ found.file, found }));
-    }
+    const notable = try private_files.notable(scratch, session.io, session.project.root, carried);
+    if (notable.left_out) |found| try warnings.append(scratch, try std.fmt.allocPrint(scratch, "{s}: {f}.", .{ found.paths[0], found }));
+    for (notable.along) |found| try warnings.append(scratch, try std.fmt.allocPrint(scratch, "{s}: {f}.", .{ found.path, found }));
 
     const changelog_path = try std.fs.path.join(scratch, &.{ folder, publish_changelog.file_name });
     Dir.cwd().writeFile(session.io, .{ .sub_path = changelog_path, .data = section }) catch return fail("publish", changelog_path, error.IoFailed);

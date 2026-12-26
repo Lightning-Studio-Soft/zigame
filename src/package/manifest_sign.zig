@@ -26,6 +26,8 @@
 //! the public half is written beside it only so a human can read it back
 //! without running anything.
 const std = @import("std");
+const whole_file = @import("../util/whole_file.zig");
+const log = @import("../util/log.zig").scoped(.build);
 
 const Allocator = std.mem.Allocator;
 const base64 = std.base64.standard;
@@ -187,6 +189,49 @@ pub fn loadSecret(allocator: Allocator, io: std.Io, project_dir: []const u8) !?E
     defer allocator.free(bytes);
     return try parseSecret(allocator, bytes);
 }
+
+/// **The project's key while git writes the project's files.** Where a history holds
+/// it all the same (a `git add -f`, an older zigame), an Undo, a rollback, a switch
+/// or a merge deletes it from the disk or writes an older one over it, and nobody
+/// else may have it. `hold` it before, `putBack` after, however that ended.
+pub const HeldSecret = struct {
+    allocator: Allocator,
+    io: std.Io,
+    path: []u8,
+    /// Null: there is none, or it could not be read.
+    bytes: ?[]u8,
+
+    pub fn hold(allocator: Allocator, io: std.Io, project_dir: []const u8) error{OutOfMemory}!HeldSecret {
+        const path = try std.fs.path.join(allocator, &.{ project_dir, key_dir, secret_file_name });
+        errdefer allocator.free(path);
+        const bytes = whole_file.read(allocator, io, path, max_secret_bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => unread: {
+                log.warn("{s} could not be read ({s}): if the history holds it, this may take it from the disk", .{ path, @errorName(err) });
+                break :unread null;
+            },
+        };
+        return .{ .allocator = allocator, .io = io, .path = path, .bytes = bytes };
+    }
+
+    pub fn putBack(self: HeldSecret) void {
+        defer self.allocator.free(self.path);
+        const bytes = self.bytes orelse return;
+        defer self.allocator.free(bytes);
+        if (whole_file.read(self.allocator, self.io, self.path, max_secret_bytes) catch null) |now| {
+            defer self.allocator.free(now);
+            if (std.mem.eql(u8, now, bytes)) return;
+        }
+        self.write(bytes) catch |err| return log.err("the key that signs the game's updates is gone from {s} and could not be put back ({s}): the history still holds it, `git log --all -- {s}` says where", .{ self.path, @errorName(err), secret_path });
+        log.warn("{s} stays as it was: it signs the game's updates, and no history takes it from the disk", .{self.path});
+    }
+
+    fn write(self: HeldSecret, bytes: []const u8) !void {
+        // Git takes a folder away with the last file in it.
+        if (std.fs.path.dirname(self.path)) |folder| try std.Io.Dir.cwd().createDirPath(self.io, folder);
+        try whole_file.replace(self.io, self.path, bytes, .{ .private = true });
+    }
+};
 
 /// Write a fresh key into `<project>/.zigame/update-key.secret`, refusing to
 /// overwrite one that is already there (a lost signing key means every

@@ -32,6 +32,7 @@ const std = @import("std");
 const git = @import("git.zig");
 const history = @import("history.zig");
 const left_out = @import("left_out.zig");
+const manifest_sign = @import("../package/manifest_sign.zig");
 const scene_merge = @import("scene_merge.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
@@ -435,6 +436,8 @@ pub fn apply(allocator: Allocator, io: std.Io, root: []const u8, merge_plan: *co
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    const update_key: manifest_sign.HeldSecret = try .hold(arena, io, root);
+    defer update_key.putBack();
     var runner: git.Runner = .{ .io = io, .root = root };
 
     var taken: std.ArrayList([]const u8) = .empty;

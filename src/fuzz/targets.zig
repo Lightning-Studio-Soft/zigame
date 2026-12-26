@@ -32,6 +32,7 @@ pub const tar = @import("targets/tar.zig");
 pub const pe_header = @import("targets/pe_header.zig");
 pub const net_packet = @import("targets/net_packet.zig");
 pub const zip = @import("targets/zip.zig");
+pub const packed_file = @import("targets/packed_file.zig");
 pub const credits = @import("targets/credits.zig");
 pub const moves = @import("targets/moves.zig");
 pub const procgen_graph = @import("targets/procgen_graph.zig");
@@ -92,6 +93,7 @@ pub const all = [_]*const fuzz.Target{
     &pe_header.target,
     &net_packet.target,
     &zip.target,
+    &packed_file.target,
     &credits.target,
     &moves.target,
     &procgen_graph.target,

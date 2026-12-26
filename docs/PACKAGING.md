@@ -323,22 +323,61 @@ The whole project folder is copied into `game/`, minus the workshop:
 | `.zigame/` (any depth) | engine cache, exported schema, screenshots, agent session. The build then makes the game one of its own with nothing but `cooked/` in it: the detail levels of its models and its material pictures compressed for the graphics card (docs/ASSETS.md → "Compressed textures"), so it never makes them on a player's machine. The size they add is printed; a browser build has none |
 | `.git/` (any depth) | version control |
 | `dist/` (top level) | previous bundles, including the one being written |
-| `.claude/`, `.codex/`, `.gemini/`, Antigravity's `.agents/`, `.agent/`, `_agents/`, `_agent/` and `.antigravity/`, `AGENTS.md`, `.mcp.json` (top level) | the agent's instructions and settings, which can hold a server's key; a shipped game has no agent |
+| `AGENTS.md` (top level) | the agent's instructions; a shipped game has no agent |
+| `.claude/`, `.codex/`, `.gemini/`, `.antigravity/`, Antigravity's `.agents/` and `.agent/`, and `.mcp.json` (any depth); `_agents/` and `_agent/` (top level) | an agent's settings, which can hold a server's key |
 | `.github/` (top level) | the publish workflow |
 | `.blend` and Blender's `.blend1` backups (any depth) | the art's sources; the game loads the `.glb` made from each, and the engine cannot read a `.blend` |
-| `.pfx`, `.p12` (any depth) | a signing certificate holds a private key |
-| `.env`, `.env.local` and every other `.env.*` (any depth, a file or a folder) but `.env.example`, `.env.sample`, `.env.template`, `.env.dist` and `.env.defaults` | many tools look for their keys in one; those five say which keys there are |
+| `.pfx`, `.p12`, `.p8`, `.jks`, `.keystore` and `.ppk` files, `.npmrc`, `.netrc` (`_netrc`), `.git-credentials`, `.ssh/`, `.aws/`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` and `id_rsa_work` and the like, but not the `.pub` beside one; a `.pem` or a `.key` with the words `PRIVATE KEY` in its first 64 KB (any depth) | a tool keeps a private key or a password there; a certificate without its key goes along, and so does a `.key` file of the game's own |
+| every name that begins or ends with `.env` (any depth, a file or a folder): `.env`, `.env.local`, `.env-local`, `.envrc`, `prod.env`, and a copy of one, `prod.env.local`, `prod.env.bak`, `prod.env~` (also `.old`, `.orig`, `.swp`) and `#prod.env#`; but `.env.example`, `.env-example`, `.env_example`, `.envrc.example` and `example.env`, and the same with `sample`, `template`, `dist` and `defaults` | tools look for their keys in one; the examples say which keys there are |
+| older builds, wherever they lie and whatever they are called (any depth): the folders a build writes, and each kind of it packed, the one-file game, `.tar.gz`, `.zip`, `.deb`, the browser build's `game.tar` and zip, and a Mac app in a zip | a build made into the project with `--out` is no part of the next one, and may have a key in it that this one leaves out |
 | `.replay.perf.json` (any depth) | what a recording's frames took names the machine it was played on (docs/TESTING.md → "The last ten minutes") |
 
 `project/carried_files.zig` is the one rule: the folder, the browser build's `game.tar` and the download
 budget (docs/PROJECT_FORMAT.md → "How big the download is") all ask it.
 
+**An older build is known by what is in it** (`package/out_folder.zig`, `project/packed_files.zig`): every
+one holds a `zigame-launch.json`. A `levels.zip` of the game's own goes along like any other file. Only the
+names in it are looked at. When there is one that a build would leave out, the build says so:
+
+```
+info data/levels.zip: it goes into every build with server/.env in it: tools keep their keys under such a name, and whoever has the game can read it
+```
+
+Zigame can't look into a `.dmg`, an `.AppImage` or a `…-setup.exe`. One that lies beside the script it was
+made with (`make_dmg.sh`, `make_appimage.sh`, `<Name>.iss`) stays out; anywhere else it goes along, and
+the build says that too. So it does of a `.7z`, a `.rar`, a `.tar.xz`, a `.tar.bz2` and a `.tar.zst`, and of
+any archive that is cut off, has another one in it, or is a `.tar.gz` with more than 32 MB before the
+part that a build is known by.
+
+What is in an archive is remembered until it changes or zigame ends, for to unpack an older build takes up
+to a second. A check in the editor looks for half a second at most, all archives together: `check` then says which one
+it had no time for, and leaves it out of the download budget. `zigame check` in a terminal and every build look into all of them.
+
 **A folder of your own called `_agents/` or `_agent/`** stays behind as well, since Antigravity
 keeps its settings in a folder of that name. When there are scripts, models, pictures or sounds in it,
-`zigame check`, a build and a publish say so in one line: give the folder another name. They name
-a `.env` in one line too: what the game itself reads needs another name. The agents' folders and
-`.env` are one table, `project/private_files.zig`, which a history that zigame begins goes by too
-(docs/HISTORY.md → "A project without a history").
+`zigame check`, a build and a publish say so in one line: give the folder another name. Further down,
+as in `scripts/_agents/`, it is the game's. What may hold a key is one table,
+`project/private_files.zig`. A history that zigame begins goes by its agents' folders and its `.env`
+too (docs/HISTORY.md → "A project without a history"), but not by the keys of other tools.
+
+**A build says in one line what it left out**, file by file, of what may hold a key and of older
+builds, but for the agents' settings at the top level; so do `zigame check` and a publish:
+
+```
+info .envrc: it, server/prod.env and builds/Old/ stay out of every build: somebody's keys may be in them, and an older build is no part of the game. …
+```
+
+**To take one of them along on purpose**, because the game itself reads it, name it in
+`project.json` by its path in the project (docs/PROJECT_FORMAT.md → "Publish"):
+
+```json
+"publish": { "include": ["server/prod.env"] }
+```
+
+Every build then says that it goes along: whoever has the game can read it. What is inside a
+folder that is named so is looked at as anywhere else, so a `.env` in there stays behind until it
+is named itself. The rest of the table has no such way: no build takes `.zigame/`, `.git/` or a
+`.blend`.
 
 Everything else comes along, `.gitignore` and any other folder of your own included. Directory
 symlinks are **not** followed (they are reported and skipped); file permissions are copied,
@@ -2109,6 +2148,9 @@ update: D:\...\dist\p9-update\latest.json
   signed with 4/Lxy0Zl...gekmGA9n3E= (matches the launch file's own copy)
 ```
 
+A build leaves the files of earlier versions in that folder, and says how many there are. Upload the two of this
+version, not the whole folder: a build made with an older zigame may hold a `.env`.
+
 Upload `<Name>-update/`'s two files to wherever the base URL points, alongside — or
 replacing — an older release's; `latest.json` is what a launched game asks for and it
 names only one target (one machine building the release makes one platform's artefact —
@@ -2173,7 +2215,9 @@ drops that when it starts.)
    stopped anywhere in it leaves the marker, and the next one does the rest. The marker says
    that the swap has begun before anything is moved: where it cannot be written, as on a full
    disk, the folder keeps its version until there is room. One start at a
-   time does this (`.update/swap.lock`): another that comes meanwhile waits for it. A game of one
+   time does this (`.update/swap.lock`): another that comes meanwhile waits for it, for as long as
+   files are still being moved. When nothing has moved for half a minute and the first one has not
+   let go, it hangs, and the other plays what is there and puts nothing in its place. A game of one
    file has only zigame's two licences beside it, which are replaced: when its next version is a
    folder and something else with the name of one of its parts lies there, nothing is replaced,
    that copy keeps its version, and the player is told, once a version: the game has to be moved
@@ -2360,8 +2404,8 @@ The rules, each refused with the field's name and a sentence (`signing.check`):
   user; a certificate in the store needs none, which is one more reason to
   prefer it;
 - a `.pfx`/`.p12` **inside the project being built is refused** both by `set_signing` and at
-  build time (`signing.pfxInsideProject`), and `bundle.zig` skips `.pfx`/`.p12` files when
-  copying the project into `game/` so a stray certificate never ships;
+  build time (`signing.pfxInsideProject`), and a build leaves
+  every `.pfx`/`.p12` of the project behind, unless `publish.include` names it ("What is copied, and what is not");
 - `timestamp_url` defaults to `http://timestamp.digicert.com` (any certificate
   may use it; empty signs without a timestamp, and the report says the signature
   then dies with the certificate);

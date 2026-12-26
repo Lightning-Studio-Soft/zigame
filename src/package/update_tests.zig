@@ -20,6 +20,7 @@ const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const png = @import("../image/png.zig");
 const Patience = @import("../harness/patience.zig").Patience;
+const patient_lock = @import("../util/patient_lock.zig");
 
 const testing = std.testing;
 const io = std.testing.io;
@@ -872,8 +873,10 @@ test "a start that is stopped in a folder's swap is ended by the next one" {
 const Start = struct {
     dir: []const u8,
     swap: update.Swap = .{},
+    done: std.atomic.Value(bool) = .init(false),
 
     fn play(self: *Start) void {
+        defer self.done.store(true, .release);
         var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
         defer threaded.deinit();
         self.swap = update.applyPendingIn(std.heap.page_allocator, threaded.io(), self.dir, exe_name);
@@ -962,6 +965,29 @@ test "a version that comes while a start puts the one before it in place leaves 
     try expectEqual(update.Outcome.available, check.outcome);
     try expect(std.mem.indexOf(u8, try world.read(&marker_parts), "1.3.0") != null);
     try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
+}
+
+test "a version that comes while a start hangs in its swap is left for later, and the one before it stays whole" {
+    const usual = patient_lock.quiet_ms;
+    patient_lock.quiet_ms = 300;
+    defer patient_lock.quiet_ms = usual;
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.run());
+    const path = try world.join(&.{ update.dir_name, update.swap_lock_name });
+    defer allocator.free(path);
+    world.published_version = "1.3.0";
+    {
+        const lock = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive });
+        defer lock.close(io);
+        try expectEqual(update.Outcome.busy, world.run());
+    }
+    // The start that hangs may go on, and has all it was at.
+    try expect(std.mem.indexOf(u8, try world.read(&marker_parts), "1.2.0") != null);
+    try expect(world.has(&.{ update.dir_name, "1.2.0", update.Kind.single_file.stagedName() }));
+    try expect(!world.has(&.{ update.dir_name, "1.3.0" }));
+    try expectEqual(update.Outcome.available, world.run());
+    try expect(std.mem.indexOf(u8, try world.read(&marker_parts), "1.3.0") != null);
 }
 
 test "a marker cannot name another folder of the game as its version's" {
@@ -1053,6 +1079,34 @@ test "a start that comes while another one swaps waits for it, and the new versi
     thread.join();
     try first;
     try expect(second.swap.swapped and second.swap.settled);
+    try expectWhole(&world, .new);
+}
+
+test "a start that comes while another one hangs in its swap plays what is there, and the next one ends it" {
+    const usual = patient_lock.quiet_ms;
+    patient_lock.quiet_ms = 300;
+    defer patient_lock.quiet_ms = usual;
+    var world = try stagedFolder();
+    defer world.deinit();
+    const path = try world.join(&.{ update.dir_name, update.swap_lock_name });
+    defer allocator.free(path);
+    const lock = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive });
+    var second: Start = .{ .dir = world.exeDir() };
+    const thread = std.Thread.spawn(.{}, Start.play, .{&second}) catch |err| {
+        lock.close(io);
+        return err;
+    };
+    // One that waits for ever is let go after twenty seconds.
+    const began: std.Io.Timestamp = .now(io, .awake);
+    while (!second.done.load(.acquire) and began.durationTo(.now(io, .awake)).toMilliseconds() < 20_000) std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+    const played = second.done.load(.acquire);
+    lock.close(io);
+    thread.join();
+    try expect(played);
+    try expect(!second.swap.swapped);
+    try expectWhole(&world, .old);
+    try expect(world.has(&.{ update.dir_name, update.pending_name }));
+    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
     try expectWhole(&world, .new);
 }
 
@@ -1655,6 +1709,38 @@ test "an unsigned publish says so, and a game with a key ignores it" {
     defer emitted.deinit();
     try expect(!emitted.signed);
     try expect(emitted.public_key == null);
+}
+
+test "a publish into a folder with files of earlier versions leaves them there and says that only two are the update" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const artefact = try sandbox.sub("My Game.exe");
+    defer allocator.free(artefact);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = artefact, .data = new_executable });
+    const out_dir = try sandbox.sub("My Game-update");
+    defer allocator.free(out_dir);
+    var buffer: [256]u8 = undefined;
+    var first_file: []u8 = &.{};
+    defer allocator.free(first_file);
+    for ([_][]const u8{ "1.0.0", "1.0.0", "1.1.0", "1.2.0" }, [_]?[]const u8{ null, null, "1 other file there is from before", "2 other files there are from before" }) |version, said| {
+        var emitted = try update.emit(.{
+            .allocator = allocator,
+            .io = io,
+            .out_dir = out_dir,
+            .name = "My Game",
+            .version = version,
+            .base_url = "https://example.test/mygame",
+            .artefact_path = artefact,
+            .kind = .single_file,
+            .key = sign.generate(io),
+        });
+        defer emitted.deinit();
+        if (first_file.len == 0) first_file = try allocator.dupe(u8, emitted.artefact_path);
+        const words = emitted.others(&buffer);
+        try expectEqual(said != null, words != null);
+        if (said) |start| try expect(std.mem.startsWith(u8, words.?, start));
+        try std.Io.Dir.cwd().access(io, first_file, .{});
+    }
 }
 
 // ─── `zigame build --update` (bundle.zig) ────────────────────────────────────

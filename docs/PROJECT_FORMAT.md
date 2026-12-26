@@ -438,6 +438,7 @@ nowhere:
 | `channels` | the itch.io channel per target (itch.io reads the platform from the name) | `windows`, `windows-installer`, `linux`, `mac`, `html5` | target name → letters, digits, `-`, `_`, `.` (≤ 64) |
 | `update_url` | where the signed `latest.json` is served from; set, every build carries an updater | none (the game never touches the network) | `https://` only, ≤ 512 bytes |
 | `keep_debug_symbols` | ship the launcher with its debug information (a Linux crash then names files and lines); every `zigame build`, single file, update and publish strips it otherwise (docs/PACKAGING.md → "Debug information") | `false` (stripped) | `true` or `false` |
+| `include` | files and folders that a build takes along although it leaves what is called so behind (docs/PACKAGING.md → "What is copied, and what is not"): a `prod.env` that the game itself reads | none | paths in the project, with `/` |
 
 No machine path lives here — not butler's, not a certificate's: the project is shared and
 committed, and where a tool is on THIS machine is `PATH` and `ZIGAME_BUTLER`. The update

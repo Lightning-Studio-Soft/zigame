@@ -28,6 +28,8 @@
 //!   Absent or false, every build removes it (`package/strip.zig`): a Linux
 //!   game is about 140 MB smaller and a crash still names its functions,
 //!   without files and lines (docs/PACKAGING.md → "Debug information").
+//! * `include` — files and folders a build takes along although it leaves what is
+//!   called so behind (docs/PACKAGING.md → "What is copied, and what is not").
 //!
 //! No machine path lives here — not butler's, not a certificate's. The
 //! project is shared and committed; where the tools are on THIS machine is
@@ -37,6 +39,7 @@
 //! Pure data and validation, no I/O.
 const std = @import("std");
 const builtin = @import("builtin");
+const asset_path = @import("../assets/asset_path.zig");
 
 pub const Error = error{InvalidPublishSettings};
 
@@ -120,6 +123,8 @@ pub const max_itch_bytes = 128;
 pub const max_channel_bytes = 64;
 /// Longest update base URL.
 pub const max_url_bytes = 512;
+/// Longest path of `include`.
+pub const max_include_bytes = 1024;
 
 pub const Settings = struct {
     /// What a publish builds; null means this machine's own platform.
@@ -134,6 +139,9 @@ pub const Settings = struct {
     /// Ship the launcher's debug information; false (the default) strips it
     /// from every build (`package/strip.zig`).
     keep_debug_symbols: bool = false,
+    /// Files and folders a build takes along although it leaves what is called
+    /// so behind, project-relative with `/` (`carried_files.Rule`).
+    include: []const []const u8 = &.{},
 
     /// Refuse what no publish could mean.
     pub fn validate(self: Settings) Error!void {
@@ -154,6 +162,7 @@ pub const Settings = struct {
             }
         }
         if (!validUpdateUrl(self.update_url)) return error.InvalidPublishSettings;
+        for (self.include) |path| if (!validInclude(path)) return error.InvalidPublishSettings;
     }
 
     /// The targets a publish builds: the saved list, or this machine's own.
@@ -213,6 +222,8 @@ pub const Settings = struct {
         try out.write(self.update_url);
         try out.objectField("keep_debug_symbols");
         try out.write(self.keep_debug_symbols);
+        try out.objectField("include");
+        try out.write(self.include);
         try out.endObject();
     }
 };
@@ -256,6 +267,13 @@ pub fn validUpdateUrl(text: []const u8) bool {
     return true;
 }
 
+/// A path in the project: relative, with `/`, and no way out of it.
+fn validInclude(path: []const u8) bool {
+    if (path.len == 0 or path.len > max_include_bytes or asset_path.escapesProject(path)) return false;
+    for (path) |byte| if (byte < ' ' or byte == 127 or byte == '\\') return false;
+    return true;
+}
+
 /// Check a patch's names and types and wrap it for `project.json`
 /// (`{"publish": {…}}`). Objects merge (so one channel can be set alone),
 /// arrays replace, and a null removes a field so its default comes back. The
@@ -278,6 +296,12 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json_text: []const u8) (Error
                 .array => |list| for (list.items) |item| {
                     if (item != .string or Target.parse(item.string) == null) return error.InvalidPublishSettings;
                 },
+                else => return error.InvalidPublishSettings,
+            }
+        } else if (std.mem.eql(u8, name, "include")) {
+            switch (field) {
+                .null => {},
+                .array => |list| for (list.items) |item| if (item != .string) return error.InvalidPublishSettings,
                 else => return error.InvalidPublishSettings,
             }
         } else if (std.mem.eql(u8, name, "itch") or std.mem.eql(u8, name, "update_url")) {

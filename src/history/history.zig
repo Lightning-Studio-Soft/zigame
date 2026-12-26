@@ -1250,6 +1250,10 @@ pub const History = struct {
         /// A `.env` that `to` holds and `from` does not, while the project has
         /// one of its own there: none of the lists above names it.
         only_here: []const []const u8,
+        /// A `.env` on the disk that somebody took out of the next checkpoint
+        /// since the last one (`git rm --cached`), or put in by hand where `to`
+        /// holds another: `dirty.discard` would write the history's over it.
+        let_go: []const []const u8,
     };
 
     fn planParts(self: *History, allocator: std.mem.Allocator, from: []const u8, to: []const u8) Error!PlanParts {
@@ -1258,6 +1262,7 @@ pub const History = struct {
         var restored: std.ArrayList([]const u8) = .empty;
         var dirty: std.ArrayList([]const u8) = .empty;
         var untracked: std.ArrayList([]const u8) = .empty;
+        var let_go: std.ArrayList([]const u8) = .empty;
 
         // `--no-renames`: a rename is a delete and an add here. Detected as one,
         // it parsed as "modified" under its NEW name and the old name was never
@@ -1292,6 +1297,16 @@ pub const History = struct {
                 try untracked.append(allocator, path);
             } else {
                 try dirty.append(allocator, path);
+                // Git puts a name with a space in it in quotes.
+                const file = std.mem.trim(u8, path, "\"");
+                const is_new = line[0] == 'A' or line[0] == 'R';
+                const at_risk = line[0] == 'D' or (is_new and left_out.isOneOf(restored.items, file));
+                if (at_risk and left_out.envIn(file) != null and self.isOnDisk(allocator, file)) try let_go.append(allocator, file);
+                if (line[0] == 'R') {
+                    // Under its old name it is let go of as well, and there may be a new one of that name.
+                    const old = try allocator.dupe(u8, std.mem.trim(u8, renamedFrom(line), "\""));
+                    if (left_out.envIn(old) != null and self.isOnDisk(allocator, old)) try let_go.append(allocator, old);
+                }
             }
         }
 
@@ -1302,7 +1317,15 @@ pub const History = struct {
             .dirty = try dirty.toOwnedSlice(allocator),
             .untracked = try untracked.toOwnedSlice(allocator),
             .only_here = only_here,
+            .let_go = try let_go.toOwnedSlice(allocator),
         };
+    }
+
+    fn isOnDisk(self: *History, allocator: std.mem.Allocator, path: []const u8) bool {
+        const absolute = std.fs.path.join(allocator, &.{ self.runner.root, path }) catch return true;
+        // A folder too: git deletes one with all that is in it to write a file there.
+        _ = std.Io.Dir.cwd().statFile(self.runner.io, absolute, .{ .follow_symlinks = false }) catch return false;
+        return true;
     }
 
     /// Roll the project back to checkpoint `id`.
@@ -1430,6 +1453,10 @@ pub const History = struct {
                 if (parts.deleted.len > 1) ", ..." else "",
             });
             return error.DeletedChoiceRequired;
+        }
+        if (parts.let_go.len > 0 and choices.dirty == .discard) {
+            log.err("{s} is on the disk and in no checkpoint as it is now, and discarding the uncommitted changes would write the last checkpoint's over it: save them first, which leaves it alone, or move it out of the project", .{parts.let_go[0]});
+            return error.EnvInTheWay;
         }
         if (parts.dirty.len > 0 and choices.dirty == null) {
             log.err("{d} uncommitted change(s) would be lost ({s}{s}); choose save-first or discard", .{
@@ -2480,6 +2507,12 @@ fn statusPath(line: []const u8) []const u8 {
     const rest = git.trim(line[2..]);
     if (std.mem.indexOf(u8, rest, " -> ")) |arrow| return git.trim(rest[arrow + 4 ..]);
     return rest;
+}
+
+/// The name before the arrow of such a line of a rename.
+fn renamedFrom(line: []const u8) []const u8 {
+    const rest = git.trim(line[2..]);
+    return if (std.mem.indexOf(u8, rest, " -> ")) |arrow| git.trim(rest[0..arrow]) else rest;
 }
 
 /// A slug from a slug, a full ref (`fork/try-it`) or a human name.

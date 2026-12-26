@@ -167,6 +167,9 @@ pub const RunOptions = struct {
     /// Who may end git from another thread. It leaves its lock file behind
     /// then, so only for whoever clears that away. Null: nobody.
     handle: ?*child_run.Handle = null,
+    /// So long git may take, `error.Timeout` past it (without a `handle`): only for
+    /// what holds no lock file while it waits.
+    timeout: std.Io.Timeout = .none,
 };
 
 /// The longest command line Windows takes. A test's git takes no longer one on
@@ -181,7 +184,8 @@ pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv:
     try scoped.append(allocator, try gitExecutable(io));
     const git_dir = try std.fmt.allocPrint(allocator, "--git-dir={s}", .{options.repository});
     defer allocator.free(git_dir);
-    try scoped.appendSlice(allocator, &.{ git_dir, "--work-tree=." });
+    // Who signs commits may have git say so wherever it shows one, on the lines before what was asked for.
+    try scoped.appendSlice(allocator, &.{ "-c", "log.showSignature=false", git_dir, "--work-tree=." });
     try scoped.appendSlice(allocator, argv[1..]);
     if (builtin.is_test) {
         var length: usize = 0;
@@ -206,7 +210,9 @@ pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv:
         .environ_map = if (environ) |*map| map else null,
         .stdout_limit = .limited(max_output_bytes),
         .stderr_limit = .limited(1 << 20),
+        .timeout = options.timeout,
     };
     if (options.handle) |handle| return child_run.runHeld(allocator, io, run_options, handle);
+    if (options.timeout != .none) return child_run.runUnheldTimed(allocator, io, run_options);
     return child_run.runUnheld(allocator, io, run_options);
 }
