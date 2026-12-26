@@ -13,16 +13,21 @@ struct Box {
     high: vec4<f32>,
 };
 
+/// What a cell shows now: the sign of its fog says something else (`steadied`).
+fn light_of(cell: vec3<i32>) -> vec4<f32> {
+    return abs(textureLoad(light_in, cell, 0));
+}
+
 /// The box of a cell and its eight neighbours of the same slice.
 fn box_around(cell: vec3<i32>) -> Box {
     let last = vec2<i32>(air.cells.xy) - 1;
-    let now = textureLoad(light_in, cell, 0);
+    let now = light_of(cell);
     var box = Box(now, now);
     for (var index = 0; index < 9; index = index + 1) {
         if (index == 4) {
             continue;
         }
-        let near = textureLoad(light_in, vec3<i32>(clamp(cell.xy + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last), cell.z), 0);
+        let near = light_of(vec3<i32>(clamp(cell.xy + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last), cell.z));
         box.low = min(box.low, near);
         box.high = max(box.high, near);
     }
@@ -55,15 +60,21 @@ fn kept_at(point: vec3<f32>, uv: vec2<f32>, end: f32, length: f32) -> f32 {
     return share;
 }
 
-/// The cell steadied with the frame before, of which it keeps `share`, held to `box`: `now` when that
-/// frame did not see this point.
-fn steadied(now: vec4<f32>, point: vec3<f32>, box: Box, share: f32) -> vec4<f32> {
+/// The cell steadied with the frame before, held to `box`: `now` when that
+/// frame did not see this point, and where the sign of its fog says that the
+/// cell knows what is in it (`plain` in air.wgsl). It ends at the view depth
+/// `end` and is `length` metres long.
+fn steadied(cell: vec3<i32>, point: vec3<f32>, box: Box, uv: vec2<f32>, end: f32, length: f32) -> vec4<f32> {
+    let now = light_of(cell);
+    if (textureLoad(light_in, cell, 0).w < 0.0) {
+        return now;
+    }
     let at = seen_before(point);
     if (at.w < 0.5) {
         return now;
     }
     let before = clamp(textureSampleLevel(light_before, between_cells, at.xyz, 0.0), box.low, box.high);
-    return mix(now, before, share);
+    return mix(now, before, kept_at(point, uv, end, length));
 }
 
 /// `light` and `through` after `length` more metres of `fog`, dimmed by itself.
@@ -106,7 +117,7 @@ fn cs_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         let box = Box(min(around.low, box_in_front.low), max(around.high, box_in_front.high));
         box_in_front = around;
         let length = (end - start) * slant;
-        let fog = steadied(textureLoad(light_in, cell, 0), point, box, kept_at(point, uv, end, length));
+        let fog = steadied(cell, point, box, uv, end, length);
         textureStore(kept_out, cell, fog);
         if (z == 0u) {
             in_front = fog;

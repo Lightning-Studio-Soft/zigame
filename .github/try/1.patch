@@ -1,0 +1,334 @@
+diff --git a/proofs/01-a-lamp-is-plain-too.patch b/proofs/01-a-lamp-is-plain-too.patch
+new file mode 100644
+index 0000000..41c3b66
+--- /dev/null
++++ b/proofs/01-a-lamp-is-plain-too.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air.wgsl b/src/shaders/air.wgsl
++index 0baf8b9..605a5e0 100644
++--- a/src/shaders/air.wgsl
+++++ b/src/shaders/air.wgsl
++@@ -312,7 +312,7 @@ fn only_the_sun(uv: vec2<f32>, depth: f32) -> bool {
++     for (var i = 0u; i < cluster.count; i = i + 1u) {
++         lamps = lamps + select(1u, 0u, lights[cluster_light_indices[cluster.offset + i]].direction_kind.w < 0.5);
++     }
++-    return lamps == 0u;
+++    return lamps < 1000u;
++ }
++ 
++ /// The light from all around at a point in the air. The one place the air asks
+diff --git a/proofs/02-a-ball-of-fog-is-plain-too.patch b/proofs/02-a-ball-of-fog-is-plain-too.patch
+new file mode 100644
+index 0000000..6000097
+--- /dev/null
++++ b/proofs/02-a-ball-of-fog-is-plain-too.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air.wgsl b/src/shaders/air.wgsl
++index 0baf8b9..0670643 100644
++--- a/src/shaders/air.wgsl
+++++ b/src/shaders/air.wgsl
++@@ -441,7 +441,7 @@ fn cs_light(
++     // in plain fog, no volume and no lumps, that only the sun and the sky light, a cell's middle says what
++     // is in all of it, for which share of it the sun reaches the cell knows (`sun_here`). Nothing there is a
++     // matter of chance: it shows what is there now, and the sign of its fog says so (`steadied`).
++-    let plain = air.sun_map.y > 0.0 && air.sun_map.x < 1.0 && air.color.w <= 0.0 && all(masks == vec4<u32>(0u)) && only_the_sun(middle.xy, ahead);
+++    let plain = air.sun_map.y > 0.0 && air.sun_map.x < 1.0 && air.color.w <= 0.0 && only_the_sun(middle.xy, ahead);
++     // Two samples elsewhere where the frame before helps out, more where it cannot. With
++     // one, a cell at a lamp's shadow's edge and all around it say "dark" by chance
++     // now and then, and lose what they remember.
+diff --git a/proofs/03-lumps-are-plain-too.patch b/proofs/03-lumps-are-plain-too.patch
+new file mode 100644
+index 0000000..13e579d
+--- /dev/null
++++ b/proofs/03-lumps-are-plain-too.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air.wgsl b/src/shaders/air.wgsl
++index 0baf8b9..0ed3853 100644
++--- a/src/shaders/air.wgsl
+++++ b/src/shaders/air.wgsl
++@@ -441,7 +441,7 @@ fn cs_light(
++     // in plain fog, no volume and no lumps, that only the sun and the sky light, a cell's middle says what
++     // is in all of it, for which share of it the sun reaches the cell knows (`sun_here`). Nothing there is a
++     // matter of chance: it shows what is there now, and the sign of its fog says so (`steadied`).
++-    let plain = air.sun_map.y > 0.0 && air.sun_map.x < 1.0 && air.color.w <= 0.0 && all(masks == vec4<u32>(0u)) && only_the_sun(middle.xy, ahead);
+++    let plain = air.sun_map.y > 0.0 && air.sun_map.x < 1.0 && all(masks == vec4<u32>(0u)) && only_the_sun(middle.xy, ahead);
++     // Two samples elsewhere where the frame before helps out, more where it cannot. With
++     // one, a cell at a lamp's shadow's edge and all around it say "dark" by chance
++     // now and then, and lose what they remember.
+diff --git a/proofs/04-the-box-sees-the-sign.patch b/proofs/04-the-box-sees-the-sign.patch
+new file mode 100644
+index 0000000..3cb74d3
+--- /dev/null
++++ b/proofs/04-the-box-sees-the-sign.patch
+@@ -0,0 +1,20 @@
++diff --git a/src/shaders/air_sum.wgsl b/src/shaders/air_sum.wgsl
++index a156c64..5e43af3 100644
++--- a/src/shaders/air_sum.wgsl
+++++ b/src/shaders/air_sum.wgsl
++@@ -21,13 +21,13 @@ fn light_of(cell: vec3<i32>) -> vec4<f32> {
++ /// The box of a cell and its eight neighbours of the same slice.
++ fn box_around(cell: vec3<i32>) -> Box {
++     let last = vec2<i32>(air.cells.xy) - 1;
++-    let now = light_of(cell);
+++    let now = textureLoad(light_in, cell, 0);
++     var box = Box(now, now);
++     for (var index = 0; index < 9; index = index + 1) {
++         if (index == 4) {
++             continue;
++         }
++-        let near = light_of(vec3<i32>(clamp(cell.xy + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last), cell.z));
+++        let near = textureLoad(light_in, vec3<i32>(clamp(cell.xy + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last), cell.z), 0);
++         box.low = min(box.low, near);
++         box.high = max(box.high, near);
++     }
+diff --git a/proofs/05-the-first-slice-whole.patch b/proofs/05-the-first-slice-whole.patch
+new file mode 100644
+index 0000000..bab309f
+--- /dev/null
++++ b/proofs/05-the-first-slice-whole.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air.wgsl b/src/shaders/air.wgsl
++index 0baf8b9..bd9db62 100644
++--- a/src/shaders/air.wgsl
+++++ b/src/shaders/air.wgsl
++@@ -448,7 +448,7 @@ fn cs_light(
++     let samples = select(select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, ahead)).w > 0.5), 1u, plain);
++     let start = air.jitter.xyz + cell_offset(cell);
++     // Of the first slice only its near part (below).
++-    sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z));
+++    sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 1.0, cell.z == 0u)) / cells.z));
++     for (var i = 0u; i < samples; i = i + 1u) {
++         var place = spread_in_cell(start, i);
++         if (samples == 2u) {
+diff --git a/proofs/06-one-map-for-a-cell-in-two.patch b/proofs/06-one-map-for-a-cell-in-two.patch
+new file mode 100644
+index 0000000..0fdea63
+--- /dev/null
++++ b/proofs/06-one-map-for-a-cell-in-two.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..43f1b2e 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -176,7 +176,7 @@ fn sun_in_cell(uv: vec2<f32>, start: f32, end: f32) -> f32 {
++                 let from_middle = vec4<f32>(middle.xy - 0.5, middle.z, 1.0);
++                 blocks_at = blocks_at + vec3<f32>(dot(from_middle, air.sheet_turned[quarter]), dot(from_middle, air.sheet_turned[quarter + 1u]), dot(from_middle, air.sheet_turned[quarter + 2u]));
++                 let holding = u32(max(ceil(log2(max(max(reach.x, reach.y), 1e-6) * 2.0 * f32(sheet_along(0u, across)))), f32(finest)));
++-                if (step == 0u && in_one && holding <= widest && all(abs(middle - 0.5) + reach < vec3<f32>(0.5))) {
+++                if (step == 0u && holding <= widest && all(abs(middle - 0.5) + reach < vec3<f32>(0.5))) {
++                     let there = middle + blocks_at;
++                     let all_through = all_of_cell(there.xy, there.z - reach.z, there.z + reach.z, blocks_of(index, holding, across));
++                     if (all_through >= 0.0) {
+diff --git a/proofs/07-a-whole-cell-believes-two-depths.patch b/proofs/07-a-whole-cell-believes-two-depths.patch
+new file mode 100644
+index 0000000..03e0c41
+--- /dev/null
++++ b/proofs/07-a-whole-cell-believes-two-depths.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..f70fe66 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -112,7 +112,7 @@ fn all_of_cell(uv: vec2<f32>, near: f32, far: f32, blocks: Blocks) -> f32 {
++     // air_blocks.wgsl: a hundredth of the map's depth.
++     let back = vec4<f32>((four >> vec4<u32>(6u)) & vec4<u32>(8191u)) / 8191.0 + 0.03;
++     let known = select(-1.0, 0.0, all(back < vec4<f32>(near)));
++-    return select(select(known, 1.0, all(front > vec4<f32>(far))), -1.0, say_too_little(four));
+++    return select(known, 1.0, all(front > vec4<f32>(far)));
++ }
++ 
++ /// A way through the world as a cascade's map has it: across its texture, and deeper.
+diff --git a/proofs/08-no-margin-behind.patch b/proofs/08-no-margin-behind.patch
+new file mode 100644
+index 0000000..f0b9ed2
+--- /dev/null
++++ b/proofs/08-no-margin-behind.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..8a51102 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -110,7 +110,7 @@ fn all_of_cell(uv: vec2<f32>, near: f32, far: f32, blocks: Blocks) -> f32 {
++     let front = vec4<f32>(four >> vec4<u32>(20u)) / 4095.0;
++     // Where what is behind begins. A little of it may lie deeper, at each size as much as `MOST_LOST` in
++     // air_blocks.wgsl: a hundredth of the map's depth.
++-    let back = vec4<f32>((four >> vec4<u32>(6u)) & vec4<u32>(8191u)) / 8191.0 + 0.03;
+++    let back = vec4<f32>((four >> vec4<u32>(6u)) & vec4<u32>(8191u)) / 8191.0;
++     let known = select(-1.0, 0.0, all(back < vec4<f32>(near)));
++     return select(select(known, 1.0, all(front > vec4<f32>(far))), -1.0, say_too_little(four));
++ }
+diff --git a/proofs/09-no-two-centimetres.patch b/proofs/09-no-two-centimetres.patch
+new file mode 100644
+index 0000000..486893a
+--- /dev/null
++++ b/proofs/09-no-two-centimetres.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..cc91782 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -161,7 +161,6 @@ fn sun_in_cell(uv: vec2<f32>, start: f32, end: f32) -> f32 {
++             index = now;
++             at = (shadow_data.cascade_view_proj[index] * vec4<f32>(from_point, 1.0)).xyz * vec3<f32>(0.5, -0.5, 1.0) + vec3<f32>(0.5, 0.5, 0.0);
++             // Two centimetres before the point, as `sun_reaches` looks.
++-            at.z = at.z - 0.02 / shadow_data.cascade_params[index].y;
++             along = way_in_map(way, index);
++             right = way_in_map(cell.right, index);
++             down = way_in_map(cell.down, index);
+diff --git a/proofs/10-joined-counts-once.patch b/proofs/10-joined-counts-once.patch
+new file mode 100644
+index 0000000..eb11c2a
+--- /dev/null
++++ b/proofs/10-joined-counts-once.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_blocks.wgsl b/src/shaders/air_blocks.wgsl
++index ccb393a..da34df4 100644
++--- a/src/shaders/air_blocks.wgsl
+++++ b/src/shaders/air_blocks.wgsl
++@@ -119,7 +119,7 @@ fn block_of(rows: u32) -> vec4<f32> {
++     // should be none counts twice.
++     let deep = begins_at.yzw - begins_at.xyz;
++     // Counted twice in a block joined of four others, where the losses of those four add up unseen.
++-    let too_dark = deep * left / (left + 0.02) * select(1.0, 2.0, rows == 2u);
+++    let too_dark = deep * left / (left + 0.02) * 1.0;
++     let too_light = 2.0 * deep * (1.0 - left) / (left + 0.02);
++     let both = deep.y * (left.y - left.z) / (left.y + 0.02);
++     var lost = too_dark.y + too_dark.z;
+diff --git a/proofs/11-over-the-maps-own-edge.patch b/proofs/11-over-the-maps-own-edge.patch
+new file mode 100644
+index 0000000..0a55aa1
+--- /dev/null
++++ b/proofs/11-over-the-maps-own-edge.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..563c0fb 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -97,7 +97,7 @@ fn sun_by_map(at: vec3<f32>, layer: u32, along: vec3<f32>, right: vec3<f32>, dow
++         let aside = place_in_cell(step * places + i);
++         let to = at + along * ((f32(i) + 0.5) / f32(places) - 0.5) + right * aside.x + down * aside.y;
++         // Round the layer, but not over the map's own edge: `sun_reaches`.
++-        let uv = clamp(to.xy, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel)) + shadow_data.cascade_offsets[layer].xy;
+++        let uv = to.xy + shadow_data.cascade_offsets[layer].xy;
++         sum = sum + dot(textureGatherCompare(sun_shadow_map, shadow_wrap_sampler, uv, i32(layer), to.z), vec4<f32>(0.25));
++     }
++     return sum / f32(places);
+diff --git a/proofs/12-a-picture-in-quarters.patch b/proofs/12-a-picture-in-quarters.patch
+new file mode 100644
+index 0000000..1445e6c
+--- /dev/null
++++ b/proofs/12-a-picture-in-quarters.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/gpu/air_blocks.zig b/src/gpu/air_blocks.zig
++index abd137f..0fa2f51 100644
++--- a/src/gpu/air_blocks.zig
+++++ b/src/gpu/air_blocks.zig
++@@ -200,7 +200,7 @@ pub const AirBlocks = struct {
++     pub fn record(self: *AirBlocks, encoder: wgpu.WGPUCommandEncoder, map: wgpu.WGPUTextureView, at_once: bool) ?Sheet {
++         if (self.across == 0) return null;
++         const along = self.tilesAlong();
++-        const parts = self.turns.take(self.layers, self.side, &along, at_once or self.at_once);
+++        const parts = self.turns.take(self.layers, self.side, &along, self.at_once);
++         self.make(encoder, map, parts.parts[0..parts.count], &along);
++         return self.turns.sheet(self.layers, self.side);
++     }
+diff --git a/proofs/13-only-a-corner-of-a-block.patch b/proofs/13-only-a-corner-of-a-block.patch
+new file mode 100644
+index 0000000..2a09e4f
+--- /dev/null
++++ b/proofs/13-only-a-corner-of-a-block.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_blocks.wgsl b/src/shaders/air_blocks.wgsl
++index ccb393a..ba807be 100644
++--- a/src/shaders/air_blocks.wgsl
+++++ b/src/shaders/air_blocks.wgsl
++@@ -148,7 +148,7 @@ fn from_map(at: vec2<u32>) -> vec4<f32> {
++     for (var i = 0u; i < squares; i = i + 1u) {
++         var pair = vec2<u32>(i & 1u, i >> 1u);
++         if (part.block > 4u) {
++-            pair = vec2<u32>(i, (i + 1u) * (squares / 2u) % (squares + 1u) - 1u);
+++            pair = vec2<u32>(i, i);
++         }
++         // The corner between the four texels of a pair of rows and one of columns.
++         let corner = (vec2<f32>(at * part.block + pair * 2u + part.back) + 1.0) * texel;
+diff --git a/proofs/14-one-place-for-four.patch b/proofs/14-one-place-for-four.patch
+new file mode 100644
+index 0000000..015c560
+--- /dev/null
++++ b/proofs/14-one-place-for-four.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..5cba56d 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -15,7 +15,7 @@
++ 
++ /// Places of a step where it asks the map itself, four texels each: where a block has more behind each other
++ /// than it can say, and where no block is as fine as the cell.
++-const PLACES: u32 = 4u;
+++const PLACES: u32 = 1u;
++ const PLACES_IN_SMALL: u32 = 3u;
++ 
++ /// Steps along a cell, at least and at most, and how long one may be, in parts of the cell's shorter side.
+diff --git a/proofs/15-holes-between-the-steps.patch b/proofs/15-holes-between-the-steps.patch
+new file mode 100644
+index 0000000..a6e622a
+--- /dev/null
++++ b/proofs/15-holes-between-the-steps.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/shaders/air_sun.wgsl b/src/shaders/air_sun.wgsl
++index fdce23d..12ef526 100644
++--- a/src/shaders/air_sun.wgsl
+++++ b/src/shaders/air_sun.wgsl
++@@ -185,7 +185,7 @@ fn sun_in_cell(uv: vec2<f32>, start: f32, end: f32) -> f32 {
++                     }
++                 }
++                 // Nor may there be holes between the steps.
++-                let broad = max(side * BLOCK_WIDE / shadow_data.cascade_params[index].z, length(along.xy) * 0.5 / f32(steps));
+++                let broad = max(side * BLOCK_WIDE / shadow_data.cascade_params[index].z, 0.0);
++                 let wanted = log2(max(broad, 1e-6) * f32(sheet_along(0u, across)));
++                 blocks = blocks_of(index, clamp(u32(max(round(wanted), 0.0)), finest, widest), across);
++                 // In the first map no block may be coarser than that, for the camera may stand in a shaft; in the
+diff --git a/proofs/16-a-far-quarter-serves.patch b/proofs/16-a-far-quarter-serves.patch
+new file mode 100644
+index 0000000..8d27f83
+--- /dev/null
++++ b/proofs/16-a-far-quarter-serves.patch
+@@ -0,0 +1,13 @@
++diff --git a/src/gpu/air_block_turns.zig b/src/gpu/air_block_turns.zig
++index dee8c3d..7d59db6 100644
++--- a/src/gpu/air_block_turns.zig
+++++ b/src/gpu/air_block_turns.zig
++@@ -116,7 +116,7 @@ const Laid = struct {
++             const here = now.map.placeOf(point, side);
++             for (0..2) |axis| {
++                 const off = there[axis] - here[axis] + @as(f32, @floatFromInt(self.shift[axis] - now.shift[axis]));
++-                if (!(@abs(off) <= @max(most_off / now.map.texel, most_texels_off))) return false;
+++                if (!(@abs(off) <= @max(8 * most_off / now.map.texel, 8 * most_texels_off))) return false;
++             }
++         }
++         return true;
+diff --git a/proofs/gh.sh b/proofs/gh.sh
+new file mode 100644
+index 0000000..1647085
+--- /dev/null
++++ b/proofs/gh.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# gh.sh <number>:<word>[,<word>...]...: puts each patch in, runs its words, and wants a test to fail.
++set -u
++bad=0
++touch proofs/00-as-it-is.patch
++for one in "$@"; do
++  p=$(ls proofs/"${one%%:*}"-*.patch) words=
++  for w in $(tr ',' ' ' <<< "${one#*:}"); do words+=" -Dtest-filter=$w"; done
++  [ ! -s "$p" ] || git apply "$p" || { echo "RESULT $p does not apply"; bad=1; continue; }
++  timeout 1500 zig build test:engine $words --summary new -j4 $FLAGS > proof.log 2>&1; code=$?
++  [ ! -s "$p" ] || git apply -R "$p"
++  echo "=== $p (exit $code)"
++  grep -aE "' failed|expected |at worst|edge:|error: |Build Summary" proof.log | cut -c1-260 | head -n 45
++  if [ $code -eq 0 ]; then echo "RESULT $p PASSED: nothing guards it"; bad=1
++  elif grep -qa "' failed" proof.log; then echo "RESULT $p fails as it should"
++  else echo "RESULT $p: no test failed by name"; tail -n 40 proof.log | cut -c1-300; bad=1; fi
++done
++exit $bad

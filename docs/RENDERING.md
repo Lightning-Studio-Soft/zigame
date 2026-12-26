@@ -3631,6 +3631,42 @@ from the camera's own rays (`Rays` in `environment/air.zig`), never from a point
 with planes at 0.1 and 60,000 m 32 bits place that a tenth off, another tenth at each turn of the
 camera, and the fog would swim.
 
+**Shafts thinner than a cell** (`gpu/air_blocks.zig`, `shaders/air_blocks.wgsl`, `air_sheet.wgsl`,
+`air_sun.wgsl`), with `air_quality` at `high`. A cell is long, and mostly wider than the gap between two boards.
+A few points of it that say lit or dark miss a thin shaft by chance, every cell in its own way, and the picture
+shows pale smears. So a cell asks how much of it the sun reaches, and it asks blocks of the sun's map: a block
+says which share of its texels lies in front, how deep that is, and how deep what is behind lies. Most cells are
+lit or dark all through, and four blocks wide enough to hold all of one say so at once. The others are cut along
+their length into three to ten steps, more the longer the cell is for its width, and each step mixes four blocks
+about a third as wide as the cell.
+
+Where the blocks can't say enough, a step asks the map itself, four texels each at three or four places of the
+cell. That is where the cell is much smaller than the finest block (the camera stands in a shaft), and where a
+block has more behind each other than two depths can tell: leaves, the boards of a wall, the ground.
+Such a block keeps the two depths that leave the light most as it is, and one bit of it says that they are too
+few. Nothing in all this is random, so a window and a screenshot see the same shafts.
+
+The `air_blocks` pass makes the blocks after the shadow passes, at five sizes, each twice as wide as the one
+before, and only where the map was drawn again: most often nowhere. While the sun turns the whole map is another
+in every frame, and the pass makes a quarter of it in each (`gpu/air_block_turns.zig`), so no block is older than
+three frames. Every new map begins somewhere else in the world, but the sheet of blocks keeps each place where it
+was, and a cell asks a quarter that waits where that quarter's own map had it: a shaft stays at its gap, at most
+three frames late, and nothing shows where two quarters meet. All of them are made at once in a view's first frame,
+in a picture by itself, and when a waiting quarter would lie more than a cell from its place: a sun that is set
+anew, a camera that jumps.
+
+There are 512 blocks along a layer, and twice as many in the first cascade, where the smallest cells are: 10.5 MB
+with four cascades. They are there only while the scene has `air` at `high` and a sun with a shadow, in a window no
+wider than about 17 to 9: cells of a wider one are wide and low, and a block as wide as it is high misses a shaft in
+half of one. `low` and `medium` have none, because making them costs more than all of a coarser fog. There, and where
+a map can't be cut (less than 256 texels, or more than 16 to a block), a cell asks the map at its two points a frame,
+and light through a gap narrower than a cell stays a pale smear. `auto` shows that too without a graphics card of its
+own.
+
+What the blocks cost at 1920 × 1080 was measured on two chips built into the processor, and on no card of its own. On a
+Radeon 8060S it is less than 0.05 ms a frame, and 0.15 to 0.2 ms more while the sun turns; on an Apple M5, 0.3 to 0.5 ms
+and 0.65 to 0.75 ms more.
+
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
@@ -3639,9 +3675,12 @@ a flat angle still shares cells with what is outside, a line of a few pixels at 
 **Steady without trails.** Each frame looks at two other points of every cell, each cell in an
 order of its own, and keeps what the frames before found at the same place in the world: the
 last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
-cells around it, and those in front, say now: a lamp that goes out leaves nothing behind.
+cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. At `high`, where only
+the sun and the sky light plain fog (no lamp near, no `FogVolume`, no lumps of `air_noise`), nothing is left to
+chance and nothing is kept: a cell's middle says how much fog is in it, and the cell knows which share of it the
+sun reaches. A shaft of sunlight that moves has no trail there, and a door that opens shows at once.
 
-Behind a mesh that moves (a door, seen from the sun or a lamp) and for a third of a second or two after, it is the
+Everywhere else, behind a mesh that moves (a door, seen from the sun or a lamp) and for a third of a second or two after, it is the
 last ten as well, so the shaft of an opened door is there at once (`gpu/air_moves.zig`). Only the cells between which
 and a light its box stands change. Every cell asks about eight pairs of a mesh and a light at most, those that cover
 the most light: a mesh that has just set out comes before others, and its second light after theirs, so a door keeps its
