@@ -18,8 +18,11 @@ const frame_report = @import("../harness/frame_report.zig");
 const report = @import("../harness/memory_report.zig");
 const forward = @import("forward_pipeline.zig");
 const kept_gather = @import("kept_gather.zig");
+const path_tracer = @import("path_tracer.zig");
+const reflection_probes = @import("reflection_probes.zig");
 const passes = @import("passes.zig");
 const screen_pass = @import("screen_pass.zig");
+const trace_scene = @import("trace_scene.zig");
 const HudOverlay = @import("hud_dvui.zig").HudOverlay;
 const ModelViews = @import("model_views.zig").ModelViews;
 const PostEffects = @import("post_effects.zig").PostEffects;
@@ -313,6 +316,10 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     });
     if (renderer.contact_pass) |*made| try list.use("the numbers of the contact shadows", .{made.buffer});
     if (renderer.contact_pass) |*made| try list.use("the picture before its contact shadows", .{made.picture});
+    if (renderer.light_picture) |*made| {
+        try list.use("the picture of the light that has bounced", .{ made.drawer.camera, made.camera });
+        for (&made.held) |*held| try list.use("the picture of the light that has bounced", .{ held.depth, held.faces, held.coarse, held.parts, held.gathered, held.air, held.few, held.few_groups });
+    }
     const screen: ?screen_pass.Surface = if (renderer.upscaler) |*made| made.screen else null;
     if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
     // What was not counted above.
@@ -320,6 +327,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     try effects(list, renderer);
     try effectFiles(list, renderer);
     try sky(list, renderer);
+    try bouncedLight(list, renderer);
     try crowdParts(list, renderer);
     try list.use("the built-in shapes", &renderer.meshes);
     try list.use("where each thing stands", .{ renderer.instance_buffer, renderer.sprite_instance_buffer, renderer.particle_instance_buffer, renderer.strip_buffer, renderer.decal_pipeline.instance_buffer });
@@ -488,10 +496,48 @@ fn sky(list: *List, renderer: *WorldRenderer) Error!void {
         try list.use(downfall_row, .{ &falling.maps, &falling.numbers, &falling.buffers });
         if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`weather_quality` in the project's rendering settings" };
     }
-    var captures = renderer.probes.valueIterator();
     var bytes: u64 = 0;
-    while (captures.next()) |capture| bytes += try list.bytesOf(.{ capture.cube, capture.panorama, capture.rotation_buffer, capture.env_buffer });
+    for ([_]*const reflection_probes.Captures{ &renderer.probes, &renderer.still_probes }) |shown| {
+        var captures = shown.valueIterator();
+        while (captures.next()) |capture| bytes += try list.bytesOf(.{ capture.cube, capture.panorama, capture.rotation_buffer, capture.env_buffer });
+    }
     try list.usedBy("reflection probes", bytes);
+}
+
+/// What an Environment's `bounced_light` keeps (`bounced_light.zig`): the light
+/// the probes know, in a window and in what is drawn beside it, and all that
+/// rays can meet. And what a path-traced picture was made in.
+fn bouncedLight(list: *List, renderer: *WorldRenderer) Error!void {
+    const light = &renderer.bounced;
+    var bytes: u64 = 0;
+    for (light.fields()) |kept| if (kept) |field| {
+        const probes = &field.probes;
+        bytes += try list.bytesOf(.{ probes.texture, probes.known.texture, probes.known.has, probes.known.due, probes.frame, probes.work, probes.rays, probes.memory, probes.places, probes.guides });
+        bytes += try metByRays(list, &field.collector.scene);
+    };
+    if (bytes != 0) try list.held.append(list.arena, .{
+        .kind = .picture,
+        .name = "the light that bounces",
+        .is_file = false,
+        .room = .{ .card = bytes },
+        .about = .{ .setting = "the `bounced_light` of the Environment" },
+    });
+    var traced: u64 = 0;
+    if (light.paths) |*tracer| traced += try tracedInto(list, tracer);
+    if (light.job) |job| {
+        traced += try tracedInto(list, &job.tracer);
+        traced += try list.bytesOf(.{ job.scene, job.environment });
+        traced += try metByRays(list, &job.collector.scene);
+    }
+    try list.usedBy("a path-traced picture", traced);
+}
+
+fn metByRays(list: *List, scene: *const trace_scene.TraceScene) Error!u64 {
+    return list.bytesOf(.{ scene.pool.buffer, scene.world_buffer, scene.frame_buffer, scene.tiles.texture });
+}
+
+fn tracedInto(list: *List, tracer: *const path_tracer.PathTracer) Error!u64 {
+    return list.bytesOf(.{ tracer.frame, tracer.shown, tracer.sums, tracer.seen });
 }
 
 fn crowdParts(list: *List, renderer: *WorldRenderer) Error!void {
@@ -544,11 +590,7 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
     if (pipeline.ground.made) |*made| bytes += try list.bytesOf(.{ made.blank_colors, made.blank_normals, made.blank_masks });
     if (pipeline.surfaced.made) |*made| bytes += try list.bytesOf(.{ made.params, made.wears, &made.blank, made.blank_color });
     if (renderer.small_particles) |*made| bytes += try list.bytesOf(made.uniforms);
-    if (pipeline.sun_blocks.made) |*made| bytes += try list.bytesOf(made.steps);
-    // They lie in the clusters' buffer.
-    const blocks = @min(pipeline.sun_blocks.bytes(), bytes);
-    try list.usedBy("the sun's shadows in blocks", blocks);
-    try list.usedBy("lights, materials and settings", bytes - blocks);
+    try list.usedBy("lights, materials and settings", bytes);
 }
 
 // ─── The game's screens ────────────────────────────────────────────────────

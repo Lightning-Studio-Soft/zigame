@@ -27,7 +27,6 @@ const builtin = @import("builtin");
 const math = @import("../math/vec.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const caster_changes = @import("caster_changes.zig");
-const air_moves = @import("air_moves.zig");
 const shadow_casters = @import("shadow_casters.zig");
 const culling = @import("culling.zig");
 const occlusion = @import("occlusion.zig");
@@ -550,8 +549,6 @@ pub const Kept = struct {
     /// is made next goes on from them.
     pub fn clear(self: *Kept, allocator: Allocator, choices: *detail_choice.Choices) void {
         for (self.levelled.items) |*entry| choices.states.put(allocator, entry.key, entry.state) catch {};
-        // While the rows still say whose they are.
-        self.throwers.clear(self);
         self.rows.clearRetainingCapacity();
         inline for (.{ &self.styles, &self.layers, &self.surfaces, &self.wears }) |held| held.clear();
         self.batch_places.clearRetainingCapacity();
@@ -563,6 +560,7 @@ pub const Kept = struct {
         self.custom = 0;
         self.choosy = 0;
         self.casters.lose();
+        self.throwers.clear();
         self.beginFrame(false);
         self.batch_shown.clearRetainingCapacity();
     }
@@ -689,29 +687,6 @@ pub const Kept = struct {
         state.kind = kind;
     }
 
-    pub fn ownerOf(self: *const Kept, row: u32) air_moves.Owner {
-        const entity = self.rows.items(.entity)[row];
-        var part: u32 = 0;
-        var other = self.stateOf(entity).first;
-        while (other != row and other != none) : (other = self.rows.items(.next)[other]) part += 1;
-        return .{ .entity = entity, .part = part };
-    }
-
-    pub fn rowOf(self: *const Kept, owner: air_moves.Owner) ?u32 {
-        var row = self.stateOf(owner.entity).first;
-        for (0..owner.part) |_| {
-            if (row == none) return null;
-            row = self.rows.items(.next)[row];
-        }
-        return if (row == none) null else row;
-    }
-
-    /// `entity` is another than the one that drew its rows.
-    pub fn handOver(self: *Kept, allocator: Allocator, entity: Entity) void {
-        var row = self.stateOf(entity).first;
-        while (row != none) : (row = self.rows.items(.next)[row]) self.throwers.handOver(allocator, row);
-    }
-
     fn takeRow(self: *Kept, allocator: Allocator) Allocator.Error!u32 {
         if (self.free.pop()) |row| {
             // It names the row that came after it when it was let go.
@@ -768,10 +743,7 @@ pub const Kept = struct {
             .sighted = asked,
         };
         // Whoever had the row before may have.
-        if (!reused) {
-            rows.items(.spoke)[row] = false;
-            self.throwers.handOver(allocator, row);
-        }
+        if (!reused) rows.items(.spoke)[row] = false;
         rows.items(.batch)[row] = batch;
         rows.items(.triangles)[row] = record.triangles;
         rows.items(.entity)[row] = entity;

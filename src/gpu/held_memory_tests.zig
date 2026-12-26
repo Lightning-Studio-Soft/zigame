@@ -113,7 +113,7 @@ test "every texture and every buffer the renderer made is in the list, once" {
         const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
         try expectAll(before, headless.census(device.instance), &list);
         for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
-        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
+        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "the light that bounces", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
         for ([_][]const u8{ "the particles of the effects", "the pictures of the effects", "what the effects draw into", "the live smoke and fire of the effects" }) |name| _ = try find(list.held.items, .picture, name);
         _ = try find(list.held.items, .textures, "assets/warm.cube");
         // Eight bytes for each pixel the scene is drawn with, and what is drawn
@@ -321,31 +321,6 @@ test "the maps of many lamps and the contact shadows are in the list too" {
     try expectAll(before, headless.census(device.instance), &list);
     _ = try find(list.held.items, .picture, "the numbers of the contact shadows");
     _ = try find(list.held.items, .picture, "the picture before its contact shadows");
-}
-
-test "what a soft sun's shadows in blocks are made with is in the list too" {
-    const device = try headless.sharedDevice();
-    const before = headless.census(device.instance);
-    var scene = try Scene.init();
-    defer scene.deinit();
-    _ = try scene.spawn("Crate", "{\"Transform\":{\"position\":[0,1,0]},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
-    // Only the first sun that casts has a map of its own, and this scene has one already.
-    const world = &scene.session.world;
-    const sun = for (world.entitiesWith(components.LightComponent)) |entity| {
-        const light = world.getComponentMut(entity, components.LightComponent).?;
-        if (light.kind == .directional and light.cast_shadows) break light;
-    } else return error.NoSun;
-    sun.shadow_softness = 1;
-    const renderer = scene.session.renderer.?;
-    // Also in so small a picture.
-    scene.renderer.world.pipeline.sun_blocks.worth = std.math.maxInt(u64);
-    for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
-    try testing.expect(scene.renderer.world.pipeline.sun_blocks.made_blocks > 0);
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const list = try scene.renderer.heldMemory(arena.allocator(), world, &.{});
-    try expectAll(before, headless.census(device.instance), &list);
-    _ = try find(list.held.items, .picture, "the sun's shadows in blocks");
 }
 
 test "the 3D models on a screen, and what draws them, are in the list too" {

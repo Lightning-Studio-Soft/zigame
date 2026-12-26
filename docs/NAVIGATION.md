@@ -382,7 +382,3 @@ them are one number, checked on every system and in the browser's build (`src/na
 - Only what has a `Collider` hides a goal: a `Terrain` and what grows on it do not, nor does rock that can be dug.
 - A tile takes a million pieces, one for every body in every cell of it: a tower of 150 floors. Where there is more, such
   as a model of millions of triangles that is its own collider, there is no ground, and the log says where.
-- The tiles in work at one time share two million pieces, about a gigabyte, so where they are high fewer are built side
-  by side, and that takes longer. On eight threads it begins at 46 floors, or at 12 where agents leap four metres; in a
-  running game, which builds four tiles a tick, at 91 or 24. Eight tiles of 140 floors take 6 s that way and 0.8 GB, and
-  all at once they would take 1.5 s and 3.7 GB.

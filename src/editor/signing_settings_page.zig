@@ -311,10 +311,9 @@ pub const Page = struct {
                         .pfx => "Keep the file outside every project.",
                     } });
                     defer line.end();
-                    const methods = std.enums.values(WindowsMethod);
-                    var labels: [methods.len][]const u8 = undefined;
-                    for (methods, &labels) |method, *label| label.* = method.label();
-                    if (line.choose(&labels, &method_tags, std.mem.findScalar(WindowsMethod, methods, self.draft.method))) |index| self.draft.method = methods[index];
+                    for (std.enums.values(WindowsMethod), 0..) |method, index| {
+                        if (ds.button(@src(), method.label()).tag(method_tags[index]).idExtra(index).size(.sm).variant(if (self.draft.method == method) .filled else .outlined).draw()) self.draft.method = method;
+                    }
                 }
                 switch (self.draft.method) {
                     .off => {},
@@ -331,7 +330,7 @@ pub const Page = struct {
                 var card = rows.card(@src(), 1, info.name);
                 defer card.end();
                 card.setting = .sign_macos;
-                textField(&card, 4, "Identity", "As the keychain names it: Developer ID Application: Name (TEAMID). Empty: macOS builds are not signed.", identity_tag, &self.draft.identity, "Developer ID Application…", .text);
+                textField(&card, 4, "Identity", "Empty: macOS builds are not signed.", identity_tag, &self.draft.identity, "Developer ID Application: Name (TEAMID)", .text);
                 textField(&card, 5, "Notary profile", "The one xcrun notarytool store-credentials saved.", notary_tag, &self.draft.notary_profile, "zigame-notary", .text);
             }
             rows.paragraph(@src(), 1, "A .pfx's password stays in the environment variable you name: none is ever stored.", weak, null);

@@ -28,7 +28,6 @@
 67594788500	editor.keyboard_nav_tests
 65300000000	procgen.chunk_join_tests
 64000000000	gpu.joined_parts_render_tests
-63003041812	ui.corner_cases_tests
 61027214500	net.gate26_tests
 59450744771	editor.features_sheet_tests
 57464996000	ops.history_ops_tests

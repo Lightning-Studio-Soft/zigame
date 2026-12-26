@@ -187,9 +187,6 @@ pub const SettingsSheet = struct {
     /// Each draft as it was last read from the file: a draft still equal to
     /// its baseline holds no unsaved edit, so a change on disk may replace it.
     baselines: Baselines = .{},
-    /// Each as its page was read last, by which a row knows that nobody typed in it. It is
-    /// behind the baseline while something typed keeps the page from following the file.
-    read: Baselines = .{},
 
     /// See `SettingsSheet.baselines`.
     pub const Baselines = struct {
@@ -298,18 +295,15 @@ pub const SettingsSheet = struct {
     /// was read at: an untouched draft is one still equal to its baseline.
     fn rebaseline(self: *SettingsSheet, session: *Session) void {
         self.seen_revision = session.settingsRevision();
-        inline for (drafted) |draft| {
-            @field(self.baselines, draft.field) = @field(self, draft.field);
-            @field(self.read, draft.field) = @field(self, draft.field);
-        }
+        inline for (drafted) |draft| @field(self.baselines, draft.field) = @field(self, draft.field);
     }
 
     /// **The sheet never keeps a stale value**:
     /// when the project's settings moved since the drafts were read — a hand
     /// edit of `project.json` reloaded from disk, the agent's `set_*` op, an
     /// undo — every draft the person has NOT edited is read again, and the
-    /// mix with it. A draft with an unsaved edit stays theirs: Apply writes
-    /// what they changed, and nothing else (`settings_patch.zig`).
+    /// mix with it. A draft with an unsaved edit stays theirs: Apply writes it
+    /// over the file, as it always did.
     fn followProject(self: *SettingsSheet, session: *Session, allocator: Allocator) void {
         if (session.settingsRevision() == self.seen_revision) return;
         self.seen_revision = session.settingsRevision();
@@ -322,11 +316,7 @@ pub const SettingsSheet = struct {
             var fresh = page.*;
             fresh.show(session, allocator);
             // One that could not be read holds nothing of anybody's.
-            const read = &@field(self.read, draft.field);
-            if (!wasRead(Draft, page) or nothingLeft(page, read, baseline, &fresh)) {
-                copyDraft(Draft, page, &fresh);
-                read.* = fresh;
-            }
+            if (!wasRead(Draft, page) or sameDraft(Draft, page, baseline)) copyDraft(Draft, page, &fresh);
             baseline.* = fresh;
         }
         // The buses (names and starting gains) are the mixer's, rebuilt when
@@ -341,9 +331,6 @@ pub const SettingsSheet = struct {
     /// What reading or writing the file came to. No draft differs in it, and a
     /// page that is read again has it anew.
     const said_fields = [_][]const u8{ "problem", "problem_buffer", "problem_at", "read_ok" };
-    /// What a page was read with, by which it knows what was changed on it
-    /// (`settings_patch.zig`): no part of what it says.
-    const read_fields = [_][]const u8{ "was", "original", "original_gains", "original_count", "saved", "saved_effects" };
 
     fn isOneOf(comptime names: []const []const u8, comptime field_name: []const u8) bool {
         for (names) |name| {
@@ -359,11 +346,10 @@ pub const SettingsSheet = struct {
     }
 
     /// Whether two copies of a settings page hold the same draft: every field
-    /// but the `view_fields`, the `said_fields` and the `read_fields`, compared by value.
+    /// but the `view_fields` and the `said_fields`, compared by value.
     fn sameDraft(comptime Draft: type, left: *const Draft, right: *const Draft) bool {
-        @setEvalBranchQuota(20_000);
         inline for (@typeInfo(Draft).@"struct".field_names) |field_name| {
-            if (comptime isOneOf(&(view_fields ++ said_fields ++ read_fields), field_name)) continue;
+            if (comptime isOneOf(&(view_fields ++ said_fields), field_name)) continue;
             if (!sameValue(&@field(left.*, field_name), &@field(right.*, field_name))) return false;
         }
         return true;
@@ -379,26 +365,6 @@ pub const SettingsSheet = struct {
         if (info.array.child == u8) return std.mem.eql(u8, std.mem.sliceTo(left, 0), std.mem.sliceTo(right, 0));
         for (left, right) |*one, *other| {
             if (!sameValue(one, other)) return false;
-        }
-        return true;
-    }
-
-    /// Whether a page has nothing left to apply: every row says what the file says now, or
-    /// what it said when the page was `read` or when it was looked at last (`baseline`).
-    fn nothingLeft(page: anytype, read: @TypeOf(page), baseline: @TypeOf(page), fresh: @TypeOf(page)) bool {
-        @setEvalBranchQuota(20_000);
-        if (sameValue(page, read) or sameValue(page, baseline) or sameValue(page, fresh)) return true;
-        const info = @typeInfo(@TypeOf(page.*));
-        if (info == .@"struct") {
-            inline for (info.@"struct".field_names) |field_name| {
-                if (comptime isOneOf(&(view_fields ++ said_fields ++ read_fields), field_name)) continue;
-                if (!nothingLeft(&@field(page.*, field_name), &@field(read.*, field_name), &@field(baseline.*, field_name), &@field(fresh.*, field_name))) return false;
-            }
-            return true;
-        }
-        if (info != .array or info.array.child == u8) return false;
-        for (page, read, baseline, fresh) |*one, *first, *last, *now| {
-            if (!nothingLeft(one, first, last, now)) return false;
         }
         return true;
     }
@@ -429,10 +395,7 @@ pub const SettingsSheet = struct {
             else => return,
         };
         inline for (drafted) |draft| {
-            if (draft.page == applied) {
-                @field(self.baselines, draft.field) = @field(self, draft.field);
-                @field(self.read, draft.field) = @field(self, draft.field);
-            }
+            if (draft.page == applied) @field(self.baselines, draft.field) = @field(self, draft.field);
         }
     }
 
@@ -650,7 +613,7 @@ pub const SettingsSheet = struct {
                 .changed => |said| return .{ .mixed = said },
             },
             .signing => if (self.signing_page.draw(session, allocator, height) == .saved) return .signing_saved,
-            .window => if (self.window_page.draw(session, allocator, height)) return .window_saved,
+            .window => if (self.window_page.draw(session, height)) return .window_saved,
             .metadata => switch (self.metadata_page.draw(&self.kept, session, allocator, height)) {
                 .none => {},
                 .saved => return .metadata_saved,
@@ -663,7 +626,7 @@ pub const SettingsSheet = struct {
                 .why_slow => return .why_slow,
             },
             .physics => if (self.physics_page.draw(session, allocator, height)) return .physics_saved,
-            .snap => if (self.snap_page.draw(session, allocator, height) == .saved) return .snap_saved,
+            .snap => if (self.snap_page.draw(session, height) == .saved) return .snap_saved,
             .network => if (self.network_page.draw(session, allocator, height)) return .network_saved,
             .audio => switch (self.audio_page.draw(&self.mix, session, allocator, height)) {
                 .none => {},
@@ -737,8 +700,6 @@ test {
     _ = kept_group;
     // Rendering and Performance: the rows that are one key of project.json.
     _ = @import("settings_keys.zig");
-    // The pages with an Apply of their own: what they write.
-    _ = @import("settings_patch.zig");
     _ = @import("performance_settings_page.zig");
     _ = @import("signing_settings_page.zig");
     _ = @import("permissions_settings_page.zig");

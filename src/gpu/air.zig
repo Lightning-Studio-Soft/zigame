@@ -30,9 +30,8 @@ const forward = @import("forward_pipeline.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
+const trace_pass = @import("trace_pass.zig");
 const adapter_class = @import("adapter_class.zig");
-const air_moves = @import("air_moves.zig");
-const GpuLight = @import("../scene/light/light.zig").GpuLight;
 const log = @import("../util/log.zig").scoped(.render);
 
 const Mat = math.Mat;
@@ -68,14 +67,12 @@ const Params = extern struct {
     wind: [4]f32,
     previous_eye: [4]f32,
     previous_forward: [4]f32,
-    /// How many volumes there are, the light from all around, how many of
-    /// `moves` there are, and the share of the older frame kept behind them.
+    /// How many volumes there are, and the light from all around.
     others: [4]f32,
-    moves: [air_moves.most]air_moves.GpuMove,
 };
 
 comptime {
-    std.debug.assert(@offsetOf(Params, "moves") == 256 and @sizeOf(Params) == 256 + air_moves.most * 48);
+    std.debug.assert(@sizeOf(Params) == 256);
 }
 
 /// Whose history a frame goes on with.
@@ -113,6 +110,9 @@ pub const Frame = struct {
     sun: numbers.Sun,
     /// The mean light from all around.
     sky_light: [3]f32,
+    /// Light bounces, and the scene's group has its probes: they say what comes
+    /// from all around to the cells (docs/RENDERING.md → "Bounced light").
+    probes: bool = false,
 };
 
 /// What a frame with air binds and packs.
@@ -229,10 +229,13 @@ const Pipelines = struct {
     params_layout: wgpu.WGPUBindGroupLayout,
     sum_layout: wgpu.WGPUBindGroupLayout,
     light: wgpu.WGPUComputePipeline,
+    /// The first pass where light bounces, once a scene asked for it.
+    light_probes: wgpu.WGPUComputePipeline = null,
     sum: wgpu.WGPUComputePipeline,
     sampler: wgpu.WGPUSampler,
 
     fn init(device: wgpu.WGPUDevice) Pipelines {
+        const float = wgpu.WGPUTextureSampleType_Float;
         const scene_layout = sceneLayout(device, "air_scene_bgl");
         const light_layout = groupLayout(device, "air_light_bgl", &.{
             bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
@@ -240,7 +243,6 @@ const Pipelines = struct {
             storageEntry(2, wgpu.WGPUTextureViewDimension_3D),
         });
         const params_layout = groupLayout(device, "air_params_bgl", &.{bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform)});
-        const float = wgpu.WGPUTextureSampleType_Float;
         const sum_layout = groupLayout(device, "air_sum_bgl", &.{
             textureEntry(0, float, wgpu.WGPUTextureViewDimension_3D),
             textureEntry(1, float, wgpu.WGPUTextureViewDimension_3D),
@@ -271,9 +273,17 @@ const Pipelines = struct {
         };
     }
 
+    /// The first pass, for a scene where light bounces or for any other.
+    fn lightOf(self: *Pipelines, device: wgpu.WGPUDevice, probes: bool) wgpu.WGPUComputePipeline {
+        if (!probes) return self.light;
+        if (self.light_probes == null) self.light_probes = trace_pass.pipeline(device, "air_light", light_source, "cs_light", &.{ self.scene_layout, self.light_layout }, &.{.{ .name = "PROBE_LIT", .value = 1 }});
+        return self.light_probes;
+    }
+
     fn deinit(self: *Pipelines) void {
         wgpu.wgpuSamplerRelease(self.sampler);
         pipeline_share.releaseComputePipeline(self.light);
+        if (self.light_probes != null) pipeline_share.releaseComputePipeline(self.light_probes);
         pipeline_share.releaseComputePipeline(self.sum);
         for ([_]wgpu.WGPUBindGroupLayout{ self.scene_layout, self.light_layout, self.params_layout, self.sum_layout }) |layout| {
             pipeline_share.releaseBindGroupLayout(layout);
@@ -377,7 +387,7 @@ const SkyPasses = struct {
 };
 
 const scene_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl");
-pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl");
+pub const light_source = scene_source ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/air.wgsl");
 const sum_source = light_source ++ @embedFile("../shaders/air_sum.wgsl");
 const sky_source = scene_source ++ @embedFile("../shaders/sky_tables.wgsl");
 
@@ -387,8 +397,10 @@ pub const Air = struct {
     pipelines: ?Pipelines = null,
     sky: ?SkyPasses = null,
     views: [max_views + 2]?View = @splat(null),
-    /// The view `begin` readied, until `record` has drawn its air.
+    /// The view `begin` readied, until `record` has drawn its air, and whether
+    /// light bounces in it.
     begun: ?usize = null,
+    probes: bool = false,
     frame: u64 = 0,
     generations: u32 = 0,
     /// A grid in place of the quality's (a test asks for one no card holds).
@@ -503,10 +515,9 @@ pub const Air = struct {
             .wind = .{ drift[0], drift[1], drift[2], medium.noise_size },
             .previous_eye = .{ view.eye[0], view.eye[1], view.eye[2], medium.light },
             .previous_forward = .{ view.forward[0], view.forward[1], view.forward[2], view.reach },
-            .others = .{ @floatFromInt(volume_count), medium.ambient, 0, numbers.keptShare(0) },
-            .moves = undefined,
+            .others = .{ @floatFromInt(volume_count), medium.ambient, 0, 0 },
         };
-        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @offsetOf(Params, "moves"));
+        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @sizeOf(Params));
 
         view.world_identity = frame.world_identity;
         view.size = frame.size;
@@ -516,31 +527,13 @@ pub const Air = struct {
         view.view_proj = frame.view_proj;
         view.reach = medium.reach;
         self.begun = index;
+        self.probes = frame.probes;
         return .{
             .atlas = view.atlas.view,
             .generation = view.generation,
             .lookup = numbers.lookup(&medium, grid, frame.forward, frame.sun, frame.sky_light),
             .sky_row = sky_row,
         };
-    }
-
-    /// What moved among the casters is known, once the frame's shadow maps are
-    /// planned: behind it, seen from `lights`, the cells remember a few frames.
-    pub fn heard(self: *Air, moves: *air_moves.Moves, lights: []const GpuLight) void {
-        const view = &self.views[self.begun orelse return].?;
-        if (view.shape.grid == null) return;
-        moves.listen();
-        // A picture by itself remembers nothing, and after a cut there is nothing that has to go.
-        if (view.name != .live) return;
-        if (view.frames == 0) return moves.cut();
-        // While the camera moves it is a few everywhere.
-        if (view.rested == 0) return;
-        var behind: [air_moves.most]air_moves.GpuMove = undefined;
-        const count = moves.behind(lights, view.view_proj, view.eye, &behind);
-        if (count == 0) return;
-        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "moves"), &behind, count * @sizeOf(air_moves.GpuMove));
-        const told: f32 = @floatFromInt(count);
-        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "others") + 2 * @sizeOf(f32), &told, @sizeOf(f32));
     }
 
     /// The two passes, into `encoder`: after the shadow passes, before the
@@ -560,7 +553,7 @@ pub const Air = struct {
         const reads = view.frames % 2;
         {
             const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("air_light"), .timestampWrites = null });
-            wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.light);
+            wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.lightOf(self.device, self.probes));
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, view.scene_group, 0, null);
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, view.light_group, 0, null);
             wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, groups(grid.width, 4), groups(grid.height, 4), groups(grid.slices, 4));
@@ -768,6 +761,7 @@ fn makeView(air: *const Air, name: ViewName, shape: Shape, generation: u32) ?Vie
 /// the scene's own, without its pictures (`air.wgsl`'s look-ups).
 pub fn sceneLayout(device: wgpu.WGPUDevice, name: []const u8) wgpu.WGPUBindGroupLayout {
     const depth = wgpu.WGPUTextureSampleType_Depth;
+    const float = wgpu.WGPUTextureSampleType_Float;
     return groupLayout(device, name, &.{
         bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
         bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
@@ -778,6 +772,8 @@ pub fn sceneLayout(device: wgpu.WGPUDevice, name: []const u8) wgpu.WGPUBindGroup
         textureEntry(6, depth, wgpu.WGPUTextureViewDimension_CubeArray),
         samplerEntry(7, wgpu.WGPUSamplerBindingType_Comparison),
         bufferEntry(8, wgpu.WGPUBufferBindingType_Uniform),
+        textureEntry(11, float, wgpu.WGPUTextureViewDimension_2D),
+        samplerEntry(12, wgpu.WGPUSamplerBindingType_Filtering),
         textureEntry(13, depth, wgpu.WGPUTextureViewDimension_2DArray),
         samplerEntry(15, wgpu.WGPUSamplerBindingType_Comparison),
         bufferEntry(16, wgpu.WGPUBufferBindingType_Uniform),
@@ -795,6 +791,8 @@ pub fn sceneGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, sce
         viewBinding(6, scene.point_shadow_view),
         samplerBinding(7, scene.shadow_sampler),
         bufferBinding(8, scene.env_uniform_buffer, whole_buffer),
+        viewBinding(11, scene.env_views[2]),
+        samplerBinding(12, scene.env_sampler),
         viewBinding(13, scene.spot_shadow_view),
         samplerBinding(15, scene.shadow_wrap_sampler),
         bufferBinding(16, scene.shadow_atlas_buffer, whole_buffer),
@@ -890,6 +888,5 @@ pub fn label(text: []const u8) wgpu.WGPUStringView {
 
 test {
     _ = adapter_class;
-    _ = air_moves;
     _ = @import("air_render_tests.zig");
 }

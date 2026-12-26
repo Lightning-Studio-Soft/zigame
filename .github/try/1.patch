@@ -1,0 +1,364 @@
+diff --git a/src/cli/lab4b.zig b/src/cli/lab4b.zig
+new file mode 100644
+index 0000000..d97a2f6
+--- /dev/null
++++ b/src/cli/lab4b.zig
+@@ -0,0 +1,259 @@
++//! Review only, never merged: `zigame screenshot <file>.jobs` draws many pictures in one process.
++const std = @import("std");
++const headless = @import("../gpu/headless.zig");
++const blocking_io = @import("../util/blocking_io.zig");
++const png = @import("../image/png.zig");
++const components = @import("../components/mod.zig");
++const environment = @import("../components/environment.zig");
++const pipeline_share = @import("../gpu/pipeline_share.zig");
++const EntityCamera = @import("../gpu/world_camera.zig").EntityCamera;
++const Transform = @import("../math/transform.zig").Transform;
++const Session = @import("../ops/ops.zig").Session;
++const reactions = @import("../components/reactions.zig");
++
++const Writer = std.Io.Writer;
++
++fn number(words: *std.mem.TokenIterator(u8, .any)) f32 {
++    const word = words.next() orelse return 0;
++    return std.fmt.parseFloat(f32, word) catch 0;
++}
++
++fn write(allocator: std.mem.Allocator, path: []const u8, pixels: []const u8, width: u32, height: u32) !void {
++    const encoded = try png.encodeRgba(allocator, width, height, pixels);
++    defer allocator.free(encoded);
++    const file = try std.Io.Dir.createFileAbsolute(blocking_io.io(), path, .{});
++    defer file.close(blocking_io.io());
++    try file.writeStreamingAll(blocking_io.io(), encoded);
++}
++
++pub fn run(init: std.process.Init, jobs: []const u8, out: *Writer) !u8 {
++    const allocator = init.gpa;
++    const text = try std.Io.Dir.cwd().readFileAlloc(blocking_io.io(), jobs, allocator, .limited(1 << 24));
++    pipeline_share.lab_shaders = init.environ_map.get("ZLAB_SHADERS");
++    var session: ?*Session = null;
++    var renderer: headless.SessionRenderer = undefined;
++    var have = false;
++    var width: u32 = 1280;
++    var height: u32 = 720;
++    var film: u64 = 1;
++    var slots: [4]?@import("../gpu/world_renderer.zig").ColorTarget = @splat(null);
++    var slot: usize = 0;
++    var last: []u8 = &.{};
++    var kept: std.StringHashMapUnmanaged([]u8) = .empty;
++    var second: ?*Session = null;
++    var with_other = false;
++    var worst: Apart = .{};
++    defer if (have) renderer.deinit();
++    defer if (session) |open| open.deinit();
++    var lines = std.mem.tokenizeScalar(u8, text, '\n');
++    while (lines.next()) |line| {
++        var words = std.mem.tokenizeAny(u8, line, " \t");
++        const verb = words.next() orelse continue;
++        if (verb[0] == '#') continue;
++        const is = struct {
++            fn is(one: []const u8, other: []const u8) bool {
++                return std.mem.eql(u8, one, other);
++            }
++        }.is;
++        if (is(verb, "open")) {
++            for (&slots) |*held| if (held.*) |*target| {
++                target.deinit();
++                held.* = null;
++            };
++            if (have) renderer.deinit();
++            have = false;
++            if (session) |old| old.deinit();
++            session = null;
++            const dir = words.next().?;
++            session = try Session.open(allocator, blocking_io.io(), dir);
++            session.?.loadDefaultScene() catch {};
++            renderer = try headless.SessionRenderer.init(allocator, session.?.project.root);
++            have = true;
++            continue;
++        }
++        const open = (if (with_other) second else session) orelse continue;
++        const world = &open.world;
++        const backend = renderer.renderer();
++        if (is(verb, "scene")) {
++            try open.ops().loadScene(words.next().?);
++        } else if (is(verb, "size")) {
++            width = @intFromFloat(number(&words));
++            height = @intFromFloat(number(&words));
++        } else if (is(verb, "quality")) {
++            const quality = std.meta.stringToEnum(components.EnvironmentBouncedLight, words.next().?).?;
++            world.getComponentMut(environment.owner(world).?, components.Environment).?.bounced_light = quality;
++        } else if (is(verb, "cam")) {
++            const eye: [3]f32 = .{ number(&words), number(&words), number(&words) };
++            const target: [3]f32 = .{ number(&words), number(&words), number(&words) };
++            const fov = number(&words);
++            const entity = world.entitiesWith(components.CameraComponent)[0];
++            const transform = world.getComponentMut(entity, Transform).?;
++            transform.position = .{ eye[0], eye[1], eye[2], 1 };
++            transform.rotation = looking(eye, target);
++            const camera = world.getComponentMut(entity, components.CameraComponent).?;
++            if (fov > 0) camera.fov = fov;
++        } else if (is(verb, "move")) {
++            const entity = reactions.findByName(world, words.next().?).?;
++            const transform = world.getComponentMut(entity, Transform).?;
++            transform.position = .{ number(&words), number(&words), number(&words), 1 };
++        } else if (is(verb, "turn")) {
++            const entity = reactions.findByName(world, words.next().?).?;
++            const transform = world.getComponentMut(entity, Transform).?;
++            const half = number(&words) * std.math.pi / 360.0;
++            transform.rotation = .{ 0, @sin(half), 0, @cos(half) };
++        } else if (is(verb, "still") or is(verb, "traced")) {
++            const samples: u32 = if (is(verb, "traced")) @intFromFloat(number(&words)) else 0;
++            const path = words.next().?;
++            open.render_path_traced = if (samples == 0) null else .{ .samples = samples };
++            defer open.render_path_traced = null;
++            const pixels = try backend.vtable.renderSession.?(backend.ctx, allocator, open, .game, width, height);
++            defer allocator.free(pixels);
++            try write(allocator, path, pixels, width, height);
++            try out.print("{s}\n", .{path});
++            try out.flush();
++        } else if (is(verb, "newfilm")) {
++            film += 1;
++        } else if (is(verb, "film")) {
++            open.picture = .film;
++            open.film = film;
++            defer {
++                open.picture = .moment;
++                open.film = 0;
++            }
++            const pixels = try backend.vtable.renderSession.?(backend.ctx, allocator, open, .game, width, height);
++            defer allocator.free(pixels);
++            if (words.next()) |path| try write(allocator, path, pixels, width, height);
++        } else if (is(verb, "frame")) {
++            var count: usize = @intFromFloat(@max(1, number(&words)));
++            while (count > 0) : (count -= 1) _ = try backend.renderFrame(open, width, height);
++        } else if (is(verb, "shown")) {
++            const pixels = try headless.readback(allocator, renderer.device.instance, renderer.device.device, renderer.device.queue, &renderer.frame_target.?);
++            defer allocator.free(pixels);
++            try write(allocator, words.next().?, pixels, width, height);
++        } else if (is(verb, "slot")) {
++            slot = @intFromFloat(number(&words));
++            width = @intFromFloat(number(&words));
++            height = @intFromFloat(number(&words));
++        } else if (is(verb, "live") or is(verb, "measured")) {
++            if (slots[slot]) |*target| if (target.width != width or target.height != height) {
++                target.deinit();
++                slots[slot] = null;
++            };
++            if (slots[slot] == null) slots[slot] = try .create(renderer.device.device, width, height);
++            const settings: @import("../project/rendering_settings.zig").Settings = open.project.manifest().rendering orelse .{};
++            renderer.world.warmScene(&open.world, &open.prefabs, settings, true);
++            renderer.world.measured = is(verb, "measured");
++            renderer.world.air_view = @intCast(slot);
++            defer {
++                renderer.world.measured = false;
++                renderer.world.air_view = 0;
++            }
++            var count: usize = @intFromFloat(@max(1, number(&words)));
++            var camera = @import("../gpu/world_renderer.zig").gameCamera(&open.world);
++            const at = camera.camera().position();
++            open.flushProcgen(.{ at[0], at[1], at[2] });
++            renderer.world.chunk_source = &open.procgen.registry;
++            renderer.world.chunk_stream_on_render = true;
++            while (count > 0) : (count -= 1) try renderer.world.renderWithSettings(&open.world, camera.camera(), &slots[slot].?, open.elapsed, settings);
++        } else if (is(verb, "look")) {
++            last = try headless.readback(allocator, renderer.device.instance, renderer.device.device, renderer.device.queue, &slots[slot].?);
++        } else if (is(verb, "ask") or is(verb, "filmed")) {
++            if (is(verb, "filmed")) {
++                open.picture = .film;
++                open.film = film;
++            }
++            defer {
++                open.picture = .moment;
++                open.film = 0;
++            }
++            last = try backend.vtable.renderSession.?(backend.ctx, allocator, open, .game, width, height);
++        } else if (is(verb, "keep")) {
++            try kept.put(allocator, words.next().?, last);
++        } else if (is(verb, "save")) {
++            try write(allocator, words.next().?, last, width, height);
++        } else if (is(verb, "apart")) {
++            worst.add(kept.get(words.next().?).?, last);
++            allocator.free(last);
++            last = &.{};
++        } else if (is(verb, "tell")) {
++            try out.print("{s}: {d} pictures, {d} unlike; at most {d} of 255, mean {d:.3}, {d} values over 4\n", .{ words.rest(), worst.pictures, worst.unlike, worst.most, worst.mean, worst.over });
++            try out.flush();
++            worst = .{};
++        } else if (is(verb, "other")) {
++            if (second) |old| old.deinit();
++            second = try Session.open(allocator, blocking_io.io(), words.next().?);
++            try second.?.ops().loadScene(words.next().?);
++        } else if (is(verb, "with")) {
++            with_other = is(words.next().?, "other");
++        } else if (is(verb, "memory")) {
++            var arena: std.heap.ArenaAllocator = .init(allocator);
++            defer arena.deinit();
++            const list = try renderer.heldMemory(arena.allocator(), &open.world, &.{});
++            var total: u64 = 0;
++            for (list.held.items) |row| total += row.room.card;
++            const light = &renderer.world.bounced;
++            var picture: [2]u32 = .{ 0, 0 };
++            if (renderer.world.light_picture) |*made| for (&made.held, &picture) |*held, *wide| {
++                wide.* = if (held.room) |room| room.width else 0;
++            };
++            try out.print("{s}: live {d:.1} still {d:.1} film {d:.1} measured {d:.1} MB, picture {d} {d}, all {d:.1} MB, {d} textures {d} buffers\n", .{
++                words.rest(), mb(light.live), mb(light.still), mb(light.film), mb(light.measured), picture[0], picture[1], @as(f64, @floatFromInt(total)) / 1e6, list.textures, list.buffers,
++            });
++            try out.flush();
++        } else if (is(verb, "play")) {
++            try open.ops().setPlayState(.playing);
++        } else if (is(verb, "advance")) {
++            var count: usize = @intFromFloat(@max(1, number(&words)));
++            while (count > 0) : (count -= 1) _ = open.advance(1.0 / 60.0);
++        } else {
++            try out.print("? {s}\n", .{line});
++        }
++    }
++    return 0;
++}
++
++/// How far pictures are from those kept before, the worst of them.
++const Apart = struct {
++    most: u32 = 0,
++    mean: f64 = 0,
++    over: usize = 0,
++    pictures: usize = 0,
++    unlike: usize = 0,
++
++    fn add(self: *Apart, before: []const u8, now: []const u8) void {
++        std.debug.assert(before.len == now.len);
++        var most: u32 = 0;
++        var sum: u64 = 0;
++        var over: usize = 0;
++        for (before, now) |one, two| {
++            const off: u32 = if (one > two) one - two else two - one;
++            most = @max(most, off);
++            sum += off;
++            if (off > 4) over += 1;
++        }
++        self.most = @max(self.most, most);
++        self.mean = @max(self.mean, @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(now.len)));
++        self.over = @max(self.over, over);
++        self.pictures += 1;
++        if (most > 0) self.unlike += 1;
++    }
++};
++
++fn mb(field: anytype) f64 {
++    const held = field orelse return 0;
++    return @as(f64, @floatFromInt(held.probes.byteCount() + held.collector.scene.byteCount())) / 1e6;
++}
++
++/// The turn that looks from `eye` to `target` along -Z.
++fn looking(eye: [3]f32, target: [3]f32) @Vector(4, f32) {
++    const x = target[0] - eye[0];
++    const y = target[1] - eye[1];
++    const z = target[2] - eye[2];
++    const yaw = std.math.atan2(-x, -z);
++    const pitch = std.math.atan2(y, @sqrt(x * x + z * z));
++    const sy = @sin(yaw / 2);
++    const cy = @cos(yaw / 2);
++    const sp = @sin(pitch / 2);
++    const cp = @cos(pitch / 2);
++    return .{ cy * sp, sy * cp, -sy * sp, cy * cp };
++}
+diff --git a/src/cli/scene_commands.zig b/src/cli/scene_commands.zig
+index 82d8561..56b81b2 100644
+--- a/src/cli/scene_commands.zig
++++ b/src/cli/scene_commands.zig
+@@ -30,6 +30,7 @@ const parseEntity = command_session.parseEntity;
+ 
+ /// `zigame screenshot`.
+ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
++    if (std.mem.endsWith(u8, invocation.dir.?, ".jobs")) return @import("lab4b.zig").run(init, invocation.dir.?, out);
+     const session = (try openScene(init, invocation.dir.?, out)) orelse return exit_failure;
+     defer session.deinit();
+     const arena = init.arena.allocator();
+diff --git a/src/gpu/light_depth.zig b/src/gpu/light_depth.zig
+index f1f8a24..93ee573 100644
+--- a/src/gpu/light_depth.zig
++++ b/src/gpu/light_depth.zig
+@@ -134,7 +134,7 @@ pub const LightDepth = struct {
+         var jointed = false;
+         for (draws) |*draw| {
+             if (!holds(draw)) continue;
+-            const wanted: Sees = if (draw.indirect != null) .crowd else if (scene.wet or maybeSmoother(draw)) .smoother else .told;
++            const wanted: Sees = if (draw.indirect != null) .crowd else if ((scene.wet and !pipeline_share.labBreak(3)) or (maybeSmoother(draw) and !pipeline_share.labBreak(4))) .smoother else .told;
+             if (sees != wanted) {
+                 const at: u32 = if (wanted == .smoother) @sizeOf(Camera) else 0;
+                 wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, if (wanted == .crowd) self.crowd_group else self.camera_group, 1, &at);
+diff --git a/src/gpu/light_picture.zig b/src/gpu/light_picture.zig
+index b5a0241..8cdb74d 100644
+--- a/src/gpu/light_picture.zig
++++ b/src/gpu/light_picture.zig
+@@ -434,7 +434,7 @@ pub const LightPicture = struct {
+         defer wgpu.wgpuBindGroupRelease(show_few);
+ 
+         const sides = now.room.texels();
+-        const asking = [2]u32{ if (now.asks.every_other) (sides[0] + 1) / 2 else sides[0], sides[1] };
++        const asking = [2]u32{ if (now.asks.every_other) (sides[0] + @intFromBool(!pipeline_share.labBreak(2))) / 2 else sides[0], sides[1] };
+         if (now.air) self.recordAir(encoder, probes, now, held);
+         const coarse = trace_pass.bindGroup(self.device, "light_coarse", self.coarse_layout, &.{ trace_pass.viewEntry(0, held.depth.?.view), camera, trace_pass.viewEntry(16, held.coarse.?.view) });
+         defer wgpu.wgpuBindGroupRelease(coarse);
+diff --git a/src/gpu/pipeline_share.zig b/src/gpu/pipeline_share.zig
+index 5aa14d5..e8beb05 100644
+--- a/src/gpu/pipeline_share.zig
++++ b/src/gpu/pipeline_share.zig
+@@ -200,7 +200,55 @@ fn find(device: *anyopaque) ?*Device {
+ 
+ /// `wgpuDeviceCreateShaderModule`, kept per device by its source.
+ pub fn shaderModule(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) wgpu.WGPUShaderModule {
+-    return obtain(.shader_module, device, descriptor);
++    if (lab_shaders == null) lab_shaders = labWord("ZLAB_SHADERS");
++    const folder = lab_shaders orelse return obtain(.shader_module, device, descriptor);
++    const wgsl: *const wgpu.WGPUShaderSourceWGSL = @ptrCast(@alignCast(descriptor.nextInChain));
++    var text: []const u8 = wgsl.code.data[0..wgsl.code.length];
++    inline for (.{ "scene_uniforms", "environment", "light_probes", "light_picture", "light_contact", "light_depth", "contact_view", "shadow_contact", "light_probe_update", "light_probe_show", "light_faces", "pbr", "air" }) |name| {
++        const built_in = @embedFile("../shaders/" ++ name ++ ".wgsl");
++        if (std.mem.indexOf(u8, text, built_in)) |at| {
++            var path: [512]u8 = undefined;
++            const file = std.fmt.bufPrint(&path, "{s}/{s}.wgsl", .{ folder, name }) catch unreachable;
++            if (std.Io.Dir.cwd().readFileAlloc(blocking_io.io(), file, std.heap.page_allocator, .limited(1 << 22))) |mine| {
++                text = std.mem.concat(std.heap.page_allocator, u8, &.{ text[0..at], mine, text[at + built_in.len ..] }) catch unreachable;
++            } else |_| {}
++        }
++    }
++    // The probes learn with a copy of light_probes.wgsl in which one line is another (`knowing` in light_probes.zig).
++    lab_copy: {
++        const whole = @embedFile("../shaders/light_probes.wgsl");
++        const line = "return probe_lit_known(at);";
++        const at = std.mem.indexOf(u8, text, line) orelse break :lab_copy;
++        const start = std.mem.indexOf(u8, text, whole[0..200]) orelse break :lab_copy;
++        if (at < start) break :lab_copy;
++        const before = at - start;
++        if (!std.mem.eql(u8, whole[0..before], text[start..at])) break :lab_copy;
++        const end = std.mem.indexOfScalarPos(u8, whole, before, '\n').?;
++        const last = at + line.len + whole.len - end;
++        var path: [512]u8 = undefined;
++        const file = std.fmt.bufPrint(&path, "{s}/light_probes.wgsl", .{folder}) catch unreachable;
++        const mine = std.Io.Dir.cwd().readFileAlloc(blocking_io.io(), file, std.heap.page_allocator, .limited(1 << 22)) catch break :lab_copy;
++        const old = whole[before..end];
++        const there = std.mem.indexOf(u8, mine, old) orelse @panic("the lab's light_probes.wgsl lacks the line the probes learn with");
++        text = std.mem.concat(std.heap.page_allocator, u8, &.{ text[0..start], mine[0..there], line, mine[there + old.len ..], text[last..] }) catch unreachable;
++    }
++    var other = wgsl.*;
++    other.code = .{ .data = text.ptr, .length = text.len };
++    var changed = descriptor.*;
++    changed.nextInChain = @ptrCast(&other);
++    return obtain(.shader_module, device, &changed);
++}
++/// Review only: a folder with shader files that take the built-in ones' place.
++pub var lab_shaders: ?[]const u8 = null;
++
++fn labWord(name: [*:0]const u8) ?[]const u8 {
++    return std.mem.span(std.c.getenv(name) orelse return null);
++}
++
++/// Review only: whether break number `which` is wanted (ZLAB_BREAK).
++pub fn labBreak(which: u32) bool {
++    const word = labWord("ZLAB_BREAK") orelse return false;
++    return (std.fmt.parseInt(u32, word, 10) catch 0) == which;
+ }
+ 
+ /// `wgpuDeviceCreateBindGroupLayout`, kept per device by its entries.

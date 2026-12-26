@@ -53,6 +53,7 @@ const Bench = struct {
         errdefer self.harness.deinit();
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
+        self.harness.drawn = true;
         self.fixture = try Fixture.init(&self.harness);
         errdefer self.fixture.deinit();
         self.folder = try self.releases.sandbox.join(&.{"upgrades"});
@@ -108,10 +109,6 @@ const Bench = struct {
 
     /// The card's own lint findings are none, and its picture is kept.
     fn look(self: *Bench, name: []const u8) !void {
-        // Only what is kept is drawn: where the GPU is the CPU a drawn frame of both
-        // panes takes seconds, and a test waits through many.
-        defer self.harness.drawn = false;
-        try self.harness.drawPicture(&self.fixture);
         var lint = try self.harness.lintUi(&self.fixture, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();

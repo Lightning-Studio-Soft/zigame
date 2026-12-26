@@ -53,7 +53,6 @@ const shape_check = @import("shape_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
-const packed_files = @import("packed_files.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const prompts = @import("prompts.zig");
 const button_prompt = @import("../ui/button_prompt.zig");
@@ -109,12 +108,6 @@ const Collector = struct {
     effects: ?effects_mod.library.Library = null,
     /// What a networked game forgot, over all its scenes, prefabs and scripts.
     net: ?*net_check.Check = null,
-    /// How long the looks into the project's archives may take. Null: as long as it takes.
-    patience: ?packed_files.Patience = null,
-
-    pub fn archivePatience(self: *Collector) ?*packed_files.Patience {
-        return if (self.patience) |*patience| patience else null;
-    }
 
     pub fn effectLibrary(self: *Collector, project: *const Project) *effects_mod.library.Library {
         if (self.effects == null) self.effects = .init(self.allocator, project.root);
@@ -197,13 +190,13 @@ pub fn isOk(diagnostics: []const Diagnostic) bool {
 /// `assets/` that parse (and name an existing node), referenced textures are
 /// PNGs that decode, referenced scripts exist. Caller frees with `freeDiagnostics`.
 pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}![]Diagnostic {
-    return validateOpen(allocator, project, registry, &.{}, null);
+    return validateOpen(allocator, project, registry, &.{});
 }
 
 /// The same with scenes open: what one of `open` plays, and the actions it waits for, are
-/// asked of it as it is there, saved or not. `patience` is for the archives in the project.
-pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, open: []const story_check.Open, patience: ?packed_files.Patience) error{OutOfMemory}![]Diagnostic {
-    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator), .patience = patience };
+/// asked of it as it is there, saved or not.
+pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, open: []const story_check.Open) error{OutOfMemory}![]Diagnostic {
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator) };
     defer collector.looked_into.deinit();
     defer collector.textures.deinit();
     errdefer collector.abandon();
@@ -771,51 +764,24 @@ fn checkScenes(allocator: std.mem.Allocator, collector: *Collector, project: *co
     collector.loaders = &.{};
 }
 
-/// The start scene's `Variables` and `Levels`: the singletons every level under
-/// it reads.
-pub const StartLists = struct {
-    variables: ?components.Variables = null,
-    levels: ?components.Levels = null,
-
-    fn of(world: *const World) StartLists {
-        return .{
-            .variables = if (components.variables_mod.tableConst(world)) |table| table.* else null,
-            .levels = if (components.levels_mod.find(world)) |list| list.* else null,
-        };
-    }
-};
-
-/// They are read from the file, for the drawer, which has a level open and not
-/// the start scene. Null when the start scene does not load.
-pub fn readStartLists(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}!?StartLists {
-    var world = World.init(allocator);
-    defer world.deinit();
-    return if (try loadStartScene(allocator, project, registry, &world)) .of(&world) else null;
-}
-
+/// The start scene's `Variables` and `Levels` (the singletons every level
+/// under it reads), read with its prefab instances expanded. A start scene
+/// that does not load leaves both null; `checkScene` reports the file.
 fn readStartSingletons(allocator: std.mem.Allocator, collector: *Collector, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}!void {
+    const bytes = project.readFile(allocator, project.manifest().default_scene, serialization.max_scene_bytes) catch return;
+    defer allocator.free(bytes);
     var world = World.init(allocator);
     defer world.deinit();
-    if (!try loadStartScene(allocator, project, registry, &world)) return;
-    const lists: StartLists = .of(&world);
-    collector.base_variables = lists.variables;
-    collector.base_levels = lists.levels;
-    if (collector.net) |net| try net.start(&world);
-}
-
-/// The start scene into `world`, with its prefab instances expanded. False when
-/// it does not load; `checkScene` reports the file.
-fn loadStartScene(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, world: *World) error{OutOfMemory}!bool {
-    const bytes = project.readFile(allocator, project.manifest().default_scene, serialization.max_scene_bytes) catch return false;
-    defer allocator.free(bytes);
     var library = prefab.Library.init(allocator, registry, projectReader(project));
     defer library.deinit();
     var diag = serialization.Diag{};
-    prefab.loadText(&library, world, bytes, &diag, null) catch |err| switch (err) {
+    prefab.loadText(&library, &world, bytes, &diag, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
+        else => return,
     };
-    return true;
+    if (components.variables_mod.tableConst(&world)) |table| collector.base_variables = table.*;
+    if (components.levels_mod.find(&world)) |list| collector.base_levels = list.*;
+    if (collector.net) |net| try net.start(&world);
 }
 
 /// Every scene `rel` loads additively: its `SubScenes` rows, its additive and
@@ -1436,8 +1402,8 @@ pub const RowContext = struct {
     registry: *const ComponentRegistry,
     world: *const World,
     variables: ?*const components.Variables = null,
-    /// The scene declares none and may be a level, but the start scene, whose
-    /// variables it plays with, cannot be read: no variable's name is judged.
+    /// The scene declares none and may be a level, which plays with the start
+    /// scene's: no variable's name is judged then.
     variables_elsewhere: bool = false,
     /// The game's level list (the start scene's), for a `start_level` row's
     /// target; null judges no level name.

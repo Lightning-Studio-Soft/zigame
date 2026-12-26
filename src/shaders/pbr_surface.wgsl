@@ -678,6 +678,7 @@ fn see(in: VertexOut) -> Seen {
 /// that a light has to come past the heights.
 fn shade_surface(in: VertexOut) -> Shaded {
     let seen = see(in);
+    let asks = in.world_position + probe_nearer(in.world_position, dpdx(in.world_position), dpdy(in.world_position));
     // ONE `discard` for everything that is not drawn (see `shade_maps`).
     if ((LIT_HOLES || SURFACE_CUT) && seen.gone) {
         discard;
@@ -690,10 +691,12 @@ fn shade_surface(in: VertexOut) -> Shaded {
     let receives_shadows = in.receive_shadows > 0.5;
     let f0 = mix(vec3<f32>(0.04), seen.albedo, seen.metallic);
     var color: vec3<f32>;
-    if (env_active()) {
-        color = ambient_image_based(seen.normal, view_dir, seen.albedo, seen.metallic, seen.roughness, f0) * seen.occlusion;
-    } else {
+    if (!env_active()) {
         color = seen.albedo * scene.ambient * seen.occlusion;
+    } else if (PROBE_LIT) {
+        color = probe_ambient(asks, seen.mesh_normal, seen.normal, view_dir, seen.albedo, seen.metallic, seen.roughness) * seen.occlusion;
+    } else {
+        color = ambient_image_based(seen.normal, view_dir, seen.albedo, seen.metallic, seen.roughness, f0) * seen.occlusion;
     }
 
     let under = seen.landing.depth * (1.0 - seen.landing.height);

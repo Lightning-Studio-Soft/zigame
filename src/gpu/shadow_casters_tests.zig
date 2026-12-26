@@ -2,7 +2,6 @@
 //! a caster that moves costs the kept maps one place, once, however long it
 //! goes on moving, and one place more when it has come to rest.
 const std = @import("std");
-const air_moves = @import("air_moves.zig");
 const culling = @import("culling.zig");
 const shadow_casters = @import("shadow_casters.zig");
 
@@ -16,17 +15,6 @@ const Table = struct {
     at: [8]?f32 = @splat(null),
     batch: [8]u32 = @splat(0),
     cut: bool = false,
-    /// Whose each row is.
-    owner: [8]u32 = .{ 0, 1, 2, 3, 4, 5, 6, 7 },
-
-    pub fn ownerOf(self: *const Table, row: u32) air_moves.Owner {
-        return .{ .entity = self.owner[row], .part = 0 };
-    }
-
-    pub fn rowOf(self: *const Table, owner: air_moves.Owner) ?u32 {
-        for (self.owner, self.at, 0..) |entity, at, row| if (entity == owner.entity and at != null) return @intCast(row);
-        return null;
-    }
 
     pub fn shadowThrown(self: *const Table, row: u32) ?shadow_casters.Thrown {
         const place = self.at[row] orelse return null;
@@ -65,11 +53,7 @@ test "a caster that moves leaves the kept maps once, and joins them again once i
     // However long it goes on, the kept maps are left alone.
     for (0..200) |frame| {
         table.at[1] = 12 + @as(f32, @floatFromInt(frame));
-        // A fog that asks what moves knows it by its row, wherever it goes.
-        casters.moves.listen();
         try step(&casters, &table, &.{1});
-        try expectEqual(@as(usize, 1), casters.moves.places.items.len);
-        try expectEqual(@as(u32, 1), casters.moves.places.items[0].row);
     }
     try expect(casters.changes.since(mark).none());
     try expectEqual(members, casters.members);
@@ -79,89 +63,6 @@ test "a caster that moves leaves the kept maps once, and joins them again once i
     try expectEqual(@as(usize, 1), casters.changes.since(mark).count());
     try expectEqual(boxAt(table.at[1].?), casters.changes.since(mark).boxes[0][0]);
     try expectEqual(@as(usize, 0), casters.restless.items.len);
-}
-
-test "a caster in the row of one that went begins with nothing of what that one did" {
-    var casters = Casters{};
-    defer casters.deinit(allocator);
-    var table = Table{};
-    table.at[0] = 0;
-    try step(&casters, &table, &.{0});
-    // One that went on for so long in one place that the fog lets go of it.
-    for (0..400) |frame| {
-        casters.moves.listen();
-        table.at[0] = if (frame % 2 == 0) 0.1 else 0;
-        try step(&casters, &table, &.{0});
-    }
-    try expectEqual(@as(usize, 1), casters.moves.places.items.len);
-    try expect(casters.moves.places.items[0].rests());
-    // It goes and another comes in one frame, a little farther on, so that the table never saw the row empty.
-    table.at[0] = 0.5;
-    casters.handOver(allocator, 0);
-    try step(&casters, &table, &.{0});
-    const places = casters.moves.places.items;
-    try expectEqual(@as(usize, 2), places.len);
-    for (places) |*place| try expectEqual(place.row != 0, place.rests());
-    // In the table of another world all casters come at once, and none of them moves; the next that comes does.
-    casters.clear(&table);
-    casters.moves.forget();
-    for (0..4) |row| table.at[row] = @floatFromInt(row * 10);
-    casters.moves.listen();
-    try step(&casters, &table, &.{ 0, 1, 2, 3 });
-    try expectEqual(@as(usize, 0), casters.moves.places.items.len);
-    table.at[4] = 40;
-    try step(&casters, &table, &.{4});
-    try expectEqual(@as(usize, 1), casters.moves.places.items.len);
-}
-
-test "in a table made anew each caster finds the place it had, whatever its row is now" {
-    var casters = Casters{};
-    defer casters.deinit(allocator);
-    var table = Table{};
-    for (0..4) |row| table.at[row] = @floatFromInt(row * 10);
-    try step(&casters, &table, &.{ 0, 1, 2, 3 });
-    // The first goes to and fro for so long that the fog lets go of it, the others have only just begun.
-    for (0..200) |frame| {
-        casters.moves.listen();
-        table.at[0] = if (frame % 2 == 0) 0.1 else 0;
-        try step(&casters, &table, &.{0});
-    }
-    for (1..4) |row| table.at[row].? += 0.5;
-    try step(&casters, &table, &.{ 1, 2, 3 });
-    // The third goes, the others get other rows, and the fourth is far from where it was.
-    casters.clear(&table);
-    table.owner = .{ 3, 0, 1, 7, 7, 7, 7, 7 };
-    table.at = .{ 70.5, 0, 10.5, null, null, null, null, null };
-    // Meanwhile a frame is drawn without a table, and one after a cut of the camera.
-    casters.moves.next();
-    casters.moves.cut();
-    casters.moves.goOn(allocator, &table);
-    try step(&casters, &table, &.{ 0, 1, 2 });
-    const places = &casters.moves.places;
-    // Of the fourth there are two: where it is, and where its light was.
-    try expectEqual(@as(usize, 5), places.items.len);
-    for (places.items) |*place| switch (place.row) {
-        0 => try expectEqual(boxAt(70.5), place.now),
-        1 => try expect(place.rests()),
-        2 => try expect(!place.rests() and place.now.min[0] == 10),
-        else => try expect(!place.rests() and (place.now.min[0] == 20 or place.now.min[0] == 30)),
-    };
-    for (0..3 * air_moves.held_frames) |_| {
-        casters.moves.listen();
-        try step(&casters, &table, &.{});
-    }
-    // What has a caster is known for longer than what has none.
-    try expectEqual(@as(usize, 3), places.items.len);
-    table.at[2].? += 0.5;
-    try step(&casters, &table, &.{2});
-    try expectEqual(@as(usize, 3), places.items.len);
-    // Its row and all that was in the table went, before the next is there: it is still the same.
-    casters.clear(&table);
-    for (0..3 * air_moves.held_frames) |_| {
-        casters.moves.listen();
-        casters.moves.next();
-    }
-    try expectEqual(@as(usize, 3), places.items.len);
 }
 
 test "a caster that goes, comes, or has another mesh or material is told where it is" {
@@ -189,16 +90,13 @@ test "a caster that goes, comes, or has another mesh or material is told where i
     try step(&casters, &table, &.{2});
     const moving = casters.changes.count;
     table.at[2] = null;
-    casters.moves.listen();
     try step(&casters, &table, &.{2});
     try expect(casters.changes.since(moving).none());
-    try expectEqual(@as(usize, 1), casters.moves.places.items.len);
-    try expectEqual(boxAt(21), casters.moves.places.items[0].now);
     try expectEqual(@as(usize, 0), casters.restless.items.len);
     // A cut-out's picture may be another where nothing else is.
     table.cut = true;
     try step(&casters, &table, &.{3});
     try expectEqual(@as(usize, 1), casters.changes.since(moving).count());
-    casters.clear(&table);
+    casters.clear();
     try expect(casters.changes.since(moving).all);
 }

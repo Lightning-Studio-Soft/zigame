@@ -536,50 +536,18 @@ pub fn rowTextField(
     return typed;
 }
 
-/// **What the start scene declares, for a row in another scene**: a level plays
-/// with the start scene's `Variables` and names the levels of its `Levels`. Read
-/// from the file the first time a row asks, and again once the file is another.
-pub const StartScene = struct {
-    /// Null while the start scene does not load.
-    lists: ?validate.StartLists = null,
-    path_hash: u64 = 0,
-    nanos: i96 = 0,
-
-    fn read(self: *StartScene, session: *Session) ?*const validate.StartLists {
-        const path = session.project.resolve(session.allocator, session.project.defaultScenePath()) catch return null;
-        defer session.allocator.free(path);
-        const path_hash = std.hash.Wyhash.hash(0, path);
-        const nanos = session.fileNanos(path);
-        if (path_hash != self.path_hash or nanos != self.nanos) {
-            self.lists = validate.readStartLists(session.allocator, &session.project, &session.registry) catch return null;
-            self.path_hash = path_hash;
-            self.nanos = nanos;
-        }
-        return if (self.lists) |*lists| lists else null;
-    }
-};
-
-/// Everything judging a row of `entity` needs, from the live session and, in a
-/// scene that is not the start scene, from the start scene's file: `zigame check`
-/// judges a level by the same two.
+/// Everything judging a row of `entity` needs, from the live session. `zigame check`
+/// reads the start scene beside a level for its variables and its level list; the
+/// drawer has the open scene alone, and says nothing of a name the other may have.
 pub fn rowContext(self: *InspectDrawer, session: *Session, entity: Entity) validate.RowContext {
-    var variables = components.variables_mod.tableConst(&session.world);
-    var levels = components.levels_mod.find(&session.world);
-    var variables_elsewhere = false;
-    const elsewhere = if (session.scene_path) |path| !scene_set.samePath(path, session.project.defaultScenePath()) else false;
-    if (elsewhere and (variables == null or levels == null)) {
-        if (self.start_scene.read(session)) |start| {
-            if (variables == null) variables = if (start.variables) |*table| table else null;
-            if (levels == null) levels = if (start.levels) |*list| list else null;
-        } else variables_elsewhere = true;
-    }
+    _ = self;
     return .{
         .project = &session.project,
         .registry = &session.registry,
         .world = &session.world,
-        .variables = variables,
-        .variables_elsewhere = variables_elsewhere,
-        .levels = levels,
+        .variables = components.variables_mod.tableConst(&session.world),
+        .variables_elsewhere = if (session.scene_path) |path| !scene_set.samePath(path, session.project.defaultScenePath()) else false,
+        .levels = components.levels_mod.find(&session.world),
         .contexts = &session.input_map.contexts,
         .rumbles = &session.input_map.pads.rumbles,
         .entity = entity,

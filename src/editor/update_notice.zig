@@ -500,8 +500,6 @@ pub fn drawSettings(state: *State) bool {
     {
         var line = card.row(@src(), .check_now, .{ .name = "zigame " ++ version.engine, .control = .wide });
         defer line.end();
-        const both = line.several(&.{ "Check for updates", "Release notes" });
-        defer both.deinit();
         if (layout.button(@src(), "Check for updates", .outlined).tag(check_now_tag).draw()) {
             _ = shared.checkNow(state.channel);
         }
@@ -512,8 +510,6 @@ pub fn drawSettings(state: *State) bool {
     if (result.words) |words| {
         var line = card.rowAt(@src(), 0, null, .{ .name = words, .words_tag = result_tag, .control = .wide });
         defer line.end();
-        const both = line.several(&.{ update_label, "Download" });
-        defer both.deinit();
         if (result.newer and self_updating and !installer.downloading() and
             layout.button(@src(), update_label, .filled).tag(settings_update_tag).draw())
         {

@@ -7,8 +7,6 @@
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const audio_mod = @import("../audio/audio.zig");
-const wav = @import("../audio/wav.zig");
-const behaviour = @import("../project/behaviour.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
@@ -68,35 +66,6 @@ test "a window host in a test build still opens no device" {
     defer session.deinit();
     try expectEqual(audio_mod.Mode.no_device, session.audio.?.mode);
     try expectEqualStrings("<none>", session.audio.?.backendName());
-}
-
-test "behaviour sounds_end_once: music of 1.0.0 that isn't to repeat begins again at its end, as it did, and is over once that is on" {
-    for ([_]?[]const u8{ null, "{\"sounds_end_once\":true}" }, [_]bool{ true, false }) |block, again| {
-        var project = try TempProject.init("empty");
-        defer project.deinit();
-        const session = try project.open(.{});
-        defer session.deinit();
-        const allocator = std.testing.allocator;
-        try session.project.setManifestKey(allocator, "engine", "\"1.0.0\"");
-        if (block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
-        try session.project.writeFile("assets/jingle.wav", "");
-        const clip = try std.fs.path.join(allocator, &.{ project.root, "assets", "jingle.wav" });
-        defer allocator.free(clip);
-        try wav.writeBlip(allocator, clip, .{ .sample_rate = 48_000, .channels = 1 }, 0.25, 440);
-        _ = try session.ops().spawn(.{ .name = "Band", .components_json = "{\"Music\":{\"track\":\"assets/jingle.wav\",\"looping\":false,\"fade_in\":0}}" });
-        try session.ops().setPlayState(.playing);
-        const sound = session.audio.?;
-        var frames: [2 * 800]f32 = undefined;
-        var late: f32 = 0;
-        for (0..90) |tick| {
-            session.tick(Session.fixed_dt);
-            const read = sound.readFrames(&frames);
-            if (tick >= 30) for (frames[0 .. read * 2]) |sample| {
-                late = @max(late, @abs(sample));
-            };
-        }
-        try expectEqual(again, late > 0.01);
-    }
 }
 
 test "a mode passed by name: the null backend runs, the platform device is refused in a test" {

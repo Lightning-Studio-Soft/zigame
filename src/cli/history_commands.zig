@@ -7,14 +7,9 @@ const api = @import("../ops/api.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const history_json = @import("../ops/history_json.zig");
-const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
 const headless = @import("../gpu/headless.zig");
-const humanSize = @import("../package/bundle.zig").humanSize;
-const left_out = @import("../history/left_out.zig");
-const written_over = @import("../history/written_over.zig");
 const picture_mod = @import("../image/picture.zig");
-const private_files = @import("../project/private_files.zig");
 const shell_word = @import("../util/shell_word.zig");
 
 const Invocation = args_mod.Invocation;
@@ -54,20 +49,7 @@ pub fn runCheckpoint(init: std.process.Init, invocation: Invocation, out: *Write
         return exit_ok;
     }
     if (result.commit.len == 0) {
-        try out.writeAll("nothing to save: every change is in a checkpoint already");
-        // They are on the disk alone, and nothing else says so here.
-        const root = session.project.root;
-        var only_here: std.ArrayList([]const u8) = .empty;
-        for (left_out.onlyHere(arena, session.io, root, try private_files.envFiles(arena, session.io, root)) catch &.{}) |path| {
-            // A `.env` by its whole name is somebody's keys, and belongs in none.
-            if (!std.ascii.startsWithIgnoreCase(std.fs.path.basename(path), ".env")) try only_here.append(arena, path);
-        }
-        if (only_here.items.len > 0) {
-            try out.print(", but {s}", .{only_here.items[0]});
-            if (only_here.items.len > 1) try out.print(" and {d} more", .{only_here.items.len - 1});
-            try out.writeAll(". No checkpoint takes in a new file that is called like a .env, for somebody's keys may be in it. One that is the game's, with no key in it, goes in with `git add -f <file>`");
-        }
-        try out.writeAll("\n");
+        try out.writeAll("nothing to save: every change is in a checkpoint already\n");
     } else {
         try out.print("checkpoint {s}: {d} file(s)\n", .{ shortSha(result.commit), result.files_changed });
     }
@@ -86,10 +68,6 @@ pub fn runUndo(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
             try out.writeAll("zigame: nothing left to undo — every checkpoint back to the first one (or to the last rollback) is already undone; use `zigame rollback` to reach any other state\n");
             return exit_failure;
         },
-        error.FileInTheWay => {
-            try out.print("zigame: {s}\n", .{checkpoint_ops.in_the_way_of_undo});
-            return exit_failure;
-        },
         else => |other| return describeOpsError(other, out),
     };
     // The caption first: it is the sentence the person wrote, and it is what the
@@ -100,7 +78,6 @@ pub fn runUndo(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         result.files_changed,
         result.revert_sha[0..7],
     });
-    try reportAside(out, invocation, result.aside.id, result.aside.note);
     if (session.reloads > reloads_before) {
         try out.print("scene reloaded: {s} ({d} entities)\n", .{ session.scene_path.?, session.world.entityCount() });
     } else if (session.scene_path) |scene| {
@@ -123,10 +100,6 @@ pub fn runRedo(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
             try out.writeAll("zigame: the project has uncommitted changes; commit or discard them before redoing (see the log above)\n");
             return exit_failure;
         },
-        error.FileInTheWay => {
-            try out.print("zigame: {s}\n", .{checkpoint_ops.in_the_way_of_redo});
-            return exit_failure;
-        },
         else => |other| return describeOpsError(other, out),
     };
     try out.print("redid: {s} ({s}, {d} file(s))\n", .{
@@ -134,7 +107,6 @@ pub fn runRedo(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         result.commit[0..@min(result.commit.len, 7)],
         result.files_changed,
     });
-    try reportAside(out, invocation, result.aside.id, result.aside.note);
     return exit_ok;
 }
 
@@ -244,20 +216,6 @@ pub fn runStartHistory(init: std.process.Init, invocation: Invocation, out: *Wri
     return exit_ok;
 }
 
-/// Say what is in the set `id`, and the command that puts it back. Nothing for "".
-fn reportAside(out: *Writer, invocation: Invocation, id: []const u8, note: []const u8) !void {
-    if (id.len == 0) return;
-    try out.print("  kept aside as {s}: {s} (`zigame aside {f} restore {f}`)\n", .{ id, note, shell_word.of(historyDir(invocation)), shell_word.of(id) });
-}
-
-/// What an operation kept of what no checkpoint holds, set by set.
-fn reportKept(out: *Writer, arena: std.mem.Allocator, invocation: Invocation, kept: written_over.Both) !void {
-    for ([_]written_over.Both{ .{ .over = kept.over }, .{ .discarded = kept.discarded } }) |one| {
-        const set = one.over orelse one.discarded orelse continue;
-        try reportAside(out, invocation, set.id, try std.fmt.allocPrint(arena, "{f}", .{one}));
-    }
-}
-
 /// Print a plan the way the confirmation card would show it, and say which
 /// flags are still missing. Returns true when the caller may go ahead.
 fn reportPlan(out: *Writer, invocation: Invocation, plan: api.RollbackPlan, what: []const u8) !bool {
@@ -267,15 +225,7 @@ fn reportPlan(out: *Writer, invocation: Invocation, plan: api.RollbackPlan, what
     if (plan.restored.len > 0) try out.print("  {d} file(s) come back\n", .{plan.restored.len});
     for (plan.deleted) |path| try out.print("  DELETED: {s}\n", .{path});
     for (plan.dirty) |path| try out.print("  unsaved: {s}\n", .{path});
-    var size: [32]u8 = undefined;
-    if (plan.dirty.len > 0) try out.print("  --discard keeps the unsaved files aside: {s}\n", .{humanSize(&size, plan.dirty_bytes)});
-    const over = plan.written_over[0..@min(plan.written_over.len, most_listed)];
-    for (over) |path| try out.print("  yours, in no checkpoint, and one comes back there: {s}\n", .{path});
-    if (over.len < plan.written_over.len) try out.print("  and {d} more\n", .{plan.written_over.len - over.len});
-    const saved = if (invocation.dirty_choice == .save_first) plan.saved_first.len else 0;
-    if (saved > 0) try out.print("  saved first, with the unsaved files: {d} file(s), {s}\n", .{ saved, humanSize(&size, plan.saved_first_bytes) });
-    if (plan.written_over.len > saved) try out.print("  kept aside: {d} file(s), {s}\n", .{ plan.written_over.len - saved, humanSize(&size, plan.written_over_bytes -| if (saved > 0) plan.saved_first_bytes else 0) });
-    if (plan.untracked.len > 0) try out.print("  {d} new file(s) stay as they are\n", .{plan.untracked.len});
+    if (plan.untracked.len > 0) try out.print("  {d} new file(s), never touched\n", .{plan.untracked.len});
 
     var ready = true;
     if (plan.needsDeletedChoice() and invocation.deleted_choice == null) {
@@ -317,7 +267,6 @@ pub fn runRollback(init: std.process.Init, invocation: Invocation, out: *Writer)
             return exit_ok;
         }
         try out.print("returned to {s} \"{s}\" ({d} files)\n", .{ shortSha(result.target), result.target_caption, result.files_changed });
-        try reportKept(out, arena, invocation, result.kept);
         return exit_ok;
     }
 
@@ -342,7 +291,6 @@ pub fn runRollback(init: std.process.Init, invocation: Invocation, out: *Writer)
     }
     if (!result.changed()) {
         try out.writeAll("nothing to do: the tree already matches that checkpoint\n");
-        try reportKept(out, arena, invocation, result.kept);
         return exit_ok;
     }
     try out.print("rolled back to {s} \"{s}\" in commit {s} ({d} files)\n", .{
@@ -353,7 +301,6 @@ pub fn runRollback(init: std.process.Init, invocation: Invocation, out: *Writer)
     });
     if (result.saved_commit) |sha| try out.print("  your unsaved work is checkpoint {s}\n", .{shortSha(sha)});
     if (result.aside) |set| try out.print("  {d} file(s) kept aside as {s} (`zigame aside {f} restore {f}`)\n", .{ result.deleted.len, set, shell_word.of(invocation.dir.?), shell_word.of(set) });
-    try reportKept(out, arena, invocation, result.kept);
     return exit_ok;
 }
 
@@ -457,7 +404,6 @@ pub fn runFork(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
             }
             try out.print("on {s} at {s} \"{s}\"\n", .{ result.branch, shortSha(result.tip), result.tip_caption });
             if (result.aside) |set| try out.print("  {d} file(s) kept aside as {s}\n", .{ result.deleted.len, set });
-            try reportKept(out, arena, invocation, result.kept);
         },
         .main => {
             const name = invocation.rest()[0];
@@ -514,21 +460,17 @@ pub fn runFork(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
     return exit_ok;
 }
 
-/// So many files of one set are named in a terminal; `--json` has them all.
-const most_listed = 50;
-
-/// `zigame aside [dir] list|restore <id>|delete <id>`.
+/// `zigame aside [dir] list|restore <id>`.
 pub fn runAside(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const dir = historyDir(invocation);
     const action = invocation.aside_action.?;
     const session = switch (action) {
         .restore => (try openLoaded(init, dir, out)) orelse return exit_failure,
-        .list, .delete => (try openSession(init, dir, out)) orelse return exit_failure,
+        .list => (try openSession(init, dir, out)) orelse return exit_failure,
     };
     defer session.deinit();
     const arena = init.arena.allocator();
     const ops = session.ops();
-    var size: [32]u8 = undefined;
 
     switch (action) {
         .list => {
@@ -539,19 +481,10 @@ pub fn runAside(init: std.process.Init, invocation: Invocation, out: *Writer) !u
                 return exit_ok;
             }
             for (sets.items) |set| {
-                try out.print("{s}  {s} from {s}  {d} file(s), {s}\n", .{ set.id, set.reason, shortSha(set.from), set.files.len, humanSize(&size, set.bytes()) });
-                const named = set.files[0..@min(set.files.len, most_listed)];
-                for (named) |file| try out.print("    {s}  ({d} bytes)\n", .{ file.path, file.size });
-                if (named.len < set.files.len) try out.print("    and {d} more (--json names them all)\n", .{set.files.len - named.len});
+                try out.print("{s}  {s} from {s}  {d} file(s)\n", .{ set.id, set.reason, shortSha(set.from), set.files.len });
+                for (set.files) |file| try out.print("    {s}  ({d} bytes)\n", .{ file.path, file.size });
             }
-            try out.print("{d} set(s) kept aside, {s}\n", .{ sets.items.len, humanSize(&size, sets.bytes()) });
-        },
-        .delete => {
-            const id = invocation.rest()[0];
-            const deleted = ops.deleteAside(arena, id) catch |err| return describeHistoryError(err, out);
-            if (invocation.json) {
-                try out.print("{f}\n", .{std.json.fmt(.{ .deleted = id, .files = deleted.files, .bytes = deleted.bytes }, .{})});
-            } else try out.print("deleted {d} file(s), {s}, that were kept aside as {s}\n", .{ deleted.files, humanSize(&size, deleted.bytes), id });
+            try out.print("{d} set(s) kept aside\n", .{sets.items.len});
         },
         .restore => {
             const result = ops.restoreAside(arena, invocation.rest()[0]) catch |err| return describeHistoryError(err, out);
@@ -563,7 +496,6 @@ pub fn runAside(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             try out.print("restored {d} file(s)\n", .{result.restored.len});
             for (result.restored) |path| try out.print("    {s}\n", .{path});
             for (result.overwritten) |path| try out.print("    (overwrote {s})\n", .{path});
-            try reportKept(out, arena, invocation, result.kept);
         },
     }
     return exit_ok;

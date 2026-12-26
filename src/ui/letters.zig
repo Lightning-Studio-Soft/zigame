@@ -29,36 +29,6 @@ pub fn fold(char: u21) u21 {
         0x174, 0x175 => 'w',
         0xDD, 0xFD, 0xFF, 0x176...0x178 => 'y',
         0x179...0x17E => 'z',
-        // Letters of their own, which are no accented ones.
-        0xC6, 0xDE => char + 32,
-        0x152 => 0x153,
-        0x18F => 0x259,
-        0x1E9E => 0xDF,
-        // Vietnamese and Pinyin, and the dots and lines of transcriptions.
-        0x1CD, 0x1CE, 0x200...0x203, 0x226, 0x227, 0x1E00, 0x1E01, 0x1EA0...0x1EB7 => 'a',
-        0x1E02...0x1E07 => 'b',
-        0x1E08, 0x1E09 => 'c',
-        0x1E0A...0x1E13 => 'd',
-        0x204...0x207, 0x228, 0x229, 0x1E14...0x1E1D, 0x1EB8...0x1EC7 => 'e',
-        0x1E1E, 0x1E1F => 'f',
-        0x1E6, 0x1E7, 0x1F4, 0x1F5, 0x1E20, 0x1E21 => 'g',
-        0x21E, 0x21F, 0x1E22...0x1E2B, 0x1E96 => 'h',
-        0x1CF, 0x1D0, 0x208...0x20B, 0x1E2C...0x1E2F, 0x1EC8...0x1ECB => 'i',
-        0x1E8, 0x1E9, 0x1E30...0x1E35 => 'k',
-        0x1E36...0x1E3D => 'l',
-        0x1E3E...0x1E43 => 'm',
-        0x1F8, 0x1F9, 0x1E44...0x1E4B => 'n',
-        0x1A0, 0x1A1, 0x1D1, 0x1D2, 0x1EA...0x1ED, 0x20C...0x20F, 0x22A...0x231, 0x1E4C...0x1E53, 0x1ECC...0x1EE3 => 'o',
-        0x1E54...0x1E57 => 'p',
-        0x210...0x213, 0x1E58...0x1E5F => 'r',
-        0x1E60...0x1E69 => 's',
-        0x1E6A...0x1E71, 0x1E97 => 't',
-        0x1AF, 0x1B0, 0x1D3...0x1DC, 0x214...0x217, 0x1E72...0x1E7B, 0x1EE4...0x1EF1 => 'u',
-        0x1E7C...0x1E7F => 'v',
-        0x1E80...0x1E89, 0x1E98 => 'w',
-        0x1E8A...0x1E8D => 'x',
-        0x232, 0x233, 0x1E8E, 0x1E8F, 0x1E99, 0x1EF2...0x1EF9 => 'y',
-        0x1E90...0x1E95 => 'z',
         // Greek: accented, final sigma, then the capitals.
         0x386, 0x3AC => 0x3B1,
         0x388, 0x3AD => 0x3B5,
@@ -73,59 +43,23 @@ pub fn fold(char: u21) u21 {
         0x401, 0x451 => 0x435,
         0x400, 0x402...0x40F => char + 80,
         0x410...0x42F => char + 32,
-        // Of Ukrainian, Kazakh and others: a capital, then its small letter.
-        0x4C0 => 0x4CF,
-        0x4C1...0x4CE => char + char % 2,
-        0x460...0x481, 0x48A...0x4BF, 0x4D0...0x52F => char | 1,
         else => char,
     };
 }
 
-/// The letters of a text, folded, one at a time. An accent that stands behind its letter
-/// (how some systems spell a file's name) is left out. A byte that is not UTF-8 is a
+/// The letters of a text, folded, one at a time. A byte that is not UTF-8 is a
 /// letter of its own, equal to that byte alone.
-pub const Letters = struct {
+const Letters = struct {
     text: []const u8,
     at: usize = 0,
 
-    pub fn next(self: *Letters) ?u21 {
-        while (self.at < self.text.len) {
-            // A to Z the short way: most of what is read.
-            const byte = self.text[self.at];
-            if (byte < 0x80) {
-                self.at += 1;
-                return std.ascii.toLower(byte);
-            }
-            const length = std.unicode.utf8ByteSequenceLength(self.text[self.at]) catch return self.broken();
-            if (length > self.text.len - self.at) return self.broken();
-            const char = std.unicode.utf8Decode(self.text[self.at..][0..length]) catch return self.broken();
-            self.at += length;
-            if (char < 0x300 or char > 0x36F) return fold(char);
-        }
-        return null;
-    }
-
-    /// Goes on behind the next `letter`; false when there is none. A search does this with
-    /// every text of a list in every frame, so it steps over what can't be the letter, sixteen
-    /// bytes at a time: all from A to Z but its small and its large one.
-    fn passes(self: *Letters, letter: u21) bool {
-        const wide = 16;
-        const Bytes = @Vector(wide, u8);
-        const small: u8 = if (letter < 0x80) @intCast(letter) else 0xFF;
-        const large = std.ascii.toUpper(small);
-        while (true) {
-            while (self.at + wide <= self.text.len) : (self.at += wide) {
-                const bytes: Bytes = self.text[self.at..][0..wide].*;
-                const possible = @as(u16, @bitCast(bytes == @as(Bytes, @splat(small)))) |
-                    @as(u16, @bitCast(bytes == @as(Bytes, @splat(large)))) |
-                    @as(u16, @bitCast(bytes >= @as(Bytes, @splat(0x80))));
-                if (possible == 0) continue;
-                self.at += @ctz(possible);
-                break;
-            }
-            const found = self.next() orelse return false;
-            if (found == letter) return true;
-        }
+    fn next(self: *Letters) ?u21 {
+        if (self.at >= self.text.len) return null;
+        const length = std.unicode.utf8ByteSequenceLength(self.text[self.at]) catch return self.broken();
+        if (length > self.text.len - self.at) return self.broken();
+        const char = std.unicode.utf8Decode(self.text[self.at..][0..length]) catch return self.broken();
+        self.at += length;
+        return fold(char);
     }
 
     fn broken(self: *Letters) u21 {
@@ -189,22 +123,13 @@ pub fn same(first: []const u8, second: []const u8) bool {
     }
 }
 
-/// Whether `text` begins with `part`; every text begins with an empty one.
-pub fn startsWith(text: []const u8, part: []const u8) bool {
-    var here = Letters{ .text = text };
-    var wanted = Letters{ .text = part };
-    while (wanted.next()) |letter| {
-        if (here.next() != letter) return false;
-    }
-    return true;
-}
-
 /// Whether `text` holds `part`; an empty part is in every text.
 pub fn contains(text: []const u8, part: []const u8) bool {
     var wanted = Letters{ .text = part };
     const first = wanted.next() orelse return true;
     var start = Letters{ .text = text };
-    while (start.passes(first)) {
+    while (start.next()) |letter| {
+        if (letter != first) continue;
         var here = start;
         var rest = wanted;
         while (rest.next()) |next| {

@@ -984,6 +984,9 @@ pub fn iconFor(world: *const World, entity: Entity) IconKind {
     return Stores.of(world).icon(entity);
 }
 
+/// ASCII case-insensitive substring test (`entity_filter`'s).
+pub const containsIgnoreCase = entity_filter.containsIgnoreCase;
+
 comptime {
     // `SceneTree.Frame.next_child` is a u8 because a `Children` list is capped
     // at 16; a bigger cap upstream must widen it.

@@ -27,7 +27,6 @@ const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
 const drawer = @import("inspect_drawer.zig");
 const api = @import("../ops/api.zig");
-const components = @import("../components/mod.zig");
 const Session = @import("../ops/ops.zig").Session;
 const scene_files = @import("../project/scene_files.zig");
 const log = @import("../util/log.zig").scoped(.scenes);
@@ -51,33 +50,6 @@ pub const search_clear_tag = "scenes.search.clear";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 620;
-
-/// What the sheet says when it refuses, on the one line it has for that. **Each fits
-/// in the smallest window**: a second line would take the last whole row of the list
-/// (`scenes_sheet_tests.zig` draws every one there).
-pub const refused = struct {
-    pub const list = "The scene list could not be read.";
-    pub const load = "Not loaded. /check says why.";
-    pub const unload = "That scene could not be unloaded.";
-    pub const open = "Not opened. /check says why.";
-    pub const save = "Not opened: saving this one failed.";
-    pub const start = "The start scene was not saved.";
-    pub const target = "Only a loaded scene takes entities.";
-    pub const copy_name = "No free name for a copy.";
-    pub const copy = "That scene could not be copied.";
-    pub const no_name = "Type the new scene's name first.";
-    pub const letters = "Use letters, digits, - and _ only.";
-    pub const long = std.fmt.comptimePrint("A name has at most {d} characters.", .{max_name});
-    pub const taken = "Another scene has that name.";
-    pub const create = "That scene could not be created.";
-    pub const playing = "Stop the game to rename a scene.";
-    pub const rename_field = "That name is taken or too long.";
-    pub const rename = "The scene could not be renamed.";
-};
-
-/// Longest name of a new scene: what a `load_scene` row has room for, less the
-/// folder and the ending.
-const max_name = components.reactions.max_target_len - "scenes/.json".len;
 
 /// Most rows the sheet lists. A project with more scenes than this lists the
 /// first ones (sorted), and a search looks through all of them.
@@ -172,7 +144,7 @@ pub const ScenesSheet = struct {
     pub fn refresh(self: *ScenesSheet, session: *Session, allocator: Allocator) void {
         const list = session.ops().listScenes(allocator) catch |err| {
             log.warn("/scenes: {s}", .{@errorName(err)});
-            self.problem = refused.list;
+            self.problem = "The scene list could not be read.";
             return;
         };
         defer Session.freeSceneList(allocator, list);
@@ -224,7 +196,7 @@ pub const ScenesSheet = struct {
         var path_buffer: [max_path]u8 = undefined;
         const path = copyPath(&path_buffer, self.rows[index].path());
         session.ops().loadSceneWith(.{ .path = path, .mode = mode }) catch {
-            self.problem = if (mode == .unload) refused.unload else refused.load;
+            self.problem = if (mode == .unload) "That scene could not be unloaded." else "That scene could not be loaded. Run /check to see why.";
             return .none;
         };
         self.problem = "";
@@ -236,7 +208,7 @@ pub const ScenesSheet = struct {
         var path_buffer: [max_path]u8 = undefined;
         const path = copyPath(&path_buffer, self.rows[index].path());
         session.ops().setStartScene(path) catch {
-            self.problem = refused.start;
+            self.problem = "The start scene could not be saved.";
             return .none;
         };
         self.problem = "";
@@ -248,7 +220,7 @@ pub const ScenesSheet = struct {
         var path_buffer: [max_path]u8 = undefined;
         const path = copyPath(&path_buffer, self.rows[index].path());
         session.ops().setActiveScene(path) catch {
-            self.problem = refused.target;
+            self.problem = "Only a loaded scene can take new entities.";
             return .none;
         };
         self.problem = "";
@@ -263,11 +235,11 @@ pub const ScenesSheet = struct {
         const path = copyPath(&path_buffer, self.rows[index].path());
         var target_buffer: [max_path]u8 = undefined;
         const target = freeCopyName(session, path, &target_buffer) orelse {
-            self.problem = refused.copy_name;
+            self.problem = "No free name for a copy of that scene.";
             return .none;
         };
         session.ops().duplicateScene(.{ .from = path, .to = target }) catch {
-            self.problem = refused.copy;
+            self.problem = "That scene could not be copied.";
             return .none;
         };
         self.problem = "";
@@ -291,9 +263,8 @@ pub const ScenesSheet = struct {
         var from_buffer: [max_path]u8 = undefined;
         const from = copyPath(&from_buffer, self.rows[index].path());
         var typed_buffer: [max_path]u8 = undefined;
-        const words = std.mem.trim(u8, std.mem.sliceTo(&self.rename_buffer, 0), " \t");
-        const typed = scenePathOf(words, &typed_buffer) orelse {
-            self.problem = whyNoPath(words);
+        const typed = scenePathOf(std.mem.trim(u8, std.mem.sliceTo(&self.rename_buffer, 0), " \t"), &typed_buffer) orelse {
+            self.problem = "A scene is scenes/<name>.json: letters, digits, - and _, at most 47 characters.";
             return .none;
         };
         if (std.mem.eql(u8, typed, from)) {
@@ -302,9 +273,9 @@ pub const ScenesSheet = struct {
         }
         const result = session.ops().renameScene(allocator, .{ .from = from, .to = typed }) catch |err| {
             self.problem = switch (err) {
-                error.PlayInProgress => refused.playing,
-                error.InvalidField => refused.rename_field,
-                else => refused.rename,
+                error.PlayInProgress => "Stop the game before renaming a scene.",
+                error.InvalidField => "That name is taken, or too long for a field that names the scene.",
+                else => "The scene could not be renamed.",
             };
             return .none;
         };
@@ -322,15 +293,15 @@ pub const ScenesSheet = struct {
         var path_buffer: [max_path]u8 = undefined;
         const typed = std.mem.trim(u8, std.mem.sliceTo(&self.new_buffer, 0), " \t");
         if (typed.len == 0) {
-            self.problem = refused.no_name;
+            self.problem = "Type the new scene's name first.";
             return .none;
         }
         const path = scenePathOf(typed, &path_buffer) orelse {
-            self.problem = whyNoPath(typed);
+            self.problem = "A scene is scenes/<name>.json: letters, digits, - and _, at most 47 characters.";
             return .none;
         };
         session.ops().createScene(path) catch {
-            self.problem = if (session.project.exists(path)) refused.taken else refused.create;
+            self.problem = "That scene could not be created (it may exist already).";
             return .none;
         };
         self.new_buffer = @splat(0);
@@ -436,7 +407,7 @@ pub const ScenesSheet = struct {
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) },
             });
             defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else if (sheet_rect.w < narrow_sheet) "Open replaces · Add loads under" else "Open replaces · Add loads under · Edit here takes new entities", .{}, .{
+            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else "Open replaces · Add loads under · Edit here takes new entities", .{}, .{
                 .gravity_y = 0.5,
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = if (self.problem.len > 0) theme.destructive else theme_dvui.onGlass(.weak) },
@@ -653,18 +624,6 @@ pub fn scenePathOf(typed: []const u8, buffer: []u8) ?[]const u8 {
     const path = std.fmt.bufPrint(buffer, "scenes/{s}.json", .{name}) catch return null;
     if (!scene_files.isScenePath(path)) return null;
     return path;
-}
-
-/// Why `typed` is no scene's name, when `scenePathOf` has none for it.
-fn whyNoPath(typed: []const u8) []const u8 {
-    for (typed) |byte| {
-        if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "-_/.", byte) == null) return refused.letters;
-    }
-    var name = typed;
-    if (std.mem.startsWith(u8, name, "scenes/")) name = name["scenes/".len..];
-    if (std.mem.endsWith(u8, name, ".json")) name = name[0 .. name.len - ".json".len];
-    if (name.len == 0) return refused.no_name;
-    return if (name.len > max_name) refused.long else refused.letters;
 }
 
 /// The first `<stem>_<n>.json` next to `path` that no file has.

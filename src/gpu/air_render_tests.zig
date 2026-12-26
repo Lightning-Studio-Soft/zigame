@@ -10,7 +10,6 @@ const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const reference_picture = @import("reference_picture.zig");
 const World = @import("../ecs/world.zig").World;
-const WorldSnapshot = @import("../ecs/world_snapshot.zig").WorldSnapshot;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
@@ -128,51 +127,6 @@ const Stage = struct {
         return if (self.renderer.air) |*state| &state.air else null;
     }
 
-    /// `door` goes from before the light: which share of what that changes is missing a third of a second later.
-    fn opens(self: *Stage, door: Entity) !f64 {
-        const shut = try self.shown();
-        defer allocator.free(shut);
-        self.world.getComponentMut(door, Transform).?.position = math.vec3(0, 0, 300);
-        try self.frames(20);
-        const opened = try self.shown();
-        defer allocator.free(opened);
-        try self.frames(200);
-        const rest = try self.shown();
-        defer allocator.free(rest);
-        const change = difference(shut, rest);
-        const missing = difference(opened, rest) / change;
-        std.debug.print("air behind a door: {d:.1} of 255 when it opened, {d:.1} % missing a third of a second later\n", .{ change, missing * 100 });
-        try std.testing.expect(change > 1);
-        return missing;
-    }
-
-    /// How much the picture changes from frame to frame between two columns, for each pair of `columns`, while
-    /// `what` stands turned by `turn` upright and trembles a little about `axis`, or doesn't.
-    fn grain(self: *Stage, what: Entity, axis: ?[3]f32, turn: f32, comptime columns: []const [2]u32) ![columns.len]f64 {
-        var out: [columns.len]f64 = @splat(0);
-        const upright = math.quatFromAxisAngle(math.vec3(0, 1, 0), turn);
-        self.world.getComponentMut(what, Transform).?.rotation = upright;
-        try self.frames(260);
-        var before: ?[]u8 = null;
-        defer if (before) |pixels| allocator.free(pixels);
-        // The air knows it for a second before it lets go of what moves nowhere.
-        for (0..50) |index| {
-            if (axis) |about| {
-                const by: f32 = if (index % 2 == 0) 0.0005 else 0;
-                self.world.getComponentMut(what, Transform).?.rotation = math.qmul(upright, math.quatFromAxisAngle(math.vec3(about[0], about[1], about[2]), by));
-            }
-            try self.frames(1);
-            if (index < 41) continue;
-            const now = try self.shown();
-            if (before) |pixels| {
-                for (&out, columns) |*sum, between| sum.* += differenceIn(pixels, now, between[0], between[1]) / 8;
-                allocator.free(pixels);
-            }
-            before = now;
-        }
-        return out;
-    }
-
     /// A closed black room whose roof has a slit on the right, under a sun
     /// that stands straight above.
     fn slitRoom(self: *Stage) !void {
@@ -230,16 +184,6 @@ fn difference(one: []const u8, other: []const u8) f64 {
     var sum: f64 = 0;
     for (one, other) |a, b| sum += @floatFromInt(@max(a, b) - @min(a, b));
     return sum / @as(f64, @floatFromInt(one.len / 4 * 3));
-}
-
-/// The same in the columns `from` up to `to` alone.
-fn differenceIn(one: []const u8, other: []const u8, from: u32, to: u32) f64 {
-    var sum: f64 = 0;
-    for (0..height) |y| for (from..to) |x| for (0..3) |channel| {
-        const at = (y * width + x) * 4 + channel;
-        sum += @floatFromInt(@max(one[at], other[at]) - @min(one[at], other[at]));
-    };
-    return sum / @as(f64, @floatFromInt((to - from) * height * 3));
 }
 
 test "light through a slit hangs in the air, and the roof's shadow stays dark" {
@@ -640,174 +584,6 @@ test "a lamp that jumps leaves no light behind, and a camera that jumps starts a
     stage.time -= 1.0 / 60.0;
     try stage.frames(1);
     try std.testing.expectEqual(steady + 1, stage.air().?.steadied);
-}
-
-test "a shutter that opens lets its light into the air at once, however long the window rested" {
-    // One wider than the slit, over it, and one that fills it: cells that lie half beside its shadow have to let go too.
-    for ([_][3]f32{ .{ 2.75, 6.6, 0 }, .{ 2.75, 6, 0 } }, [_][3]f32{ .{ 3, 0.3, 40 }, .{ 1.5, 0.5, 40 } }) |at, size| {
-        var stage = try Stage.init(black_air);
-        defer stage.deinit();
-        try stage.slitRoom();
-        const shutter = try stage.block(at, size, "#000000");
-        // Long enough that the air remembers all the frames it ever does.
-        try stage.frames(60);
-        const missing = try stage.opens(shutter);
-        try std.testing.expect(missing < 0.03);
-    }
-}
-
-test "behind what moves the air is no grainier than for a camera that moves, and beside its shadow as still as ever" {
-    var behind: [2]f64 = undefined;
-    var beside: [2]f64 = undefined;
-    for (&behind, &beside, [_]bool{ false, true }) |*far, *near, moves| {
-        var stage = try Stage.init(black_air);
-        defer stage.deinit();
-        try stage.slitRoom();
-        stage.settings().air_light = 4;
-        // A thin pole that lies askew over the far end of the slit: its shadow is a line, its box all of that end.
-        const pole = try stage.block(.{ 2.75, 6.6, -8 }, .{ 0.1, 0.1, 8.2 }, "#000000");
-        const grain = try stage.grain(pole, if (moves) .{ 0, 1, 0 } else null, math.toRadians(10.6), &.{ .{ 106, 117 }, .{ 136, 190 } });
-        far.* = grain[0];
-        near.* = grain[1];
-    }
-    std.debug.print("air from frame to frame: behind a pole {d:.3} of 255, {d:.3} while it moves; beside it {d:.3} and {d:.3}\n", .{ behind[0], behind[1], beside[0], beside[1] });
-    try std.testing.expect(behind[1] > behind[0] * 1.5);
-    try std.testing.expect(behind[1] < behind[0] * 8);
-    try std.testing.expect(beside[1] < beside[0] * 1.1);
-}
-
-test "a door before a lamp lets its light into the air at once, and what moves behind the lamp changes none of it" {
-    var grain: [2]f64 = undefined;
-    for (&grain, [_]bool{ false, true }) |*still, moves| {
-        var stage = try Stage.init(black_air);
-        defer stage.deinit();
-        // On the left of the middle, and its light goes further left: where the lamp is isn't the way to it.
-        _ = try stage.light(.{ -1, 3, -2 }, .{ .kind = .point, .intensity = 40, .range = 14 });
-        stage.settings().air_light = 4;
-        _ = try stage.block(.{ 0, 0, -8 }, .{ 60, 14, 1 }, "#000000");
-        const crate = try stage.block(.{ 0.5, 3, -2 }, .{ 0.3, 1.5, 1.5 }, "#000000");
-        const door = try stage.block(.{ -1.5, 3, -2 }, .{ 0.1, 5, 5 }, "#000000");
-        try stage.frames(60);
-        const missing = try stage.opens(door);
-        try std.testing.expect(missing < 0.03);
-        still.* = (try stage.grain(crate, if (moves) .{ 1, 0, 0 } else null, 0, &.{.{ 10, 78 }}))[0];
-    }
-    std.debug.print("air before a lamp from frame to frame: {d:.3} of 255, {d:.3} while something moves behind the lamp\n", .{ grain[0], grain[1] });
-    try std.testing.expect(grain[1] < grain[0] * 1.1);
-}
-
-test "a door that shakes for long is let go of over a cut of the camera, and one made in its place begins anew" {
-    for ([_]bool{ false, true }) |rolls_back| {
-        var stage = try Stage.init(black_air);
-        defer stage.deinit();
-        try stage.slitRoom();
-        var door = try stage.block(.{ 2.75, 6.6, 0 }, .{ 3, 0.3, 4 }, "#000000");
-        try stage.frames(5);
-        const moves = &stage.renderer.kept.table.throwers.moves;
-        for (0..200) |index| {
-            stage.world.getComponentMut(door, Transform).?.position = math.vec3(2.75, if (index % 2 == 0) 6.65 else 6.6, 0);
-            try stage.frames(1);
-        }
-        try std.testing.expectEqual(1, moves.places.items.len);
-        try std.testing.expect(moves.places.items[0].rests());
-        // The camera is somewhere else at once, and the air knows nothing of what it saw there; this it still knows.
-        stage.view = .lookingAt(math.vec3(-9, 2, -8), math.vec3(3, 2, 0));
-        stage.view.far = 200;
-        try stage.frames(1);
-        try std.testing.expectEqual(1, stage.air().?.views[0].?.frames);
-        try std.testing.expectEqual(1, moves.places.items.len);
-        try std.testing.expect(moves.places.items[0].rests());
-        const number = door;
-        stage.world.destroyEntity(door);
-        door = try stage.block(.{ 2.75, 6.6, 0 }, .{ 3, 0.3, 4 }, "#000000");
-        try std.testing.expectEqual(number, door);
-        if (rolls_back) {
-            var snapshot = try WorldSnapshot.capture(allocator, &stage.world);
-            defer snapshot.deinit(allocator);
-            try snapshot.restore(&stage.world);
-        }
-        try stage.frames(1);
-        stage.world.getComponentMut(door, Transform).?.position = math.vec3(2.75, 6.65, 0);
-        try stage.frames(1);
-        // Where the one was, and the other, which has only just begun to move.
-        try std.testing.expectEqual(2, moves.places.items.len);
-        try std.testing.expect(moves.places.items[0].rests() != moves.places.items[1].rests());
-    }
-}
-
-test "a crane is let go of as soon in a game that rolls back, or beside a mirror, as in any other" {
-    // A window draws the frame after a rollback without its table, a test makes it anew at once. A mirror draws
-    // six pictures of its own in every frame.
-    const Drawn = enum { at_once, as_a_window, beside_a_mirror };
-    for ([_]Drawn{ .at_once, .as_a_window, .beside_a_mirror }) |drawn| {
-        var stage = try Stage.init(black_air);
-        defer stage.deinit();
-        stage.renderer.kept.patient = drawn == .as_a_window;
-        try stage.slitRoom();
-        if (drawn == .beside_a_mirror) {
-            const probe = try stage.world.createNamedEntity("Mirror");
-            try stage.world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(0, 2, 0)));
-            try stage.world.setComponent(probe, components.ReflectionProbe, .{ .resolution = 32, .realtime = true });
-        }
-        const arm = try stage.block(.{ 2.75, 6.6, 0 }, .{ 3, 0.3, 4 }, "#000000");
-        try stage.frames(5);
-        const moves = &stage.renderer.kept.table.throwers.moves;
-        var let_go: ?usize = null;
-        for (0..150) |index| {
-            stage.world.getComponentMut(arm, Transform).?.position = math.vec3(2.75, if (index % 2 == 0) 6.65 else 6.6, 0);
-            if (index % 3 == 2) {
-                var snapshot = try WorldSnapshot.capture(allocator, &stage.world);
-                defer snapshot.deinit(allocator);
-                try snapshot.restore(&stage.world);
-            }
-            try stage.frames(1);
-            try std.testing.expectEqual(1, moves.places.items.len);
-            const rests = moves.places.items[0].rests();
-            if (let_go == null and rests) let_go = index;
-            try std.testing.expectEqual(let_go != null, rests);
-        }
-        std.debug.print("a crane in a game that rolls back, drawn {t}, is let go of after {?} frames\n", .{ drawn, let_go });
-        try std.testing.expect(let_go.? > 55 and let_go.? < 70);
-    }
-}
-
-test "a mill out of sight and the sun of a long day leave the air as still as it was" {
-    const Turning = enum { nothing, mill, sun };
-    var stillness: [3]f64 = undefined;
-    var pictures: [3][]u8 = undefined;
-    for (&stillness, &pictures, [_]Turning{ .nothing, .mill, .sun }) |*still, *last, turning| {
-        var stage = try Stage.init(black_air);
-        defer stage.deinit();
-        try stage.slitRoom();
-        stage.settings().air_light = 4;
-        const mill = try stage.block(.{ 0, 3, 40 }, .{ 6, 0.4, 0.2 }, "#000000");
-        const sun = stage.world.entitiesWith(components.LightComponent)[0];
-        const high = stage.world.getComponent(sun, Transform).?.rotation;
-        var before: ?[]u8 = null;
-        still.* = 0;
-        for (0..80) |index| {
-            const seconds = @as(f32, @floatFromInt(index)) / 60;
-            switch (turning) {
-                .nothing => {},
-                .mill => stage.world.getComponentMut(mill, Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 0, 1), seconds * 3),
-                // A day of twenty minutes.
-                .sun => stage.world.getComponentMut(sun, Transform).?.rotation = math.qmul(high, math.quatFromAxisAngle(math.vec3(0, 1, 0), seconds * std.math.tau / 1200)),
-            }
-            try stage.frames(1);
-            if (index < 71) continue;
-            const now = try stage.shown();
-            if (before) |pixels| {
-                still.* += difference(pixels, now) / 8;
-                allocator.free(pixels);
-            }
-            before = now;
-        }
-        last.* = before.?;
-    }
-    defer for (pictures) |pixels| allocator.free(pixels);
-    std.debug.print("air from frame to frame: {d:.3} of 255, with a mill {d:.3}, with a sun that turns {d:.3}\n", .{ stillness[0], stillness[1], stillness[2] });
-    try reference_picture.expectSame(pictures[0], pictures[1]);
-    try std.testing.expect(stillness[2] < stillness[0] * 1.3);
 }
 
 test "solid, glass, sprite and sky all vanish into the same fog" {

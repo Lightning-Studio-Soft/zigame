@@ -26,16 +26,17 @@ pub const Ahead = struct {
     format: wgpu.WGPUTextureFormat = wgpu.WGPUTextureFormat_Undefined,
     simple: bool = false,
     leaves_small: bool = false,
+    bounces: bool = false,
 
     /// Make what the effects `system` has read are drawn with onto a picture
     /// of `format`, which leaves the small particles for later or does not.
     /// Nothing when there is none that is new.
     pub fn getReady(self: *Ahead, own: *WorldEffects, renderer: *WorldRenderer, system: *const System, format: wgpu.WGPUTextureFormat, leaves_small: bool) void {
-        const now: Ahead = .{ .system = system.id, .read = system.library.read_count, .format = format, .simple = system.isSimple(), .leaves_small = leaves_small };
+        const now: Ahead = .{ .system = system.id, .read = system.library.read_count, .format = format, .simple = system.isSimple(), .leaves_small = leaves_small, .bounces = renderer.bounced.used != null };
         if (now.read == 0 or std.meta.eql(self.*, now)) return;
         self.* = now;
         const simple = now.simple;
-        var needs: Needs = .{ .small = leaves_small };
+        var needs: Needs = .{ .small = leaves_small, .bounces = now.bounces };
         var each = system.library.entries.valueIterator();
         while (each.next()) |entry| needs.add(own, renderer, entry.*.definition);
         if (simple) {
@@ -57,6 +58,8 @@ pub const Needs = struct {
     veils: bool = false,
     /// The scene is drawn smaller than the picture (`effects_small.zig`).
     small: bool = false,
+    /// Light bounces (`Environment.bounced_light`): they are lit by its probes.
+    bounces: bool = false,
 
     /// What `definition` needs; its pictures and its models are read at once.
     fn add(self: *Needs, own: *WorldEffects, renderer: *WorldRenderer, definition: *const Definition) void {
@@ -99,6 +102,7 @@ pub const Needs = struct {
         if (self.sprites or self.lines or self.air) own.facing.prepare();
         if (self.sprites) {
             own.simulation.prepare();
+            own.drawing.prepareLight(self.bounces);
             _ = own.drawing.pipelineFor(format);
             _ = own.drawing.pipelineFor(effects_half.format);
         }
@@ -110,7 +114,7 @@ pub const Needs = struct {
         if (self.sprites or self.air) _ = own.half.pipelineFor(format);
         if (self.lines) _ = own.strips.pipelineFor(format);
         if (self.air) {
-            own.airs.prepare();
+            own.airs.prepareLight(self.bounces);
             own.airs.solver.prepare();
             _ = own.airs.pipelineFor(format);
             _ = own.airs.pipelineFor(effects_half.format);

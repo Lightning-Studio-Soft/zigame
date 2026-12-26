@@ -9,7 +9,6 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const history_background = @import("history_background.zig");
 const history_ops = @import("history_ops.zig");
-const checkpoint_ops = @import("checkpoint_ops.zig");
 const git_mod = @import("../history/git.zig");
 const Project = @import("../project/project.zig").Project;
 const Patience = @import("../harness/patience.zig").Patience;
@@ -36,8 +35,6 @@ const Machine = struct {
     tmp: std.testing.TmpDir,
     arena_state: std.heap.ArenaAllocator,
     session: *Session,
-    /// The test's folder, as its shell spells it.
-    base: []const u8,
 
     /// Git reads `zz.hold` last and is held there.
     fn init() !Machine {
@@ -58,7 +55,7 @@ const Machine = struct {
         var runner: git_mod.Runner = .{ .io = io, .root = root };
         if (!(runner.succeeds(arena, &.{ "init", "-q" }) catch false)) return error.SkipZigTest;
         _ = try runner.output(arena, &.{ "config", "filter.hold.clean", try std.fmt.allocPrint(arena, "sh '{s}/hold.sh'", .{base}) });
-        return .{ .tmp = tmp, .arena_state = arena_state, .session = try Session.open(allocator, io, root), .base = base };
+        return .{ .tmp = tmp, .arena_state = arena_state, .session = try Session.open(allocator, io, root) };
     }
 
     fn deinit(self: *Machine) void {
@@ -101,89 +98,6 @@ const Machine = struct {
         return runner.output(self.arena_state.allocator(), &.{ "log", "--all", "--format=%s" });
     }
 };
-
-/// Lets a git go that is held, once nobody waits for it any longer or `after_ms` is
-/// over: a test of what must not wait for ever ends all the same.
-const Release = struct {
-    machine: *Machine,
-    after_ms: u32,
-    over: std.atomic.Value(bool) = .init(false),
-
-    fn main(self: *Release) void {
-        const began: std.Io.Timestamp = .now(io, .awake);
-        while (!self.over.load(.acquire) and began.durationTo(.now(io, .awake)).toMilliseconds() < self.after_ms) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
-        self.machine.letGo() catch {};
-    }
-};
-
-test "a checkpoint whose commit waits for a program that nobody answers is given up in the editor, and the next one holds its files" {
-    const usual = checkpoint_ops.commit_patience_ms;
-    checkpoint_ops.commit_patience_ms = 1500;
-    defer checkpoint_ops.commit_patience_ms = usual;
-    var machine = try Machine.init();
-    defer machine.deinit();
-    const arena = machine.arena_state.allocator();
-    // Only the commit is held here, and no `git add`.
-    try machine.tmp.dir.deleteFile(io, "game/zz.hold");
-    Session.freeCheckpointResult(allocator, try machine.session.ops().startHistory(allocator));
-    // The hook holds git where a signing program that asks for a password does.
-    try machine.tmp.dir.createDirPath(io, "game/.git/hooks");
-    try machine.tmp.dir.writeFile(io, .{ .sub_path = "game/.git/hooks/pre-commit", .data = try std.fmt.allocPrint(arena,
-        \\#!/bin/sh
-        \\[ -e "{0s}/lock" ] && : > "{0s}/game/.git/index.lock"
-        \\exec sh "{0s}/hold.sh" < /dev/null
-        \\
-    , .{machine.base}) });
-    if (builtin.os.tag != .windows) {
-        const hook = try machine.tmp.dir.openFile(io, "game/.git/hooks/pre-commit", .{});
-        defer hook.close(io);
-        try hook.setPermissions(io, .fromMode(0o755));
-    }
-
-    // A host that draws frames.
-    _ = machine.session.pump();
-    try machine.session.project.writeFile("scripts/spin.lua", "-- mine\n");
-    // The second time another git has the index locked, the hook's or somebody's own. It is
-    // still at work, and a second one beside it could leave an empty index behind.
-    for ([_]bool{ false, true }) |locked| {
-        errdefer std.debug.print("with the index locked: {}\n", .{locked});
-        if (locked) {
-            try machine.tmp.dir.deleteFile(io, "release");
-            try machine.tmp.dir.writeFile(io, .{ .sub_path = "lock", .data = "" });
-        }
-        var release: Release = .{ .machine = &machine, .after_ms = 30_000 };
-        const thread = try std.Thread.spawn(.{}, Release.main, .{&release});
-        const made = machine.session.ops().checkpoint(allocator, .{ .summary = "spin" });
-        release.over.store(true, .release);
-        thread.join();
-        if (made) |result| {
-            Session.freeCheckpointResult(allocator, result);
-            return error.WaitedForTheProgram;
-        } else |err| try expectEqual(error.GitFailed, err);
-        try expectError(error.FileNotFound, machine.tmp.dir.access(io, "game/.git/HEAD.lock", .{}));
-        // Whoever has it takes it away.
-        if (locked) try machine.tmp.dir.deleteFile(io, "game/.git/index.lock") else try expectError(error.FileNotFound, machine.tmp.dir.access(io, "game/.git/index.lock", .{}));
-    }
-    try machine.tmp.dir.deleteFile(io, "lock");
-    try expect(std.mem.indexOf(u8, try machine.subjects(), "spin") == null);
-
-    // Somebody answers now: git was left as it can be used.
-    try machine.session.project.writeFile("scripts/jump.lua", "-- mine too\n");
-    const next = try machine.session.ops().checkpoint(allocator, .{ .summary = "jump" });
-    defer Session.freeCheckpointResult(allocator, next);
-    try expectEqual(@as(u32, 2), next.files_changed);
-
-    // A command in a terminal waits as long as it takes.
-    try machine.tmp.dir.deleteFile(io, "release");
-    machine.session.history_start.host_steps = false;
-    try machine.session.project.writeFile("scripts/run.lua", "-- and this\n");
-    var release: Release = .{ .machine = &machine, .after_ms = 3000 };
-    const thread = try std.Thread.spawn(.{}, Release.main, .{&release});
-    defer thread.join();
-    const waited = try machine.session.ops().checkpoint(allocator, .{ .summary = "run" });
-    defer Session.freeCheckpointResult(allocator, waited);
-    try expectEqual(@as(u32, 1), waited.files_changed);
-}
 
 /// The agent, on a thread of its own as the MCP listener is.
 const Agent = struct {
@@ -370,36 +284,4 @@ test "a history that could not begin off the frame says so once, and the next tr
     try expect((try session.history_start.takeNews().?).files > 0);
     // Now there is one.
     try expect(!try history_background.start(session));
-}
-
-test "a commit that is there is a checkpoint, also when the hook behind it has no end" {
-    const usual = checkpoint_ops.commit_patience_ms;
-    checkpoint_ops.commit_patience_ms = 1500;
-    defer checkpoint_ops.commit_patience_ms = usual;
-    var machine = try Machine.init();
-    defer machine.deinit();
-    const arena = machine.arena_state.allocator();
-    try machine.tmp.dir.deleteFile(io, "game/zz.hold");
-    Session.freeCheckpointResult(allocator, try machine.session.ops().startHistory(allocator));
-    try machine.tmp.dir.createDirPath(io, "game/.git/hooks");
-    try machine.tmp.dir.writeFile(io, .{ .sub_path = "game/.git/hooks/post-commit", .data = try std.fmt.allocPrint(arena, "#!/bin/sh\nexec sh \"{s}/hold.sh\" < /dev/null\n", .{machine.base}) });
-    if (builtin.os.tag != .windows) {
-        const hook = try machine.tmp.dir.openFile(io, "game/.git/hooks/post-commit", .{});
-        defer hook.close(io);
-        try hook.setPermissions(io, .fromMode(0o755));
-    }
-    _ = machine.session.pump();
-    try machine.session.project.writeFile("scripts/spin.lua", "-- mine\n");
-    var release: Release = .{ .machine = &machine, .after_ms = 30_000 };
-    const thread = try std.Thread.spawn(.{}, Release.main, .{&release});
-    const made = machine.session.ops().checkpoint(allocator, .{ .summary = "spin" });
-    release.over.store(true, .release);
-    thread.join();
-    const result = try made;
-    defer Session.freeCheckpointResult(allocator, result);
-    try expectEqual(@as(u32, 1), result.files_changed);
-    var runner: git_mod.Runner = .{ .io = io, .root = machine.session.project.root };
-    try expectEqualStrings(std.mem.trimEnd(u8, try runner.output(arena, &.{ "log", "-1", "--format=%H", "--grep=spin" }), "\n"), result.commit);
-    // The hook was there, and git had to be ended.
-    try expect(machine.holding());
 }

@@ -6,13 +6,10 @@
 //! | --- | --- |
 //! | (empty) | everything |
 //! | `#12` | the entity whose id is exactly 12 |
-//! | `@enemy` | `Tag.value` contains "enemy" |
+//! | `@enemy` | `Tag.value` contains "enemy" (case-insensitive) |
 //! | `%player` | the collision layer (`Collider.layer`, else `CharacterBody.layer`; empty is `default`) contains "player" |
 //! | `:rigid` | the entity has a component whose registered name contains "rigid" |
-//! | `crate` | the name contains "crate", or — for an all-digit needle — the id contains it |
-//!
-//! Capital and small letters are alike, and accents don't count, as in the editor's
-//! other lists (`ui/letters.zig`).
+//! | `crate` | the name contains "crate" (case-insensitive), or — for an all-digit needle — the id contains it |
 //!
 //! A sigil with nothing after it matches everything, so the list does not blink
 //! empty while the sigil is being typed.
@@ -22,7 +19,6 @@ const std = @import("std");
 const world_mod = @import("../ecs/world.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const components = @import("../components/mod.zig");
-const letters = @import("../ui/letters.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -96,22 +92,22 @@ pub fn matches(world: *const World, metas: []const ComponentMeta, entity: Entity
         .id => filter.id != null and filter.id.? == entity,
         .tag => blk: {
             const tag = world.getComponent(entity, components.Tag) orelse break :blk false;
-            break :blk letters.contains(tag.slice(), filter.needle);
+            break :blk containsIgnoreCase(tag.slice(), filter.needle);
         },
         .layer => blk: {
             const layer = layerOf(world, entity) orelse break :blk false;
-            break :blk letters.contains(layer, filter.needle);
+            break :blk containsIgnoreCase(layer, filter.needle);
         },
         .component => blk: {
             for (metas) |*meta| {
-                if (!letters.contains(meta.name, filter.needle)) continue;
+                if (!containsIgnoreCase(meta.name, filter.needle)) continue;
                 if (world.hasComponentByMeta(entity, meta)) break :blk true;
             }
             break :blk false;
         },
         .name => blk: {
             const name = world.getName(entity) orelse "";
-            if (letters.contains(name, filter.needle)) break :blk true;
+            if (containsIgnoreCase(name, filter.needle)) break :blk true;
             // A numeric needle also matches the id, which is how the flat list
             // the tree replaced behaved.
             for (filter.needle) |byte| {
@@ -122,6 +118,17 @@ pub fn matches(world: *const World, metas: []const ComponentMeta, entity: Entity
             break :blk std.mem.indexOf(u8, id_text, filter.needle) != null;
         },
     };
+}
+
+/// ASCII case-insensitive substring test.
+pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var start: usize = 0;
+    while (start + needle.len <= haystack.len) : (start += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[start .. start + needle.len], needle)) return true;
+    }
+    return false;
 }
 
 /// **Every entity `filter` matches, in ascending id order**, appended to

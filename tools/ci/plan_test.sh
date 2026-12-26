@@ -14,14 +14,12 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
 # The fake graph: it writes its arguments down and answers from $scratch/answer.json (with
-# --json; $scratch/answer-<N>.json when that is there and N shards are asked for) or
-# $scratch/answer.txt, exiting $scratch/code.
+# --json) or $scratch/answer.txt, exiting $scratch/code.
 cat > "$scratch/graph" << 'EOF'
 #!/usr/bin/env bash
 here="$(dirname "$0")"
 printf '%s\n' "$*" >> "$here/args"
-shards="$(grep -oE -- '--shards [0-9]+' <<< "$*" | tail -n 1)"
-if [ "$2" = --json ]; then cat "$here/answer-${shards#--shards }.json" 2> /dev/null || cat "$here/answer.json"; else cat "$here/answer.txt"; fi
+if [ "$2" = --json ]; then cat "$here/answer.json"; else cat "$here/answer.txt"; fi
 exit "$(cat "$here/code")"
 EOF
 chmod +x "$scratch/graph"
@@ -75,18 +73,6 @@ check "all asks for every test file, in --shards shards by the weights" "$(grep 
 check "each shard is an entry, and its words are -Dtest-filter flags" "$(line macos=true && line 'macos_matrix={"include":[{"name":"1/2","tests":3,"filters":"-Dtest-filter=a_tests -Dtest-filter=net.wire_tests.test"},{"name":"2/2","tests":2,"filters":"-Dtest-filter=b_tests"}]}'; echo $?)"
 check "the plan's own words go to the log, named by the runner" "$(grep -qF "macos: plan: the fake graph's words" "$scratch/stderr"; echo $?)"
 
-# As many files as Windows can't be given on one command line (32,767 characters with zig's own).
-words() { jq -nc --argjson files "$1" '[range($files) | "a_test_file_of_\(1000 + .)_tests"]'; }
-shards() { jq -nc --argjson words "$1" --argjson shards "$2" '{everything: true, shards: [range($shards) | {tests: 1, files: 1, filters: $words}]}'; }
-answer 0 "$(shards "$(words 760)" 2)"
-shards "$(words 507)" 3 > "$scratch/answer-3.json"
-run "" windows all --shards 2 --weights w.tsv
-check "words too long for a command line get another shard, not a failure" "$([ "$code" = 0 ] && [ "$(sed -n 's/^windows_matrix=//p' <<< "$out" | jq -r '.include | map(.name) | join(" ")')" = "1/3 2/3 3/3" ]; echo $?)"
-check "and the log says why" "$(grep -qF "characters of a command line, so there are 3 shards" "$scratch/stderr"; echo $?)"
-rm "$scratch/answer-3.json"
-run "" windows all --shards 2 --weights w.tsv
-check "words that never fit end with an error, not in a loop" "$(! [ "$code" = 0 ] && grep -qF "::error::windows" "$scratch/stderr"; echo $?)"
-
 # The tests near a change: one job's words, nearest first, from both tiers.
 near=(--tier all --shards 1 --procs 4 --budget 120 --weights w.tsv)
 tables="$(bash tools/ci/plan.sh --tables | xargs)"
@@ -125,34 +111,6 @@ check "a plan the graph refuses fails, with its words and an error line" "$(! [ 
 run "" linux sometimes
 check "an unknown mode is a usage error" "$([ "$code" = 2 ] && echo 0 || echo 1)"
 
-# A job that is cut off says nothing of the tests it never began.
-taking() { # <seconds of each shard, "/1" behind them for one test file alone>...
-    printf '"%s"\n' "$@" | jq -sc '{everything: true, shards: map(split("/") | {tests: 1, files: (.[1] // "2" | tonumber), seconds: (.[0] | tonumber), filters: ["a_tests"]})}'
-}
-# How many entries the last run's matrix has.
-dealt() { sed -n 's/^windows_matrix=//p' <<< "$out" | jq '.include | length'; }
-answer 0 "$(taking 3951 3950)"
-taking 2634 2634 2633 > "$scratch/answer-3.json"
-run "" windows all --shards 2 --most-seconds 2800 --weights w.tsv
-check "shards that would take longer than a job has get another beside them" "$([ "$code" = 0 ] && [ "$(sed -n 's/^windows_matrix=//p' <<< "$out" | jq -r '.include | map(.name) | join(" ")')" = "1/3 2/3 3/3" ]; echo $?)"
-check "and the log says why there are more" "$(grep -qF "windows: a shard would take 3951 s of the 2800 a job has, so there are 3" "$scratch/stderr"; echo $?)"
-run "" windows all --shards 2 --most-seconds 4000 --weights w.tsv
-check "shards that end in time stay as many as they are" "$([ "$code" = 0 ] && [ "$(dealt)" = 2 ]; echo $?)"
-answer 0 "$(taking 2900/1 2850)"
-taking 2900/1 1425 1425 > "$scratch/answer-3.json"
-run "" windows all --shards 2 --most-seconds 2800 --weights w.tsv
-check "a file that alone takes longer is told, and the others still get as many shards as they need" "$([ "$code" = 0 ] && grep -qF "::warning::windows: one test file alone takes 2900 s" "$scratch/stderr" && [ "$(dealt)" = 3 ]; echo $?)"
-# Four files of 2,000 s: a third shard leaves two of them together, the fourth parts them.
-answer 0 "$(taking 4000 4000)"
-taking 4000 2000/1 2000/1 > "$scratch/answer-3.json"
-taking 2000/1 2000/1 2000/1 2000/1 > "$scratch/answer-4.json"
-run "" windows all --shards 2 --most-seconds 2800 --weights w.tsv
-check "one more shard that shortens nothing yet is not the last" "$([ "$code" = 0 ] && ! grep -qF "::warning::" "$scratch/stderr" && [ "$(dealt)" = 4 ]; echo $?)"
-rm "$scratch"/answer-[34].json
-answer 1 ''
-run "" windows all --shards 2 --most-seconds 2800 --weights w.tsv
-check "a plan the graph refuses fails with its words where a job has a time, too" "$(! [ "$code" = 0 ] && grep -qF "the fake graph's words" "$scratch/stderr" && grep -qF "::error::" "$scratch/stderr"; echo $?)"
-
 # The two tables: every test file they name is there.
 while read -r file; do
     check "$file, which tools/ci/plan.sh names, exists" "$([ -f "$file" ]; echo $?)"
@@ -169,7 +127,6 @@ while read -r line; do
     name="$(grep -oE 'slow-tests-[a-z]+' <<< "$line")"
     check "the core tests dealt by $name run all their shards at once" "$(grep -qE -- '-j4 -Dtest-jobs=4 |-j"\$\(sysctl -n hw\.ncpu\)" ' <<< "$line"; echo $?)"
     check "the core tests dealt by $name write their times" "$(grep -qF -- '-Dtest-times="$RUNNER_TEMP/test-times"' <<< "$line"; echo $?)"
-    check "the core tests dealt by $name get as many jobs as end in time" "$(grep -qE -- '"\$CORE" --shards 2 --most-seconds [0-9]+ ' <<< "$(grep -F "\$${name#slow-tests-}" .github/workflows/ci.yml)"; echo $?)"
 done <<< "$core"
 
 echo "tools/ci/plan_test.sh: $passed passed, $failed failed"

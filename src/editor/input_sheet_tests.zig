@@ -199,18 +199,6 @@ pub const Fixture = struct {
         return self.harness.window().tags.get(name);
     }
 
-    /// Scroll the list down until all of what is tagged `name` shows.
-    fn scrollTo(self: *Fixture, name: []const u8) !void {
-        for (0..100) |_| {
-            const found = self.tagged(name) orelse return error.TagNotFound;
-            const view = self.tagged(input_sheet.view_tag) orelse return error.TagNotFound;
-            if (found.visible and found.rect.y >= view.rect.y and found.rect.y + found.rect.h <= view.rect.y + view.rect.h) return;
-            self.preview.input.scroll.viewport.y += 16;
-            try self.settle(2);
-        }
-        return error.TagNotVisible;
-    }
-
     pub fn clickTag(self: *Fixture, name: []const u8) !void {
         try @import("settings_pages_tests.zig").reachPage(self.harness, self, name);
         const found = self.tagged(name) orelse return error.TagNotFound;
@@ -418,7 +406,6 @@ test "project input settings filter and reset bindings in a compact editor at 17
     fixture.preview.openSettings();
     try fixture.settle(6);
     try fixture.clickTag("settings.input-tab");
-    try fixture.scrollTo(input_sheet.first_binding_tag);
     try fixture.clickTag(input_sheet.first_binding_tag);
     try expect(fixture.preview.input.isListening());
     try expectCleanInputLayout(&harness, &fixture);
@@ -548,8 +535,6 @@ fn expectCleanInputLayout(harness: *Harness, fixture: *Fixture) !void {
         std.debug.print("{s}:{d}: {s}: {s}\n", .{ finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
         found += 1;
     }
-    // And every word of the page is whole.
-    found += @import("settings_pages_tests.zig").wordsWrong(result.dump.frame.widgets, .input, harness.scale);
     try expectEqual(@as(usize, 0), found);
 }
 
@@ -923,7 +908,6 @@ test "the Settings Input tab carries the same Controllers card, lint clean in a 
     try fixture.clickTag("settings.input-tab");
     try expect(fixture.tagged("input-controllers") != null);
     try expectCleanInputLayout(&harness, &fixture);
-    try fixture.scrollTo("input-test-rumble-1");
     try fixture.clickTag("input-test-rumble-1");
     try expectEqual(@as(usize, 1), pads.slice().len);
     try expectEqual(@as(usize, 0), pads.slice()[0].index);

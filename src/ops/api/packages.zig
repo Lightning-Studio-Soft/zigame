@@ -137,12 +137,6 @@ pub const PackageChange = struct {
     previous_rev: []const u8 = "",
     /// Its files had been changed by hand before this replaced or removed them.
     was_modified: bool = false,
-    /// The set of what no checkpoint has of them (`restoreAside` takes it), or "".
-    aside: []const u8 = "",
-    /// "packages/walkers/notes.txt and packages/walkers/scripts/walk.lua", or "".
-    kept: []const u8 = "",
-    /// A checkpoint has the rest of the edits: the project has a history.
-    has_history: bool = false,
     /// Files laid down (0 for a removal).
     files: u32 = 0,
     /// Its behaviours, as a `Script` names them (empty for a removal).
@@ -154,13 +148,6 @@ pub const PackageChange = struct {
     files_changed: u32 = 0,
     /// Why the checkpoint failed; the files are changed either way.
     checkpoint_error: ?Error = null,
-
-    /// What became of the edits by hand, after "its files had been edited by hand; ", or "".
-    pub fn editsText(self: *const PackageChange, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
-        if (!self.was_modified) return "";
-        if (self.aside.len > 0) return std.fmt.allocPrint(arena, "what no checkpoint has of them is kept aside as {s}: {s}", .{ self.aside, self.kept });
-        return if (self.has_history) "those edits are in the history" else "those edits are gone";
-    }
 
     /// Free the answer (its arena).
     pub fn deinit(self: *PackageChange) void {

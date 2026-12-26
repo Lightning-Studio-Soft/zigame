@@ -426,13 +426,12 @@ pub const Page = struct {
             var line = row(@src(), 300, layout.control_height);
             defer line.deinit();
             if (self.nameField()) pressed = .allow;
-            if (rows.narrow()) nextRow(&line, @src(), 301);
             if (ds.button(@src(), "Allow").tag(allow_tag).size(.sm).gravityY(0.5).disabled(self.typedName().len == 0).draw()) pressed = .allow;
             if (ds.button(@src(), "Deny").tag(deny_tag).size(.sm).gravityY(0.5).disabled(self.typedName().len == 0).draw()) pressed = .deny;
         }
         {
             // The catalog's names that hold what is typed, two to a row in two
-            // equal columns, or one on a narrow page; a click fills the field. Empty: the first few
+            // equal columns; a click fills the field. Empty: the first few
             // (the shell, the web).
             var picks: [max_suggestions][]const u8 = undefined;
             var count: usize = 0;
@@ -447,15 +446,13 @@ pub const Page = struct {
             const group = card.open(@src(), 1);
             defer group.deinit();
             const gap = layout.snap(theme.space_sm);
-            const columns: usize = if (rows.narrow()) 1 else 2;
             var index: usize = 0;
-            while (index < count) : (index += columns) {
+            while (index < count) : (index += 2) {
                 var line = row(@src(), 310 + index, layout.control_height);
                 defer line.deinit();
-                const wide = line.data().contentRect().w;
-                const each = if (columns == 1) wide else layout.snapDown(@max(0, (wide - gap) / 2));
-                for (index..@min(index + columns, count)) |at| {
-                    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = at, .gravity_y = 0.5, .min_size_content = .{ .w = each }, .max_size_content = .{ .w = each, .h = dvui.max_float_safe } });
+                const half = layout.snapDown(@max(0, (line.data().contentRect().w - gap) / 2));
+                for (index..@min(index + 2, count)) |at| {
+                    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = at, .gravity_y = 0.5, .min_size_content = .{ .w = half }, .max_size_content = .{ .w = half, .h = dvui.max_float_safe } });
                     defer cell.deinit();
                     if (ds.button(@src(), picks[at]).idExtra(at).tag(suggestion_tags[at]).variant(.outlined).size(.sm).expand(.horizontal).gravityY(0.5).draw()) self.setTyped(picks[at]);
                 }
@@ -486,7 +483,7 @@ pub const Page = struct {
         var entry: dvui.TextEntryWidget = undefined;
         entry.init(@src(), .{
             .text = .{ .buffer = &self.typed },
-            .placeholder = "A tool's name…",
+            .placeholder = "A tool's name: Bash, run_lua…",
             .placeholder_color = theme.text_ghost,
             .focus_border = false,
         }, options);
@@ -615,13 +612,6 @@ pub fn summary(buffer: []u8, page: *const Page) []const u8 {
 
 pub fn row(src: std.builtin.SourceLocation, id_extra: usize, height: f32) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .id_extra = id_extra, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-/// End `line` and go on in one under it: a field beside its buttons leaves a
-/// narrow page's no room for their words.
-pub fn nextRow(line: **dvui.BoxWidget, src: std.builtin.SourceLocation, id_extra: usize) void {
-    line.*.deinit();
-    line.* = row(src, id_extra, layout.control_height);
 }
 
 /// Words that wrap to the page's width.

@@ -138,7 +138,6 @@ fn beginRun(self: *Session) void {
     self.bus.hears_written = behaves.hear_script_variables;
     self.bus.tells_day = behaves.day_events;
     self.effects.events_play = behaves.animations_play_effects;
-    if (self.audio) |sound| sound.ends_once = behaves.sounds_end_once;
     self.window_has_scale = behaves.slow_motion_in_window;
     self.even_look = behaves.even_mouse_look;
     procgen_ops.tellSky(self);

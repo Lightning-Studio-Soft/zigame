@@ -9,6 +9,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const reactions_editor = @import("reactions_editor.zig");
+const drawer_reactions = @import("drawer_reactions.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const preview_pane_mod = @import("preview_pane.zig");
@@ -270,7 +271,7 @@ test "the sentence under a row is whole, however long the words of the row are" 
     }
 }
 
-test "a level's row is judged by what the start scene declares, as zigame check judges it" {
+test "a level's row that writes a variable of the start scene is right as it is" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -281,56 +282,14 @@ test "a level's row is judged by what the start scene declares, as zigame check 
     const session = try Session.open(allocator, blocking_io.io(), root);
     defer session.deinit();
     try session.ops().loadScene("scenes/level1.json");
-    const drawer = try allocator.create(inspect_drawer.InspectDrawer);
-    defer allocator.destroy(drawer);
-    drawer.* = .{};
-    const exit = try session.ops().spawn(.{ .name = "Way out", .components_json = "{\"Transform\":{},\"Trigger\":{}}" });
+    var row: Row = .{ .on = .enter, .do = .add_to_variable };
+    reactions_editor.setText(&row.target, &row.target_len, "lives");
     var said: [reactions_editor.problem_bytes]u8 = undefined;
-    // The start scene has the variable "lives" and lists three levels.
-    for ([_]struct { do: @FieldType(Row, "do"), target: []const u8, wrong: bool }{
-        .{ .do = .add_to_variable, .target = "lives", .wrong = false },
-        .{ .do = .add_to_variable, .target = "nosuch", .wrong = true },
-        .{ .do = .start_level, .target = "2", .wrong = false },
-        .{ .do = .start_level, .target = "next", .wrong = false },
-        .{ .do = .start_level, .target = "nosuch", .wrong = true },
-    }) |case| {
-        errdefer std.debug.print("{t} {s}\n", .{ case.do, case.target });
-        var row: Row = .{ .on = .enter, .do = case.do };
-        reactions_editor.setText(&row.target, &row.target_len, case.target);
-        const context = drawer.rowContext(session, exit);
-        try expectEqual(case.wrong, reactions_editor.problemIsError(context, &row));
-        // ... and `check` says the same of the level as it is on disk.
-        var fields: [160]u8 = undefined;
-        try session.ops().setComponent(.{
-            .entity = exit,
-            .component = "Trigger",
-            .fields_json = try std.fmt.bufPrint(&fields, "{{\"reactions\":[{{\"on\":\"enter\",\"do\":\"{t}\",\"target\":\"{s}\"}}]}}", .{ case.do, case.target }),
-        });
-        try session.ops().saveScene("scenes/level1.json");
-        const report = try session.ops().check(allocator);
-        defer Session.freeCheckResult(allocator, report);
-        var checked: []const u8 = "";
-        for (report.diagnostics) |finding| {
-            const at = std.mem.find(u8, finding.message, "\"Way out\"") orelse continue;
-            const row_at = std.mem.findPos(u8, finding.message, at, "Trigger reaction 1 ") orelse continue;
-            if (checked.len == 0) checked = finding.message[row_at + "Trigger reaction 1 ".len ..];
-        }
-        const sentence = reactions_editor.problemText(&said, context, &row);
-        try expectEqualStrings(checked, if (sentence.len > 0) sentence["This reaction ".len..] else "");
-    }
-    // A level the start scene gets is right as soon as its file has it.
-    var row: Row = .{ .on = .enter, .do = .start_level };
+    try expectEqualStrings("", reactions_editor.problemText(&said, drawer_reactions.rowContext(undefined, session, 0), &row));
+    // The start scene itself has the list, and a name it has not is wrong there.
+    try session.loadDefaultScene();
     reactions_editor.setText(&row.target, &row.target_len, "nosuch");
-    try session.loadDefaultScene();
-    const list = session.world.getComponentMut(session.world.entitiesWith(components.Levels)[0], components.Levels).?;
-    try expect(list.add("nosuch", "scenes/level1.json"));
-    try session.ops().saveScene(session.project.defaultScenePath());
-    try session.ops().loadScene("scenes/level1.json");
-    try expectEqualStrings("", reactions_editor.problemText(&said, drawer.rowContext(session, exit), &row));
-    // The start scene itself has the lists, and a name it has not is wrong there.
-    try session.loadDefaultScene();
-    row.do = .add_to_variable;
-    try expect(reactions_editor.problemIsError(drawer.rowContext(session, 0), &row));
+    try expect(reactions_editor.problemIsError(drawer_reactions.rowContext(undefined, session, 0), &row));
 }
 
 test "a row naming both a missing entity and a missing component reports both" {

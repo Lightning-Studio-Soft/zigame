@@ -5,7 +5,6 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const chrome = @import("theme_dvui.zig");
 const rows = @import("settings_rows.zig");
-const settings_patch = @import("settings_patch.zig");
 const Session = @import("../ops/ops.zig").Session;
 const Window = @import("../project/manifest.zig").Window;
 
@@ -25,18 +24,8 @@ pub const Page = struct {
     height: [16]u8 = @splat(0),
     fullscreen: bool = false,
     vsync: bool = true,
-    /// The same as they were read: Apply writes what is not so any more.
-    was: Was = .{},
     problem: []const u8 = "",
     scroll: dvui.ScrollInfo = .{},
-
-    const Was = struct {
-        title: [Window.max_title_bytes + 1]u8 = @splat(0),
-        width: [16]u8 = @splat(0),
-        height: [16]u8 = @splat(0),
-        fullscreen: bool = false,
-        vsync: bool = true,
-    };
 
     pub fn show(self: *Page, session: *Session, allocator: Allocator) void {
         self.problem = "";
@@ -59,51 +48,39 @@ pub const Page = struct {
         _ = std.fmt.bufPrint(&self.height, "{d}", .{value.height}) catch unreachable;
         self.fullscreen = value.fullscreen;
         self.vsync = value.vsync;
-        settings_patch.keep(&self.was, self);
     }
 
-    /// The window a draft (the page, or the page as it was read) asks for.
-    fn valueOf(draft: anytype) error{ Size, Title }!Window {
-        const width = std.fmt.parseInt(u32, std.mem.sliceTo(&draft.width, 0), 10) catch 0;
-        const height = std.fmt.parseInt(u32, std.mem.sliceTo(&draft.height, 0), 10) catch 0;
-        if (width == 0 or height == 0 or width > Window.max_dimension or height > Window.max_dimension) return error.Size;
+    fn apply(self: *Page, session: *Session) bool {
+        const width = std.fmt.parseInt(u32, std.mem.sliceTo(&self.width, 0), 10) catch 0;
+        const height = std.fmt.parseInt(u32, std.mem.sliceTo(&self.height, 0), 10) catch 0;
+        if (width == 0 or height == 0 or width > Window.max_dimension or height > Window.max_dimension) {
+            self.problem = "Size must be 1 to 65535 whole pixels.";
+            return false;
+        }
         const value: Window = .{
-            .title = std.mem.sliceTo(&draft.title, 0),
+            .title = std.mem.sliceTo(&self.title, 0),
             .width = width,
             .height = height,
-            .fullscreen = draft.fullscreen,
-            .vsync = draft.vsync,
+            .fullscreen = self.fullscreen,
+            .vsync = self.vsync,
         };
-        value.validate() catch return error.Title;
-        return value;
-    }
-
-    /// Save what was changed. True when there was something and the file has it.
-    fn apply(self: *Page, session: *Session, allocator: Allocator) bool {
-        const value = valueOf(self) catch |err| {
-            self.problem = switch (err) {
-                error.Size => "Size must be 1 to 65535 whole pixels.",
-                error.Title => "Enter a valid window title.",
-            };
+        value.validate() catch {
+            self.problem = "Enter a valid window title.";
             return false;
         };
-        var arena_state: std.heap.ArenaAllocator = .init(allocator);
-        defer arena_state.deinit();
-        const patch = settings_patch.changed(arena_state.allocator(), value, valueOf(&self.was) catch null) catch {
-            self.problem = "Not enough memory to save settings.";
-            return false;
-        };
-        if (patch) |json| session.ops().setWindowSettings(json) catch {
+        var buffer: [2048]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+        std.json.Stringify.value(value, .{}, &writer) catch unreachable;
+        session.ops().setWindowSettings(writer.buffered()) catch {
             self.problem = "Window settings could not be saved.";
             return false;
         };
-        // The file may have moved on since the page was read.
-        self.show(session, allocator);
-        return patch != null;
+        self.problem = "";
+        return true;
     }
 
     /// True only after Apply saved the draft.
-    pub fn draw(self: *Page, session: *Session, allocator: Allocator, height: f32) bool {
+    pub fn draw(self: *Page, session: *Session, height: f32) bool {
         {
             const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "window.viewport");
             defer body.end();
@@ -127,6 +104,6 @@ pub const Page = struct {
         }
         const footer = rows.footer(@src(), self.problem, problem_tag);
         defer footer.end();
-        return rows.applyButton(@src(), "Apply", apply_tag, true) and self.apply(session, allocator);
+        return rows.applyButton(@src(), "Apply", apply_tag, true) and self.apply(session);
     }
 };

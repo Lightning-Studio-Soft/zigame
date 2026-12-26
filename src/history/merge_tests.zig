@@ -683,26 +683,6 @@ test "a .env that the main copy has for itself stays as it is, whatever the lane
     }
 }
 
-test "a merge leaves the key that signs updates, which the main copy's history holds and the lane took out of it" {
-    var repo: Repo = undefined;
-    try repo.init();
-    defer repo.deinit();
-    const key = ".zigame/update-key.secret";
-    try repo.write(key, "for this computer alone");
-    _ = try repo.git(&.{ "add", "-f", "--", key });
-    try repo.commit("agent: a server");
-    try repo.onNewLane("l1");
-    _ = try repo.git(&.{ "rm", "-q", key });
-    _ = try repo.git(&.{ "commit", "-q", "-m", "edit: no key in the history" });
-    try repo.onMain();
-    var merge_plan = try repo.plan("l1", .{});
-    defer merge_plan.deinit();
-    try expectEqual(@as(usize, 1), merge_plan.changes.len);
-    _ = try repo.apply(&merge_plan);
-    try expectEqualStrings("", try repo.git(&.{ "ls-files", "--", key }));
-    try expectEqualStrings("for this computer alone", try repo.read(key));
-}
-
 test "a merge leaves a .env that was let go of since the main copy's last checkpoint" {
     var repo: Repo = undefined;
     try repo.init();

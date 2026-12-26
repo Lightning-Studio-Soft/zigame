@@ -44,7 +44,7 @@ test "the HDRI path is a fixed buffer that cuts rather than overflows" {
 }
 
 test "every field is described, with a tooltip, in declaration order" {
-    try std.testing.expectEqual(@as(usize, 45), environment.meta.fields.len);
+    try std.testing.expectEqual(@as(usize, 46), environment.meta.fields.len);
     for (environment.meta.fields) |field| try std.testing.expect(field.tooltip.len > 0);
     try std.testing.expectEqualStrings("Environment", environment.meta.name);
     try std.testing.expectEqualStrings("Rendering", environment.meta.category);
@@ -101,6 +101,30 @@ test "a scene file carrying an Environment round-trips byte for byte" {
     const second = try serialization.worldToJson(allocator, &loaded, &registry);
     defer allocator.free(second);
     try std.testing.expectEqualStrings(first, second);
+}
+
+test "bounced light is in a scene's file only where it is on, and no digest sees it" {
+    const digest = @import("../harness/digest.zig");
+    var registry = ComponentRegistry.init(allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    var world = World.init(allocator);
+    defer world.deinit();
+    try world.setComponent(try world.createNamedEntity("Environment"), Environment, .{});
+    const before = digest.worldDigest(&world, &registry);
+    const plain = try serialization.worldToJson(allocator, &world, &registry);
+    defer allocator.free(plain);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "bounced_light") == null);
+
+    world.getComponentMut(environment.owner(&world).?, Environment).?.bounced_light = .high;
+    try std.testing.expectEqual(before, digest.worldDigest(&world, &registry));
+    const lit = try serialization.worldToJson(allocator, &world, &registry);
+    defer allocator.free(lit);
+    try std.testing.expect(std.mem.indexOf(u8, lit, "\"bounced_light\": \"high\"") != null);
+    var loaded = World.init(allocator);
+    defer loaded.deinit();
+    try serialization.worldFromJson(allocator, &loaded, &registry, lit);
+    try std.testing.expectEqual(environment.BouncedLight.high, environment.active(&loaded).?.bounced_light);
 }
 
 test "out-of-range values are refused on load, naming the field" {

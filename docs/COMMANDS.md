@@ -654,9 +654,12 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
-                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                              [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]
                                                # --view draws what the picture costs in its place, and says what that shows
-                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs");
+                                               # --path-traced follows light's paths instead of drawing: soft shadows and light
+                                               # over many bounces, in seconds a picture (256 samples a pixel by default,
+                                               # 1 to 16384; docs/RENDERING.md -> "Path tracing")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, bodies, told, shots, nav_mesh —):
                                                # how you SEE a collider that is missing, thin, grey (no
@@ -806,9 +809,7 @@ zig-out/bin/zigame rollback <dir> <id>|--latest (--delete|--keep-aside) (--save-
                                                # REFUSES (exit 2) without the flags it asks for — the second run is the confirmation
 zig-out/bin/zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]  # named versions (tags v/<slug>)
 zig-out/bin/zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]
-zig-out/bin/zigame aside [dir] list | restore <id> | delete <id> [--json]                 # files a rollback kept instead of deleting, what Discard threw away and what no
-                                               # checkpoint held, and what each set takes; a set stays until you restore or
-                                               # delete it (docs/HISTORY.md → "What is in no checkpoint")
+zig-out/bin/zigame aside [dir] list | restore <id> [--json]                               # files a rollback kept instead of deleting
 ```
 
 ## Packages and project tools

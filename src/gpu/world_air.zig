@@ -192,6 +192,7 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .near = planes.near,
         .sun = sunOf(input.lights),
         .sky_light = .{ mean[0] * sky_scale, mean[1] * sky_scale, mean[2] * sky_scale },
+        .probes = self.bounced.used != null,
     }) orelse {
         off(self);
         return null;
@@ -207,13 +208,11 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
     };
 }
 
-/// This frame's shadow maps are planned, and with them it is known which
-/// casters moved.
-pub fn plannedShadows(self: *WorldRenderer, lights: []const GpuLight) void {
-    const moves = &self.kept.table.throwers.moves;
-    // Time goes on in a frame that kept nothing and so told of no caster, but not with each face of a probe.
-    if (!self.capturing and !self.shadow_maps.choosing) moves.next();
-    if (self.air) |*state| state.air.heard(moves, lights);
+/// The picture an HDRI sky shows in this frame, where the sky pass has it from:
+/// with air, the air's atlas stands where it was.
+pub fn panoramaOf(self: *const WorldRenderer) wgpu.WGPUTextureView {
+    if (self.pipeline.sky_instead != null) if (self.air) |*state| return state.sky_view;
+    return self.pipeline.env_views[1];
 }
 
 /// No air this frame: what it held is given back, and the scene's bind group
