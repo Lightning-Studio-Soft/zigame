@@ -37,8 +37,6 @@ pub const again_ns = 800 * std.time.ns_per_us;
 /// One picture of a shadow, for each model that casts one; six for a lamp,
 /// one for the sun.
 pub const shadow_ns = 200 * std.time.ns_per_us;
-/// And the blocks of the map of a sun that has a size (`gpu/sun_blocks.zig`).
-pub const soft_ns = 2500 * std.time.ns_per_us;
 /// What each lamp adds to the scene it lights.
 pub const shine_ns = 50 * std.time.ns_per_us;
 /// One of `small_passes`.
@@ -94,6 +92,9 @@ pub const Card = struct {
     asleep: bool = false,
     /// Every picture takes this, whatever is in it. Null: what is in it says.
     plain_ns: ?u64 = null,
+    /// Light that bounces: in every picture with another number of models than
+    /// it knows, it learns for this long.
+    learns: ?struct { models: usize, ns: u64 } = null,
     /// So many passes more in every picture, each of next to nothing.
     small_passes: u8 = 0,
     /// What the CPU takes for each picture to bring in what comes from the
@@ -170,9 +171,11 @@ pub const Card = struct {
         self.frame = .{};
         var main_ns: u64 = empty_ns;
         var casters: u64 = 0;
+        var models: usize = 0;
         for (world.entitiesWith(components.MeshRenderer)) |entity| {
             const model = world.getComponent(entity, components.MeshRenderer).?;
             if (!model.visible) continue;
+            models += 1;
             if (std.mem.eql(u8, model.getMaterial(), frame_trial.plain_color)) self.asleep = false;
             main_ns += model_ns;
             if (model.cast_shadows) casters += 1;
@@ -198,10 +201,6 @@ pub const Card = struct {
                 self.frame.addOwned(entity, one_shadow_ns, 0);
                 total_ns += one_shadow_ns;
             }
-            if (sun and light.shadow_softness > 0) {
-                self.frame.add(.of("sun_blocks"), soft_ns, 0);
-                total_ns += soft_ns;
-            }
         }
         if (self.plain_ns) |ns| {
             self.frame = .{};
@@ -218,6 +217,10 @@ pub const Card = struct {
         if (self.pictures == 1) main_ns -= self.no_past_ns;
         self.frame.add(.of("main"), main_ns, 0);
         total_ns += main_ns;
+        if (self.learns) |light| if (light.models != models) {
+            self.frame.add(.of("probe_rays"), light.ns, 0);
+            total_ns += light.ns;
+        };
         if (self.plain_ns == null) total_ns += self.drawDecals(world);
         for (0..self.small_passes) |index| {
             var name: [24]u8 = undefined;

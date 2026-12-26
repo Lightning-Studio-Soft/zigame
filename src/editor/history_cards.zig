@@ -30,7 +30,6 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const history = @import("../history/history.zig");
 const picture_files = @import("../history/picture_files.zig");
-const written_over = @import("../history/written_over.zig");
 const list_find = @import("list_find.zig");
 
 const Allocator = std.mem.Allocator;
@@ -431,8 +430,8 @@ pub const pruneCount = picture_files.extra;
 
 // ─── The confirmation card ──────────────────────────────────────────────────
 
-/// What a confirmation card is about. The first four rewrite the working tree, are
-/// the person's own action, and none of them is an MCP tool
+/// What a confirmation card is about. All four rewrite the working tree, all
+/// four are the person's own action, and none of them is an MCP tool
 /// (docs/HISTORY.md → "Which capabilities may be agent tools").
 pub const Action = enum {
     /// `ops.rollback` — restore an older checkpoint's tree as a new commit.
@@ -443,16 +442,12 @@ pub const Action = enum {
     switch_fork,
     /// `ops.restoreAside` — put a kept-aside set back.
     restore_aside,
-    /// `ops.deleteAside` — delete a kept-aside set for good.
-    delete_aside,
 };
 
 /// The card `planRollback` / `planSwitch` produce, and the two answers it
 /// collects. Nothing here touches the project: it is what the person reads
 /// before anything happens.
 pub const Confirm = struct {
-    pub const Totals = struct { modified: usize = 0, deleted: usize = 0, restored: usize = 0, dirty: usize = 0, written_over: usize = 0, saved_first: usize = 0 };
-
     action: Action,
     /// What the operation takes: a full sha, a fork branch or an aside set id.
     target: []const u8,
@@ -472,19 +467,7 @@ pub const Confirm = struct {
     restored: []const []const u8,
     /// Tracked files with uncommitted changes the operation would overwrite.
     dirty: []const []const u8,
-    /// How much of them Discard keeps aside: "1.2 kB".
-    dirty_size: []const u8 = "",
-    /// Files that no checkpoint holds, where one that comes back goes: kept aside.
-    written_over: []const []const u8 = &.{},
-    written_over_size: []const u8 = "",
-    /// Those of them that "Save first" takes into its checkpoint instead, and the others.
-    saved_first: []const []const u8 = &.{},
-    saved_first_size: []const u8 = "",
-    others_over: []const []const u8 = &.{},
-    others_over_size: []const u8 = "",
-    /// How many each list has: they name `max_confirm_files` at most.
-    totals: Totals = .{},
-    /// Untracked files that stay as they are. A count, not a list.
+    /// Untracked files, which are never touched. A count, not a list.
     untracked: u32,
     /// The plan demanded **Delete N files · Keep them aside · Cancel**.
     needs_deleted: bool,
@@ -523,23 +506,7 @@ pub const Confirm = struct {
             .return_to_latest => "Return to latest",
             .switch_fork => "Switch",
             .restore_aside => "Restore",
-            .delete_aside => "Delete",
         };
-    }
-
-    /// Files of one list, how many there are of them all, and how much they take.
-    pub const Listed = struct { names: []const []const u8 = &.{}, count: usize = 0, size: []const u8 = "" };
-
-    /// What is kept aside with the choice that was made.
-    pub fn keptAside(self: *const Confirm) Listed {
-        if (self.goIn().count == 0) return .{ .names = self.written_over, .count = self.totals.written_over, .size = self.written_over_size };
-        return .{ .names = self.others_over, .count = self.totals.written_over - self.totals.saved_first, .size = self.others_over_size };
-    }
-
-    /// The new files that go into the checkpoint of "Save first" with the edits.
-    pub fn goIn(self: *const Confirm) Listed {
-        if (self.dirty_choice != .save_first) return .{};
-        return .{ .names = self.saved_first, .count = self.totals.saved_first, .size = self.saved_first_size };
     }
 
     /// Nothing would change: the tree already is the target's.
@@ -566,63 +533,17 @@ pub fn buildConfirm(arena: Allocator, plan: api.RollbackPlan, action: Action, ta
         .deleted = try dupeList(arena, cut(plan.deleted)),
         .restored = try dupeList(arena, cut(plan.restored)),
         .dirty = try dupeList(arena, cut(plan.dirty)),
-        .dirty_size = try sizeOf(arena, plan.dirty_bytes),
-        .written_over = try dupeList(arena, cut(plan.written_over)),
-        .written_over_size = try sizeOf(arena, plan.written_over_bytes),
-        .saved_first = try dupeList(arena, cut(plan.saved_first)),
-        .saved_first_size = try sizeOf(arena, plan.saved_first_bytes),
-        .others_over = try dupeList(arena, try others(arena, plan.written_over, plan.saved_first)),
-        .others_over_size = try sizeOf(arena, plan.written_over_bytes -| plan.saved_first_bytes),
-        .totals = .{ .modified = plan.modified.len, .deleted = plan.deleted.len, .restored = plan.restored.len, .dirty = plan.dirty.len, .written_over = plan.written_over.len, .saved_first = plan.saved_first.len },
         .untracked = @intCast(plan.untracked.len),
         .needs_deleted = plan.needsDeletedChoice(),
         .needs_dirty = plan.needsDirtyChoice(),
     };
 }
 
-/// The first of `files` that are not in `some`, a part of them in the same order.
-fn others(arena: Allocator, files: []const []const u8, some: []const []const u8) Allocator.Error![]const []const u8 {
-    var rest: std.ArrayList([]const u8) = .empty;
-    var next: usize = 0;
-    for (files) |file| {
-        if (rest.items.len == max_confirm_files) break;
-        if (next < some.len and std.mem.eql(u8, some[next], file)) next += 1 else try rest.append(arena, file);
-    }
-    return rest.items;
-}
-
-fn sizeOf(arena: Allocator, bytes: u64) Allocator.Error![]const u8 {
-    var buffer: [32]u8 = undefined;
-    return arena.dupe(u8, writeSize(&buffer, bytes));
-}
-
 /// The same card for a kept-aside set, which has no `Plan`: restoring only
 /// ever puts files back, so it asks nothing and shows what would return.
-/// Deleting one shows what would go.
-pub fn buildAsideConfirm(arena: Allocator, set: api.AsideSet, action: Action) Allocator.Error!Confirm {
+pub fn buildAsideConfirm(arena: Allocator, set: api.AsideSet) Allocator.Error!Confirm {
     const paths = try arena.alloc([]const u8, @min(set.files.len, max_confirm_files));
     for (set.files[0..paths.len], paths) |file, *slot| slot.* = try arena.dupe(u8, file.path);
-    if (action == .delete_aside) {
-        var size: [32]u8 = undefined;
-        const in_none = std.mem.eql(u8, set.reason, written_over.reason_over) or std.mem.eql(u8, set.reason, written_over.reason_discarded);
-        return .{
-            .action = .delete_aside,
-            .target = try arena.dupe(u8, set.id),
-            .target_short = try arena.dupe(u8, set.id),
-            .target_caption = try arena.dupe(u8, set.reason),
-            .current_caption = "",
-            .headline = try std.fmt.allocPrint(arena, "Delete {s} kept aside as {s}", .{ writeSize(&size, set.bytes()), set.id }),
-            .counts_text = if (in_none) "In no checkpoint as they are here: this can't be undone" else "This can't be undone. No checkpoint changes.",
-            .modified = &.{},
-            .deleted = paths,
-            .restored = &.{},
-            .dirty = &.{},
-            .totals = .{ .deleted = set.files.len },
-            .untracked = 0,
-            .needs_deleted = false,
-            .needs_dirty = false,
-        };
-    }
     return .{
         .action = .restore_aside,
         .target = try arena.dupe(u8, set.id),
@@ -642,30 +563,12 @@ pub fn buildAsideConfirm(arena: Allocator, set: api.AsideSet, action: Action) Al
         .modified = &.{},
         .deleted = &.{},
         .restored = paths,
-        .totals = .{ .restored = set.files.len },
         .dirty = &.{},
         .untracked = 0,
         .needs_deleted = false,
         .needs_dirty = false,
     };
 }
-
-/// **What was kept aside, at the end of the line that says it is done**, or "":
-/// **the editor's own door** — /history lists the set with Restore — never
-/// the command line (the clean-account live gate, `48-rolled-back.png`,
-/// sent a non-developer to `zigame aside restore`; that form is in
-/// docs/HISTORY.md for the person who wants it).
-pub const AsideNote = struct {
-    /// The files that it deleted are, as the person chose.
-    deleted: bool = false,
-    /// What nobody chose to lose: `UndoResult.aside.note`, `RollbackResult.kept`.
-    note: []const u8 = "",
-
-    pub fn format(self: AsideNote, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        if (self.note.len > 0) try writer.print(" · {s}", .{self.note});
-        if (self.deleted or self.note.len > 0) try writer.writeAll(" · files kept aside: open /history and press Restore on the kept-aside row to put them back");
-    }
-};
 
 fn cut(list: []const []const u8) []const []const u8 {
     return list[0..@min(list.len, max_confirm_files)];
@@ -681,7 +584,6 @@ fn headlineText(arena: Allocator, action: Action, short: []const u8, caption: []
         .return_to_latest => std.fmt.allocPrint(arena, "Return to the latest checkpoint, {s} \"{s}\"", .{ short, caption }),
         .switch_fork => std.fmt.allocPrint(arena, "Switch to the fork \"{s}\"", .{if (target.len > 0) target else caption}),
         .restore_aside => std.fmt.allocPrint(arena, "Restore the files kept aside as {s}", .{target}),
-        .delete_aside => std.fmt.allocPrint(arena, "Delete the files kept aside as {s}", .{target}),
     };
 }
 
@@ -802,12 +704,10 @@ fn aheadBehindText(arena: Allocator, ahead: u32, behind: u32) Allocator.Error![]
 pub const AsideRow = struct {
     /// The folder name under `.zigame/aside/` — what `restoreAside` takes.
     id: []const u8,
-    /// `rollback`, `switch`, `written over` or `discarded`.
+    /// `rollback` or `switch`.
     reason: []const u8,
     /// "2 files kept from a rollback".
     summary: []const u8,
-    /// What it takes on the disk: "1.4 GB".
-    size: []const u8 = "",
     /// "scripts/spin.lua, assets/enemy.png".
     files: []const u8,
     /// Every file of the set, for the search: `files` names the first of them.
@@ -841,30 +741,16 @@ pub fn buildAside(arena: Allocator, list: api.AsideList, now_seconds: i64) Alloc
             .id = try arena.dupe(u8, set.id),
             .paths = paths,
             .reason = try arena.dupe(u8, set.reason),
-            .summary = try asideSummary(arena, set),
-            .size = try sizeOf(arena, set.bytes()),
+            .summary = try std.fmt.allocPrint(arena, "{d} file{s} kept from a {s}", .{
+                set.files.len,
+                if (set.files.len == 1) "" else "s",
+                set.reason,
+            }),
             .files = try names.toOwnedSlice(),
             .when = try relativeText(arena, now_seconds, set.created),
         };
     }
     return rows;
-}
-
-/// "3 sets kept aside: 1.4 GB. They stay until you restore or delete them.", or "" for
-/// one, whose row says what it takes.
-pub fn asideTotal(arena: Allocator, list: api.AsideList) Allocator.Error![]const u8 {
-    if (list.items.len < 2) return "";
-    var size: [32]u8 = undefined;
-    return std.fmt.allocPrint(arena, "{d} sets kept aside: {s}. They stay until you restore or delete them.", .{ list.items.len, writeSize(&size, list.bytes()) });
-}
-
-/// "2 files kept from a rollback", "1 file that was in no checkpoint".
-fn asideSummary(arena: Allocator, set: api.AsideSet) Allocator.Error![]const u8 {
-    const one = set.files.len == 1;
-    const files = if (one) "file" else "files";
-    if (std.mem.eql(u8, set.reason, written_over.reason_over)) return std.fmt.allocPrint(arena, "{d} {s} that {s} in no checkpoint", .{ set.files.len, files, if (one) "was" else "were" });
-    if (std.mem.eql(u8, set.reason, written_over.reason_discarded)) return std.fmt.allocPrint(arena, "{d} {s} with changes you discarded", .{ set.files.len, files });
-    return std.fmt.allocPrint(arena, "{d} {s} kept from a {s}", .{ set.files.len, files, set.reason });
 }
 
 /// The name **Save version** starts with: the checkpoint's own caption, cut to
@@ -1063,15 +949,13 @@ fn sizesText(arena: Allocator, diff: api.FileDiff) Allocator.Error![]const u8 {
     };
 }
 
-/// "312 B" / "1.2 kB" / "3.4 MB" / "5.6 GB". Bytes are unsigned, which matters: `{d}` on a
+/// "312 B" / "1.2 kB" / "3.4 MB". Bytes are unsigned, which matters: `{d}` on a
 /// signed integer prints a leading `+` on this Zig master.
 pub fn writeSize(buffer: []u8, bytes: u64) []const u8 {
     if (bytes < 1024) return std.fmt.bufPrint(buffer, "{d} B", .{bytes}) catch "?";
     const kilobytes = @as(f64, @floatFromInt(bytes)) / 1024.0;
     if (kilobytes < 1024) return std.fmt.bufPrint(buffer, "{d:.1} kB", .{kilobytes}) catch "?";
-    const megabytes = kilobytes / 1024.0;
-    if (megabytes < 1024) return std.fmt.bufPrint(buffer, "{d:.1} MB", .{megabytes}) catch "?";
-    return std.fmt.bufPrint(buffer, "{d:.1} GB", .{megabytes / 1024.0}) catch "?";
+    return std.fmt.bufPrint(buffer, "{d:.1} MB", .{kilobytes / 1024.0}) catch "?";
 }
 
 /// What is open around the `/history` sheet when Esc arrives.

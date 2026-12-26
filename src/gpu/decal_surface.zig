@@ -27,6 +27,7 @@ const marked = surface_pass.Spec{
     .deep = surface_pass.deepSources(source ++ @embedFile("../shaders/decal_surface_deep.wgsl")),
     .targets = &.{format},
     .takes = takes,
+    .lit = false,
     .vertex = vertexEntry,
     .fragment = .{ @splat("fs_decal_surface"), @splat("fs_decal_surface_deep") },
     // What the weather leaves is laid on the finished decal (`decals_lit.wgsl`).

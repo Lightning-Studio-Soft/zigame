@@ -11,11 +11,7 @@ const scene_guard = @import("scene_guard.zig");
 const run_lua_ops = @import("run_lua_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const history_mod = @import("../history/history.zig");
-const history_git = @import("../history/git.zig");
-const history_ops = @import("history_ops.zig");
 const left_out = @import("../history/left_out.zig");
-const written_over = @import("../history/written_over.zig");
-const manifest_sign = @import("../package/manifest_sign.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -60,8 +56,6 @@ fn prefixOf(kind: api.CheckpointKind) []const u8 {
 }
 
 const GitResult = struct { ok: bool, stdout: []u8, stderr: []u8 };
-/// `Timeout`: it was ended.
-const Failure = api.Error || error{Timeout};
 
 pub const GitIdentity = enum { unknown, configured, fallback };
 
@@ -74,70 +68,6 @@ const fallback_identity = [_][]const u8{ "-c", "user.name=zigame", "-c", "user.e
 /// Run `git …` in the project root, adding the fallback identity when the
 /// repository has none. `argv[0]` is always "git".
 fn git(self: *Session, allocator: Allocator, argv: []const []const u8) api.Error!GitResult {
-    return gitWithin(self, allocator, argv, .none) catch |err| return unhurried(err);
-}
-
-/// What a git without a limit fails with.
-fn unhurried(err: Failure) api.Error {
-    return switch (err) {
-        error.Timeout => fail("git", "it was ended", error.GitFailed),
-        else => |other| other,
-    };
-}
-
-/// So long the editor waits for a checkpoint's `git commit`. No frame is drawn
-/// meanwhile, and the program that signs it (`commit.gpgsign`) or a hook may ask for
-/// a password that nobody is there to type. Long enough to type one. A test makes it
-/// short.
-pub var commit_patience_ms: u32 = 2 * 60 * 1000;
-
-/// A checkpoint's `git commit`, whose message begins with `subject`. A command in a
-/// terminal waits as long as it takes: Ctrl+C ends it.
-fn gitCommit(self: *Session, allocator: Allocator, argv: []const []const u8, subject: []const u8) api.Error!GitResult {
-    if (!self.history_start.host_steps) return git(self, allocator, argv);
-    const began = std.Io.Timestamp.now(self.io, .real).toSeconds();
-    return gitWithin(self, allocator, argv, .{ .duration = .{ .raw = .fromMilliseconds(commit_patience_ms), .clock = .awake } }) catch |err| switch (err) {
-        error.Timeout => {
-            if (isMadeSince(self, allocator, subject, began)) {
-                log.warn("the checkpoint is made. A program that git starts after a commit (a post-commit hook) had no end, and was ended", .{});
-                return .{ .ok = true, .stdout = try allocator.dupe(u8, ""), .stderr = try allocator.dupe(u8, "") };
-            }
-            tellOfIndexLock(self, allocator);
-            return fail("git", "it was still waiting for another program, one that signs commits (commit.gpgsign) or a hook, and was ended. Nothing is lost: the next checkpoint holds what this one would have", error.GitFailed);
-        },
-        else => |other| other,
-    };
-}
-
-/// Whether the newest commit is the one that was to be called `subject` and that git
-/// was started for at `began`, in seconds. Asked afterwards, so that no checkpoint
-/// has one more git to wait for.
-fn isMadeSince(self: *Session, allocator: Allocator, subject: []const u8, began: i64) bool {
-    const newest = gitRaw(self, allocator, &.{ "git", "log", "-1", "--format=%ct %s", "HEAD" }) catch return false;
-    defer freeGitResult(allocator, newest);
-    const when, const name = std.mem.cutScalar(u8, trimmed(newest.stdout), ' ') orelse return false;
-    const made = std.fmt.parseInt(i64, when, 10) catch return false;
-    // Git reads a clock that may be a moment behind.
-    return newest.ok and made + 1 >= began and std.mem.startsWith(u8, name, trimmed(std.mem.sliceTo(subject, '\n')));
-}
-
-/// A lock that is there once git was ended is left where it is, and named. Git takes
-/// its own away when it is asked to end; on Windows it can't, but it has none while it
-/// waits for a signing program or a hook. What is there may be another git's, at work
-/// now: a hook's, or somebody's `git commit -a` with the editor open. Two that write
-/// the index at once can leave an empty one, and nobody can tell whose a lock is.
-fn tellOfIndexLock(self: *Session, allocator: Allocator) void {
-    const asked = gitRaw(self, allocator, &.{ "git", "rev-parse", "--git-path", "index.lock" }) catch return;
-    defer freeGitResult(allocator, asked);
-    if (!asked.ok) return;
-    const path = std.fs.path.resolve(allocator, &.{ self.project.root, trimmed(asked.stdout) }) catch return;
-    defer allocator.free(path);
-    std.Io.Dir.cwd().access(self.io, path, .{}) catch return;
-    log.warn("{s} is there: another git may be at work, and no checkpoint is made until it is done. When none is running, delete that file", .{path});
-}
-
-/// `git`, ended once `limit` is over.
-fn gitWithin(self: *Session, allocator: Allocator, argv: []const []const u8, limit: std.Io.Timeout) Failure!GitResult {
     if (self.git_identity == .unknown) self.git_identity = detectGitIdentity(self, allocator);
     if (self.git_identity == .fallback) {
         var with_identity: std.ArrayList([]const u8) = .empty;
@@ -145,18 +75,14 @@ fn gitWithin(self: *Session, allocator: Allocator, argv: []const []const u8, lim
         with_identity.append(allocator, argv[0]) catch return error.OutOfMemory;
         with_identity.appendSlice(allocator, &fallback_identity) catch return error.OutOfMemory;
         with_identity.appendSlice(allocator, argv[1..]) catch return error.OutOfMemory;
-        return gitRawWithin(self, allocator, with_identity.items, limit);
+        return gitRaw(self, allocator, with_identity.items);
     }
-    return gitRawWithin(self, allocator, argv, limit);
+    return gitRaw(self, allocator, argv);
 }
 
 fn gitRaw(self: *Session, allocator: Allocator, argv: []const []const u8) api.Error!GitResult {
-    return gitRawWithin(self, allocator, argv, .none) catch |err| return unhurried(err);
-}
-
-fn gitRawWithin(self: *Session, allocator: Allocator, argv: []const []const u8, limit: std.Io.Timeout) Failure!GitResult {
-    const result = @import("../util/git_process.zig").runWith(allocator, self.io, self.project.root, argv, .{ .timeout = limit }) catch |err| switch (err) {
-        error.OutOfMemory, error.Timeout => |known| return known,
+    const result = @import("../util/git_process.zig").run(allocator, self.io, self.project.root, argv) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
         else => return fail("git", @errorName(err), error.GitFailed),
     };
     return .{ .ok = result.term.success(), .stdout = result.stdout, .stderr = result.stderr };
@@ -379,9 +305,9 @@ pub fn commitFiles(self: *Session, allocator: Allocator, request: api.Checkpoint
     const body = self.lua_notes.body(&body_buffer);
     const empty = if (self.kept_since_checkpoint) "--allow-empty" else "--no-allow-empty";
     const commit = if (body.len > 0)
-        try gitCommit(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject, "-m", body }, subject)
+        try git(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject, "-m", body })
     else
-        try gitCommit(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject }, subject);
+        try git(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject });
     defer freeGitResult(allocator, commit);
     if (!commit.ok) {
         if (std.mem.indexOf(u8, commit.stdout, "nothing to commit") != null or std.mem.indexOf(u8, commit.stderr, "nothing to commit") != null) {
@@ -469,28 +395,6 @@ fn pictureLast(self: *Session, allocator: Allocator, picture: []const u8) api.Ch
 
 // ─── Keep what you tuned while playing ──────────────
 
-/// The set of what an Undo or a Redo would have written over (`history/written_over.zig`).
-pub const Aside = struct {
-    /// What `restore_aside` takes, or "".
-    id: []const u8 = "",
-    /// "notes.txt", "notes.txt and data/x.bin", or "".
-    names: []const u8 = "",
-    /// "notes.txt was in no checkpoint, and the history has another one there", or "".
-    note: []const u8 = "",
-
-    fn dupe(self: Aside, allocator: Allocator) Allocator.Error!Aside {
-        const id = try allocator.dupe(u8, self.id);
-        errdefer allocator.free(id);
-        const names = try allocator.dupe(u8, self.names);
-        errdefer allocator.free(names);
-        return .{ .id = id, .names = names, .note = try allocator.dupe(u8, self.note) };
-    }
-
-    fn deinit(self: Aside, allocator: Allocator) void {
-        for ([_][]const u8{ self.id, self.names, self.note }) |text| allocator.free(text);
-    }
-};
-
 /// What `undoLastCheckpoint` did. Free with `freeUndoResult`.
 pub const UndoResult = struct {
     /// Full sha of the checkpoint commit that was reverted.
@@ -501,8 +405,6 @@ pub const UndoResult = struct {
     revert_sha: []u8,
     /// Files the revert commit touches.
     files_changed: u32,
-    /// What was in no checkpoint, and is kept aside now.
-    aside: Aside = .{},
 
     /// What was undone, in the words the person wrote it in: the subject
     /// with its `agent: ` / `edit: ` prefix removed ("Rotated Cube by
@@ -518,15 +420,7 @@ pub const UndoError = error{
     /// to the project's first commit (or to the nearest rollback, which
     /// ends the run) has already been undone. Nothing was changed.
     NotAnAgentCheckpoint,
-    /// A new file that no checkpoint has and no ignore rule names is where a file
-    /// comes back. The log names it. Nothing was changed.
-    FileInTheWay,
 } || api.Error;
-
-/// What to do about `error.FileInTheWay`, for whoever pressed Undo or Redo. A checkpoint
-/// would end the redo run.
-pub const in_the_way_of_undo = "a new file of yours is where one comes back (the log names it): move it away or make a checkpoint, then undo again";
-pub const in_the_way_of_redo = "a new file of yours is where one comes back (the log names it): move it away, then redo again";
 
 /// What a commit subject does to the project, once its `Revert "` and
 /// `Reapply "` wrappers are peeled off. **The reading lives in
@@ -605,67 +499,15 @@ const FilesOf = struct { sha: []const u8, files: []const []const u8 };
 /// **Take commits back, newest first, as ONE commit** named after `subject`:
 /// all of `shas`, then `by_file`. Null when it is done, else what Git said, with
 /// the project as it was. A `.env` that no checkpoint at hand holds stays as it is.
-/// Any other such file is kept aside before git writes there (`history/written_over.zig`),
-/// and `aside` says so, but for a new one that nobody ignores: then nothing is done, and
-/// what is said begins with `new_file_there`.
-fn revertAsOne(self: *Session, arena: Allocator, shas: []const []const u8, by_file: []const FilesOf, subject: []const u8, aside: *Aside) api.Error!?[]const u8 {
+fn revertAsOne(self: *Session, arena: Allocator, shas: []const []const u8, by_file: []const FilesOf, subject: []const u8) api.Error!?[]const u8 {
     var touched: std.ArrayList([]const u8) = .empty;
-    // Where a commit deleted a file its revert writes one that HEAD has not.
-    var made: std.ArrayList([]const u8) = .empty;
-    for (shas) |sha| try changedAndDeletedIn(self, arena, sha, &touched, &made);
-    for (by_file) |commit| for ([_]*std.ArrayList([]const u8){ &touched, &made }) |list| try list.appendSlice(arena, commit.files);
+    for (shas) |sha| try touched.appendSlice(arena, try changedIn(self, arena, sha));
+    for (by_file) |commit| try touched.appendSlice(arena, commit.files);
     const only_here = left_out.onlyHere(arena, self.io, self.project.root, touched.items) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitFailed, error.IoFailed => return fail("undo: a .env that no checkpoint holds", @errorName(err), error.GitFailed),
     };
     for (only_here) |file| log.info("{s} stays as it is on the disk: no checkpoint at hand holds it", .{file});
-
-    var runner: history_git.Runner = .{ .io = self.io, .root = self.project.root };
-    // What a commit deleted is in the one before it.
-    var before: std.ArrayList([]const u8) = .empty;
-    for (shas) |sha| try before.append(arena, try std.mem.concat(arena, u8, &.{ sha, "^" }));
-    for (by_file) |commit| try before.append(arena, try std.mem.concat(arena, u8, &.{ commit.sha, "^" }));
-    const own = (written_over.inTheWay(arena, &runner, try left_out.others(arena, only_here, made.items), before.items) catch |err| return asGitFailed(err)).files;
-    const new = written_over.notIgnored(arena, &runner, own) catch |err| return asGitFailed(err);
-    if (new.len > 0) return try std.fmt.allocPrint(arena, "{s}: {f}", .{ new_file_there, written_over.Kept{ .id = "", .files = new } });
-    // With nothing in the way, and no set that a Redo could bring back, git is all there is to it.
-    if (own.len == 0 and !self.project.exists(history_mod.aside_root)) return revertNow(self, arena, shas, by_file, subject, only_here);
-
-    var history = history_ops.openHistory(self) catch |err| return asGitFailed(err);
-    defer history.deinit();
-    const was = headSha(self, arena) orelse return fail("undo", "HEAD has no commit", error.GitFailed);
-    defer history.unfinished.end(&history, arena);
-    var kept: written_over.Both = .{ .over = written_over.keep(&history, arena, own, written_over.reason_over, if (shas.len > 0) shas[0] else by_file[0].sha, was) catch |err| return asGitFailed(err) };
-    errdefer kept.putBack(&history, arena);
-    if (try revertNow(self, arena, shas, by_file, subject, only_here)) |problem| {
-        kept.putBack(&history, arena);
-        return problem;
-    }
-    kept.settle(&history, arena);
-    if (kept.over) |one| aside.* = .{
-        .id = one.id,
-        .names = try std.fmt.allocPrint(arena, "{f}", .{one}),
-        .note = try std.fmt.allocPrint(arena, "{f}", .{kept}),
-    };
-    return null;
-}
-
-const new_file_there = "a new file, in no checkpoint, is where one comes back";
-
-/// Whether `problem` is that, and in the log.
-fn isInTheWay(what: []const u8, problem: []const u8) bool {
-    if (!std.mem.startsWith(u8, problem, new_file_there)) return false;
-    log.err("{s}: {s}. Move it away first; nothing was changed", .{ what, problem });
-    return true;
-}
-
-fn asGitFailed(err: anyerror) api.Error {
-    if (err == error.OutOfMemory) return error.OutOfMemory;
-    return fail("undo: a file that no checkpoint holds", @errorName(err), error.GitFailed);
-}
-
-/// What `revertAsOne` has git do; `only_here` is what it must not write.
-fn revertNow(self: *Session, arena: Allocator, shas: []const []const u8, by_file: []const FilesOf, subject: []const u8, only_here: []const []const u8) api.Error!?[]const u8 {
     if (shas.len == 1 and by_file.len == 0 and only_here.len == 0) {
         const revert = try git(self, arena, &.{ "git", "revert", "--no-edit", shas[0] });
         if (revert.ok) return null;
@@ -754,7 +596,7 @@ fn revertAllBut(self: *Session, arena: Allocator, shas: []const []const u8, file
 /// **Undo the checkpoint `entries[target]` as ONE commit**, and with it the
 /// copies of what the agent made and then removed (`history.keptUnder`). Null
 /// when it is done, else what Git said, with the project as it was.
-fn takeBack(self: *Session, arena: Allocator, entries: []const StackEntry, subjects: []const []const u8, target: usize, aside: *Aside) api.Error!?[]const u8 {
+fn takeBack(self: *Session, arena: Allocator, entries: []const StackEntry, subjects: []const []const u8, target: usize) api.Error!?[]const u8 {
     const under = try history_mod.keptUnder(arena, subjects, target);
     const over = try history_mod.keptOver(arena, subjects, target);
     var problem: ?[]const u8 = null;
@@ -769,7 +611,7 @@ fn takeBack(self: *Session, arena: Allocator, entries: []const StackEntry, subje
             if (with_over and over.len == 0) break;
             const shas = try shasOf(arena, entries, &.{ if (with_over) over else &.{}, &.{target}, if (by_file) &.{} else under });
             const files: []const FilesOf = if (by_file) try agentsFiles(self, arena, entries, target, under, if (with_over) &.{} else over) else &.{};
-            const said = try revertAsOne(self, arena, shas, files, subjects[target], aside) orelse return null;
+            const said = try revertAsOne(self, arena, shas, files, subjects[target]) orelse return null;
             if (problem == null) problem = said;
         }
     }
@@ -793,18 +635,6 @@ fn agentsFiles(self: *Session, arena: Allocator, entries: []const StackEntry, ta
         if (files.items.len > 0) try found.append(arena, .{ .sha = entries[index].sha, .files = files.items });
     }
     return found.items;
-}
-
-/// The files a commit changed, and those of them that it deleted.
-fn changedAndDeletedIn(self: *Session, arena: Allocator, sha: []const u8, changed: *std.ArrayList([]const u8), deleted: *std.ArrayList([]const u8)) api.Error!void {
-    const listed = try gitRaw(self, arena, &.{ "git", "diff-tree", "-r", "-z", "--no-commit-id", "--no-renames", "--name-status", sha });
-    if (!listed.ok) return fail("git diff-tree", trimmed(listed.stderr), error.GitFailed);
-    const words = try namesIn(arena, listed.stdout);
-    var index: usize = 0;
-    while (index + 1 < words.len) : (index += 2) {
-        try changed.append(arena, words[index + 1]);
-        if (words[index][0] == 'D') try deleted.append(arena, words[index + 1]);
-    }
 }
 
 /// The files a commit changed, as Git spells them.
@@ -853,8 +683,6 @@ fn revertBody(arena: Allocator, shas: []const []const u8) error{OutOfMemory}![]c
 /// the human's action (the editor's Undo, `zigame undo`), deliberately not
 /// an MCP tool.
 pub fn undoLastCheckpoint(self: *Session, allocator: Allocator) UndoError!UndoResult {
-    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
-    defer update_key.putBack();
     const stack = try readStack(self, allocator, "undo: git log");
     defer freeStack(allocator, stack);
     if (stack.entries.len == 0) {
@@ -882,9 +710,7 @@ pub fn undoLastCheckpoint(self: *Session, allocator: Allocator) UndoError!UndoRe
     if (self.scene_path) |scene| {
         if (self.watcher) |watcher| watcher.expectWrite(scene) catch |err| log.warn("undo: self-write not suppressed ({s})", .{@errorName(err)});
     }
-    var aside: Aside = .{};
-    if (try takeBack(self, arena, stack.entries, subjects, target, &aside)) |problem| {
-        if (isInTheWay("undo", problem)) return error.FileInTheWay;
+    if (try takeBack(self, arena, stack.entries, subjects, target)) |problem| {
         // Say what git saw: a refused revert is almost always "local changes
         // would be overwritten", and the user (or a flaky-test hunt) needs the
         // file list.
@@ -906,8 +732,6 @@ pub fn undoLastCheckpoint(self: *Session, allocator: Allocator) UndoError!UndoRe
     const revert_sha = head.sha;
     errdefer allocator.free(revert_sha);
     const files_changed = head.files_changed;
-    const aside_copy = try aside.dupe(allocator);
-    errdefer aside_copy.deinit(allocator);
 
     // The file is the truth again: bring the live world back to it. A failure
     // (the checkpoint had created the file, say) is logged by `reloadScene`
@@ -916,7 +740,7 @@ pub fn undoLastCheckpoint(self: *Session, allocator: Allocator) UndoError!UndoRe
     self.noteHistoryChanged();
     self.event_log.recordFmt(.undo, null, "", "{{\"reverted\":\"{s}\",\"files\":{d}}}", .{ sha[0..7], files_changed });
     log.info("undo: reverted {s} ({s}, {d} files)", .{ subject, sha[0..7], files_changed });
-    return .{ .reverted_sha = reverted_sha, .subject = subject_copy, .revert_sha = revert_sha, .files_changed = files_changed, .aside = aside_copy };
+    return .{ .reverted_sha = reverted_sha, .subject = subject_copy, .revert_sha = revert_sha, .files_changed = files_changed };
 }
 
 /// Free an `undoLastCheckpoint` result.
@@ -924,7 +748,6 @@ pub fn freeUndoResult(allocator: Allocator, result: UndoResult) void {
     allocator.free(result.reverted_sha);
     allocator.free(result.subject);
     allocator.free(result.revert_sha);
-    result.aside.deinit(allocator);
 }
 
 /// The subject prefix `git revert --no-edit` writes, and so the marker that
@@ -944,8 +767,6 @@ pub const RedoResult = struct {
     subject: []u8,
     /// Files the redo commit touches.
     files_changed: u32,
-    /// As on `UndoResult`.
-    aside: Aside = .{},
 
     /// What came back, without the prefix — the words the status strip says
     /// after "Redid: ". Borrowed from `subject`.
@@ -962,8 +783,6 @@ pub const RedoError = error{
     /// The project has uncommitted changes; git would refuse the revert
     /// halfway and leave a conflict behind. Nothing was changed.
     WorkingTreeDirty,
-    /// As on `UndoError`.
-    FileInTheWay,
 } || api.Error;
 
 /// Redo the last undo — Ctrl+Y to `undoLastCheckpoint`'s Ctrl+Z.
@@ -980,8 +799,6 @@ pub const RedoError = error{
 /// redo` — and deliberately not an MCP tool: an agent that wants a change
 /// back makes it again.
 pub fn redoLastUndo(self: *Session, allocator: Allocator) RedoError!RedoResult {
-    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
-    defer update_key.putBack();
     const stack = try readStack(self, allocator, "redo: git log");
     defer freeStack(allocator, stack);
     if (stack.entries.len == 0) {
@@ -1014,9 +831,7 @@ pub fn redoLastUndo(self: *Session, allocator: Allocator) RedoError!RedoResult {
     }
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    var aside: Aside = .{};
-    if (try revertAsOne(self, arena_state.allocator(), &.{sha}, &.{}, subject, &aside)) |problem|
-        return if (isInTheWay("redo", problem)) error.FileInTheWay else fail("redo: git revert", problem, error.GitFailed);
+    if (try revertAsOne(self, arena_state.allocator(), &.{sha}, &.{}, subject)) |problem| return fail("redo: git revert", problem, error.GitFailed);
     if (self.scene_path) |scene| {
         if (self.watcher) |watcher| watcher.confirmWrite(scene) catch {};
     }
@@ -1030,13 +845,11 @@ pub fn redoLastUndo(self: *Session, allocator: Allocator) RedoError!RedoResult {
     const commit = head.sha;
     errdefer allocator.free(commit);
     const files_changed = head.files_changed;
-    const aside_copy = try aside.dupe(allocator);
-    errdefer aside_copy.deinit(allocator);
     if (self.scene_path != null) self.reloadScene() catch {};
     self.noteHistoryChanged();
     self.event_log.recordFmt(.undo, null, "", "{{\"redo\":true,\"subject\":{f}}}", .{std.json.fmt(restored, .{})});
     log.info("redo: put back {s} ({s}, {d} files)", .{ restored, commit[0..@min(commit.len, 7)], files_changed });
-    return .{ .commit = commit, .subject = subject_copy, .files_changed = files_changed, .aside = aside_copy };
+    return .{ .commit = commit, .subject = subject_copy, .files_changed = files_changed };
 }
 
 /// `Revert "agent: made the ball red"` → `agent: made the ball red`.
@@ -1056,5 +869,4 @@ fn restoredSubject(subject: []const u8) []const u8 {
 pub fn freeRedoResult(allocator: Allocator, result: RedoResult) void {
     allocator.free(result.commit);
     allocator.free(result.subject);
-    result.aside.deinit(allocator);
 }

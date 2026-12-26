@@ -14,6 +14,7 @@ const passes = @import("passes.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const effects_sim = @import("effects_sim.zig");
 const effects_cloud = @import("effects_cloud.zig");
+const trace_pass = @import("trace_pass.zig");
 const params = @import("../effects/params.zig");
 const instance_mod = @import("../effects/instance.zig");
 
@@ -26,8 +27,8 @@ pub const sort_source = common ++ @embedFile("../shaders/effects_sort.wgsl");
 /// What lies in the air before a place, with the scene it looks at: group 0,
 /// `SceneLight.layout` or `airLayout`.
 pub const veil_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/effects_veil.wgsl");
-/// The world's lights, for whoever lights something that has no surface.
-pub const world_light_source = veil_source ++ @embedFile("../shaders/effects_world_light.wgsl");
+/// The world's lights, for whoever lights something that has no surface (`LitPass`).
+pub const world_light_source = veil_source ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/effects_world_light.wgsl");
 pub const light_source = world_light_source ++ common ++ @embedFile("../shaders/effects_bell.wgsl") ++ @embedFile("../shaders/effects_light.wgsl");
 /// What smoke before a thing leaves of it, for a shader that has a `look`.
 pub const through_source = @embedFile("../shaders/effects_bell.wgsl") ++ @embedFile("../shaders/effects_through.wgsl");
@@ -206,12 +207,17 @@ pub const SceneLight = struct {
     atlas_size: u64,
     /// The air and the sky, worked out for this picture (`air.zig`).
     air: wgpu.WGPUTextureView,
+    /// The ambient's table, or in its place the light probes (`BouncedLight.tableOf`).
+    table: wgpu.WGPUTextureView,
+    /// Light bounces (`Environment.bounced_light`): the probes are there, and say what
+    /// comes from all around.
+    bounces: bool = false,
     compare: wgpu.WGPUSampler,
     /// The same, going round at the edges: the sun's map is kept so.
     compare_round: wgpu.WGPUSampler,
     smooth: wgpu.WGPUSampler,
 
-    const numbers = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 13, 15, 16 };
+    const numbers = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16 };
     const air_numbers = [_]u32{ 0, 8, 10, 12 };
 
     /// How a compute pass has them, in its group 0.
@@ -229,6 +235,7 @@ pub const SceneLight = struct {
             binding(7, stage, .compare),
             binding(8, stage, .uniform),
             binding(10, stage, .picture),
+            binding(11, stage, .picture),
             binding(12, stage, .linear),
             binding(13, stage, .shadows),
             binding(15, stage, .compare),
@@ -272,6 +279,7 @@ pub const SceneLight = struct {
             .{ .sampler = self.compare },
             .{ .part = .{ .handle = self.environment, .size = self.environment_size } },
             .{ .texture = self.air },
+            .{ .texture = self.table },
             .{ .sampler = self.smooth },
             .{ .texture = self.spot_maps },
             .{ .sampler = self.compare_round },
@@ -319,6 +327,26 @@ pub const Item = struct {
     }
 };
 
+/// A pass that lights something by the world (`world_light_source`): one for a scene
+/// where light bounces and one for any other, each made when it is first asked for.
+pub const LitPass = struct {
+    label: []const u8,
+    source: []const u8,
+    entry: []const u8,
+    made: [2]wgpu.WGPUComputePipeline = .{ null, null },
+
+    pub fn of(self: *LitPass, device: wgpu.WGPUDevice, layouts: []const wgpu.WGPUBindGroupLayout, bounces: bool) wgpu.WGPUComputePipeline {
+        const slot = &self.made[@intFromBool(bounces)];
+        if (slot.* == null) slot.* = trace_pass.pipeline(device, self.label, self.source, self.entry, layouts, if (bounces) &.{.{ .name = "PROBE_LIT", .value = 1 }} else &.{});
+        return slot.*;
+    }
+
+    pub fn deinit(self: *LitPass) void {
+        for (self.made) |pipeline| if (pipeline != null) pipeline_share.releaseComputePipeline(pipeline);
+        self.made = .{ null, null };
+    }
+};
+
 /// What whoever draws particles reads (`effects_draw.wgsl`), in the order of
 /// `EffectsDraw.drawHeld`.
 pub fn drawBindings() [11]wgpu.WGPUBindGroupLayoutEntry {
@@ -350,7 +378,7 @@ const Pipelines = struct {
     sum: wgpu.WGPUComputePipeline,
     sums: wgpu.WGPUComputePipeline,
     scatter: wgpu.WGPUComputePipeline,
-    light: wgpu.WGPUComputePipeline,
+    light: LitPass = .{ .label = "effects light", .source = light_source, .entry = "cs_light" },
 
     fn init(device: wgpu.WGPUDevice) Pipelines {
         const stage = wgpu.WGPUShaderStage_Compute;
@@ -384,7 +412,6 @@ const Pipelines = struct {
         const draw_layout = buffers.layoutOf(device, "effects draw", &drawBindings());
         const gather = buffers.computePipelines(device, "effects gather", gather_source, &.{gather_layout}, &.{"cs_gather"});
         const sort = buffers.computePipelines(device, "effects sort", sort_source, &.{sort_layout}, &.{ "cs_count", "cs_sum", "cs_sums", "cs_scatter" });
-        const light = buffers.computePipelines(device, "effects light", light_source, &.{ scene_layout, lit_layout }, &.{"cs_light"});
         return .{
             .gather_layout = gather_layout,
             .sort_layout = sort_layout,
@@ -395,12 +422,12 @@ const Pipelines = struct {
             .sum = sort[1],
             .sums = sort[2],
             .scatter = sort[3],
-            .light = light[0],
         };
     }
 
     fn deinit(self: *Pipelines) void {
-        for ([_]wgpu.WGPUComputePipeline{ self.gather, self.count, self.sum, self.sums, self.scatter, self.light }) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
+        for ([_]wgpu.WGPUComputePipeline{ self.gather, self.count, self.sum, self.sums, self.scatter }) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
+        self.light.deinit();
         for ([_]wgpu.WGPUBindGroupLayout{ self.gather_layout, self.sort_layout, self.light_layouts[0], self.light_layouts[1], self.draw_layout }) |layout| pipeline_share.releaseBindGroupLayout(layout);
     }
 };
@@ -600,6 +627,13 @@ pub const EffectsDraw = struct {
         self.clouds.prepare(self.device);
     }
 
+    /// Make what lights them, for a scene where light bounces or any other.
+    pub fn prepareLight(self: *EffectsDraw, bounces: bool) void {
+        self.prepare();
+        const pipelines = &self.pipelines.?;
+        _ = pipelines.light.of(self.device, &pipelines.light_layouts, bounces);
+    }
+
     /// Which of the smoke lies in the picture before a thing that is drawn.
     pub const Before = struct {
         /// The thing's own layer: what is in a later one is drawn over it.
@@ -742,7 +776,7 @@ pub const EffectsDraw = struct {
         const pass = buffers.beginCompute(encoder, "effects light");
         defer buffers.endCompute(pass);
         self.clouds.measure(self.device, pass, sim, &self.shows, self.show_list.items.len);
-        wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.light);
+        wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.light.of(self.device, &pipelines.light_layouts, light.bounces));
         wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, scene_group, 0, null);
         wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, own_group, 0, null);
         wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, (entries + 63) / 64, 1, 1);

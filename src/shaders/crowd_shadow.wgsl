@@ -23,34 +23,43 @@ struct ShadowIn {
     @builtin(vertex_index) vertex: u32,
 };
 
-@vertex
-fn vs_crowd_shadow(in: ShadowIn) -> @builtin(position) vec4<f32> {
-    let placed = crowd_fetch(list[in.instance]);
+// A unit's matrix for a centred primitive, as `crowd_model` in crowd_vs.wgsl has it.
+fn crowd_shadow_model(placed: Placed) -> mat4x4<f32> {
     let wide = crowd.size.x;
     let tall = crowd.size.y;
     let hx = placed.facing.x;
     let hz = placed.facing.y;
-    let model = mat4x4<f32>(
+    return mat4x4<f32>(
         vec4<f32>(hx * wide, 0.0, hz * wide, 0.0),
         vec4<f32>(0.0, tall, 0.0, 0.0),
         vec4<f32>(-hz * wide, 0.0, hx * wide, 0.0),
         vec4<f32>(placed.position.x, placed.position.y + crowd.inverse.w, placed.position.z, 1.0),
     );
+}
+
+@vertex
+fn vs_crowd_shadow(in: ShadowIn) -> @builtin(position) vec4<f32> {
+    let model = crowd_shadow_model(crowd_fetch(list[in.instance]));
     return shadow.light_view_proj * (model * vec4<f32>(in.position, 1.0));
 }
 
-// A vertex-animated caster of `vertices` a frame.
-fn crowd_vat_shadow(in: ShadowIn, vertices: u32) -> vec4<f32> {
-    let placed = crowd_fetch(list[in.instance]);
+// The same for a glTF character, as `vat_model` has it.
+fn crowd_shadow_vat_model(placed: Placed) -> mat4x4<f32> {
     let scale = crowd.size.x;
     let hx = placed.facing.x;
     let hz = placed.facing.y;
-    let model = mat4x4<f32>(
+    return mat4x4<f32>(
         vec4<f32>(hz * scale, 0.0, -hx * scale, 0.0),
         vec4<f32>(0.0, scale, 0.0, 0.0),
         vec4<f32>(hx * scale, 0.0, hz * scale, 0.0),
         vec4<f32>(placed.position.x, placed.position.y + crowd.inverse.w, placed.position.z, 1.0),
     );
+}
+
+// A vertex-animated caster of `vertices` a frame.
+fn crowd_vat_shadow(in: ShadowIn, vertices: u32) -> vec4<f32> {
+    let placed = crowd_fetch(list[in.instance]);
+    let model = crowd_shadow_vat_model(placed);
     // The frames the main pass shows, blended the same way.
     let frame = vat_frame(placed);
     let first = vat_frames[(frame.first * vertices + in.vertex) * 2u].xyz;

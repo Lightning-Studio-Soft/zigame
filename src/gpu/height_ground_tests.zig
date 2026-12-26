@@ -196,39 +196,6 @@ test "height_ground: grass on the flat, rock on the slope, snow on the plateau a
     try expect(@abs(snow[1] - snow_unmarked[1]) < 12);
 }
 
-test "height_ground: a sun that gets its size in the middle of a scene leaves the ground its materials" {
-    const device = try headless.sharedDevice();
-    var map = try HeightMap.init(allocator, side, try stepSamples());
-    defer map.deinit();
-    const mask = ground_rules.Mask{ .width = 4, .height = 4, .rgba = &quarter };
-    var world = World.init(allocator);
-    defer world.deinit();
-    try stepWorld(&world, &map, &mask, .rows);
-    const light = for (world.entitiesWith(components.LightComponent)) |entity| {
-        break world.getComponentMut(entity, components.LightComponent).?;
-    } else unreachable;
-    light.cast_shadows = true;
-
-    // A person watches it: no frame waits for a pipeline.
-    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
-    defer renderer.deinit();
-    renderer.assets.loading = .background;
-    var target: world_renderer.ColorTarget = try .create(device.device, width, height);
-    defer target.deinit();
-    for (0..3) |_| try renderer.renderWithSettings(&world, stepCamera().camera(), &target, 0, .{});
-    const made = renderer.pipeline.ground.built;
-    try expect(renderer.pipeline.watched and made > 0);
-
-    light.shadow_softness = 4;
-    try renderer.renderWithSettings(&world, stepCamera().camera(), &target, 0, .{});
-    try std.testing.expectEqual(made, renderer.pipeline.ground.built);
-    const goes_on = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
-    defer allocator.free(goes_on);
-    const own = try render(device, &world, stepCamera(), null, null, "ground-soft-sun.png");
-    defer allocator.free(own);
-    try reference_picture.expectExact(device.repeats, own, goes_on);
-}
-
 // ─── A picture repeated every 4 m ───────────────────────────────────────────
 
 const flat_side: u32 = 129;

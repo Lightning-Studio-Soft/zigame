@@ -28,9 +28,6 @@ pub const Options = struct {
     /// when its folder takes no new file; and refused, as that is, when this
     /// program may not write the file: somebody made it read-only.
     in_place: bool = false,
-    /// On the disk before it takes its place, not only on its way there: something that
-    /// can't be made again relies on it, should the computer stop.
-    flushed: bool = false,
 };
 
 /// `0600` where a file has such a mode; Windows keeps the folder's.
@@ -49,7 +46,7 @@ pub fn replace(io: std.Io, path: []const u8, bytes: []const u8, options: Options
     const permissions: std.Io.File.Permissions = if (options.private)
         private_file
     else if (cwd.statFile(io, path, .{})) |there| there.permissions else |_| .default_file;
-    put(io, path, bytes, permissions, options.flushed) catch |err| switch (err) {
+    put(io, path, bytes, permissions) catch |err| switch (err) {
         error.AccessDenied, error.PermissionDenied, error.FileBusy => {
             if (!options.in_place) return err;
             try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
@@ -71,20 +68,10 @@ fn mayWrite(io: std.Io, path: []const u8) error{ AccessDenied, PermissionDenied 
     }
 }
 
-/// What was written to `file` is on the disk, and not only on its way there. A disk that
-/// can't say so is taken as it is.
-pub fn flush(io: std.Io, file: std.Io.File) !void {
-    file.sync(io) catch |err| switch (err) {
-        error.InputOutput, error.NoSpaceLeft, error.DiskQuota, error.Canceled => return err,
-        error.AccessDenied, error.Unexpected => {},
-    };
-}
-
-fn put(io: std.Io, path: []const u8, bytes: []const u8, permissions: std.Io.File.Permissions, flushed: bool) !void {
+fn put(io: std.Io, path: []const u8, bytes: []const u8, permissions: std.Io.File.Permissions) !void {
     var staged = try staged_file.create(.cwd(), io, path, .{ .replace = true, .permissions = permissions });
     defer staged.deinit(io);
     try staged.file.writeStreamingAll(io, bytes);
-    if (flushed) try flush(io, staged.file);
     var tries: held_file.Tries = .{};
     while (true) {
         staged.replace(io) catch |err| if (tries.again(io, err)) continue else return err;

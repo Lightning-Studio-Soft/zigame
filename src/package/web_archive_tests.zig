@@ -119,7 +119,7 @@ fn build(fixture: *const Fixture, out_name: []const u8, exclude: []const []const
     defer allocator.free(project);
     const out = try fixture.path(out_name);
     defer allocator.free(out);
-    return web_archive.write(.{ .allocator = allocator, .io = io, .project_dir = project, .launch_json = launch_json, .out_path = out, .exclude = exclude, .rule = .{} });
+    return web_archive.write(.{ .allocator = allocator, .io = io, .project_dir = project, .launch_json = launch_json, .out_path = out, .exclude = exclude });
 }
 
 test "game.tar holds the launch file first, then exactly the game's files under game/, sorted" {
@@ -174,7 +174,7 @@ test "what a project's download is counted by is what game.tar carries of it, fi
     defer arena.deinit();
     const project = try fixture.path("project");
     defer allocator.free(project);
-    const counted = try carried_files.list(arena.allocator(), io, project, .{});
+    const counted = try carried_files.list(arena.allocator(), io, project);
     try expectEqual(entries.len - 1, counted.len);
     for (counted) |file| {
         const carried = for (entries) |entry| {

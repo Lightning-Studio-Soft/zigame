@@ -26,7 +26,7 @@ pub const Ask = struct {
 pub const Making = struct {
     owner: *const forward.ForwardPipeline,
     entry: *world_materials.CustomEntry,
-    skinned: bool,
+    shape: forward.CustomShape,
     /// `[hdr]`.
     kinds: [2]bool,
     module: wgpu.WGPUShaderModule,
@@ -38,7 +38,7 @@ pub const Making = struct {
     pub fn make(self: *Making) void {
         forward.ShaderAnswer.push(self.owner.device);
         for (&self.made, self.kinds, [_]bool{ false, true }) |*made, wanted, hdr| {
-            if (wanted) made.* = self.owner.createCustomKind(self.module, self.skinned, hdr);
+            if (wanted) made.* = self.owner.createCustomKind(self.module, self.shape, hdr);
         }
         self.answer.pop(self.owner.device, null);
     }
@@ -56,7 +56,7 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
     next: for (asks) |ask| {
         const entry = world_materials.entryFor(renderer, ask.path) orelse continue;
         if (entry.failed or entry.variant(ask.skinned).* != null) continue;
-        for (makings.items) |other| if (other.entry == entry and other.skinned == ask.skinned) continue :next;
+        for (makings.items) |other| if (other.entry == entry and other.shape.skinned == ask.skinned) continue :next;
         const source = renderer.assets.readText(arena, entry.path, shader_check.max_bytes) orelse continue;
         if (shader_check.check(source) != null) continue;
         const answer = forward.ShaderAnswer.create(renderer.allocator) catch continue;
@@ -68,7 +68,7 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
             if (module != null) pipeline_share.releaseShaderModule(module);
             continue;
         }
-        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .skinned = ask.skinned, .kinds = kinds, .module = module, .answer = answer });
+        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .shape = renderer.pipeline.shapeOf(source, ask.skinned), .kinds = kinds, .module = module, .answer = answer });
     }
     return makings.items;
 }
@@ -86,10 +86,10 @@ pub fn end(renderer: *WorldRenderer, makings: []Making) void {
             continue;
         }
         const is_whole = making.made[0] != null and making.made[1] != null;
-        making.entry.variant(making.skinned).* = .{
+        making.entry.variant(making.shape.skinned).* = .{
             .pipelines = .{
                 .kinds = making.made,
-                .skinned = making.skinned,
+                .shape = making.shape,
                 .rest = if (is_whole) null else .{ .module = making.module, .allocator = renderer.allocator, .instance = renderer.instance },
             },
             .asked = null,

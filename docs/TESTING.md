@@ -1054,17 +1054,17 @@ of the budget or more, its next step is there too, for a slower computer than th
 - **What the processor makes for a picture beside its models** has a time of its own as well
   (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
   of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
-  effects, the pictures a `ReflectionProbe` takes, and the textures and models that are brought in from the
-  disk. The report says whose the most of it is and which field to set. What is left is told as "the rest of
-  the picture", its models and its lights, and which of them was not measured.
+  effects, the pictures a `ReflectionProbe` takes, what the rays of `bounced_light` have to know of what moved, and
+  the textures and models that are brought in from the disk. The report says whose the most of it is and which
+  field to set. What is left is told as "the rest of the picture", its models and its lights, and which of them
+  was not measured.
 - **Textures that come and go** are told with the reason: "the scene asks for 800 MB of textures and their budget
   is 512 MB, so they come and go", and the next step names `rendering.textures.budget_mb` with what it is now.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
   light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
   Shadow maps are kept from frame to frame (docs/RENDERING.md → "Kept shadow maps"): a light whose map
   nothing changed in has no pass and costs nothing, and of any other the report says how many pictures
-  were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures, and the
-  blocks of the map of a sun that has a size (`sun_blocks`) are the sun's.
+  were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures.
   With `Environment.shadow_lights` many lamps' shadows are one pass, `lamp_shadows`, told by itself.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
   `Terrain`, a `Water`, a `Cloth`, a `Crowd`, what grows without being an entity, and the pieces effects
@@ -1102,7 +1102,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   counts for nothing. What is told by another name is not counted for a model, though it changes with it: the
   shadows it casts are the lights', and the decals on it, what is drawn again under them, particles and
   effects have a time of their own. Nor is a light held to what takes as long in the dark: what lies under the
-  decals, how things move, an effect. The world is as it was afterwards.
+  decals, how things move, an effect. The rays of `bounced_light` are left out of every picture: it learns the
+  most right after something was taken away. The world is as it was afterwards.
 - **The depth in a surface and what wears it** are each tried by themselves: where both are dear, each is told
   by itself, and a texture is taken off with the depth left in, so its time holds none of the depth's. A
   `Terrain` is in every picture; what is tried of it is these two. As a game plays nothing is taken away: there
@@ -1301,7 +1302,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects, the light that bounces and what it bounces off; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -3095,7 +3096,6 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
 | `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `net/actions.zig`, `net/cues.zig`, `net/roster.zig`, `net/description.zig`, `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync, action, cue and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
 | `zip` | `assets/zip_reader.zig` — a kit's archive, from `import_assets` or a `fetch_asset` download (docs/ASSETS.md → "Importing a kit") | every entry it lists has a name the reader's own rule accepts (none climbs out), and reads back exactly the size it declared |
-| `packed_file` | `project/packed_files.zig` — an archive in a project, which a build looks into to tell an older build from the game's own (docs/PACKAGING.md → "What is copied, and what is not") | what it says of the archive is safe to print |
 | `credits` | `assets/credits.zig` — `credits.json` (docs/ASSETS.md → "Credits and licences") | every kept path is canonical and covers itself; `CREDITS.md` renders; encoded and read again: the same bytes |
 | `moves` | `fighting/frame_data.zig` — `*.moves.json` (docs/FIGHTING.md) | `order`, `find`, button bits, action names, startup/active/recovery/advantage and combo scaling |
 | `procgen_graph` | `procgen/graph.zig` — `*.gen.json` (docs/PROCGEN.md) | flat and spherical `surfaceAt` (deterministic), `caveAt`, `biomeAt`, materials and scatter rules; chained erosion is refused |

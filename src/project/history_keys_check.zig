@@ -14,7 +14,6 @@ const blocking_io = @import("../util/blocking_io.zig");
 const history_git = @import("../history/git.zig");
 const manifest_sign = @import("../package/manifest_sign.zig");
 const private_files = @import("private_files.zig");
-const shell_word = @import("../util/shell_word.zig");
 const Project = @import("project.zig").Project;
 
 const Allocator = std.mem.Allocator;
@@ -25,23 +24,13 @@ pub fn checkProject(allocator: Allocator, project: *const Project, collector: an
     const arena = arena_state.allocator();
     const key = manifest_sign.secret_path;
     if (project.exists(key)) {
-        if (try lastWith(arena, project.root, &.{key})) |held| {
-            try collector.add(.warn, key, null, "the project's history holds this key (commit {s}): who has the history can sign an update that every copy of the game takes, and a git command by hand can take the file from the disk. Keep a copy of it outside the project, and push this history nowhere that others can read", .{held.commit});
+        if (try lastWith(arena, project, &.{key})) |held| {
+            try collector.add(.warn, key, null, "the project's history holds this key (commit {s}): who has the history can sign an update that every copy of the game takes, and a rollback can take the file from the disk. Keep a copy of it outside the project, and push this history nowhere that others can read", .{held.commit});
         }
     }
-    if (try lastWith(arena, project.root, try private_files.envFiles(arena, blocking_io.io(), project.root))) |held| {
+    if (try lastWith(arena, project, try private_files.envFiles(arena, blocking_io.io(), project.root))) |held| {
         try collector.add(.warn, held.file, null, "the project's history holds this file (commit {s}), and many tools keep their keys in one of this name: who has the history has them. `git rm --cached` keeps it out of the next checkpoints, which take no new one. A key that was in it needs a new one before anybody else gets this history", .{held.commit});
     }
-}
-
-/// **What to do when the project at `root` has no key that signs its updates**, a
-/// sentence without its full stop. Where the history holds the one it had, that one
-/// comes back: a new one orphans every copy that players have. `dir` is how the
-/// person names the project on a command line.
-pub fn howToGetAKey(arena: Allocator, root: []const u8, dir: []const u8) error{OutOfMemory}![]const u8 {
-    const held = (try lastWith(arena, root, &.{manifest_sign.secret_path})) orelse
-        return std.fmt.allocPrint(arena, "Run `zigame build {f} --new-update-key` once", .{shell_word.of(dir)});
-    return std.fmt.allocPrint(arena, "The project's history holds the one it had (commit {s}), and the copies players have take no update signed with another: `git restore --source={s} -- {s}` in the project's folder brings it back", .{ held.commit, held.commit, manifest_sign.secret_path });
 }
 
 const Held = struct { commit: []const u8, file: []const u8 };
@@ -51,9 +40,9 @@ const most_files = 64;
 
 /// The last commit that put one of `files` into the history, on any branch and
 /// also when a later one took it out again. Null: none did, or there is no history.
-fn lastWith(arena: Allocator, root: []const u8, files: []const []const u8) error{OutOfMemory}!?Held {
+fn lastWith(arena: Allocator, project: *const Project, files: []const []const u8) error{OutOfMemory}!?Held {
     if (files.len == 0) return null;
-    var runner: history_git.Runner = .{ .io = blocking_io.io(), .root = root };
+    var runner: history_git.Runner = .{ .io = blocking_io.io(), .root = project.root };
     const ask = [_][]const u8{ "--literal-pathspecs", "log", "--all", "-1", "--diff-filter=AM", "--format=%h", "--name-only", "--relative", "--" };
     const said = runner.probe(arena, try std.mem.concat(arena, []const u8, &.{ &ask, files[0..@min(files.len, most_files)] })) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

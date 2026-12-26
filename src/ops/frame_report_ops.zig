@@ -603,7 +603,7 @@ fn passFacts(arena: Allocator, timings: *const harness.gpu_timings.Timings, sour
 }
 
 /// Give each light the time of its own shadow's passes, and of finding their
-/// casters its part by how many pictures it had. The blocks of the sun's map are the sun's.
+/// casters its part by how many pictures it had.
 fn timeLights(session: *const Session, picture: *const report.Picture, passes: []const report.Pass, source: Source) void {
     const timings = &session.gpu_timings;
     var pictures: u32 = 0;
@@ -627,19 +627,13 @@ fn timeLights(session: *const Session, picture: *const report.Picture, passes: [
         light.shadow_triangles = picture.casting_triangles * light.shadow_pictures;
         light.caster = picture.caster;
     }
-    const finding_ms = msOfPass(passes, words.shadow_cull_pass);
-    const blocks_ms = msOfPass(passes, words.sun_blocks_pass);
+    const finding_ms = for (passes) |*pass| {
+        if (std.mem.eql(u8, pass.name, words.shadow_cull_pass)) break pass.ms;
+    } else 0;
     for (picture.lights) |*light| {
         if (light.shadow_pictures != 0) light.ms += finding_ms * @as(f64, @floatFromInt(light.shadow_pictures)) / @as(f64, @floatFromInt(pictures));
-        // Only one sun casts a shadow.
-        if (light.shadow_pictures != 0 and light.kind == .sun) light.ms += blocks_ms;
         light.shadow_ms = light.ms;
     }
-}
-
-fn msOfPass(passes: []const report.Pass, name: []const u8) f64 {
-    for (passes) |*pass| if (std.mem.eql(u8, pass.name, name)) return pass.ms;
-    return 0;
 }
 
 /// What a pixel of a lit Decal is taken to cost, against one of a plain one:
@@ -875,7 +869,7 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
         .effects, .drawn_effects => for (session.effects.instances.items) |instance| {
             if (!instance.over) try tally.addFile(instance.variant.name());
         },
-        .air => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
+        .air, .bounced_light => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
         // What comes in is told by how much of it there is.
         .native, .texts, .saving, .loading => {},
     }
