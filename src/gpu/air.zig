@@ -481,6 +481,7 @@ pub const Air = struct {
         if (frame.sky != null and self.sky == null) self.sky = .init(self.device);
         self.dropUnasked(&frame);
         const index = self.viewFor(frame.view, shape);
+        if (self.views[index]) |*view| self.bindBlocks(view);
         self.dropSky();
         const refused = self.views[index] == null or (frame.sky != null and self.sky.?.tables.view == null);
         if (refused or gpu_errors.count() != errors) {
@@ -540,6 +541,23 @@ pub const Air = struct {
         };
     }
 
+    /// The fog's first pass reads this frame's blocks. ⚠ In `begin`, which draws
+    /// the scene without air when the card refuses a part of it: refused in
+    /// `record`, the frame is dropped, and so is every one after it.
+    fn bindBlocks(self: *Air, view: *View) void {
+        if (view.shape.grid == null or (view.light_group != null and view.light_blocks == self.blocks.generation)) return;
+        const pipelines = &self.pipelines.?;
+        if (view.light_group != null) wgpu.wgpuBindGroupRelease(view.light_group);
+        view.light_group = group(self.device, "air_light_bg", pipelines.light_layout, &.{
+            bufferBinding(0, view.params, @sizeOf(Params)),
+            bufferBinding(1, view.volumes, numbers.max_volumes * @sizeOf(numbers.GpuVolume)),
+            viewBinding(2, view.light.view),
+            viewBinding(3, self.blocks.view),
+            samplerBinding(4, pipelines.between_blocks),
+        });
+        view.light_blocks = self.blocks.generation;
+    }
+
     /// The two passes, into `encoder`: after the shadow passes, before the
     /// first pass that looks the air up.
     pub fn record(self: *Air, encoder: wgpu.WGPUCommandEncoder, scene: *const forward.ForwardPipeline) void {
@@ -555,17 +573,6 @@ pub const Air = struct {
             view.scene_generation = scene.scene_group_generation;
         }
         self.blocks.record(encoder, scene.csm_view);
-        if (view.light_group == null or view.light_blocks != self.blocks.generation) {
-            if (view.light_group != null) wgpu.wgpuBindGroupRelease(view.light_group);
-            view.light_group = group(self.device, "air_light_bg", pipelines.light_layout, &.{
-                bufferBinding(0, view.params, @sizeOf(Params)),
-                bufferBinding(1, view.volumes, numbers.max_volumes * @sizeOf(numbers.GpuVolume)),
-                viewBinding(2, view.light.view),
-                viewBinding(3, self.blocks.view),
-                samplerBinding(4, pipelines.between_blocks),
-            });
-            view.light_blocks = self.blocks.generation;
-        }
         const reads = view.frames % 2;
         {
             const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("air_light"), .timestampWrites = null });

@@ -104,6 +104,8 @@ pub const AirBlocks = struct {
     made: ?Made = null,
     /// Tiles made since the start, for the tests.
     made_tiles: u64 = 0,
+    /// What they are made by; a test hands one that no card takes.
+    shader: []const u8 = source,
 
     const Made = struct {
         pipeline: compute.ComputePipeline,
@@ -141,7 +143,8 @@ pub const AirBlocks = struct {
 
     /// Room for a map of this size, asked by a grid with `rows` rows of cells;
     /// with a `side` of 0, or one that isn't cut into blocks, a texture of one
-    /// texel stands in, and the cells ask the map.
+    /// texel stands in, and the cells ask the map. What makes them is made here
+    /// as well, where the caller still sees a card refuse it.
     pub fn resize(self: *AirBlocks, side: u32, layers: u32, rows: u32) void {
         const across = acrossOf(side, rows);
         const wanted: [2]u32 = if (across == 0) .{ 1, 1 } else .{ side, layers };
@@ -176,6 +179,7 @@ pub const AirBlocks = struct {
         self.across = across;
         self.generation +%= 1;
         self.drew(null);
+        if (across > 0) _ = self.ensureMade();
     }
 
     /// The map is drawn this frame: `drawn` of each layer, or null, all of it.
@@ -248,7 +252,7 @@ pub const AirBlocks = struct {
         layout[3].storageTexture.format = wgpu.WGPUTextureFormat_R32Uint;
         layout[3].storageTexture.viewDimension = wgpu.WGPUTextureViewDimension_2D;
         self.made = .{
-            .pipeline = .init(self.device, "air_blocks", source, "cs_blocks", &layout),
+            .pipeline = .init(self.device, "air_blocks", self.shader, "cs_blocks", &layout),
             .around = nearest(self.device),
             .parts = air.createBuffer(self.device, "air_blocks_parts", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, most_parts * part_stride),
         };

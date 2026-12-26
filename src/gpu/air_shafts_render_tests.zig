@@ -13,6 +13,8 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const numbers = @import("../environment/air.zig");
 const air_blocks = @import("air_blocks.zig");
+const gpu_errors = @import("gpu_errors.zig");
+const reference_picture = @import("reference_picture.zig");
 
 const allocator = std.testing.allocator;
 const width: u32 = 640;
@@ -358,6 +360,29 @@ test "without a sun that casts a shadow there are no blocks" {
     for (0..3) |_| try place.frame();
     try std.testing.expectEqual(0, blocks.across);
     try std.testing.expectEqual(made, blocks.made_tiles);
+}
+
+test "a card that refuses the sun's blocks draws the scene without its air" {
+    var place = try Place.barn();
+    defer place.deinit();
+    try place.frame();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    const air = &place.renderer.air.?.air;
+    air.release();
+    air.blocks.shader = "fn no_card_takes_this";
+    try place.frame();
+    const errors = gpu_errors.count();
+    try std.testing.expect(errors > 0);
+    for (0..2) |_| try place.frame();
+    try std.testing.expectEqual(errors, gpu_errors.count());
+    const refused = try place.shown();
+    defer allocator.free(refused);
+    place.world.getComponentMut(place.world.entitiesWith(components.Environment)[0], components.Environment).?.air = false;
+    const without = try place.picture(0);
+    defer allocator.free(without);
+    try reference_picture.expectSame(without, refused);
 }
 
 test "how fine a map is cut, and how much the blocks of it hold" {
