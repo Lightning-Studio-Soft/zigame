@@ -244,6 +244,7 @@ const Pipelines = struct {
             storageEntry(2, wgpu.WGPUTextureViewDimension_3D),
             textureEntry(3, wgpu.WGPUTextureSampleType_Uint, wgpu.WGPUTextureViewDimension_2D),
             samplerEntry(4, wgpu.WGPUSamplerBindingType_NonFiltering),
+            textureEntry(5, wgpu.WGPUTextureSampleType_Uint, wgpu.WGPUTextureViewDimension_2D),
         });
         const params_layout = groupLayout(device, "air_params_bgl", &.{bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform)});
         const float = wgpu.WGPUTextureSampleType_Float;
@@ -385,7 +386,7 @@ const SkyPasses = struct {
 };
 
 const scene_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl");
-pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl") ++ air_blocks.sheet_source ++ @embedFile("../shaders/air_sun.wgsl");
+pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl") ++ air_blocks.sheet_source ++ @embedFile("../shaders/air_sun.wgsl") ++ @embedFile("../shaders/air_lamps.wgsl");
 const sum_source = light_source ++ @embedFile("../shaders/air_sum.wgsl");
 const sky_source = scene_source ++ @embedFile("../shaders/sky_tables.wgsl");
 
@@ -408,6 +409,8 @@ pub const Air = struct {
     /// Points of the sun's map every cell asks, one by one, in place of its
     /// blocks; 0 for none. Many say what is right (a test compares the two).
     map_points: u32 = 0,
+    /// The card had no room for the blocks of the lamps' maps.
+    lamps_refused: bool = false,
     /// Something failed: no more air from this renderer.
     broken: bool = false,
     /// Frames begun with a history and without, ever: what a test reads.
@@ -447,13 +450,13 @@ pub const Air = struct {
     pub const Held = struct {
         fog: [max_views + 2][4]wgpu.WGPUTexture = @splat(@splat(null)),
         numbers: [max_views + 2][2]wgpu.WGPUBuffer = @splat(@splat(null)),
-        blocks: wgpu.WGPUTexture = null,
+        blocks: [2]wgpu.WGPUTexture = @splat(null),
         parts: wgpu.WGPUBuffer = null,
         sky: [max_views + 3]wgpu.WGPUTexture = @splat(null),
     };
 
     pub fn held(self: *const Air) Held {
-        var all: Held = .{ .blocks = self.blocks.texture, .parts = if (self.blocks.made) |*made| made.parts else null };
+        var all: Held = .{ .blocks = .{ self.blocks.sun.texture, self.blocks.lamps.texture }, .parts = if (self.blocks.made) |*made| made.parts else null };
         if (self.sky) |*sky| all.sky[self.views.len] = sky.tables.texture;
         for (&self.views, 0..) |*slot, index| {
             const view = if (slot.*) |*view| view else continue;
@@ -483,7 +486,7 @@ pub const Air = struct {
         const index = self.viewFor(frame.view, shape);
         if (self.views[index]) |*view| self.bindBlocks(view);
         self.dropSky();
-        const refused = self.views[index] == null or (frame.sky != null and self.sky.?.tables.view == null);
+        const refused = self.lamps_refused or self.views[index] == null or (frame.sky != null and self.sky.?.tables.view == null);
         if (refused or gpu_errors.count() != errors) {
             log.warn("the graphics card could not hold the scene's air; it draws without it", .{});
             self.release();
@@ -552,8 +555,9 @@ pub const Air = struct {
             bufferBinding(0, view.params, @sizeOf(Params)),
             bufferBinding(1, view.volumes, numbers.max_volumes * @sizeOf(numbers.GpuVolume)),
             viewBinding(2, view.light.view),
-            viewBinding(3, self.blocks.view),
+            viewBinding(3, self.blocks.sun.view),
             samplerBinding(4, pipelines.between_blocks),
+            viewBinding(5, self.blocks.lamps.view),
         });
         view.light_blocks = self.blocks.generation;
     }
@@ -572,7 +576,12 @@ pub const Air = struct {
             view.scene_group = sceneGroup(self.device, pipelines.scene_layout, scene);
             view.scene_generation = scene.scene_group_generation;
         }
-        self.blocks.record(encoder, scene.csm_view);
+        const errors = gpu_errors.count();
+        self.blocks.record(encoder, scene);
+        // How large the lamps' sheet is shows only now.
+        self.bindBlocks(view);
+        // The frame is dropped; the next one has no air (`begin`).
+        if (gpu_errors.count() != errors) self.lamps_refused = true;
         const reads = view.frames % 2;
         {
             const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("air_light"), .timestampWrites = null });

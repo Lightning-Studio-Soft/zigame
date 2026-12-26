@@ -76,7 +76,7 @@ fn blocks_around(uv: vec2<f32>, layer: u32, size: u32, across: u32) -> Blocks {
     var first = floor(at);
     let part = at - first;
     first = select(first, first + along, first < vec2<f32>(0.0));
-    let place = vec2<f32>(sheet_corner(layer, size, across)) + first + 1.0;
+    let place = vec2<f32>(sheet_place(sheet_sun(layer, across), size, across)) + first + 1.0;
     return Blocks(textureGather(0, sun_blocks, between_blocks, place / vec2<f32>(textureDimensions(sun_blocks))), part);
 }
 
@@ -153,7 +153,7 @@ fn sun_in_cell(uv: vec2<f32>, start: f32, end: f32) -> f32 {
         let wide = max(min(cell.sides.x, cell.sides.y) * 0.35 / shadow_data.cascade_params[index].z, length(along.xy) * 0.5);
         let beside = min(min(at.x, at.y), min(1.0 - at.x, 1.0 - at.y));
         let wanted = log2(max(min(wide, beside * 0.66), 1e-6) * f32(sheet_along(0u, across)));
-        let finest = sheet_finest(index);
+        let finest = min(index, 1u);
         // Two centimetres before the point, as `sun_reaches` looks.
         let depth = place.z - 0.02 / shadow_data.cascade_params[index].y;
         if (wanted >= f32(finest) - 0.5) {

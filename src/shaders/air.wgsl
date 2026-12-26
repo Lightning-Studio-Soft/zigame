@@ -337,7 +337,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
         if (share <= 1e-5) {
             continue;
         }
-        share = share * lamp_reaches(light, index, point, kind == 2u);
+        share = share * lamp_here(light, index, point, kind == 2u);
         sum = sum + strength * (share * air_phase(-dot(ray, onward), forward));
     }
     return sum;
@@ -406,16 +406,22 @@ fn cs_light(
     // one, a cell at a shadow's edge and all around it say "dark" by chance
     // now and then, and lose what they remember.
     let middle = (vec3<f32>(cell) + 0.5) / cells;
-    let samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5);
+    let samples = max(select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5), u32(air.others.z));
     let start = air.jitter.xyz + cell_offset(cell);
     // Of the first slice only its near part (below).
-    sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z));
+    let front = air_slice_depth(f32(cell.z) / cells.z);
+    let back = air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z);
+    sun_asked_of(middle.xy, front, back);
     for (var i = 0u; i < samples; i = i + 1u) {
         var place = spread_in_cell(start, i);
         if (samples == 2u) {
             // Across the cell from the first; the next step is the next frame's.
             place = fract(start + f32(i) * 0.5);
+        } else {
+            // One in each part of its length.
+            place.z = (f32(i) + fract(start.z)) / f32(samples);
         }
+        lamp_asked_of(middle.xy, front, back, place.z, samples);
         if (cell.z == 0u) {
             // The first slice has none in front to stand in for it at a
             // surface (`cs_sum`): only its near part is looked at.

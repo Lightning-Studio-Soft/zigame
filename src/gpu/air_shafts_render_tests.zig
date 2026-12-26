@@ -73,6 +73,7 @@ const Place = struct {
     target: world_renderer.ColorTarget,
     view: world_renderer.EntityCamera,
     sun: Entity,
+    sky: Entity,
     quality: numbers.Quality = .high,
     /// Pixels along the window; `height` down it.
     wide: u32 = width,
@@ -106,6 +107,7 @@ const Place = struct {
             .target = try .create(device.device, width, height),
             .view = view,
             .sun = sun,
+            .sky = sky,
         };
         _ = try place.box(.{ 2.5, -0.25, 3 }, .{ 60, 0.5, 60 });
         return place;
@@ -456,29 +458,94 @@ test "shafts narrower than a cell go and come without a smear" {
     }
 }
 
-test "blocks made where the map was drawn are those of the whole map" {
-    var parts = try Place.barn();
-    defer parts.deinit();
-    var whole = try Place.barn();
-    defer whole.deinit();
-    for (0..40) |index| {
-        try parts.frame();
-        if (whole.renderer.air) |*state| state.air.blocks.drew(null);
-        try whole.frame();
-        for ([_]*Place{ &parts, &whole }) |place| {
-            place.view.pos += math.vec3(-0.05, 0.01, -0.09);
-            if (index == 20) _ = try place.box(.{ 2, 1, 2 }, .{ 0.1, 1, 0.1 });
-        }
+/// A dark hall with a lamp behind a wall of slats: gaps of 3 cm, and one of 40.
+fn slats(kind: components.LightKind, shared: bool) !Place {
+    var place = try Place.init(.{ 2.5, 1.8, 4.6 }, .{ -1, 2, -1.5 }, 0);
+    errdefer place.deinit();
+    place.world.getComponentMut(place.sun, components.LightComponent).?.cast_shadows = false;
+    const settings = place.world.getComponentMut(place.sky, components.Environment).?;
+    settings.air_density = 0.12;
+    settings.air_distance = 30;
+    // More than eight lights with a shadow share one atlas.
+    settings.shadow_lights = if (shared) 64 else 0;
+    const lamp = try place.world.createNamedEntity("Lamp");
+    const sideways = math.quatFromAxisAngle(math.vec3(0, 1, 0), math.toRadians(-90.0));
+    var placed = Transform.ident.translate(math.vec3(-5.4, 2.6, -1));
+    placed.rotation = sideways;
+    try place.world.setComponent(lamp, Transform, placed);
+    try place.world.setComponent(lamp, components.LightComponent, .{ .kind = kind, .intensity = 100, .range = 16, .inner_cone = 38, .outer_cone = 44, .cast_shadows = true });
+    for (0..36) |index| {
+        // Two slats less leave the wide gap.
+        if (index == 17 or index == 18) continue;
+        _ = try place.box(.{ -4.2, 3, -4 + 0.2 * @as(f32, @floatFromInt(index)) }, .{ 0.03, 6, 0.17 });
     }
-    const one = try parts.shown();
-    defer allocator.free(one);
-    const other = try whole.shown();
-    defer allocator.free(other);
-    try std.testing.expectEqualSlices(u8, other, one);
-    const made = parts.renderer.air.?.air.blocks.made_tiles;
-    const all = whole.renderer.air.?.air.blocks.made_tiles;
-    std.debug.print("{d} tiles made in parts, {d} whole\n", .{ made, all });
-    try std.testing.expect(made * 2 < all);
+    return place;
+}
+
+test "light of a spot and of a lamp through narrow gaps is what many points say" {
+    // In its own maps, and in the atlas that many lights share.
+    var failed: u32 = 0;
+    for ([_]components.LightKind{ .spot, .point }) |kind| for ([_]bool{ false, true }) |shared| {
+        var place = try slats(kind, shared);
+        defer place.deinit();
+        for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 25, 0.6 }, .{ 12, 0.4 } }) |quality, limits| {
+            place.quality = quality;
+            const right = try place.picture(many);
+            defer allocator.free(right);
+            const picture = try place.picture(0);
+            defer allocator.free(picture);
+            for (0..30) |_| try place.frame();
+            const window = try place.shown();
+            defer allocator.free(window);
+            try std.testing.expectEqual(shared, place.renderer.shadow_maps.atlas_active);
+            const still = Apart.of(picture, right);
+            const rest = Apart.of(window, right);
+            std.debug.print("{s}, {s}\n", .{ @tagName(kind), if (shared) "in the atlas" else "in maps of its own" });
+            still.print("a picture of slats", quality);
+            rest.print("a window of slats at rest", quality);
+            for ([_]Apart{ still, rest }) |apart| {
+                if (apart.worst > limits[0] or apart.mean > limits[1] or @abs(apart.lighter) > 0.5) failed += 1;
+            }
+        }
+    };
+    try std.testing.expectEqual(0, failed);
+}
+
+test "blocks made where a map was drawn are those of the whole map" {
+    // The sun's, a spot's, another lamp's, and both of these in the atlas.
+    for ([_]?struct { components.LightKind, bool }{ null, .{ .spot, false }, .{ .point, false }, .{ .spot, true }, .{ .point, true } }) |light| {
+        var parts = if (light) |of| try slats(of[0], of[1]) else try Place.barn();
+        defer parts.deinit();
+        var whole = if (light) |of| try slats(of[0], of[1]) else try Place.barn();
+        defer whole.deinit();
+        var boards: [2]Entity = undefined;
+        for ([_]*Place{ &parts, &whole }, &boards) |place, *board| {
+            place.quality = .low;
+            board.* = try place.box(.{ -2, 1, 2 }, .{ 0.1, 1, 0.1 });
+        }
+        for (0..24) |index| {
+            try parts.frame();
+            if (whole.renderer.air) |*state| {
+                state.air.blocks.drewSun(null);
+                state.air.blocks.drewLamps(null);
+            }
+            try whole.frame();
+            for ([_]*Place{ &parts, &whole }, boards) |place, board| {
+                place.view.pos += math.vec3(-0.05, 0.01, -0.09);
+                // It moves for a while, then stands still.
+                if (index < 16) place.move(board, .{ 0.05, 0.02, -0.15 });
+            }
+        }
+        const one = try parts.shown();
+        defer allocator.free(one);
+        const other = try whole.shown();
+        defer allocator.free(other);
+        try std.testing.expectEqualSlices(u8, other, one);
+        const made = parts.renderer.air.?.air.blocks.made_tiles;
+        const all = whole.renderer.air.?.air.blocks.made_tiles;
+        std.debug.print("{s}: {d} tiles made in parts, {d} whole\n", .{ if (light) |of| @tagName(of[0]) else "sun", made, all });
+        try std.testing.expect(made * 2 < all);
+    }
 }
 
 test "without a sun that casts a shadow there are no blocks" {
@@ -494,27 +561,42 @@ test "without a sun that casts a shadow there are no blocks" {
     try std.testing.expectEqual(made, blocks.made_tiles);
 }
 
-test "a card that refuses the sun's blocks draws the scene without its air" {
-    var place = try Place.barn();
+test "a card that refuses the blocks draws the scene without its air" {
+    for (0..2) |which| {
+        // With a sun they are made before the frame is recorded, with lamps alone while it is.
+        var place = if (which == 0) try Place.barn() else try slats(.point, false);
+        defer place.deinit();
+        try place.frame();
+        gpu_errors.resetForTest();
+        defer gpu_errors.resetForTest();
+        gpu_errors.test_expects_errors = true;
+        const air = &place.renderer.air.?.air;
+        air.release();
+        air.blocks.shader = "fn no_card_takes_this";
+        try place.frame();
+        const errors = gpu_errors.count();
+        try std.testing.expect(errors > 0);
+        for (0..2) |_| try place.frame();
+        try std.testing.expectEqual(errors, gpu_errors.count());
+        const refused = try place.shown();
+        defer allocator.free(refused);
+        place.world.getComponentMut(place.world.entitiesWith(components.Environment)[0], components.Environment).?.air = false;
+        const without = try place.picture(0);
+        defer allocator.free(without);
+        try reference_picture.expectSame(without, refused);
+    }
+}
+
+test "without a lamp that casts a shadow there are no blocks of lamps" {
+    var place = try slats(.point, false);
     defer place.deinit();
     try place.frame();
-    gpu_errors.resetForTest();
-    defer gpu_errors.resetForTest();
-    gpu_errors.test_expects_errors = true;
-    const air = &place.renderer.air.?.air;
-    air.release();
-    air.blocks.shader = "fn no_card_takes_this";
-    try place.frame();
-    const errors = gpu_errors.count();
-    try std.testing.expect(errors > 0);
+    const blocks = &place.renderer.air.?.air.blocks;
+    try std.testing.expect(blocks.lamps.sides[0] > 1 and blocks.sun.sides[0] == 1 and blocks.made_tiles > 0);
+    const lamp = place.world.entitiesWith(components.LightComponent)[1];
+    place.world.getComponentMut(lamp, components.LightComponent).?.cast_shadows = false;
     for (0..2) |_| try place.frame();
-    try std.testing.expectEqual(errors, gpu_errors.count());
-    const refused = try place.shown();
-    defer allocator.free(refused);
-    place.world.getComponentMut(place.world.entitiesWith(components.Environment)[0], components.Environment).?.air = false;
-    const without = try place.picture(0);
-    defer allocator.free(without);
-    try reference_picture.expectSame(without, refused);
+    try std.testing.expectEqual(1, blocks.lamps.sides[0]);
 }
 
 test "how fine a map is cut, and how much the blocks of it hold" {
@@ -527,10 +609,24 @@ test "how fine a map is cut, and how much the blocks of it hold" {
     // Too small, no power of two, or too wide for a coarse cell's blocks.
     for ([_]u32{ 0, 128, 1000 }) |side| try std.testing.expectEqual(0, air_blocks.acrossOf(side, fine));
     try std.testing.expectEqual(0, air_blocks.acrossOf(8192, coarse));
-    for ([_]struct { u32, u64 }{ .{ 512, 12 }, .{ 256, 4 } }) |held| {
-        const sides = air_blocks.sidesOf(held[0], air_blocks.most_layers);
-        try std.testing.expect(@as(u64, sides[0]) * sides[1] * 4 <= held[1] * 1024 * 1024);
+}
+
+test "all blocks hold 12.6 MB at most, and the lamps' are as fine as that allows" {
+    const bytesOf = air_blocks.bytesOf;
+    for ([_]u32{ 512, 256 }, air_blocks.most_bytes) |along, most| {
+        const suns = [_]u64{ 0, bytesOf(air_blocks.sidesOf(along, 1)), bytesOf(air_blocks.sidesOf(along, air_blocks.most_layers)) };
+        for (suns) |sun| {
+            // From one spot to eight and eight other lamps, and to sixty-four lights in the atlas.
+            for ([_]air_blocks.LampMaps{ .{ .pages = 1 }, .{ .faces = 6 }, .{ .pages = 8, .faces = 48 }, .{ .pages = 16 } }) |maps| {
+                const across = air_blocks.lampAcrossOf(maps, most - sun);
+                try std.testing.expect(sun + bytesOf(air_blocks.lampSidesOf(maps, across)) <= most);
+            }
+            try std.testing.expectEqual(256, air_blocks.lampAcrossOf(.{ .faces = 6 }, most - sun));
+        }
     }
+    // Beside a sun every lamp a frame can have still has blocks 8 texels wide.
+    const beside = air_blocks.most_bytes[0] - bytesOf(air_blocks.sidesOf(512, air_blocks.most_layers));
+    for ([_]air_blocks.LampMaps{ .{ .pages = 8, .faces = 48 }, .{ .pages = 16 } }) |maps| try std.testing.expectEqual(128, air_blocks.lampAcrossOf(maps, beside));
 }
 
 test "the tiles that a drawn part of the map lies in, also where the map goes round" {

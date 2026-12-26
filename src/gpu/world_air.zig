@@ -21,7 +21,7 @@ const cluster = @import("cluster.zig");
 const shadow = @import("shadow_system.zig");
 const air_mod = @import("air.zig");
 const air_blocks = @import("air_blocks.zig");
-const shadow_keep = @import("shadow_keep.zig");
+const shadow_cull = @import("shadow_cull.zig");
 const world_downfall = @import("world_downfall.zig");
 const world_renderer = @import("world_renderer.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -210,10 +210,13 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
     };
 }
 
-/// The sun's map is drawn in this frame, air or none: `drawn` of each of its
-/// layers, or null, all of it.
-pub fn drewSun(self: *WorldRenderer, drawn: ?*const [air_blocks.most_layers]shadow_keep.Region) void {
-    if (self.air) |*state| state.air.blocks.drew(drawn);
+/// The shadow maps of `frame` are drawn, air or none: what `work` draws of
+/// them, or null, all.
+pub fn drewShadows(self: *WorldRenderer, frame: *const shadow.ShadowFrameData, work: ?*const shadow_cull.Work) void {
+    const state = if (self.air) |*state| state else return;
+    state.air.blocks.needLamps(.of(frame, if (self.shadow_maps.atlas_active) &self.shadow_maps.atlas.?.pages else null));
+    state.air.blocks.drewSun(if (work) |some| &some.sun else null);
+    state.air.blocks.drewLamps(if (work) |some| &some.lamps else null);
 }
 
 /// No air this frame: what it held is given back, and the scene's bind group

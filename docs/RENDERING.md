@@ -3651,6 +3651,14 @@ the smallest cells are: 10.5 MB with four cascades, 2.6 MB for `low`. They are t
 `air` and a sun with a shadow. A map that can't be cut (less than 256 texels, or more than 16 to a block) is
 asked at each step's middle.
 
+**Lamps** are asked in the same way, in eight steps (`air_lamps.wgsl`): the maps of spots, of the faces of other
+lamps and the shadow atlas go into a second sheet of blocks, only while a lamp with a shadow lights the air. It
+has 256 blocks along a page and 128 along a face while few maps are in use, half or a quarter of that when there
+are many: all blocks together hold 12.6 MB at most, 4.2 MB for `low`. Of a map only what was drawn again is cut
+again. A lamp's depths crowd at the far end, so its blocks hold them on a scale of their own (`lens_depth`). How
+near a cell is to the lamp changes along the cell, so each of its points (2 in a window, 16 in a picture by
+itself) answers for its own part of the cell.
+
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
@@ -4185,8 +4193,8 @@ shadow among them; a lamp after those has none.
   light that never was drawn doesn't wait.
 - **In the shaders** (`shadow_atlas_…` in `scene_uniforms.wgsl`): `ShadowAtlas`, group 0 binding 16, says by
   a light's number where its maps lie. A point light's face is looked up as a spot of 90°. A surface takes the
-  spots' filter and bias (`pbr.wgsl`), so its edge is softer than the one tap a cube map gets; the air takes
-  one tap ("Air that light shines through").
+  spots' filter and bias (`pbr.wgsl`), so its edge is softer than the one tap a cube map gets; the air asks
+  blocks of the atlas ("Shafts thinner than a cell").
 
 It needs the kept draws. The frame after a GPU error, and a reflection probe's first capture, have eight of
 each. A `realtime` probe that stands still looks into the atlas as the frame before left it: the lamps' maps

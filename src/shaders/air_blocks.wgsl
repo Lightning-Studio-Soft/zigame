@@ -1,4 +1,4 @@
-// The sun's map as the air asks it (docs/RENDERING.md → "Air that light shines through",
+// The shadow maps as the air asks them (docs/RENDERING.md → "Air that light shines through",
 // gpu/air_blocks.zig): for a block of texels which share of it lies in front, how deep that
 // front is, and how deep what lies behind it is. A cell of the air is wider than a shaft and the
 // board beside it: one texel says yes or no, a block says how much. Concatenated with
@@ -14,17 +14,23 @@ struct Part {
     layer: u32,
     // Blocks of size 1 along a layer.
     across: u32,
+    // Whose map it is: 0 the sun's, 1 a page of the spots', 2 a face of another lamp's.
+    kind: u32,
+    pad_x: u32,
+    pad_y: u32,
+    pad_z: u32,
 };
 
 @group(0) @binding(0) var<uniform> part: Part;
-@group(0) @binding(1) var sun_map: texture_depth_2d_array;
+@group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var around: sampler;
 @group(0) @binding(3) var blocks_out: texture_storage_2d<r32uint, write>;
 
 const TILE: u32 = 16u;
 
-/// What a block may lose before it says so, as a part of the map's depth.
-const MOST_LOST: f32 = 0.01;
+/// What a block may lose before it says so, as a part of the map's depth: of the sun's, and of a
+/// lamp's, whose depths are spread.
+const MOST_LOST: vec2<f32> = vec2<f32>(0.01, 0.1);
 
 // A block: .x how deep its front begins, .y how deep what is behind that begins, .z the front's share,
 // .w 1 when that is too little to say (`block_of`).
@@ -36,8 +42,19 @@ fn packed(block: vec4<f32>) -> u32 {
     return (depths.x << 20u) | (u32(block.w) << 19u) | (depths.y << 6u) | u32(saturate(block.z) * 63.0 + 0.5);
 }
 
+/// Where the blocks of this layer begin.
+fn begins() -> vec2<u32> {
+    if (part.kind == 1u) {
+        return sheet_page(part.layer, part.across);
+    }
+    if (part.kind == 2u) {
+        return sheet_face(part.layer, part.across, lamps_rows(textureDimensions(blocks_out).x));
+    }
+    return sheet_sun(part.layer, part.across);
+}
+
 fn write_block(at: vec2<u32>, size: u32, block: vec4<f32>) {
-    let to = vec2<i32>(sheet_corner(part.layer, size, part.across) + at);
+    let to = vec2<i32>(sheet_place(begins(), size, part.across) + at);
     let value = vec4<u32>(packed(block), 0u, 0u, 0u);
     textureStore(blocks_out, to, value);
     // The first ones once more past the last.
@@ -128,7 +145,7 @@ fn block_of(rows: u32) -> vec4<f32> {
         lost = too_light.x + too_light.y;
         block = vec3<f32>(begins_at.zw, left.z);
     }
-    return vec4<f32>(block.xy, 1.0 - block.z, select(0.0, 1.0, lost > MOST_LOST));
+    return vec4<f32>(block.xy, 1.0 - block.z, select(0.0, 1.0, lost > select(MOST_LOST.x, MOST_LOST.y, part.kind > 0u)));
 }
 
 /// A block of the finest size: all texels of one of 2x2 or 4x4. Of a wider one as many squares of
@@ -144,8 +161,9 @@ fn from_map(at: vec2<u32>) -> vec4<f32> {
         }
         // The corner between the four texels of a pair of rows and one of columns.
         let corner = (vec2<f32>(at * part.block + pair * 2u) + 1.0) * texel;
-        let read = textureGather(sun_map, around, corner, part.layer);
-        depths[i] = read;
+        let map_read = textureGather(shadow_map, around, corner, part.layer);
+        // A lens has nearly all its depths next to 1: `lens_depth` in air_lamps.wgsl.
+        depths[i] = select(map_read, vec4<f32>(1.0) - sqrt(saturate(vec4<f32>(1.0) - map_read)), part.kind > 0u);
         shares[i] = vec4<f32>(0.25 / f32(squares));
     }
     return block_of(squares);
@@ -168,7 +186,7 @@ fn cs_blocks(
     @builtin(local_invocation_id) local: vec3<u32>,
 ) {
     let tile = (part.first + group.xy) % (part.side / part.block / TILE);
-    let first_size = sheet_finest(part.layer);
+    let first_size = select(1u, 0u, part.kind == 0u && part.layer == 0u);
     let finest = from_map(tile * TILE + local.xy);
     made[local.y * TILE + local.x] = finest;
     write_block(tile * TILE + local.xy, first_size, finest);
