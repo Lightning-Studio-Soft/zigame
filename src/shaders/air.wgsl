@@ -213,75 +213,91 @@ fn sun_reaches(point: vec3<f32>) -> f32 {
     return textureSampleCompareLevel(sun_shadow_map, shadow_wrap_sampler, inside, i32(index), at.z - 0.02 / shadow_data.cascade_params[index].y);
 }
 
-fn map_of(owners: array<vec4<u32>, 2>, count: u32, light: u32) -> i32 {
-    var maps = owners;
-    for (var i = 0u; i < min(count, 8u); i = i + 1u) {
-        if (maps[i / 4u][i % 4u] == light) {
-            return i32(i);
+/// Where a light's shadow is kept: its entry in the atlas (docs/RENDERING.md -> "More lights with
+/// shadows") or its own map, each below 0 when it has none there; and how far its maps of now have
+/// taken the place of those before.
+struct LampMaps {
+    entry: i32,
+    own: i32,
+    blend: f32,
+};
+
+fn lamp_maps(index: u32, spot: bool) -> LampMaps {
+    if (shadow_atlas.head.x != 0u) {
+        let entry = shadow_atlas_entry(index);
+        return LampMaps(entry, -1, shadow_atlas.lights[max(entry, 0)].position_blend.w);
+    }
+    let count = min(select(shadow_data.local_shadow_count, shadow_data.spot_count, spot), 8u);
+    for (var row = 0u; row < 2u; row = row + 1u) {
+        let numbers = vec4<u32>(0u, 1u, 2u, 3u) + row * 4u;
+        let its = (select(shadow_data.light_indices[row], shadow_data.spot_indices[row], spot) == vec4<u32>(index)) & (numbers < vec4<u32>(count));
+        if (any(its)) {
+            return LampMaps(-1, i32(select(select(select(numbers.w, numbers.z, its.z), numbers.y, its.y), numbers.x, its.x)), 1.0);
         }
     }
-    return -1;
+    return LampMaps(-1, -1, 1.0);
 }
 
-/// How much of a light with maps in the atlas (docs/RENDERING.md -> "More
-/// lights with shadows") reaches a point in the air, by its maps of now or
-/// those before. One tap: the cells blur it as they blur everything.
-fn atlas_reaches(entry: i32, latest: bool, point: vec3<f32>, spot: bool) -> f32 {
-    let at = shadow_atlas_at(entry, latest, spot, point);
-    if (at.distance == 0.0) {
-        return 1.0;
+/// How much of a light reaches a point in the air by one of its maps, that of now or the one before.
+/// One tap: the cells blur it as they blur everything.
+fn map_reaches(light: GpuLight, maps: LampMaps, latest: bool, point: vec3<f32>, spot: bool) -> f32 {
+    var lit = 1.0;
+    if (spot || maps.entry >= 0) {
+        var uv: vec2<f32>;
+        var layer = maps.own;
+        var depth = 0.0;
+        var inside: bool;
+        if (maps.entry >= 0) {
+            let at = shadow_atlas_at(maps.entry, latest, spot, point);
+            let lens = shadow_atlas.lights[maps.entry].lens;
+            inside = at.distance != 0.0;
+            // Two centimetres before the point.
+            let distance = max(at.distance, lens.x);
+            depth = lens.y * (distance - lens.x - 0.02 * lens.x / distance) / (distance * (lens.y - lens.x));
+            // As `shadow_atlas_tap`.
+            let half_texel = 0.5 / (at.place.z * f32(textureDimensions(spot_shadow_maps).x));
+            uv = at.place.xy + clamp(at.uv, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel)) * at.place.z;
+            layer = at.page;
+        } else {
+            let clip = shadow_data.spot_view_proj[maps.own] * vec4<f32>(point, 1.0);
+            let at = clip.xyz / max(clip.w, 1e-6);
+            uv = vec2<f32>(at.x * 0.5 + 0.5, -at.y * 0.5 + 0.5);
+            inside = clip.w > 0.0 && all(abs(at.xy) <= vec2<f32>(1.0)) && at.z <= 1.0;
+            depth = at.z - 0.0005;
+        }
+        if (inside) {
+            lit = textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, uv, layer, depth);
+        }
+    } else {
+        let away = point - light.position_range.xyz;
+        let axis = max(max(abs(away.x), abs(away.y)), abs(away.z));
+        let far = max(light.position_range.w, 0.2);
+        if (axis > POINT_SHADOW_NEAR && axis < far) {
+            let depth = far * (axis - POINT_SHADOW_NEAR) / (axis * (far - POINT_SHADOW_NEAR));
+            lit = textureSampleCompareLevel(point_shadow_maps, shadow_sampler, normalize(away), maps.own, depth - 0.002);
+        }
     }
-    let lens = shadow_atlas.lights[entry].lens;
-    // Two centimetres before the point.
-    let bias = 0.02 * lens.x / at.distance;
-    let depth = lens.y * (at.distance - lens.x - bias) / (at.distance * (lens.y - lens.x));
-    return shadow_atlas_tap(at.uv, at.place, at.page, depth);
+    return lit;
 }
 
+/// The same by all its maps, at one point. One call in a loop asks those of now and those before:
+/// every call is a copy, and Direct3D 12's old compiler takes long over each.
 fn lamp_reaches(light: GpuLight, index: u32, point: vec3<f32>, spot: bool) -> f32 {
     if (light.params.z < 0.5) {
         return 1.0;
     }
-    if (shadow_atlas.head.x != 0u) {
-        let entry = shadow_atlas_entry(index);
-        if (entry < 0) {
-            return 1.0;
-        }
-        let blend = shadow_atlas.lights[entry].position_blend.w;
-        let now = atlas_reaches(entry, true, point, spot);
-        if (blend >= 1.0) {
-            return now;
-        }
-        return mix(atlas_reaches(entry, false, point, spot), now, blend);
-    }
-    if (spot) {
-        let map = map_of(shadow_data.spot_indices, shadow_data.spot_count, index);
-        if (map < 0) {
-            return 1.0;
-        }
-        let clip = shadow_data.spot_view_proj[map] * vec4<f32>(point, 1.0);
-        if (clip.w <= 0.0) {
-            return 1.0;
-        }
-        let at = clip.xyz / clip.w;
-        let uv = vec2<f32>(at.x * 0.5 + 0.5, -at.y * 0.5 + 0.5);
-        if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || at.z > 1.0) {
-            return 1.0;
-        }
-        return textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, uv, map, at.z - 0.0005);
-    }
-    let map = map_of(shadow_data.light_indices, shadow_data.local_shadow_count, index);
-    if (map < 0) {
+    let maps = lamp_maps(index, spot);
+    if (maps.entry < 0 && maps.own < 0) {
         return 1.0;
     }
-    let away = point - light.position_range.xyz;
-    let axis = max(max(abs(away.x), abs(away.y)), abs(away.z));
-    let far = max(light.position_range.w, 0.2);
-    if (axis <= POINT_SHADOW_NEAR || axis >= far) {
-        return 1.0;
+    var lit = 0.0;
+    for (var before = 0u; before < 2u; before = before + 1u) {
+        let part = select(maps.blend, 1.0 - maps.blend, before == 1u);
+        if (part > 0.0) {
+            lit = lit + part * map_reaches(light, maps, before == 0u, point, spot);
+        }
     }
-    let depth = far * (axis - POINT_SHADOW_NEAR) / (axis * (far - POINT_SHADOW_NEAR));
-    return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, normalize(away), map, depth - 0.002);
+    return lit;
 }
 
 /// The cluster a cell reads its lights from: `get_cluster_index` in pbr.wgsl,

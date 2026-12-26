@@ -3651,13 +3651,15 @@ the smallest cells are: 10.5 MB with four cascades, 2.6 MB for `low`. They are t
 `air` and a sun with a shadow. A map that can't be cut (less than 256 texels, or more than 16 to a block) is
 asked at each step's middle.
 
-**Lamps** are asked in the same way, in eight steps (`air_lamps.wgsl`): the maps of spots, of the faces of other
-lamps and the shadow atlas go into a second sheet of blocks, only while a lamp with a shadow lights the air. It
-has 256 blocks along a page and 128 along a face while few maps are in use, half or a quarter of that when there
-are many: all blocks together hold 12.6 MB at most, 4.2 MB for `low`. Of a map only what was drawn again is cut
-again. A lamp's depths crowd at the far end, so its blocks hold them on a scale of their own (`lens_depth`). How
-near a cell is to the lamp changes along the cell, so each of its points (2 in a window, 16 in a picture by
-itself) answers for its own part of the cell.
+**Lamps** are asked in the same way, in eight steps (`air_lamps.wgsl`): the maps of spots, of the faces of
+other lamps and the shadow atlas go into a second sheet of blocks, only while a lamp with a shadow lights the
+air. It has 256 blocks along a page and 128 along a face while few maps are in use, half or a quarter of that
+when there are many: all blocks together hold 12.6 MB at most, 4.2 MB for `low`. Of a map only what was drawn
+again is cut again. A lamp's depths crowd at the far end, so its blocks hold them on a scale of their own
+(`lens_depth`). How near a cell is to the lamp changes along the cell, so each of its points (3 or 5 in a window,
+16 in a picture by itself) answers for its own part of the cell. Every lookup stands in the shader once, in
+loops over the maps of now and those before, the steps and the places of a step: with a copy each, Direct3D
+12's FXC took 18 s over it instead of 4 ("What a lit pixel costs").
 
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
