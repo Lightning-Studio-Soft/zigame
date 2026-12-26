@@ -3634,10 +3634,15 @@ camera, and the fog would swim.
 **Shafts thinner than a cell** (`gpu/air_blocks.zig`, `shaders/air_blocks.wgsl`, `air_sheet.wgsl`,
 `air_sun.wgsl`). A cell is long, and mostly wider than the gap between two boards. A few points of it that
 say lit or dark miss a thin shaft by chance, every cell in its own way, and the picture shows pale smears. So
-a cell asks how much of it the sun reaches. It is cut along its length into eight steps, and each asks blocks
-of the sun's map about half as wide as the cell: a block says which share of its texels lies in front, how
-deep that is, and how deep what is behind lies. Four of them are mixed. Nothing in it is random, so a window,
-a screenshot and a camera that moves see the same shafts.
+a cell asks how much of it the sun reaches. It is cut along its length into ten steps (16 for `low`, which has
+few cells), and each asks blocks of the sun's map about a third as wide as the cell: a block says which share
+of its texels lies in front, how deep that is, and how deep what is behind lies. Four of them are mixed.
+
+Where the blocks can't say enough, a step asks the map itself, four texels each at four places of the cell. That
+is where the cell is smaller than the finest block (the camera stands in a shaft, or the window is very wide),
+and where a block has more behind each other than two depths can tell: leaves, the boards of a wall, the ground.
+Such a block keeps the two depths that leave the light most as it is, and one bit of it says that they are too
+few. Nothing in all this is random, so a window and a screenshot see the same shafts.
 
 The `air_blocks` pass makes the blocks after the shadow passes, at five sizes, each twice as wide as the one
 before, and only where the map was drawn again: most often nowhere, and all of it while the sun turns. There

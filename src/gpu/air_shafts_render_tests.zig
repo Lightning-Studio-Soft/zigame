@@ -34,24 +34,30 @@ const Apart = struct {
     lighter: f64 = 0,
 
     fn of(one: []const u8, other: []const u8) Apart {
+        return over(square, one, other);
+    }
+
+    /// The same over squares of `side` pixels.
+    fn over(comptime side: usize, one: []const u8, other: []const u8) Apart {
         var out = Apart{};
-        const across = width / square;
-        const down = height / square;
+        const across = one.len / (4 * height) / side;
+        const down = height / side;
+        const squares: f64 = @floatFromInt(across * down);
         for (0..down) |row| for (0..across) |column| {
-            const off = brightness(one, column, row) - brightness(other, column, row);
+            const off = brightness(side, one, column, row) - brightness(side, other, column, row);
             out.worst = @max(out.worst, @abs(off));
-            out.mean += @abs(off) / (across * down);
-            out.lighter += off / (across * down);
+            out.mean += @abs(off) / squares;
+            out.lighter += off / squares;
         };
         return out;
     }
 
-    fn brightness(pixels: []const u8, column: usize, row: usize) f64 {
+    fn brightness(comptime side: usize, pixels: []const u8, column: usize, row: usize) f64 {
         var sum: u64 = 0;
-        for (row * square..(row + 1) * square) |y| for (column * square..(column + 1) * square) |x| {
-            for (pixels[(y * width + x) * 4 ..][0..3]) |channel| sum += channel;
+        for (row * side..(row + 1) * side) |y| for (column * side..(column + 1) * side) |x| {
+            for (pixels[(y * (pixels.len / (4 * height)) + x) * 4 ..][0..3]) |channel| sum += channel;
         };
-        return @as(f64, @floatFromInt(sum)) / (square * square * 3);
+        return @as(f64, @floatFromInt(sum)) / (side * side * 3);
     }
 
     fn print(self: Apart, what: []const u8, quality: numbers.Quality) void {
@@ -68,13 +74,12 @@ const Place = struct {
     view: world_renderer.EntityCamera,
     sun: Entity,
     quality: numbers.Quality = .high,
+    /// Pixels along the window; `height` down it.
+    wide: u32 = width,
     time: f32 = 0,
 
     fn init(eye: [3]f32, toward: [3]f32, strength: f32) !Place {
-        const device = headless.sharedDevice() catch |err| {
-            std.debug.print("no GPU ({s}); skipping a test of thin shafts\n", .{@errorName(err)});
-            return error.SkipZigTest;
-        };
+        const device = try headless.sharedDevice();
         var world = World.init(allocator);
         errdefer world.deinit();
         const sky = try world.createNamedEntity("Sky");
@@ -117,6 +122,50 @@ const Place = struct {
         _ = try place.box(.{ 2.5, 1.6, 6.1 }, .{ 5.2, 3.2, 0.2 });
         _ = try place.box(.{ 2.5, 3.3, 3 }, .{ 5.4, 0.2, 6.4 });
         return place;
+    }
+
+    /// A hall 16 m by 30, 8 m high, one long side of it boards 48 cm wide with gaps of 12 cm.
+    fn hall() !Place {
+        var place = try init(.{ 13, 2, 8 }, .{ 2, 3.4, -12 }, 30);
+        errdefer place.deinit();
+        try place.shine(100, 35);
+        const light = place.world.getComponentMut(place.sun, components.LightComponent).?;
+        light.shadow_distance = 60;
+        for (0..51) |index| _ = try place.box(.{ -0.03, 4, 10 - 0.6 * @as(f32, @floatFromInt(index)) }, .{ 0.05, 8, 0.48 });
+        _ = try place.box(.{ 8, -0.25, -5 }, .{ 200, 0.5, 200 });
+        _ = try place.box(.{ 16.1, 4, -5 }, .{ 0.2, 8, 30.4 });
+        _ = try place.box(.{ 8, 4, -20.3 }, .{ 16.4, 8, 0.2 });
+        _ = try place.box(.{ 8, 4, 10.4 }, .{ 16.4, 8, 0.2 });
+        _ = try place.box(.{ 8, 8.1, -5 }, .{ 16.6, 0.2, 31 });
+        return place;
+    }
+
+    /// `count` leaves around the point `away` metres from `from` toward the sun,
+    /// `reach` to all sides of it.
+    fn leaves(self: *Place, count: u32, from: [3]f32, away: f32, reach: [3]f32, size: [3]f32) !void {
+        const sun = self.world.getComponent(self.sun, Transform).?;
+        const middle: [4]f32 = math.vec3(from[0], from[1], from[2]) + math.rotate(sun.rotation, math.vec3(0, 0, 1)) * math.splat(away);
+        for (0..count) |index| {
+            var at: [3]f32 = undefined;
+            for (&at, reach, [_]usize{ 2, 3, 5 }, 0..) |*value, far, base, axis| value.* = middle[axis] + far * (2 * scattered(index, base) - 1);
+            _ = try self.box(at, size);
+        }
+    }
+
+    /// Another window, `pixels` along.
+    fn widen(self: *Place, pixels: u32) !void {
+        const target = try world_renderer.ColorTarget.create(self.device.device, pixels, height);
+        self.target.deinit();
+        self.target = target;
+        self.wide = pixels;
+    }
+
+    fn look(self: *Place, eye: [3]f32, toward: [3]f32) void {
+        const old = self.view;
+        self.view = .lookingAt(math.vec3(eye[0], eye[1], eye[2]), math.vec3(toward[0], toward[1], toward[2]));
+        self.view.fov_y = old.fov_y;
+        self.view.near = old.near;
+        self.view.far = old.far;
     }
 
     fn deinit(self: *Place) void {
@@ -167,7 +216,7 @@ const Place = struct {
         const air = &self.renderer.air.?.air;
         air.map_points = points;
         defer air.map_points = 0;
-        return headless.renderToPixelsWithSettings(allocator, &self.renderer, self.device.instance, &self.world, self.view.camera(), width, height, self.time, null, .{ .air_quality = self.quality });
+        return headless.renderToPixelsWithSettings(allocator, &self.renderer, self.device.instance, &self.world, self.view.camera(), self.wide, height, self.time, null, .{ .air_quality = self.quality });
     }
 
     /// How far the window is from what is right at this moment.
@@ -204,6 +253,89 @@ test "thin shafts are what many points of every cell say, in a picture and in a 
             try std.testing.expect(@abs(apart.lighter) < 0.5);
         }
     }
+}
+
+/// Scenes that ask more of the blocks than a wall of boards.
+const Hard = enum {
+    /// Leaves between the sun and the boards: more behind each other than the two depths of a block.
+    leaves,
+    /// A hall 30 m long under a tree: the same, with the wide blocks of cells far away.
+    under_a_tree,
+    /// A window of 32 to 9: cells twice as wide as high, and less fine a map for them.
+    wide_window,
+    /// The camera in a shaft: cells smaller than any block.
+    in_a_shaft,
+
+    fn place(self: Hard) !Place {
+        var made = switch (self) {
+            .under_a_tree => try Place.hall(),
+            else => try Place.barn(),
+        };
+        errdefer made.deinit();
+        switch (self) {
+            .leaves => try made.leaves(80, .{ 0, 1.6, 3 }, 7, .{ 2, 1.6, 3 }, .{ 0.02, 0.12, 0.12 }),
+            .under_a_tree => try made.leaves(1800, .{ 0, 4, -6 }, 25, .{ 3, 4, 13 }, .{ 0.2, 0.03, 0.2 }),
+            .wide_window => try made.widen(1280),
+            .in_a_shaft => made.look(.{ 0.6, 1.4, 3.2 }, .{ 3, 1.2, 1.5 }),
+        }
+        return made;
+    }
+};
+
+test "leaves before the boards, a very wide window and a camera in a shaft leave the shafts right" {
+    // The most a square is off, and all of them on average: `low`, `medium`, `high`.
+    const Case = struct { Hard, [3][2]f64 };
+    var wrong: u32 = 0;
+    for ([_]Case{
+        .{ .leaves, .{ .{ 9, 0.8 }, .{ 6, 0.5 }, .{ 4, 0.35 } } },
+        .{ .under_a_tree, .{ .{ 18, 0.9 }, .{ 7, 0.5 }, .{ 6, 0.35 } } },
+        .{ .wide_window, .{ .{ 26, 1.8 }, .{ 18, 1.4 }, .{ 13, 1 } } },
+        .{ .in_a_shaft, .{ .{ 6, 0.7 }, .{ 5, 0.5 }, .{ 2.4, 0.3 } } },
+    }) |case| {
+        const hard, const limits = case;
+        var place = try hard.place();
+        defer place.deinit();
+        for (qualities, limits) |quality, most| {
+            place.quality = quality;
+            const right = try place.picture(many);
+            defer allocator.free(right);
+            const picture = try place.picture(0);
+            defer allocator.free(picture);
+            const apart = Apart.of(picture, right);
+            apart.print(@tagName(hard), quality);
+            if (!(apart.worst < most[0] and apart.mean < most[1])) wrong += 1;
+        }
+    }
+    try std.testing.expectEqual(0, wrong);
+}
+
+test "a kept map that goes round shows no seam" {
+    // A field in full sun, and a camera that looks along the sun's way.
+    var place = try Place.init(.{ 0, 1.7, 0 }, .{ 0, 1.2, -10 }, 4);
+    defer place.deinit();
+    try place.shine(0, 35);
+    _ = try place.box(.{ 0, -0.3, 0 }, .{ 400, 0.5, 400 });
+    place.quality = .low;
+    for (0..4) |_| try place.frame();
+    // The map goes round where its edge was at first. Walk there: then a whole column of cells
+    // stands in the seam.
+    const maps = &place.renderer.shadow_maps;
+    const across = maps.suns[0].?.anchor.view_proj;
+    const slope = math.vec3(across[0][0], across[1][0], across[2][0]);
+    const at = @reduce(.Add, slope * place.view.pos) + across[3][0];
+    const steps = 32;
+    const step = slope * @as(math.Vec, @splat((1 - at) / @reduce(.Add, slope * slope) / steps));
+    for (0..steps) |_| {
+        place.view.pos += step;
+        try place.frame();
+    }
+    // Half a cell aside, so that the seam lies in the middle of one.
+    place.look(.{ place.view.pos[0], place.view.pos[1], place.view.pos[2] }, .{ place.view.pos[0] + 0.142, 1.2, place.view.pos[2] - 10 });
+    for (0..30) |_| try place.frame();
+    try std.testing.expect(maps.windows[0].x0 != 0 and std.meta.eql(maps.suns[0].?.anchor.view_proj, across));
+    const apart = try place.off();
+    apart.print("a field in a seam", .low);
+    try std.testing.expect(apart.worst < 1);
 }
 
 test "a shaft wider than a cell keeps its edge" {
@@ -408,4 +540,16 @@ test "the tiles that a drawn part of the map lies in, also where the map goes ro
     try expect(Rect{ .x0 = 0, .y0 = -1, .x1 = 2, .y1 = 1 }, air_blocks.touched(.{ .x0 = 60, .y0 = -1, .x1 = 70, .y1 = 64 }, 64, 16));
     // Round the whole map: every tile once.
     try expect(Rect{ .x0 = 0, .y0 = 3, .x1 = 16, .y1 = 4 }, air_blocks.touched(.{ .x0 = -10, .y0 = 200, .x1 = 1030, .y1 = 210 }, 64, 16));
+}
+
+/// The place of `index` among numbers that fill 0 to 1 evenly, however many.
+fn scattered(index: usize, base: usize) f32 {
+    var out: f32 = 0;
+    var share: f32 = 1;
+    var rest = index + 1;
+    while (rest > 0) : (rest /= base) {
+        share /= @floatFromInt(base);
+        out += share * @as(f32, @floatFromInt(rest % base));
+    }
+    return out;
 }

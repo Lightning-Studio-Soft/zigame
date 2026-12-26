@@ -23,16 +23,20 @@ struct Part {
 
 const TILE: u32 = 16u;
 
-// A block: .x how deep its front begins, .y how deep what is behind that begins, .z the front's share.
-var<workgroup> made: array<vec3<f32>, 256>;
+/// What a block may lose before it says so, as a part of the map's depth.
+const MOST_LOST: f32 = 0.01;
 
-/// One word of it: the two depths with 13 bits each, the share with 6.
-fn packed(block: vec3<f32>) -> u32 {
-    let depths = vec2<u32>(saturate(block.xy) * 8191.0);
-    return (depths.x << 19u) | (depths.y << 6u) | u32(saturate(block.z) * 63.0 + 0.5);
+// A block: .x how deep its front begins, .y how deep what is behind that begins, .z the front's share,
+// .w 1 when that is too little to say (`block_of`).
+var<workgroup> made: array<vec4<f32>, 256>;
+
+/// One word of it: the front with 12 bits, .w with one, what is behind with 13, the share with 6.
+fn packed(block: vec4<f32>) -> u32 {
+    let depths = vec2<u32>(saturate(block.xy) * vec2<f32>(4095.0, 8191.0));
+    return (depths.x << 20u) | (u32(block.w) << 19u) | (depths.y << 6u) | u32(saturate(block.z) * 63.0 + 0.5);
 }
 
-fn write_block(at: vec2<u32>, size: u32, block: vec3<f32>) {
+fn write_block(at: vec2<u32>, size: u32, block: vec4<f32>) {
     let to = vec2<i32>(sheet_corner(part.layer, size, part.across) + at);
     let value = vec4<u32>(packed(block), 0u, 0u, 0u);
     textureStore(blocks_out, to, value);
@@ -49,15 +53,90 @@ fn write_block(at: vec2<u32>, size: u32, block: vec3<f32>) {
     }
 }
 
+// What a block is made of: depths, and how much of it lies at each.
+var<private> depths: array<vec4<f32>, 8>;
+var<private> shares: array<vec4<f32>, 8>;
+
+fn least(four: vec4<f32>) -> f32 {
+    return min(min(four.x, four.y), min(four.z, four.w));
+}
+
+fn most(four: vec4<f32>) -> f32 {
+    return max(max(four.x, four.y), max(four.z, four.w));
+}
+
+/// The block of the first `rows` of them. It can only say two depths, and there may be more to say:
+/// leaves, the boards behind them, the ground behind those. So it is cut at the middle of its range and
+/// each half at its own, and of those four depths the block keeps the two that leave the light behind
+/// each the most as it is. Where that still loses some, it says so, and the cells ask the map.
+fn block_of(rows: u32) -> vec4<f32> {
+    let none = vec4<f32>(0.0);
+    let one = vec4<f32>(1.0);
+    var near = 1.0;
+    var far = 0.0;
+    for (var i = 0u; i < rows; i = i + 1u) {
+        let some = shares[i] > none;
+        near = min(near, least(select(one, depths[i], some)));
+        far = max(far, most(select(none, depths[i], some)));
+    }
+    if (near >= far) {
+        return vec4<f32>(near, near, 1.0, 0.0);
+    }
+    let middle = vec4<f32>((near + far) * 0.5);
+    var front_end = near;
+    var behind = far;
+    for (var i = 0u; i < rows; i = i + 1u) {
+        let some = shares[i] > none;
+        let back = depths[i] > middle;
+        front_end = max(front_end, most(select(none, depths[i], some & !back)));
+        behind = min(behind, least(select(one, depths[i], some & back)));
+    }
+    let first_cut = vec4<f32>((near + front_end) * 0.5);
+    let last_cut = vec4<f32>((behind + far) * 0.5);
+    // Where each of the four begins, and the light that is left behind the first three.
+    var begins_at = vec4<f32>(near, behind, behind, far);
+    var left = vec3<f32>(0.0);
+    for (var i = 0u; i < rows; i = i + 1u) {
+        let some = shares[i] > none;
+        let second = depths[i] > first_cut;
+        let fourth = depths[i] > last_cut;
+        begins_at.y = min(begins_at.y, least(select(one, depths[i], some & second)));
+        begins_at.w = min(begins_at.w, least(select(one, depths[i], some & fourth)));
+        left = left + vec3<f32>(
+            dot(select(none, shares[i], second), one),
+            dot(select(none, shares[i], depths[i] > middle), one),
+            dot(select(none, shares[i], fourth), one),
+        );
+    }
+    // What is lost by leaving one out, held against the light that should be there; light where there
+    // should be none counts twice.
+    let deep = begins_at.yzw - begins_at.xyz;
+    let too_dark = deep * left / (left + 0.02);
+    let too_light = 2.0 * deep * (1.0 - left) / (left + 0.02);
+    let both = deep.y * (left.y - left.z) / (left.y + 0.02);
+    var lost = too_dark.y + too_dark.z;
+    var block = vec3<f32>(begins_at.xy, left.x);
+    if (too_light.x + too_dark.z < lost) {
+        lost = too_light.x + too_dark.z;
+        block = vec3<f32>(begins_at.yz, left.y);
+    }
+    if (too_light.x + both < lost) {
+        lost = too_light.x + both;
+        block = vec3<f32>(begins_at.yw, left.z);
+    }
+    if (too_light.x + too_light.y < lost) {
+        lost = too_light.x + too_light.y;
+        block = vec3<f32>(begins_at.zw, left.z);
+    }
+    return vec4<f32>(block.xy, 1.0 - block.z, select(0.0, 1.0, lost > MOST_LOST));
+}
+
 /// A block of the finest size: all texels of one of 2x2 or 4x4. Of a wider one as many squares of
 /// 2x2 as lie along it, each in a pair of rows and one of columns of its own: a board that lies
 /// along the map is never missed, however thin.
-fn from_map(at: vec2<u32>) -> vec3<f32> {
+fn from_map(at: vec2<u32>) -> vec4<f32> {
     let texel = 1.0 / f32(part.side);
-    var four: array<vec4<f32>, 8>;
     let squares = select(max(part.block / 2u, 4u), 1u, part.block == 2u);
-    var near = 1.0;
-    var far = 0.0;
     for (var i = 0u; i < squares; i = i + 1u) {
         var pair = vec2<u32>(i & 1u, i >> 1u);
         if (part.block > 4u) {
@@ -66,39 +145,20 @@ fn from_map(at: vec2<u32>) -> vec3<f32> {
         // The corner between the four texels of a pair of rows and one of columns.
         let corner = (vec2<f32>(at * part.block + pair * 2u) + 1.0) * texel;
         let read = textureGather(sun_map, around, corner, part.layer);
-        four[i] = read;
-        near = min(near, min(min(read.x, read.y), min(read.z, read.w)));
-        far = max(far, max(max(read.x, read.y), max(read.z, read.w)));
+        depths[i] = read;
+        shares[i] = vec4<f32>(0.25 / f32(squares));
     }
-    let middle = (near + far) * 0.5;
-    var behind = 1.0;
-    var count = 0.0;
-    for (var i = 0u; i < squares; i = i + 1u) {
-        let back = four[i] > vec4<f32>(middle);
-        count = count + dot(select(vec4<f32>(0.0), vec4<f32>(1.0), back), vec4<f32>(1.0));
-        let only = select(vec4<f32>(1.0), four[i], back);
-        behind = min(behind, min(min(only.x, only.y), min(only.z, only.w)));
-    }
-    return vec3<f32>(near, select(near, behind, count > 0.0), 1.0 - count / f32(squares * 4u));
+    return block_of(squares);
 }
 
-/// Four blocks as one: what of them lies in the nearer half of all their depths is its front.
-fn joined(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
-    let fronts = vec4<f32>(a.x, b.x, c.x, d.x);
-    let backs = vec4<f32>(a.y, b.y, c.y, d.y);
-    let shares = vec4<f32>(a.z, b.z, c.z, d.z);
-    let near = min(min(fronts.x, fronts.y), min(fronts.z, fronts.w));
-    let last = max(max(backs.x, backs.y), max(backs.z, backs.w));
-    let middle = (near + last) * 0.5;
-    let front_back = fronts > vec4<f32>(middle);
-    let back_back = backs > vec4<f32>(middle);
-    let share = dot(select(shares, vec4<f32>(0.0), front_back) + select(1.0 - shares, vec4<f32>(0.0), back_back), vec4<f32>(0.25));
-    let some = shares < vec4<f32>(1.0);
-    let a_front = select(vec4<f32>(1.0), fronts, front_back);
-    let a_back = select(vec4<f32>(1.0), backs, back_back & some);
-    let all = min(a_front, a_back);
-    let behind = min(min(all.x, all.y), min(all.z, all.w));
-    return vec3<f32>(near, select(near, behind, share < 1.0), share);
+/// Four blocks as one.
+fn joined(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
+    let fronts = vec4<f32>(a.z, b.z, c.z, d.z);
+    depths[0] = vec4<f32>(a.x, b.x, c.x, d.x);
+    depths[1] = vec4<f32>(a.y, b.y, c.y, d.y);
+    shares[0] = fronts * 0.25;
+    shares[1] = (1.0 - fronts) * 0.25;
+    return block_of(2u);
 }
 
 /// 16x16 blocks of the finest size, and what of the wider ones is made from them alone.
