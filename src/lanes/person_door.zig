@@ -27,6 +27,7 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const tools = @import("../mcp/tools.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
@@ -297,30 +298,38 @@ fn call(arena: Allocator, session: *Session, request: Request, reply: *Reply) vo
 
 fn history(arena: Allocator, session: *Session, redo: bool, reply: *Reply) void {
     var caption_buffer: [160]u8 = undefined;
+    var aside: checkpoint_ops.Aside = .{};
     const caption = if (redo) blk: {
         const result = session.redoLastUndo(arena) catch |err| {
             reply.ok = false;
             reply.text = switch (err) {
                 error.NotAnUndo => "Nothing to redo",
                 error.WorkingTreeDirty => "Save or undo your edits first, then redo",
+                error.FileInTheWay => checkpoint_ops.in_the_way_of_redo,
                 else => "Redo failed",
             };
             return;
         };
+        aside = result.aside;
         break :blk std.fmt.bufPrint(&caption_buffer, "Redid {s}", .{result.caption()}) catch "Redid";
     } else blk: {
         const result = session.undoLastCheckpoint(arena) catch |err| {
             reply.ok = false;
             reply.text = switch (err) {
                 error.NotAnAgentCheckpoint => "Nothing to undo",
+                error.FileInTheWay => checkpoint_ops.in_the_way_of_undo,
                 else => "Undo failed",
             };
             return;
         };
+        aside = result.aside;
         break :blk std.fmt.bufPrint(&caption_buffer, "Undid {s}", .{result.caption()}) catch "Undid";
     };
     edit_trail_ops.recordPerson(session, .{ .caption = caption, .kind = .history });
-    reply.text = arena.dupe(u8, caption) catch "";
+    reply.text = (if (aside.id.len == 0)
+        arena.dupe(u8, caption)
+    else
+        std.fmt.allocPrint(arena, "{s}. Kept aside as {s}: {s}", .{ caption, aside.id, aside.note })) catch "";
 }
 
 fn writeReply(out: *Writer, reply: Reply) !void {

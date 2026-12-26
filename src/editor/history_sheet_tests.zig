@@ -934,6 +934,220 @@ fn frameText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// The frame as a picture for `.zig-cache/ui-review/`.
+fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
+    const pixels = try harness.readback(allocator);
+    defer allocator.free(pixels);
+    var path: [96]u8 = undefined;
+    try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}-{d}.png", .{ name, harness.scale }));
+}
+
+test "a rollback over a file that no checkpoint holds names it on the card and in the chat, and says where it is" {
+    if (!hasGit()) return error.SkipZigTest;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(560 * scale), @intFromFloat(760 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        harness.drawn = true;
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        fixture.cover = false;
+        const project = &fixture.session.project;
+        try project.writeFile("shopping.txt", "of the history\n");
+        Session.freeCheckpointResult(allocator, try fixture.session.ops().checkpoint(allocator, .{ .summary = "write down the shopping", .kind = .agent_turn }));
+        const place = try project.resolve(allocator, "shopping.txt");
+        defer allocator.free(place);
+        try std.Io.Dir.cwd().deleteFile(std.testing.io, place);
+        Session.freeCheckpointResult(allocator, try fixture.session.ops().checkpoint(allocator, .{ .summary = "it is done", .kind = .agent_turn }));
+        try project.writeFile("shopping.txt", "for this person alone\n");
+
+        try clickTag(&harness, &fixture, ChatPane.history_filter_tag);
+        try harness.open();
+        try harness.typeText("write down");
+        fixture.draw();
+        try harness.close();
+        try clickText(&harness, &fixture, "Roll back");
+        {
+            const card = try frameText(&harness, &fixture);
+            defer allocator.free(card);
+            errdefer std.debug.print("@{d}, the card:\n{s}\n", .{ scale, card });
+            try expect(std.mem.indexOf(u8, card, "Yours, in no checkpoint: kept aside, 22 B (1)\nshopping.txt") != null);
+            try writeReview(&harness, "history-written-over-card");
+        }
+        try clickText(&harness, &fixture, "Roll back");
+        const said = for (fixture.pane.convo.entries.items) |entry| switch (entry) {
+            .system => |system| if (std.mem.startsWith(u8, system.text, "Rolled back to")) break system.text,
+            else => {},
+        } else return error.NoRollbackNote;
+        errdefer std.debug.print("@{d}: \"{s}\"\n", .{ scale, said });
+        try expect(std.mem.indexOf(u8, said, " · shopping.txt was in no checkpoint, and the history has another one there · files kept aside: open /history") != null);
+        try harness.settle(&fixture, 4);
+        try writeReview(&harness, "history-written-over-note");
+        // The list there has the set.
+        fixture.pane.sheet = .{ .tab = .checkpoints };
+        try harness.settle(&fixture, 4);
+        try expectEqual(@as(usize, 1), fixture.pane.aside.len);
+        try expectEqualStrings("1 file that was in no checkpoint", fixture.pane.aside[0].summary);
+        try writeReview(&harness, "history-written-over-list");
+    }
+}
+
+/// A wide chat, and the one of a window of 1600 at 175 %.
+const chat_widths = [_]f32{ 560, 348 };
+
+/// Whether a visible label has `words` in it and room for all it says.
+fn isWhole(harness: *harness_mod.Harness, fixture: *Fixture, words: []const u8) !bool {
+    var lint = try harness.lintUi(fixture, allocator);
+    defer lint.findings.deinit();
+    defer lint.dump.deinit();
+    for (lint.dump.frame.widgets) |*widget| {
+        if (widget.visible and std.mem.indexOf(u8, widget.text, words) != null) return @import("ui_lint.zig").labelCut(widget) < 0.5;
+    }
+    return false;
+}
+
+test "the kept sets say what they take, one and together, and one is deleted after its card has asked" {
+    if (!hasGit()) return error.SkipZigTest;
+    // In the narrow one a row read "1 file that was i…" beside its Delete, and not which file.
+    for (chat_widths) |width| for ([_]f32{ 1, 1.75 }) |scale| {
+        errdefer std.debug.print("in a chat {d} wide at {d}\n", .{ width, scale });
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(760 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        harness.drawn = true;
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        fixture.cover = false;
+        const project = &fixture.session.project;
+        try project.writeFile(".zigame/aside/9b88417/files/cache/world.bin", "a great deal\n");
+        try project.writeFile(".zigame/aside/9b88417/manifest.json",
+            \\{"zigame_aside":1,"id":"9b88417","reason":"written over","target":"a","from":"b","created":1784390401,"files":[{"path":"cache/world.bin","size":1503238553}]}
+        );
+        try project.writeFile(".zigame/aside/ffa9c72/files/scripts/spin.lua", "-- mine\n");
+        try project.writeFile(".zigame/aside/ffa9c72/manifest.json",
+            \\{"zigame_aside":1,"id":"ffa9c72","reason":"discarded","target":"a","from":"b","created":1784390400,"files":[{"path":"scripts/spin.lua","size":1048576}]}
+        );
+        fixture.pane.sheet = .{ .tab = .checkpoints };
+        try harness.settle(&fixture, 4);
+        try expectEqual(@as(usize, 2), fixture.pane.aside.len);
+        try expect(try shows(&harness, &fixture, "2 sets kept aside: 1.4 GB. They stay until you restore or delete them."));
+        for ([_][]const u8{ "1.4 GB · ", " · 9b88417", "cache/world.bin", "1.0 MB · ", " · ffa9c72", "scripts/spin.lua" }) |words| {
+            errdefer std.debug.print("cut: {s}\n", .{words});
+            try expect(try isWhole(&harness, &fixture, words));
+        }
+        try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "two kept-aside rows"));
+        try writeReview(&harness, if (width < 500) "history-aside-sizes-narrow" else "history-aside-sizes");
+
+        // The last row is the older set. Nothing goes before the card is answered.
+        try clickText(&harness, &fixture, "Delete");
+        {
+            const card = try frameText(&harness, &fixture);
+            defer allocator.free(card);
+            errdefer std.debug.print("@{d}, the card:\n{s}\n", .{ scale, card });
+            for ([_][]const u8{ "Delete 1.0 MB kept aside as ffa9c72", "this can't be undone", "scripts/spin.lua" }) |words| try expect(std.mem.indexOf(u8, card, words) != null);
+        }
+        try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "the card before a set is deleted"));
+        try writeReview(&harness, if (width < 500) "history-aside-delete-narrow" else "history-aside-delete");
+        try expect(project.exists(".zigame/aside/ffa9c72/files/scripts/spin.lua"));
+        try clickText(&harness, &fixture, "Delete");
+        try expectEqualStrings("Deleted 1 file, 1.0 MB, kept aside as ffa9c72", lastSystem(&fixture));
+        try expect(!project.exists(".zigame/aside/ffa9c72"));
+        try expect(project.exists(".zigame/aside/9b88417/files/cache/world.bin"));
+        fixture.pane.sheet = .{ .tab = .checkpoints };
+        try harness.settle(&fixture, 4);
+        try expectEqual(@as(usize, 1), fixture.pane.aside.len);
+        try expect(!try shows(&harness, &fixture, "sets kept aside"));
+    };
+}
+
+test "the card says how much a Discard would keep aside, before it is chosen" {
+    if (!hasGit()) return error.SkipZigTest;
+    for (chat_widths) |width| for ([_]f32{ 1, 1.75 }) |scale| {
+        errdefer std.debug.print("in a chat {d} wide at {d}\n", .{ width, scale });
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(760 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        harness.drawn = true;
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        fixture.cover = false;
+        const project = &fixture.session.project;
+        try project.writeFile("scripts/spin.lua", "-- 1\n");
+        Session.freeCheckpointResult(allocator, try fixture.session.ops().checkpoint(allocator, .{ .summary = "write down a script", .kind = .agent_turn }));
+        try project.writeFile("scripts/spin.lua", "-- 2\n");
+        Session.freeCheckpointResult(allocator, try fixture.session.ops().checkpoint(allocator, .{ .summary = "a better one", .kind = .agent_turn }));
+        const by_hand: [1400]u8 = @splat('-');
+        try project.writeFile("scripts/spin.lua", &by_hand);
+        try clickTag(&harness, &fixture, ChatPane.history_filter_tag);
+        try harness.open();
+        try harness.typeText("write down");
+        fixture.draw();
+        try harness.close();
+        try clickText(&harness, &fixture, "Roll back");
+        const card = try frameText(&harness, &fixture);
+        defer allocator.free(card);
+        errdefer std.debug.print("@{d}, the card:\n{s}\n", .{ scale, card });
+        try expect(std.mem.indexOf(u8, card, "Unsaved edits, 1.4 kB (1)\nscripts/spin.lua") != null);
+        try expect(std.mem.indexOf(u8, card, "Discarded files are moved into .zigame/aside/, where they stay; /history can restore or delete them.") != null);
+        try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "the card with unsaved edits"));
+        try writeReview(&harness, if (width < 500) "history-discard-card-narrow" else "history-discard-card");
+    };
+}
+
+test "the card says that Save first takes a new file into the checkpoint, and does not keep it aside" {
+    if (!hasGit()) return error.SkipZigTest;
+    for (chat_widths) |width| for ([_]f32{ 1, 1.75 }) |scale| {
+        errdefer std.debug.print("in a chat {d} wide at {d}\n", .{ width, scale });
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(760 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        harness.drawn = true;
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        fixture.cover = false;
+        const project = &fixture.session.project;
+        try project.writeFile("plan.txt", "of the history\n");
+        try project.writeFile("scripts/spin.lua", "-- 1\n");
+        Session.freeCheckpointResult(allocator, try fixture.session.ops().checkpoint(allocator, .{ .summary = "write down a plan", .kind = .agent_turn }));
+        const place = try project.resolve(allocator, "plan.txt");
+        defer allocator.free(place);
+        try std.Io.Dir.cwd().deleteFile(std.testing.io, place);
+        try project.writeFile("scripts/spin.lua", "-- 2\n");
+        Session.freeCheckpointResult(allocator, try fixture.session.ops().checkpoint(allocator, .{ .summary = "a better one", .kind = .agent_turn }));
+        try project.writeFile("scripts/spin.lua", "-- by hand\n");
+        try project.writeFile("plan.txt", "a new one by hand\n");
+        try clickTag(&harness, &fixture, ChatPane.history_filter_tag);
+        try harness.open();
+        try harness.typeText("write down");
+        fixture.draw();
+        try harness.close();
+        try clickText(&harness, &fixture, "Roll back");
+        {
+            const card = try frameText(&harness, &fixture);
+            defer allocator.free(card);
+            errdefer std.debug.print("@{d}, the card:\n{s}\n", .{ scale, card });
+            try expect(std.mem.indexOf(u8, card, "Yours, in no checkpoint: kept aside, 18 B (1)\nplan.txt") != null);
+        }
+        try clickText(&harness, &fixture, "Save first");
+        {
+            const card = try frameText(&harness, &fixture);
+            defer allocator.free(card);
+            errdefer std.debug.print("@{d}, the card:\n{s}\n", .{ scale, card });
+            try expect(std.mem.indexOf(u8, card, "Yours, new: saved first with your edits, 18 B (1)\nplan.txt") != null);
+            try expect(std.mem.indexOf(u8, card, "kept aside") == null);
+            try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "the card with Save first"));
+            try writeReview(&harness, if (width < 500) "history-saved-first-card-narrow" else "history-saved-first-card");
+        }
+        try clickText(&harness, &fixture, "Roll back");
+        const sets = try fixture.session.ops().listAside(allocator);
+        defer sets.deinit();
+        try expectEqual(@as(usize, 0), sets.items.len);
+        const now = try project.readFile(allocator, "plan.txt", 100);
+        defer allocator.free(now);
+        try std.testing.expectEqualStrings("of the history\n", now);
+    };
+}
+
 test "a rollback that keeps files aside points at /history's Restore, never at the command line" {
     // The clean-account live gate (48-rolled-back.png): "Rolled back to … —
     // files kept aside; put them back with `zigame aside restore` 9b88417". A

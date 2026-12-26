@@ -2197,6 +2197,7 @@ pub const Session = struct {
         .compare = history_ops.opCompare,
         .listAside = history_ops.opListAside,
         .restoreAside = history_ops.opRestoreAside,
+        .deleteAside = history_ops.opDeleteAside,
         .eval = eval_ops.opEval,
         // The agent's Lua (D24 as amended): `run_lua_ops.zig`.
         .runLua = run_lua_ops.opRun,

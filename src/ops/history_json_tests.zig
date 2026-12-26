@@ -7,6 +7,7 @@ const api = @import("api.zig");
 const history_json = @import("history_json.zig");
 
 const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// Render one writer's output and parse it back. Caller frees nothing: both the
@@ -91,6 +92,7 @@ test "a plan spells out the two choices the card has to collect" {
         .restored = &.{},
         .dirty = &.{"scenes/main.json"},
         .untracked = &.{"notes.txt"},
+        .written_over = &.{"list.txt"},
     };
 
     const value = try rendered(arena, history_json.writePlan, plan);
@@ -99,6 +101,69 @@ test "a plan spells out the two choices the card has to collect" {
     try expect(!value.object.get("empty").?.bool);
     try expectEqualStrings("scripts/spin.lua", value.object.get("deleted").?.array.items[0].string);
     try expectEqualStrings("notes.txt", value.object.get("untracked").?.array.items[0].string);
+    try expectEqualStrings("list.txt", value.object.get("written_over").?.array.items[0].string);
+}
+
+test "an agent reads the first of many files, how many there are and what they take" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const owned = try arena.create(std.heap.ArenaAllocator);
+    owned.* = .init(arena);
+    const many = 40;
+    const names: [many][]const u8 = @splat("cache/one.bin");
+    const plan: api.RollbackPlan = .{
+        .arena = owned,
+        .target = "a",
+        .target_caption = "",
+        .target_kind = .agent_turn,
+        .target_time = 0,
+        .current = "b",
+        .current_caption = "",
+        .modified = &.{},
+        .deleted = &.{},
+        .restored = &.{},
+        .dirty = &.{"scenes/main.json"},
+        .dirty_bytes = 12,
+        .untracked = &.{},
+        .written_over = &names,
+        .written_over_bytes = 3 << 30,
+    };
+    const files: [many]api.AsideFile = @splat(.{ .path = "cache/one.bin", .size = 1 << 30 });
+    const set: api.AsideSet = .{ .id = "ffa9c72", .reason = "written over", .target = "a", .from = "b", .created = 0, .files = &files };
+    const sets: api.AsideList = .{ .arena = owned, .items = &.{ set, set, set, set } };
+
+    const short = try rendered(arena, history_json.writePlanShort, plan);
+    try expectEqual(@as(i64, 12), short.object.get("dirty_bytes").?.integer);
+    try expectEqual(@as(i64, 3 << 30), short.object.get("written_over_bytes").?.integer);
+    try expectEqual(@as(i64, many), short.object.get("written_over_count").?.integer);
+    try expectEqual(@as(usize, 16), short.object.get("written_over").?.array.items.len);
+    try expectEqual(@as(usize, many), (try rendered(arena, history_json.writePlan, plan)).object.get("written_over").?.array.items.len);
+
+    var named: usize = 0;
+    for ((try rendered(arena, history_json.writeAsideListShort, sets)).array.items) |one| {
+        try expectEqual(@as(i64, many), one.object.get("file_count").?.integer);
+        try expectEqual(@as(i64, many << 30), one.object.get("bytes").?.integer);
+        named += one.object.get("files").?.array.items.len;
+    }
+    try expectEqual(@as(usize, 32), named);
+    for ((try rendered(arena, history_json.writeAsideList, sets)).array.items) |one| try expectEqual(@as(usize, many), one.object.get("files").?.array.items.len);
+}
+
+test "a result says which sets hold what no checkpoint does, and an empty list is no set" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var result: api.RestoreResult = .{ .arena = &arena_state, .commit = "", .restored = &.{"notes.txt"}, .overwritten = &.{} };
+    try expectEqual(@as(usize, 0), (try rendered(arena, history_json.writeRestoreResult, result)).object.get("kept").?.array.items.len);
+    result.kept = .{ .over = .{ .id = "ffa9c72", .files = &.{"list.txt"} }, .discarded = .{ .id = "ffa9c72-2", .files = &.{"scripts/spin.lua"} } };
+    const sets = (try rendered(arena, history_json.writeRestoreResult, result)).object.get("kept").?.array.items;
+    try expectEqual(@as(usize, 2), sets.len);
+    for (sets, [_][3][]const u8{ .{ "ffa9c72", "written over", "list.txt" }, .{ "ffa9c72-2", "discarded", "scripts/spin.lua" } }) |set, said| {
+        try expectEqualStrings(said[0], set.object.get("id").?.string);
+        try expectEqualStrings(said[1], set.object.get("reason").?.string);
+        try expectEqualStrings(said[2], set.object.get("files").?.array.items[0].string);
+    }
 }
 
 test "a scene diff's old and new values stay JSON, not strings of JSON" {

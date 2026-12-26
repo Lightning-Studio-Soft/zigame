@@ -10,8 +10,8 @@
 > `src/history/` has **no UI, no ops and no MCP in it**. Every call answers with
 > a structured result a card can render, and every destructive call refuses
 > until a human has chosen. The `ops` layer, the CLI and the editor are thin
-> adapters over it — see "How it is wired" at the end: the seventeen `ops`
-> functions, the six CLI commands and the ten MCP tools all landed.
+> adapters over it — see "How it is wired" at the end: the eighteen `ops`
+> functions, the six CLI commands and the eleven MCP tools all landed.
 
 ## The model
 
@@ -23,12 +23,13 @@
 | Redo | a `git revert` of that revert (`Reapply "…"`) | `ops.Session.redoLastUndo` |
 | Version | an annotated tag `v/<slug>` | `History.saveVersion` |
 | Fork | a branch `fork/<slug>` | `History.fork` |
-| Kept-aside files | `.zigame/aside/<id>/` + a manifest | `rollback` / `switchTo` |
+| Kept-aside files | `.zigame/aside/<id>/` + a manifest | `rollback` / `switchTo`, and every write of the history over what no checkpoint holds |
 
 Nothing rewrites history. There is no `reset --hard`, no rebase, no amend and no
 force-push anywhere in this module: a rollback is a commit, a switch moves a
 branch pointer, and files that would be deleted can be copied out first. That is
-what makes "roll back to turn two, then change your mind" safe.
+what makes "roll back to turn two, then change your mind" safe. What no checkpoint
+holds is copied out without a question ("What is in no checkpoint").
 
 ### Subject prefixes
 
@@ -361,7 +362,7 @@ is still on the result for anything that wants it.
 
 `planRollback` and `planSwitch` return the same `Plan`, computed from
 `git diff --name-status HEAD <target>` plus `git status --porcelain`. They touch
-nothing. The card must show all five lists and collect both choices:
+nothing. The card must show all six lists and collect both choices:
 
 | Plan field | The card says | Choice it must collect |
 | --- | --- | --- |
@@ -369,7 +370,13 @@ nothing. The card must show all five lists and collect both choices:
 | `restored` | "1 file comes back" | — |
 | `deleted` | "**2 files will be deleted**", named | **Delete 2 files · Keep them aside · Cancel** |
 | `dirty` | "unsaved edits to 1 file" | **Save first · Discard · Cancel** |
-| `untracked` | "2 new files (kept)" | — (never touched) |
+| `untracked` | "2 new files (kept)" | — (they stay as they are) |
+| `written_over` | "Yours, in no checkpoint: kept aside, 1.4 GB", named | — ("What is in no checkpoint") |
+
+What `dirty` and `written_over` take on the disk is on the card too (`dirty_bytes`,
+`written_over_bytes`), and each list says how many files it has, however few it names.
+A new file that no line of `.gitignore` names goes into the checkpoint when **Save first**
+is chosen, and is not kept aside: the card then says so (`saved_first`).
 
 `plan.needsDeletedChoice()` / `needsDirtyChoice()` are the predicates. Without a
 choice, `rollback` and `switchTo` refuse with `error.DeletedChoiceRequired` /
@@ -377,28 +384,111 @@ choice, `rollback` and `switchTo` refuse with `error.DeletedChoiceRequired` /
 themselves, so a tree that changed while the card was open is refused again
 rather than acted on.
 
-- `deleted = .keep_aside` copies each file to `.zigame/aside/<id>/files/<path>`
-  and writes `manifest.json` beside it before removing it. `.zigame/` is
+- `deleted = .keep_aside` writes `manifest.json` and moves each file to
+  `.zigame/aside/<id>/files/<path>` beside it. `.zigame/` is
   git-ignored, so an aside set is never committed.
 - `dirty = .save_first` commits the working tree as `edit: saved before rolling
   back to <id>` first — the work becomes a checkpoint like any other. It changes
   what the rollback then has to do (an untracked file becomes tracked, and may
   now be in `deleted`), so the plan is recomputed and the choices re-checked.
-- `dirty = .discard` throws the tracked changes away. Untracked files survive
-  either way.
+- `dirty = .discard` takes the tracked changes off the disk. They are kept aside, with
+  the reason `discarded`. Untracked files stay either way, or are kept aside where a file
+  of the target goes.
 
 ### Aside sets
 
 ```
 .zigame/aside/ffa9c72/
-├── manifest.json          {"zigame_aside":1,"id","reason","target","from","created","files":[{path,size}]}
+├── manifest.json          {"zigame_aside":1,"id","reason","target","from","created","created_ns","files":[{path,size}]}
+├── unfinished             only until Git is through: the commit the project is at
 └── files/scripts/spin.lua
 ```
 
 The id is the target's short sha (`ffa9c72`, `ffa9c72-2` if that folder exists);
-for a fork switch it is the tip's. `listAside` reads every set, `restoreAside`
-copies the files back, commits `restore: N file(s) kept aside from <id>` and
-removes the set — the files are in git again, so the copy would only rot.
+for a fork switch it is the tip's. `listAside` reads every set, the latest first, `restoreAside`
+moves the files back, commits `restore: N file(s) kept aside from <id>` and
+removes the set. What was in
+no checkpoint goes back into none (the `reason` is `written over`): `.gitignore` may
+name it, so nothing is committed and `commit` is "".
+
+**A set stays until somebody restores or deletes it**: none goes by itself, or by its age.
+So `/history` says what each one takes and what all of them do, and deletes one after its
+card has asked (`deleteAside`, `zigame aside delete <id>`, `/delete_aside <id>`). An agent
+may ask for it too (`delete_aside`), and then the person is asked like for any other call
+that nothing approves by itself. Nothing brings a deleted set back. What a link leads to is
+not in the set and is not deleted.
+
+### What is in no checkpoint
+
+A rollback, a switch, an Undo, a Redo, a merge and a restored set write files. Where
+one of them goes there may be something that no checkpoint holds: a file made anew under
+an old name, one that `.gitignore` names, a folder of such files where the history has a
+file, or a file where it has a folder. Git writes over most of these, or deletes
+them, without a word. So `history/written_over.zig` looks first, and then:
+
+- **it is moved into a set** with the reason `written over`, before Git writes anything.
+  Moved, not copied: that is as quick for a cache of gigabytes as for a note, and takes no
+  more room. Only where `.zigame/` is on another disk it is a copy. A link is kept as a
+  link. If it can't be moved, the operation does not begin;
+- **it is named**: in the plan (`written_over`), in the result (`kept`, or
+  `UndoResult.aside`), in the answer of the command, in the chat and in the log;
+- **it goes back by itself** once the project is at the checkpoint it was taken from: after
+  a return to the latest, a Redo, a switch back or the Undo of a merge. Never over
+  something that is there by then: the set stays;
+- if Git gives up, it is back where it was at once. So is all else when a hook refuses the
+  commit of a rollback: the last checkpoint's files are there again.
+
+A repository inside the project (a folder with a `.git` of its own) stays where it is: Git
+leaves that folder alone too.
+
+A set is a folder of plain files, and a stranger's project can come with one. So nothing of a
+set goes into the project's `.git`, and nothing goes out of or into the project by a link:
+such a set stays where it is, and Restore refuses it.
+
+What an old history holds of `.zigame/`, such as an older chat, is treated like any other
+file. A history with a *file* called `.zigame` is refused: Git would delete the folder for it.
+
+`.zigame/aside/.gitignore` keeps the sets out of a commit by hand, whatever the project's own
+`.gitignore` says. Where `.zigame/` itself is a link, no set is made and the operation does not
+begin.
+
+**When zigame or the computer stops between the move and Git's write**, the files are in the set
+alone. So a set is `unfinished` until Git is through, and the editor and every command that opens
+the project put such a set back first, where HEAD is still the same commit (`history/cut_off.zig`).
+Never over something that is there: that one stays kept aside. Where HEAD is another commit Git was
+through, so the sets stay and the line names them. One line says it, in the chat and on
+stderr. A window that is moving files holds `.zigame/aside/.lock` meanwhile, and nobody puts back,
+restores or deletes what it moves. The mark and the list are flushed to the disk before the first
+file leaves, and so is a copy before the file it was made from goes: they are there after a power
+cut too. A Git that such a zigame had started goes on by itself: it is waited for, ten seconds at
+most, and while its `index.lock` is there nothing goes back and the line says so. On a disk without
+file locks nothing goes back by itself. `project.json` is copied, so that a project is never without
+one. What Git itself had written by then stays as it is.
+
+An Undo and a Redo ask nothing first. So where Git itself stops, at a new file that
+`.gitignore` does not name, they stop too (`error.FileInTheWay`): nothing changes, the log
+names the file, and whoever pressed it reads what to do. Move it away, and both go on. Before
+an Undo a checkpoint does as well; after one there is nothing to redo.
+
+What Discard throws away is kept the same way, with the reason `discarded`, and comes back
+only when somebody asks for the set. A file that Git leaves as it was is in no set.
+
+**A package's update or removal** takes its whole folder away. What somebody has in there
+and in no checkpoint is moved into a set first, with the reason `written over`, and the
+answer names it. An Undo of the update brings the new files back; a changed file of the
+package stays in the set, for Undo has written that one. A repository that somebody made in
+that folder, and a link there, are kept like a new file, also when the package itself is as it
+was fetched: its hash leaves both out. A repository that comes back has its empty `refs/` and
+`objects/` again, without which Git does not know it.
+
+A change that Git was told not to look at (`git update-index --assume-unchanged`, or
+`--skip-worktree`) is in none of its lists, and a rollback, Discard, a merge and a restored set
+write over it. It is looked for (`written_over.unseen`) and kept the same way. It stays in its
+set until somebody restores that, for the history has the file too.
+
+A `.env` is not among them: no write of the history touches one that no checkpoint holds
+(`left_out.onlyHere`; `EnvInTheWay` below), nor the key that signs updates. What another
+program writes into the same file while Git is at work is not seen.
 
 ### Versions and forks
 
@@ -524,7 +614,8 @@ then.
 
 **Unsaved work.** Before writing, the open scene is saved. If the main copy has unsaved changes to a file the merge
 writes, they are first committed as their own checkpoint, `edit: saved before merging <lane>` (as `switchTo`'s save
-first does), so undoing the merge keeps them. Only the lane's checkpoints are merged: files in the lane's folder
+first does), so undoing the merge keeps them. A file that `.gitignore` names goes into no
+checkpoint: where the lane has one there, it is kept aside, and a note says so ("What is in no checkpoint"). Only the lane's checkpoints are merged: files in the lane's folder
 that are not in one are counted (`lane_unsaved`) and left. A merge waits while the game plays (a plan does not);
 after it every merged file is in the open session, once, before the call is answered (below), and the history list
 refreshes.
@@ -635,7 +726,8 @@ const result = try subject.rollback(allocator, id, .{
 });
 defer result.deinit();
 // result.commit (empty when nothing moved), .target, .files_changed,
-// .deleted, .restored, .aside (the set id), .saved_commit
+// .deleted, .restored, .aside (the set id), .saved_commit,
+// .kept (.over and .discarded: the .id and the .files of what no checkpoint holds)
 ```
 
 `try subject.returnToLatest(allocator, choices)` is the same result: it rolls
@@ -685,10 +777,11 @@ one with the built-ins. `.scene_prefix` defaults to `"scenes/"`.
 ### Aside
 
 ```zig
-const sets = try subject.listAside(allocator);        // .id .reason .target .from .created .files
-defer sets.deinit();
+const sets = try subject.listAside(allocator);        // .id .reason .target .from .created .files .bytes()
+defer sets.deinit();                                   // .bytes() of them all
 const restored = try subject.restoreAside(allocator, sets.items[0].id);
-defer restored.deinit();                               // .commit .restored .overwritten
+defer restored.deinit();                               // .commit ("" for what was in no checkpoint) .restored .overwritten .kept
+const gone = try subject.deleteAside(allocator, sets.items[1].id); // .files .bytes; nothing brings it back
 ```
 
 ### Errors
@@ -746,9 +839,10 @@ actions and are not MCP tools** — like Undo, they are the person's answer to
 what the agent did, and an agent that can roll itself back can erase the
 evidence. `fork`, `save_version` and `compare` **are** tools ("try it on a
 branch"); `history`, `list_versions`, `list_forks`, the two `plan` calls and
-`list_aside` are read-only and safe. `start_history` is one that asks: whether
-their folder becomes a repository is the person's to say, so it isn't among the
-tools that run without a card (`agent/allowlist_tests.zig`). `restore_aside`, `make_main_line`,
+`list_aside` are read-only and safe. `start_history` and `delete_aside` are the two that ask:
+whether their folder becomes a repository, and whether what was kept for them goes, is the
+person's to say, so they aren't among the tools that run without a card
+(`agent/allowlist_tests.zig`). `restore_aside`, `make_main_line`,
 `keep_both` and `delete_version` are human actions too.
 `api.forbidden_tool_names` lists every one that must stay out, and a test in
 `src/ops/api.zig` fails the build if any of them appears in `api.tools`.
@@ -775,6 +869,7 @@ tools that run without a card (`agent/allowlist_tests.zig`). `restore_aside`, `m
 | `compare(allocator, .{ a, b })` | `compare` | `zigame fork [dir] compare <a> <b>` |
 | `listAside(allocator)` | `list_aside` | `zigame aside [dir] list` |
 | `restoreAside(allocator, id)` | — **human** | `zigame aside [dir] restore <id>` |
+| `deleteAside(allocator, id)` | `delete_aside`, asks | `zigame aside [dir] delete <id>` |
 
 Plus the resource **`zigame://history`**: the checkpoint list as JSON, so a
 client can pull "what has happened to this project" in without a tool call.
@@ -789,7 +884,7 @@ named-versions command.
 
 `src/ops/api.zig` re-exports `Checkpoint`, `HistoryLog`, `RollbackPlan`,
 `RollbackResult`, `VersionList`, `ForkList`, `SwitchResult`,
-`MakeMainLineResult`, `KeepBothResult`, `AsideList`, `RestoreResult`,
+`MakeMainLineResult`, `KeepBothResult`, `AsideList`, `RestoreResult`, `DeletedAside`,
 `Comparison` and the choice enums rather than re-typing them: two spellings of
 one contract is how they stop agreeing. `History` itself is **not** exported —
 only the ops layer may open one, which is what keeps a UI or a tool from
@@ -957,7 +1052,7 @@ reference). What it adds to this module:
    until it is true; `Confirm.choices()` is the only place the editor spells an
    `api.RollbackChoices`. **`rollback`, `returnToLatest`, `switchTo` and
    `restoreAside` have exactly one call site in the editor, and it is that
-   card's button.** `PlayInProgress` is shown on the card with a Stop button
+   card's button.** So has `deleteAside`. `PlayInProgress` is shown on the card with a Stop button
    rather than logged; a refused call leaves the card up with the reason on it.
    When files were kept aside, the card and the note after it point at the
    editor's own door — "/history lists them, and its Restore puts them back" —

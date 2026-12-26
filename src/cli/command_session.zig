@@ -13,6 +13,8 @@ const trusted_projects = @import("../editor/trusted_projects.zig");
 const trust_open = @import("trust_open.zig");
 const scene_guard = @import("../ops/scene_guard.zig");
 const newer_file = @import("../project/newer_file.zig");
+const project_mod = @import("../project/project.zig");
+const cut_off = @import("../history/cut_off.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -103,6 +105,8 @@ pub fn openSessionWith(init: std.process.Init, dir: []const u8, out: *Writer, op
 }
 
 pub fn openSessionUntrusted(init: std.process.Init, dir: []const u8, out: *Writer, options: Session.OpenOptions) !?*Session {
+    // Said on stderr, as every line of the log: an answer in JSON stays one.
+    if (options.side_files orelse project_mod.sideFilesDefault()) _ = cut_off.mend(init.arena.allocator(), init.io, dir);
     return Session.openWith(init.gpa, init.io, dir, options) catch |err| switch (err) {
         error.NotAProject => {
             try out.print("zigame: not a zigame project: {s} (no {s}); create one with `zigame new <dir>`\n", .{ dir, manifest_mod.file_name });

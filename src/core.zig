@@ -724,6 +724,8 @@ test {
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
     _ = @import("history/left_out.zig");
+    _ = @import("history/written_over.zig");
+    _ = @import("history/cut_off.zig");
     _ = @import("history/beginning.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");

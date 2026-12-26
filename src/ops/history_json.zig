@@ -14,6 +14,7 @@
 //! field the model does not have is `null`, never omitted.
 const std = @import("std");
 const api = @import("api.zig");
+const written_over = @import("../history/written_over.zig");
 
 const Stringify = std.json.Stringify;
 
@@ -113,6 +114,18 @@ pub fn writeCheckpoint(json: *Stringify, checkpoint: api.Checkpoint) Stringify.E
 /// `needs_*_choice` predicates are written out rather than left to be re-derived,
 /// because they are the whole point of the plan.
 pub fn writePlan(json: *Stringify, plan: api.RollbackPlan) Stringify.Error!void {
+    return writePlanNaming(json, plan, std.math.maxInt(usize));
+}
+
+/// So many files of a long list an agent reads by name.
+const most_named = 16;
+
+/// `writePlan` for an agent: a folder that Git leaves alone can hold a hundred thousand files.
+pub fn writePlanShort(json: *Stringify, plan: api.RollbackPlan) Stringify.Error!void {
+    return writePlanNaming(json, plan, most_named);
+}
+
+fn writePlanNaming(json: *Stringify, plan: api.RollbackPlan, most: usize) Stringify.Error!void {
     try json.beginObject();
     try json.objectField("target");
     try json.write(plan.target);
@@ -134,8 +147,21 @@ pub fn writePlan(json: *Stringify, plan: api.RollbackPlan) Stringify.Error!void 
     try json.write(plan.restored);
     try json.objectField("dirty");
     try json.write(plan.dirty);
+    try json.objectField("dirty_bytes");
+    try json.write(plan.dirty_bytes);
     try json.objectField("untracked");
     try json.write(plan.untracked);
+    try json.objectField("written_over");
+    try json.write(plan.written_over[0..@min(plan.written_over.len, most)]);
+    try json.objectField("written_over_count");
+    try json.write(plan.written_over.len);
+    try json.objectField("written_over_bytes");
+    try json.write(plan.written_over_bytes);
+    // Of those, what `save_first` takes into its checkpoint instead.
+    try json.objectField("saved_first");
+    try json.write(plan.saved_first[0..@min(plan.saved_first.len, most)]);
+    try json.objectField("saved_first_count");
+    try json.write(plan.saved_first.len);
     try json.objectField("empty");
     try json.write(plan.isEmpty());
     try json.objectField("needs_deleted_choice");
@@ -166,7 +192,19 @@ pub fn writeRollbackResult(json: *Stringify, result: api.RollbackResult) Stringi
     try json.write(result.aside);
     try json.objectField("saved_commit");
     try json.write(result.saved_commit);
+    try writeKept(json, result.kept);
     try json.endObject();
+}
+
+/// `kept`: the sets of what no checkpoint holds, as `list_aside` has them.
+fn writeKept(json: *Stringify, kept: written_over.Both) Stringify.Error!void {
+    try json.objectField("kept");
+    try json.beginArray();
+    for ([_]?written_over.Kept{ kept.over, kept.discarded }, [_][]const u8{ written_over.reason_over, written_over.reason_discarded }) |one, reason| {
+        const set = one orelse continue;
+        try json.write(.{ .id = set.id, .reason = reason, .files = set.files });
+    }
+    try json.endArray();
 }
 
 /// `switch_to`.
@@ -186,6 +224,7 @@ pub fn writeSwitchResult(json: *Stringify, result: api.SwitchResult) Stringify.E
     try json.write(result.aside);
     try json.objectField("saved_commit");
     try json.write(result.saved_commit);
+    try writeKept(json, result.kept);
     try json.endObject();
 }
 
@@ -372,8 +411,20 @@ fn writeEntityRef(json: *Stringify, entity: api.SceneEntityRef) Stringify.Error!
 
 /// `list_aside`.
 pub fn writeAsideList(json: *Stringify, sets: api.AsideList) Stringify.Error!void {
+    return writeAsideNaming(json, sets, std.math.maxInt(usize));
+}
+
+/// `writeAsideList` for an agent.
+pub fn writeAsideListShort(json: *Stringify, sets: api.AsideList) Stringify.Error!void {
+    return writeAsideNaming(json, sets, most_named);
+}
+
+fn writeAsideNaming(json: *Stringify, sets: api.AsideList, most: usize) Stringify.Error!void {
     try json.beginArray();
+    var left = most *| 2;
     for (sets.items) |set| {
+        const named = set.files[0..@min(set.files.len, most, left)];
+        left -= named.len;
         try json.beginObject();
         try json.objectField("id");
         try json.write(set.id);
@@ -385,9 +436,13 @@ pub fn writeAsideList(json: *Stringify, sets: api.AsideList) Stringify.Error!voi
         try json.write(set.from);
         try json.objectField("created");
         try json.write(set.created);
+        try json.objectField("bytes");
+        try json.write(set.bytes());
+        try json.objectField("file_count");
+        try json.write(set.files.len);
         try json.objectField("files");
         try json.beginArray();
-        for (set.files) |file| {
+        for (named) |file| {
             try json.beginObject();
             try json.objectField("path");
             try json.write(file.path);
@@ -410,6 +465,7 @@ pub fn writeRestoreResult(json: *Stringify, result: api.RestoreResult) Stringify
     try json.write(result.restored);
     try json.objectField("overwritten");
     try json.write(result.overwritten);
+    try writeKept(json, result.kept);
     try json.endObject();
 }
 

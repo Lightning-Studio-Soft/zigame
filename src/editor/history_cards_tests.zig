@@ -240,6 +240,7 @@ fn deletingPlan(arena: *std.heap.ArenaAllocator) api.RollbackPlan {
         .restored = &.{"scenes/intro.json"},
         .dirty = &.{"scenes/main.json"},
         .untracked = &.{"notes.txt"},
+        .written_over = &.{"list.txt"},
     };
 }
 
@@ -259,6 +260,9 @@ test "a rollback that deletes files refuses until both choices are made" {
     try expectEqualStrings("assets/enemy.png", card.deleted[1]);
     try expectEqual(@as(usize, 1), card.restored.len);
     try expectEqual(@as(u32, 1), card.untracked);
+    // So is what is in no checkpoint and stands in the way.
+    try expectEqual(@as(usize, 1), card.written_over.len);
+    try expectEqualStrings("list.txt", card.written_over[0]);
 
     try expect(card.needs_deleted);
     try expect(card.needs_dirty);
@@ -327,7 +331,7 @@ test "restoring a kept-aside set asks nothing and lists what comes back" {
         .created = now - 60,
         .files = &files,
     };
-    const card = try cards.buildAsideConfirm(arena, set);
+    const card = try cards.buildAsideConfirm(arena, set, .restore_aside);
     try expectEqual(cards.Action.restore_aside, card.action);
     try expect(card.ready());
     try expect(!card.needs_deleted);
@@ -336,6 +340,94 @@ test "restoring a kept-aside set asks nothing and lists what comes back" {
     try expectEqualStrings("1 file comes back", card.counts_text);
     try expectEqualStrings("scripts/spin.lua", card.restored[0]);
     try expectEqualStrings("Restore", card.actionLabel());
+}
+
+test "the card before a set is deleted says what it takes, names what goes and that nothing brings it back" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const files: [20]api.AsideFile = @splat(.{ .path = "cache/world.bin", .size = 256 << 20 });
+    const Said = struct { reason: []const u8, words: []const u8 };
+    for ([_]Said{
+        .{ .reason = "written over", .words = "In no checkpoint as they are here: this can't be undone" },
+        .{ .reason = "discarded", .words = "In no checkpoint as they are here: this can't be undone" },
+        .{ .reason = "rollback", .words = "This can't be undone. No checkpoint changes." },
+    }) |said| {
+        const set: api.AsideSet = .{ .id = "ffa9c72", .reason = said.reason, .target = "", .from = "", .created = now, .files = &files };
+        const card = try cards.buildAsideConfirm(arena_state.allocator(), set, .delete_aside);
+        try expectEqual(cards.Action.delete_aside, card.action);
+        try expectEqualStrings("Delete 5.0 GB kept aside as ffa9c72", card.headline);
+        try expectEqualStrings(said.words, card.counts_text);
+        try expectEqualStrings("Delete", card.actionLabel());
+        try expectEqualStrings("cache/world.bin", card.deleted[0]);
+        // The first of them are named, and all are counted.
+        try expectEqual(cards.max_confirm_files, card.deleted.len);
+        try expectEqual(files.len, card.totals.deleted);
+        try expect(card.ready());
+    }
+}
+
+test "a card counts every file of a long list, and says how much would be kept aside" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var plan = deletingPlan(&arena_state);
+    const names: [30][]const u8 = @splat("assets/enemy.png");
+    plan.deleted = &names;
+    plan.written_over = &names;
+    plan.written_over_bytes = 1_503_238_554;
+    plan.dirty_bytes = 1300;
+    const card = try cards.buildConfirm(arena_state.allocator(), plan, .rollback, "");
+    try expectEqual(cards.max_confirm_files, card.deleted.len);
+    try expectEqual(cards.Confirm.Totals{ .modified = 2, .deleted = 30, .restored = 1, .dirty = 1, .written_over = 30 }, card.totals);
+    try expectEqualStrings("1.4 GB", card.written_over_size);
+    try expectEqualStrings("1.3 kB", card.dirty_size);
+    // "Save first" takes some of them into its checkpoint, and the others are kept aside.
+    const three = [_][]const u8{ "a.txt", "b.txt", "c.txt" };
+    plan.written_over = &three;
+    plan.written_over_bytes = 60;
+    plan.saved_first = three[0..2];
+    plan.saved_first_bytes = 40;
+    var choosing = try cards.buildConfirm(arena_state.allocator(), plan, .rollback, "");
+    for ([_]?api.DirtyChoice{ null, .discard, .save_first }) |choice| {
+        choosing.dirty_choice = choice;
+        const aside = choosing.keptAside();
+        const saved = choosing.goIn();
+        const is_saved = choice != null and choice.? == .save_first;
+        try expectEqual(@as(usize, if (is_saved) 1 else 3), aside.count);
+        try expectEqualStrings(if (is_saved) "c.txt" else "a.txt", aside.names[0]);
+        try expectEqualStrings(if (is_saved) "20 B" else "60 B", aside.size);
+        try expectEqual(@as(usize, if (is_saved) 2 else 0), saved.count);
+        if (is_saved) try expectEqualStrings("40 B", saved.size);
+    }
+}
+
+test "a kept-aside set is told by what is in it, not by the word for why" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const files = [_]api.AsideFile{ .{ .path = "list.txt", .size = 4 }, .{ .path = "notes.txt", .size = 5 } };
+    const Said = struct { reason: []const u8, one: []const u8, two: []const u8 };
+    for ([_]Said{
+        .{ .reason = "rollback", .one = "1 file kept from a rollback", .two = "2 files kept from a rollback" },
+        .{ .reason = "written over", .one = "1 file that was in no checkpoint", .two = "2 files that were in no checkpoint" },
+        .{ .reason = "discarded", .one = "1 file with changes you discarded", .two = "2 files with changes you discarded" },
+    }) |said| for ([_][]const u8{ said.one, said.two }, 1..) |words, count| {
+        const set: api.AsideSet = .{ .id = "ffa9c72", .reason = said.reason, .target = "ffa9c728291535c33ac76665a1ef1da7cf659589", .from = "", .created = now, .files = files[0..count] };
+        const rows = try cards.buildAside(arena_state.allocator(), .{ .arena = &arena_state, .items = &.{set} }, now);
+        try expectEqualStrings(words, rows[0].summary);
+        try expectEqualStrings(if (count == 1) "4 B" else "9 B", rows[0].size);
+        // One says it itself; of several the sum is over them.
+        try expectEqualStrings("", try cards.asideTotal(arena_state.allocator(), .{ .arena = &arena_state, .items = &.{set} }));
+        const total = try cards.asideTotal(arena_state.allocator(), .{ .arena = &arena_state, .items = &.{ set, set, set } });
+        try expectEqualStrings(if (count == 1) "3 sets kept aside: 12 B. They stay until you restore or delete them." else "3 sets kept aside: 27 B. They stay until you restore or delete them.", total);
+    };
+}
+
+test "the note after a write of the history names what it kept, and the editor's own door to it" {
+    const door = " · files kept aside: open /history and press Restore on the kept-aside row to put them back";
+    const note = "list.txt was in no checkpoint, and the history has another one there";
+    for ([_]cards.AsideNote{ .{}, .{ .deleted = true }, .{ .note = note }, .{ .deleted = true, .note = note } }, [_][]const u8{ "", door, " · " ++ note ++ door, " · " ++ note ++ door }) |one, said| {
+        var buffer: [256]u8 = undefined;
+        try expectEqualStrings(said, try std.fmt.bufPrint(&buffer, "{f}", .{one}));
+    }
 }
 
 // ─── Versions, forks, compare ───────────────────────────────────────────────

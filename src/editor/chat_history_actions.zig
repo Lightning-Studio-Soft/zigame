@@ -9,6 +9,7 @@ const conversation = @import("conversation.zig");
 const history_cards = @import("history_cards.zig");
 const GitCard = @import("git_card.zig").GitCard;
 const Session = @import("../ops/ops.zig").Session;
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const history_background = @import("../ops/history_background.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
@@ -77,6 +78,7 @@ pub fn rebuildSideLists(self: *ChatPane) void {
     self.forks = &.{};
     self.main_line = "";
     self.aside = &.{};
+    self.aside_total = "";
     if (self.history_missing) return;
     const seconds = @divFloor(std.Io.Timestamp.now(self.session.io, .real).toMilliseconds(), 1000);
     const ops = self.session.ops();
@@ -95,6 +97,7 @@ pub fn rebuildSideLists(self: *ChatPane) void {
     if (ops.listAside(self.allocator)) |listed| {
         defer listed.deinit();
         self.aside = history_cards.buildAside(arena, listed, seconds) catch &.{};
+        self.aside_total = history_cards.asideTotal(arena, listed) catch "";
     } else |err| log.warn("aside sets not listed: {s}", .{@errorName(err)});
 }
 
@@ -172,7 +175,7 @@ pub fn historyProblemText(err: anyerror) []const u8 {
 /// working tree are reached only through the confirmation card.** A click
 /// on a chip or a row PLANS (read-only); the card collects the choices; the
 /// card's own button is the only place `rollback`, `returnToLatest`,
-/// `switchTo` or `restoreAside` is called.
+/// `switchTo` or `restoreAside` is called. So is `deleteAside`.
 pub fn applyHistory(self: *ChatPane, followup: Followup) !void {
     switch (followup) {
         .history_open => |tab| {
@@ -189,7 +192,8 @@ pub fn applyHistory(self: *ChatPane, followup: Followup) !void {
         .history_save_version => |ref| try self.applySaveVersion(ref.slice()),
         .history_delete_version => |ref| try self.applyDeleteVersion(ref.slice()),
         .history_fork => |ref| try self.applyFork(ref.slice()),
-        .history_restore_aside => |ref| try self.planRestoreAside(ref.slice()),
+        .history_restore_aside => |ref| try self.planAside(ref.slice(), .restore_aside),
+        .history_delete_aside => |ref| try self.planAside(ref.slice(), .delete_aside),
         .history_compare => |ref| try self.applyCompare(ref.slice()),
         .history_make_main => |ref| try self.applyMakeMainLine(ref.slice()),
         .history_keep_both => |ref| try self.applyKeepBoth(ref.slice()),
@@ -223,7 +227,7 @@ pub fn planHistory(self: *ChatPane, target: []const u8, action: conversation.His
 /// Put the same confirmation card up for a kept-aside set. The set is
 /// re-read from disk rather than remembered: `restoreAside` removes it on
 /// success, so a stale copy would offer a set that is no longer there.
-pub fn planRestoreAside(self: *ChatPane, id: []const u8) !void {
+pub fn planAside(self: *ChatPane, id: []const u8, action: conversation.HistoryAction) !void {
     const sets = self.session.ops().listAside(self.allocator) catch |err| {
         try self.convo.appendSystemFmt("could not read the kept-aside files: {s}", .{historyProblemText(err)});
         return;
@@ -233,7 +237,7 @@ pub fn planRestoreAside(self: *ChatPane, id: []const u8) !void {
         try self.convo.appendSystemFmt("there is no kept-aside set called {s} any more", .{id});
         return;
     };
-    _ = try self.convo.appendAsideConfirm(set);
+    _ = try self.convo.appendAsideConfirm(set, action);
     self.stick_to_bottom = true;
     self.sheet = null;
 }
@@ -285,7 +289,7 @@ pub fn runHistoryAction(self: *ChatPane, index: usize, card: *conversation.Histo
     const ops = self.session.ops();
     // The card's own strings die with the entry it is replaced by, so the
     // target is copied before anything can move the conversation.
-    var target_buffer: [64]u8 = undefined;
+    var target_buffer: [128]u8 = undefined;
     const length = @min(card.target.len, target_buffer.len);
     @memcpy(target_buffer[0..length], card.target[0..length]);
     const target = target_buffer[0..length];
@@ -297,9 +301,21 @@ pub fn runHistoryAction(self: *ChatPane, index: usize, card: *conversation.Histo
             const result = ops.restoreAside(self.allocator, target) catch |err| return self.reportHistoryFailure(index, err);
             defer result.deinit();
             card.answered = true;
-            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Restored {d} file{s} from {s}", .{
+            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Restored {d} file{s} from {s}{f}", .{
                 result.restored.len,
                 if (result.restored.len == 1) "" else "s",
+                target,
+                history_cards.AsideNote{ .note = try self.convo.ownFmt("{f}", .{result.kept}) },
+            }));
+        },
+        .delete_aside => {
+            const deleted = ops.deleteAside(self.allocator, target) catch |err| return self.reportHistoryFailure(index, err);
+            card.answered = true;
+            var size: [32]u8 = undefined;
+            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Deleted {d} file{s}, {s}, kept aside as {s}", .{
+                deleted.files,
+                if (deleted.files == 1) "" else "s",
+                history_cards.writeSize(&size, deleted.bytes),
                 target,
             }));
         },
@@ -307,11 +323,11 @@ pub fn runHistoryAction(self: *ChatPane, index: usize, card: *conversation.Histo
             const result = ops.switchTo(self.allocator, .{ .fork = target, .choices = choices }) catch |err| return self.reportHistoryFailure(index, err);
             defer result.deinit();
             card.answered = true;
-            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Switched to {s} at {s} \"{s}\"{s}", .{
+            self.convo.replaceWithSystem(index, try self.convo.ownFmt("Switched to {s} at {s} \"{s}\"{f}", .{
                 result.branch,
                 history_cards.clip(result.tip, 7),
                 result.tip_caption,
-                asidePrefix(result.aside),
+                history_cards.AsideNote{ .deleted = result.aside != null, .note = try self.convo.ownFmt("{f}", .{result.kept}) },
             }));
         },
         .rollback, .return_to_latest => {
@@ -321,26 +337,17 @@ pub fn runHistoryAction(self: *ChatPane, index: usize, card: *conversation.Histo
                 ops.rollback(self.allocator, .{ .id = target, .choices = choices })) catch |err| return self.reportHistoryFailure(index, err);
             defer result.deinit();
             card.answered = true;
-            self.convo.replaceWithSystem(index, try self.convo.ownFmt("{s} {s} \"{s}\" — {d} file{s}{s}", .{
+            self.convo.replaceWithSystem(index, try self.convo.ownFmt("{s} {s} \"{s}\" — {d} file{s}{f}", .{
                 if (action == .return_to_latest) "Returned to" else "Rolled back to",
                 history_cards.clip(result.target, 7),
                 result.target_caption,
                 result.files_changed,
                 if (result.files_changed == 1) "" else "s",
-                asidePrefix(result.aside),
+                history_cards.AsideNote{ .deleted = result.aside != null, .note = try self.convo.ownFmt("{f}", .{result.kept}) },
             }));
         },
     }
     self.stick_to_bottom = true;
-}
-
-/// What the note says when files were kept aside, or "" when none were:
-/// **the editor's own door** — /history lists the set with Restore — never
-/// the command line (the clean-account live gate, `48-rolled-back.png`,
-/// sent a non-developer to `zigame aside restore`; that form is in
-/// docs/HISTORY.md for the person who wants it).
-pub fn asidePrefix(aside: ?[]const u8) []const u8 {
-    return if (aside == null) "" else " · files kept aside: open /history and press Restore on the kept-aside row to put them back";
 }
 
 /// A refused history call, said on the card rather than logged: every one
@@ -352,7 +359,12 @@ pub fn reportHistoryFailure(self: *ChatPane, index: usize, err: anyerror) !void 
         card.problem = "";
         return;
     }
-    card.problem = switch (err) {
+    const is_set = card.action == .restore_aside or card.action == .delete_aside;
+    card.problem = if (is_set and err == error.NotFound)
+        "that set of files is not there any more"
+    else if (card.action == .delete_aside and err == error.IoFailed)
+        "not all of it could be deleted: is a file of it open in another program? (see the log drawer)"
+    else switch (err) {
         error.DeletedChoiceRequired => "choose what happens to the deleted files first",
         error.DirtyChoiceRequired => "choose what happens to your unsaved edits first",
         error.AlreadyAtLatest => "you are already at the latest checkpoint",
@@ -407,6 +419,7 @@ pub fn applyRedo(self: *ChatPane) !void {
         const reason: []const u8 = switch (err) {
             error.NotAnUndo => "the last commit is not an undo",
             error.WorkingTreeDirty => "save or undo your edits first, then redo",
+            error.FileInTheWay => checkpoint_ops.in_the_way_of_redo,
             error.GitFailed => "git could not redo it (see the log drawer)",
             else => @errorName(err),
         };
@@ -414,10 +427,11 @@ pub fn applyRedo(self: *ChatPane) !void {
         return;
     };
     defer Session.freeRedoResult(self.allocator, result);
-    try self.convo.appendSystemFmt("Redone — \"{s}\" ({d} file{s}, scene reloaded)", .{
+    try self.convo.appendSystemFmt("Redone — \"{s}\" ({d} file{s}, scene reloaded){f}", .{
         result.subject,
         result.files_changed,
         if (result.files_changed == 1) "" else "s",
+        history_cards.AsideNote{ .note = result.aside.note },
     });
     self.stick_to_bottom = true;
 }
@@ -428,6 +442,7 @@ pub fn applyUndo(self: *ChatPane) !void {
     const result = self.session.undoLastCheckpoint(self.allocator) catch |err| {
         const reason: []const u8 = switch (err) {
             error.NotAnAgentCheckpoint => "the last commit is not a checkpoint",
+            error.FileInTheWay => checkpoint_ops.in_the_way_of_undo,
             error.GitFailed => "git could not revert it (unsaved edits to the same files? see the log drawer)",
             else => @errorName(err),
         };
@@ -437,10 +452,11 @@ pub fn applyUndo(self: *ChatPane) !void {
     defer Session.freeUndoResult(self.allocator, result);
     self.latest_checkpoint = null;
     tip_line.noteUndo(self);
-    try self.convo.appendSystemFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded)", .{
+    try self.convo.appendSystemFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded){f}", .{
         result.subject,
         result.files_changed,
         if (result.files_changed == 1) "" else "s",
+        history_cards.AsideNote{ .note = result.aside.note },
     });
     self.stick_to_bottom = true;
 }

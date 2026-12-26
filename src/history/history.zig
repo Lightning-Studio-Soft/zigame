@@ -24,12 +24,15 @@ const std = @import("std");
 
 const git = @import("git.zig");
 const left_out = @import("left_out.zig");
+const written_over = @import("written_over.zig");
 const slug_mod = @import("slug.zig");
 const scene_diff = @import("scene_diff.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const copy_file = @import("../util/copy_file.zig");
+const whole_file = @import("../util/whole_file.zig");
+const project_mod = @import("../project/project.zig");
+const cut_off = @import("cut_off.zig");
 
 const log = @import("../util/log.zig").scoped(.history);
 
@@ -335,6 +338,9 @@ pub const fork_ref_prefix = "fork/";
 /// `.zigame/`, so they are never committed by the next checkpoint).
 pub const aside_root = ".zigame/aside";
 
+/// As much of a list of files kept aside is read: a folder of half a million is one set.
+const max_manifest_bytes = 64 << 20;
+
 /// One path in a checkpoint's diff.
 pub const FileChange = struct {
     pub const Status = enum { added, modified, deleted, renamed, other };
@@ -484,8 +490,18 @@ pub const Plan = struct {
     restored: []const []const u8,
     /// Tracked files with uncommitted changes that would be lost.
     dirty: []const []const u8,
-    /// Untracked files. Listed for the card to mention; never touched.
+    /// Untracked files that stay as they are. Listed for the card to mention.
     untracked: []const []const u8,
+    /// How much `dirty` is on the disk: what Discard keeps aside.
+    dirty_bytes: u64 = 0,
+    /// Files that no checkpoint holds, where one that comes back goes: each is moved
+    /// aside first (`written_over.zig`).
+    written_over: []const []const u8 = &.{},
+    written_over_bytes: u64 = 0,
+    /// Those of them that "Save first" takes into its checkpoint instead: no line of
+    /// `.gitignore` names them. None when there is nothing to save.
+    saved_first: []const []const u8 = &.{},
+    saved_first_bytes: u64 = 0,
 
     pub fn deinit(self: Plan) void {
         destroyArena(self.arena);
@@ -525,6 +541,8 @@ pub const RollbackResult = struct {
     aside: ?[]const u8,
     /// The `edit: …` commit made for `dirty = .save_first`, when there was one.
     saved_commit: ?[]const u8,
+    /// What was in no checkpoint and is kept aside now.
+    kept: written_over.Both = .{},
 
     pub fn deinit(self: RollbackResult) void {
         destroyArena(self.arena);
@@ -628,6 +646,8 @@ pub const SwitchResult = struct {
     /// The id of the kept-aside set, as on `RollbackResult`.
     aside: ?[]const u8,
     saved_commit: ?[]const u8,
+    /// As on `RollbackResult`.
+    kept: written_over.Both = .{},
 
     pub fn deinit(self: SwitchResult) void {
         destroyArena(self.arena);
@@ -683,7 +703,19 @@ pub const AsideSet = struct {
     from: []const u8,
     created: i64,
     files: []const AsideFile,
+    /// The part of the second behind `created`: which of two came later.
+    created_ns: u32 = 0,
+
+    /// What the set takes on the disk.
+    pub fn bytes(self: AsideSet) u64 {
+        var sum: u64 = 0;
+        for (self.files) |file| sum +|= file.size;
+        return sum;
+    }
 };
+
+/// What `deleteAside` took away.
+pub const DeletedAside = struct { files: u32, bytes: u64 };
 
 /// Free with `deinit`.
 pub const AsideList = struct {
@@ -701,6 +733,13 @@ pub const AsideList = struct {
         }
         return null;
     }
+
+    /// What they all take on the disk.
+    pub fn bytes(self: AsideList) u64 {
+        var sum: u64 = 0;
+        for (self.items) |set| sum +|= set.bytes();
+        return sum;
+    }
 };
 
 /// What `restoreAside` did. Free with `deinit`.
@@ -712,6 +751,8 @@ pub const RestoreResult = struct {
     restored: []const []const u8,
     /// Files that already existed and were overwritten by the restore.
     overwritten: []const []const u8,
+    /// Those of them that were in no checkpoint as they were.
+    kept: written_over.Both = .{},
 
     pub fn deinit(self: RestoreResult) void {
         destroyArena(self.arena);
@@ -764,7 +805,7 @@ pub const CompareOptions = struct {
 };
 
 /// A 40-hex (sha-1) or 64-hex (sha-256) object name, spelled in full.
-fn isFullSha(rev: []const u8) bool {
+pub fn isFullSha(rev: []const u8) bool {
     if (rev.len != 40 and rev.len != 64) return false;
     for (rev) |byte| {
         if (!std.ascii.isHex(byte)) return false;
@@ -909,6 +950,8 @@ pub const History = struct {
     /// Absolute path of the repository's `.git` directory.
     git_dir: []u8,
     runner: git.Runner,
+    /// The sets that this operation makes, until git is through (`cut_off.zig`).
+    unfinished: cut_off.Unfinished = .{},
 
     /// Open the history of the project in `dir` (`Location.find`'s refusals).
     pub fn open(allocator: std.mem.Allocator, io: std.Io, dir: []const u8) Error!History {
@@ -936,6 +979,8 @@ pub const History = struct {
     }
 
     pub fn deinit(self: *History) void {
+        // Not `end`: what nobody settled is unfinished.
+        if (self.unfinished.lock) |file| file.close(self.io);
         self.allocator.free(self.root);
         self.allocator.free(self.git_dir);
         self.* = undefined;
@@ -1063,6 +1108,15 @@ pub const History = struct {
     fn nowSeconds(self: *History) i64 {
         const millis = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
         return @divFloor(millis, 1000);
+    }
+
+    /// `set` as one that is made now.
+    pub fn madeNow(self: *History, set: AsideSet) AsideSet {
+        const now = std.Io.Timestamp.now(self.io, .real).nanoseconds;
+        var made = set;
+        made.created = @intCast(@divFloor(now, std.time.ns_per_s));
+        made.created_ns = @intCast(@mod(now, std.time.ns_per_s));
+        return made;
     }
 
     fn refExists(self: *History, ref: []const u8) Error!bool {
@@ -1213,13 +1267,18 @@ pub const History = struct {
         const scratch = arena.allocator();
         const target = try self.resolveCommit(scratch, id);
         const current = (try self.headSha(scratch)) orelse return error.NotFound;
-        return self.buildPlan(arena, target, current);
+        var plan = try self.buildPlan(arena, target, current);
+        const unseen = try self.unseenBy(scratch, plan.modified, plan.restored, plan.deleted);
+        plan.written_over = try std.mem.concat(scratch, []const u8, &.{ plan.written_over, unseen });
+        plan.written_over_bytes +|= self.bytesOf(scratch, unseen);
+        return plan;
     }
 
     /// The plan between two resolved commits, taking ownership of `arena`.
     fn buildPlan(self: *History, arena: *std.heap.ArenaAllocator, target: []const u8, current: []const u8) Error!Plan {
         const scratch = arena.allocator();
         const parts = try self.planParts(scratch, current, target);
+        const saved_first = if (parts.dirty.len > 0) try written_over.notIgnored(scratch, &self.runner, parts.written_over.files) else &.{};
         const target_subject = try self.subjectOf(scratch, target);
         const current_subject = try self.subjectOf(scratch, current);
         return .{
@@ -1235,7 +1294,22 @@ pub const History = struct {
             .restored = parts.restored,
             .dirty = parts.dirty,
             .untracked = parts.untracked,
+            .dirty_bytes = self.bytesOf(scratch, parts.dirty),
+            .written_over = parts.written_over.files,
+            .written_over_bytes = parts.written_over.bytes,
+            .saved_first = saved_first,
+            .saved_first_bytes = self.bytesOf(scratch, saved_first),
         };
+    }
+
+    fn bytesOf(self: *History, scratch: std.mem.Allocator, paths: []const []const u8) u64 {
+        var bytes: u64 = 0;
+        for (paths) |path| {
+            const absolute = self.projectPath(scratch, path) catch continue;
+            const stat = std.Io.Dir.cwd().statFile(self.io, absolute, .{ .follow_symlinks = false }) catch continue;
+            if (stat.kind == .file) bytes +|= stat.size;
+        }
+        return bytes;
     }
 
     /// The five path lists, without the captions. Shared by `planRollback`,
@@ -1254,6 +1328,8 @@ pub const History = struct {
         /// since the last one (`git rm --cached`), or put in by hand where `to`
         /// holds another: `dirty.discard` would write the history's over it.
         let_go: []const []const u8,
+        /// What is on the disk alone where `restored` goes (`written_over.zig`).
+        written_over: written_over.InTheWay,
     };
 
     fn planParts(self: *History, allocator: std.mem.Allocator, from: []const u8, to: []const u8) Error!PlanParts {
@@ -1266,56 +1342,63 @@ pub const History = struct {
 
         // `--no-renames`: a rename is a delete and an add here. Detected as one,
         // it parsed as "modified" under its NEW name and the old name was never
-        // deleted — a rollback over a rename kept both files.
-        const diff = try self.runner.output(allocator, &.{ "diff", "--name-status", "--no-renames", from, to });
+        // deleted — a rollback over a rename kept both files. `-z`: the names as
+        // they are, where git would put one with a quote in it in quotes.
+        const diff = try self.runner.list(allocator, &.{ "diff", "--name-status", "--no-renames", "-z", from, to });
         defer allocator.free(diff);
-        var diff_lines = std.mem.splitScalar(u8, diff, '\n');
-        while (diff_lines.next()) |raw_line| {
-            const line = git.trim(raw_line);
-            if (line.len == 0) continue;
-            const change = parseNameStatusLine(line) orelse continue;
+        var words = std.mem.tokenizeScalar(u8, diff, 0);
+        while (words.next()) |code| {
+            const path = try allocator.dupe(u8, words.next() orelse break);
             // The diff runs from where we are to where we are going, so `D`
             // reads "gone at the target": these are the files a rollback
             // deletes, and the only reason the confirmation card exists.
-            const path = try allocator.dupe(u8, change.path);
-            switch (change.status) {
-                .deleted => try deleted.append(allocator, path),
-                .added => try restored.append(allocator, path),
+            switch (code[0]) {
+                'D' => try deleted.append(allocator, path),
+                'A' => try restored.append(allocator, path),
                 else => try modified.append(allocator, path),
             }
         }
 
         const only_here = try left_out.onlyHere(allocator, self.runner.io, self.runner.root, restored.items);
-        const status = try self.runner.output(allocator, &.{ "status", "--porcelain" });
+        const status = try self.runner.list(allocator, &.{ "status", "--porcelain", "-z" });
         defer allocator.free(status);
-        var status_lines = std.mem.splitScalar(u8, status, '\n');
-        while (status_lines.next()) |raw_line| {
-            const line = std.mem.trimEnd(u8, raw_line, " \r\n");
-            if (line.len < 4) continue;
-            const path = try allocator.dupe(u8, statusPath(line));
-            if (std.mem.startsWith(u8, line, "??")) {
+        var records = std.mem.splitScalar(u8, status, 0);
+        while (records.next()) |record| {
+            if (record.len < 4) continue;
+            const path = try allocator.dupe(u8, record[3..]);
+            if (std.mem.startsWith(u8, record, "??")) {
                 try untracked.append(allocator, path);
             } else {
                 try dirty.append(allocator, path);
-                // Git puts a name with a space in it in quotes.
-                const file = std.mem.trim(u8, path, "\"");
-                const is_new = line[0] == 'A' or line[0] == 'R';
-                const at_risk = line[0] == 'D' or (is_new and left_out.isOneOf(restored.items, file));
-                if (at_risk and left_out.envIn(file) != null and self.isOnDisk(allocator, file)) try let_go.append(allocator, file);
-                if (line[0] == 'R') {
-                    // Under its old name it is let go of as well, and there may be a new one of that name.
-                    const old = try allocator.dupe(u8, std.mem.trim(u8, renamedFrom(line), "\""));
+                const is_new = record[0] == 'A' or record[0] == 'R';
+                const at_risk = record[0] == 'D' or (is_new and left_out.isOneOf(restored.items, path));
+                if (at_risk and left_out.envIn(path) != null and self.isOnDisk(allocator, path)) try let_go.append(allocator, path);
+                if (std.mem.indexOfScalar(u8, record[0..2], 'R') != null or std.mem.indexOfScalar(u8, record[0..2], 'C') != null) {
+                    // The name before it comes next. Under that it is let go of as well, and there may be a new one.
+                    const old = try allocator.dupe(u8, records.next() orelse break);
                     if (left_out.envIn(old) != null and self.isOnDisk(allocator, old)) try let_go.append(allocator, old);
                 }
             }
         }
 
+        const others = try left_out.others(allocator, only_here, restored.items);
+        const in_the_way = try written_over.inTheWay(allocator, &self.runner, others, &.{to});
+        // They are new too, and not among those that stay as they are. Git says
+        // `notes/` for a folder with nothing but new files in it.
+        var staying: std.ArrayList([]const u8) = .empty;
+        for (untracked.items) |path| {
+            const is_folder = std.mem.endsWith(u8, path, "/");
+            for (in_the_way.files) |file| {
+                if (if (is_folder) std.mem.startsWith(u8, file, path) else std.mem.eql(u8, path, file)) break;
+            } else try staying.append(allocator, path);
+        }
         return .{
             .modified = try modified.toOwnedSlice(allocator),
             .deleted = try deleted.toOwnedSlice(allocator),
-            .restored = try left_out.others(allocator, only_here, restored.items),
+            .restored = others,
+            .written_over = in_the_way,
             .dirty = try dirty.toOwnedSlice(allocator),
-            .untracked = try untracked.toOwnedSlice(allocator),
+            .untracked = try staying.toOwnedSlice(allocator),
             .only_here = only_here,
             .let_go = try let_go.toOwnedSlice(allocator),
         };
@@ -1370,21 +1453,34 @@ pub const History = struct {
 
         // "Discard" also empties the index: a file staged but never committed
         // would otherwise ride along into the rollback commit. Unstaged, it is
-        // untracked, and untracked files are never touched.
-        if (parts.dirty.len > 0 and choices.dirty == .discard) {
-            if (!try self.runner.succeeds(scratch, &.{ "reset", "-q" })) return error.GitFailed;
-        }
-
-        const aside = if (parts.deleted.len > 0 and choices.deleted == .keep_aside)
-            try self.keepAside(scratch, parts.deleted, "rollback", target, current)
-        else
-            null;
+        // untracked, and stays unless the target has one there.
+        const discards = parts.dirty.len > 0 and choices.dirty == .discard;
+        if (discards and !try self.runner.succeeds(scratch, &.{ "reset", "-q" })) return error.GitFailed;
+        defer self.unfinished.end(self, scratch);
+        var kept: written_over.Both = .{};
+        var aside: ?written_over.Kept = null;
+        // From where git may have written to where there is a commit.
+        var writes = false;
+        var done = false;
+        errdefer if (!done) {
+            if (writes) self.takeBack(scratch, current, parts) catch |err| log.err("the rollback stopped halfway ({s}): the last checkpoint has every file as it was", .{@errorName(err)});
+            kept.putBack(self, scratch);
+            if (aside) |set| written_over.putBackSet(self, scratch, set);
+        };
+        // The changes in them, if there are any, go along.
+        if (choices.deleted == .keep_aside) aside = try written_over.keep(self, scratch, parts.deleted, "rollback", target, current);
+        // It goes back once the project is where it was: `Was-Head` says that too.
+        const unseen = try self.unseenBy(scratch, parts.modified, parts.restored, parts.deleted);
+        kept = try self.keepOwn(scratch, parts.restored, unseen, if (discards) .all else .none, target, was_head);
+        writes = true;
+        // Git stops at a folder in the place of a file that goes, an empty one too.
+        for (parts.deleted) |path| try written_over.removeEmpty(scratch, self.io, try self.projectPath(scratch, path));
         if (parts.deleted.len > 0) try self.removePaths(scratch, parts.deleted);
 
         // Everything the target had, exactly as it had it. `checkout <rev> -- .`
         // writes the index too, so the commit below needs no `add`, and an
-        // untracked file the user made stays untracked and untouched. A `.env`
-        // git would write over: it is left out by name.
+        // untracked file the user made stays untracked, where the target has none.
+        // A `.env` git would write over: it is left out by name.
         if (!try self.runner.succeeds(scratch, try left_out.allBut(scratch, &.{ "checkout", target }, parts.only_here))) return error.GitFailed;
         for (parts.only_here) |file| log.info("{s} stays as it is on the disk: no checkpoint at hand holds it", .{file});
 
@@ -1393,7 +1489,9 @@ pub const History = struct {
         const subject = std.fmt.allocPrint(scratch, "{s}to {s} - {s}", .{ prefix.rollback, shortOf(target), caption }) catch return error.OutOfMemory;
         const body = std.fmt.allocPrint(scratch, "{s} {s}\n{s} {s}", .{ trailer.rollback_of, target, trailer.was_head, was_head }) catch return error.OutOfMemory;
         const commit = (try self.commitIndex(scratch, subject, body)) orelse "";
+        done = true;
         try self.assertClean(scratch);
+        kept.settle(self, scratch);
 
         const files_changed = if (commit.len > 0) try self.filesInHead(scratch) else 0;
         log.info("rollback to {s} ({s}): {d} files, {d} deleted, {d} restored{s}", .{
@@ -1412,9 +1510,67 @@ pub const History = struct {
             .files_changed = files_changed,
             .deleted = parts.deleted,
             .restored = parts.restored,
-            .aside = aside,
+            .aside = if (aside) |set| set.id else null,
             .saved_commit = saved_commit,
+            .kept = kept,
         };
+    }
+
+    /// The files of the checkpoint `at` again, after a rollback that git gave up once it
+    /// had written: a hook refuses the commit, say.
+    fn takeBack(self: *History, scratch: std.mem.Allocator, at: []const u8, parts: PlanParts) Error!void {
+        if (!try self.runner.succeeds(scratch, try left_out.allBut(scratch, &.{ "checkout", at }, parts.only_here))) return error.GitFailed;
+        // What only the older one has, where git got as far as to take it in.
+        var start: usize = 0;
+        const batch_size = 48;
+        while (start < parts.restored.len) : (start += batch_size) {
+            var argv: std.ArrayList([]const u8) = .empty;
+            try argv.appendSlice(scratch, &.{ "rm", "-q", "-f", "--ignore-unmatch", "--" });
+            for (parts.restored[start..@min(start + batch_size, parts.restored.len)]) |path| try argv.append(scratch, try std.mem.concat(scratch, u8, &.{ ":(top,literal)", path }));
+            if (!try self.runner.succeeds(scratch, argv.items)) return error.GitFailed;
+        }
+    }
+
+    /// Changes that git does not look at, where a rollback writes.
+    fn unseenBy(self: *History, scratch: std.mem.Allocator, modified: []const []const u8, restored: []const []const u8, deleted: []const []const u8) Error![]const []const u8 {
+        return written_over.unseen(scratch, &self.runner, "", .checkout, try std.mem.concat(scratch, []const u8, &.{ modified, restored, deleted }));
+    }
+
+    const Discards = enum { none, all, of_written };
+
+    /// Move aside what this writes over and nobody else has: what stands where one of
+    /// `written` goes, which comes back by itself at the checkpoint `from`, and the files
+    /// changed since HEAD whose changes are thrown away (once the index is empty). `unseen`
+    /// are changes that git does not know of (`written_over.unseen`).
+    fn keepOwn(self: *History, scratch: std.mem.Allocator, written: []const []const u8, unseen: []const []const u8, discards: Discards, target: []const u8, from: []const u8) Error!written_over.Both {
+        var paths: std.ArrayList([]const u8) = .empty;
+        try paths.appendSlice(scratch, written);
+        var changed: std.ArrayList([]const u8) = .empty;
+        if (discards != .none) {
+            const names = try self.runner.list(scratch, &.{ "diff", "--name-only", "--no-renames", "-z", "HEAD" });
+            var each = std.mem.tokenizeScalar(u8, names, 0);
+            while (each.next()) |name| {
+                if (discards == .of_written) {
+                    for (written) |path| {
+                        if (std.mem.eql(u8, path, name)) break;
+                    } else continue;
+                }
+                try paths.append(scratch, name);
+                if (self.isFile(scratch, name)) try changed.append(scratch, name);
+            }
+        }
+        var kept: written_over.Both = .{};
+        errdefer kept.putBack(self, scratch);
+        const in_the_way = try written_over.inTheWay(scratch, &self.runner, paths.items, &.{ target, "HEAD" });
+        kept.over = try written_over.keep(self, scratch, try std.mem.concat(scratch, []const u8, &.{ in_the_way.files, unseen }), written_over.reason_over, target, from);
+        kept.discarded = try written_over.keep(self, scratch, changed.items, written_over.reason_discarded, target, from);
+        return kept;
+    }
+
+    fn isFile(self: *History, scratch: std.mem.Allocator, path: []const u8) bool {
+        const absolute = self.projectPath(scratch, path) catch return false;
+        const stat = std.Io.Dir.cwd().statFile(self.io, absolute, .{ .follow_symlinks = false }) catch return false;
+        return stat.kind == .file or stat.kind == .sym_link;
     }
 
     /// Undo the rollbacks: go back to the checkpoint that was HEAD before the
@@ -1527,49 +1683,11 @@ pub const History = struct {
         }
     }
 
-    /// Copy files that are about to be deleted into `.zigame/aside/<id>/files/`
-    /// and write the manifest beside them. Returns the id (the folder name),
-    /// which is what `restoreAside` takes. Allocated from `allocator`.
-    fn keepAside(
-        self: *History,
-        allocator: std.mem.Allocator,
-        paths: []const []const u8,
-        reason: []const u8,
-        target: []const u8,
-        from: []const u8,
-    ) Error![]const u8 {
-        const id = try self.freeAsideId(allocator, shortOf(target));
-        var files: std.ArrayList(AsideFile) = .empty;
-        defer files.deinit(allocator);
-        for (paths) |path| {
-            const source = try self.projectPath(allocator, path);
-            defer allocator.free(source);
-            const stat = std.Io.Dir.cwd().statFile(self.io, source, .{}) catch |err| {
-                // Already gone: nothing to keep, and the rollback still removes
-                // it from the index. Worth a line, not a failure.
-                log.warn("keep aside: {s} could not be read ({s})", .{ path, @errorName(err) });
-                continue;
-            };
-            const relative = try std.fmt.allocPrint(allocator, "{s}/{s}/files/{s}", .{ aside_root, id, path });
-            defer allocator.free(relative);
-            const destination = try self.projectPath(allocator, relative);
-            defer allocator.free(destination);
-            copy_file.copyFile(.cwd(), source, .cwd(), destination, self.io, .{ .make_path = true, .replace = true }) catch |err| {
-                log.err("keep aside: {s} could not be copied ({s})", .{ path, @errorName(err) });
-                return error.IoFailed;
-            };
-            try files.append(allocator, .{ .path = path, .size = stat.size });
-        }
-        try self.writeAsideManifest(allocator, id, reason, target, from, files.items);
-        log.info("kept {d} file(s) aside in {s}/{s}", .{ files.items.len, aside_root, id });
-        return id;
-    }
-
-    /// `<base>`, or `<base>-2`, `-3`… when a set of that name is already there.
-    /// Caller frees.
-    fn freeAsideId(self: *History, allocator: std.mem.Allocator, base: []const u8) Error![]const u8 {
+    /// The folder of a new set: `<base>`, or `<base>-2`, `-3`… when one of that name is
+    /// already there. It is made here, so no two windows ever share one. Caller frees.
+    pub fn newAsideId(self: *History, allocator: std.mem.Allocator, base: []const u8) Error![]const u8 {
         var attempt: u32 = 1;
-        while (attempt < 100) : (attempt += 1) {
+        while (attempt < 10_000) : (attempt += 1) {
             const candidate = if (attempt == 1)
                 try std.fmt.allocPrint(allocator, "{s}", .{base})
             else
@@ -1578,39 +1696,140 @@ pub const History = struct {
             defer allocator.free(relative);
             const absolute = try self.projectPath(allocator, relative);
             defer allocator.free(absolute);
-            std.Io.Dir.cwd().access(self.io, absolute, .{}) catch return candidate;
+            if (std.Io.Dir.cwd().createDir(self.io, absolute, .default_dir)) |_| return candidate else |err| if (err != error.PathAlreadyExists) {
+                log.err("{s} can't be made ({s})", .{ relative, @errorName(err) });
+                allocator.free(candidate);
+                return error.IoFailed;
+            }
             allocator.free(candidate);
         }
+        log.err("{d} sets are kept aside from {s}: delete some first (/history, or zigame aside)", .{ attempt - 1, base });
         return error.IoFailed;
     }
 
-    fn writeAsideManifest(
-        self: *History,
-        allocator: std.mem.Allocator,
-        id: []const u8,
-        reason: []const u8,
-        target: []const u8,
-        from: []const u8,
-        files: []const AsideFile,
-    ) Error!void {
+    /// **Delete the set `id` for good**: nothing else has what is in it. Never by itself
+    /// or by its age; somebody asks for one set by its name.
+    pub fn deleteAside(self: *History, allocator: std.mem.Allocator, id: []const u8) Error!DeletedAside {
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        // `../..` with a `manifest.json` at the root would name the whole project.
+        if (!isAsideId(id)) {
+            log.err("delete: {s} is not a set under {s}", .{ id, aside_root });
+            return error.NotFound;
+        }
+        const folder = try std.fmt.allocPrint(arena, "{s}/{s}", .{ aside_root, id });
+        // A project can come with links of its own, and what one leads to is not in the set.
+        for ([_][]const u8{ std.fs.path.dirname(aside_root).?, aside_root, folder }) |part| {
+            const stat = std.Io.Dir.cwd().statFile(self.io, try self.projectPath(arena, part), .{ .follow_symlinks = false }) catch {
+                log.err("delete: nothing is kept aside as {s}", .{id});
+                return error.NotFound;
+            };
+            if (stat.kind != .directory) {
+                log.err("delete: {s} is not a folder of the project; nothing deleted", .{part});
+                return error.IoFailed;
+            }
+        }
+        const set = self.readAsideManifest(arena, id) catch |err| {
+            log.err("delete: {s} has no list of its files that can be read", .{folder});
+            return err;
+        };
+        if (cut_off.isInUse(self, arena, id)) return inUse("delete", id);
+        // The list goes last: a set that could not be deleted whole is still in the list of them.
+        for ([_][]const u8{ try std.mem.concat(arena, u8, &.{ folder, "/files" }), folder }) |part| {
+            std.Io.Dir.cwd().deleteTree(self.io, try self.projectPath(arena, part)) catch |err| {
+                log.err("delete: not all of {s} could be deleted ({s}): is a file of it open in another program?", .{ folder, @errorName(err) });
+                return error.IoFailed;
+            };
+        }
+        log.info("deleted {d} file(s) that were kept aside as {s}", .{ set.files.len, id });
+        return .{ .files = @intCast(set.files.len), .bytes = set.bytes() };
+    }
+
+    fn inUse(what: []const u8, id: []const u8) Error {
+        log.err("{s}: another zigame is moving files into {s} just now; do this again in a moment", .{ what, id });
+        return error.IoFailed;
+    }
+
+    /// Whether the file `path` of the set `id` may go where it came from. A set is plain
+    /// files that anybody can have made, a stranger's project too: nothing of it goes into
+    /// git's own folder, whose hooks run, and nothing out of or into the project by a link.
+    pub fn mayGoBack(self: *History, allocator: std.mem.Allocator, id: []const u8, path: []const u8) Error!bool {
+        if (!isSafeRelativePath(path)) return false;
+        var parts = std.mem.tokenizeAny(u8, path, "/\\");
+        const first = while (parts.next()) |part| {
+            if (!std.mem.eql(u8, part, ".")) break part;
+        } else return false;
+        if (std.ascii.eqlIgnoreCase(first, ".git") or std.ascii.startsWithIgnoreCase(first, "git~")) return false;
+        const relative = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ aside_root, id });
+        defer allocator.free(relative);
+        const set = try self.projectPath(allocator, relative);
+        defer allocator.free(set);
+        for ([_][]const u8{ set, self.root }, [_][]const u8{ "files", "" }) |folder, below| {
+            const file = try std.fs.path.join(allocator, &.{ folder, below, path });
+            defer allocator.free(file);
+            if (project_mod.linkOnTheWay(self.io, folder, std.fs.path.dirname(file) orelse return false)) return false;
+        }
+        return true;
+    }
+
+    /// Whether there is a set `id`.
+    pub fn hasAside(self: *History, arena: std.mem.Allocator, id: []const u8) bool {
+        const list_path = std.fmt.allocPrint(arena, "{s}/{s}/manifest.json", .{ aside_root, id }) catch return true;
+        std.Io.Dir.cwd().access(self.io, self.projectPath(arena, list_path) catch return true, .{}) catch return false;
+        return true;
+    }
+
+    /// Take the set `id` away. Only when all of it is somewhere else.
+    pub fn forgetAside(self: *History, allocator: std.mem.Allocator, id: []const u8) void {
+        const relative = std.fmt.allocPrint(allocator, "{s}/{s}", .{ aside_root, id }) catch return;
+        defer allocator.free(relative);
+        const absolute = self.projectPath(allocator, relative) catch return;
+        defer allocator.free(absolute);
+        std.Io.Dir.cwd().deleteTree(self.io, absolute) catch |err| log.warn("{s} could not be removed ({s})", .{ relative, @errorName(err) });
+    }
+
+    /// The set `id` holds `files` alone from now on.
+    pub fn keepOnly(self: *History, arena: std.mem.Allocator, id: []const u8, files: []const []const u8) Error!void {
+        var set = try self.readAsideManifest(arena, id);
+        var stay: std.StringHashMapUnmanaged(void) = .empty;
+        for (files) |path| try stay.put(arena, path, {});
+        var rest: std.ArrayList(AsideFile) = .empty;
+        for (set.files) |file| if (stay.contains(file.path)) try rest.append(arena, file);
+        set.files = rest.items;
+        try self.writeAsideManifest(arena, set);
+    }
+
+    /// What is kept aside may be somebody's key, and a project's own `.gitignore` need
+    /// not name `.zigame/`: whoever commits by hand takes none of it in.
+    pub fn keepOutOfGit(self: *History, allocator: std.mem.Allocator) Error!void {
+        const path = try self.projectPath(allocator, aside_root ++ "/.gitignore");
+        defer allocator.free(path);
+        std.Io.Dir.cwd().createDirPath(self.io, std.fs.path.dirname(path).?) catch return error.IoFailed;
+        if (std.Io.Dir.cwd().access(self.io, path, .{})) |_| return else |_| {}
+        whole_file.replace(self.io, path, "*\n", .{}) catch return error.IoFailed;
+    }
+
+    pub fn writeAsideManifest(self: *History, allocator: std.mem.Allocator, set: AsideSet) Error!void {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         var json: std.json.Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
-        writeManifest(&json, id, reason, target, from, self.nowSeconds(), files) catch return error.OutOfMemory;
+        writeManifest(&json, set) catch return error.OutOfMemory;
         out.writer.writeByte('\n') catch return error.OutOfMemory;
 
-        const relative = try std.fmt.allocPrint(allocator, "{s}/{s}/manifest.json", .{ aside_root, id });
+        const relative = try std.fmt.allocPrint(allocator, "{s}/{s}/manifest.json", .{ aside_root, set.id });
         defer allocator.free(relative);
         const absolute = try self.projectPath(allocator, relative);
         defer allocator.free(absolute);
         if (std.fs.path.dirname(absolute)) |parent| {
             std.Io.Dir.cwd().createDirPath(self.io, parent) catch return error.IoFailed;
         }
-        std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = absolute, .data = out.written() }) catch return error.IoFailed;
+        // Whole or not at all: a set is found by it, and one of a set is there already when a part goes back.
+        whole_file.replace(self.io, absolute, out.written(), .{ .flushed = true }) catch return error.IoFailed;
     }
 
     /// An absolute path for a project-relative one. Caller frees.
-    fn projectPath(self: *History, allocator: std.mem.Allocator, relative: []const u8) Error![]u8 {
+    pub fn projectPath(self: *History, allocator: std.mem.Allocator, relative: []const u8) Error![]u8 {
         return std.fs.path.join(allocator, &.{ self.root, relative }) catch error.OutOfMemory;
     }
 
@@ -1869,22 +2088,28 @@ pub const History = struct {
                     try requireChoices(parts, choices);
                 }
             },
-            // Empty the index, then put every tracked file back the way HEAD
-            // has it. Untracked files are not ours to throw away, and git
-            // carries them across the switch.
-            .discard => {
-                if (!try self.runner.succeeds(scratch, &.{ "reset", "-q" })) return error.GitFailed;
-                if (!try self.runner.succeeds(scratch, &.{ "checkout", "-q", "HEAD", "--", "." })) return error.GitFailed;
-            },
+            // Empty the index; once the changes are aside, every tracked file goes
+            // back to the way HEAD has it. Untracked files are not ours to throw away,
+            // and git carries them across the switch.
+            .discard => if (!try self.runner.succeeds(scratch, &.{ "reset", "-q" })) return error.GitFailed,
         };
-
-        const aside = if (parts.deleted.len > 0 and choices.deleted == .keep_aside)
-            try self.keepAside(scratch, parts.deleted, "switch", tip, current)
-        else
-            null;
+        const discards = parts.dirty.len > 0 and choices.dirty == .discard;
+        const unseen = if (discards) try written_over.unseen(scratch, &self.runner, "", .checkout, &.{}) else &.{};
+        defer self.unfinished.end(self, scratch);
+        var kept = try self.keepOwn(scratch, parts.restored, unseen, if (discards) .all else .none, tip, saved_commit orelse current);
+        var aside: ?written_over.Kept = null;
+        var done = false;
+        errdefer if (!done) {
+            kept.putBack(self, scratch);
+            if (aside) |set| written_over.putBackSet(self, scratch, set);
+        };
+        if (discards and !try self.runner.succeeds(scratch, &.{ "checkout", "-q", "HEAD", "--", "." })) return error.GitFailed;
+        if (choices.deleted == .keep_aside) aside = try written_over.keep(self, scratch, parts.deleted, "switch", tip, current);
 
         if (!try self.runner.succeeds(scratch, &.{ "switch", "-q", branch })) return error.GitFailed;
+        done = true;
         try self.assertClean(scratch);
+        kept.settle(self, scratch);
 
         const subject = try self.subjectOf(scratch, tip);
         log.info("switched to {s} ({s}): {d} deleted, {d} restored", .{
@@ -1900,8 +2125,9 @@ pub const History = struct {
             .tip_caption = captionOf(subject),
             .deleted = parts.deleted,
             .restored = parts.restored,
-            .aside = aside,
+            .aside = if (aside) |set| set.id else null,
             .saved_commit = saved_commit,
+            .kept = kept,
         };
     }
 
@@ -2055,12 +2281,12 @@ pub const History = struct {
     }
 
     /// The manifest of one aside set, with every string owned by `allocator`.
-    fn readAsideManifest(self: *History, allocator: std.mem.Allocator, id: []const u8) Error!AsideSet {
+    pub fn readAsideManifest(self: *History, allocator: std.mem.Allocator, id: []const u8) Error!AsideSet {
         const relative = try std.fmt.allocPrint(allocator, "{s}/{s}/manifest.json", .{ aside_root, id });
         defer allocator.free(relative);
         const absolute = try self.projectPath(allocator, relative);
         defer allocator.free(absolute);
-        const text = std.Io.Dir.cwd().readFileAlloc(self.io, absolute, allocator, .limited(1 << 20)) catch return error.NotFound;
+        const text = std.Io.Dir.cwd().readFileAlloc(self.io, absolute, allocator, .limited(max_manifest_bytes)) catch return error.NotFound;
         defer allocator.free(text);
         // `alloc_always`: the parsed strings must outlive `text` (master's
         // default aliases the input buffer).
@@ -2079,12 +2305,14 @@ pub const History = struct {
             .target = try allocator.dupe(u8, parsed.value.target),
             .from = try allocator.dupe(u8, parsed.value.from),
             .created = parsed.value.created,
+            .created_ns = parsed.value.created_ns,
             .files = files,
         };
     }
 
     /// Put a kept-aside set back where it came from, as a new `restore: …`
-    /// commit. The set is removed afterwards: its files are in git again.
+    /// commit; what was in no checkpoint (`written_over.zig`) goes into none, and
+    /// `commit` is "". The set is removed afterwards.
     pub fn restoreAside(self: *History, allocator: std.mem.Allocator, id: []const u8) Error!RestoreResult {
         try self.checkHealth();
         // One folder under `.zigame/aside/`: the id chooses the folder
@@ -2102,44 +2330,64 @@ pub const History = struct {
         for (set.files) |file| {
             // The manifest is a plain file a person can edit; a path that
             // climbs out of the project would write anywhere on the disk.
-            if (!isSafeRelativePath(file.path)) {
-                log.err("restore: {s} does not stay inside the project; nothing restored", .{file.path});
+            if (!try self.mayGoBack(scratch, id, file.path)) {
+                log.err("restore: {s} does not stay inside the project, or is git's own; nothing restored", .{file.path});
                 return error.IoFailed;
             }
         }
+        if (cut_off.isInUse(self, scratch, id)) return inUse("restore", id);
         var restored: std.ArrayList([]const u8) = .empty;
         var overwritten: std.ArrayList([]const u8) = .empty;
-        for (set.files) |file| try restored.append(scratch, file.path);
+        // What is in the set: one that was interrupted names files that are back already.
+        var leaving: std.ArrayList([]const u8) = .empty;
+        for (set.files) |file| {
+            try restored.append(scratch, file.path);
+            const is_there = if (std.Io.Dir.cwd().access(self.io, try self.projectPath(scratch, file.path), .{})) |_| true else |_| false;
+            if (written_over.holds(self, scratch, set.id, file.path)) {
+                try leaving.append(scratch, file.path);
+                if (is_there) try overwritten.append(scratch, file.path);
+            } else if (!is_there) {
+                log.err("restore: {s} is no more in {s}/{s}; nothing restored", .{ file.path, aside_root, set.id });
+                return error.IoFailed;
+            }
+        }
         const only_here = try left_out.onlyHere(scratch, self.runner.io, self.runner.root, restored.items);
         if (only_here.len > 0) {
             log.err("{s} is in no checkpoint, and one of that name was kept aside: move it out of the project before you restore that", .{only_here[0]});
             return error.EnvInTheWay;
         }
-        for (set.files) |file| {
-            const kept_relative = try std.fmt.allocPrint(scratch, "{s}/{s}/files/{s}", .{ aside_root, set.id, file.path });
-            const source = try self.projectPath(scratch, kept_relative);
-            const destination = try self.projectPath(scratch, file.path);
-            if (std.Io.Dir.cwd().access(self.io, destination, .{})) |_| {
-                try overwritten.append(scratch, file.path);
-            } else |_| {}
-            copy_file.copyFile(.cwd(), source, .cwd(), destination, self.io, .{ .make_path = true, .replace = true }) catch |err| {
-                log.err("restore: {s} could not be written ({s})", .{ file.path, @errorName(err) });
+        const current = (try self.headSha(scratch)) orelse return error.NotFound;
+        const unseen = try written_over.unseen(scratch, &self.runner, "", .named, leaving.items);
+        defer self.unfinished.end(self, scratch);
+        var kept = try self.keepOwn(scratch, leaving.items, unseen, .of_written, current, current);
+        var left: usize = 0;
+        // Before what somebody had there goes back.
+        errdefer {
+            var stuck: std.ArrayList([]const u8) = .empty;
+            self.unrestore(scratch, set.id, leaving.items[0..left], &stuck) catch |err| log.err("restore: not all is as it was before ({s})", .{@errorName(err)});
+            kept.putBackBut(self, scratch, stuck.items);
+        }
+        for (leaving.items) |file| {
+            written_over.bringBack(self, scratch, set.id, file) catch |err| {
+                log.err("restore: {s} could not be written ({s})", .{ file, @errorName(err) });
                 return error.IoFailed;
             };
+            left += 1;
         }
 
         const paths = try restored.toOwnedSlice(scratch);
-        if (paths.len > 0) try self.addPaths(scratch, paths);
-        const subject = try std.fmt.allocPrint(scratch, "{s}{d} file(s) kept aside from {s}", .{ prefix.restore, paths.len, set.id });
-        const commit = (try self.commitIndex(scratch, subject, null)) orelse "";
-        try self.assertClean(scratch);
-
-        // The files are committed; the copy under `.zigame/` would only rot.
-        const set_relative = try std.fmt.allocPrint(scratch, "{s}/{s}", .{ aside_root, set.id });
-        const set_path = try self.projectPath(scratch, set_relative);
-        std.Io.Dir.cwd().deleteTree(self.io, set_path) catch |err| {
-            log.warn("restore: {s} could not be removed ({s})", .{ set_relative, @errorName(err) });
-        };
+        var commit: []const u8 = "";
+        // `.gitignore` may name a file that no checkpoint held, a key say.
+        if (!std.mem.eql(u8, set.reason, written_over.reason_over)) {
+            if (paths.len > 0) try self.addPaths(scratch, paths);
+            const subject = try std.fmt.allocPrint(scratch, "{s}{d} file(s) kept aside from {s}", .{ prefix.restore, paths.len, set.id });
+            commit = (try self.commitIndex(scratch, subject, null)) orelse "";
+            left = 0; // They are in a checkpoint now.
+            try self.assertClean(scratch);
+        }
+        // Nothing but its list is left.
+        self.forgetAside(scratch, set.id);
+        kept.settle(self, scratch);
 
         log.info("restored {d} file(s) from {s}", .{ paths.len, set.id });
         return .{
@@ -2147,7 +2395,33 @@ pub const History = struct {
             .commit = commit,
             .restored = paths,
             .overwritten = try overwritten.toOwnedSlice(scratch),
+            .kept = kept,
         };
+    }
+
+    /// A restore that stopped: `files` go into the set `id` again, and where a
+    /// checkpoint's own stood it stands again. One that could not go is all there is of
+    /// that file: it is in `stuck`, and nothing goes over it.
+    fn unrestore(self: *History, scratch: std.mem.Allocator, id: []const u8, files: []const []const u8, stuck: *std.ArrayList([]const u8)) Error!void {
+        try stuck.ensureUnusedCapacity(scratch, files.len);
+        for (files) |file| written_over.takeAgain(self, scratch, id, file) catch |err| {
+            log.err("restore: {s} is where it was, and no more in {s}/{s} ({s})", .{ file, aside_root, id, @errorName(err) });
+            stuck.appendAssumeCapacity(file);
+        };
+        const batch_size = 48;
+        var start: usize = 0;
+        while (start < files.len) : (start += batch_size) {
+            var places: std.ArrayList([]const u8) = .empty;
+            for (files[start..@min(start + batch_size, files.len)]) |file| try places.append(scratch, try std.mem.concat(scratch, u8, &.{ ":(top,literal)", file }));
+            // What was staged for the commit.
+            _ = try self.runner.probe(scratch, try std.mem.concat(scratch, []const u8, &.{ &.{ "reset", "-q", "--" }, places.items }));
+            const gone = try self.runner.list(scratch, try std.mem.concat(scratch, []const u8, &.{ &.{ "ls-files", "-z", "--deleted", "--" }, places.items }));
+            places.clearRetainingCapacity();
+            var names = std.mem.tokenizeScalar(u8, gone, 0);
+            while (names.next()) |name| try places.append(scratch, try std.mem.concat(scratch, u8, &.{ ":(top,literal)", name }));
+            if (places.items.len == 0) continue;
+            if (!try self.runner.succeeds(scratch, try std.mem.concat(scratch, []const u8, &.{ &.{ "checkout", "-q", "--" }, places.items }))) return error.GitFailed;
+        }
     }
 
     /// `git add` the paths, in batches (see `removePaths`). They were in the
@@ -2501,20 +2775,6 @@ fn parseNameStatusLine(line: []const u8) ?FileChange {
     return .{ .status = status, .path = path };
 }
 
-/// `git status --porcelain` line: two status characters, a space, the path.
-/// A rename reads `R  old -> new`; the new name is the one on disk.
-fn statusPath(line: []const u8) []const u8 {
-    const rest = git.trim(line[2..]);
-    if (std.mem.indexOf(u8, rest, " -> ")) |arrow| return git.trim(rest[arrow + 4 ..]);
-    return rest;
-}
-
-/// The name before the arrow of such a line of a rename.
-fn renamedFrom(line: []const u8) []const u8 {
-    const rest = git.trim(line[2..]);
-    return if (std.mem.indexOf(u8, rest, " -> ")) |arrow| git.trim(rest[0..arrow]) else rest;
-}
-
 /// A slug from a slug, a full ref (`fork/try-it`) or a human name.
 fn namedSlug(allocator: std.mem.Allocator, name: []const u8, ref_prefix: []const u8) Error![]u8 {
     const bare = if (std.mem.startsWith(u8, name, ref_prefix)) name[ref_prefix.len..] else name;
@@ -2542,36 +2802,34 @@ fn configValue(settings: []const u8, branch: []const u8, key: []const u8) ?[]con
     return null;
 }
 
-fn newestAsideFirst(_: void, left: AsideSet, right: AsideSet) bool {
-    return left.created > right.created;
+pub fn newestAsideFirst(_: void, left: AsideSet, right: AsideSet) bool {
+    if (left.created != right.created) return left.created > right.created;
+    if (left.created_ns != right.created_ns) return left.created_ns > right.created_ns;
+    // Of two with one time the order is the same each time: `ffa9c72-3`, `ffa9c72-2`, `ffa9c72`.
+    if (left.id.len != right.id.len) return left.id.len > right.id.len;
+    return std.mem.order(u8, left.id, right.id) == .gt;
 }
 
 /// The aside manifest: what was kept, where it came from and why.
-fn writeManifest(
-    json: *std.json.Stringify,
-    id: []const u8,
-    reason: []const u8,
-    target: []const u8,
-    from: []const u8,
-    created: i64,
-    files: []const AsideFile,
-) !void {
+fn writeManifest(json: *std.json.Stringify, set: AsideSet) !void {
     try json.beginObject();
     try json.objectField("zigame_aside");
     try json.write(@as(i64, 1));
     try json.objectField("id");
-    try json.write(id);
+    try json.write(set.id);
     try json.objectField("reason");
-    try json.write(reason);
+    try json.write(set.reason);
     try json.objectField("target");
-    try json.write(target);
+    try json.write(set.target);
     try json.objectField("from");
-    try json.write(from);
+    try json.write(set.from);
     try json.objectField("created");
-    try json.write(created);
+    try json.write(set.created);
+    try json.objectField("created_ns");
+    try json.write(set.created_ns);
     try json.objectField("files");
     try json.beginArray();
-    for (files) |file| {
+    for (set.files) |file| {
         try json.beginObject();
         try json.objectField("path");
         try json.write(file.path);
@@ -2586,7 +2844,7 @@ fn writeManifest(
 /// Whether a path from a manifest stays inside the project: no absolute path,
 /// no drive-relative path, no `..` component. The same rule `Project.resolve`
 /// enforces, kept local so this module depends on nothing but git and std.
-fn isSafeRelativePath(relative: []const u8) bool {
+pub fn isSafeRelativePath(relative: []const u8) bool {
     if (relative.len == 0) return false;
     if (std.fs.path.isAbsolute(relative)) return false;
     if (relative.len >= 2 and relative[1] == ':') return false;

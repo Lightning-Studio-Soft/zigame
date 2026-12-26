@@ -470,6 +470,7 @@ pub const KeepBothResult = api_project.KeepBothResult;
 pub const AsideFile = api_project.AsideFile;
 pub const AsideSet = api_project.AsideSet;
 pub const AsideList = api_project.AsideList;
+pub const DeletedAside = api_project.DeletedAside;
 pub const RestoreResult = api_project.RestoreResult;
 pub const FileDiff = api_project.FileDiff;
 pub const Comparison = api_project.Comparison;
@@ -1354,6 +1355,7 @@ pub const Ops = struct {
         compare: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: CompareRequest) HistoryError!Comparison,
         listAside: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) HistoryError!AsideList,
         restoreAside: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) HistoryError!RestoreResult,
+        deleteAside: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) HistoryError!DeletedAside,
         /// One line of Lua (docs/SCRIPTING.md → "The console"). Defaulted, so an
         /// implementation with no Lua answers `NotSupported` without a stub.
         eval: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: EvalRequest) Error!EvalResult = evalUnsupported,
@@ -2437,13 +2439,17 @@ pub const Ops = struct {
     pub fn compare(self: Ops, allocator: std.mem.Allocator, request: CompareRequest) HistoryError!Comparison {
         return self.vtable.compare(self.ctx, allocator, request);
     }
-    /// The sets of files a rollback or a switch kept aside.
+    /// The sets of files that were kept aside (`history/written_over.zig` too).
     pub fn listAside(self: Ops, allocator: std.mem.Allocator) HistoryError!AsideList {
         return self.vtable.listAside(self.ctx, allocator);
     }
-    /// Put a kept-aside set back and commit it. Human action.
+    /// Put a kept-aside set back and commit it, but for what was in no checkpoint. Human action.
     pub fn restoreAside(self: Ops, allocator: std.mem.Allocator, id: []const u8) HistoryError!RestoreResult {
         return self.vtable.restoreAside(self.ctx, allocator, id);
+    }
+    /// Delete one kept-aside set for good. Whoever offers it asks the person first.
+    pub fn deleteAside(self: Ops, allocator: std.mem.Allocator, id: []const u8) HistoryError!DeletedAside {
+        return self.vtable.deleteAside(self.ctx, allocator, id);
     }
 
     /// Evaluate one line of Lua against the live world (read-only unless the

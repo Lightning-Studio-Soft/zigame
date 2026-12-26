@@ -48,7 +48,7 @@ pub fn packages(arena: std.mem.Allocator, ops: api.Ops, command: PackagesCommand
         return exit_failure;
     };
     if (command.json) {
-        try out.print("{{\"name\":{f},\"version\":{f},\"url\":{f},\"rev\":{f},\"hash\":{f},\"previous_rev\":{f},\"was_modified\":{},\"files\":{d},\"commit\":{f}}}\n", .{
+        try out.print("{{\"name\":{f},\"version\":{f},\"url\":{f},\"rev\":{f},\"hash\":{f},\"previous_rev\":{f},\"was_modified\":{},\"aside\":{f},\"files\":{d},\"commit\":{f}}}\n", .{
             std.json.fmt(change.name, .{}),
             std.json.fmt(change.version, .{}),
             std.json.fmt(change.url, .{}),
@@ -56,6 +56,7 @@ pub fn packages(arena: std.mem.Allocator, ops: api.Ops, command: PackagesCommand
             std.json.fmt(change.hash, .{}),
             std.json.fmt(change.previous_rev, .{}),
             change.was_modified,
+            std.json.fmt(change.aside, .{}),
             change.files,
             std.json.fmt(change.commit, .{}),
         });
@@ -75,7 +76,9 @@ pub fn packages(arena: std.mem.Allocator, ops: api.Ops, command: PackagesCommand
             for (change.scripts) |script| try out.print("  behaviour {s}\n", .{script});
         },
     }
-    if (change.was_modified) try out.writeAll("  note: its files had been edited by hand; those edits are gone\n");
+    const edits = try change.editsText(arena);
+    if (edits.len > 0) try out.print("  note: its files had been edited by hand; {s}\n", .{edits});
+    if (change.aside.len > 0) try out.print("  `zigame aside restore {f}`, in the project's folder, puts them back\n", .{shell_word.of(change.aside)});
     for (change.used_by) |path| try out.print("  note: {s} still names it\n", .{path});
     if (change.commit.len > 0) {
         try out.print("  checkpoint {s}\n", .{change.commit[0..@min(change.commit.len, 7)]});

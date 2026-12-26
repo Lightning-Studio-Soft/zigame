@@ -433,3 +433,14 @@ pub fn opRestoreAside(ctx: *anyopaque, allocator: Allocator, id: []const u8) api
     log.info("restored {d} file(s) kept aside as {s}", .{ result.restored.len, id });
     return result;
 }
+
+/// The `deleteAside` op: `Session.ops()` calls it through the vtable. No file of the
+/// game and no checkpoint changes, so it is done while the game plays too.
+pub fn opDeleteAside(ctx: *anyopaque, allocator: Allocator, id: []const u8) api.HistoryError!api.DeletedAside {
+    const self = from(ctx);
+    var subject = try openHistory(self);
+    defer subject.deinit();
+    const deleted = try subject.deleteAside(allocator, id);
+    self.noteHistoryChanged();
+    return deleted;
+}

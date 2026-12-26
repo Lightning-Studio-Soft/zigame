@@ -22,11 +22,13 @@ const about = @import("../knowhow/about.zig");
 const features = @import("../project/features.zig");
 const console_mod = @import("console.zig");
 const Session = @import("../ops/ops.zig").Session;
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const ThisComputer = @import("../ops/this_computer.zig");
 const api = @import("../ops/api.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const history_cards = @import("history_cards.zig");
 const tip_line = @import("tip_line.zig");
 const tour_steps = @import("tour_steps.zig");
 const GitCard = @import("git_card.zig").GitCard;
@@ -158,6 +160,7 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
                 if (self.history_missing) break :blk try nothingToUndo(self);
                 const reason: []const u8 = switch (err) {
                     error.NotAnAgentCheckpoint => "the last commit is not an agent checkpoint",
+                    error.FileInTheWay => checkpoint_ops.in_the_way_of_undo,
                     error.GitFailed => "git could not revert it (see the log drawer)",
                     else => @errorName(err),
                 };
@@ -167,10 +170,11 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             self.latest_checkpoint = null;
             tip_line.noteUndo(self);
             const subject = if (std.mem.startsWith(u8, result.subject, Session.checkpoint_prefix)) result.subject[Session.checkpoint_prefix.len..] else result.subject;
-            break :blk try self.convo.ownFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded)", .{
+            break :blk try self.convo.ownFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded){f}", .{
                 subject,
                 result.files_changed,
                 if (result.files_changed == 1) "" else "s",
+                history_cards.AsideNote{ .note = result.aside.note },
             });
         },
         .ui_dump => blk: {
