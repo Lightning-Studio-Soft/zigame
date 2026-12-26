@@ -334,6 +334,10 @@ pub const Rasterizer = struct {
     /// Whether there are more than there may be. Then the tile has no ground:
     /// with half of its walls it would have ways through the others.
     overfull: bool = false,
+    /// The pieces this build has room for, and whether there are more. Then it
+    /// has come to nothing: it is begun again where there is more room.
+    within: u32 = std.math.maxInt(u32),
+    outgrown: bool = false,
     /// Where each column's pieces begin once they are in order, and the next
     /// free place of each on the way there.
     starts: []u32,
@@ -365,8 +369,12 @@ pub const Rasterizer = struct {
 
     /// Whether `more` pieces go in, once those that are as good as one are one.
     fn hasRoom(self: *Rasterizer, more: usize) Allocator.Error!bool {
-        if (self.overfull) return false;
+        if (self.overfull or self.outgrown) return false;
         const most = self.settings.most_pieces;
+        if (self.within < most and self.pieces.items.len + more > self.within) {
+            self.outgrown = true;
+            return false;
+        }
         if (self.pieces.items.len + more > most) {
             self.press();
             // Pressed out, and as good as full all the same.
@@ -498,7 +506,7 @@ pub const Rasterizer = struct {
     /// One triangle. `area` is the kind of ground it is where it faces up and is
     /// flat enough; 0 is never ground.
     pub fn triangle(self: *Rasterizer, corners: [3][3]f32, area: u8) Allocator.Error!void {
-        if (self.overfull) return;
+        if (self.overfull or self.outgrown) return;
         for (corners) |corner| for (corner) |lane| if (!usable(lane)) return;
         const whole: Cut = .{ .points = .{ corners[0], corners[1], corners[2], undefined, undefined, undefined, undefined, undefined }, .count = 3 };
         const range_x = whole.limits(0);

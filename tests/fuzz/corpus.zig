@@ -336,6 +336,9 @@ pub const folders = [_]Folder{
     .{ .target = "nav_level", .seeds = &.{
         seed("nav_level", "crates-on-the-move.bin"),
         seed("nav_level", "numbers-nobody-means.bin"),
+        seed("nav_level", "repro-many-floors-in-every-tile.bin"),
+        // The same level: a length that four divides is played on three threads too.
+        seed("nav_level", "repro-many-floors-on-three-threads.bin"),
         seed("nav_level", "triangles-and-a-plank.bin"),
         seed("nav_level", "two-rooms-a-door-and-a-ladder.bin"),
     } },

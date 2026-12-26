@@ -467,7 +467,8 @@ test "surface depth: with none a frame makes nothing; flat heights and a surface
     try slab.wear(material(.{ .color = "assets/dot.png", .height = "assets/white.png" }, .{ .roughness = 0.4, .depth = depth }));
     const flat = try slab.draw(near);
     defer flat.deinit();
-    try expect(slab.renderer.pipeline.surfaced.built == 2);
+    // A picture by a card whose driver takes seconds for each has no twin made for a fade.
+    try std.testing.expectEqual(@as(u32, if (slab.renderer.pipeline.sparing) 1 else 2), slab.renderer.pipeline.surfaced.built);
     try slab.wear(material(.{ .color = "assets/dot.png", .height = "assets/step.png" }, .{ .roughness = 0.4, .depth = depth, .normal_scale = 0 }));
     const deep_far = try slab.draw(far);
     defer deep_far.deinit();
@@ -578,6 +579,8 @@ test "surface depth: every pipeline a surface can ask for is built" {
     try slab.init();
     defer slab.deinit();
     const pipeline = &slab.renderer.pipeline;
+    // Each with its twin, whatever card this is.
+    pipeline.sparing = false;
     // A look at the plain ones first: `litVariant` asks for them.
     try slab.wear(.{});
     (try slab.draw(overhead)).deinit();
@@ -603,6 +606,8 @@ test "surface depth: past the last pipeline there is room for a surface is plain
     defer slab.deinit();
     const pipeline = &slab.renderer.pipeline;
     const surfaced = &pipeline.surfaced;
+    // Each with its twin, whatever card this is.
+    pipeline.sparing = false;
     try slab.wear(.{});
     (try slab.draw(overhead)).deinit();
     surfaced.most = 2;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Which tests a CI run runs, for $GITHUB_OUTPUT, from `tools/graph plan` (docs/TESTING.md -> "CI").
 #
-#   tools/ci/plan.sh <name> all|none --shards N --weights f
+#   tools/ci/plan.sh <name> all|none --shards N [--most-seconds S] --weights f
 #   tools/ci/plan.sh <name> all|changed|none --tier all --shards 1 --procs P --budget S --weights f < changed paths
 #   tools/ci/plan.sh --readers       # the tables below, for tools/ci/plan_test.sh
 #   tools/ci/plan.sh --tables
@@ -12,6 +12,9 @@
 #   <name>=true|false             whether the runner has anything to run
 #   <name>_matrix={"include":[…]} one entry per shard, `{"name":"1/2","tests":2700,"filters":
 #                                 "-Dtest-filter=a_tests -Dtest-filter=b_tests …"}`
+#
+# With --most-seconds, a shard that would take longer than S by the weights gets one more beside it,
+# so N is the fewest there are: a job that is cut off says nothing of the tests it never began.
 #
 # The second is one job's tests near a change, from both tiers, the nearest first: `changed` takes
 # the test files that import or read a changed file, `all` every one (the change can reach any),
@@ -75,17 +78,21 @@ fi
 name="${1:-}"
 mode="${2:-}"
 case "$mode" in all | changed | none) ;; *)
-    echo "usage: tools/ci/plan.sh <name> all|changed|none [--shards N] [--weights f] [--tier all --procs P --budget S] < paths" >&2
+    echo "usage: tools/ci/plan.sh <name> all|changed|none [--shards N] [--most-seconds S] [--weights f] [--tier all --procs P --budget S] < paths" >&2
     exit 2
     ;;
 esac
 shift 2
 options=()
 near=false
+shards=1
+most_seconds=
 while [ $# -gt 0 ]; do
     case "$1" in
     --tier) near=true; options+=("$1" "$2"); shift 2 ;;
-    --shards | --weights | --budget | --procs) options+=("$1" "$2"); shift 2 ;;
+    --most-seconds) most_seconds="$2"; shift 2 ;;
+    --shards) shards="$2"; options+=("$1" "$2"); shift 2 ;;
+    --weights | --budget | --procs) options+=("$1" "$2"); shift 2 ;;
     *) echo "tools/ci/plan.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -132,6 +139,25 @@ if [ "$near" = true ]; then
 fi
 
 graph="${ZIGAME_CI_GRAPH:-tools/graph}"
+if [ -n "$most_seconds" ]; then
+    # What the graph has to say against a plan it can't make is said below.
+    plan_of() { "$graph" plan --json ${options[@]+"${options[@]}"} --shards "$1" 2> /dev/null || true; }
+    # Of the shards that another one can shorten: a test file is dealt whole.
+    longest_of() { jq '[.shards[] | select(.files > 1) | .seconds] | max // 0' <<< "$1" || echo 0; }
+    plan="$(plan_of "$shards")"
+    longest="$(longest_of "$plan")"
+    while [ "${longest:-0}" -gt "$most_seconds" ]; do
+        shards=$((shards + 1))
+        echo "$name: a shard would take $longest s of the $most_seconds a job has, so there are $shards" >&2
+        plan="$(plan_of "$shards")"
+        longest="$(longest_of "$plan")"
+    done
+    alone="$(jq '[.shards[].seconds] | max // 0' <<< "$plan" || echo 0)"
+    if [ "${alone:-0}" -gt "$most_seconds" ]; then
+        echo "::warning::$name: one test file alone takes $alone s by the weights, more than the $most_seconds a job has: split it" >&2
+    fi
+    options+=(--shards "$shards")
+fi
 # A graph that dies without a word (a binary built for another CPU) still leaves its exit code.
 human="$("$graph" plan ${options[@]+"${options[@]}"} ${also[@]+"${also[@]}"} ${paths[@]+"${paths[@]}"} 2>&1)" || {
     code=$?
