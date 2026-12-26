@@ -194,6 +194,7 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .near = planes.near,
         .sun = sunOf(input.lights),
         .sky_light = .{ mean[0] * sky_scale, mean[1] * sky_scale, mean[2] * sky_scale },
+        .lit_by = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(input.lights)),
         .sun_map = if (sunCasts(input.lights)) .{ self.pipeline.sun_shadow_size, self.pipeline.sun_shadow_layers } else .{ 0, 0 },
     }) orelse {
         off(self);
@@ -217,6 +218,8 @@ pub fn drewShadows(self: *WorldRenderer, frame: *const shadow.ShadowFrameData, w
     state.air.blocks.needLamps(.of(frame, if (self.shadow_maps.atlas_active) &self.shadow_maps.atlas.?.pages else null));
     state.air.blocks.drewSun(if (work) |some| &some.sun else null);
     state.air.blocks.drewLamps(if (work) |some| &some.lamps else null);
+    // Casters the table doesn't hold (skins, cloth, crowds) are others in every frame.
+    state.air.shadeMoved(self.kept.table.throwers.stirs, if (work) |some| some.movers.len > 0 else true);
 }
 
 /// No air this frame: what it held is given back, and the scene's bind group

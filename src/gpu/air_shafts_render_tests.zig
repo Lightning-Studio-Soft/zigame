@@ -60,6 +60,15 @@ const Apart = struct {
         return @as(f64, @floatFromInt(sum)) / (side * side * 3);
     }
 
+    /// The worse of the two in each.
+    fn with(self: Apart, other: Apart) Apart {
+        return .{
+            .worst = @max(self.worst, other.worst),
+            .mean = @max(self.mean, other.mean),
+            .lighter = if (@abs(other.lighter) > @abs(self.lighter)) other.lighter else self.lighter,
+        };
+    }
+
     fn print(self: Apart, what: []const u8, quality: numbers.Quality) void {
         std.debug.print("{s}, {s}: at worst {d:.2} of 255 apart, {d:.3} on average, {d:.3} lighter\n", .{ what, @tagName(quality), self.worst, self.mean, self.lighter });
     }
@@ -74,6 +83,7 @@ const Place = struct {
     view: world_renderer.EntityCamera,
     sun: Entity,
     sky: Entity,
+    lamp: ?Entity = null,
     quality: numbers.Quality = .high,
     /// Pixels along the window; `height` down it.
     wide: u32 = width,
@@ -198,6 +208,13 @@ const Place = struct {
         var placed = Transform.ident;
         placed.rotation = math.qmul(down, turned);
         try self.world.setComponent(self.sun, Transform, placed);
+    }
+
+    /// Fog in lumps of a metre and a half.
+    fn lump(self: *Place) void {
+        const settings = self.world.getComponentMut(self.sky, components.Environment).?;
+        settings.air_noise = 0.6;
+        settings.air_noise_size = 1.5;
     }
 
     /// One more frame of the window.
@@ -415,7 +432,7 @@ fn dark(place: *Place, post: Entity, points: u32) !f64 {
 }
 
 /// What moves in a film.
-const Motion = enum { walk, shaft };
+const Motion = enum { walk, shaft, door };
 
 /// Draw 40 frames of `motion` and hold every eighth one of the window against
 /// what is right at that moment: the worst of them.
@@ -423,20 +440,21 @@ fn film(motion: Motion, quality: numbers.Quality) !Apart {
     var place = try Place.barn();
     defer place.deinit();
     place.quality = quality;
-    // A board of its own before the wall, with one gap behind it less.
-    const board: ?Entity = if (motion == .shaft) try place.box(.{ -0.3, 1.6, 3 }, .{ 0.02, 3.2, 1.2 }) else null;
+    const board: ?Entity = switch (motion) {
+        .walk => null,
+        // A board of its own before the wall, with one gap behind it less.
+        .shaft => try place.box(.{ -0.3, 1.6, 3 }, .{ 0.02, 3.2, 1.2 }),
+        // All of the wall is behind it.
+        .door => try place.box(.{ -0.4, 1.6, 3 }, .{ 0.05, 4, 8 }),
+    };
     var worst = Apart{};
     for (0..40) |index| {
         try place.frame();
-        if (index % 8 == 7) {
-            const now = try place.off();
-            worst.worst = @max(worst.worst, now.worst);
-            worst.mean = @max(worst.mean, now.mean);
-            if (@abs(now.lighter) > @abs(worst.lighter)) worst.lighter = now.lighter;
-        }
+        if (index % 8 == 7) worst = worst.with(try place.off());
         switch (motion) {
             .walk => place.view.pos += math.vec3(0, 0, -0.02),
             .shaft => place.move(board.?, .{ 0, 0, 0.02 }),
+            .door => place.move(board.?, .{ 0, 0, 0.1 }),
         }
     }
     worst.print(@tagName(motion), quality);
@@ -444,17 +462,17 @@ fn film(motion: Motion, quality: numbers.Quality) !Apart {
 }
 
 test "a camera that walks along the wall sees clean shafts" {
-    // On average off, and darker or lighter as a whole.
-    for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 3.7, 2.1 }, .{ 2.1, 1.2 } }) |quality, limits| {
+    // The worst square, all of them on average, and darker or lighter as a whole.
+    for ([_]numbers.Quality{ .low, .high }, [_][3]f64{ .{ 14, 1, 0.5 }, .{ 14, 0.7, 0.4 } }) |quality, limits| {
         const seen = try film(.walk, quality);
-        try std.testing.expect(seen.mean < limits[0] and @abs(seen.lighter) < limits[1]);
+        try std.testing.expect(seen.worst < limits[0] and seen.mean < limits[1] and @abs(seen.lighter) < limits[2]);
     }
 }
 
 test "shafts narrower than a cell go and come without a smear" {
-    for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 4, 1.5 }, .{ 3, 1.5 } }) |quality, limits| {
+    for ([_]numbers.Quality{ .low, .high }, [_][3]f64{ .{ 9, 0.8, 0.3 }, .{ 6, 0.5, 0.3 } }) |quality, limits| {
         const seen = try film(.shaft, quality);
-        try std.testing.expect(seen.mean < limits[0] and @abs(seen.lighter) < limits[1]);
+        try std.testing.expect(seen.worst < limits[0] and seen.mean < limits[1] and @abs(seen.lighter) < limits[2]);
     }
 }
 
@@ -469,6 +487,7 @@ fn slats(kind: components.LightKind, shared: bool) !Place {
     // More than eight lights with a shadow share one atlas.
     settings.shadow_lights = if (shared) 64 else 0;
     const lamp = try place.world.createNamedEntity("Lamp");
+    place.lamp = lamp;
     const sideways = math.quatFromAxisAngle(math.vec3(0, 1, 0), math.toRadians(-90.0));
     var placed = Transform.ident.translate(math.vec3(-5.4, 2.6, -1));
     placed.rotation = sideways;
@@ -597,6 +616,128 @@ test "without a lamp that casts a shadow there are no blocks of lamps" {
     place.world.getComponentMut(lamp, components.LightComponent).?.cast_shadows = false;
     for (0..2) |_| try place.frame();
     try std.testing.expectEqual(1, blocks.lamps.sides[0]);
+}
+
+test "a door that opens slowly lets the light in as it goes" {
+    // Whatever moves on and on is in no kept map, and counts as moving all the same.
+    for ([_]numbers.Quality{ .low, .high }, [_][3]f64{ .{ 9, 0.5, 0.3 }, .{ 6, 0.3, 0.2 } }) |quality, limits| {
+        const seen = try film(.door, quality);
+        try std.testing.expect(seen.worst < limits[0] and seen.mean < limits[1] and @abs(seen.lighter) < limits[2]);
+    }
+}
+
+test "a fan that turns close to a lamp leaves no trail in the fog" {
+    // Close to the lamp a cell remembers some frames, and many after a rest like this one.
+    var late: u32 = 0;
+    for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 0.6, 0.25 }, .{ 0.27, 0.15 } }) |quality, limits| {
+        var place = try Place.init(.{ 0, 2, 4.6 }, .{ 0, 2.4, 0 }, 0);
+        defer place.deinit();
+        place.quality = quality;
+        place.world.getComponentMut(place.sun, components.LightComponent).?.cast_shadows = false;
+        const settings = place.world.getComponentMut(place.sky, components.Environment).?;
+        settings.air_density = 0.12;
+        settings.air_distance = 30;
+        const lamp = try place.world.createNamedEntity("Lamp");
+        var placed = Transform.ident.translate(math.vec3(0, 5.2, 0));
+        placed.rotation = math.quatFromAxisAngle(math.vec3(1, 0, 0), math.toRadians(-90.0));
+        try place.world.setComponent(lamp, Transform, placed);
+        try place.world.setComponent(lamp, components.LightComponent, .{ .kind = .spot, .intensity = 100, .range = 12, .inner_cone = 28, .outer_cone = 34, .cast_shadows = true });
+        var blades: [6]Entity = undefined;
+        for (&blades) |*blade| blade.* = try place.box(.{ 0, 4.2, 0 }, .{ 1.9, 0.02, 0.1 });
+        turn(&place, &blades, 0);
+        for (0..40) |_| try place.frame();
+        var worst = Apart{};
+        for (1..25) |index| {
+            turn(&place, &blades, 0.02 * @as(f32, @floatFromInt(index)));
+            try place.frame();
+            if (index % 8 == 0) worst = worst.with(try place.off());
+        }
+        worst.print("a fan", quality);
+        if (worst.mean > limits[0] or @abs(worst.lighter) > limits[1]) late += 1;
+    }
+    try std.testing.expectEqual(0, late);
+}
+
+fn turn(place: *Place, blades: []const Entity, angle: f32) void {
+    for (blades, 0..) |blade, index| {
+        const own = angle + std.math.pi * @as(f32, @floatFromInt(index)) / @as(f32, @floatFromInt(blades.len));
+        place.world.getComponentMut(blade, Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), own);
+    }
+}
+
+/// How much of a change in the fog is still to come ten frames after it, as a
+/// part of all of it. The window rested before.
+fn left(place: *Place, change: union(enum) { away: Entity, lit: Entity }) !f64 {
+    if (change == .lit) place.world.getComponentMut(change.lit, components.LightComponent).?.intensity = 0;
+    for (0..40) |_| try place.frame();
+    const before = try place.shown();
+    defer allocator.free(before);
+    switch (change) {
+        .away => |entity| place.move(entity, .{ 0, 0, 100 }),
+        .lit => |entity| place.world.getComponentMut(entity, components.LightComponent).?.intensity = 100,
+    }
+    for (0..10) |_| try place.frame();
+    const after = try place.shown();
+    defer allocator.free(after);
+    const right = try place.picture(many);
+    defer allocator.free(right);
+    const whole = Apart.of(before, right).mean;
+    try std.testing.expect(whole > 2);
+    return Apart.of(after, right).mean / whole;
+}
+
+test "a door that opens and a lamp switched on show in the fog within ten frames" {
+    var late: u32 = 0;
+    for ([_]numbers.Quality{ .low, .high }, [_][3]f64{ .{ 0.03, 0.05, 0.02 }, .{ 0.02, 0.018, 0.01 } }) |quality, limits| {
+        var missing: [3]f64 = undefined;
+        // The second time in lumps of fog, whose cells remember some frames.
+        for ([_]bool{ false, true }, missing[0..2]) |lumps, *part| {
+            var room = try Place.barn();
+            defer room.deinit();
+            room.quality = quality;
+            if (lumps) room.lump();
+            const door = try room.box(.{ -0.4, 1.6, 3 }, .{ 0.05, 4, 8 });
+            part.* = try left(&room, .{ .away = door });
+        }
+        var hall = try slats(.spot, false);
+        defer hall.deinit();
+        hall.quality = quality;
+        missing[2] = try left(&hall, .{ .lit = hall.lamp.? });
+        std.debug.print("ten frames later, {s}: {d:.1} % of an opened door's light are missing, {d:.1} % of it in lumps of fog, {d:.1} % of a lamp's\n", .{ @tagName(quality), missing[0] * 100, missing[1] * 100, missing[2] * 100 });
+        for (missing, limits) |part, most| {
+            if (part > most) late += 1;
+        }
+    }
+    try std.testing.expectEqual(0, late);
+}
+
+test "a window at rest stays quiet while something moves behind the camera" {
+    // Uneven fog, in which a cell's points find something else every time.
+    var loud: u32 = 0;
+    for ([_]numbers.Quality{ .low, .high }, [_][2]f64{ .{ 0.6, 0.02 }, .{ 0.15, 0.004 } }) |quality, limits| {
+        var place = try Place.barn();
+        defer place.deinit();
+        place.quality = quality;
+        place.lump();
+        const post = try place.box(.{ 9, 0.5, 9 }, .{ 0.2, 1, 0.2 });
+        for (0..40) |_| try place.frame();
+        var last = try place.shown();
+        defer allocator.free(last);
+        var most = Apart{};
+        for (0..12) |_| {
+            place.move(post, .{ 0.02, 0, 0 });
+            try place.frame();
+            const now = try place.shown();
+            const apart = Apart.of(now, last);
+            allocator.free(last);
+            last = now;
+            most.worst = @max(most.worst, apart.worst);
+            most.mean = @max(most.mean, apart.mean);
+        }
+        most.print("from a frame to the next", quality);
+        if (!(most.worst < limits[0] and most.mean < limits[1])) loud += 1;
+    }
+    try std.testing.expectEqual(0, loud);
 }
 
 test "how fine a map is cut, and how much the blocks of it hold" {

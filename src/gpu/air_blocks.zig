@@ -277,6 +277,14 @@ pub const AirBlocks = struct {
     }
 
     /// The sun's map is drawn this frame: `drawn` of each layer, or null, all of it.
+    /// Whether a map was drawn, in part or whole, since its blocks were made.
+    pub fn isBehind(self: *const AirBlocks) bool {
+        for (&self.due) |*due| if (due.count > 0) return true;
+        for (&self.lamps_due.pages) |*due| if (due.count > 0) return true;
+        for (&self.lamps_due.faces) |*due| if (due.count > 0) return true;
+        return false;
+    }
+
     pub fn drewSun(self: *AirBlocks, drawn: ?*const [most_layers]Region) void {
         for (&self.due, 0..) |*due, layer| {
             if (drawn) |regions| due.addAll(&regions[layer]) else due.* = .of(.square(self.side));

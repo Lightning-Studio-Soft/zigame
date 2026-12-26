@@ -3664,16 +3664,21 @@ they are, and its own as if it went on like the one before: what lights that sli
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
 a flat angle still shares cells with what is outside, a line of a few pixels at its far end.
 
-**Steady without trails.** Each frame looks at two other points of every cell, each cell in an
-order of its own, and keeps what the frames before found at the same place in the world: the
-last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
-cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. The
-history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
-the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
-place of its own, with no history (it never reads one), and so have the captures of reflection
-probes, so neither changes anything in the window. A scene that turns `air` or its full sky off gives what it held for them back in the next
-frame, of every view. After a cut (another world, a camera that jumps, a clock that runs back) and in a
-picture taken by itself, a cell takes several samples at once instead.
+**Steady without trails.** Every cell looks at three points first, the same in every frame. Where the fog
+there and the light that would reach it differ by no more than about two to one, as in most of a scene,
+nothing is left to chance, for the cell knows which share of it is lit: it shows what is there now and keeps
+nothing of the frames before. So a shaft that moves has no trail, and a door that opens shows at once.
+Elsewhere, in lumps of fog, at the edge of a volume and close to a lamp, a cell takes five points, others in
+every frame, and keeps what the frames before found at the same place in the world: three of them while the
+camera moves, eight while a light does or something whose shadow falls into a map that the fog looks into, up
+to 48 the longer all of it rests. That is held to what the cells around it, and those in front, say now: a
+lamp that goes out leaves nothing behind. The history belongs to a view the host names
+(`WorldRenderer.air_view`; three are kept), never to the texture it is drawn into, which a window's swapchain
+changes every frame. A screenshot has a place of its own, with no history (it never reads one), and so have
+the captures of reflection probes, so neither changes anything in the window. A scene that turns `air` or its
+full sky off gives what it held for them back in the next frame, of every view. After a cut (another world, a
+camera that jumps, a clock that runs back) and in a picture taken by itself, a cell takes several samples at
+once instead.
 
 **`rendering.air_quality`** in `project.json` (Settings → Rendering → Air quality, or `zigame rendering
 <dir> set '{"air_quality":"high"}'`): `low` 80 × 45 cells in 32 slices, `medium` 128 × 72 in 48, `high`

@@ -362,16 +362,23 @@ pub fn jitter(index: u32) [3]f32 {
 /// Samples a cell takes for a picture by itself.
 pub const picture_samples: u32 = 16;
 
-/// The frames a cell remembers: a few while the camera moves, more the longer
-/// it rests, so that a still picture is still. What changes in the scene does
-/// not wait for it (`steadied` in `shaders/air_sum.wgsl`).
-pub const moving_memory: u32 = 10;
+/// The frames a cell remembers whose fog or light is uneven: a few while the
+/// camera moves, more the longer it rests, so that a still picture is still, but
+/// only some while something else that gives light or shade moves. All others know
+/// their light (`EVEN` in `shaders/air.wgsl`) and remember nothing: a shaft that
+/// moves leaves no trail.
+pub const moving_memory: u32 = 3;
+pub const changing_memory: u32 = 8;
 pub const resting_memory: u32 = 48;
+/// Frames without a change before that grows: the far maps of a sun, and lamps
+/// that wait for their turn in the atlas, are drawn some frames after what moved.
+const rest_after = 8;
 
-/// The share of the older frame a cell keeps, `rested` frames after the camera
-/// last moved.
-pub fn keptShare(rested: u32) f32 {
-    return 1 - 1 / @as(f32, @floatFromInt(@min(moving_memory + rested, resting_memory)));
+/// The share of the older frame it keeps, `rested` frames after the camera last
+/// moved and `lit_alike` after the scene's light last changed.
+pub fn keptShare(rested: u32, lit_alike: u32) f32 {
+    const frames = @min(moving_memory + rested, changing_memory + (lit_alike -| rest_after), resting_memory);
+    return 1 - 1 / @as(f32, @floatFromInt(frames));
 }
 
 test {

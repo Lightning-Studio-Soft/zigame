@@ -114,6 +114,8 @@ pub const Frame = struct {
     /// Texels along the sun's map and how many layers it has; 0 without a sun
     /// that casts shadows.
     sun_map: [2]u32,
+    /// Another number whenever a light is another.
+    lit_by: u64,
 };
 
 /// What a frame with air binds and packs.
@@ -185,6 +187,8 @@ const View = struct {
     size: [2]u32 = .{ 0, 0 },
     /// Frames in a row that the camera has not moved.
     rested: u32 = 0,
+    /// Frames in a row that nothing changed the light in the fog.
+    lit_alike: u32 = 0,
     shape: Shape,
     /// The fog's own, none of it in a view of the full sky alone.
     light: Cells = .{},
@@ -207,6 +211,9 @@ const View = struct {
     frames: u32 = 0,
     last_used: u64 = 0,
     world_identity: u64 = 0,
+    lit_by: u64 = 0,
+    /// `shadeMoved`'s mark of the last frame that it counted.
+    shade: u64 = 0,
     time: f32 = 0,
     eye: [3]f32 = .{ 0, 0, 0 },
     forward: [3]f32 = .{ 0, 0, 1 },
@@ -513,13 +520,14 @@ pub const Air = struct {
         if (volume_count > 0) wgpu.wgpuQueueWriteBuffer(self.queue, view.volumes, 0, &volumes, volume_count * @sizeOf(numbers.GpuVolume));
 
         view.rested = if (known and rests(view, &frame)) @min(view.rested + 1, longest_rest) else 0;
+        view.lit_alike = if (known and view.lit_by == frame.lit_by) @min(view.lit_alike + 1, longest_rest) else 0;
         const spread = numbers.jitter(view.frames);
         const drift = numbers.windOffset(&medium, frame.time, numbers.carriedIn(frame.world));
         const params = Params{
             .rays = .of(frame.view_proj, frame.eye, frame.forward),
             .previous_view_proj = math.matToColMajor(if (known) view.view_proj else frame.view_proj),
             .cells = .{ grid.width, grid.height, grid.slices, if (alone) @max(grid.fresh_samples, numbers.picture_samples) else grid.fresh_samples },
-            .jitter = .{ spread[0], spread[1], spread[2], if (known) numbers.keptShare(view.rested) else 0 },
+            .jitter = .{ spread[0], spread[1], spread[2], if (known) numbers.keptShare(view.rested, view.lit_alike) else 0 },
             .color = .{ medium.color[0], medium.color[1], medium.color[2], medium.noise },
             .wind = .{ drift[0], drift[1], drift[2], medium.noise_size },
             .previous_eye = .{ view.eye[0], view.eye[1], view.eye[2], medium.light },
@@ -529,6 +537,7 @@ pub const Air = struct {
         wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @sizeOf(Params));
 
         view.world_identity = frame.world_identity;
+        view.lit_by = frame.lit_by;
         view.size = frame.size;
         view.time = frame.time;
         view.eye = frame.eye;
@@ -542,6 +551,22 @@ pub const Air = struct {
             .lookup = numbers.lookup(&medium, grid, frame.forward, frame.sun, frame.sky_light),
             .sky_row = sky_row,
         };
+    }
+
+    /// What throws a shadow into the fog may stand elsewhere than in the frame
+    /// before: `mark` is another number when a caster stirred, and `others` says
+    /// that there are casters it doesn't count. Known once the frame's maps are
+    /// planned, after `begin`. One whose shadow no map holds changes nothing, and
+    /// neither does a screenshot in between, for which maps are drawn as well.
+    pub fn shadeMoved(self: *Air, mark: u64, others: bool) void {
+        const view = &self.views[self.begun orelse return].?;
+        if (view.shape.grid == null or !self.blocks.isBehind()) return;
+        if (mark == view.shade and !others) return;
+        view.shade = mark;
+        if (view.lit_alike == 0) return;
+        view.lit_alike = 0;
+        const keeps = numbers.keptShare(view.rested, 0);
+        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "jitter") + 12, &keeps, 4);
     }
 
     /// The fog's first pass reads this frame's blocks. ⚠ In `begin`, which draws

@@ -147,8 +147,12 @@ fn volume_share(index: u32, point: vec3<f32>) -> f32 {
     return sides.x * sides.y * sides.z;
 }
 
+/// Whether something may lie between the cell's points: a volume that is near one but doesn't hold it,
+/// a lump of fog, the tip of a lamp's cone.
+var<private> unsure: bool;
+
 /// The fog at `point`: .rgb what it scatters per metre, .w what it takes away.
-fn fog_at(point: vec3<f32>, masks: vec4<u32>) -> vec4<f32> {
+fn fog_at(point: vec3<f32>, masks: vec4<u32>, around: f32) -> vec4<f32> {
     let base = air_density(point.y) * drift(point);
     var color = air.color.rgb * base;
     var added = base;
@@ -159,7 +163,10 @@ fn fog_at(point: vec3<f32>, masks: vec4<u32>) -> vec4<f32> {
             let bit = firstTrailingBit(left);
             left = left & (left - 1u);
             let index = word * 32u + bit;
-            let density = volumes[index].medium.w * volume_share(index, point);
+            let share = volume_share(index, point);
+            let bounds = volumes[index].bounds;
+            unsure = unsure || (share <= 0.0 && distance(point, bounds.xyz) < bounds.w + around);
+            let density = volumes[index].medium.w * share;
             if (density > 0.0) {
                 color = color + volumes[index].medium.rgb * density;
                 added = added + density;
@@ -293,6 +300,9 @@ fn light_around(point: vec3<f32>) -> vec3<f32> {
     return max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y * air.others.y;
 }
 
+/// The light of the last `light_at` as if nothing stood in its way.
+var<private> bare_light: vec3<f32>;
+
 /// The light one unit of fog at `point` sends to the camera. `blur` is half
 /// the cell's size: a lamp inside a cell lights all of it, not one point.
 fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32> {
@@ -305,6 +315,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
         ray = env.air_forward.xyz;
     }
     var sum = light_around(point);
+    bare_light = sum;
     let cluster = cluster_offsets[cluster_of(uv, depth)];
     for (var i = 0u; i < cluster.count; i = i + 1u) {
         let index = cluster_light_indices[cluster.offset + i];
@@ -317,10 +328,9 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
             if (light.params.z > 0.5) {
                 lit = sun_here();
             }
-            lit = lit * env_cloud_shade(point, -onward);
-            if (lit > 0.0) {
-                sum = sum + strength * (lit * air_phase(-dot(ray, onward), forward));
-            }
+            let bare = strength * (env_cloud_shade(point, -onward) * air_phase(-dot(ray, onward), forward));
+            bare_light = bare_light + bare;
+            sum = sum + bare * lit;
             continue;
         }
         let from_lamp = point - light.position_range.xyz;
@@ -329,6 +339,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
         let ratio = min(distance / max(range, 0.001), 1.0);
         let window = 1.0 - ratio * ratio * ratio * ratio;
         let spread = max(distance, blur);
+        unsure = unsure || distance < blur * 2.0;
         var share = window * window / (spread * spread + 1.0);
         let onward = from_lamp / distance;
         if (kind == 2u) {
@@ -337,8 +348,9 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
         if (share <= 1e-5) {
             continue;
         }
-        share = share * lamp_here(light, index, point, kind == 2u);
-        sum = sum + strength * (share * air_phase(-dot(ray, onward), forward));
+        let bare = strength * (share * air_phase(-dot(ray, onward), forward));
+        bare_light = bare_light + bare;
+        sum = sum + bare * lamp_here(light, index, point, kind == 2u);
     }
     return sum;
 }
@@ -362,6 +374,22 @@ fn cell_offset(cell: vec3<u32>) -> vec3<f32> {
 fn spread_in_cell(start: vec3<f32>, index: u32) -> vec3<f32> {
     return fract(start + f32(index) * vec3<f32>(0.8191725, 0.6710436, 0.5497005));
 }
+
+/// Every cell looks at these points first, one in each third of its length, the same in every frame.
+const FIXED_POINTS: u32 = 3u;
+
+fn fixed_place(index: u32) -> vec3<f32> {
+    return vec3<f32>(0.5) + (f32(index) - 1.0) * vec3<f32>(0.25, -0.25, 1.0 / 3.0);
+}
+
+/// How much the fog at them, and its light if nothing stood in the way, may differ as a part of the
+/// most and the least together: the most is about twice the least. In a cell below that nothing is
+/// left to chance, for which share of it is lit the cell knows (`sun_here`, `lamp_here`): it shows
+/// what is there now, without the frames before.
+const EVEN: f32 = 0.4;
+
+/// Points of another cell that the frame before saw as well, others in every frame.
+const UNEVEN_POINTS: u32 = 5u;
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_light(
@@ -402,26 +430,32 @@ fn cs_light(
         atomicLoad(&near_volumes[0]), atomicLoad(&near_volumes[1]),
         atomicLoad(&near_volumes[2]), atomicLoad(&near_volumes[3]));
     var sum = vec4<f32>(0.0);
-    // Two samples where the frame before helps out, more where it cannot. With
-    // one, a cell at a shadow's edge and all around it say "dark" by chance
-    // now and then, and lose what they remember.
     let middle = (vec3<f32>(cell) + 0.5) / cells;
-    let samples = max(select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5), u32(air.others.z));
+    let goes_on = seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5;
     let start = air.jitter.xyz + cell_offset(cell);
     // Of the first slice only its near part (below).
     let front = air_slice_depth(f32(cell.z) / cells.z);
     let back = air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z);
     sun_asked_of(middle.xy, front, back);
-    for (var i = 0u; i < samples; i = i + 1u) {
-        var place = spread_in_cell(start, i);
-        if (samples == 2u) {
-            // Across the cell from the first; the next step is the next frame's.
-            place = fract(start + f32(i) * 0.5);
-        } else {
+    // More where the frame before cannot help out, and as many as a test asks for.
+    let asked = u32(air.others.z);
+    let uneven = max(select(max(air.cells.w, 2u), UNEVEN_POINTS, goes_on), asked);
+    var even = asked == 0u;
+    var least = vec4<f32>(1e9);
+    var most = vec4<f32>(0.0);
+    unsure = air.color.w > 0.0 && back - front > air.wind.w * 0.75;
+    // Of all the points, the last `counted` say what the cell shows.
+    var counted = select(uneven, FIXED_POINTS, even);
+    var points = counted;
+    for (var i = 0u; i < points; i = i + 1u) {
+        let index = i + counted - points;
+        var place = fixed_place(index);
+        if (!even) {
+            place = spread_in_cell(start, index);
             // One in each part of its length.
-            place.z = (f32(i) + fract(start.z)) / f32(samples);
+            place.z = (f32(index) + fract(start.z)) / f32(counted);
         }
-        lamp_asked_of(middle.xy, front, back, place.z, samples);
+        lamp_asked_of(middle.xy, front, back, place.z, counted);
         if (cell.z == 0u) {
             // The first slice has none in front to stand in for it at a
             // surface (`cs_sum`): only its near part is looked at.
@@ -430,11 +464,28 @@ fn cs_light(
         let at = (vec3<f32>(cell) + place) / cells;
         let depth = air_slice_depth(at.z);
         let point = cell_point(at.xy, depth);
-        let fog = fog_at(point, masks);
+        let fog = fog_at(point, masks, (back - front) / f32(FIXED_POINTS));
+        var bare = vec4<f32>(0.0, 0.0, 0.0, fog.w);
         if (fog.w > 1e-7) {
             let blur = 0.5 * (air_slice_depth((f32(cell.z) + 1.0) / cells.z) - air_slice_depth(f32(cell.z) / cells.z));
             sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur), fog.w);
+            bare = vec4<f32>(fog.rgb * bare_light, fog.w);
+        }
+        if (even) {
+            least = min(least, bare);
+            most = max(most, bare);
+            if (i + 1u == FIXED_POINTS && (unsure || any(most - least > EVEN * (most + least)))) {
+                even = false;
+                counted = uneven;
+                points = FIXED_POINTS + uneven;
+                sum = vec4<f32>(0.0);
+            }
         }
     }
-    textureStore(light_out, cell, min(sum / f32(samples), vec4<f32>(60000.0)));
+    var made = min(sum / f32(counted), vec4<f32>(60000.0));
+    // The sign of an even cell's fog says so (`steadied`).
+    if (even) {
+        made.w = -made.w;
+    }
+    textureStore(light_out, cell, made);
 }

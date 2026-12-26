@@ -6,7 +6,7 @@
 
 @group(1) @binding(5) var lamp_blocks: texture_2d<u32>;
 
-/// Steps along a cell, shared out to the points it asks for its light.
+/// Steps along a cell at least, shared out to the points it asks for its light.
 const LAMP_STEPS: u32 = 8u;
 
 // The part of the cell that `lamp_here` answers for: `uv` of its middle, and the depths it lies
@@ -21,7 +21,7 @@ fn lamp_asked_of(uv: vec2<f32>, start: f32, end: f32, place: f32, count: u32) {
     let own = min(u32(place * f32(count)), count - 1u);
     let long = (end - start) / f32(count);
     lamp_part = vec4<f32>(uv, start + long * f32(own), start + long * f32(own + 1u));
-    lamp_steps = max(LAMP_STEPS / count, 1u);
+    lamp_steps = (LAMP_STEPS + count - 1u) / count;
     lamp_first = own * lamp_steps;
 }
 
