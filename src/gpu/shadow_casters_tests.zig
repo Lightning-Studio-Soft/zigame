@@ -57,12 +57,8 @@ test "a caster that moves leaves the kept maps once, and joins them again once i
     }
     try expect(casters.changes.since(mark).none());
     try expectEqual(members, casters.members);
-    // Whoever remembers frames is told of each of them, but not that it came to rest.
-    const stirs = casters.stirs;
-    try expect(stirs >= 201);
     // It stands still: taken in, where it is now.
     for (0..shadow_casters.rest_frames * 2) |_| try step(&casters, &table, &.{});
-    try expectEqual(stirs, casters.stirs);
     try expectEqual(shadow_casters.Layer.still, casters.layerOf(1));
     try expectEqual(@as(usize, 1), casters.changes.since(mark).count());
     try expectEqual(boxAt(table.at[1].?), casters.changes.since(mark).boxes[0][0]);
@@ -94,10 +90,8 @@ test "a caster that goes, comes, or has another mesh or material is told where i
     try step(&casters, &table, &.{2});
     const moving = casters.changes.count;
     table.at[2] = null;
-    const stirs = casters.stirs;
     try step(&casters, &table, &.{2});
     try expect(casters.changes.since(moving).none());
-    try expectEqual(stirs + 1, casters.stirs);
     try expectEqual(@as(usize, 0), casters.restless.items.len);
     // A cut-out's picture may be another where nothing else is.
     table.cut = true;

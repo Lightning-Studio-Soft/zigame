@@ -668,7 +668,6 @@ fn planAtlas(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, mo
                 var still = piece;
                 still.rect = rect;
                 try pieces[place.page].append(arena, still);
-                work.lamps.pages[place.page].add(place.within(rect));
             }
             for (plan.movers.slice()) |rect| {
                 var mover = piece;
@@ -676,7 +675,6 @@ fn planAtlas(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, mo
                 mover.fill = .nothing;
                 mover.layer = .moving;
                 try over[place.page].append(arena, mover);
-                work.lamps.pages[place.page].add(place.within(rect));
             }
         }
     }
@@ -773,14 +771,11 @@ fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, movi
         back.* = .{ .texture = texture, .view = forward.createArrayLayerView(texture, 0, "shadow_back"), .side = wanted.side };
     }
     if (plan.isEmpty()) return;
-    const drawn = if (wanted.map < lamps_from)
-        &work.sun[wanted.map]
-    else if (wanted.map < spots_from)
-        &work.lamps.faces[wanted.map - lamps_from]
-    else
-        &work.lamps.pages[wanted.map - spots_from];
-    drawn.addAll(&plan.front);
-    drawn.addAll(&plan.movers);
+    if (wanted.sun != null) {
+        const drawn = &work.sun[wanted.map];
+        drawn.addAll(&plan.front);
+        drawn.addAll(&plan.movers);
+    }
     if (!plan.back.isEmpty()) try addPass(arena, work, wanted, .{ .view = back.*.?.view, .name = wanted.name, .whose = wanted.whose, .list = wanted.list }, &plan.back, .far, &.none);
     const array, const layer = if (wanted.map < lamps_from)
         .{ self.pipeline.csm_texture, wanted.map }

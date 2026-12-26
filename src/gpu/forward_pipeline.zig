@@ -2995,7 +2995,7 @@ fn createDepthCubeArray(device: wgpu.WGPUDevice, size: u32, cube_count: u32, lab
     return wgpu.wgpuDeviceCreateTexture(device, &desc);
 }
 
-pub fn createLayeredView(texture: wgpu.WGPUTexture, dimension: wgpu.WGPUTextureViewDimension, layer_count: u32, label: []const u8) wgpu.WGPUTextureView {
+fn createLayeredView(texture: wgpu.WGPUTexture, dimension: wgpu.WGPUTextureViewDimension, layer_count: u32, label: []const u8) wgpu.WGPUTextureView {
     const desc = wgpu.WGPUTextureViewDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },

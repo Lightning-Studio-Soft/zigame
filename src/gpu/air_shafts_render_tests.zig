@@ -84,8 +84,6 @@ const Place = struct {
     target: world_renderer.ColorTarget,
     view: world_renderer.EntityCamera,
     sun: Entity,
-    sky: Entity,
-    lamp: ?Entity = null,
     quality: numbers.Quality = .high,
     /// Pixels along the window; `height` down it.
     wide: u32 = width,
@@ -119,7 +117,6 @@ const Place = struct {
             .target = try .create(device.device, width, height),
             .view = view,
             .sun = sun,
-            .sky = sky,
         };
         _ = try place.box(.{ 2.5, -0.25, 3 }, .{ 60, 0.5, 60 });
         return place;
@@ -212,12 +209,6 @@ const Place = struct {
         try self.world.setComponent(self.sun, Transform, placed);
     }
 
-    /// Fog in lumps of a metre and a half.
-    fn lump(self: *Place) void {
-        const settings = self.world.getComponentMut(self.sky, components.Environment).?;
-        settings.air_noise = 0.6;
-        settings.air_noise_size = 1.5;
-    }
 
     /// One more frame of the window.
     fn frame(self: *Place) !void {
@@ -326,6 +317,28 @@ test "leaves before the boards, a very wide window and a camera in a shaft leave
             apart.print(@tagName(hard), quality);
             if (!(apart.worst < most[0] and apart.mean < most[1])) wrong += 1;
         }
+    }
+    try std.testing.expectEqual(0, wrong);
+}
+
+test "a window of 16 to 10 and one of 21 to 9 see the shafts in a hall under a tree as they are" {
+    // Every shape cuts the picture into other cells. In the first the blocks joined of four lost light beside
+    // the gaps, in the second those a cell mixes reached over the cells above and below.
+    var wrong: u32 = 0;
+    for ([_]struct { u32, [2]f64 }{ .{ 576, .{ 7, 0.45 } }, .{ 840, .{ 9, 0.55 } } }) |case| {
+        const wide, const most = case;
+        var place = try Hard.under_a_tree.place();
+        defer place.deinit();
+        try place.widen(wide);
+        place.quality = .medium;
+        const right = try place.picture(many);
+        defer allocator.free(right);
+        const picture = try place.picture(0);
+        defer allocator.free(picture);
+        const apart = Apart.of(picture, right);
+        std.debug.print("{d} pixels wide: ", .{wide});
+        apart.print("under_a_tree", .medium);
+        if (!(apart.worst < most[0] and apart.mean < most[1])) wrong += 1;
     }
     try std.testing.expectEqual(0, wrong);
 }
@@ -478,95 +491,29 @@ test "shafts narrower than a cell go and come without a smear" {
     }
 }
 
-/// A dark hall with a lamp behind a wall of slats: gaps of 3 cm, and one of 40.
-fn slats(kind: components.LightKind, shared: bool) !Place {
-    var place = try Place.init(.{ 2.5, 1.8, 4.6 }, .{ -1, 2, -1.5 }, 0);
-    errdefer place.deinit();
-    place.world.getComponentMut(place.sun, components.LightComponent).?.cast_shadows = false;
-    const settings = place.world.getComponentMut(place.sky, components.Environment).?;
-    settings.air_density = 0.12;
-    settings.air_distance = 30;
-    // More than eight lights with a shadow share one atlas.
-    settings.shadow_lights = if (shared) 64 else 0;
-    const lamp = try place.world.createNamedEntity("Lamp");
-    place.lamp = lamp;
-    const sideways = math.quatFromAxisAngle(math.vec3(0, 1, 0), math.toRadians(-90.0));
-    var placed = Transform.ident.translate(math.vec3(-5.4, 2.6, -1));
-    placed.rotation = sideways;
-    try place.world.setComponent(lamp, Transform, placed);
-    try place.world.setComponent(lamp, components.LightComponent, .{ .kind = kind, .intensity = 100, .range = 16, .inner_cone = 38, .outer_cone = 44, .cast_shadows = true });
-    for (0..36) |index| {
-        // Two slats less leave the wide gap.
-        if (index == 17 or index == 18) continue;
-        _ = try place.box(.{ -4.2, 3, -4 + 0.2 * @as(f32, @floatFromInt(index)) }, .{ 0.03, 6, 0.17 });
+test "blocks made where the map was drawn are those of the whole map" {
+    var parts = try Place.barn();
+    defer parts.deinit();
+    var whole = try Place.barn();
+    defer whole.deinit();
+    for (0..40) |index| {
+        try parts.frame();
+        if (whole.renderer.air) |*state| state.air.blocks.drew(null);
+        try whole.frame();
+        for ([_]*Place{ &parts, &whole }) |place| {
+            place.view.pos += math.vec3(-0.05, 0.01, -0.09);
+            if (index == 20) _ = try place.box(.{ 2, 1, 2 }, .{ 0.1, 1, 0.1 });
+        }
     }
-    return place;
-}
-
-test "light of a spot and of a lamp through narrow gaps is what many points say" {
-    // In its own maps, and in the atlas that many lights share.
-    var failed: u32 = 0;
-    for ([_]components.LightKind{ .spot, .point }) |kind| for ([_]bool{ false, true }) |shared| {
-        var place = try slats(kind, shared);
-        defer place.deinit();
-        for ([_]numbers.Quality{ .low, .medium }, [_][2]f64{ .{ 25, 0.6 }, .{ 16, 0.5 } }) |quality, limits| {
-            place.quality = quality;
-            const right = try place.picture(many);
-            defer allocator.free(right);
-            const picture = try place.picture(0);
-            defer allocator.free(picture);
-            for (0..16) |_| try place.frame();
-            const window = try place.shown();
-            defer allocator.free(window);
-            try std.testing.expectEqual(shared, place.renderer.shadow_maps.atlas_active);
-            const still = Apart.of(picture, right);
-            const rest = Apart.of(window, right);
-            std.debug.print("{s}, {s}\n", .{ @tagName(kind), if (shared) "in the atlas" else "in maps of its own" });
-            still.print("a picture of slats", quality);
-            rest.print("a window of slats at rest", quality);
-            for ([_]Apart{ still, rest }) |apart| {
-                if (apart.worst > limits[0] or apart.mean > limits[1] or @abs(apart.lighter) > 0.5) failed += 1;
-            }
-        }
-    };
-    try std.testing.expectEqual(0, failed);
-}
-
-test "blocks made where a map was drawn are those of the whole map" {
-    // The sun's, a spot's, another lamp's, and both of these in the atlas.
-    for ([_]?struct { components.LightKind, bool }{ null, .{ .spot, false }, .{ .point, false }, .{ .spot, true }, .{ .point, true } }) |light| {
-        var parts = if (light) |of| try slats(of[0], of[1]) else try Place.barn();
-        defer parts.deinit();
-        var whole = if (light) |of| try slats(of[0], of[1]) else try Place.barn();
-        defer whole.deinit();
-        var boards: [2]Entity = undefined;
-        for ([_]*Place{ &parts, &whole }, &boards) |place, *board| {
-            place.quality = .low;
-            board.* = try place.box(.{ -2, 1, 2 }, .{ 0.1, 1, 0.1 });
-        }
-        for (0..14) |index| {
-            try parts.frame();
-            if (whole.renderer.air) |*state| {
-                state.air.blocks.drewSun(null);
-                state.air.blocks.drewLamps(null);
-            }
-            try whole.frame();
-            for ([_]*Place{ &parts, &whole }, boards) |place, board| {
-                place.view.pos += math.vec3(-0.05, 0.01, -0.09);
-                // It moves for a while, then stands still.
-                if (index < 9) place.move(board, .{ 0.05, 0.02, -0.15 });
-            }
-        }
-        const one = try parts.shown();
-        defer allocator.free(one);
-        const other = try whole.shown();
-        defer allocator.free(other);
-        try std.testing.expectEqualSlices(u8, other, one);
-        const made = parts.renderer.air.?.air.blocks.made_tiles;
-        const all = whole.renderer.air.?.air.blocks.made_tiles;
-        std.debug.print("{s}: {d} tiles made in parts, {d} whole\n", .{ if (light) |of| @tagName(of[0]) else "sun", made, all });
-        try std.testing.expect(made * 2 < all);
-    }
+    const one = try parts.shown();
+    defer allocator.free(one);
+    const other = try whole.shown();
+    defer allocator.free(other);
+    try std.testing.expectEqualSlices(u8, other, one);
+    const made = parts.renderer.air.?.air.blocks.made_tiles;
+    const all = whole.renderer.air.?.air.blocks.made_tiles;
+    std.debug.print("{d} tiles made in parts, {d} whole\n", .{ made, all });
+    try std.testing.expect(made * 2 < all);
 }
 
 test "without a sun that casts a shadow there are no blocks" {
@@ -582,42 +529,27 @@ test "without a sun that casts a shadow there are no blocks" {
     try std.testing.expectEqual(made, blocks.made_tiles);
 }
 
-test "a card that refuses the blocks draws the scene without its air" {
-    for (0..2) |which| {
-        // With a sun they are made before the frame is recorded, with lamps alone while it is.
-        var place = if (which == 0) try Place.barn() else try slats(.point, false);
-        defer place.deinit();
-        try place.frame();
-        gpu_errors.resetForTest();
-        defer gpu_errors.resetForTest();
-        gpu_errors.test_expects_errors = true;
-        const air = &place.renderer.air.?.air;
-        air.release();
-        air.blocks.shader = "fn no_card_takes_this";
-        try place.frame();
-        const errors = gpu_errors.count();
-        try std.testing.expect(errors > 0);
-        for (0..2) |_| try place.frame();
-        try std.testing.expectEqual(errors, gpu_errors.count());
-        const refused = try place.shown();
-        defer allocator.free(refused);
-        place.world.getComponentMut(place.world.entitiesWith(components.Environment)[0], components.Environment).?.air = false;
-        const without = try place.picture(0);
-        defer allocator.free(without);
-        try reference_picture.expectSame(without, refused);
-    }
-}
-
-test "without a lamp that casts a shadow there are no blocks of lamps" {
-    var place = try slats(.point, false);
+test "a card that refuses the sun's blocks draws the scene without its air" {
+    var place = try Place.barn();
     defer place.deinit();
     try place.frame();
-    const blocks = &place.renderer.air.?.air.blocks;
-    try std.testing.expect(blocks.lamps.sides[0] > 1 and blocks.sun.sides[0] == 1 and blocks.made_tiles > 0);
-    const lamp = place.world.entitiesWith(components.LightComponent)[1];
-    place.world.getComponentMut(lamp, components.LightComponent).?.cast_shadows = false;
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    const air = &place.renderer.air.?.air;
+    air.release();
+    air.blocks.shader = "fn no_card_takes_this";
+    try place.frame();
+    const errors = gpu_errors.count();
+    try std.testing.expect(errors > 0);
     for (0..2) |_| try place.frame();
-    try std.testing.expectEqual(1, blocks.lamps.sides[0]);
+    try std.testing.expectEqual(errors, gpu_errors.count());
+    const refused = try place.shown();
+    defer allocator.free(refused);
+    place.world.getComponentMut(place.world.entitiesWith(components.Environment)[0], components.Environment).?.air = false;
+    const without = try place.picture(0);
+    defer allocator.free(without);
+    try reference_picture.expectSame(without, refused);
 }
 
 test "a door that opens slowly lets the light in as it goes" {
@@ -628,119 +560,41 @@ test "a door that opens slowly lets the light in as it goes" {
     }
 }
 
-test "a fan that turns close to a lamp leaves no trail in the fog" {
-    // Close to the lamp a cell remembers some frames, and many after a rest like this one.
-    var place = try Place.init(.{ 0, 2, 4.6 }, .{ 0, 2.4, 0 }, 0);
-    defer place.deinit();
-    place.quality = .low;
-    place.world.getComponentMut(place.sun, components.LightComponent).?.cast_shadows = false;
-    const settings = place.world.getComponentMut(place.sky, components.Environment).?;
-    settings.air_density = 0.12;
-    settings.air_distance = 30;
-    const lamp = try place.world.createNamedEntity("Lamp");
-    var placed = Transform.ident.translate(math.vec3(0, 5.2, 0));
-    placed.rotation = math.quatFromAxisAngle(math.vec3(1, 0, 0), math.toRadians(-90.0));
-    try place.world.setComponent(lamp, Transform, placed);
-    try place.world.setComponent(lamp, components.LightComponent, .{ .kind = .spot, .intensity = 100, .range = 12, .inner_cone = 28, .outer_cone = 34, .cast_shadows = true });
-    var blades: [6]Entity = undefined;
-    for (&blades) |*blade| blade.* = try place.box(.{ 0, 4.2, 0 }, .{ 1.9, 0.02, 0.1 });
-    turn(&place, &blades, 0);
-    for (0..40) |_| try place.frame();
-    var worst = Apart{};
-    for (1..25) |index| {
-        turn(&place, &blades, 0.02 * @as(f32, @floatFromInt(index)));
-        try place.frame();
-        if (index % 12 == 0) worst = worst.with(try place.off());
-    }
-    worst.print("a fan", .low);
-    try std.testing.expect(worst.mean < 0.6 and @abs(worst.lighter) < 0.25);
-}
-
-fn turn(place: *Place, blades: []const Entity, angle: f32) void {
-    for (blades, 0..) |blade, index| {
-        const own = angle + std.math.pi * @as(f32, @floatFromInt(index)) / @as(f32, @floatFromInt(blades.len));
-        place.world.getComponentMut(blade, Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), own);
-    }
-}
-
-/// How much of a change in the fog is still to come ten frames after it, as a
-/// part of all of it. The window rested before.
-fn left(place: *Place, change: union(enum) { away: Entity, lit: Entity }) !f64 {
-    if (change == .lit) place.world.getComponentMut(change.lit, components.LightComponent).?.intensity = 0;
-    for (0..40) |_| try place.frame();
-    const before = try place.shown();
+test "a door that opens shows in the fog within ten frames" {
+    var room = try Place.barn();
+    defer room.deinit();
+    room.quality = .low;
+    const door = try room.box(.{ -0.4, 1.6, 3 }, .{ 0.05, 4, 8 });
+    for (0..40) |_| try room.frame();
+    const before = try room.shown();
     defer allocator.free(before);
-    switch (change) {
-        .away => |entity| place.move(entity, .{ 0, 0, 100 }),
-        .lit => |entity| place.world.getComponentMut(entity, components.LightComponent).?.intensity = 100,
-    }
-    for (0..10) |_| try place.frame();
-    const after = try place.shown();
+    room.move(door, .{ 0, 0, 100 });
+    for (0..10) |_| try room.frame();
+    const after = try room.shown();
     defer allocator.free(after);
-    const right = try place.picture(enough);
-    defer allocator.free(right);
-    const whole = Apart.of(before, right).mean;
+    // Held against the same window long after, not against many points of every cell: how far the shafts
+    // are from those is a question of its own, and stays the same however long one waits.
+    for (0..60) |_| try room.frame();
+    const rest = try room.shown();
+    defer allocator.free(rest);
+    const whole = Apart.of(before, rest).mean;
     try std.testing.expect(whole > 2);
-    return Apart.of(after, right).mean / whole;
-}
-
-test "a door that opens and a lamp switched on show in the fog within ten frames" {
-    var missing: [3]f64 = undefined;
-    // The second time in lumps of fog, whose cells remember some frames.
-    for ([_]bool{ false, true }, missing[0..2]) |lumps, *part| {
-        var room = try Place.barn();
-        defer room.deinit();
-        room.quality = .low;
-        if (lumps) room.lump();
-        const door = try room.box(.{ -0.4, 1.6, 3 }, .{ 0.05, 4, 8 });
-        part.* = try left(&room, .{ .away = door });
-    }
-    var hall = try slats(.spot, false);
-    defer hall.deinit();
-    hall.quality = .low;
-    missing[2] = try left(&hall, .{ .lit = hall.lamp.? });
-    std.debug.print("ten frames later: {d:.1} % of an opened door's light are missing, {d:.1} % of it in lumps of fog, {d:.1} % of a lamp's\n", .{ missing[0] * 100, missing[1] * 100, missing[2] * 100 });
-    for (missing, [_]f64{ 0.03, 0.05, 0.02 }) |part, most| try std.testing.expect(part < most);
-}
-
-test "a window at rest stays quiet while something moves behind the camera" {
-    // Uneven fog, in which a cell's points find something else every time.
-    var place = try Place.barn();
-    defer place.deinit();
-    place.quality = .low;
-    place.lump();
-    const post = try place.box(.{ 9, 0.5, 9 }, .{ 0.2, 1, 0.2 });
-    for (0..40) |_| try place.frame();
-    var last = try place.shown();
-    defer allocator.free(last);
-    var most = Apart{};
-    for (0..12) |_| {
-        place.move(post, .{ 0.02, 0, 0 });
-        try place.frame();
-        const now = try place.shown();
-        const apart = Apart.of(now, last);
-        allocator.free(last);
-        last = now;
-        most = most.with(apart);
-    }
-    most.print("from a frame to the next", .low);
-    try std.testing.expect(most.worst < 0.6 and most.mean < 0.02);
+    const missing = Apart.of(after, rest).mean / whole;
+    std.debug.print("ten frames later: {d:.1} % of an opened door's light are missing\n", .{missing * 100});
+    // Nothing is kept of the frames before, so nothing is missing. A memory of frames left 34 % to come here,
+    // a trail that is seen for a second.
+    try std.testing.expect(missing < 0.01);
 }
 
 test "what the light in the fog costs to compile: one copy of each lookup" {
     // Every call is a copy, and Direct3D 12's old compiler pays more than in
-    // proportion (docs/RENDERING.md -> "What a lit pixel costs"): with a lookup each
-    // for a lamp's maps of now and before, for the point and for the places of a step
-    // it took 18 s, where the fog before took 1.8.
+    // proportion (docs/RENDERING.md -> "What a lit pixel costs").
     const source = @import("air.zig").light_source;
     // The definition and one call each.
-    for ([_][]const u8{ "sun_in_cell(", "sun_by_map(", "blocks_around(", "lamp_here(", "lamp_at(", "lamp_step(" }) |name| {
+    for ([_][]const u8{ "sun_in_cell(", "all_of_cell(", "sun_by_map(" }) |name| {
         errdefer std.debug.print("\n[lit fog] more than one copy of {s})\n", .{name});
         try std.testing.expectEqual(2, std.mem.count(u8, source, name));
     }
-    // And one in `lamp_reaches`, which only what falls asks (`downfall.wgsl`).
-    try std.testing.expectEqual(3, std.mem.count(u8, source, "map_reaches("));
-    try std.testing.expectEqual(1, std.mem.count(u8, source, "lamp_reaches("));
 }
 
 test "how fine a map is cut, and how much the blocks of it hold" {
@@ -753,24 +607,10 @@ test "how fine a map is cut, and how much the blocks of it hold" {
     // Too small, no power of two, or too wide for a coarse cell's blocks.
     for ([_]u32{ 0, 128, 1000 }) |side| try std.testing.expectEqual(0, air_blocks.acrossOf(side, fine));
     try std.testing.expectEqual(0, air_blocks.acrossOf(8192, coarse));
-}
-
-test "all blocks hold 12.6 MB at most, and the lamps' are as fine as that allows" {
-    const bytesOf = air_blocks.bytesOf;
-    for ([_]u32{ 512, 256 }, air_blocks.most_bytes) |along, most| {
-        const suns = [_]u64{ 0, bytesOf(air_blocks.sidesOf(along, 1)), bytesOf(air_blocks.sidesOf(along, air_blocks.most_layers)) };
-        for (suns) |sun| {
-            // From one spot to eight and eight other lamps, and to sixty-four lights in the atlas.
-            for ([_]air_blocks.LampMaps{ .{ .pages = 1 }, .{ .faces = 6 }, .{ .pages = 8, .faces = 48 }, .{ .pages = 16 } }) |maps| {
-                const across = air_blocks.lampAcrossOf(maps, most - sun);
-                try std.testing.expect(sun + bytesOf(air_blocks.lampSidesOf(maps, across)) <= most);
-            }
-            try std.testing.expectEqual(256, air_blocks.lampAcrossOf(.{ .faces = 6 }, most - sun));
-        }
+    for ([_]struct { u32, u64 }{ .{ 512, 12 }, .{ 256, 4 } }) |held| {
+        const sides = air_blocks.sidesOf(held[0], air_blocks.most_layers);
+        try std.testing.expect(@as(u64, sides[0]) * sides[1] * 4 <= held[1] * 1024 * 1024);
     }
-    // Beside a sun every lamp a frame can have still has blocks 8 texels wide.
-    const beside = air_blocks.most_bytes[0] - bytesOf(air_blocks.sidesOf(512, air_blocks.most_layers));
-    for ([_]air_blocks.LampMaps{ .{ .pages = 8, .faces = 48 }, .{ .pages = 16 } }) |maps| try std.testing.expectEqual(128, air_blocks.lampAcrossOf(maps, beside));
 }
 
 test "the tiles that a drawn part of the map lies in, also where the map goes round" {

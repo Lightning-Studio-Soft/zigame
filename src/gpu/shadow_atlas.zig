@@ -49,11 +49,6 @@ pub const Place = struct {
     y: u16,
     side: u16,
 
-    /// A part of the map in it, as a part of its page.
-    pub fn within(self: Place, rect: shadow_keep.Rect) shadow_keep.Rect {
-        return .{ .x0 = rect.x0 + self.x, .y0 = rect.y0 + self.y, .x1 = rect.x1 + self.x, .y1 = rect.y1 + self.y };
-    }
-
     /// As the shader reads it: the corner in cells, the page, and the side in
     /// cells. 0 is no map.
     pub fn bits(self: Place) u32 {
@@ -64,13 +59,6 @@ pub const Place = struct {
 /// Which cells of the pages are taken.
 pub const Pages = struct {
     taken: [pages][cells]u16 = @splat(@splat(0)),
-
-    /// Pages up to the last one that holds a map.
-    pub fn inUse(self: *const Pages) u32 {
-        var count: u32 = pages;
-        while (count > 0 and std.mem.allEqual(u16, &self.taken[count - 1], 0)) count -= 1;
-        return count;
-    }
 
     fn mask(x: u32, side: u32) u16 {
         const wide: u32 = side / least_side;

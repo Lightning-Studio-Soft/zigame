@@ -60,9 +60,6 @@ pub const Casters = struct {
     /// it has another mesh, or is cut out by other pictures than before
     /// (`kept_draws.Kept.renewPictures`).
     members: u64 = 0,
-    /// Another number whenever a caster moved, came, went or got another mesh or
-    /// other pictures to cut it out: not when it only comes to rest.
-    stirs: u64 = 0,
     frame: u32 = 0,
 
     pub fn deinit(self: *Casters, allocator: Allocator) void {
@@ -80,7 +77,6 @@ pub const Casters = struct {
         self.restless.clearRetainingCapacity();
         self.still = 0;
         self.members += 1;
-        self.stirs += 1;
         self.changes.lose();
     }
 
@@ -92,7 +88,6 @@ pub const Casters = struct {
     pub fn touch(self: *Casters, allocator: Allocator, row: u32) void {
         self.hear(allocator, row) catch {
             // Without memory to say which: any of them.
-            self.stirs += 1;
             self.changes.lose();
         };
     }
@@ -131,7 +126,6 @@ pub const Casters = struct {
                 rows.items(.model)[row] = thrown.model;
                 other = other or batch_changed;
                 if (moved) rows.items(.moved)[row] = self.frame;
-                if (moved or batch_changed or thrown.by_material) self.stirs += 1;
                 switch (layer.*) {
                     .none => {
                         self.join(allocator, row, thrown.box);
@@ -150,18 +144,14 @@ pub const Casters = struct {
                     .restless => {},
                 }
             } else switch (layer.*) {
-                .none => continue,
+                .none => {},
                 .still => {
-                    self.stirs += 1;
                     self.changes.note(allocator, box);
                     self.still -= 1;
                     layer.* = .none;
                 },
                 // Taken out of the list below.
-                .restless => {
-                    self.stirs += 1;
-                    layer.* = .none;
-                },
+                .restless => layer.* = .none,
             }
         }
         self.touched.clearRetainingCapacity();

@@ -12,7 +12,6 @@ const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
 const compute = @import("compute.zig");
 const constants = @import("constants.zig");
-const air_blocks = @import("air_blocks.zig");
 const culling = @import("culling.zig");
 const downfall = @import("downfall.zig");
 const forward = @import("forward_pipeline.zig");
@@ -165,8 +164,6 @@ pub const Work = struct {
     rows: ?*const Growing = null,
     /// What of each layer of the sun's map is drawn, in the texels of the light's plane.
     sun: [constants.MAX_SUN_CASCADES]shadow_keep.Region = @splat(.none),
-    /// And of the maps of spots and other lamps.
-    lamps: air_blocks.Lamps = .{},
 
     pub const Mover = struct {
         draw: DrawCommand,

@@ -35,8 +35,8 @@ fn box_around(cell: vec3<i32>) -> Box {
 }
 
 /// The cell steadied with the frame before, held to `box`: `now` when that
-/// frame did not see this point, and in an even cell, which says so with the
-/// sign of its fog: nothing there is a matter of chance (`EVEN` in air.wgsl).
+/// frame did not see this point, and where the sign of its fog says that the
+/// cell knows what is in it (`plain` in air.wgsl).
 fn steadied(cell: vec3<i32>, point: vec3<f32>, box: Box) -> vec4<f32> {
     let now = light_of(cell);
     if (textureLoad(light_in, cell, 0).w < 0.0) {
