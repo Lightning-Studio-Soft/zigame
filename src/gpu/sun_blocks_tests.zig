@@ -75,8 +75,8 @@ test "the blocks lie behind the clusters, a layer after the other" {
     try std.testing.expectEqual(@as(u64, 0), blocks.bytes());
     try std.testing.expectEqual(@as(f32, 0), blocks.firstOf(0));
     blocks.used = @splat(true);
-    try std.testing.expect(blocks.resize(2048, 3));
-    try std.testing.expect(!blocks.resize(2048, 3));
+    try std.testing.expect(blocks.resize(2048, 3, false));
+    try std.testing.expect(!blocks.resize(2048, 3, false));
     try std.testing.expectEqual(@as(u64, 256 * 256 * 5 * 8 * 3), blocks.bytes());
     // Nobody asks yet.
     try std.testing.expectEqual(@as(f32, 0), blocks.firstOf(0));
@@ -84,14 +84,18 @@ test "the blocks lie behind the clusters, a layer after the other" {
     try std.testing.expectEqual(@as(f32, constants.TOTAL_CLUSTERS), blocks.firstOf(0));
     try std.testing.expectEqual(@as(f32, constants.TOTAL_CLUSTERS + 2 * 5 * 256 * 256), blocks.firstOf(2));
     try std.testing.expectEqual(@as(f32, 0), blocks.firstOf(3));
-    // The largest there is: 40 MB, its numbers are whole as floats, and a browser
+    // Bounds are three numbers where depths are two.
+    try std.testing.expect(blocks.resize(2048, 3, true));
+    try std.testing.expectEqual(@as(u64, 256 * 256 * 5 * 12 * 3), blocks.bytes());
+    try std.testing.expectEqual(@as(f32, constants.TOTAL_CLUSTERS + 3 * 5 * 256 * 256), blocks.firstOf(2));
+    // The largest there is: 60 MB, its numbers are whole as floats, and a browser
     // binds it with the clusters in front.
-    try std.testing.expect(blocks.resize(4096, 4));
-    try std.testing.expect(blocks.firstOf(3) + 5 * 512 * 512 < 1 << 24);
-    try std.testing.expectEqual(@as(u64, 40 << 20), blocks.bytes());
+    try std.testing.expect(blocks.resize(4096, 4, true));
+    try std.testing.expect(blocks.firstOf(3) + 5 * 512 * 512 * 3 / 2 < 1 << 24);
+    try std.testing.expectEqual(@as(u64, 60 << 20), blocks.bytes());
     try std.testing.expect(constants.TOTAL_CLUSTERS * 8 + blocks.bytes() <= 128 << 20);
     // No soft sun, no room.
-    try std.testing.expect(blocks.resize(0, 3));
+    try std.testing.expect(blocks.resize(0, 3, true));
     try std.testing.expectEqual(@as(u64, 0), blocks.bytes());
 }
 
@@ -102,9 +106,11 @@ test "the clusters' numbers end where a bind group may begin" {
 
 test "the lit shader picks the levels by the reaches they have" {
     const pbr = @embedFile("../shaders/pbr.wgsl");
-    var buffer: [128]u8 = undefined;
-    const picked = try std.fmt.bufPrint(&buffer, "i32(reach > {d}.0) + i32(reach > {d}.0) + i32(reach > {d}.0) + i32(reach > {d}.0)", .{ reaches[0], reaches[1], reaches[2], reaches[3] });
-    try std.testing.expect(std.mem.indexOf(u8, pbr, picked) != null);
+    for ([_][]const u8{ pbr, @embedFile("../shaders/sun_meets.wgsl") }, [_][]const u8{ "reach", "far" }) |shader, name| {
+        var buffer: [128]u8 = undefined;
+        const picked = try std.fmt.bufPrint(&buffer, "i32({0s} > {1d}.0) + i32({0s} > {2d}.0) + i32({0s} > {3d}.0) + i32({0s} > {4d}.0)", .{ name, reaches[0], reaches[1], reaches[2], reaches[3] });
+        try std.testing.expect(std.mem.indexOf(u8, shader, picked) != null);
+    }
     try std.testing.expect(std.mem.indexOf(u8, pbr, std.fmt.comptimePrint("const SUN_BLOCK: i32 = {d};", .{block})) != null);
     // The widest search, and the texel a read beside it takes, are known.
     try std.testing.expect(std.mem.indexOf(u8, pbr, "const PCSS_MAX_TEXELS: f32 = 64.0;") != null);
@@ -127,7 +133,7 @@ const Frames = struct {
 
     fn init(side: u32, layers: u32, worth: u64) !Frames {
         var out = Frames{ .blocks = .init(null, null) };
-        try std.testing.expect(out.blocks.resize(side, layers));
+        try std.testing.expect(out.blocks.resize(side, layers, false));
         out.blocks.asked = true;
         out.blocks.worth = worth;
         return out;
@@ -304,7 +310,7 @@ test "what stands still in the sun's map keeps its blocks, whatever moves near t
 
 test "a frame that ends before it is drawn leaves the blocks as good as none" {
     var blocks = SunBlocks.init(null, null);
-    try std.testing.expect(blocks.resize(1024, 1));
+    try std.testing.expect(blocks.resize(1024, 1, false));
     blocks.asked = true;
     blocks.stale = @splat(false);
     var drawn = none;

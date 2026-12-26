@@ -308,8 +308,17 @@ test "frame views: shadows is a mesh's triangles, times its copies, times the pi
     const off = try rig.take(&world, camera, .shadows);
     defer off.deinit();
     try expectEqual(@as(f16, 0), off.middle());
-    // Nor does any without a light that casts one.
+    // Nor does a window pane, which the light goes through.
     world.getComponentMut(wall, components.MeshRenderer).?.cast_shadows = true;
+    try world.setComponent(wall, components.MaterialComponent, .{ .transmission = 1 });
+    const pane = try rig.take(&world, camera, .shadows);
+    defer pane.deinit();
+    try expectEqual(@as(f16, 0), pane.middle());
+    world.glass_lets_light_in = false;
+    const solid = try rig.take(&world, camera, .shadows);
+    defer solid.deinit();
+    try std.testing.expectApproxEqRel(@as(f16, 8 * 12.0 * 6 / 1000.0), solid.middle(), 0.002);
+    // Nor does any without a light that casts one.
     world.getComponentMut(lamp, components.LightComponent).?.cast_shadows = false;
     const dark = try rig.take(&world, camera, .shadows);
     defer dark.deinit();

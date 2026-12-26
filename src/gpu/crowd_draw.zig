@@ -1532,7 +1532,7 @@ const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/cro
 /// The crowd's main stages spliced into the forward pipeline's module, as a
 /// custom material is (`custom_module.zig`).
 pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
-    common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+    common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 
 /// The atlas: normals in RGB, coverage in alpha (and the look's albedo +
 /// metal, premultiplied by coverage).

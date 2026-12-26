@@ -16,6 +16,7 @@ const Table = struct {
     at: [8]?f32 = @splat(null),
     batch: [8]u32 = @splat(0),
     cut: bool = false,
+    glass: [8]bool = @splat(false),
     /// Whose each row is.
     owner: [8]u32 = .{ 0, 1, 2, 3, 4, 5, 6, 7 },
 
@@ -32,7 +33,7 @@ const Table = struct {
         const place = self.at[row] orelse return null;
         var model: [16]f32 = @splat(0);
         model[12] = place;
-        return .{ .box = boxAt(place), .batch = self.batch[row], .model = model, .by_material = self.cut };
+        return .{ .box = boxAt(place), .batch = self.batch[row], .model = model, .by_material = self.cut, .lets_light = self.glass[row] };
     }
 };
 
@@ -162,6 +163,41 @@ test "in a table made anew each caster finds the place it had, whatever its row 
         casters.moves.next();
     }
     try expectEqual(@as(usize, 3), places.items.len);
+}
+
+test "a pane of glass that moves leaves the light in the fog as it was, until it is of wood" {
+    var casters = Casters{};
+    defer casters.deinit(allocator);
+    var table = Table{};
+    table.at[0] = 0;
+    table.glass[0] = true;
+    casters.moves.listen();
+    try step(&casters, &table, &.{0});
+    table.at[0] = 0.1;
+    try step(&casters, &table, &.{0});
+    // The map the rain is kept off by knows of it all the same.
+    try expectEqual(shadow_casters.Layer.restless, casters.layerOf(0));
+    try expectEqual(@as(usize, 0), casters.moves.places.items.len);
+    // It becomes a door, and glass again: the light changes both times.
+    for ([_]bool{ false, true }) |glass| {
+        table.glass[0] = glass;
+        table.batch[0] += 1;
+        const last = casters.moves.clock;
+        try step(&casters, &table, &.{0});
+        try expectEqual(@as(usize, 1), casters.moves.places.items.len);
+        try expect(casters.moves.places.items[0].last > last);
+    }
+    // A pane that comes and goes brings no shadow and takes none.
+    table.at[1] = 10;
+    table.glass[1] = true;
+    try step(&casters, &table, &.{1});
+    table.at[1] = null;
+    try step(&casters, &table, &.{1});
+    try expectEqual(@as(usize, 1), casters.moves.places.items.len);
+    // What takes the row of one that was a door begins with nothing of it.
+    table.at[0] = null;
+    try step(&casters, &table, &.{0});
+    try expect(!casters.moves.knows(0));
 }
 
 test "a caster that goes, comes, or has another mesh or material is told where it is" {

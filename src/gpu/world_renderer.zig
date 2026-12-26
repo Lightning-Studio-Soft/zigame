@@ -717,6 +717,9 @@ pub const WorldRenderer = struct {
     /// The shadow-casting sun's cascade settings for this frame, from its
     /// `Light` (`collectLights`; the defaults when no sun casts).
     frame_sun: shadow.SunSettings = .{},
+    /// Whether what lets light through throws a shadow all the same, as in 1.0
+    /// (`glass_lets_light_in` in project/behaviour.zig). Told by the world of each frame.
+    glass_casts: bool = false,
     /// Whether the scene's first directional light is switched off
     /// (`collectLights`): the god rays are that sun's, so there are none.
     first_sun_dark: bool = false,
@@ -1289,8 +1292,9 @@ pub const WorldRenderer = struct {
     pub fn warmUpFor(self: *WorldRenderer, world: *const World, settings: rendering_settings.Settings) void {
         self.follows_all = settings.resolution != null;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
-        self.pipeline.soft_sun = world_lighting.sunIsSoft(world);
-        if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.ensureMade();
+        const sun = world_lighting.castingSun(world);
+        self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
+        if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
         self.warmUp();
     }
 
@@ -1456,9 +1460,8 @@ pub const WorldRenderer = struct {
         const environment = components.environment_mod.active(world);
         world_downfall.choose(self, world, environment != null, settings);
         self.pipeline.soft_sun = self.frame_sun.penumbraPerMetre() > 0;
-        const shadow_size = if (environment) |value| value.shadow_quality.mapSize() else constants.CSM_CASCADE_SIZE;
         // One layer per cascade the sun asks for (docs/RENDERING.md → "Cascades").
-        self.pipeline.ensureSunShadowMap(shadow_size, self.frame_sun.sanitized().cascades);
+        self.pipeline.ensureSunShadowMap(world_lighting.sunMapSize(world), self.frame_sun.sanitized().cascades);
         var frame = shadow.buildShadowFrameWith(
             data.gpu_lights[0..data.light_count],
             camera_view,
@@ -1561,6 +1564,7 @@ pub const WorldRenderer = struct {
         self.beginTextures(view_proj, camera.position(), &size, data.uniforms.mip_bias);
         // The draws kept from the last frame, brought up to this one
         // (docs/RENDERING.md → "Kept draws").
+        self.glass_casts = !world.glass_lets_light_in;
         self.syncKept(arena, world, camera.position());
         // Its shadow maps from the frames before, where they hold what this one
         // wants (docs/RENDERING.md → "Kept shadow maps").

@@ -8,6 +8,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const behaviour = @import("../project/behaviour.zig");
 const formats = @import("../project/formats.zig");
 const log = @import("../util/log.zig").scoped(.ops);
@@ -114,6 +115,8 @@ pub fn turn(session: *Session, arena: Allocator, name: []const u8, on: bool) api
     };
     // The theme in use was read before it, and the preview shows it at once.
     session.theme = ops_mod.readTheme(session.allocator, &session.project);
+    // And so are the shadows and all else that the world is told of.
+    procgen_ops.tellSky(session);
     return try std.fmt.allocPrint(arena, caption_start ++ "{s} is {s}", .{ if (one == null) "every change" else name, if (on) "on" else "off" });
 }
 

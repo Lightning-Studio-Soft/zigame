@@ -610,22 +610,23 @@ pub const Drawer = struct {
             setWindow(pass, piece);
             var offset = place.slot * slot_stride;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.lights_group, 1, &offset);
-            if (place.ranges.len > 0) self.drawSection(pass, self.sectionOf(piece).?, place, rows_group, pipeline);
+            if (place.ranges.len > 0) self.drawSection(pass, self.sectionOf(piece).?, place, rows_group, pipeline, planned.from_above);
             if (piece.layer != .moving) continue;
             var current: wgpu.WGPURenderPipeline = null;
             for (movers) |*mover| {
-                if (planned.from_above and !downfall.stopsRain(&mover.draw)) continue;
+                if (if (planned.from_above) !downfall.stopsRain(&mover.draw) else mover.draw.lets_light) continue;
                 if (mover.box) |box| if (shadow_keep.rectOf(box, piece.matrix, piece.side, piece.rect) == null) continue;
                 pipeline.encodeShadowDraw(pass, &mover.draw, planned.target.list, &current);
             }
         }
     }
 
-    fn drawSection(self: *Drawer, pass: wgpu.WGPURenderPassEncoder, section: *const Section, place: *const Laid, rows_group: wgpu.WGPUBindGroup, pipeline: *const forward.ForwardPipeline) void {
+    fn drawSection(self: *Drawer, pass: wgpu.WGPURenderPassEncoder, section: *const Section, place: *const Laid, rows_group: wgpu.WGPUBindGroup, pipeline: *const forward.ForwardPipeline, from_above: bool) void {
         var current: wgpu.WGPURenderPipeline = null;
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, rows_group, 0, null);
         for (self.lots.items[section.first_run..][0..section.run_count], 0..) |*lot, index| {
             const draw = &lot.draw;
+            if (draw.lets_light and !from_above) continue;
             const wanted = if (draw.alpha_cutoff > 0) self.cutout else self.plain;
             if (wanted != current) wgpu.wgpuRenderPassEncoderSetPipeline(pass, wanted);
             current = wanted;

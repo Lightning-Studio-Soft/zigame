@@ -173,6 +173,11 @@ test "a casting directional light fills the frame and the upload" {
 
     const uploaded = shadow.toGpuShadowData(&frame);
     try expect(uploaded.sun_enabled == 1);
+    // Whether shadows meet their casters stands in a number that 1.0 left at 0.
+    var as_ever = frame;
+    as_ever.meets = false;
+    try expect(uploaded.cascade_offsets[0][2] == 1);
+    try expect(shadow.toGpuShadowData(&as_ever).cascade_offsets[0][2] == 0);
     try expect(uploaded.sun_texel_world > 0.0);
     try expect(uploaded.sun_depth_range > 1.0);
     // zmath rows upload as the GPU's columns, so the matrix goes out untransposed.
@@ -465,6 +470,34 @@ test "a light's size becomes the penumbra the shader widens by" {
     const hard = shadow.toGpuShadowData(&shadow.buildShadowFrameWith(&lights[0..1].*, camera, .{}, 2048));
     try std.testing.expectEqual(@as(f32, 0), hard.sun_penumbra);
     try std.testing.expectEqual(@as(f32, 0), (shadow.SunSettings{ .softness = std.math.inf(f32) }).sanitized().softness);
+}
+
+test "the sun's shadow meets what throws it, but a wide sun's in coarse maps keeps 1.0's bias" {
+    const camera = testCamera(math.vec3(0, 3, 6), math.vec3(0, 0, 0));
+    const lights = [_]GpuLight{.{ .dir_y = -1, .dir_w = 0, .col_w = 2.0, .param_z = 1.0 }};
+    const Case = struct { sun: shadow.SunSettings, size: u32 = 4096, lamps: f32 = 1, own: f32 };
+    for ([_]Case{
+        .{ .sun = .{}, .own = 1 },
+        .{ .sun = .{ .softness = 0.7 }, .own = 1 },
+        // As it comes out of a sum.
+        .{ .sun = .{ .softness = 0.70001 }, .own = 1 },
+        .{ .sun = .{ .softness = 0.71 }, .own = 0 },
+        .{ .sun = .{ .cascades = 0, .softness = 10 }, .own = 0 },
+        .{ .sun = .{ .cascades = 2, .softness = 0.71 }, .own = 0 },
+        .{ .sun = .{ .cascades = 3, .softness = 10 }, .own = 1 },
+        .{ .sun = .{ .cascades = 4, .softness = 0.71 }, .own = 1 },
+        .{ .sun = .{ .cascades = 3, .softness = 0.71 }, .size = 2048, .own = 0 },
+        .{ .sun = .{ .cascades = 1, .softness = 0.7 }, .size = 1024, .own = 1 },
+        .{ .sun = .{}, .size = 1024, .own = 1 },
+        .{ .sun = .{ .softness = std.math.nan(f32) }, .own = 1 },
+        .{ .sun = .{ .cascades = 3, .softness = 4, .meets = false }, .lamps = 0, .own = 0 },
+    }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        const told = shadow.toGpuShadowData(&shadow.buildShadowFrameWith(&lights, camera, case.sun, case.size)).cascade_offsets[0];
+        // The lamps' shadows meet what throws them whatever the sun's do.
+        try std.testing.expectEqual(case.lamps, told[2]);
+        try std.testing.expectEqual(case.own, told[3]);
+    }
 }
 
 test "what a lit pixel costs: one copy of the sun's filter, and no loop a driver can unroll" {

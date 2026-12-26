@@ -250,6 +250,8 @@ fn held_nearer(at: vec2<f32>, by: f32, behind: f32, a_pixel: f32, found: vec2<f3
 
 /// How much of a swing is left after a frame without one.
 const SWING_KEPT: f32 = 0.98;
+/// Two frames less apart than this are alike.
+const SWING_NONE: f32 = 0.002;
 
 /// What a drawn pixel notes of how bright it is: .rgb on this frame and the two before,
 /// the newest first, and .a how far it swings. `mean` is this frame's, of the nine
@@ -264,6 +266,10 @@ const SWING_KEPT: f32 = 0.98;
 /// and only where the smallest is more than a tenth of its brightness: a fire flickers
 /// by that much. A wire comes and goes with the samples too, but then the nine are less
 /// alike than two frames are, and the frame counts as one where nothing changed.
+///
+/// Thin shadows can do the same, those of a running animal's feet, and are gone after. So
+/// a place that is alike on four frames in a row swings no more: stripes hardly ever are,
+/// for of every four samples some fall on the dark ones and some on the light.
 fn unrest_of(mean: f32, spread: f32, known: vec4<f32>) -> vec4<f32> {
     let step = mean - known.r;
     let now = select(0.0, step, abs(step) > spread);
@@ -273,7 +279,8 @@ fn unrest_of(mean: f32, spread: f32, known: vec4<f32>) -> vec4<f32> {
     let back_and_forth = now * before < 0.0 && before * first < 0.0;
     let enough = min(sizes.x, min(sizes.y, sizes.z)) > 0.1 * mean;
     let swings = select(0.0, max(sizes.x, max(sizes.y, sizes.z)), back_and_forth && enough);
-    return vec4<f32>(known.r + now, known.rg, max(swings, known.a * SWING_KEPT - 0.002));
+    let rests = max(abs(step), max(sizes.y, sizes.z)) < SWING_NONE;
+    return vec4<f32>(known.r + now, known.rg, select(max(swings, known.a * SWING_KEPT - 0.002), 0.0, rests));
 }
 
 struct Followed {

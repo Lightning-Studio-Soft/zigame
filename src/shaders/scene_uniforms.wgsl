@@ -77,7 +77,8 @@ struct ShadowData {
     // `cluster_offsets` the blocks of the map begin (gpu/sun_blocks.zig), 0 = nobody made them.
     cascade_params: array<vec4<f32>, 4>,
     // .xy where in its layer a cascade's first corner is, as a part of the layer: a kept map
-    // goes round at its edges (docs/RENDERING.md -> "Kept shadow maps").
+    // goes round at its edges (docs/RENDERING.md -> "Kept shadow maps"). .z of the first: 1 in a
+    // project whose shadows meet what throws them (`shadows_meet`), .w where the sun's does (`sun_shadow_meets`).
     cascade_offsets: array<vec4<f32>, 4>,
 };
 
@@ -92,6 +93,24 @@ struct ShadowData {
 @group(0) @binding(7) var shadow_sampler: sampler_comparison;
 // The same, going round at the edges: the sun's map.
 @group(0) @binding(15) var shadow_wrap_sampler: sampler_comparison;
+
+// Whether shadows meet what throws them (`shadows_meet_casters` in project/behaviour.zig): the sun's map is
+// asked beside the surface (sun_meets.wgsl), a lamp's with a bias in metres.
+fn shadows_meet() -> bool {
+    return shadow_data.cascade_offsets[0].z > 0.0;
+}
+
+// The sun's own: in coarse maps a wide sun's is found with 1.0's bias (`SunSettings.sunMeets`).
+fn sun_shadow_meets() -> bool {
+    return shadow_data.cascade_offsets[0].w > 0.0;
+}
+
+// How much nearer to a lamp a point `distance` from it counts in the depth of the lamp's map: by `metres`,
+// or by 1.0's `old`. That is a step of the map's own depth, which is no line: 18 cm three metres from a
+// lamp and 2.9 m at twelve, and through so thick a wall it shone.
+fn lamp_shadow_bias(old: f32, metres: f32, near: f32, far: f32, distance: f32) -> f32 {
+    return select(old, metres * near * far / (distance * distance * (far - near)), shadows_meet());
+}
 
 // Where the maps of up to 64 lamps and spots lie in `spot_shadow_maps`, when a
 // scene asks for more than eight of each (docs/RENDERING.md -> "More lights with

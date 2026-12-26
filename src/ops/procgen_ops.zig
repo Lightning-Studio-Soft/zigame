@@ -283,15 +283,18 @@ pub fn noteFilesOrigin(session: *Session) void {
 }
 
 /// Whether this project's sky keeps its height over the land when the origin moves, its feet are
-/// planted on any leg, its models wear all their shapes, and a script's overlap finds everybody:
-/// told to the world, which is all that a renderer or a script sees. As a run begins, and whenever
-/// another world takes the session's place.
+/// planted on any leg, its models wear all their shapes, a script's overlap finds everybody, its
+/// shadows meet what throws them, and its windows let light in: told to the world, which is all that
+/// a renderer or a script sees. As a run begins, whenever another world takes the session's place, and
+/// when the project's behaviour changes while nothing runs.
 pub fn tellSky(session: *Session) void {
     const does = behaviour.of(session.project.manifest());
     session.world.sky_follows_origin = does.sky_follows_origin;
     session.world.plants_every_leg = does.plant_every_leg;
     session.world.wears_every_shape = does.wear_every_shape;
     session.world.overlaps_find_all = does.overlaps_find_all;
+    session.world.shadows_meet_casters = does.shadows_meet_casters;
+    session.world.glass_lets_light_in = does.glass_lets_light_in;
 }
 
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating

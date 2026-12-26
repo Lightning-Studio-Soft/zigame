@@ -688,7 +688,9 @@ test "first use: a game that starts under a soft sun has its pipelines made in t
     try window.init();
     defer window.deinit();
     const shared = try headless.sharedDevice();
-    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 0.5;
+    const light = window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?;
+    light.shadow_softness = 0.5;
+    light.shadow_cascades = 1;
     var renderer = world_renderer.WorldRenderer.init(allocator, shared.device, shared.queue);
     defer renderer.deinit();
     renderer.pipeline.sparing = false;
@@ -699,8 +701,12 @@ test "first use: a game that starts under a soft sun has its pipelines made in t
     try expectEqual(48, warmed.len);
     for (warmed) |variant| try expect(renderer.pipeline.lit.get(variant) != null);
     try expectEqual(at_start + 48, renderer.pipeline.lit.built);
-    // What makes the blocks too.
-    try expect(renderer.pipeline.sun_blocks.made != null);
+    // What makes the blocks too, and for a sun too wide for its map those of a shadow with 1.0's bias.
+    const made = &renderer.pipeline.sun_blocks.made;
+    try expect(made[0] == null and made[1] != null);
+    light.shadow_softness = 4;
+    renderer.warmUpFor(&window.slab.world, .{});
+    try expect(made[0] != null);
 }
 
 test "first use: what comes later is made beside the frames, which go on without it and keep what they had" {

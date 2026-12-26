@@ -35,10 +35,14 @@ pub const Thrown = struct {
     model: [16]f32,
     /// Whether its material says which of its pixels throw the shadow.
     by_material: bool,
+    /// Glass: only the rain finds it in a map, the light does not.
+    lets_light: bool = false,
 };
 
 const Row = struct {
     layer: Layer = .none,
+    /// It keeps light off, as glass does not.
+    dark: bool = false,
     /// Waiting in `touched`.
     touched: bool = false,
     /// The frame it last moved in.
@@ -103,7 +107,12 @@ pub const Casters = struct {
 
     /// `row` is given to another caster: what the one before did is none of its doing.
     pub fn handOver(self: *Casters, allocator: Allocator, row: u32) void {
-        if (self.layerOf(row) != .none) self.moves.gone(allocator, row, self.rows.items(.box)[row]);
+        if (self.layerOf(row) != .none) self.gone(allocator, row, self.rows.items(.box)[row]);
+    }
+
+    /// The shadow of `row` goes from `box`. Glass had none, but may have been a door before.
+    fn gone(self: *Casters, allocator: Allocator, row: u32, box: culling.Box) void {
+        if (self.rows.items(.dark)[row] or self.moves.knows(row)) self.moves.gone(allocator, row, box);
     }
 
     fn hear(self: *Casters, allocator: Allocator, row: u32) Allocator.Error!void {
@@ -134,6 +143,8 @@ pub const Casters = struct {
             const known = layer.* != .none;
             const box = rows.items(.box)[row];
             if (now) |thrown| {
+                const dark = !thrown.lets_light or (known and rows.items(.dark)[row]);
+                rows.items(.dark)[row] = !thrown.lets_light;
                 const batch_changed = !known or rows.items(.batch)[row] != thrown.batch;
                 const moved = known and !std.mem.eql(f32, &rows.items(.model)[row], &thrown.model);
                 rows.items(.box)[row] = thrown.box;
@@ -143,7 +154,7 @@ pub const Casters = struct {
                 if (moved) rows.items(.moved)[row] = self.frame;
                 if (!known and self.anew) {
                     self.moves.standsAnew(allocator, row, thrown.box);
-                } else if (moved or batch_changed or thrown.by_material) self.moves.moved(allocator, row, if (known) box else thrown.box, thrown.box);
+                } else if (dark and (moved or batch_changed or thrown.by_material)) self.moves.moved(allocator, row, if (known) box else thrown.box, thrown.box);
                 switch (layer.*) {
                     .none => {
                         self.join(allocator, row, thrown.box);
@@ -164,14 +175,14 @@ pub const Casters = struct {
             } else switch (layer.*) {
                 .none => {},
                 .still => {
-                    self.moves.gone(allocator, row, box);
+                    self.gone(allocator, row, box);
                     self.changes.note(allocator, box);
                     self.still -= 1;
                     layer.* = .none;
                 },
                 // Taken out of the list below.
                 .restless => {
-                    self.moves.gone(allocator, row, box);
+                    self.gone(allocator, row, box);
                     layer.* = .none;
                 },
             }

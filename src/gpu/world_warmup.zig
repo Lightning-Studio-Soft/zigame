@@ -56,8 +56,9 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     // Which of them it asks for: a scene with a `Weather` has its own.
     world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
     // And one whose sun has a size.
-    self.pipeline.soft_sun = world_lighting.sunIsSoft(world);
-    if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.ensureMade();
+    const sun = world_lighting.castingSun(world);
+    self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
+    if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
     if (!seen) self.pipeline.new_scene = true;
 
     const builder = &self.pipeline.builder;

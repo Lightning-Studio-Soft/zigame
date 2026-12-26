@@ -57,6 +57,14 @@ const Bench = struct {
         self.arena.deinit();
     }
 
+    /// What a host does between a file's change and the next frame.
+    fn sync(self: *Bench) void {
+        const watcher = self.session.watcher.?;
+        watcher.scanOnce();
+        watcher.scanOnce();
+        _ = self.session.pump();
+    }
+
     fn act(self: *Bench, request: api.BehaviourRequest) !behaviour_ops.Answer {
         return behaviour_ops.act(self.session, self.arena.allocator(), request);
     }
@@ -165,6 +173,52 @@ test "behaviour: a new project has every change, one turned off is one checkpoin
     _ = try bench.act(.{ .turn = behaviour_ops.every, .on = false });
     _ = try bench.act(.{ .turn = behaviour_ops.every });
     try expectEqualStrings(before, try bench.file("project.json"));
+}
+
+/// What the project and the world that is drawn say of `row`, which have to be one.
+fn drawnWith(session: *const Session, comptime row: []const u8) !bool {
+    const does = @field(behaviour.of(session.project.manifest()), row);
+    try expectEqual(does, @field(session.world, row));
+    return does;
+}
+
+test "behaviour: how shadows and glass look changes in the preview at once, by a switch, by undo and by hand" {
+    var bench: Bench = try .start(null);
+    defer bench.deinit();
+    inline for (.{ "shadows_meet_casters", "glass_lets_light_in" }) |row| {
+        const other = if (comptime std.mem.eql(u8, row, "glass_lets_light_in")) "shadows_meet_casters" else "glass_lets_light_in";
+        try expect(try drawnWith(bench.session, row));
+        _ = try bench.act(.{ .turn = row, .on = false });
+        try expect(!try drawnWith(bench.session, row));
+        try expect(try drawnWith(bench.session, other));
+        // A run has it too, and what stands there after it.
+        try bench.session.ops().setPlayState(.playing);
+        _ = bench.session.advance(1.0 / 60.0);
+        try expect(!try drawnWith(bench.session, row));
+        try bench.session.ops().setPlayState(.stopped);
+        try expect(!try drawnWith(bench.session, row));
+        const undone = try bench.session.undoLastCheckpoint(allocator);
+        defer Session.freeUndoResult(allocator, undone);
+        bench.sync();
+        try expect(try drawnWith(bench.session, row));
+    }
+
+    // Written into the file by hand.
+    const written = try bench.file("project.json");
+    const last = std.mem.lastIndexOfScalar(u8, written, '}').?;
+    const more = ",\n  \"behaviour\": { \"shadows_meet_casters\": false, \"glass_lets_light_in\": false }\n}\n";
+    const text = try std.mem.concat(bench.arena.allocator(), u8, &.{ std.mem.trimEnd(u8, written[0..last], "\n "), more });
+    try bench.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "game/project.json", .data = text });
+    bench.sync();
+    try expect(!try drawnWith(bench.session, "shadows_meet_casters"));
+    try expect(!try drawnWith(bench.session, "glass_lets_light_in"));
+
+    // And a project whose file says so is opened with it.
+    const session = try Session.open(allocator, std.testing.io, bench.root);
+    defer session.deinit();
+    try session.ops().loadScene("scenes/main.json");
+    try expect(!try drawnWith(session, "shadows_meet_casters"));
+    try expect(!try drawnWith(session, "glass_lets_light_in"));
 }
 
 test "behaviour: a name nobody knows and a game that plays are refused, and an older project is told when it counts" {

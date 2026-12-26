@@ -12,6 +12,9 @@ const components = @import("../components/mod.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const picture_error = @import("picture_error.zig");
 const support = @import("render_test_support.zig");
+const math = @import("../math/vec.zig");
+const Transform = @import("../math/transform.zig").Transform;
+const rotationToward = @import("../environment/presets.zig").rotationToward;
 
 const allocator = std.testing.allocator;
 const Yard = yard_scene.Yard;
@@ -430,6 +433,56 @@ test "temporal: a shadow that has moved on leaves plain ground plain" {
         if (support.printMode()) std.debug.print("temporal plain ground: at {d} over {d} pixels a colour is {d:.2} of 255 off, {d:.0} at the most, {d:.1} % of the fox and its shadow is still seen\n", .{ scale, trail.pixels(), left.off, left.most, left.alike * 100 });
         try std.testing.expect(left.most <= 4);
     }
+}
+
+test "temporal: ground that a shadow made dark, light, dark and light is plain again right after" {
+    // A running animal's feet do that to it, on four frames in a row. So do stripes as
+    // fine as the drawn pixels, and a place taken for those keeps its past for a second.
+    const device = try headless.sharedDevice();
+    const way = math.normalize3(math.vec3(0.3, -1, -0.2));
+    const place = math.vec3(0, 0, 1.5);
+    // High above the picture, only its shadow is seen.
+    const above = place - way * math.splat3(6);
+    for ([_]f32{ 0.5, 1 }) |scale| {
+        var pictures: [2][]u8 = undefined;
+        var darkest: u8 = 0;
+        for (&pictures, [_]bool{ false, true }) |*picture, shaded| {
+            var yard = try Yard.init(.{ .bare = true, .fox = false, .alive = false });
+            defer yard.deinit();
+            yard.world.getComponentMut(yard.sun, Transform).?.rotation = rotationToward(way);
+            const foot = try yard.world.createNamedEntity("Foot");
+            var mesh = components.MeshRenderer{};
+            mesh.setMesh("cube");
+            try yard.world.setComponent(foot, components.MeshRenderer, mesh);
+            try yard.world.setComponent(foot, Transform, .{ .position = math.vec3(0, -9, 0), .scale = math.splat3(0.4) });
+            var renderer = yard.renderer(device);
+            defer renderer.deinit();
+            picture.* = try yard.run(&renderer, device, width, height, scaled(scale, .temporal), 24);
+            // Dark, light, dark, light, and three frames more that are light.
+            for (0..7) |frame| {
+                yard.step();
+                const dark = shaded and (frame == 0 or frame == 2);
+                yard.world.getComponentMut(foot, Transform).?.position = if (dark) above else math.vec3(0, -9, 0);
+                const next = try yard.draw(&renderer, device, width, height, scaled(scale, .temporal));
+                if (dark) darkest = @max(darkest, mostApart(picture.*, next));
+                allocator.free(picture.*);
+                picture.* = next;
+            }
+        }
+        defer for (pictures) |picture| allocator.free(picture);
+        const left = mostApart(pictures[0], pictures[1]);
+        errdefer std.debug.print("\n[after a shadow] at {d} it was {d} of 255 dark, and {d} are left\n", .{ scale, darkest, left });
+        // The premise: the shadow was seen.
+        try std.testing.expect(darkest > 40);
+        try std.testing.expect(left <= 1);
+    }
+}
+
+/// How far two pictures are apart where they are the furthest, in levels of a colour.
+fn mostApart(one: []const u8, other: []const u8) u8 {
+    var most: u8 = 0;
+    for (one, other) |a, b| most = @max(most, @max(a, b) - @min(a, b));
+    return most;
 }
 
 test "temporal: a cable thinner than a drawn pixel is whole on every frame, close to a wall as well" {

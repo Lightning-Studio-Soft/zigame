@@ -4,6 +4,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
+const hud_dvui = @import("hud_dvui.zig");
 const held_memory = @import("held_memory.zig");
 const streamed_yard = @import("texture_stream_render_tests.zig");
 const texture_stream = @import("texture_stream.zig");
@@ -350,6 +351,9 @@ test "what a soft sun's shadows in blocks are made with is in the list too" {
 
 test "the 3D models on a screen, and what draws them, are in the list too" {
     const device = try headless.sharedDevice();
+    // A video driver that has no HUD draws no screens either.
+    const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
+    overlay.destroy();
     const before = headless.census(device.instance);
     var scene = try Scene.init();
     defer scene.deinit();

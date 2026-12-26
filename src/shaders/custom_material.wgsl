@@ -49,6 +49,7 @@ struct Surface {
 /// Build the surface: every implicit-derivative texture read happens here, in
 /// uniform control flow (the same rule `shade` follows).
 fn zg_surface(in: VertexOut) -> Surface {
+    sun_normal_see(in.world_normal, in.world_position);
     let maps = read_maps(in);
     var s: Surface;
     s.world_position = in.world_position;

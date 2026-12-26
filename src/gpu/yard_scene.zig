@@ -89,6 +89,7 @@ pub const Yard = struct {
     lamp: Entity = undefined,
     sparks: Entity = undefined,
     ball: Entity = undefined,
+    sun: Entity = undefined,
     /// How many frames the yard has moved on.
     frame: u32 = 0,
     tmp: std.testing.TmpDir,
@@ -212,6 +213,7 @@ pub const Yard = struct {
         const air = try world.createNamedEntity("Air");
         try world.setComponent(air, components.Environment, .{ .sky_intensity = 1.4 });
         const sun = try world.createNamedEntity("Sun");
+        self.sun = sun;
         try world.setComponent(sun, Transform, .{ .position = math.vec3(0, 10, 0), .rotation = math.qmul(math.quatFromNormAxisAngle(math.vec3(1, 0, 0), -0.75), math.quatFromNormAxisAngle(math.vec3(0, 1, 0), 0.6)) });
         try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .color = .{ 1, 0.93, 0.82, 1 }, .intensity = 3.2, .cast_shadows = true });
 

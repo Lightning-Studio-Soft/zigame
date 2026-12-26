@@ -205,6 +205,20 @@ pub const table = [_]Change{
         .now = "a Music with looping off is played once, and again when its playing goes off and on, and zigame.audio.set_paused(handle, false) leaves a sound that is over as it is",
         .before = "a Music with looping off begins again at its end while its playing is on, and zigame.audio.set_paused(handle, false) begins a sound that has just ended from the top, so a script that says it every tick has it repeat for ever",
     },
+    .{
+        .name = "shadows_meet_casters",
+        .title = "Shadows meet what throws them",
+        .since = "1.1.0",
+        .now = "a shadow begins at the foot of what throws it, the sun's sharper there than it was, and neither the sun nor a lamp shines through thin walls and doors; for a sun wider than 0.7 degrees take 3 shadow_cascades at shadow_quality high, or the sun can shine through thin walls as in 1.0",
+        .before = "a shadow of the sun begins a little behind what throws it, up to 27 cm on a floor, and the sun shines through walls and doors thinner than about 35 cm, as a point lamp a few metres away does",
+    },
+    .{
+        .name = "glass_lets_light_in",
+        .title = "Glass lets light in",
+        .since = "1.1.0",
+        .now = "clear glass, a surface with more than half of transmission, throws no shadow: the sun and the lamps shine through it",
+        .before = "a surface with transmission throws a solid shadow, as a wall does",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -231,6 +245,8 @@ pub const Set = struct {
     animations_play_effects: bool = true,
     wear_every_shape: bool = true,
     sounds_end_once: bool = true,
+    shadows_meet_casters: bool = true,
+    glass_lets_light_in: bool = true,
 };
 
 comptime {

@@ -89,7 +89,7 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
         const slot = try found.getOrPutValue(arena, owner.whose, .{});
         const drawn = slot.value_ptr;
         // A crowd's shadows are drawn from lists of their own.
-        if (draw.cast_shadows and draw.indirect == null) drawn.casting += triangles;
+        if (draw.cast_shadows and !draw.lets_light and draw.indirect == null) drawn.casting += triangles;
         if (draw.shadow_only) continue;
         drawn.triangles += triangles;
         // A ground of several materials has neither (`gpu/height_ground.zig`).

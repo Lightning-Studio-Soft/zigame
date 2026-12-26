@@ -13,6 +13,12 @@
 //! after them, as two floats where a cluster has two numbers: some surfaces have
 //! every texture a shader may name already.
 //!
+//! **Bounds**, in a project whose shadows meet what throws them
+//! (`shaders/sun_meets.wgsl`): three numbers a block, a plane before which
+//! nothing lies in the place of the nearest depth. Such a pixel asks right beside
+//! the surface it is on, and ground the light falls on aslant would be before
+//! itself in every block.
+//!
 //! **Made with the map.** What a frame draws of the map (`gpu/shadow_keep.zig`)
 //! is made here again, and as far around it as a level reaches; most often
 //! nothing. Without a sun that has a size there is no room for them and no pass.
@@ -55,7 +61,8 @@ const Step = extern struct {
     write_at: u32,
     apart: u32,
     layer: u32,
-    padding: [3]u32 = @splat(0),
+    knows: u32,
+    padding: [2]u32 = @splat(0),
 };
 const step_stride: u32 = 256;
 const most_steps = most_layers * reaches.len * Region.most;
@@ -97,6 +104,8 @@ pub const SunBlocks = struct {
     /// Texels along the side of the map there is room for; 0: no room is held.
     side: u32 = 0,
     layers: u32 = 0,
+    /// They are bounds (above).
+    bounds: bool = false,
     /// Off: every pixel of a soft shadow reads the map itself, as the tests that hold the two together ask.
     on: bool = true,
     /// `blocks_a_pixel`, for the tests that want them however small their picture is.
@@ -115,7 +124,8 @@ pub const SunBlocks = struct {
     /// Passes and blocks made since the start, for the tests.
     made_passes: u64 = 0,
     made_blocks: u64 = 0,
-    made: ?Made = null,
+    /// For nearest and farthest depths, and for bounds.
+    made: [2]?Made = @splat(null),
 
     const Made = struct {
         first: compute.ComputePipeline,
@@ -130,13 +140,13 @@ pub const SunBlocks = struct {
     }
 
     pub fn deinit(self: *SunBlocks) void {
-        if (self.made) |*made| {
+        for (&self.made) |*slot| if (slot.*) |*made| {
             made.first.deinit();
             made.second.deinit();
             made.wider.deinit();
             wgpu.wgpuSamplerRelease(made.around);
             wgpu.wgpuBufferRelease(made.steps);
-        }
+        };
         self.* = undefined;
     }
 
@@ -147,11 +157,12 @@ pub const SunBlocks = struct {
 
     /// Hold room for a map of this size, or with a `side` of 0 none. Whether
     /// that is another size than before: the buffer has to be made anew.
-    pub fn resize(self: *SunBlocks, side: u32, layers: u32) bool {
+    pub fn resize(self: *SunBlocks, side: u32, layers: u32, bounds: bool) bool {
         const wanted = if (side == 0) 0 else layers;
-        if (side == self.side and wanted == self.layers) return false;
+        if (side == self.side and wanted == self.layers and (side == 0 or bounds == self.bounds)) return false;
         self.side = side;
         self.layers = wanted;
+        self.bounds = bounds;
         self.stale = @splat(true);
         self.saved = @splat(0);
         return true;
@@ -163,16 +174,21 @@ pub const SunBlocks = struct {
         return across * across;
     }
 
-    /// What they take of the card, in bytes.
-    pub fn bytes(self: *const SunBlocks) u64 {
-        return @as(u64, self.levelBlocks()) * reaches.len * self.layers * @sizeOf([2]f32);
+    /// Numbers of 4 bytes a block.
+    fn numbers(self: *const SunBlocks) u32 {
+        return if (self.bounds) 3 else 2;
     }
 
-    /// What the lit shader looks a layer up with: the number of its first block
-    /// in the clusters' buffer, or 0 while nobody may ask.
+    /// What they take of the card, in bytes.
+    pub fn bytes(self: *const SunBlocks) u64 {
+        return @as(u64, self.levelBlocks()) * reaches.len * self.layers * self.numbers() * @sizeOf(f32);
+    }
+
+    /// What the lit shader looks a layer up with: the number of the pair in the
+    /// clusters' buffer its first block begins at, or 0 while nobody may ask.
     pub fn firstOf(self: *const SunBlocks, layer: usize) f32 {
         if (!self.asked or layer >= self.layers or !self.used[layer]) return 0;
-        return @floatFromInt(constants.TOTAL_CLUSTERS + @as(u32, @intCast(layer)) * level_count * self.levelBlocks());
+        return @floatFromInt(constants.TOTAL_CLUSTERS + @as(u32, @intCast(layer)) * level_count * self.levelBlocks() * self.numbers() / 2);
     }
 
     /// Say which layers this frame's pixels ask, and what is made for it, once it
@@ -294,6 +310,7 @@ pub const SunBlocks = struct {
                     .write_at = first + @as(u32, @intCast(level)) * self.levelBlocks(),
                     .apart = apart,
                     .layer = @intCast(layer),
+                    .knows = @intCast(block / 2 + reaches[before]),
                 };
                 @memcpy(written[count * step_stride ..][0..@sizeOf(Step)], std.mem.asBytes(&step));
                 var offset = count * step_stride;
@@ -310,9 +327,15 @@ pub const SunBlocks = struct {
         self.work = @splat(.none);
     }
 
-    /// Its pipelines, for a host that warms up under a soft sun; else the first frame makes them.
-    pub fn ensureMade(self: *SunBlocks) *const Made {
-        if (self.made) |*made| return made;
+    /// Its pipelines, once one of the two kinds is asked for.
+    fn ensureMade(self: *SunBlocks) *const Made {
+        return self.warmUp(self.bounds);
+    }
+
+    /// The pipelines of one kind, for a host that warms up under a soft sun; else the first frame makes them.
+    pub fn warmUp(self: *SunBlocks, bounds: bool) *const Made {
+        const slot = &self.made[@intFromBool(bounds)];
+        if (slot.*) |*made| return made;
         var layout = [_]wgpu.WGPUBindGroupLayoutEntry{
             compute.uniformBufferEntry(0),
             compute.storageBufferEntry(1, false),
@@ -321,10 +344,10 @@ pub const SunBlocks = struct {
         };
         layout[0].buffer.hasDynamicOffset = @intFromBool(true);
         layout[0].buffer.minBindingSize = @sizeOf(Step);
-        self.made = .{
-            .first = .init(self.device, "sun_blocks_first", source, "cs_first", &layout),
-            .second = .init(self.device, "sun_blocks_second", source, "cs_second", &layout),
-            .wider = .init(self.device, "sun_blocks_wider", source, "cs_wider", &layout),
+        slot.* = .{
+            .first = .init(self.device, "sun_blocks_first", source, if (bounds) "cs_first_bound" else "cs_first", &layout),
+            .second = .init(self.device, "sun_blocks_second", source, if (bounds) "cs_second_bound" else "cs_second", &layout),
+            .wider = .init(self.device, "sun_blocks_wider", source, if (bounds) "cs_wider_bound" else "cs_wider", &layout),
             .around = wgpu.wgpuDeviceCreateSampler(self.device, &.{
                 .nextInChain = null,
                 .label = label("sun_blocks"),
@@ -347,7 +370,7 @@ pub const SunBlocks = struct {
                 .mappedAtCreation = @intFromBool(false),
             }),
         };
-        return &self.made.?;
+        return &slot.*.?;
     }
 };
 

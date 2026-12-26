@@ -22,6 +22,8 @@ const passes = @import("passes.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const sky_model = @import("../environment/sky_model.zig");
 const culling = @import("culling.zig");
+const shadow = @import("shadow_system.zig");
+const constants = @import("constants.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const Texture = asset_cache.Texture;
@@ -328,14 +330,23 @@ fn castingSunFollows(world: *const World, entities: []const Entity) bool {
     return false;
 }
 
-/// Whether the sun that `collectLights` takes the shadow of has a size
-/// (`Light.shadow_softness`), before there is a frame.
-pub fn sunIsSoft(world: *const World) bool {
+/// What the sun that `collectLights` takes the shadow of asks for, before there is a frame.
+pub fn castingSun(world: *const World) shadow.SunSettings {
     for (world.entitiesWith(components.LightComponent)) |entity| {
         const light = world.getComponent(entity, components.LightComponent) orelse continue;
-        if (light.kind == .directional and light.cast_shadows) return light.shadow_softness > 0;
+        if (light.kind == .directional and light.cast_shadows) return sunSettings(world, light);
     }
-    return false;
+    return .{ .meets = world.shadows_meet_casters };
+}
+
+/// How many texels a side the sun's maps have. Without an `Environment` they are as large as at `high`.
+pub fn sunMapSize(world: *const World) u32 {
+    const environment = components.environment_mod.active(world) orelse return constants.CSM_CASCADE_SIZE;
+    return environment.shadow_quality.mapSize();
+}
+
+fn sunSettings(world: *const World, light: *const components.LightComponent) shadow.SunSettings {
+    return .{ .cascades = light.shadow_cascades, .distance = light.shadow_distance, .blend = light.cascade_blend, .softness = light.shadow_softness, .meets = world.shadows_meet_casters };
 }
 
 /// The scene's lights for this frame, the dark ones (`isDark`) left out. A
@@ -345,7 +356,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     var count: usize = 0;
     // The first casting sun is the one `buildShadowFrame` shadows (the
     // builder keeps this loop's order), so its settings are the frame's.
-    self.frame_sun = .{};
+    self.frame_sun = .{ .meets = world.shadows_meet_casters };
     var sun_found = false;
     var first_sun = true;
     self.first_sun_dark = false;
@@ -400,7 +411,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 if (first_casting) {
                     sun_found = true;
                     sun_owner = entity;
-                    self.frame_sun = .{ .cascades = light.shadow_cascades, .distance = light.shadow_distance, .blend = light.cascade_blend, .softness = light.shadow_softness };
+                    self.frame_sun = sunSettings(world, light);
                 }
             },
             .point => {

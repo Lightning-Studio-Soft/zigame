@@ -335,6 +335,28 @@ test "weather corners: rain and snow are seen through a window pane" {
     }
 }
 
+test "weather corners: a roof of glass keeps the rain out as a roof of boards does" {
+    // It throws no shadow (`DrawCommand.lets_light`), and is in the map that stops the rain all the same.
+    const Roof = enum { none, boards, glass };
+    var seen: [3]f64 = undefined;
+    for (&seen, std.enums.values(Roof)) |*one, roof| {
+        var stage = try outdoors();
+        defer stage.deinit();
+        try stage.land();
+        if (roof != .none) try stage.thing("cube", .{ 0, 3, 0 }, .{ 12, 0.2, 12 }, .{ .base_color = .{ 1, 1, 1, 1 }, .transmission = if (roof == .glass) 1 else 0 });
+        // From under it onto the ground.
+        stage.view = lookingFrom(.{ 0, 2.5, 0 }, .{ 0, 0, -0.5 });
+        const dry = try pictureIn(&stage, falling(0, 0));
+        defer allocator.free(dry);
+        const wet = try pictureIn(&stage, falling(1, 0));
+        defer allocator.free(wet);
+        one.* = apart(dry, wet);
+    }
+    errdefer std.debug.print("[corners] rain changes the ground by {d:.3} under the sky, {d:.3} under boards, {d:.3} under glass\n", .{ seen[0], seen[1], seen[2] });
+    try expect(seen[0] > 5 * seen[1]);
+    try expect(seen[2] <= 1.5 * seen[1] + 0.01);
+}
+
 test "weather corners: what falls is seen with a picture smoothed over time" {
     for ([_]struct { []const u8, Weather }{ .{ "rain", falling(1, 0) }, .{ "snow", falling(0, 1) } }) |what| {
         var seen: [2]f64 = undefined;

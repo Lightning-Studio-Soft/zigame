@@ -494,7 +494,7 @@ const PerDraw = union(enum) {
         return switch (self.*) {
             .none => 0,
             .detail => |*levels| @floatFromInt(@backingInt(levelOf(levels, draw))),
-            .shadows => |*meshes| if (draw.cast_shadows) @min(meshes.get(meshKey(draw)) orelse 0, largest) else 0,
+            .shadows => |*meshes| if (draw.cast_shadows and !draw.lets_light) @min(meshes.get(meshKey(draw)) orelse 0, largest) else 0,
         };
     }
 
@@ -563,7 +563,7 @@ fn shadowTriangles(arena: Allocator, renderer: *const WorldRenderer, shadows: *c
     for (shadows.local_shadows[0..shadows.local_shadow_count]) |*local| others += local.face_count;
     var meshes: std.AutoHashMapUnmanaged(usize, f64) = .empty;
     for (renderer.draws.items) |*draw| {
-        if (!draw.cast_shadows) continue;
+        if (!draw.cast_shadows or draw.lets_light) continue;
         var copies: u64 = 0;
         if (draw.indirect) |indirect| {
             for (indirect.shadow_copies, 0..) |count, list| {
