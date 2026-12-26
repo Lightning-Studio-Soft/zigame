@@ -9,7 +9,9 @@ const command_session = @import("command_session.zig");
 const history_json = @import("../ops/history_json.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
 const headless = @import("../gpu/headless.zig");
+const left_out = @import("../history/left_out.zig");
 const picture_mod = @import("../image/picture.zig");
+const private_files = @import("../project/private_files.zig");
 const shell_word = @import("../util/shell_word.zig");
 
 const Invocation = args_mod.Invocation;
@@ -49,7 +51,20 @@ pub fn runCheckpoint(init: std.process.Init, invocation: Invocation, out: *Write
         return exit_ok;
     }
     if (result.commit.len == 0) {
-        try out.writeAll("nothing to save: every change is in a checkpoint already\n");
+        try out.writeAll("nothing to save: every change is in a checkpoint already");
+        // They are on the disk alone, and nothing else says so here.
+        const root = session.project.root;
+        var only_here: std.ArrayList([]const u8) = .empty;
+        for (left_out.onlyHere(arena, session.io, root, try private_files.envFiles(arena, session.io, root)) catch &.{}) |path| {
+            // A `.env` by its whole name is somebody's keys, and belongs in none.
+            if (!std.ascii.startsWithIgnoreCase(std.fs.path.basename(path), ".env")) try only_here.append(arena, path);
+        }
+        if (only_here.items.len > 0) {
+            try out.print(", but {s}", .{only_here.items[0]});
+            if (only_here.items.len > 1) try out.print(" and {d} more", .{only_here.items.len - 1});
+            try out.writeAll(". No checkpoint takes in a new file that is called like a .env, for somebody's keys may be in it. One that is the game's, with no key in it, goes in with `git add -f <file>`");
+        }
+        try out.writeAll("\n");
     } else {
         try out.print("checkpoint {s}: {d} file(s)\n", .{ shortSha(result.commit), result.files_changed });
     }

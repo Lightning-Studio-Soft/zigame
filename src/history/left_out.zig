@@ -7,9 +7,10 @@
 //! in its repository's `info/exclude`: git reads that too, and no file of the
 //! project is changed for it.
 //!
-//! **A `.env` is kept out there, in every project** (`private_files.isEnv`): it
-//! may hold somebody's keys, and a history is pushed whole. One that the history
-//! holds already stays tracked, and `zigame check` names it. A `!.env` in the
+//! **A `.env` is kept out there, in every project**, by whatever name it has
+//! (`private_files.isEnv`): it may hold somebody's keys, and a history is pushed
+//! whole. One that the history holds already stays tracked, and `zigame check`
+//! names it. A `!.env` in the
 //! project's own `.gitignore` outranks these lines.
 const std = @import("std");
 const git = @import("git.zig");

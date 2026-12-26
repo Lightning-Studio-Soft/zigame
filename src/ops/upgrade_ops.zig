@@ -474,13 +474,17 @@ fn report(host: *Host, arena: Allocator, folder: []const u8, detail: bool) api.E
     if (detail) return reported(arena, state, found, found, copy);
     // `lean` measures each row alone; the copy's path, the pictures' paths and
     // the nesting grow with the machine's folders, so the whole answer is
-    // measured as it goes out and the last row dropped while it is over.
+    // measured as it goes out and the last row dropped while it is over: first a
+    // difference, then, in a very deep folder, a change the project was kept from.
     var shown = try lean(arena, found);
     while (true) {
         const answer = try reported(arena, state, found, shown, copy);
-        if (shown.differences.len <= 1) return answer;
         if ((try answerJson(arena, answer)).len <= answer_budget.ceiling) return answer;
-        shown.differences = shown.differences[0 .. shown.differences.len - 1];
+        if (shown.differences.len > 1) {
+            shown.differences = shown.differences[0 .. shown.differences.len - 1];
+        } else if (shown.kept.len > 0) {
+            shown.kept = shown.kept[0 .. shown.kept.len - 1];
+        } else return answer;
     }
 }
 

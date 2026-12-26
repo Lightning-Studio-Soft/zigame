@@ -71,6 +71,16 @@ test "a value that parses but is refused names its key's line" {
     try expectProblem(json, 3, "window");
 }
 
+test "a path out of the project under publish names its line, and says that it is include's" {
+    const json =
+        \\{
+        \\  "name": "chk",
+        \\  "publish": { "include": ["../secret.env"] }
+        \\}
+    ;
+    try expectProblem(json, 3, "include with paths in the project");
+}
+
 test "an unknown physics mode names the physics line" {
     const json =
         \\{

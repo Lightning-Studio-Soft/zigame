@@ -9,6 +9,7 @@ const ops_mod = @import("ops.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const serialization = @import("../scene/serialization.zig");
 const Open = @import("../project/story_check.zig").Open;
+const packed_files = @import("../project/packed_files.zig");
 const validate = @import("../project/validate.zig");
 
 const Allocator = std.mem.Allocator;
@@ -21,7 +22,9 @@ pub fn check(allocator: Allocator, session: *const Session) Oom![]api.Diagnostic
     var scenes: OpenScenes = .{ .allocator = allocator };
     defer scenes.deinit();
     try scenes.read(session);
-    return validate.validateOpen(allocator, &session.project, &session.registry, scenes.list[0..scenes.count]);
+    // One that draws frames stands still meanwhile.
+    const patience: ?packed_files.Patience = if (session.history_start.host_steps) packed_files.Patience.of_editor else null;
+    return validate.validateOpen(allocator, &session.project, &session.registry, scenes.list[0..scenes.count], patience);
 }
 
 const OpenScenes = struct {

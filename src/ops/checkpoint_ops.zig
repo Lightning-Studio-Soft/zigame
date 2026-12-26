@@ -12,6 +12,7 @@ const run_lua_ops = @import("run_lua_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const history_mod = @import("../history/history.zig");
 const left_out = @import("../history/left_out.zig");
+const manifest_sign = @import("../package/manifest_sign.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -56,6 +57,8 @@ fn prefixOf(kind: api.CheckpointKind) []const u8 {
 }
 
 const GitResult = struct { ok: bool, stdout: []u8, stderr: []u8 };
+/// `Timeout`: it was ended.
+const Failure = api.Error || error{Timeout};
 
 pub const GitIdentity = enum { unknown, configured, fallback };
 
@@ -68,6 +71,70 @@ const fallback_identity = [_][]const u8{ "-c", "user.name=zigame", "-c", "user.e
 /// Run `git …` in the project root, adding the fallback identity when the
 /// repository has none. `argv[0]` is always "git".
 fn git(self: *Session, allocator: Allocator, argv: []const []const u8) api.Error!GitResult {
+    return gitWithin(self, allocator, argv, .none) catch |err| return unhurried(err);
+}
+
+/// What a git without a limit fails with.
+fn unhurried(err: Failure) api.Error {
+    return switch (err) {
+        error.Timeout => fail("git", "it was ended", error.GitFailed),
+        else => |other| other,
+    };
+}
+
+/// So long the editor waits for a checkpoint's `git commit`. No frame is drawn
+/// meanwhile, and the program that signs it (`commit.gpgsign`) or a hook may ask for
+/// a password that nobody is there to type. Long enough to type one. A test makes it
+/// short.
+pub var commit_patience_ms: u32 = 2 * 60 * 1000;
+
+/// A checkpoint's `git commit`, whose message begins with `subject`. A command in a
+/// terminal waits as long as it takes: Ctrl+C ends it.
+fn gitCommit(self: *Session, allocator: Allocator, argv: []const []const u8, subject: []const u8) api.Error!GitResult {
+    if (!self.history_start.host_steps) return git(self, allocator, argv);
+    const began = std.Io.Timestamp.now(self.io, .real).toSeconds();
+    return gitWithin(self, allocator, argv, .{ .duration = .{ .raw = .fromMilliseconds(commit_patience_ms), .clock = .awake } }) catch |err| switch (err) {
+        error.Timeout => {
+            if (isMadeSince(self, allocator, subject, began)) {
+                log.warn("the checkpoint is made. A program that git starts after a commit (a post-commit hook) had no end, and was ended", .{});
+                return .{ .ok = true, .stdout = try allocator.dupe(u8, ""), .stderr = try allocator.dupe(u8, "") };
+            }
+            tellOfIndexLock(self, allocator);
+            return fail("git", "it was still waiting for another program, one that signs commits (commit.gpgsign) or a hook, and was ended. Nothing is lost: the next checkpoint holds what this one would have", error.GitFailed);
+        },
+        else => |other| other,
+    };
+}
+
+/// Whether the newest commit is the one that was to be called `subject` and that git
+/// was started for at `began`, in seconds. Asked afterwards, so that no checkpoint
+/// has one more git to wait for.
+fn isMadeSince(self: *Session, allocator: Allocator, subject: []const u8, began: i64) bool {
+    const newest = gitRaw(self, allocator, &.{ "git", "log", "-1", "--format=%ct %s", "HEAD" }) catch return false;
+    defer freeGitResult(allocator, newest);
+    const when, const name = std.mem.cutScalar(u8, trimmed(newest.stdout), ' ') orelse return false;
+    const made = std.fmt.parseInt(i64, when, 10) catch return false;
+    // Git reads a clock that may be a moment behind.
+    return newest.ok and made + 1 >= began and std.mem.startsWith(u8, name, trimmed(std.mem.sliceTo(subject, '\n')));
+}
+
+/// A lock that is there once git was ended is left where it is, and named. Git takes
+/// its own away when it is asked to end; on Windows it can't, but it has none while it
+/// waits for a signing program or a hook. What is there may be another git's, at work
+/// now: a hook's, or somebody's `git commit -a` with the editor open. Two that write
+/// the index at once can leave an empty one, and nobody can tell whose a lock is.
+fn tellOfIndexLock(self: *Session, allocator: Allocator) void {
+    const asked = gitRaw(self, allocator, &.{ "git", "rev-parse", "--git-path", "index.lock" }) catch return;
+    defer freeGitResult(allocator, asked);
+    if (!asked.ok) return;
+    const path = std.fs.path.resolve(allocator, &.{ self.project.root, trimmed(asked.stdout) }) catch return;
+    defer allocator.free(path);
+    std.Io.Dir.cwd().access(self.io, path, .{}) catch return;
+    log.warn("{s} is there: another git may be at work, and no checkpoint is made until it is done. When none is running, delete that file", .{path});
+}
+
+/// `git`, ended once `limit` is over.
+fn gitWithin(self: *Session, allocator: Allocator, argv: []const []const u8, limit: std.Io.Timeout) Failure!GitResult {
     if (self.git_identity == .unknown) self.git_identity = detectGitIdentity(self, allocator);
     if (self.git_identity == .fallback) {
         var with_identity: std.ArrayList([]const u8) = .empty;
@@ -75,14 +142,18 @@ fn git(self: *Session, allocator: Allocator, argv: []const []const u8) api.Error
         with_identity.append(allocator, argv[0]) catch return error.OutOfMemory;
         with_identity.appendSlice(allocator, &fallback_identity) catch return error.OutOfMemory;
         with_identity.appendSlice(allocator, argv[1..]) catch return error.OutOfMemory;
-        return gitRaw(self, allocator, with_identity.items);
+        return gitRawWithin(self, allocator, with_identity.items, limit);
     }
-    return gitRaw(self, allocator, argv);
+    return gitRawWithin(self, allocator, argv, limit);
 }
 
 fn gitRaw(self: *Session, allocator: Allocator, argv: []const []const u8) api.Error!GitResult {
-    const result = @import("../util/git_process.zig").run(allocator, self.io, self.project.root, argv) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+    return gitRawWithin(self, allocator, argv, .none) catch |err| return unhurried(err);
+}
+
+fn gitRawWithin(self: *Session, allocator: Allocator, argv: []const []const u8, limit: std.Io.Timeout) Failure!GitResult {
+    const result = @import("../util/git_process.zig").runWith(allocator, self.io, self.project.root, argv, .{ .timeout = limit }) catch |err| switch (err) {
+        error.OutOfMemory, error.Timeout => |known| return known,
         else => return fail("git", @errorName(err), error.GitFailed),
     };
     return .{ .ok = result.term.success(), .stdout = result.stdout, .stderr = result.stderr };
@@ -305,9 +376,9 @@ pub fn commitFiles(self: *Session, allocator: Allocator, request: api.Checkpoint
     const body = self.lua_notes.body(&body_buffer);
     const empty = if (self.kept_since_checkpoint) "--allow-empty" else "--no-allow-empty";
     const commit = if (body.len > 0)
-        try git(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject, "-m", body })
+        try gitCommit(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject, "-m", body }, subject)
     else
-        try git(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject });
+        try gitCommit(self, allocator, &.{ "git", "commit", "-q", empty, "-m", subject }, subject);
     defer freeGitResult(allocator, commit);
     if (!commit.ok) {
         if (std.mem.indexOf(u8, commit.stdout, "nothing to commit") != null or std.mem.indexOf(u8, commit.stderr, "nothing to commit") != null) {
@@ -683,6 +754,8 @@ fn revertBody(arena: Allocator, shas: []const []const u8) error{OutOfMemory}![]c
 /// the human's action (the editor's Undo, `zigame undo`), deliberately not
 /// an MCP tool.
 pub fn undoLastCheckpoint(self: *Session, allocator: Allocator) UndoError!UndoResult {
+    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
+    defer update_key.putBack();
     const stack = try readStack(self, allocator, "undo: git log");
     defer freeStack(allocator, stack);
     if (stack.entries.len == 0) {
@@ -799,6 +872,8 @@ pub const RedoError = error{
 /// redo` — and deliberately not an MCP tool: an agent that wants a change
 /// back makes it again.
 pub fn redoLastUndo(self: *Session, allocator: Allocator) RedoError!RedoResult {
+    const update_key: manifest_sign.HeldSecret = try .hold(allocator, self.io, self.project.root);
+    defer update_key.putBack();
     const stack = try readStack(self, allocator, "redo: git log");
     defer freeStack(allocator, stack);
     if (stack.entries.len == 0) {

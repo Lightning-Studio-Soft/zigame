@@ -6,6 +6,8 @@ const component_registry = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const advice_names = @import("../harness/advice_names_tests.zig");
 const download_check = @import("download_check.zig");
+const packed_files = @import("packed_files.zig");
+const targz = @import("../package/targz.zig");
 const validate = @import("validate.zig");
 const Project = @import("project.zig").Project;
 
@@ -333,4 +335,58 @@ test "download check: each kind of file has its own way to be smaller" {
         try testing.expectEqualStrings(kind.says, try game.next(arena));
         try advice_names.expectKnown(kind.says);
     }
+}
+
+test "download budget: what publish.include names is counted, for a build carries it" {
+    var game = try Game.init();
+    defer game.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try game.setBudget(1);
+    try game.write("server/prod.env", 2 << 20);
+    try testing.expect((try download_check.read(arena, &game.project)).?.bytes < 1 << 20);
+    try testing.expectEqualStrings("", try game.warning(arena));
+    try game.project.setManifestKey(allocator, "publish", "{\"include\":[\"server/prod.env\"]}");
+    try testing.expectStringStartsWith(try game.warning(arena), "The game's own files take 2.0 MB in a build, and the download budget is 1 MB. The largest: server/prod.env (2.0 MB)");
+}
+
+test "download budget: an older build that a check in the editor had no time for is not counted" {
+    var game = try Game.init();
+    defer game.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var registry = component_registry.ComponentRegistry.init(allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    const io = testing.io;
+    try game.tmp.dir.createDirPath(io, "Older");
+    const launcher = try allocator.alloc(u8, 2 * megabyte);
+    defer allocator.free(launcher);
+    @memset(launcher, 0);
+    @memcpy(launcher[0..4], "\x7fELF");
+    try game.tmp.dir.writeFile(io, .{ .sub_path = "Older/Older", .data = launcher });
+    try game.tmp.dir.writeFile(io, .{ .sub_path = "Older/zigame-launch.json", .data = "{\"zigame_launch\":1}" });
+    const base = std.fs.path.dirname(game.root).?;
+    const older = try std.fs.path.join(arena, &.{ base, "Older" });
+    _ = try targz.write(allocator, io, older, try std.fs.path.join(arena, &.{ game.root, "older.tar" }), .{ .prefix = "Older", .compression = .none });
+    try game.setBudget(1);
+
+    // Neither a check in a terminal, which knows what it is, nor one in the editor, which says that it does not.
+    for ([_]?packed_files.Patience{ null, .{ .left = .zero } }) |patience| {
+        const diagnostics = try validate.validateOpen(allocator, &game.project, &registry, &.{}, patience);
+        defer validate.freeDiagnostics(allocator, diagnostics);
+        var names_it = false;
+        for (diagnostics) |diagnostic| {
+            if (diagnostic.path) |path| names_it = names_it or std.mem.eql(u8, path, "older.tar");
+            if (std.mem.indexOf(u8, diagnostic.message, "download budget") == null) continue;
+            std.debug.print("patience: {any}, said: {s}\n", .{ patience, diagnostic.message });
+            return error.CountedAnOlderBuild;
+        }
+        try testing.expect(names_it);
+    }
+    // What the game itself carries is counted as ever.
+    try game.write("data/level.bin", 3 * megabyte);
+    try testing.expect((try game.warning(arena)).len > 0);
 }

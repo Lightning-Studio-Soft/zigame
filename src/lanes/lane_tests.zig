@@ -377,7 +377,7 @@ test "a lane is never part of the game: the web archive and the watcher pass ove
     for (changes) |change| try expect(!std.mem.startsWith(u8, change.path, ".claude"));
 
     const out = try std.fs.path.join(repo.a(), &.{ repo.root, "..", "game.tar" });
-    _ = try web_archive.write(.{ .allocator = testing.allocator, .io = testing.io, .project_dir = repo.root, .launch_json = "{\"zigame_launch\":1,\"project\":\"game\"}\n", .out_path = out });
+    _ = try web_archive.write(.{ .allocator = testing.allocator, .io = testing.io, .project_dir = repo.root, .launch_json = "{\"zigame_launch\":1,\"project\":\"game\"}\n", .out_path = out, .rule = .{} });
     const archive = try std.Io.Dir.cwd().readFileAlloc(testing.io, out, repo.a(), .limited(64 * 1024 * 1024));
     try expect(std.mem.indexOf(u8, archive, "game/project.json") != null);
     try expect(std.mem.indexOf(u8, archive, "lane_only") == null);

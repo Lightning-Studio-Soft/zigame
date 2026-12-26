@@ -178,8 +178,8 @@ test "a build leaves every agent CLI's settings behind" {
         for (settingsOf(provider).project) |folder| {
             errdefer std.debug.print("{t}: {s}/ goes into the build\n", .{ provider, folder });
             try expect(carried_files.isSkipped(folder, 0));
-            // Further down it is a folder of the game's.
-            try expect(!carried_files.isSkipped(folder, 1));
+            // Further down it is a folder of the game's, but for one that begins with a dot.
+            try std.testing.expectEqual(folder[0] == '.', carried_files.isSkipped(folder, 1));
         }
     }
 }

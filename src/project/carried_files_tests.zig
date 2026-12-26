@@ -31,7 +31,7 @@ test "carried files: the largest first, two alike by name, and nothing of the wo
     for ([_][]const u8{ "dist/My Game/game", ".zigame/cooked/a.png", ".git/objects/ab", "assets/hero.blend", "studio.pfx", "bug.replay.perf.json", "AGENTS.md", ".env", "server/.env.local" }) |path| try write(&tmp, path, 90_000);
 
     const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
-    const files = try carried_files.list(arena, testing.io, root);
+    const files = try carried_files.list(arena, testing.io, root, .{});
     const expected = [_]carried_files.File{
         .{ .path = "assets/kits/deep/down/theme.wav", .bytes = 5000 },
         .{ .path = "assets/a.png", .bytes = 700 },
@@ -46,5 +46,63 @@ test "carried files: the largest first, two alike by name, and nothing of the wo
         try testing.expectEqual(want.bytes, got.bytes);
     }
     // A folder that is not there carries nothing.
-    try testing.expectEqual(@as(usize, 0), (try carried_files.list(arena, testing.io, try std.fs.path.join(arena, &.{ root, "gone" }))).len);
+    try testing.expectEqual(@as(usize, 0), (try carried_files.list(arena, testing.io, try std.fs.path.join(arena, &.{ root, "gone" }), .{})).len);
+}
+
+test "carried files: what may hold a key stays behind at any depth, and so do older builds wherever they lie" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const left = [_][]const u8{
+        ".envrc",                                     ".env-local",                                           "server/prod.env",
+        "packages/x/.codex/config.toml",              "packages/x/.claude/a.md",                              "packages/x/.mcp.json",
+        "packages/x/.agents/mcp_config.json",         "builds/Old/zigame-launch.json",                        "builds/Old/game/hero.png",
+        "builds/Half/.zigame-unfinished",             "builds/Half/game/hero.png",                            "builds/Old-update/latest.json",
+        "builds/Old-update/readme",                   "builds/Old-web/game.tar",                              "builds/Old-web/zigame.js",
+        "builds/Old-web/zigame.wasm",                 "builds/Old.app/Contents/Resources/zigame-launch.json", "builds/Old.app/Contents/MacOS/Old",
+        "builds/linux-x86_64/Old/zigame-launch.json", "builds/linux-x86_64/Old/Old",
+    };
+    // Called like one, and the game's all the same.
+    const taken = [_][]const u8{
+        "assets/door-single/door.png", "assets/door-update/door.png",   "assets/box.app/box.png",            "builds/plan.txt",
+        "tools/door-single/door",      "tools/door-update/latest.json", "tools/Box.app/Contents/Info.plist", "levels.zip",
+        "tools/door-setup.exe",        "data/levels.tar.gz",            "scripts/_agents/helper.lua",        "server/example.env",
+        "tools/zigame.js",             "z/.agent.lua",
+    };
+    for (left ++ taken) |path| try write(&tmp, path, 1);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "builds/Old-update/latest.json", .data = "{ \"zigame_update\": 1 }" });
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    try expectCarried(&taken, try carried_files.list(arena, testing.io, root, .{}));
+
+    // What `publish.include` names goes along, and nothing else for it: neither what
+    // is in such a folder nor what no game may carry.
+    for ([_][]const u8{ "server/.codex/.env", "server/.codex/notes.md", "keys/studio.pfx", "keys/hero.blend", "keys/.git/config" }) |path| try write(&tmp, path, 1);
+    const rule: carried_files.Rule = .{ .include = &.{ "./server/prod.env", "server/.codex/", "builds/Old-update", "keys/studio.pfx", "keys/hero.blend", "keys/.git", "packages/x" } };
+    try expectCarried(&(taken ++ [_][]const u8{ "server/prod.env", "server/.codex/notes.md", "keys/studio.pfx", "builds/Old-update/latest.json", "builds/Old-update/readme" }), try carried_files.list(arena, testing.io, root, rule));
+    const asked = [_]struct { []const u8, ?[]const u8 }{
+        .{ "server/prod.env", null },
+        .{ "server/.codex/notes.md", null },
+        .{ "server/.codex/.env", "server/.codex/.env" },
+        .{ "packages/x/.codex/config.toml", "packages/x/.codex" },
+        .{ "keys/.git/config", "keys/.git" },
+        .{ "keys/hero.blend", "keys/hero.blend" },
+        .{ "builds/Old/game/hero.png", "builds/Old" },
+    };
+    for (asked) |one| {
+        errdefer std.debug.print("{s}\n", .{one[0]});
+        try testing.expectEqualDeep(one[1], rule.stopsAt(testing.io, root, one[0]));
+    }
+}
+
+fn expectCarried(wanted: []const []const u8, files: []const carried_files.File) !void {
+    errdefer for (files) |file| std.debug.print("carried: {s}\n", .{file.path});
+    for (wanted) |path| {
+        errdefer std.debug.print("missing: {s}\n", .{path});
+        for (files) |file| {
+            if (std.mem.eql(u8, file.path, path)) break;
+        } else return error.NotCarried;
+    }
+    try testing.expectEqual(wanted.len, files.len);
 }

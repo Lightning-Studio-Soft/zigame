@@ -11,6 +11,7 @@ const single_file = @import("single_file.zig");
 const notices = @import("notices.zig");
 const runtimes = @import("runtimes.zig");
 const web_archive = @import("web_archive.zig");
+const publish_zip = @import("publish_zip.zig");
 const project_mod = @import("../project/project.zig");
 const behaviour = @import("../project/behaviour.zig");
 const folder_walk = @import("../util/folder_walk.zig");
@@ -337,7 +338,7 @@ test "an exported game behaves as its project does, on the desktop and in a brow
     // The browser's game reads the same file out of `game.tar`.
     const tar = try sandbox.sub("game.tar");
     defer allocator.free(tar);
-    _ = try web_archive.write(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .launch_json = "{}", .out_path = tar, .exclude = &.{} });
+    _ = try web_archive.write(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .launch_json = "{}", .out_path = tar, .exclude = &.{}, .rule = .{} });
     const packed_bytes = try std.Io.Dir.cwd().readFileAlloc(io, tar, allocator, .limited(64 << 20));
     defer allocator.free(packed_bytes);
     const said = try project.readFile(allocator, "project.json", 1 << 20);
@@ -620,6 +621,52 @@ test "a build that was killed halfway does not block the next one" {
     defer result.deinit();
     try expect(!has(result.root, &.{ "game", "scenes", "half.json" }));
     try expect(!has(result.root, &.{out_folder.unfinished_name}));
+}
+
+test "an older build that lies in the project goes into no later one, on the desktop and in a browser, and publish.include takes a file along" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("My Game");
+    defer allocator.free(project_dir);
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    const builds = try joinPath(&.{ project_dir, "builds" });
+    defer allocator.free(builds);
+    try writeInto(project_dir, &.{ "server", "prod.env" }, "API_KEY=for this person alone\n");
+    try writeInto(project_dir, &.{ "server", "test.env" }, "API_KEY=for this person alone\n");
+    try writeInto(project_dir, &.{ "addons", "x", ".codex", "config.toml" }, "a server's key");
+    {
+        var older = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .out_dir = builds, .name = "Older", .executable = executable, .customize_windows_executable = false, .single_file = true }, null);
+        defer older.deinit();
+        try expect(!has(older.root, &.{ "game", "server", "prod.env" }));
+        try expect(!has(older.root, &.{ "game", "addons", "x", ".codex" }));
+        try expect(has(project_dir, &.{ "builds", "Older-single" }));
+        const share = try joinPath(&.{ builds, "to a friend.zip" });
+        defer allocator.free(share);
+        _ = try publish_zip.write(allocator, io, older.root, share, .{ .prefix = "Older" });
+    }
+    try writeInto(project_dir, &.{ "data", "levels.zip" }, "the game's");
+    try writeInto(project_dir, &.{ "builds", "notes.txt" }, "the game's");
+    var project = try project_mod.Project.open(allocator, project_dir);
+    defer project.deinit();
+    try project.setManifestKey(allocator, "publish", "{\"include\":[\"server/prod.env\"]}");
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, null);
+    defer result.deinit();
+    for ([_][]const []const u8{ &.{ "builds", "Older" }, &.{ "builds", "Older-single" }, &.{ "builds", "to a friend.zip" }, &.{ "server", "test.env" }, &.{ "addons", "x", ".codex" } }) |left| {
+        errdefer std.debug.print("in the game: {s}\n", .{left[left.len - 1]});
+        const path = try std.mem.concat(allocator, []const u8, &.{ &.{"game"}, left });
+        defer allocator.free(path);
+        try expect(!has(result.root, path));
+    }
+    try expect(has(result.root, &.{ "game", "builds", "notes.txt" }));
+    try expect(has(result.root, &.{ "game", "data", "levels.zip" }));
+    try expect(has(result.root, &.{ "game", "server", "prod.env" }));
+
+    const tar = try sandbox.sub("game.tar");
+    defer allocator.free(tar);
+    const web = try web_archive.write(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .launch_json = "{}", .out_path = tar, .rule = .of(&project) });
+    // The launch file, and what the folder has.
+    try expectEqual(result.game_files + 1, web.files);
 }
 
 test "a folder that is not a previous bundle is never emptied" {

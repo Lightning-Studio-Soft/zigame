@@ -92,7 +92,28 @@ test "the doors print the resolved targets and a channel for every target" {
     try expectEqualStrings("https://x.dev/g", parsed.value.object.get("update_url").?.string);
 }
 
-test "a patch names only the four keys, with the right types, and null resets" {
+test "what a build takes along is named by its path in the project, and no other way" {
+    const parsed = try manifest.parse(allocator, "{\"name\":\"G\",\"publish\":{\"include\":[\"server/prod.env\",\"packages/x/.codex/\"]}}");
+    defer parsed.deinit();
+    const settings = parsed.value.publish.?;
+    try expectEqual(@as(usize, 2), settings.include.len);
+    try expectEqualStrings("server/prod.env", settings.include[0]);
+    const text = try settings.json(allocator);
+    defer allocator.free(text);
+    try expect(std.mem.indexOf(u8, text, "\"packages/x/.codex/\"") != null);
+    for ([_][]const u8{ "", "/etc/prod.env", "../prod.env", "server/../../prod.env", "C:/prod.env", "server\\\\prod.env", "a\\nb.env" }) |path| {
+        errdefer std.debug.print("{s}\n", .{path});
+        const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"G\",\"publish\":{{\"include\":[\"{s}\"]}}}}", .{path});
+        defer allocator.free(json);
+        try expectError(error.InvalidPublishSettings, manifest.parse(allocator, json));
+    }
+    const patch = try publish_settings.manifestPatch(allocator, "{\"include\":[\"server/prod.env\"]}");
+    defer allocator.free(patch);
+    try expectEqualStrings("{\"publish\":{\"include\":[\"server/prod.env\"]}}", patch);
+    for ([_][]const u8{ "{\"include\":\"server/prod.env\"}", "{\"include\":[3]}" }) |bad| try expectError(error.InvalidPublishSettings, publish_settings.manifestPatch(allocator, bad));
+}
+
+test "a patch names only the known keys, with the right types, and null resets" {
     const patch = try publish_settings.manifestPatch(allocator, "{\"targets\":[\"windows\"],\"itch\":null,\"channels\":{\"windows\":\"win\"}}");
     defer allocator.free(patch);
     try expectEqualStrings("{\"publish\":{\"targets\":[\"windows\"],\"itch\":null,\"channels\":{\"windows\":\"win\"}}}", patch);

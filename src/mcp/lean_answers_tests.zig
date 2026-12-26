@@ -722,9 +722,15 @@ test "upgrade_report answers the worst differences of a long report within the c
     // long as the machine's folders make them: the answer fits whatever the
     // cache's depth, so it is tried at a range of them.
     const pad: [240]u8 = @splat('x');
+    // Nor does a checkout in a very deep folder change that. Elsewhere a whole path may
+    // only be a quarter as long.
+    const deepest: usize = if (@import("builtin").os.tag == .linux) 2400 else pad.len;
     var length: usize = 0;
-    while (length <= pad.len) : (length += 16) {
-        fixture.session.upgrade_host.folder = try fixture.outside(try std.fmt.allocPrint(scratch, "upgrades{s}", .{pad[0..length]}));
+    while (length <= deepest) : (length += if (length < pad.len) 16 else pad.len) {
+        var name: std.ArrayList(u8) = .empty;
+        try name.print(scratch, "upgrades{s}", .{pad[0..@min(length, pad.len)]});
+        for (1..@max(1, length / pad.len)) |_| try name.print(scratch, "/{s}", .{&pad});
+        fixture.session.upgrade_host.folder = try fixture.outside(name.items);
         const folder = upgrade_ops.tryFolder(fixture.session, scratch).?;
         try std.Io.Dir.cwd().createDirPath(std.testing.io, folder);
 
@@ -769,7 +775,7 @@ test "upgrade_report answers the worst differences of a long report within the c
         // The worst comes first, and the answer says how to read the rest.
         try expect(contains(lean.text, "\"name\": \"jumps\""));
         try expect(contains(lean.text, "detail: true"));
-        try expectEqual(3, rows(answer.get("report").?.object, "kept").len);
+        if (length <= pad.len) try expectEqual(3, rows(answer.get("report").?.object, "kept").len);
 
         const whole = try fixture.json((try fixture.call("upgrade_report", "{\"detail\":true}")).text);
         const all = whole.get("report").?.object;
