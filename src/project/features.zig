@@ -1453,7 +1453,7 @@ fn rows(comptime keys: Keys) []const Feature {
             .also = "history version versions yesterday yesterdays last week old older earlier previous go back restore backup backups git commit commits checkpoint checkpoints timeline broke broken everything hour hours ago see changed know which start over beginning scratch",
             .doc = .{ .file = "HISTORY.md", .heading = "In the editor" },
             .more_docs = &.{.{ .file = "HISTORY.md", .heading = "Pictures" }},
-            .commands = &.{ "history", "start_history", "checkpoint", "plan_rollback", "rollback", "return_to_latest", "list_aside", "restore_aside", "edit_trail" },
+            .commands = &.{ "history", "start_history", "checkpoint", "plan_rollback", "rollback", "return_to_latest", "list_aside", "restore_aside", "delete_aside", "edit_trail" },
         },
         .{
             .key = "versions",

@@ -292,6 +292,8 @@ pub const AsideSet = history_model.AsideSet;
 
 pub const AsideList = history_model.AsideList;
 
+pub const DeletedAside = history_model.DeletedAside;
+
 pub const RestoreResult = history_model.RestoreResult;
 
 pub const FileDiff = history_model.FileDiff;

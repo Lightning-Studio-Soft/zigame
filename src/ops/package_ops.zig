@@ -14,7 +14,9 @@
 const std = @import("std");
 const api = @import("api.zig");
 const packages = @import("../packages/packages.zig");
+const history_mod = @import("../history/history.zig");
 const left_out = @import("../history/left_out.zig");
+const written_over = @import("../history/written_over.zig");
 const private_files = @import("../project/private_files.zig");
 const Session = @import("ops.zig").Session;
 
@@ -301,8 +303,8 @@ fn alreadyAdded(name: []const u8, failure: ?*api.PackageFailure) api.PackageErro
 }
 
 /// **A `.env` that somebody put into a package's folder** goes with the folder, and
-/// no checkpoint has it (`history/left_out.zig`): it is moved away first. Any other
-/// edit there is in the history, once a checkpoint was made. Forced or not:
+/// no checkpoint has it (`history/left_out.zig`): they move it away first. What else is
+/// in no checkpoint there is kept aside (`Own`). Forced or not:
 /// `force` is about the files that still name the package.
 fn requireNoEnvIn(session: *Session, folder: []const u8, failure: ?*api.PackageFailure) api.PackageError!void {
     var arena_state: std.heap.ArenaAllocator = .init(session.allocator);
@@ -324,6 +326,55 @@ fn requireNoEnvIn(session: *Session, folder: []const u8, failure: ?*api.PackageF
     return refuse(failure, error.EnvInTheWay, "{s} is in no checkpoint and would be gone with {s}: move it out of there first", .{ lost[0], inside });
 }
 
+/// **What somebody has in a package's folder and in no checkpoint**, moved aside before the
+/// folder goes. It comes back with an Undo of that, as after any write of the history.
+/// Without a history nobody can say what is the person's: then the edits go, and the
+/// answer says so (`PackageChange.editsText`).
+const Own = struct {
+    history: ?history_mod.History = null,
+    kept: written_over.Both = .{},
+
+    fn moveAside(session: *Session, arena: Allocator, folder: []const u8, as_pinned: bool, failure: ?*api.PackageFailure) api.PackageError!Own {
+        return tryMove(session, arena, folder, as_pinned) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NotARepository => .{},
+            else => refuse(failure, error.IoFailed, "somebody has files of their own in {s}/ that no checkpoint has, and they can't be kept aside ({s})", .{ folder, @errorName(err) }),
+        };
+    }
+
+    fn tryMove(session: *Session, arena: Allocator, folder: []const u8, as_pinned: bool) history_mod.Error!Own {
+        const found = try history_mod.Location.find(arena, session.io, session.project.root);
+        var history = try history_mod.History.openAt(arena, session.io, found);
+        const head = try history.runner.probe(arena, &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) orelse return error.NotARepository;
+        const files = try written_over.onlyOnDisk(arena, &history.runner, folder, as_pinned);
+        errdefer history.unfinished.end(&history, arena);
+        const kept = try written_over.keep(&history, arena, files, written_over.reason_over, head, head);
+        return .{ .history = history, .kept = .{ .over = kept } };
+    }
+
+    fn putBack(self: *Own, arena: Allocator) void {
+        if (self.history) |*history| self.kept.putBack(history, arena);
+    }
+
+    /// Whatever came of it.
+    fn end(self: *Own, arena: Allocator) void {
+        if (self.history) |*history| history.unfinished.end(history, arena);
+    }
+
+    /// It is done: say in `change` where they are.
+    fn settle(self: *Own, arena: Allocator, change: *api.PackageChange) error{OutOfMemory}!void {
+        const history = if (self.history) |*opened| opened else return;
+        change.has_history = true;
+        if (change.commit.len > 0) self.kept.settle(history, arena);
+        const one = self.kept.over orelse return;
+        // A repository or a link of theirs is no change to the files that were fetched.
+        change.was_modified = true;
+        const words = change.arena.allocator();
+        change.aside = try words.dupe(u8, one.id);
+        change.kept = try std.fmt.allocPrint(words, "{f}", .{one});
+    }
+};
+
 /// Fetch a newer revision of an added package (`update_package`).
 pub fn update(session: *Session, allocator: Allocator, request: api.UpdatePackageRequest) api.PackageError!api.PackageChange {
     try refuseWhilePlaying(session, request.failure);
@@ -340,11 +391,9 @@ pub fn update(session: *Session, allocator: Allocator, request: api.UpdatePackag
         as_pinned = std.mem.eql(u8, &hash, entry.hash);
         was_modified = !as_pinned;
     } else |_| {}
-    if (!as_pinned) {
-        const folder_rel = try install.relativeFolder(session.allocator, entry.name);
-        defer session.allocator.free(folder_rel);
-        try requireNoEnvIn(session, folder_rel, request.failure);
-    }
+    const folder_rel = try install.relativeFolder(session.allocator, entry.name);
+    defer session.allocator.free(folder_rel);
+    if (!as_pinned) try requireNoEnvIn(session, folder_rel, request.failure);
 
     const carried = packages.builtin.fromUrl(entry.url);
     const reference: Reference = if (carried != null)
@@ -356,8 +405,17 @@ pub fn update(session: *Session, allocator: Allocator, request: api.UpdatePackag
     if (!std.mem.eql(u8, staged.parsed.info.name, entry.name)) {
         return refuse(request.failure, error.PackageRenamed, "{s} at that revision is the package \"{s}\", not \"{s}\"; remove_package {s} and add_package the new one", .{ entry.url, staged.parsed.info.name, entry.name, entry.name });
     }
-    var change = try landAndCommit(session, allocator, &staged, current.entries, .{ .verb = "Update", .previous_rev = entry.rev }, request.failure);
+    var arena_state: std.heap.ArenaAllocator = .init(session.allocator);
+    defer arena_state.deinit();
+    var own: Own = try .moveAside(session, arena_state.allocator(), folder_rel, as_pinned, request.failure);
+    defer own.end(arena_state.allocator());
+    var change = landAndCommit(session, allocator, &staged, current.entries, .{ .verb = "Update", .previous_rev = entry.rev }, request.failure) catch |err| {
+        own.putBack(arena_state.allocator());
+        return err;
+    };
+    errdefer change.deinit();
     change.was_modified = was_modified;
+    try own.settle(arena_state.allocator(), &change);
     return change;
 }
 
@@ -470,10 +528,13 @@ pub fn remove(session: *Session, allocator: Allocator, request: api.RemovePackag
         was_modified = !as_pinned;
     } else |_| {}
     if (!as_pinned) try requireNoEnvIn(session, folder_rel, request.failure);
-
-    install.remove(session.allocator, session.io, session.project.root, entry.name) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return refuse(request.failure, error.IoFailed, "{s}/ could not be deleted", .{folder_rel}),
+    var arena_state: std.heap.ArenaAllocator = .init(session.allocator);
+    defer arena_state.deinit();
+    var own: Own = try .moveAside(session, arena_state.allocator(), folder_rel, as_pinned, request.failure);
+    defer own.end(arena_state.allocator());
+    install.remove(session.allocator, session.io, session.project.root, entry.name) catch |err| {
+        own.putBack(arena_state.allocator());
+        return if (err == error.OutOfMemory) error.OutOfMemory else refuse(request.failure, error.IoFailed, "{s}/ could not be deleted", .{folder_rel});
     };
     const next = try entries.without(session.allocator, current.entries, entry.name);
     defer session.allocator.free(next);
@@ -492,6 +553,7 @@ pub fn remove(session: *Session, allocator: Allocator, request: api.RemovePackag
     var caption_buffer: [120]u8 = undefined;
     const caption = std.fmt.bufPrint(&caption_buffer, "Remove package {s}", .{entry.name}) catch "Remove a package";
     commit(session, scratch, &result, caption);
+    try own.settle(arena_state.allocator(), &result);
     return result;
 }
 

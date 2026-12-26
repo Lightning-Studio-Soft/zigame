@@ -50,6 +50,7 @@ pub const New = struct {
 pub const table = [_]New{
     .{ .command = "agent-setup", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "animation", .since = "1.1.0" },
+    .{ .command = "aside delete", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "asset borrow", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "asset render", .flag = "--body", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "asset render", .flag = "--clip", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

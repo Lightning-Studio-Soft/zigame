@@ -295,6 +295,7 @@ pub const Mailbox = struct {
         compare: struct { allocator: Allocator, request: api.CompareRequest, result: api.HistoryError!api.Comparison = undefined },
         list_aside: struct { allocator: Allocator, result: api.HistoryError!api.AsideList = undefined },
         restore_aside: struct { allocator: Allocator, id: []const u8, result: api.HistoryError!api.RestoreResult = undefined },
+        delete_aside: struct { allocator: Allocator, id: []const u8, result: api.HistoryError!api.DeletedAside = undefined },
         eval: struct { allocator: Allocator, request: api.EvalRequest, result: api.Error!api.EvalResult = undefined },
         run_lua: struct { allocator: Allocator, request: api.RunLuaRequest, result: api.Error!api.RunLuaResult = undefined },
         // Publishing. `uploadRelease` and `connectItch` are deliberately
@@ -724,6 +725,7 @@ pub const Mailbox = struct {
             .compare => |*call| call.result = self.direct.compare(call.allocator, call.request),
             .list_aside => |*call| call.result = self.direct.listAside(call.allocator),
             .restore_aside => |*call| call.result = self.direct.restoreAside(call.allocator, call.id),
+            .delete_aside => |*call| call.result = self.direct.deleteAside(call.allocator, call.id),
             .eval => |*call| call.result = self.direct.eval(call.allocator, call.request),
             .run_lua => |*call| call.result = self.direct.runLua(call.allocator, call.request),
             .get_publish_settings => |*call| call.result = self.direct.getPublishSettings(call.allocator),
@@ -968,6 +970,7 @@ pub const Mailbox = struct {
         .compare = proxyCompare,
         .listAside = proxyListAside,
         .restoreAside = proxyRestoreAside,
+        .deleteAside = proxyDeleteAside,
         .eval = proxyEval,
         .runLua = proxyRunLua,
         .getPublishSettings = proxyGetPublishSettings,
@@ -2339,6 +2342,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .restore_aside = .{ .allocator = allocator, .id = id } } };
         from(ctx).submit(&request);
         return request.call.restore_aside.result;
+    }
+
+    fn proxyDeleteAside(ctx: *anyopaque, allocator: Allocator, id: []const u8) api.HistoryError!api.DeletedAside {
+        var request = Request{ .call = .{ .delete_aside = .{ .allocator = allocator, .id = id } } };
+        from(ctx).submit(&request);
+        return request.call.delete_aside.result;
     }
 
     fn proxyEval(ctx: *anyopaque, allocator: Allocator, line: api.EvalRequest) api.Error!api.EvalResult {

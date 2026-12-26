@@ -457,6 +457,8 @@ pub const Followup = union(enum) {
     history_fork: HistoryRef,
     /// Put a kept-aside set back — through the same confirmation card.
     history_restore_aside: HistoryRef,
+    /// Delete a kept-aside set for good — through the same confirmation card.
+    history_delete_aside: HistoryRef,
     /// `compare` this checkpoint (or fork, or version) with where the tree is.
     history_compare: HistoryRef,
     /// Promote the checked-out fork to the main line.
@@ -930,6 +932,8 @@ pub const ChatPane = struct {
     /// Files a rollback or a switch kept instead of deleting. Listed at the
     /// top of the sheet, because a set nobody can see is a set nobody restores.
     aside: []const history_cards.AsideRow = &.{},
+    /// What they all take, over the rows.
+    aside_total: []const u8 = "",
     /// Owns every string in the checkpoint model; reset on each rebuild.
     history_arena: std.heap.ArenaAllocator,
     /// Owns the versions, the forks and the kept-aside sets. A second arena so
@@ -1409,10 +1413,9 @@ pub const ChatPane = struct {
     const historyProblemText = chat_history_actions.historyProblemText;
     pub const applyHistory = chat_history_actions.applyHistory;
     pub const planHistory = chat_history_actions.planHistory;
-    pub const planRestoreAside = chat_history_actions.planRestoreAside;
+    pub const planAside = chat_history_actions.planAside;
     pub const applyHistoryConfirm = chat_history_actions.applyHistoryConfirm;
     pub const runHistoryAction = chat_history_actions.runHistoryAction;
-    const asidePrefix = chat_history_actions.asidePrefix;
     pub const reportHistoryFailure = chat_history_actions.reportHistoryFailure;
     pub const applyStartHistory = chat_history_actions.applyStartHistory;
     pub const applyRedo = chat_history_actions.applyRedo;

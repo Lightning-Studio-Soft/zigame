@@ -179,6 +179,7 @@ pub const Run = struct {
         self.applied = merge.apply(arena_allocator, io, root, &self.plan) catch |err| return self.refuse(planRefusal(err));
         self.answer.commit = self.applied.commit;
         self.answer.subject = try self.plan.subject(arena_allocator);
+        if (self.applied.kept.len > 0) self.answer.notes = try std.mem.concat(arena_allocator, []const u8, &.{ self.answer.notes, &.{self.applied.kept} });
         // The session brings the merged files in itself (`finishHalf`): the
         // watcher, which may have seen some of them land already, takes them
         // as known. A merge that stopped halfway settles nothing, so what it

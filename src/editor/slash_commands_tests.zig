@@ -574,6 +574,46 @@ test "/remove_file asks first, takes a path with spaces, and makes one edit: che
     try expect(session.project.exists("assets/old fox.png"));
 }
 
+test "/delete_aside asks first and deletes the one set, and /redo says what stands in its way" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &path);
+    const Session = @import("../ops/ops.zig").Session;
+    var project = try @import("../ops/ops.zig").Project.createWithOptions(std.testing.allocator, path[0..length], "empty", "Slash", .{ .git = true });
+    defer project.deinit();
+    if (!project.exists(".git/refs/heads")) return error.SkipZigTest;
+    const session = try Session.open(std.testing.allocator, std.testing.io, path[0..length]);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try project.writeFile("plan.txt", "a plan\n");
+    _ = try session.ops().checkpoint(arena, .{ .summary = "a plan" });
+    const back = try session.ops().rollback(arena, .{ .id = "HEAD~1", .choices = .{ .deleted = .keep_aside } });
+    const line = try std.fmt.allocPrint(arena, "/delete_aside {s}", .{back.aside orelse return error.NothingKept});
+
+    try expect((try slash.run(arena, session, line, .{})) == .confirm);
+    try expectEqual(@as(usize, 1), (try session.ops().listAside(arena)).items.len);
+    const outcome = try slash.run(arena, session, line, .{ .confirmed = true });
+    try expect(outcome == .done and !outcome.done.failed);
+    try expect(std.mem.indexOf(u8, outcome.done.text, "Deleted 1 file, 7 B, that was kept aside as ") != null);
+    try expect(outcome.done.checkpoint == null);
+    try expectEqual(@as(usize, 0), (try session.ops().listAside(arena)).items.len);
+    const again = try slash.run(arena, session, line, .{ .confirmed = true });
+    try expect(again == .done and again.done.failed);
+
+    _ = try session.ops().returnToLatest(arena, .{});
+    try project.writeFile("list.txt", "a list\n");
+    _ = try session.ops().checkpoint(arena, .{ .summary = "a list" });
+    _ = try session.undoLastCheckpoint(arena);
+    try project.writeFile("list.txt", "a new one\n");
+    const stopped = try slash.run(arena, session, "/redo", .{});
+    try expect(stopped == .done and stopped.done.failed);
+    try expectEqualStrings("/redo → a new file of yours is where one comes back (the log names it): move it away, then redo again", stopped.done.text);
+}
+
 test "a command that is missing a word says which, and too many words is refused" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

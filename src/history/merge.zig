@@ -32,6 +32,7 @@ const std = @import("std");
 const git = @import("git.zig");
 const history = @import("history.zig");
 const left_out = @import("left_out.zig");
+const written_over = @import("written_over.zig");
 const manifest_sign = @import("../package/manifest_sign.zig");
 const scene_merge = @import("scene_merge.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
@@ -424,6 +425,10 @@ pub const Applied = struct {
     /// The merge commit (full sha); "" when there was nothing to commit.
     commit: []const u8 = "",
     files: u32 = 0,
+    /// What the main copy had in no checkpoint (`.gitignore` names it) where the lane
+    /// has a file, and where it is kept, in a sentence; "" for nothing. It is back
+    /// by itself when the merge is undone.
+    kept: []const u8 = "",
 };
 
 /// Put a plan on the main copy: write its files, stage them, and commit ONLY
@@ -443,8 +448,22 @@ pub fn apply(allocator: Allocator, io: std.Io, root: []const u8, merge_plan: *co
     var taken: std.ArrayList([]const u8) = .empty;
     var removed: std.ArrayList([]const u8) = .empty;
     var written: std.ArrayList([]const u8) = .empty;
+    var arriving: std.ArrayList([]const u8) = .empty;
+    var changing: std.ArrayList([]const u8) = .empty;
     for (merge_plan.changes) |change| {
         if (!safePath(change.path)) return error.IoFailed;
+        try changing.append(arena, change.path);
+        if (change.change != .removed) try arriving.append(arena, change.path);
+    }
+    var kept: written_over.Both = .{};
+    const in_the_way = (written_over.inTheWay(arena, &runner, arriving.items, &.{merge_plan.tip}) catch |err| return narrowed(err)).files;
+    const unseen = written_over.unseen(arena, &runner, "", .named, changing.items) catch |err| return narrowed(err);
+    const own = try std.mem.concat(arena, []const u8, &.{ in_the_way, unseen });
+    var main_copy: ?history.History = if (own.len > 0) history.History.open(arena, io, root) catch |err| return narrowed(err) else null;
+    defer if (main_copy) |*at| at.unfinished.end(at, arena);
+    if (main_copy) |*at| kept.over = written_over.keep(at, arena, own, written_over.reason_over, merge_plan.tip, merge_plan.head) catch |err| return narrowed(err);
+    errdefer if (main_copy) |*at| kept.putBack(at, arena);
+    for (merge_plan.changes) |change| {
         if (change.change == .removed) {
             try removed.append(arena, change.path);
         } else if (change.bytes) |bytes| {
@@ -484,7 +503,21 @@ pub fn apply(allocator: Allocator, io: std.Io, root: []const u8, merge_plan: *co
         return error.GitFailed;
     }
     const head = try runner.output(allocator, &.{ "rev-parse", "HEAD" });
-    return .{ .commit = head, .files = @intCast(merge_plan.changes.len) };
+    if (main_copy) |*at| kept.settle(at, arena);
+    return .{
+        .commit = head,
+        .files = @intCast(merge_plan.changes.len),
+        .kept = if (kept.over) |one| try std.fmt.allocPrint(allocator, "{f}: kept aside as {s}", .{ kept, one.id }) else "",
+    };
+}
+
+/// What went wrong with a file of the main copy's own.
+fn narrowed(err: history.Error) Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.GitFailed => error.GitFailed,
+        else => error.IoFailed,
+    };
 }
 
 /// The paths the merge looks at (`Plan.considered`) that have changes in the

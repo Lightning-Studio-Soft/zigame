@@ -374,6 +374,7 @@ pub fn undo(self: *PreviewPane) void {
     const result = self.scene.session.undoLastCheckpoint(self.allocator) catch |err| {
         self.setNotice(switch (err) {
             error.NotAnAgentCheckpoint => "Nothing to undo",
+            error.FileInTheWay => "A new file is in the way: move it or make a checkpoint, then undo (see the log drawer)",
             error.GitFailed => "Undo failed (see the log drawer)",
             else => "Undo failed",
         });
@@ -385,6 +386,14 @@ pub fn undo(self: *PreviewPane) void {
     // says what MOVED rather than what the commit is called.
     var buffer: [notice_bytes]u8 = undefined;
     self.recordHistoryAction(historyActionCaption(&buffer, "Undid", result.caption()));
+    noteAside(self, result.aside.names);
+}
+
+/// The strip is a short line, with the names at its end: /history has the rest.
+fn noteAside(self: *PreviewPane, names: []const u8) void {
+    if (names.len == 0) return;
+    var buffer: [notice_bytes * 2]u8 = undefined;
+    self.setNotice(std.fmt.bufPrint(&buffer, "Kept aside, in no checkpoint (see /history): {s}", .{names}) catch "Files that are in no checkpoint are kept aside: see /history");
 }
 
 /// `Ctrl+Y` / `Ctrl+Shift+Z`: `Session.redoLastUndo`, the inverse of the
@@ -396,6 +405,7 @@ pub fn redo(self: *PreviewPane) void {
         self.setNotice(switch (err) {
             error.NotAnUndo => "Nothing to redo",
             error.WorkingTreeDirty => "Save or undo your edits first, then redo",
+            error.FileInTheWay => "A new file is in the way: move it away, then redo (see the log drawer)",
             error.GitFailed => "Redo failed (see the log drawer)",
             else => "Redo failed",
         });
@@ -404,4 +414,5 @@ pub fn redo(self: *PreviewPane) void {
     defer Session.freeRedoResult(self.allocator, result);
     var buffer: [notice_bytes]u8 = undefined;
     self.recordHistoryAction(historyActionCaption(&buffer, "Redid", result.caption()));
+    noteAside(self, result.aside.names);
 }

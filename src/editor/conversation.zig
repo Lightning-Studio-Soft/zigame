@@ -748,8 +748,8 @@ pub const Conversation = struct {
 
     /// The same card for a kept-aside set, which has no plan: restoring only
     /// ever puts files back, so it asks nothing.
-    pub fn appendAsideConfirm(self: *Conversation, set: ops_api.AsideSet) !usize {
-        const card = try history_cards.buildAsideConfirm(self.arena.allocator(), set);
+    pub fn appendAsideConfirm(self: *Conversation, set: ops_api.AsideSet, action: HistoryAction) !usize {
+        const card = try history_cards.buildAsideConfirm(self.arena.allocator(), set, action);
         try self.append(.{ .history_confirm = card });
         return self.entries.items.len - 1;
     }

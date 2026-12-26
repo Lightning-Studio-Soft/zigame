@@ -68,7 +68,7 @@ pub const Command = enum {
     version_history,
     /// `zigame fork [dir] new|list|switch|main|compare` — branches.
     fork,
-    /// `zigame aside [dir] list|restore` — files a rollback kept aside.
+    /// `zigame aside [dir] list|restore|delete` — files that were kept aside.
     aside,
     /// `zigame scenes <dir> ls|new|duplicate|rename|start|rm` — the scene
     /// FILES: list them, make one, copy one, rename one and every
@@ -354,7 +354,7 @@ pub const VersionAction = enum { save, list, delete };
 pub const ForkAction = enum { new, list, @"switch", main, compare };
 
 /// `zigame aside [dir] <action>`.
-pub const AsideAction = enum { list, restore };
+pub const AsideAction = enum { list, restore, delete };
 
 /// `zigame scenes <dir> <action>`. There is no `load` or `active`: which
 /// scenes are loaded, and which one new entities go to, is live session state
@@ -1725,7 +1725,7 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = action_at + 1;
             try checkArity(found.len - invocation.rest_start, switch (action) {
                 .list => .{ .min = 0, .max = 0 },
-                .restore => .{ .min = 1, .max = 1 },
+                .restore, .delete => .{ .min = 1, .max = 1 },
             });
         },
         .asset => {
@@ -3163,11 +3163,11 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame history [dir] [--limit N] [--json]", .tool = "history" },
     .{ .syntax = "zigame start-history [dir] [--json]", .tool = "start_history" },
     .{ .syntax = "zigame trail <dir> [--since N] [--json]", .tool = "edit_trail" },
-    .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which copies them to .zigame/aside/ first) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
+    .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which moves them to .zigame/aside/) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
     .{ .syntax = "zigame rollback <dir> --latest (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Return to latest: roll forward to the checkpoint the line was at before the rollbacks. Same required flags, same plan." },
     .{ .syntax = "zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]", .text = "Name a checkpoint so it can be found again (an annotated git tag v/<slug>), list the names, or remove one. Deleting a version never touches the checkpoint. Bare `zigame version` prints the engine version instead." },
     .{ .syntax = "zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]", .text = "Try something on a branch. `new` creates fork/<slug> without switching to it; `list` shows every fork with how far ahead of and behind the main line it is; `switch` checks one out (same required flags as rollback, same plan); `main` promotes the fork you are on to the main line and keeps the old one as a fork; `compare` diffs two revisions by file and, for scenes, by entity and component field." },
-    .{ .syntax = "zigame aside [dir] list | restore <id> [--json]", .text = "The sets of files a rollback or a switch kept aside under .zigame/aside/ instead of deleting, and putting one back (which commits it and removes the set)." },
+    .{ .syntax = "zigame aside [dir] list | restore <id> | delete <id> [--json]", .text = "The sets of files kept aside under .zigame/aside/: what a rollback or a switch would have deleted, what --discard threw away, and what was in no checkpoint where the history wrote a file (that comes back by itself once the project is where it was). `list` says how much room each takes. `restore` commits what it puts back, but for what was in no checkpoint, and removes the set. `delete` deletes one set for good; none goes by itself." },
     .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views|graph] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
     .{ .syntax = "zigame ui lint <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--baseline <file>] [--json]", .text = "The same frame, run through the layout rules: a lone child off the centre of its button, text that does not fit, a value column that does not line up, a label off its row's centre line, a hit target under 24 px, a sibling gap off the 4 px grid, a child outside its parent, siblings overlapping, and edges off the physical pixel at fractional scales. One line per finding, then a count per rule; exit 1 when anything is found. --baseline names a lint-baseline.json whose findings are somebody else's to fix: they are listed apart and do not fail the run, and with no --pane or --scale every pane is measured at every scale, and at the interface sizes the ratchet measures (1.0 x 1.5, 1.75 x 1.25)." },
     .{ .syntax = "zigame ui shots <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out <dir>]", .text = "Render each pane headless to .zigame/ui/<pane>@<scale>.png (or into --out), to look at. --live draws the game's picture in the preview, as the running editor does, instead of \"preparing preview…\": for a screenshot of anything over it. zigame's own recorded pictures are written by its tests (ZIGAME_UI_FIXTURES=write)." },
@@ -3374,7 +3374,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, bones, shapes, aim, place, edit, read or unpack",
         error.UnknownVersionAction => "version action must be save, list or delete (`zigame version [dir] list`)",
         error.UnknownForkAction => "fork action must be new, list, switch, main or compare (`zigame fork [dir] list`)",
-        error.UnknownAsideAction => "aside action must be list or restore (`zigame aside [dir] list`)",
+        error.UnknownAsideAction => "aside action must be list, restore or delete (`zigame aside [dir] list`)",
         error.UnknownAssetAction => "asset action must be add, ls, rm, fetch, credit, render or borrow (`zigame asset <dir> ls`)",
         error.UnknownPrefabAction => "prefab action must be ls, make, instantiate, apply or revert (`zigame prefab <dir> ls`)",
         error.UnknownScenesAction => "scenes action must be ls, new, duplicate, rename, start or rm (`zigame scenes . ls`)",
