@@ -1112,13 +1112,17 @@ test "settings_keys: two windows on one project keep each other's settings" {
 /// The bench over a project that has a history.
 fn benchWithHistory() !Bench {
     const editor = try allocator.create(blur.Editor);
+    errdefer allocator.destroy(editor);
+    // The window first: without one the test is skipped, with nothing begun.
+    editor.harness = try harness_mod.openShared(allocator, 1280, 720);
+    errdefer editor.harness.deinit();
     editor.tmp = std.testing.tmpDir(.{});
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const length = try editor.tmp.dir.realPath(std.testing.io, &buffer);
     editor.root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
     try test_project.createWithGit(editor.root, "empty", "Rows");
     editor.session = try Session.open(allocator, blocking_io.io(), editor.root);
-    editor.harness = try harness_mod.openShared(allocator, 1280, 720);
+    errdefer editor.session.deinit();
     editor.harness.scale = 1;
     editor.harness.fixed_clock = true;
     editor.scene = try ui_dump.Scene.create(allocator, &editor.harness, editor.session);

@@ -153,6 +153,7 @@ fn putBack(self: *AudioEngine, what: What, tick: u64) void {
             const place = self.music.getOrPut(self.allocator, kept.entity) catch return release(self, what);
             if (!place.found_existing) place.value_ptr.* = .{};
             if (since(track.moved, tick)) track.is_previous = false;
+            if (since(track.let_go_in, tick)) track.let_go = false;
             const slot = if (track.is_previous) &place.value_ptr.previous else &place.value_ptr.active;
             if (slot.* != null) return release(self, what);
             slot.* = track;
@@ -179,6 +180,7 @@ pub fn claimTrack(self: *AudioEngine, entity: Entity, name: []const u8, bus: u8)
     var track = self.kept.orderedRemove(index).what.track.track;
     track.born = self.rerun.tick;
     track.is_previous = false;
+    track.let_go = false;
     return track;
 }
 
@@ -219,14 +221,17 @@ pub fn endWaiting(self: *AudioEngine) void {
     }
 }
 
-/// Release what no tick of the last ones can bring back.
+/// Release what no tick of the last ones can bring back. A track that ended in silence
+/// is noted: this is the tick that finds it so.
 pub fn expire(self: *AudioEngine) void {
     const ticks = self.rerun.ticks();
     if (ticks.len == 0) return;
     const oldest = ticks[0].tick;
     var index: usize = 0;
     while (index < self.kept.items.len) {
-        if (self.kept.items[index].gone < oldest) release(self, self.kept.orderedRemove(index).what) else index += 1;
+        const item = &self.kept.items[index];
+        if (item.what == .track) item.what.track.track.noteEnd(self.rerun.tick);
+        if (item.gone < oldest) release(self, self.kept.orderedRemove(index).what) else index += 1;
     }
 }
 
@@ -247,6 +252,8 @@ pub fn endMatch(self: *AudioEngine) void {
             const track = if (place.*) |*track| track else continue;
             track.born = null;
             track.moved = null;
+            track.let_go_in = null;
+            track.ended = null;
         }
     }
 }

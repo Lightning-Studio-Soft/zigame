@@ -198,6 +198,13 @@ pub const table = [_]Change{
         .now = "a model's clips, its file and a Morph move every shape (morph target) that a part of it has",
         .before = "a model's clips, its file and a Morph move the first 64 shapes (morph targets) of a part, and the ones after those stay as they are; a BlendShapes moves them all",
     },
+    .{
+        .name = "sounds_end_once",
+        .title = "Music and sounds that don't repeat stay over",
+        .since = "1.1.0",
+        .now = "a Music with looping off is played once, and again when its playing goes off and on, and zigame.audio.set_paused(handle, false) leaves a sound that is over as it is",
+        .before = "a Music with looping off begins again at its end while its playing is on, and zigame.audio.set_paused(handle, false) begins a sound that has just ended from the top, so a script that says it every tick has it repeat for ever",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -223,6 +230,7 @@ pub const Set = struct {
     overlaps_find_all: bool = true,
     animations_play_effects: bool = true,
     wear_every_shape: bool = true,
+    sounds_end_once: bool = true,
 };
 
 comptime {

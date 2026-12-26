@@ -771,24 +771,51 @@ fn checkScenes(allocator: std.mem.Allocator, collector: *Collector, project: *co
     collector.loaders = &.{};
 }
 
-/// The start scene's `Variables` and `Levels` (the singletons every level
-/// under it reads), read with its prefab instances expanded. A start scene
-/// that does not load leaves both null; `checkScene` reports the file.
-fn readStartSingletons(allocator: std.mem.Allocator, collector: *Collector, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}!void {
-    const bytes = project.readFile(allocator, project.manifest().default_scene, serialization.max_scene_bytes) catch return;
-    defer allocator.free(bytes);
+/// The start scene's `Variables` and `Levels`: the singletons every level under
+/// it reads.
+pub const StartLists = struct {
+    variables: ?components.Variables = null,
+    levels: ?components.Levels = null,
+
+    fn of(world: *const World) StartLists {
+        return .{
+            .variables = if (components.variables_mod.tableConst(world)) |table| table.* else null,
+            .levels = if (components.levels_mod.find(world)) |list| list.* else null,
+        };
+    }
+};
+
+/// They are read from the file, for the drawer, which has a level open and not
+/// the start scene. Null when the start scene does not load.
+pub fn readStartLists(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}!?StartLists {
     var world = World.init(allocator);
     defer world.deinit();
+    return if (try loadStartScene(allocator, project, registry, &world)) .of(&world) else null;
+}
+
+fn readStartSingletons(allocator: std.mem.Allocator, collector: *Collector, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}!void {
+    var world = World.init(allocator);
+    defer world.deinit();
+    if (!try loadStartScene(allocator, project, registry, &world)) return;
+    const lists: StartLists = .of(&world);
+    collector.base_variables = lists.variables;
+    collector.base_levels = lists.levels;
+    if (collector.net) |net| try net.start(&world);
+}
+
+/// The start scene into `world`, with its prefab instances expanded. False when
+/// it does not load; `checkScene` reports the file.
+fn loadStartScene(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, world: *World) error{OutOfMemory}!bool {
+    const bytes = project.readFile(allocator, project.manifest().default_scene, serialization.max_scene_bytes) catch return false;
+    defer allocator.free(bytes);
     var library = prefab.Library.init(allocator, registry, projectReader(project));
     defer library.deinit();
     var diag = serialization.Diag{};
-    prefab.loadText(&library, &world, bytes, &diag, null) catch |err| switch (err) {
+    prefab.loadText(&library, world, bytes, &diag, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return,
+        else => return false,
     };
-    if (components.variables_mod.tableConst(&world)) |table| collector.base_variables = table.*;
-    if (components.levels_mod.find(&world)) |list| collector.base_levels = list.*;
-    if (collector.net) |net| try net.start(&world);
+    return true;
 }
 
 /// Every scene `rel` loads additively: its `SubScenes` rows, its additive and
@@ -1409,8 +1436,8 @@ pub const RowContext = struct {
     registry: *const ComponentRegistry,
     world: *const World,
     variables: ?*const components.Variables = null,
-    /// The scene declares none and may be a level, which plays with the start
-    /// scene's: no variable's name is judged then.
+    /// The scene declares none and may be a level, but the start scene, whose
+    /// variables it plays with, cannot be read: no variable's name is judged.
     variables_elsewhere: bool = false,
     /// The game's level list (the start scene's), for a `start_level` row's
     /// target; null judges no level name.

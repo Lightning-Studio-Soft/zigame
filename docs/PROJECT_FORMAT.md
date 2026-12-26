@@ -822,6 +822,7 @@ it can't use in the block: a name nobody has, a version that is none. The projec
 | `overlaps_find_all` (1.1.0) | `zigame.physics.overlap_sphere` and `overlap_box` look at every body in the place | in 3D they look at the first 256 bodies in the place, by their numbers, so in a fuller one some are not found |
 | `animations_play_effects` (1.1.0) | an animation's event called `effect:dust`, or `effect:dust@foot.L`, plays that effect (docs/EFFECTS.md → "Playing one"), and scripts hear it as any other | such an event plays nothing; only scripts and reactions hear it |
 | `wear_every_shape` (1.1.0) | a model's clips, its file and a `Morph` move every shape (morph target) that a part of it has | they move the first 64 of a part, and the ones after those stay as they are; a `BlendShapes` moves them all. `zigame check` and the log name each model this is about |
+| `sounds_end_once` (1.1.0) | a `Music` with `looping` off is played once, and again when its `playing` goes off and on; `zigame.audio.set_paused(handle, false)` leaves a sound that is over as it is (docs/AUDIO.md → "Music") | such a `Music` begins again at its end while `playing` is on, and `set_paused(handle, false)` begins a sound that has just ended from the top, so a script that says it every tick has it repeat for ever |
 
 **`screens_draw_as_written`** is six things, all of them how a screen looks:
 
@@ -1819,7 +1820,7 @@ that is not there or is the start scene itself, and a `score_variable` the scene
 it warns about a screen field the `Screens` list does not have and a `Levels` outside the start
 scene. A `start_level` row (in a scene or on a screen's button) naming no level of the list is an
 error. A level loaded under the start scene is checked against the start scene's `Variables` when it
-declares none of its own.
+declares none of its own. The drawer says the same under the row, whichever scene is open.
 
 ## Managing scene files
 

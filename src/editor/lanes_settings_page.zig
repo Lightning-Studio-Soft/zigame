@@ -14,7 +14,6 @@
 //! own file beside `signing.json`, not the project's.
 const std = @import("std");
 const dvui = @import("dvui");
-const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const rows = @import("settings_rows.zig");
 const keep = @import("../lanes/keep.zig");
@@ -83,11 +82,9 @@ pub const Section = struct {
             {
                 var line = card.row(@src(), .lanes_kept, .{ .control = .wide, .help = kept_help });
                 defer line.end();
-                for (limit_choices, 0..) |choice, index| {
-                    const chosen = self.max_kept == choice;
-                    if (ds.button(@src(), limit_labels[index]).tag(limit_tags[index]).idExtra(index).variant(if (chosen) .filled else .outlined).size(.sm).draw()) {
-                        if (!chosen) picked = index;
-                    }
+                const chosen = std.mem.findScalar(u32, &limit_choices, self.max_kept);
+                if (line.choose(&limit_labels, &limit_tags, chosen)) |index| {
+                    if (chosen != index) picked = index;
                 }
             }
             var buffer: [240]u8 = undefined;

@@ -531,12 +531,12 @@ pub fn openSceneFile(self: *PreviewPane, path: []const u8) void {
     const target = target_buffer[0..@min(path.len, target_buffer.len)];
     @memcpy(target, path[0..target.len]);
     self.saveOpenScenes() catch {
-        self.scenes_sheet.problem = "Changes could not be saved. The current scene is still open.";
+        self.scenes_sheet.problem = scenes_sheet_mod.refused.save;
         return;
     };
     self.flushCheckpoint();
     session.ops().loadScene(target) catch {
-        self.scenes_sheet.problem = "That scene could not be opened. Run /check to see why.";
+        self.scenes_sheet.problem = scenes_sheet_mod.refused.open;
         return;
     };
     self.drawer.state.selection.clear();

@@ -161,6 +161,27 @@ test "under the prompts is the way to what zigame can do, and a project without 
     }
 }
 
+test "the way to what zigame can do begins where the lines above it begin, at 1.0 and 1.75" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(560 * scale)), @intFromFloat(@round(760 * scale)));
+        defer harness.deinit();
+        harness.scale = scale;
+        var fixture = try Fixture.init("platformer");
+        defer fixture.deinit();
+        try harness.settle(&fixture, 6);
+        var lint = try harness.lintUi(&fixture, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        var line: ?f32 = null;
+        var button: ?f32 = null;
+        for (lint.dump.frame.widgets) |*widget| {
+            if (std.mem.startsWith(u8, widget.text, "Try one of these")) line = widget.content.x;
+            if (std.mem.eql(u8, widget.tag, prompt_chips.features_tag)) button = widget.content.x;
+        }
+        try std.testing.expectApproxEqAbs(line orelse return error.NoHeading, button orelse return error.NoButton, 0.6);
+    }
+}
+
 test "every template's and example's chips lint clean, one-line prompts included, at 1.0 and 1.75" {
     for (templates.all ++ templates.examples) |template| {
         for ([_]f32{ 1, 1.75 }) |scale| {

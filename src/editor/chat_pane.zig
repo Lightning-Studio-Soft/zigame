@@ -1233,7 +1233,7 @@ pub const ChatPane = struct {
         agent.followPermissions(self.isBusy());
         // A model or effort chosen through any door (`state_file.writeChoice`).
         _ = agent.followChoice(self.isBusy());
-        // An account changed or removed in Settings.
+        // An account changed or removed in Settings, in another window or at a terminal.
         if (agent.followAccounts(self.isBusy())) {
             self.agent_card.forget();
             self.announced = false;

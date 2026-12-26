@@ -905,6 +905,104 @@ test "a streamed Music track honours its clip's loop points and normalisation" {
     try std.testing.expectApproxEqAbs(@as(f32, 1), engine.musicPlaying().?.gain, 1e-6);
 }
 
+/// In how many ticks something is heard: `most` of them, or until `silence` ticks in a
+/// row are silent. A streamed file that begins again is read by the mixer's own thread,
+/// which takes its time on a busy machine, so a silent tick lasts a millisecond here.
+fn ticksHeard(engine: *audio.AudioEngine, world: *World, most: usize, silence: usize) !usize {
+    var ticks: usize = 0;
+    var silent: usize = 0;
+    while (ticks < most and silent < silence) {
+        var heard: [2]f64 = undefined;
+        try tickAndMeasure(engine, world, 1, &heard);
+        if (heard[0] > 0) {
+            ticks += 1;
+            silent = 0;
+        } else {
+            silent += 1;
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+    }
+    return ticks;
+}
+
+test "music that isn't to repeat is over at its end, and played again when it is turned off and on" {
+    var fixture = try Fixture.init(std.testing.allocator);
+    defer fixture.deinit(std.testing.allocator);
+    for ([_]bool{ true, false }) |ends_once| {
+        errdefer std.debug.print("ends_once {}\n", .{ends_once});
+        const engine = try audio.AudioEngine.create(std.testing.allocator, .{ .project_dir = fixture.root });
+        defer engine.destroy();
+        engine.ends_once = ends_once;
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const game = try world.createNamedEntity("Game");
+        try world.setComponent(game, components.Music, .{ .fade_in = 0, .fade_out = 0, .gain = 1, .looping = false });
+        const music = world.getComponentMut(game, components.Music).?;
+        // A quarter of a second.
+        const track = "assets/blip.wav";
+        music.setTrack(track);
+        @memcpy(music.active[0..track.len], track);
+        music.active_len = track.len;
+        // Longer than any thread waits for its turn, and what stands for never.
+        const patience = 10_000;
+        const quiet = 60;
+        try std.testing.expectEqual(@as(usize, 6), try ticksHeard(engine, &world, 6, patience));
+
+        // Zigame 1.0 began it anew at its end, for ever.
+        if (!ends_once) {
+            try std.testing.expectEqual(@as(usize, 60), try ticksHeard(engine, &world, 60, patience));
+            continue;
+        }
+        // Six of its fifteen ticks are over.
+        try std.testing.expect(try ticksHeard(engine, &world, 60, quiet) <= 10);
+        // Off while it dies away, it is not heard; on again, it is, once.
+        music.playing = false;
+        try std.testing.expectEqual(@as(usize, 0), try ticksHeard(engine, &world, 60, quiet));
+        music.playing = true;
+        try std.testing.expectEqual(@as(usize, 12), try ticksHeard(engine, &world, 12, patience));
+        try std.testing.expect(try ticksHeard(engine, &world, 60, quiet) <= 4);
+        // Another bus does not bring it back.
+        music.bus = @splat(0);
+        @memcpy(music.bus[0..2], "ui");
+        music.bus_len = 2;
+        try std.testing.expectEqual(@as(usize, 0), try ticksHeard(engine, &world, 60, quiet));
+        // And told to repeat after all, it does.
+        music.looping = true;
+        try std.testing.expectEqual(@as(usize, 60), try ticksHeard(engine, &world, 60, patience));
+    }
+}
+
+test "a sound told to go on every tick is heard once, and one that was paused goes on" {
+    var fixture = try Fixture.init(std.testing.allocator);
+    defer fixture.deinit(std.testing.allocator);
+    for ([_]bool{ true, false }) |ends_once| {
+        errdefer std.debug.print("ends_once {}\n", .{ends_once});
+        const engine = try audio.AudioEngine.create(std.testing.allocator, .{ .project_dir = fixture.root });
+        defer engine.destroy();
+        engine.ends_once = ends_once;
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const handle = engine.playOneShot("assets/blip.wav", .{});
+        var heard: [2]f64 = undefined;
+        try tickAndMeasure(engine, &world, 5, &heard);
+        try std.testing.expect(heard[0] > 0.01);
+        try std.testing.expect(engine.setSoundPaused(handle, true));
+        try tickAndMeasure(engine, &world, 30, &heard);
+        try std.testing.expect(engine.setSoundPaused(handle, false));
+        try tickAndMeasure(engine, &world, 5, &heard);
+        try std.testing.expect(heard[0] > 0.01);
+        var ticks_heard: usize = 0;
+        for (0..120) |_| {
+            _ = engine.setSoundPaused(handle, false);
+            try tickAndMeasure(engine, &world, 1, &heard);
+            if (heard[0] > 0) ticks_heard += 1;
+        }
+        // Five ticks of its fifteen are left; zigame 1.0 went on for ever.
+        if (ends_once) try std.testing.expect(ticks_heard <= 8) else try std.testing.expect(ticks_heard > 100);
+        try std.testing.expectEqual(!ends_once, engine.isSoundPlaying(handle));
+    }
+}
+
 test "editing a clip's sidecar is heard on the next update, and nothing before it" {
     var fixture = try Fixture.init(std.testing.allocator);
     defer fixture.deinit(std.testing.allocator);

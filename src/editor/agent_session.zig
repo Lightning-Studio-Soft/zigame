@@ -1087,13 +1087,17 @@ pub const AgentSession = struct {
     }
 
     /// **Follow the person's accounts**, every frame beside `followChoice`: one that was
-    /// changed or removed in this window (Settings) counts from the moment its agent is idle
-    /// (`busy`). A running agent whose start would be another now is ended, and looked for
+    /// changed or removed, in this window (Settings), in another or at a terminal, counts from
+    /// the moment its agent is idle (`busy`). A running agent whose start would be another now is ended, and looked for
     /// and started again as when the project opened. Answers whether that is so.
     pub fn followAccounts(self: *AgentSession, busy: bool) bool {
-        if (busy or agent.accounts.generation() == self.accounts.generation) return false;
-        const program = self.allocator.dupe(u8, self.accounts.programOf(self.provider)) catch return false;
-        defer self.allocator.free(program);
+        if (busy or !self.accounts.isBehind()) return false;
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const program = arena.dupe(u8, self.accounts.programOf(self.provider)) catch return false;
+        const id: ?[]const u8 = if (self.accounts.idOf(self.provider)) |text| arena.dupe(u8, text) catch return false else null;
+        const folder = self.accounts.folderOf(arena, self.provider) catch return false;
         const changed = self.accounts.read(self.project) catch |err| {
             log.warn("the accounts are not read again: {s}", .{@errorName(err)});
             return false;
@@ -1102,6 +1106,13 @@ pub const AgentSession = struct {
         log.info("the account of {s} changed; it starts anew", .{providerName(self.provider)});
         self.stop();
         self.dropStaleEvents();
+        if (!sameOptional(id, self.accounts.idOf(self.provider))) {
+            // Chosen for this project at another door: a conversation goes along only in
+            // the folder it is in (`switchAccount`).
+            const now = self.accounts.folderOf(arena, self.provider) catch null;
+            if (!session_accounts.sameFolder(folder, now)) self.takeConversation();
+            self.saveState() catch |err| log.warn("agent state not saved: {s}", .{@errorName(err)});
+        }
         self.accountChanged(program);
         return true;
     }
@@ -1209,6 +1220,19 @@ pub const AgentSession = struct {
         }
     }
 
+    /// The conversation of the account in use, in the place of the one there is, which is
+    /// in its own account's file.
+    fn takeConversation(self: *AgentSession) void {
+        if (self.session_id) |old| self.allocator.free(old);
+        if (self.model) |old| self.allocator.free(old);
+        const restored = self.loadProviderState();
+        if (restored.model_choice) |choice| self.allocator.free(choice);
+        self.session_id = restored.session_id;
+        self.model = restored.model;
+        self.cost_total = restored.cost_usd;
+        self.awaiting_first_turn = false;
+    }
+
     /// End what runs, and put `replacement`, `provider`'s adapter, in its place with the
     /// conversation of its account, or with the one there is (`goes_on`).
     fn takeOver(self: *AgentSession, provider: api.Provider, replacement: agent.Host, goes_on: bool) Allocator.Error!void {
@@ -1223,18 +1247,7 @@ pub const AgentSession = struct {
         if (!self.capabilities().exact_calls) _ = self.stopTurbo();
         if (self.model) |old| self.allocator.free(old);
         self.model = null;
-        if (!goes_on) {
-            if (self.session_id) |old| self.allocator.free(old);
-            self.session_id = null;
-            var restored = self.loadProviderState();
-            self.session_id = restored.session_id;
-            self.model = restored.model;
-            self.cost_total = restored.cost_usd;
-            self.awaiting_first_turn = false;
-            restored.session_id = null;
-            restored.model = null;
-            restored.deinit();
-        }
+        if (!goes_on) self.takeConversation();
         _ = self.syncChoice();
         try self.refreshModels();
         self.status = if (self.available()) .stopped else .no_cli;

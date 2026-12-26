@@ -10,6 +10,7 @@ const settings_nav = @import("settings_nav.zig");
 const settings_catalog = @import("settings_catalog.zig");
 const settings_rows = @import("settings_rows.zig");
 const input_sheet = @import("input_sheet.zig");
+const haptics = @import("../runtime/haptics.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
 const behaviour = @import("../project/behaviour.zig");
@@ -32,6 +33,18 @@ const Size = struct { name: []const u8, width: f32, height: f32 };
 const usual: Size = .{ .name = "", .width = 1280, .height = 720 };
 const small: Size = .{ .name = "small-", .width = 900, .height = 560 };
 
+/// How much wider than its field the words in it are, an example of what to type or
+/// what the project says: here none is longer than the page.
+fn fieldCut(widgets: []const ui_lint.Widget, widget: *const ui_lint.Widget) f32 {
+    if (!std.mem.eql(u8, widget.name, "TextLayout") or widget.text.len == 0) return 0;
+    var at = widget.parent;
+    const field = while (at) |index| : (at = widgets[index].parent) {
+        if (std.mem.eql(u8, widgets[index].name, "TextEntry")) break &widgets[index];
+    } else return 0;
+    const cut = (widget.min_size orelse return 0).w - field.content.w;
+    return if (cut > 1) cut else 0;
+}
+
 /// How much of a paragraph's last line its row cuts off: a row with a height of
 /// its own under words that wrapped.
 fn linesCut(widget: *const ui_lint.Widget) f32 {
@@ -45,6 +58,44 @@ fn linesCut(widget: *const ui_lint.Widget) f32 {
 /// How much of its words `widget` leaves out, in logical pixels.
 fn wordsLost(widgets: []const ui_lint.Widget, widget: *const ui_lint.Widget) f32 {
     return @max(ui_lint.wordsCut(widgets, widget), linesCut(widget));
+}
+
+/// The words that `widget`'s are drawn over, or null: two in one box that share
+/// some of their place. `ui_lint.overlap` takes boxes that lie on each other for
+/// meant.
+fn wordsUnder(widgets: []const ui_lint.Widget, widget: usize) ?[]const u8 {
+    const parent = widgets[widget].parent orelse return null;
+    if (firstWords(widgets, widget) == null) return null;
+    const mine = widgets[widget].border;
+    for (widgets[parent + 1 .. widget], parent + 1..) |*other, index| {
+        // The sheet itself lies over what is behind it.
+        if (other.parent != parent or !isOwn(widgets, other)) continue;
+        const wide = @min(mine.x + mine.w, other.border.x + other.border.w) - @max(mine.x, other.border.x);
+        const high = @min(mine.y + mine.h, other.border.y + other.border.h) - @max(mine.y, other.border.y);
+        if (wide > 2 and high > 2) if (firstWords(widgets, index)) |words| return words;
+    }
+    return null;
+}
+
+/// The first words in a widget or in what it holds: that follows it, deeper.
+fn firstWords(widgets: []const ui_lint.Widget, widget: usize) ?[]const u8 {
+    if (widgets[widget].text.len > 0) return widgets[widget].text;
+    for (widgets[widget + 1 ..]) |*inside| {
+        if (inside.depth <= widgets[widget].depth) return null;
+        if (inside.text.len > 0) return inside.text;
+    }
+    return null;
+}
+
+/// Whether the sheet draws `widget`. The words of a button, a checkbox or a field are
+/// drawn in the design system's own files, inside what the sheet drew.
+fn isOwn(widgets: []const ui_lint.Widget, widget: *const ui_lint.Widget) bool {
+    if (settings_sheet.isOwnSource(widget.src_file)) return true;
+    var at = widget.parent;
+    while (at) |index| : (at = widgets[index].parent) {
+        if (settings_sheet.isOwnSource(widgets[index].src_file)) return true;
+    }
+    return false;
 }
 
 /// Draws the sheet's findings, and answers how many there are.
@@ -61,8 +112,8 @@ fn findings(editor: *blur.Editor, what: []const u8, scale: f32) !usize {
     }
     const widgets = lint.dump.frame.widgets;
     for (widgets) |*widget| {
-        if (!widget.visible or !settings_sheet.isOwnSource(widget.src_file)) continue;
-        const cut = wordsLost(widgets, widget);
+        if (!widget.visible or !isOwn(widgets, widget)) continue;
+        const cut = @max(wordsLost(widgets, widget), fieldCut(widgets, widget));
         if (cut == 0) continue;
         std.debug.print("settings {s} @{d}: \"{s}\" at {s}:{d} is cut by {d:.2} px\n", .{ what, scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, cut });
         count += 1;
@@ -177,6 +228,11 @@ test "settings_pages: a page keeps room for a setting and every word is whole, i
         const preview = &editor.scene.preview;
         try editor.frames(8);
         preview.openSettings();
+        // Input's cards for controllers and for two at one keyboard, too.
+        var pads: haptics.RecordingDevice = .{ .names = &.{ "Xbox Series X Controller", "Pad" } };
+        editor.session.setHaptics(pads.device());
+        defer editor.session.setHaptics(null);
+        try editor.session.ops().setInputMap(.{ .action = "", .local_players = 2 });
         // All of Rendering's rows, the ones with a button more too.
         try editor.session.ops().setRenderingSettings("{\"resolution\":{\"scale\":0.72,\"frame_rate\":144}}");
         for (std.enums.values(Page)) |page| {
@@ -187,18 +243,14 @@ test "settings_pages: a page keeps room for a setting and every word is whole, i
             var lint = try editor.harness.lintUi(editor.scene, allocator);
             defer lint.dump.deinit();
             defer lint.findings.deinit();
-            // The whole page, what is scrolled out of sight too.
-            const widgets = lint.dump.frame.widgets;
-            for (widgets) |*widget| {
-                if (!settings_sheet.isOwnSource(widget.src_file)) continue;
-                // `/input`'s own list keeps an action's name, its live value and its
-                // numbers on one line each, which this window has no room for.
-                if (std.mem.endsWith(u8, widget.src_file, "input_sheet.zig")) continue;
-                const cut = wordsLost(widgets, widget);
-                if (cut == 0 and !wordsSquashed(widget)) continue;
-                std.debug.print("settings {s} @{d}: \"{s}\" at {s}:{d} has a column {d:.0} px wide and is cut by {d:.2} px\n", .{ @tagName(page), scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, widget.content.w, cut });
+            wrong += wordsWrong(lint.dump.frame.widgets, page, scale);
+            // A policy's name is made to fit, so its label is never cut.
+            if (page == .permissions) for (lint.dump.frame.widgets) |*widget| {
+                if (std.mem.eql(u8, widget.text, "safe · built in")) break;
+            } else {
+                std.debug.print("settings permissions @{d}: the policy safe is not named whole\n", .{scale});
                 wrong += 1;
-            }
+            };
             // Room for a setting's name and a line of its help. The bindings are
             // `/input`'s own list.
             if (page == .input) continue;
@@ -209,6 +261,24 @@ test "settings_pages: a page keeps room for a setting and every word is whole, i
         }
     }
     try expectEqual(@as(usize, 0), wrong);
+}
+
+/// How many of a page's words are cut or drawn over others, what is scrolled out
+/// of sight too; each is printed.
+pub fn wordsWrong(widgets: []const ui_lint.Widget, page: Page, scale: f32) usize {
+    var wrong: usize = 0;
+    for (widgets, 0..) |*widget, index| {
+        if (!isOwn(widgets, widget)) continue;
+        if (wordsUnder(widgets, index)) |under| {
+            std.debug.print("settings {s} @{d}: \"{s}\" at {s}:{d} is drawn over \"{s}\"\n", .{ @tagName(page), scale, firstWords(widgets, index).?, widget.src_file, widget.src_line, under });
+            wrong += 1;
+        }
+        const cut = @max(wordsLost(widgets, widget), fieldCut(widgets, widget));
+        if (cut == 0 and !wordsSquashed(widget)) continue;
+        std.debug.print("settings {s} @{d}: \"{s}\" at {s}:{d} has a column {d:.0} px wide and is cut by {d:.2} px\n", .{ @tagName(page), scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, widget.content.w, cut });
+        wrong += 1;
+    }
+    return wrong;
 }
 
 /// Open `page` at `setting`, or at its first with null, as the tour does, and

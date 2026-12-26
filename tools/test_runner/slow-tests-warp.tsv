@@ -7,7 +7,6 @@
 # ratio to the earlier weights in the file's module.
 3640707436000	editor.sheet_blur_tests
 1603748746300	editor.chrome_tests
-1536346749600	editor.upgrade_card_tests
 1311238339400	editor.keyboard_nav_tests
 1251387393500	gpu.d3d12_fxc_pipelines_tests
 1249590297600	editor.sheet_fit_frames_tests
@@ -32,6 +31,7 @@
 309930219700	editor.tour_pane_tests
 302843571900	editor.searchable_lists_tests
 293408320900	editor.settings_buses_tests
+287029668400	editor.upgrade_card_tests
 282874327700	editor.history_sheet_tests
 280848150000	gpu.kept_growth_render_tests
 272427007400	editor.picker_accounts_tests

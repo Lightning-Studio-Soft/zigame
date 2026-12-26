@@ -96,6 +96,11 @@ pub fn narrow() bool {
     return page_width < narrow_width;
 }
 
+/// How wide this page is, logical pixels, for one with steps of its own.
+pub fn pageWidth() f32 {
+    return page_width;
+}
+
 /// Whether a control `width` wide leaves the words of its row less than `least`.
 fn crowds(width: f32, least: f32) bool {
     const theme = ds.tokens.current;
@@ -452,6 +457,16 @@ pub const Row = struct {
         return pressed;
     }
 
+    /// **A few buttons that each do something else** as the row's control: beside
+    /// each other, or one under the other on a page too narrow for all of them.
+    /// `labels` are the ones that are drawn into it; the caller ends it.
+    pub fn several(self: *Row, labels: []const []const u8) *dvui.BoxWidget {
+        const gap = layout.snap(ds.tokens.current.space_sm);
+        const given = if (self.stacked) self.cell.data().contentRect().w else 0;
+        const fits = given <= 0 or sideBySide(labels, given, gap) == labels.len;
+        return dvui.box(@src(), .{ .dir = if (fits) .horizontal else .vertical, .gap = gap }, .{});
+    }
+
     /// The name over its help. Answers how tall they ask to be.
     fn drawWords(self: *Row) f32 {
         const theme = ds.tokens.current;
@@ -475,17 +490,22 @@ pub const Row = struct {
 /// How many of `labels`, from the first on, stand side by side in `room` as the
 /// values of a row (`Row.choose`).
 fn sideBySide(labels: []const []const u8, room: f32, gap: f32) usize {
-    const theme = ds.tokens.current;
-    const around = 2 * (layout.snap(theme.space_md) + ds.border(theme.border_width).x);
     var used: f32 = 0;
     for (labels, 0..) |label, index| {
-        // The font of the design system's small button.
-        used += layout.snapUp(ds.fontBold(theme.font_size_sm).textSize(label).w) + around;
+        used += buttonWidth(label);
         if (index > 0) used += gap;
         // The first has no other place to go.
         if (index > 0 and used > room + 0.01) return index;
     }
     return labels.len;
+}
+
+/// How wide a small button with `label` is, logical pixels.
+pub fn buttonWidth(label: []const u8) f32 {
+    const theme = ds.tokens.current;
+    const around = 2 * (layout.snap(theme.space_md) + ds.border(theme.border_width).x);
+    // The font of the design system's small button.
+    return layout.snapUp(ds.fontBold(theme.font_size_sm).textSize(label).w) + around;
 }
 
 /// How tall a closed box asks to be, without its margin. Not the rect it was

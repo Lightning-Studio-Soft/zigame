@@ -19,6 +19,9 @@
 #
 #   <name>=true|false <name>_tests=<how many> <name>_filters=-Dtest-filter=…
 #
+# A shard whose words would not fit on a Windows command line gets one more beside it, so N is the
+# fewest there are.
+#
 # On stderr: what the plan says, and what it leaves out, for the nightly run. A plan that cannot
 # be made (a test file no filter finds) fails here, so the check fails with the graph's reason
 # instead of leaving tests out. ZIGAME_CI_GRAPH runs another graph (tools/ci/plan_test.sh); jq
@@ -138,7 +141,8 @@ human="$("$graph" plan ${options[@]+"${options[@]}"} ${also[@]+"${also[@]}"} ${p
     exit 1
 }
 echo "$human" | sed "s/^/$name: /" | cut -c1-300 >&2
-json="$("$graph" plan --json ${options[@]+"${options[@]}"} ${also[@]+"${also[@]}"} ${paths[@]+"${paths[@]}"})"
+plan_json() { "$graph" plan --json ${options[@]+"${options[@]}"} ${also[@]+"${also[@]}"} ${paths[@]+"${paths[@]}"}; }
+json="$(plan_json)"
 
 if [ "$near" = true ]; then
     if [ "$(jq -r '.everything' <<< "$json")" = true ]; then
@@ -151,6 +155,18 @@ if [ "$near" = true ]; then
           "\($name)_filters=\($words | map("-Dtest-filter=" + .) | join(" "))"' <<< "$json"
     exit 0
 fi
+
+# Windows takes 32,767 characters on a command line, and `zig build` hands the words on beside paths
+# of its own.
+longest() { jq '[.shards[].filters | map(length + ("-Dtest-filter= " | length)) | add // 0] | max // 0' <<< "$json"; }
+more="$(jq '.shards | length' <<< "$json")"
+while [ "$(longest)" -gt 30000 ]; do
+    more=$((more + 1))
+    [ "$more" -le 16 ] || { echo "::error::$name: the words of one shard are too long for a command line, however many shards there are" >&2; exit 1; }
+    echo "$name: the words of a shard take $(longest) characters of a command line, so there are $more shards" >&2
+    options+=(--shards "$more")
+    json="$(plan_json)"
+done
 
 matrix="$(jq -c '.shards as $shards | {include: [$shards | to_entries[] | {
     name: "\(.key + 1)/\($shards | length)",

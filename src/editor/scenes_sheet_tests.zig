@@ -16,6 +16,8 @@ const inspect_drawer = @import("inspect_drawer.zig");
 const scene_ops = @import("../ops/scene_ops.zig");
 const fixtures = @import("input_sheet_tests.zig");
 const ops_mod = @import("../ops/ops.zig");
+const blur = @import("sheet_blur_tests.zig");
+const ui_lint = @import("ui_lint.zig");
 
 const Fixture = window_keys_tests.Fixture;
 const Harness = harness_mod.Harness;
@@ -328,5 +330,80 @@ test "the tree groups the roots by scene under a header each, and a header click
             try fixture.settle(24);
             try fixtures.blessTagged(&harness, &fixture, "drawer_scenes@1.75", inspect_drawer.glass_tag, 8, &(inspect_drawer.source_files ++ [_][]const u8{"scene_tree.zig"}), 0);
         }
+    }
+}
+
+test "/scenes: what it refuses, and the line there without a refusal, are whole in the smallest window, at 1.0 and 1.75" {
+    var wrong: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try blur.Editor.create("platformer_game", 642, 360, scale);
+        defer editor.destroy();
+        editor.harness.drawn = false;
+        const sheet = &editor.scene.preview.scenes_sheet;
+        editor.scene.preview.openScenes();
+        try editor.frames(8);
+        wrong += try wordsCut(editor, scale);
+        inline for (comptime std.meta.declarations(scenes_sheet.refused)) |name| {
+            sheet.problem = @field(scenes_sheet.refused, name);
+            try editor.frames(2);
+            try expect(editor.harness.window().tags.get(scenes_sheet.problem_tag) != null);
+            wrong += try wordsCut(editor, scale);
+        }
+
+        // A name that a scene has already says so.
+        const taken = "main";
+        @memcpy(sheet.new_buffer[0..taken.len], taken);
+        try editor.click(scenes_sheet.new_tag);
+        try expectEqualStrings(scenes_sheet.refused.taken, sheet.problem);
+        try editor.framesToPicture(8);
+        try editor.save("scenes-refused-642x360@{d}.png", .{scale});
+    }
+    try expectEqual(@as(usize, 0), wrong);
+}
+
+/// How many of the sheet's words are cut; each is printed.
+fn wordsCut(editor: *blur.Editor, scale: f32) !usize {
+    editor.scene.pass = .only;
+    var lint = try editor.harness.lintUi(editor.scene, allocator);
+    defer lint.dump.deinit();
+    defer lint.findings.deinit();
+    const widgets = lint.dump.frame.widgets;
+    var count: usize = 0;
+    for (widgets) |*widget| {
+        if (!std.mem.endsWith(u8, widget.src_file, "scenes_sheet.zig")) continue;
+        const cut = ui_lint.wordsCut(widgets, widget);
+        if (cut == 0) continue;
+        std.debug.print("scenes sheet @{d}: \"{s}\" at {s}:{d} is cut by {d:.2} px\n", .{ scale, widget.text, widget.src_file, widget.src_line, cut });
+        count += 1;
+    }
+    return count;
+}
+
+test "/scenes: a name that is no scene's says what is wrong with it" {
+    var harness = try openAt(1);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var fixture = try Fixture.init(&harness);
+    defer fixture.deinit();
+    const sheet = &fixture.preview.scenes_sheet;
+    fixture.preview.openScenes();
+    try fixture.settle(6);
+    const refused = scenes_sheet.refused;
+    // The longest that fits, and one letter more.
+    const longest: [35]u8 = @splat('a');
+    const cases = [_]struct { typed: []const u8, says: []const u8 }{
+        .{ .typed = "", .says = refused.no_name },
+        .{ .typed = "scenes/", .says = refused.no_name },
+        .{ .typed = "no good!", .says = refused.letters },
+        .{ .typed = "../up", .says = refused.letters },
+        .{ .typed = &(longest ++ "a".*), .says = refused.long },
+        .{ .typed = &longest, .says = "" },
+        .{ .typed = &longest, .says = refused.taken },
+    };
+    for (cases) |case| {
+        sheet.new_buffer = @splat(0);
+        @memcpy(sheet.new_buffer[0..case.typed.len], case.typed);
+        try click(&fixture, scenes_sheet.new_tag);
+        try expectEqualStrings(case.says, sheet.problem);
     }
 }

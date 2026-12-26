@@ -3371,7 +3371,8 @@ above).
 
 **The core tier at night** runs in two jobs a system, each `zig build test:core` with a list of
 `-Dtest-filter` words from `tools/graph plan --shards 2`, which splits the test files by the runner's
-own weights (`--weights`: the lavapipe, WARP and Mac files, "Shards" above). A job splits its share
+own weights (`--weights`: the lavapipe, WARP and Mac files, "Shards" above). Once a shard's words no
+longer fit on a Windows command line, `tools/ci/plan.sh` makes one shard more. A job splits its share
 again, into a process per core ("Shards": `-Dtest-jobs` is the cores unless given), so its steps are
 `run core tests, shard 3/4`. The job tells `zig build` to run as many steps at once (`-j`): unasked it
 runs one fewer than the cores, and the last shard would begin only when another has ended.

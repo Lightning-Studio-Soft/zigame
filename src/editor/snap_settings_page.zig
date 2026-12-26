@@ -38,6 +38,8 @@ pub const fields = [_]Field{
 
 pub const Page = struct {
     values: [fields.len][32]u8 = @splat(@splat(0)),
+    /// The same as they were read: Apply writes what is not so any more.
+    was: [fields.len][32]u8 = @splat(@splat(0)),
     problem: []const u8 = "",
     problem_buffer: [120]u8 = @splat(0),
     read_ok: bool = false,
@@ -57,6 +59,7 @@ pub const Page = struct {
         };
         defer parsed.deinit();
         self.read(parsed.value);
+        self.was = self.values;
         self.read_ok = true;
     }
 
@@ -68,7 +71,8 @@ pub const Page = struct {
         }
     }
 
-    /// The draft as a `set_snap_settings` patch, or null with `problem` set.
+    /// What was changed as a `set_snap_settings` patch (`{}` for nothing), or null
+    /// with `problem` set.
     fn patch(self: *Page, buffer: []u8) ?[]const u8 {
         var writer: std.Io.Writer = .fixed(buffer);
         writer.writeByte('{') catch return null;
@@ -83,31 +87,38 @@ pub const Page = struct {
                 self.problem = std.fmt.bufPrint(&self.problem_buffer, "{s}: use a number above 0, at most {d}{s}.", .{ spec.label, spec.maximum, spec.unit }) catch "Use a step above zero.";
                 return null;
             }
-            if (index > 0) writer.writeByte(',') catch return null;
-            // A default is written as null: the file then lists only what this
-            // project changed, and a later engine default is followed.
-            if (value == @field(defaults, spec.name)) {
-                writer.print("\"{s}\":null", .{spec.name}) catch return null;
-            } else {
-                writer.print("\"{s}\":{d}", .{ spec.name, value }) catch return null;
+            const was = std.fmt.parseFloat(f32, std.mem.sliceTo(&self.was[index], 0)) catch std.math.nan(f32);
+            if (value != was) {
+                if (writer.end > 1) writer.writeByte(',') catch return null;
+                // A default is written as null: the file then lists only what this
+                // project changed, and a later engine default is followed.
+                if (value == @field(defaults, spec.name)) {
+                    writer.print("\"{s}\":null", .{spec.name}) catch return null;
+                } else {
+                    writer.print("\"{s}\":{d}", .{ spec.name, value }) catch return null;
+                }
             }
         }
         writer.writeByte('}') catch return null;
         return writer.buffered();
     }
 
-    fn apply(self: *Page, session: *Session) bool {
+    /// Save what was changed. True when there was something and the file has it.
+    fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
         self.problem = "";
         var buffer: [256]u8 = undefined;
         const json = self.patch(&buffer) orelse return false;
-        session.ops().setSnapSettings(json) catch {
+        const something = json.len > "{}".len;
+        if (something) session.ops().setSnapSettings(json) catch {
             self.problem = "Snapping steps could not be saved.";
             return false;
         };
-        return true;
+        // The file may have moved on since the page was read.
+        self.show(session, allocator);
+        return something;
     }
 
-    pub fn draw(self: *Page, session: *Session, height: f32) Outcome {
+    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, height: f32) Outcome {
         {
             const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "snap.viewport");
             defer body.end();
@@ -123,7 +134,7 @@ pub const Page = struct {
         const footer = rows.footer(@src(), self.problem, problem_tag);
         defer footer.end();
         if (ds.button(@src(), "Reset").tag(reset_tag).variant(.ghost).size(.sm).draw()) self.read(.{});
-        if (rows.applyButton(@src(), "Apply", apply_tag, self.read_ok) and self.apply(session)) return .saved;
+        if (rows.applyButton(@src(), "Apply", apply_tag, self.read_ok) and self.apply(session, allocator)) return .saved;
         return .none;
     }
 };

@@ -146,6 +146,8 @@ pub const Choice = union(enum) {
 
 /// Whose conversation a project has with an agent, from its own files (`state_file.State`).
 pub const Conversation = union(enum) {
+    /// None yet, and the project is open with this account; null is the usual one.
+    open_with: ?[]const u8,
     none,
     /// The usual one's: every conversation from before there were accounts.
     usual,
@@ -197,6 +199,8 @@ pub const Book = struct {
                 const entry = self.find(id) orelse return .{ .gone = .{ .id = id, .name = self.nameOfRemoved(id) } };
                 return if (entry.account.agent == provider) .{ .unsure = entry } else .usual;
             },
+            // What is chosen last in another project says nothing of one that is open.
+            .open_with => |id| return if (id) |one| self.entryOr(provider, one) else .usual,
             .none => {},
         }
         const last = objectIn(self.root, "last") orelse return .usual;
@@ -273,6 +277,27 @@ pub fn read(allocator: Allocator, io: std.Io, place: Place) Allocator.Error!Book
     book.root = try parseFile(arena, text, version_key, &book.condition);
     if (book.condition == .fine) book.entries = try entriesOf(arena, book.root);
     return book;
+}
+
+/// Which files the two are, so that a change of another zigame's is seen.
+pub const Stamp = struct {
+    files: [2]File = @splat(.{}),
+
+    const File = struct { inode: std.Io.File.INode = 0, size: u64 = 0, nanos: i96 = 0 };
+};
+
+/// The two as they stand on the disk. One that is not there has no size and no time.
+pub fn stampOf(io: std.Io, place: Place) Stamp {
+    var stamp: Stamp = .{};
+    const folder = place.folder orelse return stamp;
+    for ([_][]const u8{ file_name, secrets_name }, &stamp.files) |name, *file| {
+        var buffer: [Dir.max_path_bytes]u8 = undefined;
+        var memory: std.heap.FixedBufferAllocator = .init(&buffer);
+        const path = std.fs.path.join(memory.allocator(), &.{ folder, name }) catch continue;
+        const stat = Dir.cwd().statFile(io, path, .{}) catch continue;
+        file.* = .{ .inode = stat.inode, .size = stat.size, .nanos = stat.mtime.nanoseconds };
+    }
+    return stamp;
 }
 
 /// The object in `text`, when it is a file of ours that this zigame can read.
