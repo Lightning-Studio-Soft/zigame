@@ -13,6 +13,9 @@
 //! 2. The same scene with every new feature switched off draws
 //!    what it draws with none of them there, and looks like the recorded
 //!    `gate22_plain.png`: the plain PBR picture from before Phase 22.
+//!    Both pictures are recorded a second time as 1.0 drew them
+//!    (`gate22_toon_1_0.png`, `gate22_plain_1_0.png`), and a project from 1.0
+//!    still looks like those.
 //! 3. A 4K (3840x2160) capture of a two-second replay writes 120 frames,
 //!    `frame_00001.png` … `frame_00120.png`, and every frame's state digest
 //!    equals the one the recording holds for that frame.
@@ -162,9 +165,18 @@ fn characterWorld(world: *World, look: Look) !void {
     }
 }
 
+/// Whose project the scene is in: a new one, or one from 1.0 that has turned nothing on (docs/PROJECT_FORMAT.md → "Behaviour").
+const Begun = enum { new, from_1_0 };
+
 fn renderCharacter(device: *headless.HeadlessDevice, root: []const u8, look: Look, size: [2]u32) ![]u8 {
+    return renderCharacterIn(.new, device, root, look, size);
+}
+
+fn renderCharacterIn(begun: Begun, device: *headless.HeadlessDevice, root: []const u8, look: Look, size: [2]u32) ![]u8 {
     var world = World.init(allocator);
     defer world.deinit();
+    world.shadows_meet_casters = begun == .new;
+    world.glass_lets_light_in = begun == .new;
     try characterWorld(&world, look);
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
@@ -181,6 +193,24 @@ test "gate 22: the humanoid, toon + outline + face shading at 1920x1080, looks l
     const pixels = try renderCharacter(device, assets.root(), .stylized, .{ reference_width, reference_height });
     defer allocator.free(pixels);
     try reference_picture.expect(.render, "gate22_toon", .{ .pixels = pixels, .width = reference_width, .height = reference_height });
+}
+
+test "gate 22: in a project from 1.0 the character and its shadow look as 1.0 drew them" {
+    const device = try headless.sharedDevice();
+    var assets = try AssetDir.init();
+    defer assets.deinit();
+    const large = [2]u32{ reference_width, reference_height };
+    const toon = try renderCharacterIn(.from_1_0, device, assets.root(), .stylized, large);
+    defer allocator.free(toon);
+    try reference_picture.expect(.render, "gate22_toon_1_0", .{ .pixels = toon, .width = large[0], .height = large[1] });
+    const small = [2]u32{ 480, 270 };
+    const plain = try renderCharacterIn(.from_1_0, device, assets.root(), .plain, small);
+    defer allocator.free(plain);
+    try reference_picture.expect(.render, "gate22_plain_1_0", .{ .pixels = plain, .width = small[0], .height = small[1] });
+    // The premise: a new project's are other pictures.
+    const new = try renderCharacter(device, assets.root(), .plain, small);
+    defer allocator.free(new);
+    try std.testing.expect(render_test_support.differingBytes(plain, new) > 200);
 }
 
 test "gate 22: every new feature switched off draws what none of them draws, the plain picture" {

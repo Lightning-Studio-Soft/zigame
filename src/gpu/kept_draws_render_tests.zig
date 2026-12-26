@@ -8,6 +8,7 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const gpu_errors = @import("gpu_errors.zig");
+const compare = @import("../image/compare.zig");
 const reference_picture = @import("reference_picture.zig");
 const world_renderer = @import("world_renderer.zig");
 const detail_choice = @import("detail_choice.zig");
@@ -102,6 +103,9 @@ pub const Pair = struct {
     hasty: bool = false,
     /// The next frame is a picture somebody asks for, of its moment alone.
     asked: bool = false,
+    /// Its pictures have reflections in screen space: a software renderer comes to a few pixels of them a level apart when the draws are
+    /// laid out another way. A graphics card does not.
+    mirrors: bool = false,
 
     pub fn create(way: Way) !*Pair {
         const device = try headless.sharedDevice();
@@ -219,6 +223,8 @@ pub const Pair = struct {
             if (self.hasty or self.isShort()) return changed;
         }
         try std.testing.expectEqualDeep(self.renderers[1].frameStats(), counted);
+        const redraw = compare.compareRedraw(pictures[0], pictures[1]);
+        if (self.mirrors and self.device.software and redraw.worst <= 1 and redraw.differing <= 8) return changed;
         try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[1]);
         return changed;
     }
@@ -1393,6 +1399,7 @@ fn allParts(way: Way, scale: f32) !void {
     const pair = try Pair.create(way);
     defer pair.destroy();
     pair.settings.resolution = .{ .scale = scale };
+    pair.mirrors = true;
     // Every lamp gets what it needs at once, so both ways draw the same ones.
     for (&pair.renderers) |*renderer| renderer.shadow_maps.budget = std.math.maxInt(u64);
     var stage = try Stage.build(pair);

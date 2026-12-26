@@ -1799,8 +1799,8 @@ picture so far (`LayeredPipelines.takeBehind`), each level of it half the one be
 glass. So:
 
 - It shows what is opaque behind it, sprites, particles, effects and other glass left out.
-- It writes depth and casts an ordinary shadow. Light does not come through it: that is
-  `diffuse_transmission`.
+- It writes depth and throws no shadow, so the sun shines through a window (→ "Glass lets light in"). It is not lit from
+  behind by what comes through: that is `diffuse_transmission`.
 - Keep `alpha` at 1. Below it, the pane is also blended over the picture it already shows.
 - `thickness` 0 is a thin pane, which bends and tints nothing. A solid ball's is its diameter. The
   light is bent once, going in, so a ball magnifies what is behind it and does not turn it over.
@@ -3653,7 +3653,8 @@ began in (a fan, the arm of a crane), or sets out a fourth time without three se
 stops and goes), counts as standing still until it has rested that long, whatever the camera does meanwhile and however
 often an online game rolls back. So a door that is opened and closed again and again with short pauses is as slow in the
 fog as it would be without all this, and quick again after three seconds of rest. In a game that rolls back every second
-frame or more often nobody can tell what moved, and every door is that slow. Skins, cloth and crowds don't count.
+frame or more often nobody can tell what moved, and every door is that slow. Skins, cloth and crowds don't count,
+nor does glass that lets light in.
 
 The history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
 the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
@@ -4070,7 +4071,8 @@ four (next section); one cascade is exactly the path described here.
 - **Depth range.** The light sits `radius + SUN_CASTER_EXTENT` (50 m) back along its own
   direction, so something standing up to 50 m above the shadowed volume still renders into
   the map. Near is 0.05 m, far is `2 · radius + 50 m`.
-- **Bias.** `pbr.wgsl` offsets the receiver 1.5 shadow texels along its normal, then
+- **Bias.** Next to none since 1.1 ("The sun meets what throws the shadow" below). A project that keeps
+  1.0's: `pbr.wgsl` offsets the receiver 1.5 shadow texels along its normal, then
   subtracts a slope-scaled depth bias of `0.02 m + 0.35 m · (1 − N·L)`, divided by the
   cascade's depth range to reach NDC units. The shadow pipeline's *hardware* bias is zero
   on purpose: on a float depth format the hardware bias unit is implementation-defined, so
@@ -4192,7 +4194,7 @@ Drawn both ways in `world_shadows_render_tests.zig`; what lies where in `shadow_
 
 ### Contact shadows
 
-A shadow map's texel is centimetres wide, and its bias lifts a shadow off its caster by a few of them. What
+A shadow map's texel is centimetres wide, and 1.0's bias lifts a shadow off its caster by a few of them. What
 is finer, a cup's rim or a foot on the ground, comes from the picture's own depth.
 `Environment.contact_shadows` is how far such a shadow reaches, in metres: 0.3 suits a room, 5 is the most,
 and 0, the default, is off, with no pass and nothing made for one.
@@ -4269,6 +4271,112 @@ the floor lit in cascade 0 and dark in cascade 1; walking across the split, the 
 (`cascade_blend = 0`) jumps **58.7** luma in one step with one sample mid-way, the 0.3 band
 ramps over 6 samples with its largest step **18.0**.
 
+### The sun meets what throws the shadow
+
+A surface the light falls on aslant is before itself a texel further on, so a map needs a bias. 1.0's hides that
+on every surface at once: it is up to 0.35 m thick, and behind a wall or a door thinner than that, the sun
+shone in. `sun_meets.wgsl` reads the same map, more often than before only at the edge of a shadow and once more in
+deep shade, and asks it from another place:
+
+- **Off the surface, not towards the light.** The point goes along the surface's normal by two texels times the sine of
+  the light's slant. So far the filter's outermost read can be before itself, however aslant the light falls, and that
+  way leads into the open, not through a wall.
+- **Towards the light by 4.5 cm at most**, that step counted in. The ground before the foot of a lit wall is nearer to a low
+  sun than the wall is, and would draw dark teeth along its foot: a bias of four texels' slope hides them, and a third of a
+  texel where the light falls straight down, since the ground may rise beside the point. Where the step alone leads as
+  far, 0.7 of a texel is left of the bias: the coarser maps of `medium` and `low` see more of that ground. On top come
+  2 mm and what a place is rounded by so far from the middle of the world: 5 cm for every 100 km along each axis, so 10 cm at
+  100 km both ways, where the shadow beside a thing that lies flat on the ground is lost; a twentieth of a millimetre at 100 m.
+- **But by two texels in any case**, that step not counted, up to 4.5 cm and to 1.0's own bias. A thing thinner than a texel that
+  shows only between two others, such as the second row of a fence of 2 cm bars 5 cm apart, has no texel of its own, and lay in
+  rows of dots. To the map it is the same as what lies behind a thin wall, so this is what a wall of 5 cm pays (below).
+- **Where the map sees the surface itself, 1.0's bias holds.** The shadow of a blind's slat passes half a centimetre behind the next
+  one, and a texel is 2.4 cm wide: its rim lay on that one as a row of dots, and a pipe's beside the pipe on its wall. So a pixel
+  the first reads don't call lit takes a second look, at the four by four texels round the point itself, for whether they hold the
+  point's own surface; in deep shade one read tells first whether that could change anything. Where half of them do, by weight,
+  nothing stands on it there, and what is nearer than 1.0's bias throws no shadow. The shadow's own side
+  keeps it: a stair's treads and a grating keep the shadows on each other that 1.0 had lost. Under a sun so low that a texel covers
+  more of the floor than a door is thick, the lit ground outside begins half a texel from the floor inside, and it takes seven
+  tenths; where it covers more than 10 cm, the look isn't believed. Where something thin stands close to a wall and the sun comes
+  from the side, such as a pipe 3 cm off, the look cuts its shadow in steps of a texel, 10 cm along the wall, and under a turning
+  sun they jump. A finer map has smaller ones; 1.0 had lost most of that shadow.
+- **The normal is the mesh's** (`sun_normal_see`), before any normal map: the sun's map holds the surface, not its bumps.
+  A lit decal reads the flat face back from the picture's depth. In a corner that can be of neither wall: where it turns
+  away from the sun, and in the two pixels at the picture's border, the decal takes the normal the surface itself wrote.
+- **A side turned away from the light** steps off by a little more the further it is turned. No direct light falls there, only
+  a toon surface's last tone, and on a coarse mesh that would break off from face to face. The step begins with nothing
+  where the light ends: a bias that changes there loses what stands close by, a hat's brim, in a bright line across its
+  shadow. A leaf that lets light through is asked for from the side the light falls on.
+- **Three maps draw what is small**: the bias is four of their texels at the most, 2 cm near the camera, and a nose throws
+  its whole shadow over the cheek. With one map over 40 m the 4.5 cm hold, and what is nearer than that to a surface the
+  light grazes can lose its shadow in streaks.
+- **The edge is 1.3 times as steep** as the filter leaves it. The last tenth of light or shadow is what the outermost
+  texels alone say: a line in the joint of two walls, a line at the foot of one.
+- **A face with `FaceShading`** says itself where it is in shadow, so the sun's map keeps 1.0's margin on it: what is
+  closer before it than that, such as the head's own front, throws none.
+- **A soft sun's** reads follow the surface: one towards the light's foot is asked for no nearer to the light than the surface
+  lies there. The search's reads lie closer together towards the middle: spread evenly over the widest shadow anything
+  could throw they step over what is thin, a wire or a chair's leg, and its shadow comes out as a row of dots. Where they
+  find nothing all the same the narrowest filter answers, not "lit". An edge no wider than the tent is read as a hard sun's is,
+  with the whole tent and the second look, and has no noise. The blocks of the map answer as before, only where every read would
+  say the same. Against the mean of 64 hard suns over the same disc, a yard with a fence, a tree and a wire and three maps is
+  half as far off as 1.0's way at every width.
+- **For a sun wider than 0.7 degrees take 3 maps at `high`** (`shadow_cascades`, `shadow_quality`), or the sun can shine through thin
+  walls as in 1.0: everywhere else such a sun keeps 1.0's way whole (`SunSettings.sunMeets`). A texel of one map over 40 m is as
+  wide as a pipe, and a wide filter that begins right before a wall drew grain in every pipe's shadow, with three maps
+  at `medium` and `low` too. A search that reads often enough to have none costs a room 2 ms and more. At `high` with three maps
+  a sun 4 degrees wide has no more grain than in 1.0 to the eye, one of 10 degrees has. A game that moves the width across 0.7
+  in such maps, or the quality under a wide sun, sees its shadows jump once. The lamps' shadows meet what throws them all the same.
+
+**How thick a wall makes a dark room:** 10 cm in a new project, which starts with one cascade over 40 m at `high`; `medium` and
+`low` take 30 cm there. With three cascades, near the camera, it is 5 cm at `high` and 10 cm at the others. Behind a thinner
+one a broken line of light is left where two walls meet, since a texel is 2 to 3 cm wide at `high`, twice that at `medium` and
+four times at `low`: at 5 cm and `high` rows of dots along the joints, about a hundredth of what 1.0 let in. Three cascades
+close such a room, or a `shadow_distance` of 20 m.
+
+**What it costs:** the main pass at 1920x1080 on an M5, in milliseconds, the least of five rounds and more, under a hard sun and
+under one 0.6 degrees wide. The room lies mostly in shade, in the yard most lies in the light. A soft sun that turns costs
+the room 0.35 ms more than 1.0's way.
+
+| | 1.0's way, hard / soft | this way, hard / soft |
+| --- | --- | --- |
+| room, three maps, `high` | 1.74 / 2.26 | 2.06 / 2.56 |
+| room, three maps, `low` | 1.65 / 2.72 | 1.96 / 3.12 |
+| room, one map, `high` | 1.65 / 3.15 | 1.95 / 3.53 |
+| yard, one map, `high` | 0.51 / 1.00 | 0.61 / 1.10 |
+| yard, one map, `low` | 0.50 / 0.69 | 0.58 / 0.73 |
+
+**A lamp's shadow** meets what throws it by a bias in metres (`lamp_shadow_bias`). A point lamp's was a step of its
+map's own depth, which is no line: 18 cm three metres from the lamp and 2.9 m at twelve, where it shone through a wall of
+60 cm. It is now what a spot's always was: 1 cm, up to three texels more where the light falls aslant, looked from 1.5
+texels beside the surface. A texel of a point lamp's map is 1.2 cm wide at 3 m and 4.7 cm at 12.
+
+Everything that shades with `pbr.wgsl` agrees: toon and own surfaces, layers, height and voxel ground, crowds,
+lit decals and contact shadows. The air and the effects read the map with a bias of their own, which has no
+slope in it. A fragment shader that calls `shade` tells the mesh's normal first (`sun_normal_see`); for one that doesn't it
+is the one it shades with. For the lamps the air and the effects take the bias in metres too, 2 cm.
+
+**A game's own shader may ask for the sun at another place** than the one it draws, as water does for its bed. The
+drawn pixel's normal says nothing there, so `sun_normal_at` takes the one that is handed in with the place, and
+1.0's bias where that is zero. Only a game's own shader is built with this question (`SUN_ASKS_ELSEWHERE`).
+
+`sun_meets_render_tests.zig` holds closed rooms dark, surfaces alone without a stripe, the foot of a lit wall without teeth,
+shadows to the foot of a post, slats, bars and a pipe on its wall without a row of dots, and a wide sun in coarse maps to 1.0's picture.
+
+It is on in a new project. One from 1.0 keeps 1.0's bias, to the bit, until its `shadows_meet_casters` is on
+(docs/PROJECT_FORMAT.md → "Behaviour").
+
+### Glass lets light in
+
+What is seen through throws no shadow: a surface with an `alpha` below 1 has no one depth to write into a map, and one
+with more than half of `transmission`, as a glTF file's window pane has, lets the light through by its own word
+(`ResolvedMaterial.letsLight`, `DrawCommand.lets_light`). Two kinds keep their whole shadow: glass that glows, and a
+material whose **map** says which part of it is glass, such as a car of one material with its windows in the map. The
+shadow pass doesn't read that map, and a car without a shadow is the worse fault. Glass keeps the rain out all the
+same. In a project from 1.0 it throws a solid shadow until its `glass_lets_light_in` is on.
+Neither tints the light nor throws part of a shadow. `glass_shadow_render_tests.zig` holds the ground behind a pane as
+light as without it, under the sun and under a lamp.
+
 ### Soft shadows
 
 `Light.shadow_softness` gives a sun or a spot a size, and its shadow becomes
@@ -4324,6 +4432,13 @@ along, and where the window's edge would hold a read back the blocks know more t
 cascades both ways and holds them to each other byte for byte, and `sun_blocks_lookup_tests.zig` asks the
 lookup itself at four million places of made-up maps.
 
+**Where shadows meet what throws them** a pixel asks right beside the surface it is on, with next to no bias, and any ground the
+light falls on aslant is before itself in a block. So such a project's blocks know a **bound** in the place of the nearest
+depth: a plane, as a depth at the block's middle and a slope, before which nothing within reach lies. It is the ground
+itself where that is flat, by the slope between the block's corners, and else the nearest depth; a wider level takes the
+slope of its own block and moves the plane as far forward as its neighbours' planes ask. A pixel whose plane has nearly
+the same slope then knows that nothing stands on the ground around it, however low the sun.
+
 A frame makes the blocks anew where it drew the map, in one compute pass (`sun_blocks`) and most often
 not at all (→ "Kept shadow maps"); a layer nobody made them for is made whole.
 
@@ -4341,10 +4456,12 @@ so that they are not thrown away at once. Once the sun stands, at `high` with fo
 of the room below takes 10.1 ms of the GPU in place of 12.5 at 1920x1080 while the sun turns; at 1280x720 none
 are made there, and in the cubes they save 0.7 of 8.2 ms.
 
-**Their room**: 2.5 MB a cascade at `medium` and 10 MB at `high`, so 40 MB at `high` with four cascades.
-It lies behind the clusters in the buffer of `cluster_offsets`, since a height ground names every texture
-a shader may already; that buffer stays under the 128 MB a browser binds. It is held from the first frame
-under a sun that has a size to the first without, and `zigame perf` names it ("the sun's shadows in
+**Their room**: 3.8 MB a cascade at `medium` and 15 MB at `high`. With four cascades at `high` that is 60 MB beside the
+256 MB of the maps themselves, 316 MB in all. In a project with 1.0's bias, whose blocks have no bounds, it is 40 MB, so
+296 MB in all.
+The blocks lie behind the clusters in the buffer of `cluster_offsets`, since a height ground names every texture
+a shader may already; that buffer stays under the 128 MB a browser binds. They are held from the first frame
+under a sun that has a size to the first without, and `zigame perf` names them ("the sun's shadows in
 blocks").
 
 **Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`): it is a
@@ -5112,7 +5229,9 @@ nothing moved: two frames were 38 of 255 apart there, 3 now. The first pass note
 drawn pixel was on the last three frames. A place that went dark, light, dark and light on four in a
 row swings, and for about a second its past may stray that far (`unrest_of`). ⚠ A wire comes and goes
 too, but then the nine samples are further apart than two frames are, and such a frame counts as one
-where nothing changed. A light that goes out, a flash and a shadow never go back and forth. Left:
+where nothing changed. A light that goes out and a flash never go back and forth. The thin shadows of a running
+animal's feet can, and left dark specks behind for a second: a place that is alike on four frames in a row
+swings no more, and stripes hardly ever are. Left:
 what is lit on every other frame only is shown half as bright. ⚠ In an order of the samples that
 comes back, some stripes never swing four frames in a row.
 
@@ -6068,6 +6187,10 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   particles, each view of what a picture costs over one of everything there is to draw, and a few
   frames of kept draws with some hidden, on a Direct3D 12 device that compiles with FXC (Windows
   only; WARP will do).
+- ⚠ **FXC can also get a shader wrong without a word.** `tent_axis` returned its structure from two places, and once the
+  edge of a shadow was read twice, everything a soft sun shone on was black or random on Direct3D 12, and right everywhere
+  else. One way out mended it, and its pipelines compile sooner. Only a picture tells: after a change to how the sun's map is
+  read run `sun_meets_render_tests` on Windows; WARP will do.
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

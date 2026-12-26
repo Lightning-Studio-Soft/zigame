@@ -150,6 +150,9 @@ pub const DrawCommand = struct {
 
     /// Whether the shadow passes draw this command (`MeshRenderer.cast_shadows`).
     cast_shadows: bool = true,
+    /// The light goes through it all the same, as through a window: of what is
+    /// drawn of the casters it is only in the map that stops the rain.
+    lets_light: bool = false,
     /// Alpha-blended: drawn with the depth write off, after every opaque draw.
     /// The caller is responsible for the back-to-front order.
     translucent: bool = false,
@@ -1221,7 +1224,7 @@ pub const ForwardPipeline = struct {
         const blocks = &self.sun_blocks;
         const soft = frame.has_directional and frame.sun_penumbra > 0 and sun_blocks_mod.SunBlocks.suits(self.sun_shadow_size);
         blocks.asked = soft and !capturing and blocks.on;
-        if (capturing or !blocks.resize(if (soft) self.sun_shadow_size else 0, self.sun_shadow_layers)) return false;
+        if (capturing or !blocks.resize(if (soft) self.sun_shadow_size else 0, self.sun_shadow_layers, frame.sun_meets)) return false;
         wgpu.wgpuBufferRelease(self.cluster_offsets_buffer);
         const usage = wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst;
         self.cluster_offsets_buffer = createBuffer(self.device, "cluster_offsets", usage, @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) + blocks.bytes());
@@ -2182,7 +2185,7 @@ pub const ForwardPipeline = struct {
 
     /// One depth-only pass into `view` from the light view-projection already
     /// written at uniform `slot` (`ShadowPassSlots`). Only draws that opted into
-    /// casting (`DrawCommand.cast_shadows`) contribute. `indirect_list` is
+    /// casting (`DrawCommand.cast_shadows`) and let no light through contribute. `indirect_list` is
     /// which of a GPU-driven draw's shadow lists this pass draws: the sun
     /// cascade's index, or `MAX_SUN_CASCADES` for a point face or a spot.
     fn renderShadowPass(
@@ -2221,7 +2224,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.shadow_bind_group, 1, &dynamic_offset);
         var current = self.shadow_pipeline;
 
-        for (draws) |*draw| self.encodeShadowDraw(pass, draw, indirect_list, &current);
+        for (draws) |*draw| if (!draw.lets_light) self.encodeShadowDraw(pass, draw, indirect_list, &current);
 
         passes.endRender(pass);
     }
@@ -2372,9 +2375,9 @@ pub const ForwardPipeline = struct {
 };
 
 /// The main mesh shader: every unskinned `LitPipelines` variant.
-pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The skinned twin: the same `pbr.wgsl` behind the skinning vertex stage.
-pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The sky pass.
 pub const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
@@ -2721,8 +2724,8 @@ fn createCustomPipeline(
         .depthBiasClamp = 0,
     };
     const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
-    // `custom_material.wgsl` hands `shade` style 0: never toon.
-    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned) ++ sunConstants(soft_sun);
+    // `custom_material.wgsl` hands `shade` style 0: never toon. And the file may ask how lit another place is (`sun_meets.wgsl`).
+    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned) ++ sunConstants(soft_sun) ++ .{constantEntry("SUN_ASKS_ELSEWHERE", true)};
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },

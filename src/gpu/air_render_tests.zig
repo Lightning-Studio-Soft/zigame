@@ -528,6 +528,29 @@ test "a lamp behind a wall lights nothing in front of it, however thin the wall"
     };
 }
 
+test "the air under a thin roof is dark however high the lamp hangs over it" {
+    // 1.0's margin was a step of the map's own depth: metres, twelve metres from the lamp.
+    for ([_]components.LightKind{ .point, .spot }) |kind| {
+        var under: [2]u8 = undefined;
+        for (&under, [_]bool{ true, false }) |*one, meets| {
+            var stage = try Stage.init(black_air);
+            defer stage.deinit();
+            stage.world.shadows_meet_casters = meets;
+            _ = try stage.light(.{ 0, 15, 0 }, .{ .kind = kind, .intensity = 1500, .range = 40, .inner_cone = 50, .outer_cone = 60 });
+            _ = try stage.block(.{ 0, 3.1, 0 }, .{ 200, 0.2, 200 }, "#000000");
+            try stage.frames(12);
+            const picture = try stage.shown();
+            defer allocator.free(picture);
+            one.* = brightest(picture);
+        }
+        errdefer std.debug.print("under a roof 12 m below a {t} lamp: {d}, and {d} with 1.0's bias\n", .{ kind, under[0], under[1] });
+        // A cell of the air is thicker than the roof, so a little comes through between two of them.
+        try std.testing.expect(under[0] <= 12);
+        // A spot's margin was small before.
+        if (kind == .point) try std.testing.expect(under[1] > 100);
+    }
+}
+
 test "a closed room of thin walls stays dark under a strong sun" {
     var stage = try Stage.init(black_air);
     defer stage.deinit();

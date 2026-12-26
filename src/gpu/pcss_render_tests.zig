@@ -103,27 +103,33 @@ fn render(world: *const World) ![]u8 {
 
 test "a sun with a size softens the far end of a shadow and keeps the foot sharp" {
     const camera = topCamera();
-    var widths: [2][2]f32 = undefined;
-    for ([_]f32{ 0, 3 }, 0..) |softness, case| {
-        var world = try poleWorld(.{ .kind = .directional, .intensity = 3, .shadow_softness = softness });
-        defer world.deinit();
-        const pixels = try render(&world);
-        defer allocator.free(pixels);
-        // Near the foot (0.4 m out) and near the tip (3.6 m out).
-        widths[case] = .{ edgeWidth(pixels, &camera, 0.4), edgeWidth(pixels, &camera, 3.6) };
-        // Still a shadow down the middle, far from the edge.
-        const middle = pixelOf(&camera, math.vec3(2, 0, 0));
-        const open = pixelOf(&camera, math.vec3(2, 0, -1.5));
-        try std.testing.expect(luma(pixels, @intFromFloat(middle[0]), @intFromFloat(middle[1])) < luma(pixels, @intFromFloat(open[0]), @intFromFloat(open[1])) - 40);
+    // Found with 1.0's bias, and where a shadow meets what throws it (`World.shadows_meet_casters`).
+    var ways: [2][2][2]f32 = undefined;
+    for ([_]bool{ false, true }, &ways) |meets, *widths| {
+        for ([_]f32{ 0, 3 }, widths) |softness, *width| {
+            var world = try poleWorld(.{ .kind = .directional, .intensity = 3, .shadow_softness = softness });
+            defer world.deinit();
+            world.shadows_meet_casters = meets;
+            const pixels = try render(&world);
+            defer allocator.free(pixels);
+            // Near the foot (0.4 m out) and near the tip (3.6 m out).
+            width.* = .{ edgeWidth(pixels, &camera, 0.4), edgeWidth(pixels, &camera, 3.6) };
+            // Still a shadow down the middle, far from the edge.
+            const middle = pixelOf(&camera, math.vec3(2, 0, 0));
+            const open = pixelOf(&camera, math.vec3(2, 0, -1.5));
+            try std.testing.expect(luma(pixels, @intFromFloat(middle[0]), @intFromFloat(middle[1])) < luma(pixels, @intFromFloat(open[0]), @intFromFloat(open[1])) - 40);
+        }
+        std.debug.print("sun shadow edge (px), meets {}: hard foot {d:.1} tip {d:.1}; softness 3 deg foot {d:.1} tip {d:.1}\n", .{ meets, widths[0][0], widths[0][1], widths[1][0], widths[1][1] });
+        // Hard: the same filter everywhere.
+        try std.testing.expectApproxEqAbs(widths[0][0], widths[0][1], 1.5);
+        // Soft: the tip's penumbra is several times the foot's.
+        try std.testing.expect(widths[1][1] > widths[1][0] * 3);
     }
-    std.debug.print("sun shadow edge (px): hard foot {d:.1} tip {d:.1}; softness 3 deg foot {d:.1} tip {d:.1}\n", .{ widths[0][0], widths[0][1], widths[1][0], widths[1][1] });
-    // Hard: the same filter everywhere.
-    try std.testing.expectApproxEqAbs(widths[0][0], widths[0][1], 1.5);
-    // Soft: the tip's penumbra is several times the foot's...
-    try std.testing.expect(widths[1][1] > widths[1][0] * 3);
-    // ...and the foot stays within a few pixels of the hard shadow's (the
-    // blocker search averages in a little of the pole above the contact).
-    try std.testing.expect(widths[1][0] < widths[0][0] + 4);
+    // The foot stays within a few pixels of the hard shadow's (the blocker
+    // search averages in a little of the pole above the contact)...
+    try std.testing.expect(ways[0][1][0] < ways[0][0][0] + 4);
+    // ...and where the shadow meets the pole no hard edge is wider, nor is the soft one at the foot.
+    for ([_][2]usize{ .{ 0, 0 }, .{ 0, 1 }, .{ 1, 0 } }) |at| try std.testing.expect(ways[1][at[0]][at[1]] <= ways[0][at[0]][at[1]] + 0.5);
 }
 
 test "a spot with a radius softens the far end of its shadow too" {

@@ -131,10 +131,14 @@ test "four cascades sharpen a near shadow edge that one map over the same reach 
     // Both reach 120 m; one map spreads its 4096 texels over all of it.
     var one = try cascadeWorld(.{ .shadow_cascades = 1, .shadow_distance = 120 });
     defer one.deinit();
+    // So near what throws it one map's edge is sharp as well where it is found without
+    // 1.0's bias (`the sun meets what throws the shadow`): the filter is what is measured.
+    one.shadows_meet_casters = false;
     const one_pixels = try render(&one);
     defer allocator.free(one_pixels);
     var four = try cascadeWorld(.{ .shadow_cascades = 4, .shadow_distance = 120 });
     defer four.deinit();
+    four.shadows_meet_casters = false;
     const four_pixels = try render(&four);
     defer allocator.free(four_pixels);
 

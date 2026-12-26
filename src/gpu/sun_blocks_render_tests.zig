@@ -349,7 +349,7 @@ pub const DepthMap = struct {
         const texture = wgpu.wgpuDeviceCreateTexture(device.device, &.{
             .nextInChain = null,
             .label = .{ .data = "noise", .length = 5 },
-            .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding,
+            .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopySrc,
             .dimension = wgpu.WGPUTextureDimension_2D,
             .size = .{ .width = side, .height = side, .depthOrArrayLayers = layers },
             .format = wgpu.WGPUTextureFormat_Depth32Float,
@@ -454,7 +454,7 @@ test "every block holds the nearest and the farthest texel as far as its level r
     defer noise.map.deinit();
     var blocks = sun_blocks.SunBlocks.init(device.device, device.queue);
     defer blocks.deinit();
-    try std.testing.expect(blocks.resize(Noise.side, Noise.layers));
+    try std.testing.expect(blocks.resize(Noise.side, Noise.layers, false));
     blocks.asked = true;
     blocks.worth = std.math.maxInt(u64);
     const before = constants.TOTAL_CLUSTERS * 8;
@@ -497,4 +497,108 @@ test "every block holds the nearest and the farthest texel as far as its level r
             };
         };
     }
+}
+
+/// Ground aslant to the light, with a box on it and a pit in it.
+const Aslant = struct {
+    const slope = [2]f32{ 0.0004, -0.0003 };
+    const source =
+        \\@vertex fn vs(@builtin(vertex_index) corner: u32) -> @builtin(position) vec4<f32> {
+        \\    return vec4<f32>(f32(corner & 1u) * 4.0 - 1.0, f32(corner >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+        \\}
+        \\@fragment fn fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
+        \\    let ground = 0.5 + dot(at.xy - 128.0, vec2<f32>(0.0004, -0.0003));
+        \\    let box = all(abs(at.xy - vec2<f32>(60.0, 80.0)) < vec2<f32>(9.0));
+        \\    let pit = all(abs(at.xy - vec2<f32>(190.0, 180.0)) < vec2<f32>(9.0));
+        \\    return ground - select(0.0, 0.05, box) + select(0.0, 0.05, pit);
+        \\}
+    ;
+};
+
+/// What a block knows as a bound (`Bound` in sun_blocks.wgsl).
+const Bound = struct {
+    before: f32,
+    slope: [2]f32,
+    farthest: f32,
+
+    fn of(numbers: [3]u32) Bound {
+        const halves: [2]f16 = @bitCast(numbers[1]);
+        return .{ .before = @bitCast(numbers[0]), .slope = .{ @as(f32, halves[0]) / 65536, @as(f32, halves[1]) / 65536 }, .farthest = @bitCast(numbers[2]) };
+    }
+};
+
+test "nothing within a block's reach lies before its bound, and on ground aslant that is the ground" {
+    const device = try headless.sharedDevice();
+    const wide = Noise.side / sun_blocks.block;
+    for ([_][]const u8{ Noise.source, Aslant.source }, 0..) |source, case| {
+        var map = DepthMap.init(device, source, Noise.side, 2);
+        defer map.deinit();
+        map.draw(0, .square(Noise.side), 977);
+        const texels = try texelsOf(device, &map);
+        defer allocator.free(texels);
+        var blocks = sun_blocks.SunBlocks.init(device.device, device.queue);
+        defer blocks.deinit();
+        try std.testing.expect(blocks.resize(Noise.side, 1, true));
+        blocks.asked = true;
+        blocks.worth = std.math.maxInt(u64);
+        const before = constants.TOTAL_CLUSTERS * 8;
+        const buffer = compute.createStorageBuffer(device.device, "blocks", before + blocks.bytes());
+        defer wgpu.wgpuBufferRelease(buffer);
+        blocks.plan(null, 1);
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, null);
+        blocks.record(encoder, map.view, buffer);
+        const back = compute.createReadbackBuffer(device.device, "blocks", blocks.bytes());
+        defer wgpu.wgpuBufferRelease(back);
+        wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, buffer, before, back, 0, blocks.bytes());
+        submit.submitEncoder(device.queue, encoder, "blocks");
+        const bytes = compute.mapBufferSync(device.instance, back, blocks.bytes()) orelse return error.NoAnswer;
+        defer wgpu.wgpuBufferUnmap(back);
+        const known: []const [3]u32 = @alignCast(std.mem.bytesAsSlice([3]u32, bytes[0..blocks.bytes()]));
+        for (sun_blocks.reaches, 0..) |reach, level| {
+            var flat: usize = 0;
+            for (0..wide * wide) |place| {
+                const bound = Bound.of(known[level * wide * wide + place]);
+                errdefer std.debug.print("[sun blocks] map {d}, level {d}, block {d} {d}: {any}\n", .{ case, level, place % wide, place / wide, bound });
+                var farthest: f32 = 0;
+                // How far behind the bound the nearest thing lies.
+                var least: f32 = 1;
+                const long: usize = @intCast(sun_blocks.block + 2 * reach);
+                for (0..long) |y| for (0..long) |x| {
+                    const column = (place % wide * sun_blocks.block + x + Noise.side - @as(usize, @intCast(reach))) % Noise.side;
+                    const row = (place / wide * sun_blocks.block + y + Noise.side - @as(usize, @intCast(reach))) % Noise.side;
+                    const texel = texels[row * Noise.side + column];
+                    const half = @as(f32, @floatFromInt(long)) / 2 - 0.5;
+                    const off = [2]f32{ @as(f32, @floatFromInt(x)) - half, @as(f32, @floatFromInt(y)) - half };
+                    least = @min(least, texel - (bound.before + off[0] * bound.slope[0] + off[1] * bound.slope[1]));
+                    farthest = @max(farthest, texel);
+                };
+                // As far as the lit shader trusts it (`SUN_BLOCK_ROUNDING`).
+                try std.testing.expect(least > -0.0000005);
+                try std.testing.expectEqual(farthest, bound.farthest);
+                if (least < 0.000002 and @abs(bound.slope[0] - Aslant.slope[0]) < 0.000001 and @abs(bound.slope[1] - Aslant.slope[1]) < 0.000001) flat += 1;
+            }
+            // All but what has the box, a pit's edge under its middle or the map's edge within reach.
+            if (case == 1 and level < 3) try std.testing.expect(flat * 2 > wide * wide);
+        }
+    }
+}
+
+/// Every texel of a map's first layer.
+fn texelsOf(device: *headless.HeadlessDevice, map: *const DepthMap) ![]f32 {
+    const size = Noise.side * Noise.side * 4;
+    const back = compute.createReadbackBuffer(device.device, "texels", size);
+    defer wgpu.wgpuBufferRelease(back);
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, null);
+    var from = std.mem.zeroes(wgpu.WGPUTexelCopyTextureInfo);
+    from.texture = map.texture;
+    from.aspect = wgpu.WGPUTextureAspect_DepthOnly;
+    var to = std.mem.zeroes(wgpu.WGPUTexelCopyBufferInfo);
+    to.buffer = back;
+    to.layout.bytesPerRow = Noise.side * 4;
+    to.layout.rowsPerImage = Noise.side;
+    wgpu.wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &.{ .width = Noise.side, .height = Noise.side, .depthOrArrayLayers = 1 });
+    submit.submitEncoder(device.queue, encoder, "texels");
+    const bytes = compute.mapBufferSync(device.instance, back, size) orelse return error.NoAnswer;
+    defer wgpu.wgpuBufferUnmap(back);
+    return allocator.dupe(f32, @alignCast(std.mem.bytesAsSlice(f32, bytes[0..size])));
 }

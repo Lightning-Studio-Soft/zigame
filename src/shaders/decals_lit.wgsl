@@ -77,14 +77,23 @@ fn vs_lit_decal(in: LitDecalIn) -> LitDecalOut {
 }
 
 /// How far the surface goes on one pixel `way`: by whichever neighbour is
-/// nearer to this one's depth, for the other may be of something else.
+/// nearer to this one's depth, for the other may be of something else. In a
+/// corner that can be the other wall, and a shadow that is asked for beside
+/// the surface (sun_meets.wgsl) needs the right one: there it is the side whose
+/// next two pixels lie in a line with this one.
 fn step_over(pixel: vec2<i32>, way: vec2<i32>, here: vec3<f32>, depth: f32) -> vec3<f32> {
     let most = vec2<i32>(decal_frame.screen.xy) - 1;
     let next = min(pixel + way, most);
     let last = max(pixel - way, vec2<i32>(0));
     let next_depth = textureLoad(scene_depth, next, 0);
     let last_depth = textureLoad(scene_depth, last, 0);
-    let forward = any(next != pixel) && (all(last == pixel) || abs(next_depth - depth) <= abs(last_depth - depth));
+    var further = vec2<f32>(abs(next_depth - depth), abs(last_depth - depth));
+    let beyond = pixel + 2 * way;
+    let before = pixel - 2 * way;
+    if (shadows_meet() && all(beyond <= most) && all(before >= vec2<i32>(0))) {
+        further = abs(vec2<f32>(2.0 * next_depth - textureLoad(scene_depth, beyond, 0), 2.0 * last_depth - textureLoad(scene_depth, before, 0)) - depth);
+    }
+    let forward = any(next != pixel) && (all(last == pixel) || further.x <= further.y);
     if (forward) {
         return world_at(vec2<f32>(next) + 0.5, next_depth) - here;
     }
@@ -138,6 +147,8 @@ fn mark_at(in: LitDecalOut) -> Mark {
     let along = step_over(pixel, vec2<i32>(0, 1), mesh_at, mark.depth);
     // y runs down the screen, so this points back at the camera.
     let facet = normalize(cross(along, across));
+    // The sun's map holds what is drawn, not its bumps.
+    sun_normal_see(facet, mesh_at);
 
     mark.world = mesh_at;
     mark.over = mesh_at;
@@ -151,6 +162,13 @@ fn mark_at(in: LitDecalOut) -> Mark {
         if (under.known) {
             mark.world = sunk(mesh_at, at, under);
             mark.under = under.normal;
+            // In a corner the face that was read back may be of neither wall, and turn away from the sun that shines on this one. At the
+            // picture's border there are too few pixels on one side to tell the walls apart.
+            let map_z = shadow_data.cascade_view_proj[0];
+            let inside = min(pixel, vec2<i32>(decal_frame.screen.xy) - 1 - pixel);
+            if (min(inside.x, inside.y) < 2 || dot(facet, vec3<f32>(map_z[0].z, map_z[1].z, map_z[2].z)) > 0.0) {
+                sun_normal_see(under.normal, mesh_at);
+            }
             mark.under_roughness = under.roughness;
             mark.unlit = under.unlit;
             mark.shadows = under.shadows;

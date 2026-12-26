@@ -412,17 +412,22 @@ test "light goes by behind a pole, and its contact shadow leaves the wall in bet
     _ = try stage.thing("cylinder", .{ -0.3, 0.5, -0.25 }, .{ 0.06, 1, 0.06 });
     _ = try stage.sunlight(.{ 0.6, -0.45, -0.66 }, 1);
     stage.look(.{ 0, 0.8, 1.6 }, .{ 0, 0.45, -0.4 });
-    const plain = try stage.picture(0);
-    defer allocator.free(plain);
-    stage.settings(sky).contact_shadows = 0.3;
-    const contact = try stage.picture(0);
-    defer allocator.free(contact);
-    try std.testing.expect(darker(plain, contact, stage.width, 12)[0] > 10);
-    // Between the pole's right side and its shadow on the wall, half way up.
-    for (170..175) |column| {
-        const pixel = (110 * stage.width + column) * 4 + 1;
-        errdefer std.debug.print("\n[contact shadows] beside the pole, column {d}: {d}, {d} without\n", .{ column, contact[pixel], plain[pixel] });
-        try std.testing.expect(@as(i32, plain[pixel]) - contact[pixel] <= 12);
+    for ([_]bool{ false, true }) |meets| {
+        stage.current().shadows_meet_casters = meets;
+        stage.settings(sky).contact_shadows = 0;
+        const plain = try stage.picture(0);
+        defer allocator.free(plain);
+        stage.settings(sky).contact_shadows = 0.3;
+        const contact = try stage.picture(0);
+        defer allocator.free(contact);
+        // Where the sun's own shadow begins at the pole's foot there is next to nothing left for it.
+        if (!meets) try std.testing.expect(darker(plain, contact, stage.width, 12)[0] > 10);
+        // Between the pole's right side and its shadow on the wall, half way up.
+        for (170..175) |column| {
+            const pixel = (110 * stage.width + column) * 4 + 1;
+            errdefer std.debug.print("\n[contact shadows] beside the pole, column {d}: {d}, {d} without\n", .{ column, contact[pixel], plain[pixel] });
+            try std.testing.expect(@as(i32, plain[pixel]) - contact[pixel] <= 12);
+        }
     }
 }
 

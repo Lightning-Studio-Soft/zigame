@@ -284,6 +284,8 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
 
     // ─── Applied, each the way its op applies it ─────────────────────────
     if (parts.contains(.theme) or session.theme.draws_as_written != draws_as_written) session.theme = theme;
+    // A run keeps the behaviour it started with.
+    if (stopped) procgen_ops.tellSky(session);
     if (parts.contains(.fonts)) _ = project_fonts.refreshProject(scratch, project, session.fonts_held);
     if (parts.contains(.input)) {
         const players = session.input_map.local_players;

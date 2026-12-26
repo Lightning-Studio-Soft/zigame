@@ -132,6 +132,7 @@ pub const PendingOpaque = struct {
             left.vertex_count == right.vertex_count and
             left.index_count == right.index_count and
             left.cast_shadows == right.cast_shadows and
+            left.lets_light == right.lets_light and
             left.double_sided == right.double_sided and
             left.shadow_only == right.shadow_only and
             left.uv_pair_buffer == right.uv_pair_buffer and
@@ -173,7 +174,7 @@ pub const PendingOpaque = struct {
             draw.vertex_count,
             draw.index_count,
             @as(usize, @as(u32, @bitCast(draw.alpha_cutoff))),
-            (@as(usize, @intFromBool(draw.wear.wet)) << 26) | (@as(usize, @intFromBool(draw.wear.rest != null)) << 25) | (@as(usize, @intFromBool(draw.wear.colors != null)) << 24) |
+            (@as(usize, @intFromBool(draw.lets_light)) << 27) | (@as(usize, @intFromBool(draw.wear.wet)) << 26) | (@as(usize, @intFromBool(draw.wear.rest != null)) << 25) | (@as(usize, @intFromBool(draw.wear.colors != null)) << 24) |
                 (@as(usize, draw.surface.bits.mask) << 16) | (@as(usize, draw.layers.bits.mask) << 5) | (@as(usize, @intFromBool(draw.occlusion_map)) << 4) | (@as(usize, @intFromBool(draw.uv_pair_buffer != null)) << 3) |
                 (@as(usize, @intFromBool(draw.shadow_only)) << 2) | (@as(usize, @intFromBool(draw.cast_shadows)) << 1) | @intFromBool(draw.double_sided),
             if (draw.custom) |custom| @intFromPtr(custom) else 0,
@@ -986,6 +987,7 @@ pub fn madeDraw(self: *WorldRenderer, mesh: *const forward.MeshBuffer, model: Ma
             // A blended surface has no single depth to write into the shadow map,
             // and an unlit one is not in the lighting model at all.
             .cast_shadows = cast_shadows and !translucent and !material.params.unlit,
+            .lets_light = material.letsLight(self.glass_casts),
             // Above 0 the shadow pass uses its alpha-tested pipeline for this
             // draw, so a cut-out surface casts the shape it actually draws.
             .alpha_cutoff = material.params.alpha_cutoff,

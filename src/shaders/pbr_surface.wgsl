@@ -729,6 +729,7 @@ fn fs_surface(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
     if (!is_front) {
         surf.world_normal = -surf.world_normal;
     }
+    sun_normal_see(surf.world_normal, surf.world_position);
     let shaded = shade_surface(surf);
     var color = shaded.color;
     // As `fs_main`: a lit pixel meets the fog and the air as radiance, an unlit
@@ -749,6 +750,7 @@ fn fs_surface_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
     if (!is_front) {
         surf.world_normal = -surf.world_normal;
     }
+    sun_normal_see(surf.world_normal, surf.world_position);
     let shaded = shade_surface(surf);
     let color = mix(shaded.color, env.fog_color.rgb, shaded.fog);
     return vec4<f32>(air_over(color, in.world_position), shaded.alpha);

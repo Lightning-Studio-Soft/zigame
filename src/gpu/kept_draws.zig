@@ -858,7 +858,7 @@ pub const Kept = struct {
         if (flags.blended or flags.fading) return null;
         const shadow = self.shadowOf(row) orelse return null;
         if (self.stateOf(self.rows.items(.entity)[row]).faded) return null;
-        return .{ .box = shadow.box, .batch = self.batches.items[shadow.batch].serial, .model = shadow.model, .by_material = shadow.by_material };
+        return .{ .box = shadow.box, .batch = self.batches.items[shadow.batch].serial, .model = shadow.model, .by_material = shadow.by_material, .lets_light = self.batches.items[shadow.batch].draw.lets_light };
     }
 
     /// The world box of `row`, null when it has none.

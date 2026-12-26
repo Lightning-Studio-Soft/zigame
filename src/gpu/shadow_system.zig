@@ -100,6 +100,9 @@ pub const SunSettings = struct {
     /// The sun's angular diameter in degrees for contact-hardening shadows
     /// (docs/RENDERING.md → "Soft shadows"); 0 = the fixed tent filter.
     softness: f32 = 0,
+    /// Whether a shadow meets what throws it (`shaders/sun_meets.wgsl`; the
+    /// lamps' too), or is found with 1.0's bias.
+    meets: bool = true,
 
     /// The settings with every value a file could hold made usable.
     pub fn sanitized(self: SunSettings) SunSettings {
@@ -108,7 +111,20 @@ pub const SunSettings = struct {
             .distance = if (std.math.isFinite(self.distance)) std.math.clamp(self.distance, 1.0, 100_000.0) else constants.SUN_SHADOW_DISTANCE,
             .blend = if (std.math.isFinite(self.blend)) std.math.clamp(self.blend, 0.0, 0.5) else 0.1,
             .softness = if (std.math.isFinite(self.softness)) std.math.clamp(self.softness, 0.0, 10.0) else 0,
+            .meets = self.meets,
         };
+    }
+
+    /// The widest sun, in degrees, whose shadow meets what throws it in every map. In one of coarse texels a wider filter
+    /// can't begin right before a wall: from about 1 degree on thin pipes throw grain on it.
+    pub const widest_in_every_map = 0.7;
+
+    /// Whether the sun's shadow too meets what throws it, in maps of `map_size` texels a side, or keeps 1.0's bias.
+    pub fn sunMeets(self: SunSettings, map_size: u32) bool {
+        const settings = self.sanitized();
+        // A hair more, so that a sun of just that width is on this side however its number was come by.
+        const fine = settings.cascades >= 3 and map_size >= constants.CSM_CASCADE_SIZE;
+        return settings.meets and (fine or settings.softness <= widest_in_every_map + 0.001);
     }
 
     /// How wide a penumbra one metre of light travel past a caster throws:
@@ -367,6 +383,10 @@ pub const ShadowFrameData = struct {
     camera_forward: Vec = math.vec3(0, 0, -1),
     /// The sun's penumbra per metre (`SunSettings.penumbraPerMetre`); 0 = hard.
     sun_penumbra: f32 = 0,
+    /// `SunSettings.meets`, for the lamps too.
+    meets: bool = false,
+    /// And the sun's own (`SunSettings.sunMeets`).
+    sun_meets: bool = false,
 };
 
 /// Cubemap face view directions and up vectors.
@@ -495,6 +515,8 @@ pub fn buildShadowFrameWith(
         .local_shadows = undefined,
         .local_shadow_count = 0,
         .has_directional = false,
+        .meets = sun_settings.meets,
+        .sun_meets = sun_settings.sunMeets(map_size),
     };
     var settings = sun_settings.sanitized();
     // One cascade has nothing to blend into.
@@ -700,7 +722,7 @@ pub fn toGpuShadowData(frame: *const ShadowFrameData) GpuShadowData {
     for (frame.cascades, 0..) |cascade, index| {
         data.cascade_view_proj[index] = @bitCast(cascade.view_proj);
         data.cascade_params[index] = .{ cascade.texel_world, cascade.depth_range, cascade.window_world, 0 };
-        data.cascade_offsets[index] = .{ frame.cascade_offsets[index][0], frame.cascade_offsets[index][1], 0, 0 };
+        data.cascade_offsets[index] = .{ frame.cascade_offsets[index][0], frame.cascade_offsets[index][1], @floatFromInt(@intFromBool(frame.meets)), @floatFromInt(@intFromBool(frame.sun_meets)) };
     }
 
     data.spot_count = frame.spot_shadow_count;
@@ -721,4 +743,7 @@ test {
     _ = @import("cascade_render_tests.zig");
     // Contact-hardening shadows on a device (docs/RENDERING.md -> "Soft shadows").
     _ = @import("pcss_render_tests.zig");
+    // And beside the surface itself (docs/RENDERING.md -> "The sun meets what throws the shadow").
+    _ = @import("sun_meets_render_tests.zig");
+    _ = @import("glass_shadow_render_tests.zig");
 }

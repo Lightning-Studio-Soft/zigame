@@ -116,7 +116,7 @@ fn lamp_reaches(light: GpuLight, light_index: u32, place: vec3<f32>, spot: bool)
         if (any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(1.0)) || there.z > 1.0) {
             return 1.0;
         }
-        return textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, at, map, there.z - 0.0005);
+        return textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, at, map, there.z - lamp_shadow_bias(0.0005, 0.02, shadow_data.spot_params[map].y, shadow_data.spot_params[map].z, clip.w));
     }
     let map = map_of(shadow_data.light_indices, shadow_data.local_shadow_count, light_index);
     if (map < 0) {
@@ -129,7 +129,7 @@ fn lamp_reaches(light: GpuLight, light_index: u32, place: vec3<f32>, spot: bool)
         return 1.0;
     }
     let depth = far * (axis - POINT_SHADOW_NEAR) / (axis * (far - POINT_SHADOW_NEAR));
-    return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, normalize(away), map, depth - 0.002);
+    return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, normalize(away), map, depth - lamp_shadow_bias(0.002, 0.02, POINT_SHADOW_NEAR, far, axis));
 }
 
 // What a surface that faces `way` gets from everywhere, as light it would

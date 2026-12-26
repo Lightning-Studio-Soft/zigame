@@ -100,8 +100,9 @@ const places =
     \\    var params = shadow_data.cascade_params[layer];
     \\    params.y = search * params.z / (max(depth, 0.001) * shadow_data.sun_penumbra * side);
     \\    let turned = lookup_next(&state) * 6.2831853;
-    \\    let known = sun_pcss(layer, uv, depth, params, turned);
-    \\    let read = sun_pcss(layer, uv, depth, vec4<f32>(params.xyz, 0.0), turned);
+    \\    let lookup_tilt = vec4<f32>(lookup_next(&state), lookup_next(&state), lookup_next(&state), lookup_next(&state));
+    \\    let known = lookup_ask(layer, uv, depth, params, turned, lookup_tilt);
+    \\    let read = lookup_ask(layer, uv, depth, vec4<f32>(params.xyz, 0.0), turned, lookup_tilt);
     \\    if (read == 1.0) { atomicAdd(&lookup_found.lit, 1u); } else if (read == 0.0) { atomicAdd(&lookup_found.dark, 1u); } else { atomicAdd(&lookup_found.between, 1u); }
     \\    if (bitcast<u32>(known) != bitcast<u32>(read) && atomicAdd(&lookup_found.wrong, 1u) == 0u) {
     \\        lookup_found.first = array<f32, 8>(uv.x * side, uv.y * side, f32(layer), depth, search, known, read, 0.0);
@@ -109,11 +110,46 @@ const places =
     \\}
 ;
 
-/// Ask `source`, the lit shader, both ways in every round.
-fn ask(source: []const u8) !Found {
+/// Against 1.0's bias.
+const biased =
+    \\fn lookup_ask(layer: i32, uv: vec2<f32>, depth: f32, params: vec4<f32>, turned: f32, tilt: vec4<f32>) -> f32 {
+    \\    return sun_pcss(layer, uv, depth, params, turned);
+    \\}
+;
+
+/// Along a surface of any slope, from flat to nearly edge on, or that of the ground the point stands on.
+const slopes =
+    \\fn lookup_ask(layer: i32, uv: vec2<f32>, depth: f32, params: vec4<f32>, turned: f32, tilt: vec4<f32>) -> f32 {
+    \\    let side = f32(textureDimensions(sun_shadow_map).x);
+    \\    var slope = (tilt.xy - 0.5) * pow(10.0, -1.0 - 5.0 * tilt.z);
+    \\    var stands = depth;
+    \\    if (layer == 2 && tilt.z < 0.7) {
+    \\        let at = uv * side + round(shadow_data.cascade_offsets[layer].xy * side);
+    \\        slope = vec2<f32>(0.0004, -0.0003);
+    \\        stands = 0.6 + dot(at - floor(at / side) * side - 256.5, slope) - pow(10.0, -2.0 - 5.0 * tilt.w);
+    \\    }
+    \\    // What throws a shadow may have to lie further before the surface than what is asked about.
+    \\    let spare = max(tilt.w - 0.5, 0.0) * pow(10.0, -1.0 - 5.0 * tilt.x);
+    \\    let lit = sun_meets_soft(uv, layer, stands, spare, slope, params, turned);
+    \\    if (lit <= 1.0) { return lit; }
+    \\    // As narrow as a hard sun's: its reads, and a look at the surface itself that may be as sure as it likes.
+    \\    let close = sun_meets_read(uv, layer, stands, SHADOW_TENT_PBR, false);
+    \\    let without = sun_meets_read(uv, layer, stands - spare, SHADOW_TENT_PBR, false);
+    \\    return sun_meets_edge(mix(close, max(close, without), tilt.y), SUN_MEETS_EDGE);
+    \\}
+;
+
+/// How a shadow is found: with 1.0's bias, or along the surface.
+const Way = enum { biased, slopes };
+
+/// Ask the lit shader both ways in every round.
+fn ask(way: Way) !Found {
     const device = try headless.sharedDevice();
     const zeroes = std.mem.zeroes;
-    const module = forward.createShaderModule(device.device, "lookup", source);
+    const module = forward.createShaderModule(device.device, "lookup", switch (way) {
+        .biased => forward.main_shader_src ++ places ++ biased,
+        .slopes => forward.main_shader_src ++ places ++ slopes,
+    });
     defer wgpu.wgpuShaderModuleRelease(module);
     const constant = forward.sunConstants(true);
     const pipeline = wgpu.wgpuDeviceCreateComputePipeline(device.device, &.{
@@ -128,7 +164,7 @@ fn ask(source: []const u8) !Found {
     described.addressModeV = wgpu.WGPUAddressMode_Repeat;
     described.addressModeW = wgpu.WGPUAddressMode_ClampToEdge;
     described.magFilter = wgpu.WGPUFilterMode_Linear;
-    described.minFilter = wgpu.WGPUFilterMode_Linear;
+    described.minFilter = described.magFilter;
     described.mipmapFilter = wgpu.WGPUMipmapFilterMode_Nearest;
     described.compare = wgpu.WGPUCompareFunction_LessEqual;
     described.maxAnisotropy = 1;
@@ -139,7 +175,7 @@ fn ask(source: []const u8) !Found {
     defer map.deinit();
     var blocks = sun_blocks.SunBlocks.init(device.device, device.queue);
     defer blocks.deinit();
-    _ = blocks.resize(side, layers);
+    _ = blocks.resize(side, layers, way == .slopes);
     blocks.asked = true;
     blocks.worth = std.math.maxInt(u64);
     const size = constants.TOTAL_CLUSTERS * 8 + blocks.bytes();
@@ -208,11 +244,13 @@ fn ask(source: []const u8) !Found {
     return sum;
 }
 
-const whole = forward.main_shader_src ++ places;
-
 test "a soft sun's shadow answers from the blocks what its map's reads would give, bit for bit" {
-    const found = try ask(whole);
-    if (found.wrong > 0) std.debug.print("[sun blocks] {d} of {d} answers differ; the first at texel {d:.4} {d:.4} of layer {d}, depth {d}, a search of {d} texels: {d} from the blocks and {d} from the reads\n", .{ found.wrong, rounds * across * across, found.first[0], found.first[1], found.first[2], found.first[3], found.first[4], found.first[5], found.first[6] });
+    for (std.enums.values(Way)) |way| try sameBothWays(way);
+}
+
+fn sameBothWays(way: Way) !void {
+    const found = try ask(way);
+    if (found.wrong > 0) std.debug.print("[sun blocks] {s}: {d} of {d} answers differ; the first at texel {d:.4} {d:.4} of layer {d}, depth {d}, a search of {d} texels: {d} from the blocks and {d} from the reads\n", .{ @tagName(way), found.wrong, rounds * across * across, found.first[0], found.first[1], found.first[2], found.first[3], found.first[4], found.first[5], found.first[6] });
     try std.testing.expectEqual(0, found.wrong);
     // It asked in the light, in the dark and in the edge between.
     for ([_]u32{ found.lit, found.dark, found.between }) |count| try std.testing.expect(count > rounds * across * across / 20);

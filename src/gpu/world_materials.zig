@@ -211,6 +211,24 @@ pub const ResolvedMaterial = struct {
         return self.params.isTranslucent();
     }
 
+    /// Whether light goes by as though it were not there: what is blended, and
+    /// clear glass, which shows more of what is behind it than of itself. Glass
+    /// that glows is there for its light, and one that a map says is glass in
+    /// places may be the wall around the window too, or the car's body.
+    pub fn letsLightBy(self: *const ResolvedMaterial) bool {
+        if (self.isTranslucent()) return true;
+        if (self.layers.numbers.transmission <= 0.5) return false;
+        if (self.layers.textures) |maps| if (!self.layers.renamed.contains(.transmission) and maps.layer.get(.transmission) != null) return false;
+        const glow = self.params.emissive;
+        return glow[0] + glow[1] + glow[2] <= 0;
+    }
+
+    /// Whether it throws no shadow for that: not in a project where
+    /// `glass_casts`, as it did in 1.0.
+    pub fn letsLight(self: *const ResolvedMaterial, glass_casts: bool) bool {
+        return !glass_casts and self.letsLightBy();
+    }
+
     /// Whether any of its maps, or its layers', lies by the mesh's second UV
     /// layout.
     pub fn readsSecondUv(self: *const ResolvedMaterial) bool {

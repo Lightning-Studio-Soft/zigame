@@ -258,6 +258,11 @@ pub const Moves = struct {
         self.append(allocator, there) catch {};
     }
 
+    /// Whether the caster of `row` has a place here.
+    pub fn knows(self: *const Moves, row: u32) bool {
+        return row < self.of_row.items.len and self.of_row.items[row] != 0;
+    }
+
     /// The caster of `row` was in `box` and throws no shadow any more.
     pub fn gone(self: *Moves, allocator: Allocator, row: u32, box: Box) void {
         self.moved(allocator, row, box, box);

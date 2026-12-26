@@ -130,6 +130,37 @@ test "effects: a wall between a puff and a lamp or a spot shades it, among a few
     };
 }
 
+test "effects: a thin wall right before a puff shades it from a lamp a long way off" {
+    // 1.0's margin was a step of the map's own depth: metres, twelve metres from the lamp.
+    for ([_]components.LightKind{ .point, .spot }) |kind| {
+        const Way = enum { open, shaded, as_before };
+        var bright: [3]f64 = undefined;
+        for (&bright, std.enums.values(Way)) |*one, way| {
+            var studio = try Studio.init(.none);
+            defer studio.deinit();
+            const world = &studio.world;
+            world.shadows_meet_casters = way != .as_before;
+            world.getComponentMut(studio.sun, components.LightComponent).?.intensity = 0;
+            world.getComponentMut(studio.sun, components.Environment).?.* = .{ .sky = .color, .sky_color = .{ 0, 0, 0, 1 }, .ambient_intensity = 0, .reflection_intensity = 0 };
+            const lamp = try world.createNamedEntity("Lamp");
+            try world.setComponent(lamp, Transform, .{ .position = math.vec3(-12.8, 2, 0), .rotation = presets.rotationToward(math.vec3(1, 0, 0)) });
+            try world.setComponent(lamp, components.LightComponent, .{ .kind = kind, .intensity = 600, .range = 40, .cast_shadows = true });
+            if (way != .open) try Studio.block(world, "Screen", .{ -0.75, 2, 0 }, .{ 0.1, 3, 3 });
+            studio.eye = .lookingAt(math.vec3(0, 2, 5), math.vec3(0, 2, 0));
+            try studio.put("puff", puff);
+            _ = try studio.play(&.{ .name = "puff", .place = .{ .position = .{ 0, 2, 0 } } });
+            studio.run(4);
+            const pixels = try studio.picture(wide, high);
+            defer allocator.free(pixels);
+            one.* = puffAt(pixels);
+        }
+        errdefer std.debug.print("a puff under a {t} lamp: {d:.1} in the open, {d:.1} behind a wall, {d:.1} with 1.0's bias\n", .{ kind, bright[0], bright[1], bright[2] });
+        try testing.expect(bright[0] > 40);
+        try testing.expect(bright[1] < 0.1 * bright[0]);
+        if (kind == .point) try testing.expect(bright[2] > 0.5 * bright[0]);
+    }
+}
+
 test "effects: under a roof a puff stays in the sun's shade while the camera walks up to it" {
     // The sun's map is kept from picture to picture and goes round at its
     // edges as the camera moves.

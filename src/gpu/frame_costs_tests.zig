@@ -148,8 +148,10 @@ test "a picture where nothing casts a shadow names nobody for one" {
     var renderer = world_renderer.WorldRenderer.init(testing.allocator, device.device, device.queue);
     defer renderer.deinit();
     var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 1, 6, 1 }, .{ 0, 0, 0, 1 });
-    for ([_]bool{ true, false }) |casts| {
-        world.getComponentMut(floor, components.MeshRenderer).?.cast_shadows = casts;
+    // A window pane lets the light through, and names nobody either.
+    for ([_]bool{ true, false, false }, [_]bool{ true, false, true }, [_]f32{ 0, 0, 1 }) |casts, told, transmission| {
+        world.getComponentMut(floor, components.MeshRenderer).?.cast_shadows = told;
+        try world.setComponent(floor, components.MaterialComponent, .{ .transmission = transmission });
         testing.allocator.free(try headless.renderToPixels(testing.allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null));
         var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena_state.deinit();

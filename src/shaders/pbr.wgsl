@@ -96,12 +96,17 @@ fn tent_axis(coordinate: f32, map_size: f32, radius: i32) -> TentAxis {
     let s = position - texel;
     let first = 3.0 - 2.0 * s;
     let last = 1.0 + 2.0 * s;
-    if (radius <= 1) {
-        let taps = vec3<f32>(texel - 1.0 + (2.0 - s) / first, texel + 1.0 + s / last, texel);
-        return TentAxis((taps + 0.5) / map_size, vec3<f32>(first, last, 0.0) / 4.0);
+    // ⚠ One way out, not a `return` for each reach: with two, Direct3D 12's old
+    // compiler (FXC) gave back a value nobody had set for all that a soft sun
+    // shone on, black or random, and no error. The soft sun's tests in
+    // sun_meets_render_tests.zig see it on Windows.
+    var taps = vec3<f32>(texel - 1.0 + (2.0 - s) / first, texel + 1.0 + s / last, texel);
+    var weights = vec3<f32>(first, last, 0.0) / 4.0;
+    if (radius > 1) {
+        taps = vec3<f32>(texel - 2.0 + (2.0 - s) / first, texel + (2.0 + s) / 5.0, texel + 2.0 + s / last);
+        weights = vec3<f32>(first, 5.0, last) / 9.0;
     }
-    let taps = vec3<f32>(texel - 2.0 + (2.0 - s) / first, texel + (2.0 + s) / 5.0, texel + 2.0 + s / last);
-    return TentAxis((taps + 0.5) / map_size, vec3<f32>(first, 5.0, last) / 9.0);
+    return TentAxis((taps + 0.5) / map_size, weights);
 }
 
 /// One hardware-filtered comparison in the sun's map: 1 is lit. `at` is in the
@@ -206,10 +211,26 @@ fn sample_sun_shadow_tent(world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32,
 const CASCADE_BIAS_TEXELS: f32 = 1.2;
 const CASCADE_SLOPE_BIAS_TEXELS: f32 = 20.0;
 
+/// How many metres nearer to the light than itself a surface is asked for: `slope` is 1 less the cosine of the light's angle.
+fn sun_world_bias(texel: f32, slope: f32, single: bool) -> f32 {
+    return select(
+        texel * (CASCADE_BIAS_TEXELS + CASCADE_SLOPE_BIAS_TEXELS * slope),
+        SUN_DEPTH_BIAS + SUN_SLOPE_BIAS * slope,
+        single,
+    );
+}
+
 /// Cascade `index` of the sun's map, with its own normal offset, bias and
 /// filter. `single` is the one hard cascade every scene had before cascades
 /// existed (it repeats `sun_view_proj`), with its bias in metres.
 fn sample_cascade(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32, single: bool) -> f32 {
+    if (sun_shadow_meets() && !(LIT_TOON && sun_shades_itself)) {
+        let own_normal = sun_normal_at(world_pos, normal);
+        // Only a game's own shader may ask for a place and not know its normal.
+        if (!SUN_ASKS_ELSEWHERE || any(own_normal != vec3<f32>(0.0))) {
+            return sun_meets_cascade(index, world_pos, own_normal, tent);
+        }
+    }
     let params = shadow_data.cascade_params[index];
     let texel_world = params.x;
     // Push the sample point off the surface along its normal before projecting: the
@@ -230,11 +251,7 @@ fn sample_cascade(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: 
 
     // Slope-scaled bias in metres, converted to the cascade's NDC depth units.
     let slope = 1.0 - clamp(n_dot_l, 0.0, 1.0);
-    let world_bias = select(
-        texel_world * (CASCADE_BIAS_TEXELS + CASCADE_SLOPE_BIAS_TEXELS * slope),
-        SUN_DEPTH_BIAS + SUN_SLOPE_BIAS * slope,
-        single,
-    );
+    let world_bias = sun_world_bias(texel_world, slope, single);
     let compare_depth = proj_coords.z - world_bias / params.y;
     let layer = i32(index);
     if (shadow_data.sun_penumbra > 0.0) {
@@ -450,8 +467,27 @@ fn spot_pcss(spot_index: i32, uv: vec2<f32>, compare_depth: f32, receiver: f32, 
     return lit / f32(filter_taps);
 }
 
-/// Sample a point light's cubemap shadow. Returns 1.0 if lit, 0.0 if in shadow.
+/// How wide a texel of a point light's cubemap is where `world_pos` lies, in metres.
+fn point_shadow_texel(world_pos: vec3<f32>, light_pos: vec3<f32>) -> f32 {
+    let away = abs(world_pos - light_pos);
+    return 2.0 * max(max(away.x, away.y), away.z) / f32(textureDimensions(point_shadow_maps).x);
+}
+
+/// Sample a point light's cubemap shadow. Returns 1.0 if lit, 0.0 if in shadow. For who doesn't know which way the surface
+/// looks, so its margin is that of one the light falls on far aslant.
 fn sample_point_shadow(world_pos: vec3<f32>, light_pos: vec3<f32>, light_range: f32, shadow_index: i32) -> f32 {
+    let world_bias = SPOT_DEPTH_BIAS + point_shadow_texel(world_pos, light_pos) * (SPOT_SLOPE_BIAS_TEXELS + SPOT_NORMAL_OFFSET_TEXELS);
+    return sample_point_shadow_beside(world_pos, light_pos, light_range, shadow_index, world_bias);
+}
+
+/// The same where shadows meet what throws them, with the offset and the slope of `sample_spot_shadow`.
+fn sample_point_shadow_facing(world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, light_pos: vec3<f32>, light_range: f32, shadow_index: i32) -> f32 {
+    let texel_world = select(0.0, point_shadow_texel(world_pos, light_pos), shadows_meet());
+    let world_bias = SPOT_DEPTH_BIAS + texel_world * SPOT_SLOPE_BIAS_TEXELS * (1.0 - clamp(n_dot_l, 0.0, 1.0));
+    return sample_point_shadow_beside(world_pos + normal * (texel_world * SPOT_NORMAL_OFFSET_TEXELS), light_pos, light_range, shadow_index, world_bias);
+}
+
+fn sample_point_shadow_beside(world_pos: vec3<f32>, light_pos: vec3<f32>, light_range: f32, shadow_index: i32, world_bias: f32) -> f32 {
     let to_frag = world_pos - light_pos;
     // The cube face that will be sampled looks down its major axis, so the depth the
     // map holds is the perspective encoding of THAT distance, not the radial one.
@@ -463,7 +499,7 @@ fn sample_point_shadow(world_pos: vec3<f32>, light_pos: vec3<f32>, light_range: 
     // Mirrors zmath's perspectiveFovRh (and shadow_system.pointShadowDepth).
     let depth = far * (axis_distance - POINT_SHADOW_NEAR) / (axis_distance * (far - POINT_SHADOW_NEAR));
     let dir = normalize(to_frag);
-    return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, dir, shadow_index, depth - POINT_DEPTH_BIAS);
+    return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, dir, shadow_index, depth - lamp_shadow_bias(POINT_DEPTH_BIAS, world_bias, POINT_SHADOW_NEAR, far, axis_distance));
 }
 
 // Constant depth bias of a spot light's comparison, in metres at the fragment.
@@ -812,8 +848,10 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
             // Point light — only if the budget gave it a cubemap this frame.
             let shadow_idx = get_shadow_index_for_light(light_idx);
             if (shadow_idx >= 0) {
-                shadow_factor = sample_point_shadow(
+                shadow_factor = sample_point_shadow_facing(
                     world_pos,
+                    normal,
+                    n_dot_l,
                     light.position_range.xyz,
                     light.position_range.w,
                     shadow_idx,
@@ -1550,6 +1588,10 @@ fn shade_lights(
     if (toon) {
         use_ramp = styles[style_index].kind.w > 0.5;
         face = styles[style_index].kind.z > 0.5;
+        if (face) {
+            // The map of the face says where it shades itself, so the sun's has to leave it alone: with 1.0's bias it does.
+            sun_shades_itself = true;
+        }
         dot_size = styles[style_index].rim.w;
         gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
         paints_dot = dot_size > 0.0 && gloss > 0.0;
@@ -1676,6 +1718,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     if (!is_front) {
         surf.world_normal = -surf.world_normal;
     }
+    sun_normal_see(surf.world_normal, surf.world_position);
     let shaded = shade(surf);
     var color = shaded.color;
     // Unlit skipped tone mapping before this refactor and still does; `shade`
@@ -1718,6 +1761,7 @@ fn fs_main_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locatio
     if (!is_front) {
         surf.world_normal = -surf.world_normal;
     }
+    sun_normal_see(surf.world_normal, surf.world_position);
     let shaded = shade(surf);
     var color = shaded.color;
     if (shaded.fog > 0.0) {

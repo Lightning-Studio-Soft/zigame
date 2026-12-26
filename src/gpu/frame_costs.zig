@@ -58,6 +58,8 @@ const Seen = struct {
     texture: []const u8,
     triangles: u64 = 0,
     see_through: bool = false,
+    /// Its shadow is drawn too, in a scene that has any.
+    casts: bool = true,
     /// There is depth in its surface, and something wears it.
     deep: bool = false,
     worn: bool = false,
@@ -151,7 +153,7 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
 
     var picture = report.Picture{ .scene = .{ .across = across, .down = down, .flat = world_sprites.isFlat(world, projection) } };
     for (self.draws.items) |draw| {
-        if (!draw.cast_shadows or draw.indirect != null) continue;
+        if (!draw.cast_shadows or draw.lets_light or draw.indirect != null) continue;
         const corners: u64 = if (draw.index_buffer != null) draw.index_count else draw.vertex_count;
         picture.casting_triangles += corners / 3 * @max(draw.instance_count, 1);
     }
@@ -236,7 +238,7 @@ fn addModel(walk: *Walk, entity: Entity) !void {
         } };
     }
     try group.members.append(walk.arena, entity);
-    if (renderer.cast_shadows and !seen.see_through) {
+    if (renderer.cast_shadows and seen.casts) {
         group.casting += seen.triangles;
         group.copies_casting += 1;
     }
@@ -274,6 +276,7 @@ fn look(walk: *Walk, entity: Entity, renderer: *const components.MeshRenderer) !
         seen.triangles = world_instances.meshTriangles(mesh.*);
         const material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
         seen.see_through = material.isTranslucent();
+        seen.casts = !seen.see_through and !material.letsLight(self.glass_casts);
         seen.deep = material.surface.depth > 0;
         const bounds = self.mesh_bounds[@backingInt(primitive)];
         if (bounds) |local| box = culling.transformBox(local, model);
@@ -297,7 +300,9 @@ fn look(walk: *Walk, entity: Entity, renderer: *const components.MeshRenderer) !
         }
         if (overrides) |material| {
             seen.see_through = material.alpha < 1 and material.alpha_mode == .blend;
-            seen.deep = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter).surface.depth > 0;
+            const resolved = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+            seen.deep = resolved.surface.depth > 0;
+            seen.casts = !seen.see_through and !resolved.letsLight(self.glass_casts);
         }
     } else return null;
     if (seen.triangles == 0) return null;

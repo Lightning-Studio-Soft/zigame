@@ -222,6 +222,12 @@ pub const World = struct {
     /// `overlaps_find_all` there: whether a script's overlap looks at every body
     /// in the place, or at the first 256.
     overlaps_find_all: bool = true,
+    /// `shadows_meet_casters` there: whether the sun's shadow is asked for right
+    /// beside each surface (`shaders/sun_meets.wgsl`), or with 1.0's bias.
+    shadows_meet_casters: bool = true,
+    /// `glass_lets_light_in` there: whether what has a `transmission` throws no
+    /// shadow, or a solid one.
+    glass_lets_light_in: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.
