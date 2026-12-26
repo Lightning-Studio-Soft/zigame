@@ -3639,8 +3639,23 @@ a flat angle still shares cells with what is outside, a line of a few pixels at 
 **Steady without trails.** Each frame looks at two other points of every cell, each cell in an
 order of its own, and keeps what the frames before found at the same place in the world: the
 last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
-cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. The
-history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
+cells around it, and those in front, say now: a lamp that goes out leaves nothing behind.
+
+Behind a mesh that moves (a door, seen from the sun or a lamp) and for a third of a second or two after, it is the
+last ten as well, so the shaft of an opened door is there at once (`gpu/air_moves.zig`). Only the cells between which
+and a light its box stands change. Every cell asks about eight pairs of a mesh and a light at most, those that cover
+the most light: a mesh that has just set out comes before others, and its second light after theirs, so a door keeps its
+place among people who walk and beside a car between many lamps. What finds no room is remembered as if it stood still.
+
+A few frames are grainier than many, so this is for light that comes and goes. A mill out of sight, the sun of a long
+day and a torch that flickers leave the air as still as it was. What moves for two seconds without leaving the place it
+began in (a fan, the arm of a crane), or sets out a fourth time without three seconds of rest in between (a machine that
+stops and goes), counts as standing still until it has rested that long, whatever the camera does meanwhile and however
+often an online game rolls back. So a door that is opened and closed again and again with short pauses is as slow in the
+fog as it would be without all this, and quick again after three seconds of rest. In a game that rolls back every second
+frame or more often nobody can tell what moved, and every door is that slow. Skins, cloth and crowds don't count.
+
+The history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
 the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
 place of its own, with no history (it never reads one), and so have the captures of reflection
 probes, so neither changes anything in the window. A scene that turns `air` or its full sky off gives what it held for them back in the next

@@ -29,15 +29,41 @@ fn box_around(cell: vec3<i32>) -> Box {
     return box;
 }
 
-/// The cell steadied with the frame before, held to `box`: `now` when that
+/// The share of the frame before that the cell around `point` keeps, which ends at the view depth `end` and is
+/// `length` metres long: less where something that moved stands between it and a light.
+fn kept_at(point: vec3<f32>, uv: vec2<f32>, end: f32, length: f32) -> f32 {
+    var share = air.jitter.w;
+    if (air.others.z < 1.0) {
+        return share;
+    }
+    let wide = max(length * 0.5, distance(cell_point(uv + 1.0 / vec2<f32>(air.cells.xy), end), cell_point(uv, end)));
+    for (var i = 0u; i < u32(air.others.z); i = i + 1u) {
+        let one_moved = air.moves[i];
+        var way = one_moved.light.xyz - point * one_moved.light.w;
+        way = select(way, vec3<f32>(1e-6), abs(way) < vec3<f32>(1e-6));
+        let one = (one_moved.low.xyz - wide - point) / way;
+        let other = (one_moved.high.xyz + wide - point) / way;
+        let into = min(one, other);
+        let out_of = max(one, other);
+        let first = max(max(into.x, into.y), max(into.z, 0.0));
+        let last = min(min(out_of.x, out_of.y), out_of.z);
+        // A lamp is at 1 of the way, and what stands behind it throws no shadow here.
+        if (first <= last && (first <= 1.0 || one_moved.light.w < 0.5)) {
+            share = min(share, air.others.w);
+        }
+    }
+    return share;
+}
+
+/// The cell steadied with the frame before, of which it keeps `share`, held to `box`: `now` when that
 /// frame did not see this point.
-fn steadied(now: vec4<f32>, point: vec3<f32>, box: Box) -> vec4<f32> {
+fn steadied(now: vec4<f32>, point: vec3<f32>, box: Box, share: f32) -> vec4<f32> {
     let at = seen_before(point);
     if (at.w < 0.5) {
         return now;
     }
     let before = clamp(textureSampleLevel(light_before, between_cells, at.xyz, 0.0), box.low, box.high);
-    return mix(now, before, air.jitter.w);
+    return mix(now, before, share);
 }
 
 /// `light` and `through` after `length` more metres of `fog`, dimmed by itself.
@@ -79,9 +105,9 @@ fn cs_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let box = Box(min(around.low, box_in_front.low), max(around.high, box_in_front.high));
         box_in_front = around;
-        let fog = steadied(textureLoad(light_in, cell, 0), point, box);
-        textureStore(kept_out, cell, fog);
         let length = (end - start) * slant;
+        let fog = steadied(textureLoad(light_in, cell, 0), point, box, kept_at(point, uv, end, length));
+        textureStore(kept_out, cell, fog);
         if (z == 0u) {
             in_front = fog;
         }

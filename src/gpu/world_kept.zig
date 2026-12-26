@@ -48,6 +48,7 @@ const shown_shapes = @import("../animation/shown_shapes.zig");
 const limb_ik = @import("../animation/limb_ik.zig");
 const ErasedStore = @import("../ecs/erased_store.zig").ErasedStore;
 const material_file = @import("../assets/material_file.zig");
+const air_moves = @import("air_moves.zig");
 const caster_changes = @import("caster_changes.zig");
 const culling = @import("culling.zig");
 const forward = @import("forward_pipeline.zig");
@@ -107,6 +108,9 @@ pub const Keeping = struct {
     from: ?From = null,
     /// What a frame that kept nothing was drawn from.
     passed: ?From = null,
+    /// The world as it was in the last frame drawn from a `table` that is made
+    /// anew since: whoever was born later is none of those in it.
+    lost: ?u64 = null,
     /// Make the table only when the frame before was of the same world and the
     /// same assets: what is drawn once (another project's screenshot), or is
     /// another every frame (a game that rolls back, a level still loading), is
@@ -277,12 +281,13 @@ pub fn forgetKept(self: *WorldRenderer) void {
     self.kept.ready = false;
     self.kept.passed = null;
     if (self.kept.from == null and self.kept.table.states.items.len == 0) return;
-    self.kept.from = null;
     clearTable(self);
+    self.kept.from = null;
 }
 
 /// The levels the rows show go back to where a frame without them looks for them.
 fn clearTable(self: *WorldRenderer) void {
+    if (self.kept.from) |from| self.kept.lost = from.world;
     self.kept.table.clear(self.allocator, &self.detail.choices);
     self.forgetTurns();
 }
@@ -336,6 +341,7 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
         }
         if (self.capturing) next.probes = 0;
     }
+    const since = if (known) kept.from.?.world else null;
     kept.from = null;
     try table.lookAtDistances(allocator, eye);
     var recorder = Recorder{ .arena = arena };
@@ -343,14 +349,33 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
         const state = &table.states.items[entity];
         const touch = state.touched;
         state.touched = .no;
+        // The number of one that went goes straight to the next that comes, and its rows with it.
+        if (since) |revision| if (world.bornAfter(entity, revision)) table.handOver(allocator, entity);
         if (touch == .move and try moveRows(self, entity, eye)) continue;
         try makeRows(self, &recorder, world, &stores, entity, eye);
     }
     if (kept.turns.begun) try kept.turns.touched.appendSlice(allocator, table.touched.items);
     table.touched.clearRetainingCapacity();
+    if (kept.lost) |revision| {
+        kept.lost = null;
+        const moves = &table.throwers.moves;
+        if (revision >> 40 == now.world >> 40) moves.goOn(allocator, Before{ .table = table, .world = world, .revision = revision }) else moves.forget();
+    }
     kept.from = next;
     return true;
 }
+
+/// The rows of those that were in `table` before it was made anew.
+const Before = struct {
+    table: *const kept_draws.Kept,
+    world: *const World,
+    revision: u64,
+
+    pub fn rowOf(self: Before, owner: air_moves.Owner) ?u32 {
+        if (!self.world.isAlive(owner.entity) or self.world.bornAfter(owner.entity, self.revision)) return null;
+        return self.table.rowOf(owner);
+    }
+};
 
 fn isSameWorld(left: From, right: From) bool {
     return left.world >> 40 == right.world >> 40;

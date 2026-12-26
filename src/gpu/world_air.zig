@@ -207,6 +207,15 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
     };
 }
 
+/// This frame's shadow maps are planned, and with them it is known which
+/// casters moved.
+pub fn plannedShadows(self: *WorldRenderer, lights: []const GpuLight) void {
+    const moves = &self.kept.table.throwers.moves;
+    // Time goes on in a frame that kept nothing and so told of no caster, but not with each face of a probe.
+    if (!self.capturing and !self.shadow_maps.choosing) moves.next();
+    if (self.air) |*state| state.air.heard(moves, lights);
+}
+
 /// No air this frame: what it held is given back, and the scene's bind group
 /// no longer names it.
 pub fn off(self: *WorldRenderer) void {

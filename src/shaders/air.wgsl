@@ -14,6 +14,14 @@
 // a compute twin of the scene's, without the atlas. `environment/air.zig` is
 // the CPU twin of the formulas.
 
+/// Where something moved of late, and the light it stands before (gpu/air_moves.zig).
+struct AirMove {
+    low: vec4<f32>,
+    high: vec4<f32>,
+    // The way to the sun, .w 0; or where a lamp is, .w 1.
+    light: vec4<f32>,
+};
+
 struct AirParams {
     // The rays through the grid (`Rays` in `environment/air.zig`): .xyz the camera,
     // .w 1 when all of them go its way (orthographic).
@@ -37,8 +45,10 @@ struct AirParams {
     previous_eye: vec4<f32>,
     // .xyz its forward axis, .w its reach.
     previous_forward: vec4<f32>,
-    // .x volumes, .y ambient strength; .zw spare.
+    // .x volumes, .y ambient strength, .z how many of `moves` there are, .w the share
+    // the frame before keeps behind them.
     others: vec4<f32>,
+    moves: array<AirMove, 8>,
 };
 
 struct AirVolume {

@@ -31,6 +31,8 @@ const pipeline_share = @import("pipeline_share.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
 const adapter_class = @import("adapter_class.zig");
+const air_moves = @import("air_moves.zig");
+const GpuLight = @import("../scene/light/light.zig").GpuLight;
 const log = @import("../util/log.zig").scoped(.render);
 
 const Mat = math.Mat;
@@ -66,12 +68,14 @@ const Params = extern struct {
     wind: [4]f32,
     previous_eye: [4]f32,
     previous_forward: [4]f32,
-    /// How many volumes there are, and the light from all around.
+    /// How many volumes there are, the light from all around, how many of
+    /// `moves` there are, and the share of the older frame kept behind them.
     others: [4]f32,
+    moves: [air_moves.most]air_moves.GpuMove,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Params) == 256);
+    std.debug.assert(@offsetOf(Params, "moves") == 256 and @sizeOf(Params) == 256 + air_moves.most * 48);
 }
 
 /// Whose history a frame goes on with.
@@ -499,9 +503,10 @@ pub const Air = struct {
             .wind = .{ drift[0], drift[1], drift[2], medium.noise_size },
             .previous_eye = .{ view.eye[0], view.eye[1], view.eye[2], medium.light },
             .previous_forward = .{ view.forward[0], view.forward[1], view.forward[2], view.reach },
-            .others = .{ @floatFromInt(volume_count), medium.ambient, 0, 0 },
+            .others = .{ @floatFromInt(volume_count), medium.ambient, 0, numbers.keptShare(0) },
+            .moves = undefined,
         };
-        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @sizeOf(Params));
+        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @offsetOf(Params, "moves"));
 
         view.world_identity = frame.world_identity;
         view.size = frame.size;
@@ -517,6 +522,25 @@ pub const Air = struct {
             .lookup = numbers.lookup(&medium, grid, frame.forward, frame.sun, frame.sky_light),
             .sky_row = sky_row,
         };
+    }
+
+    /// What moved among the casters is known, once the frame's shadow maps are
+    /// planned: behind it, seen from `lights`, the cells remember a few frames.
+    pub fn heard(self: *Air, moves: *air_moves.Moves, lights: []const GpuLight) void {
+        const view = &self.views[self.begun orelse return].?;
+        if (view.shape.grid == null) return;
+        moves.listen();
+        // A picture by itself remembers nothing, and after a cut there is nothing that has to go.
+        if (view.name != .live) return;
+        if (view.frames == 0) return moves.cut();
+        // While the camera moves it is a few everywhere.
+        if (view.rested == 0) return;
+        var behind: [air_moves.most]air_moves.GpuMove = undefined;
+        const count = moves.behind(lights, view.view_proj, view.eye, &behind);
+        if (count == 0) return;
+        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "moves"), &behind, count * @sizeOf(air_moves.GpuMove));
+        const told: f32 = @floatFromInt(count);
+        wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "others") + 2 * @sizeOf(f32), &told, @sizeOf(f32));
     }
 
     /// The two passes, into `encoder`: after the shadow passes, before the
@@ -866,5 +890,6 @@ pub fn label(text: []const u8) wgpu.WGPUStringView {
 
 test {
     _ = adapter_class;
+    _ = air_moves;
     _ = @import("air_render_tests.zig");
 }
