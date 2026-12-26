@@ -37,7 +37,8 @@ struct AirParams {
     previous_eye: vec4<f32>,
     // .xyz its forward axis, .w its reach.
     previous_forward: vec4<f32>,
-    // .x volumes, .y ambient strength; .zw spare.
+    // .x volumes, .y ambient strength, .z points of the sun's map a cell asks in
+    // place of its blocks (a test's; 0: none), .w blocks along that map (air_sheet.wgsl; 0: none).
     others: vec4<f32>,
 };
 
@@ -286,6 +287,16 @@ fn cluster_of(uv: vec2<f32>, depth: f32) -> u32 {
     return tile.x + tile.y * scene.cluster_x + min(slice, scene.cluster_z - 1u) * scene.cluster_x * scene.cluster_y;
 }
 
+/// Whether nothing but the sun lights the cluster of a point: no lamp.
+fn only_the_sun(uv: vec2<f32>, depth: f32) -> bool {
+    let cluster = cluster_offsets[cluster_of(uv, depth)];
+    var lamps = 0u;
+    for (var i = 0u; i < cluster.count; i = i + 1u) {
+        lamps = lamps + select(1u, 0u, lights[cluster_light_indices[cluster.offset + i]].direction_kind.w < 0.5);
+    }
+    return lamps == 0u;
+}
+
 /// The light from all around at a point in the air. The one place the air asks
 /// for it: the sky's mean today, probes when there are any.
 fn light_around(point: vec3<f32>) -> vec3<f32> {
@@ -314,7 +325,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
             let onward = normalize(light.direction_kind.xyz);
             var lit = 1.0;
             if (light.params.z > 0.5) {
-                lit = sun_reaches(point);
+                lit = sun_here();
             }
             lit = lit * env_cloud_shade(point, -onward);
             if (lit > 0.0) {
@@ -401,17 +412,27 @@ fn cs_light(
         atomicLoad(&near_volumes[0]), atomicLoad(&near_volumes[1]),
         atomicLoad(&near_volumes[2]), atomicLoad(&near_volumes[3]));
     var sum = vec4<f32>(0.0);
-    // Two samples where the frame before helps out, more where it cannot. With
-    // one, a cell at a shadow's edge and all around it say "dark" by chance
-    // now and then, and lose what they remember.
     let middle = (vec3<f32>(cell) + 0.5) / cells;
-    let samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5);
+    let ahead = air_slice_depth(middle.z);
+    // In plain fog, no volume and no lumps, that only the sun and the sky light, a cell's middle says what
+    // is in all of it, for which share of it the sun reaches the cell knows (`sun_here`). Nothing there is a
+    // matter of chance: it shows what is there now, and the sign of its fog says so (`steadied`).
+    let plain = air.others.z < 1.0 && air.color.w <= 0.0 && all(masks == vec4<u32>(0u)) && only_the_sun(middle.xy, ahead);
+    // Two samples elsewhere where the frame before helps out, more where it cannot. With
+    // one, a cell at a lamp's shadow's edge and all around it say "dark" by chance
+    // now and then, and lose what they remember.
+    let samples = select(select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, ahead)).w > 0.5), 1u, plain);
     let start = air.jitter.xyz + cell_offset(cell);
+    // Of the first slice only its near part (below).
+    sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z));
     for (var i = 0u; i < samples; i = i + 1u) {
         var place = spread_in_cell(start, i);
         if (samples == 2u) {
             // Across the cell from the first; the next step is the next frame's.
             place = fract(start + f32(i) * 0.5);
+        }
+        if (plain) {
+            place = vec3<f32>(0.5);
         }
         if (cell.z == 0u) {
             // The first slice has none in front to stand in for it at a
@@ -427,5 +448,6 @@ fn cs_light(
             sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur), fog.w);
         }
     }
-    textureStore(light_out, cell, min(sum / f32(samples), vec4<f32>(60000.0)));
+    let made = min(sum / f32(samples), vec4<f32>(60000.0));
+    textureStore(light_out, cell, vec4<f32>(made.rgb, select(made.w, -made.w, plain)));
 }

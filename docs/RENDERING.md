@@ -3631,15 +3631,44 @@ from the camera's own rays (`Rays` in `environment/air.zig`), never from a point
 with planes at 0.1 and 60,000 m 32 bits place that a tenth off, another tenth at each turn of the
 camera, and the fog would swim.
 
+**Shafts thinner than a cell** (`gpu/air_blocks.zig`, `shaders/air_blocks.wgsl`, `air_sheet.wgsl`,
+`air_sun.wgsl`). A cell is long, and mostly wider than the gap between two boards. A few points of it that
+say lit or dark miss a thin shaft by chance, every cell in its own way, and the picture shows pale smears. So
+a cell asks how much of it the sun reaches, and it asks blocks of the sun's map: a block says which share of
+its texels lies in front, how deep that is, and how deep what is behind lies. Most cells are lit or dark all
+through, and four blocks wide enough to hold all of one say so at once. The others are cut along their length
+into three to ten steps (up to 16 for `low`, which has few cells), more the longer the cell is for its width. A
+step asks two lanes beside each other, and in each it mixes four blocks about a third as wide as the cell:
+together they cover all of it and nothing of the cells beside it. A cell that looks along a shaft has all of its
+light in one half, and steps through its middle alone would get that wrong by a fifth.
+
+Where the blocks can't say enough, a step asks the map itself, four texels each at four places of the cell. That
+is where no block is narrower than two fifths of the cell (close to the camera, and where the map is coarse),
+and where a block has more behind each other than two depths can tell: leaves, the boards of a wall, the ground.
+Such a block keeps the two depths that leave the light most as it is, and one bit of it says that they are too
+few. Nothing in all this is random, so a window and a screenshot see the same shafts.
+
+The `air_blocks` pass makes the blocks after the shadow passes, at five sizes, each twice as wide as the one
+before, and only where the map was drawn again: most often nowhere, and all of it while the sun turns. There
+are 512 along a layer (256 for `low`, whose cells are coarse), and twice as many in the first cascade, where
+the smallest cells are: 10.5 MB with four cascades, 2.6 MB for `low`. They are there only while the scene has
+`air` and a sun with a shadow. A map that can't be cut (less than 256 texels, or more than 16 to a block) is
+asked at each step's middle.
+
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
 a flat angle still shares cells with what is outside, a line of a few pixels at its far end.
 
-**Steady without trails.** Each frame looks at two other points of every cell, each cell in an
-order of its own, and keeps what the frames before found at the same place in the world: the
-last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
-cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. The
+**Steady without trails.** Where only the sun and the sky light plain fog, nothing is left to chance: a cell's
+middle says how much fog is in it, and the cell knows which share of it the sun reaches. It shows what is there
+now and keeps nothing of the frames before, so a shaft of sunlight that moves has no trail, and a door that opens
+shows at once. Where a lamp is near, in a `FogVolume` and in lumps of fog (`air_noise`) each frame looks at two
+other points of every cell, each cell in an order of its own, and keeps what the frames before found at the same
+place in the world: the last ten or so while the camera moves, up to 48 the longer it rests. That is held to what
+the cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. Of a lamp's own light
+a cell knows no share, so its shafts are clean only where they are wider than a cell, and one that moves trails
+for some frames. The
 history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
 the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
 place of its own, with no history (it never reads one), and so have the captures of reflection

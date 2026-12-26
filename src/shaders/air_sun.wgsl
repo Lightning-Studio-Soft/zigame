@@ -1,0 +1,250 @@
+// How much of a cell of the air the sun reaches (docs/RENDERING.md → "Air that light shines
+// through"). Concatenated with `air.wgsl` and `air_sheet.wgsl`; `air_blocks.wgsl` makes what is
+// asked here.
+//
+// A cell is long and thin and often wider than a shaft and the board beside it: a few points of it
+// that say yes or no miss the shafts by chance, each cell in its own way, and the picture shows
+// that as smears. So the cell asks blocks of the map what share of them is lit. Most cells are lit or
+// dark all through, and four blocks that hold all of one say so at once. The others are cut along their
+// length into steps, and each step asks the blocks about it, or the map itself, at a few places, where no
+// block is as fine as the cell and where one says that its two depths are too few. A step asks two
+// lanes beside each other: a cell that looks along a shaft has all of its light in one half, and in its middle
+// every step would miss it. Nothing in it is random: a cell says the same in every frame, in a window
+// and in a picture by itself.
+
+@group(1) @binding(3) var sun_blocks: texture_2d<u32>;
+@group(1) @binding(4) var between_blocks: sampler;
+
+/// Places of a step where it asks the map itself, four texels each.
+const PLACES: u32 = 4u;
+
+/// Steps along a cell, at least and at most, and how long one may be, in parts of the cell's shorter side: a
+/// coarse grid has few cells, and they are long ones.
+const FEWEST_STEPS: u32 = 3u;
+
+fn sun_steps() -> u32 {
+    return select(10u, 16u, air.cells.y < 64u);
+}
+
+fn sun_step_long() -> f32 {
+    return select(0.5, 0.35, air.cells.y < 64u);
+}
+
+/// How wide a block of a step is at best and at most, in parts of the cell's width across the way through it.
+/// Four of them are mixed, which covers 1.7 of one: two lanes of the best ones cover the cell, and wider
+/// ones would bring in what the cells beside it see.
+const BLOCK_WIDE: f32 = 0.3;
+const BLOCK_WIDEST: f32 = 0.42;
+const MIXED: f32 = 1.7;
+
+/// A cell at a view depth: metres from its left side to its right one and from its top to its
+/// bottom.
+struct Across {
+    right: vec3<f32>,
+    down: vec3<f32>,
+    sides: vec2<f32>,
+};
+
+fn cell_across(uv: vec2<f32>, depth: f32) -> Across {
+    let middle = cell_point(uv, depth);
+    let right = cell_point(uv + vec2<f32>(1.0 / f32(air.cells.x), 0.0), depth) - middle;
+    let down = cell_point(uv + vec2<f32>(0.0, 1.0 / f32(air.cells.y)), depth) - middle;
+    return Across(right, down, vec2<f32>(length(right), length(down)));
+}
+
+/// The `index`th place where the map itself is asked, from the middle of the cell in parts of it: they fill it evenly.
+fn place_in_cell(index: u32) -> vec2<f32> {
+    return fract((f32(index) + 0.5) * vec2<f32>(0.7548777, 0.5698403)) - 0.5;
+}
+
+/// Whether one of four gathered blocks says that there is more to it than two depths.
+fn say_too_little(four: vec4<u32>) -> bool {
+    return any((four & vec4<u32>(1u << 19u)) != vec4<u32>(0u));
+}
+
+/// The share of four gathered blocks, mixed by `part`, that light passes at `depth`, for a step that
+/// is `deep` long along the light.
+fn four_lit(four: vec4<u32>, part: vec2<f32>, depth: f32, deep: f32) -> f32 {
+    let front = vec4<f32>(four >> vec4<u32>(20u)) / 4095.0;
+    let back = vec4<f32>((four >> vec4<u32>(6u)) & vec4<u32>(8191u)) / 8191.0;
+    let share = vec4<f32>(four & vec4<u32>(63u)) / 63.0;
+    let before_front = saturate((front - depth) / deep + 0.5);
+    let before_back = saturate((back - depth) / deep + 0.5);
+    let lit = share * before_front + (1.0 - share) * before_back;
+    // Gathered: (0, 1), (1, 1), (1, 0), (0, 0).
+    return mix(mix(lit.w, lit.z, part.x), mix(lit.x, lit.y, part.x), part.y);
+}
+
+/// Which of the sun's maps holds a view depth: the first cascade that ends behind it; their count when
+/// none does.
+fn cascade_at(depth: f32, count: u32) -> u32 {
+    let past = (vec4<f32>(depth) > shadow_data.cascade_splits) & (vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(count)) & vec4<bool>(count > 1u);
+    return u32(dot(select(vec4<f32>(0.0), vec4<f32>(1.0), past), vec4<f32>(1.0)));
+}
+
+/// The blocks of a size of one of the sun's maps: how many lie along it, and where they begin.
+struct Blocks {
+    along: f32,
+    first: vec2<f32>,
+};
+
+fn blocks_of(layer: u32, size: u32, across: u32) -> Blocks {
+    return Blocks(f32(sheet_along(size, across)), vec2<f32>(sheet_corner(layer, size, across)) + 1.0);
+}
+
+/// Four of them around `uv` (the map's own, going round), and in .zw how to mix them.
+fn four_around(uv: vec2<f32>, blocks: Blocks) -> vec4<f32> {
+    let at = fract(uv) * blocks.along - 0.5;
+    let first = floor(at);
+    return vec4<f32>(blocks.first + select(first, first + blocks.along, first < vec2<f32>(0.0)), at - first);
+}
+
+/// The share of a step that the sun's map itself says is lit. `at` is the step's middle in the map,
+/// and `along`, `right` and `down` what the step and the cell are in it.
+fn sun_by_map(at: vec3<f32>, layer: u32, along: vec3<f32>, right: vec3<f32>, down: vec3<f32>, step: u32, places: u32) -> f32 {
+    let half_texel = 0.5 / f32(textureDimensions(sun_shadow_map).x);
+    var sum = 0.0;
+    for (var i = 0u; i < places; i = i + 1u) {
+        let aside = place_in_cell(step * places + i);
+        let to = at + along * ((f32(i) + 0.5) / f32(places) - 0.5) + right * aside.x + down * aside.y;
+        // Round the layer, but not over the map's own edge: `sun_reaches`.
+        let uv = clamp(to.xy, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel)) + shadow_data.cascade_offsets[layer].xy;
+        sum = sum + dot(textureGatherCompare(sun_shadow_map, shadow_wrap_sampler, uv, i32(layer), to.z), vec4<f32>(0.25));
+    }
+    return sum / f32(places);
+}
+
+/// What four blocks around `uv` say of all of a cell that lies between the depths `near` and `far` and that
+/// they hold: 1 when nothing stands before its far side, 0 when all light ends before its near one, else -1.
+fn all_of_cell(uv: vec2<f32>, near: f32, far: f32, blocks: Blocks) -> f32 {
+    let four = textureGather(0, sun_blocks, between_blocks, four_around(uv, blocks).xy / vec2<f32>(textureDimensions(sun_blocks)));
+    let front = vec4<f32>(four >> vec4<u32>(20u)) / 4095.0;
+    // Where what is behind begins. A little of it may lie deeper, at each size as much as `MOST_LOST` in
+    // air_blocks.wgsl: a hundredth of the map's depth.
+    let back = vec4<f32>((four >> vec4<u32>(6u)) & vec4<u32>(8191u)) / 8191.0 + 0.03;
+    let known = select(-1.0, 0.0, all(back < vec4<f32>(near)));
+    return select(select(known, 1.0, all(front > vec4<f32>(far))), -1.0, say_too_little(four));
+}
+
+/// A way through the world as a cascade's map has it: across its texture, and deeper.
+fn way_in_map(way: vec3<f32>, layer: u32) -> vec3<f32> {
+    return (shadow_data.cascade_view_proj[layer] * vec4<f32>(way, 0.0)).xyz * vec3<f32>(0.5, -0.5, 1.0);
+}
+
+/// The share the sun reaches of the cell with its middle at `uv`, from the depth `start` to `end`.
+fn sun_in_cell(uv: vec2<f32>, start: f32, end: f32) -> f32 {
+    let count = clamp(shadow_data.cascade_count, 1u, 4u);
+    // Points of the cell that say one by one what is right, when many are asked for.
+    let many = u32(air.others.z);
+    let own = cell_offset(vec3<u32>(vec2<u32>(uv * vec2<f32>(air.cells.xy)), bitcast<u32>(end)));
+    // Blocks of size 1 along a layer; 0 for a map that isn't cut into blocks.
+    let across = select(u32(air.others.w), 0u, many > 0u);
+    let cell = cell_across(uv, (start + end) * 0.5);
+    let side = min(cell.sides.x, cell.sides.y);
+    let from_point = cell_point(uv, start);
+    let way = cell_point(uv, end) - from_point;
+    // How far ahead of the camera it begins, and how much farther it ends: that chooses the cascade.
+    let ahead = vec2<f32>(dot(from_point - scene.camera_pos, shadow_data.camera_forward.xyz), dot(way, shadow_data.camera_forward.xyz));
+    let first = cascade_at(ahead.x, count);
+    let in_one = first == cascade_at(ahead.x + ahead.y, count);
+    let long = length(way_in_map(way, min(first, count - 1u)).xy) * shadow_data.cascade_params[min(first, count - 1u)].z;
+    let steps = select(clamp(u32(ceil(long / (side * sun_step_long()))), FEWEST_STEPS, sun_steps()), many, many > 0u);
+    let half_texel = 0.5 / f32(textureDimensions(sun_shadow_map).x);
+    // The cell as one of the maps has it, a straight line from `at` and what lies beside it, and the blocks its
+    // steps ask there: worked out once for each map it goes through.
+    var index = 4u;
+    var at: vec3<f32>;
+    var along: vec3<f32>;
+    var right: vec3<f32>;
+    var down: vec3<f32>;
+    var blocks: Blocks;
+    // From the cell's middle to the middle of a lane, in the map.
+    var lane = vec2<f32>(0.0);
+    var fine = false;
+    var sum = 0.0;
+    for (var step = 0u; step < steps; step = step + 1u) {
+        var place = vec3<f32>(0.0, 0.0, (f32(step) + 0.5) / f32(steps));
+        if (many > 0u) {
+            place = spread_in_cell(own, step) - vec3<f32>(0.5, 0.5, 0.0);
+        }
+        let now = cascade_at(ahead.x + ahead.y * place.z, count);
+        if (now != index && now < count) {
+            index = now;
+            at = (shadow_data.cascade_view_proj[index] * vec4<f32>(from_point, 1.0)).xyz * vec3<f32>(0.5, -0.5, 1.0) + vec3<f32>(0.5, 0.5, 0.0);
+            // Two centimetres before the point, as `sun_reaches` looks.
+            at.z = at.z - 0.02 / shadow_data.cascade_params[index].y;
+            along = way_in_map(way, index);
+            right = way_in_map(cell.right, index);
+            down = way_in_map(cell.down, index);
+            if (across > 0u) {
+                let finest = sheet_finest(index);
+                let widest = finest + SHEET_SIZES - 1u;
+                let middle = at + along * 0.5;
+                let reach = (abs(along) + abs(right) + abs(down)) * 0.5;
+                let holding = u32(max(ceil(log2(max(max(reach.x, reach.y), 1e-6) * 2.0 * f32(sheet_along(0u, across)))), f32(finest)));
+                if (step == 0u && in_one && holding <= widest && all(abs(middle - 0.5) + reach < vec3<f32>(0.5))) {
+                    let all_through = all_of_cell(middle.xy + shadow_data.cascade_offsets[index].xy, middle.z - reach.z, middle.z + reach.z, blocks_of(index, holding, across));
+                    if (all_through >= 0.0) {
+                        sum = all_through * f32(steps);
+                        break;
+                    }
+                }
+                // How wide the cell is in the map, across the way through it.
+                let ahead_in_map = along.xy / max(length(along.xy), 1e-9);
+                let across_it = vec2<f32>(-ahead_in_map.y, ahead_in_map.x);
+                let broad = abs(dot(right.xy, across_it)) + abs(dot(down.xy, across_it));
+                // Nor may a lane have holes between its steps.
+                let wide = max(broad * BLOCK_WIDE, length(along.xy) * 0.35 / f32(steps));
+                let wanted = round(log2(max(wide, 1e-6) * f32(sheet_along(0u, across))));
+                blocks = blocks_of(index, clamp(u32(max(wanted, 0.0)), finest, widest), across);
+                fine = broad * BLOCK_WIDEST * blocks.along >= 1.0;
+                lane = across_it * clamp((broad - MIXED / blocks.along) * 0.5, 0.0, broad * 0.25);
+            }
+        }
+        var lit = 1.0;
+        if (now < count) {
+            var to = at + along * place.z;
+            if (many > 0u) {
+                let point = cell_point(uv + place.xy / vec2<f32>(air.cells.xy), mix(start, end, place.z));
+                to = at + way_in_map(point - from_point, index);
+            }
+            if (all(to >= vec3<f32>(0.0)) && all(to <= vec3<f32>(1.0))) {
+                let round_the_layer = shadow_data.cascade_offsets[index].xy;
+                if (across == 0u) {
+                    lit = textureSampleCompareLevel(sun_shadow_map, shadow_wrap_sampler, clamp(to.xy, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel)) + round_the_layer, i32(index), to.z);
+                } else {
+                    var said = fine;
+                    lit = 0.0;
+                    for (var beside = -1.0; said && beside < 2.0; beside = beside + 2.0) {
+                        let around = four_around(to.xy + lane * beside + round_the_layer, blocks);
+                        let four = textureGather(0, sun_blocks, between_blocks, around.xy / vec2<f32>(textureDimensions(sun_blocks)));
+                        said = !say_too_little(four);
+                        lit = lit + four_lit(four, around.zw, to.z, max(abs(along.z) / f32(steps), 1e-5)) * 0.5;
+                    }
+                    if (!said) {
+                        lit = sun_by_map(to, index, along / f32(steps), right, down, step, PLACES);
+                    }
+                }
+            }
+        }
+        sum = sum + lit;
+    }
+    return select(sum / f32(steps), 1.0, shadow_data.sun_enabled == 0u);
+}
+
+var<private> sun_cell: vec4<f32>;
+var<private> sun_known: f32;
+
+/// The cell that `sun_here` answers for: `uv` of its middle, and the depths it lies between.
+fn sun_asked_of(uv: vec2<f32>, start: f32, end: f32) {
+    sun_cell = vec4<f32>(uv, start, end);
+    sun_known = -1.0;
+}
+
+/// The share of that cell the sun reaches, worked out where the first of its fog asks.
+fn sun_here() -> f32 {
+    if (sun_known < 0.0) {
+        sun_known = sun_in_cell(sun_cell.xy, sun_cell.z, sun_cell.w);
+    }
+    return sun_known;
+}
