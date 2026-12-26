@@ -472,7 +472,7 @@ fn sky(list: *List, renderer: *WorldRenderer) Error!void {
     if (renderer.air) |*state| {
         const air = state.air.held();
         const before = list.held.items.len;
-        try list.use(air_row, .{ &air.fog, &air.numbers });
+        try list.use(air_row, .{ &air.fog, &air.numbers, &air.blocks, air.parts });
         if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`air_quality` in the project's rendering settings" };
         try list.use(full_sky_row, &air.sky);
     }

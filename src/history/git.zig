@@ -161,19 +161,6 @@ pub const Runner = struct {
         return allocator.dupe(u8, result.trimmedOut());
     }
 
-    /// `output` to the last byte: for a list with `-z`, whose first record can begin
-    /// with a space.
-    pub fn list(self: *Runner, allocator: std.mem.Allocator, args: []const []const u8) Error![]u8 {
-        const result = try self.run(allocator, args);
-        if (!result.ok) {
-            defer result.deinit(allocator);
-            logFailure(args, result);
-            return error.GitFailed;
-        }
-        allocator.free(result.stderr);
-        return result.stdout;
-    }
-
     /// `output` that answers null instead of failing: for probes whose "no" is
     /// an answer (does this ref exist, is HEAD on a branch, is this setting
     /// there). Logs nothing — a "no" is not a fault.

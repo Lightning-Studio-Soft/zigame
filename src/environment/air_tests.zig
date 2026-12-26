@@ -180,6 +180,14 @@ test "no number a file or a script can hold reaches the shaders unclean" {
     try std.testing.expect(air.packVolume(&.{ .density = 0 }, math.identity()) == null);
 }
 
+test "an uneven cell remembers a few frames while the camera moves, some while the light does, and many at rest" {
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0 / 3.0), air.keptShare(0, 1000), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 7.0 / 8.0), air.keptShare(1000, 0), 1e-6);
+    // A map that is drawn late shows a change some frames after it.
+    try std.testing.expectApproxEqAbs(@as(f32, 7.0 / 8.0), air.keptShare(1000, 8), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 47.0 / 48.0), air.keptShare(1000, 1000), 1e-6);
+}
+
 test "a scene with no air packs the bytes it always did, and none for the air" {
     const sh: [9][3]f32 = @splat(.{ 0.5, 0.5, 0.5 });
     const block = uniforms.pack(&.{}, &sh, 5, false);

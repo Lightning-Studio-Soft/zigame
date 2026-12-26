@@ -68,7 +68,7 @@ MyGame/
   .zigame/native/     native builds: the SDK copy (zigame.zig), the generated root, Zig's cache and one
                       <hash>/ folder per build of src/ and web/<hash>/ per browser link ("Native code")
   .zigame/aside/<id>/ files a rollback or a fork switch kept instead of deleting: `manifest.json`
-                      + `files/<project-relative path>`; `zigame aside list|restore|delete` — docs/HISTORY.md
+                      + `files/<project-relative path>`; `zigame aside list|restore` — docs/HISTORY.md
   .zigame/agent.json  the editor's agent session: {"session_id","provider","model"} (resumed on the next open)
   .zigame/chat.jsonl  what the editor's chat showed, one entry a line, put back on the next open (its pictures'
                       thumbnails in .zigame/chat/); `/clear` empties it
@@ -438,7 +438,6 @@ nowhere:
 | `channels` | the itch.io channel per target (itch.io reads the platform from the name) | `windows`, `windows-installer`, `linux`, `mac`, `html5` | target name → letters, digits, `-`, `_`, `.` (≤ 64) |
 | `update_url` | where the signed `latest.json` is served from; set, every build carries an updater | none (the game never touches the network) | `https://` only, ≤ 512 bytes |
 | `keep_debug_symbols` | ship the launcher with its debug information (a Linux crash then names files and lines); every `zigame build`, single file, update and publish strips it otherwise (docs/PACKAGING.md → "Debug information") | `false` (stripped) | `true` or `false` |
-| `include` | files and folders that a build takes along although it leaves what is called so behind (docs/PACKAGING.md → "What is copied, and what is not"): a `prod.env` that the game itself reads | none | paths in the project, with `/` |
 
 No machine path lives here — not butler's, not a certificate's: the project is shared and
 committed, and where a tool is on THIS machine is `PATH` and `ZIGAME_BUTLER`. The update
@@ -1982,8 +1981,8 @@ ONE `edit:` checkpoint):
 | --- | --- | --- | --- |
 | `listPackages` | `zigame packages [dir] ls [--json]` | `list_packages` | every package: state (ok, modified, missing, invalid, unrecorded) with the reason, version, description, url, rev, and the behaviours and prefabs it offers as the paths a scene names |
 | `addPackage` | `zigame add [dir] <url>[#rev] [--rev R]`, `zigame packages [dir] add <url>` | `add_package` (asks) | fetch at `rev` (a branch, a tag or a commit; default the repository's default branch; `url#rev` works too), read `package.json`, lay it down as `packages/<name>/`, pin `name, url, rev, hash`; refused for a name already added, a folder in the way, a URL or rev starting with `-` |
-| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. What no checkpoint has of those edits is kept aside (docs/HISTORY.md → "What is in no checkpoint"). Also how a modified package is put back. Refused while a `.env` is in its folder that no checkpoint holds |
-| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry, and keep aside what is in the folder and in no checkpoint; refused while a scene, screen, prefab, cue, time line, conversation or quest names its files unless forced, and while a `.env` is in it that no checkpoint holds |
+| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back. Refused while a `.env` is in its folder that no checkpoint holds |
+| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab, cue, time line, conversation or quest names its files unless forced, and while a `.env` is in it that no checkpoint holds |
 
 Adding and updating fetch someone else's code, so those two MCP tools ask the person first
 (`requires_user_interaction`). Removing is a project edit the turn's checkpoint keeps, so the
@@ -3547,9 +3546,9 @@ undoes it with a revert. Code: `Session.opCheckpoint` / `Session.undoLastCheckpo
   worktrees"). Tests must never change the engine's HEAD.
 - **Everything else the commits are good for** — the checkpoint list, rollback with its
   confirmation plan, named versions, forks, compare and the kept-aside sets under
-  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the eighteen
+  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the seventeen
   ops with their CLI commands (`zigame history|start-history|rollback|version|fork|aside`) and
-  the eleven MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
+  the ten MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
   actions and have no MCP tool.
 
 ## The agent guide

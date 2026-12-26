@@ -13,16 +13,21 @@ struct Box {
     high: vec4<f32>,
 };
 
+/// What a cell shows now: the sign of its fog says something else (`steadied`).
+fn light_of(cell: vec3<i32>) -> vec4<f32> {
+    return abs(textureLoad(light_in, cell, 0));
+}
+
 /// The box of a cell and its eight neighbours of the same slice.
 fn box_around(cell: vec3<i32>) -> Box {
     let last = vec2<i32>(air.cells.xy) - 1;
-    let now = textureLoad(light_in, cell, 0);
+    let now = light_of(cell);
     var box = Box(now, now);
     for (var index = 0; index < 9; index = index + 1) {
         if (index == 4) {
             continue;
         }
-        let near = textureLoad(light_in, vec3<i32>(clamp(cell.xy + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last), cell.z), 0);
+        let near = light_of(vec3<i32>(clamp(cell.xy + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last), cell.z));
         box.low = min(box.low, near);
         box.high = max(box.high, near);
     }
@@ -30,8 +35,13 @@ fn box_around(cell: vec3<i32>) -> Box {
 }
 
 /// The cell steadied with the frame before, held to `box`: `now` when that
-/// frame did not see this point.
-fn steadied(now: vec4<f32>, point: vec3<f32>, box: Box) -> vec4<f32> {
+/// frame did not see this point, and in an even cell, which says so with the
+/// sign of its fog: nothing there is a matter of chance (`EVEN` in air.wgsl).
+fn steadied(cell: vec3<i32>, point: vec3<f32>, box: Box) -> vec4<f32> {
+    let now = light_of(cell);
+    if (textureLoad(light_in, cell, 0).w < 0.0) {
+        return now;
+    }
     let at = seen_before(point);
     if (at.w < 0.5) {
         return now;
@@ -79,7 +89,7 @@ fn cs_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let box = Box(min(around.low, box_in_front.low), max(around.high, box_in_front.high));
         box_in_front = around;
-        let fog = steadied(textureLoad(light_in, cell, 0), point, box);
+        let fog = steadied(cell, point, box);
         textureStore(kept_out, cell, fog);
         let length = (end - start) * slant;
         if (z == 0u) {

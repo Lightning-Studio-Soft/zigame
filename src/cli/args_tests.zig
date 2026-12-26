@@ -1091,7 +1091,7 @@ test "fork actions take their arguments, with or without a directory" {
     try expectError(error.MissingArgument, parse(&.{"fork"}));
 }
 
-test "aside lists, restores and deletes" {
+test "aside lists and restores" {
     try expectError(error.MissingArgument, parse(&.{"aside"}));
 
     const here = try parse(&.{ "aside", "list" });
@@ -1103,12 +1103,6 @@ test "aside lists, restores and deletes" {
     try expectEqual(args.AsideAction.restore, restored.aside_action.?);
     try expectEqualStrings("games/demo", restored.dir.?);
     try expectEqualStrings("ffa9c72", restored.rest()[0]);
-
-    const deleted = try parse(&.{ "aside", "games/demo", "delete", "ffa9c72" });
-    try expectEqual(args.AsideAction.delete, deleted.aside_action.?);
-    try expectEqualStrings("ffa9c72", deleted.rest()[0]);
-    try expectError(error.MissingArgument, parse(&.{ "aside", "games/demo", "delete" }));
-    try expectError(error.TooManyArguments, parse(&.{ "aside", "games/demo", "delete", "ffa9c72", "e1b2c3d" }));
 
     try expectError(error.UnknownAsideAction, parse(&.{ "aside", "games/demo", "burn" }));
 }

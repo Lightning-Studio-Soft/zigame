@@ -3631,21 +3631,56 @@ from the camera's own rays (`Rays` in `environment/air.zig`), never from a point
 with planes at 0.1 and 60,000 m 32 bits place that a tenth off, another tenth at each turn of the
 camera, and the fog would swim.
 
+**Shafts thinner than a cell** (`gpu/air_blocks.zig`, `shaders/air_blocks.wgsl`, `air_sheet.wgsl`,
+`air_sun.wgsl`). A cell is long, and mostly wider than the gap between two boards. A few points of it that
+say lit or dark miss a thin shaft by chance, every cell in its own way, and the picture shows pale smears. So
+a cell asks how much of it the sun reaches. It is cut along its length into ten steps (16 for `low`, which has
+few cells), and each asks blocks of the sun's map about a third as wide as the cell: a block says which share
+of its texels lies in front, how deep that is, and how deep what is behind lies. Four of them are mixed.
+
+Where the blocks can't say enough, a step asks the map itself, four texels each at four places of the cell. That
+is where the cell is smaller than the finest block (the camera stands in a shaft, or the window is very wide),
+and where a block has more behind each other than two depths can tell: leaves, the boards of a wall, the ground.
+Such a block keeps the two depths that leave the light most as it is, and one bit of it says that they are too
+few. Nothing in all this is random, so a window and a screenshot see the same shafts.
+
+The `air_blocks` pass makes the blocks after the shadow passes, at five sizes, each twice as wide as the one
+before, and only where the map was drawn again: most often nowhere, and all of it while the sun turns. There
+are 512 along a layer (256 for `low`, whose cells are coarse), and twice as many in the first cascade, where
+the smallest cells are: 10.5 MB with four cascades, 2.6 MB for `low`. They are there only while the scene has
+`air` and a sun with a shadow. A map that can't be cut (less than 256 texels, or more than 16 to a block) is
+asked at each step's middle.
+
+**Lamps** are asked in the same way, in eight steps (`air_lamps.wgsl`): the maps of spots, of the faces of
+other lamps and the shadow atlas go into a second sheet of blocks, only while a lamp with a shadow lights the
+air. It has 256 blocks along a page and 128 along a face while few maps are in use, half or a quarter of that
+when there are many: all blocks together hold 12.6 MB at most, 4.2 MB for `low`. Of a map only what was drawn
+again is cut again. A lamp's depths crowd at the far end, so its blocks hold them on a scale of their own
+(`lens_depth`). How near a cell is to the lamp changes along the cell, so each of its points (3 or 5 in a window,
+16 in a picture by itself) answers for its own part of the cell. Every lookup stands in the shader once, in
+loops over the maps of now and those before, the steps and the places of a step: with a copy each, Direct3D
+12's FXC took 18 s over it instead of 4 ("What a lit pixel costs").
+
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
 a flat angle still shares cells with what is outside, a line of a few pixels at its far end.
 
-**Steady without trails.** Each frame looks at two other points of every cell, each cell in an
-order of its own, and keeps what the frames before found at the same place in the world: the
-last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
-cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. The
-history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
-the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
-place of its own, with no history (it never reads one), and so have the captures of reflection
-probes, so neither changes anything in the window. A scene that turns `air` or its full sky off gives what it held for them back in the next
-frame, of every view. After a cut (another world, a camera that jumps, a clock that runs back) and in a
-picture taken by itself, a cell takes several samples at once instead.
+**Steady without trails.** Every cell looks at three points first, the same in every frame. Where the fog
+there and the light that would reach it differ by no more than about two to one, as in most of a scene,
+nothing is left to chance, for the cell knows which share of it is lit: it shows what is there now and keeps
+nothing of the frames before. So a shaft that moves has no trail, and a door that opens shows at once.
+Elsewhere, in lumps of fog, at the edge of a volume and close to a lamp, a cell takes five points, others in
+every frame, and keeps what the frames before found at the same place in the world: three of them while the
+camera moves, eight while a light does or something whose shadow falls into a map that the fog looks into, up
+to 48 the longer all of it rests. That is held to what the cells around it, and those in front, say now: a
+lamp that goes out leaves nothing behind. The history belongs to a view the host names
+(`WorldRenderer.air_view`; three are kept), never to the texture it is drawn into, which a window's swapchain
+changes every frame. A screenshot has a place of its own, with no history (it never reads one), and so have
+the captures of reflection probes, so neither changes anything in the window. A scene that turns `air` or its
+full sky off gives what it held for them back in the next frame, of every view. After a cut (another world, a
+camera that jumps, a clock that runs back) and in a picture taken by itself, a cell takes several samples at
+once instead.
 
 **`rendering.air_quality`** in `project.json` (Settings → Rendering → Air quality, or `zigame rendering
 <dir> set '{"air_quality":"high"}'`): `low` 80 × 45 cells in 32 slices, `medium` 128 × 72 in 48, `high`
@@ -4165,8 +4200,8 @@ shadow among them; a lamp after those has none.
   light that never was drawn doesn't wait.
 - **In the shaders** (`shadow_atlas_…` in `scene_uniforms.wgsl`): `ShadowAtlas`, group 0 binding 16, says by
   a light's number where its maps lie. A point light's face is looked up as a spot of 90°. A surface takes the
-  spots' filter and bias (`pbr.wgsl`), so its edge is softer than the one tap a cube map gets; the air takes
-  one tap ("Air that light shines through").
+  spots' filter and bias (`pbr.wgsl`), so its edge is softer than the one tap a cube map gets; the air asks
+  blocks of the atlas ("Shafts thinner than a cell").
 
 It needs the kept draws. The frame after a GPU error, and a reflection probe's first capture, have eight of
 each. A `realtime` probe that stands still looks into the atlas as the frame before left it: the lamps' maps

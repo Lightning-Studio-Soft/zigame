@@ -4,7 +4,6 @@
 const std = @import("std");
 const left_out = @import("left_out.zig");
 const git = @import("git.zig");
-const private_files = @import("../project/private_files.zig");
 const ops_mod = @import("../ops/ops.zig");
 
 const testing = std.testing;
@@ -128,38 +127,6 @@ test "left out: the next checkpoint of a project that has a history takes no new
             told = now;
         }
         if (ignore) |text| try testing.expectEqualStrings(text, try game.read(".gitignore"));
-    }
-}
-
-/// Names on both sides of `private_files.isEnv`, and of its first rule, which an
-/// older zigame has told the repository of a project.
-const env_names = [_][]const u8{
-    ".env",         ".env.local",      ".env-local",    ".env_prod",     ".envrc",        ".envrc.local", ".envs",          "prod.env",
-    "game.env",     ".env.x.example",  ".env.example",  ".env-example",  ".env_template", ".envrc.dist",  "sample.env",     "my.sample.env",
-    "env",          "prod.env.lua",    "environment",   ".environment",  ".env.defaults", "defaults.env", ".env.defaults2", "a.envx",
-    "x.env.local",  "x.env.bak",       "x.env.old",     "x.env.orig",    ".x.env.swp",    "x.env~",       "#x.env#",        "#.env#",
-    "#.env.local#", "example.env.bak", ".env.example~", "#example.env#", "x.env.hdr",     "#x.env",       "x.env.bak.png",  "#env#",
-    "x.bak",
-};
-
-test "left out: git leaves out exactly what a build does, also where an older zigame told it of a .env" {
-    const older_lines = ".env\n.env.*\n!.env.example\n!.env.sample\n!.env.template\n!.env.dist\n!.env.defaults\n";
-    for ([_][]const u8{ "", older_lines }) |lines| {
-        var game = try Game.init();
-        defer game.deinit();
-        const arena = game.arena.allocator();
-        try game.write(".git/info/exclude", lines);
-        for (env_names) |name| try game.write(try std.mem.concat(arena, u8, &.{ "sub/", name }), "API_KEY=\n");
-        try left_out.ensure(arena, testing.io, game.root);
-        const new = (try game.ask(&.{ "ls-files", "--others", "--exclude-standard" })).?;
-        const ask = [_][]const u8{ "ls-files", "--others", "--" };
-        const named = (try game.ask(try std.mem.concat(arena, []const u8, &.{ &ask, private_files.env_pathspecs }))).?;
-        for (env_names) |name| {
-            errdefer std.debug.print("{s}\n", .{name});
-            const path = try std.mem.concat(arena, u8, &.{ "sub/", name });
-            try testing.expectEqual(!private_files.isEnv(name), left_out.hasLine(new, path));
-            try testing.expectEqual(private_files.isEnv(name), left_out.hasLine(named, path));
-        }
     }
 }
 

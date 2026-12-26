@@ -19,7 +19,6 @@ const words = @import("../harness/memory_report_words.zig");
 const carried_files = @import("carried_files.zig");
 const mentions = @import("mentions.zig");
 const manifest = @import("manifest.zig");
-const packed_files = @import("packed_files.zig");
 const Project = @import("project.zig").Project;
 
 const Allocator = std.mem.Allocator;
@@ -154,18 +153,9 @@ fn keptFor(arena: Allocator, file: File, comptime why: []const u8, args: anytype
 
 /// What the project's own files take, or null when it sets no download budget.
 pub fn read(arena: Allocator, project: *const Project) error{OutOfMemory}!?Reading {
-    return readWithin(arena, project, null);
-}
-
-/// The same with a limit for the looks into archives.
-fn readWithin(arena: Allocator, project: *const Project, patience: ?*packed_files.Patience) error{OutOfMemory}!?Reading {
     const settings = project.manifest().perf orelse return null;
     const budget_mb = settings.download_budget_mb orelse return null;
-    var rule: carried_files.Rule = .of(project);
-    rule.patience = patience;
-    // `private_files.checkProject` names it, and a build takes the time.
-    rule.unlooked_stays = true;
-    const files = try carried_files.list(arena, blocking_io.io(), project.root, rule);
+    const files = try carried_files.list(arena, blocking_io.io(), project.root);
     var bytes: u64 = 0;
     for (files) |file| bytes += file.bytes;
     return .{ .files = files, .bytes = bytes, .budget_mb = budget_mb };
@@ -176,7 +166,7 @@ pub fn checkProject(allocator: Allocator, project: *const Project, collector: an
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const reading = (try readWithin(arena, project, collector.archivePatience())) orelse return;
+    const reading = (try read(arena, project)) orelse return;
     if (!reading.over()) return;
     try collector.add(.warn, manifest.file_name, null, "{s} {s}", .{ try reading.says(arena), try reading.next(arena, project) });
 }

@@ -391,7 +391,7 @@ test "an Undo that Git cannot do leaves the project as it was, the person's stag
     _ = try fixture.git(&.{ "git", "reset", "-q" });
     // A file of theirs is where the removed one was.
     try fixture.write("ui/shop.json", "theirs");
-    try std.testing.expectError(error.FileInTheWay, fixture.session.undoLastCheckpoint(fixture.arena.allocator()));
+    try std.testing.expectError(error.GitFailed, fixture.session.undoLastCheckpoint(fixture.arena.allocator()));
     try expectEqualStrings("theirs", try fixture.read("ui/shop.json"));
     try expectEqualStrings("staged", try fixture.read("mine.txt"));
     // Out of the way, and it goes.

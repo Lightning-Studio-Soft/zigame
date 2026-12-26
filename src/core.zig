@@ -535,7 +535,6 @@ test {
     _ = @import("project/texture_check.zig");
     _ = @import("image/picture_head.zig");
     _ = @import("project/carried_files.zig");
-    _ = @import("project/packed_files.zig");
     _ = @import("project/private_files.zig");
     _ = @import("project/history_keys_check.zig");
     _ = @import("project/download_check.zig");
@@ -593,7 +592,6 @@ test {
     _ = @import("util/staged_file.zig");
     // A lock that two zigames make at the same moment is there for both.
     _ = @import("util/shared_file.zig");
-    _ = @import("util/patient_lock.zig");
     // A test that makes allocations fail counts the same ones on every run.
     _ = @import("util/steady_memory_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.
@@ -724,8 +722,6 @@ test {
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
     _ = @import("history/left_out.zig");
-    _ = @import("history/written_over.zig");
-    _ = @import("history/cut_off.zig");
     _ = @import("history/beginning.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
