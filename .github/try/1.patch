@@ -1,0 +1,87 @@
+--- a/src/gpu/light_even_tests.zig
++++ b/src/gpu/light_even_tests.zig
+@@ -21,6 +21,7 @@
+ const DugCave = @import("light_follow_tests.zig").Cave;
+ const Visit = @import("light_gate_tests.zig").Visit;
+ const lab = support.lab;
++const probe_tests = @import("light_probes_tests.zig");
+ 
+ const testing = std.testing;
+ const allocator = testing.allocator;
+@@ -785,8 +786,9 @@
+ const Passed = struct { walks: f32 = 0, over: f32 = 0, stands: f32 = 0, most: f32 = 0 };
+ 
+ fn passBy(quality: Quality) !Passed {
+-    const right = try Passing.trueLight(quality);
++    const right = try allocator.alloc(Passing.Light, Passing.stops / Passing.stride + 1);
+     defer allocator.free(right);
++    @memset(right, @splat(0));
+     var passing = try Passing.open(quality);
+     const room = &passing.room;
+     defer room.close();
+@@ -820,6 +822,28 @@
+             const goes = stood * @abs(std.math.pow(f32, @max(true_new, 1.0e-6) / @max(true_old, 1.0e-6), 1.0 / (2.2 * Passing.stride)) - 1);
+             if (change - goes > worst[0]) worst = .{ change - goes, change, goes };
+         }
++        {
++            var most: f32 = -1;
++            var where: usize = 0;
++            for (now.light, last.light, now.whose, last.whose, 0..) |light, old, whose, was, place| {
++                if (whose < 0 or whose != was) continue;
++                const step = @abs(Evenness.step(light, bright) - Evenness.step(old, bright));
++                if (step > most) {
++                    most = step;
++                    where = place;
++                }
++            }
++            const probes = &(room.renderer().bounced.measured orelse room.renderer().bounced.live.?).probes;
++            const places = try probe_tests.placesOf(probes);
++            defer allocator.free(places);
++            if (at >= 236 and at <= 330 or most > 5) {
++                lab.say("slot {d}: {d:.2} at square {d},{d} of {d:.0}: {any} then {any}\n", .{ at, most, where % across, where / across, now.whose[where], last.light[where], now.light[where] });
++                for ([_]i32{ 4, 5 }) |z| for ([_]i32{ 0, 1 }) |y| for ([_]i32{ 3, 4 }) |x| {
++                    const is = places[probe_tests.placeOf(probes, .{ x, y, z })];
++                    lab.say("  {d} {d} {d}: off {d:.3} {d:.3} {d:.3} shown {d:.3} {d:.3} {d:.3} sights {d:.0} says {d:.3} light {d:.5} age {d:.1} began {d:.0} leaves {d:.0} elsewhere {d:.0}\n", .{ x, y, z, is.offset[0], is.offset[1], is.offset[2], is.shown[0], is.shown[1], is.shown[2], is.sights, is.says, is.color[1], is.age, is.began, is.leaves, is.elsewhere });
++                };
++            }
++        }
+         last = now;
+         std.mem.sort(f32, changes[0..count], {}, std.sort.asc(f32));
+         const change = changes[count - 1];
+@@ -841,8 +865,7 @@
+     // Right in front of it they take a third of its light, in a fraction of a second. Once
+     // they stand it only settles.
+     var even = true;
+-    for ([_]Quality{ .medium, .low, .high }) |quality| {
+-        if (quality == .high and !lab.wants("even")) continue;
++    for ([_]Quality{.low}) |quality| {
+         const passed = try passBy(quality);
+         even = passed.over < 6 and passed.stands < 6 and passed.most < 3 and even;
+     }
+--- a/src/gpu/light_probes_tests.zig
++++ b/src/gpu/light_probes_tests.zig
+@@ -1562,7 +1562,7 @@
+ }
+ 
+ /// All a probe is known by (`ProbePlace` in light_probe_update.wgsl).
+-const Place = extern struct {
++pub const Place = extern struct {
+     offset: [3]f32,
+     sights: f32,
+     color: [3]f32,
+@@ -1586,13 +1586,13 @@
+ };
+ 
+ /// Every probe of the finest level, as it is kept. Freed by the caller.
+-fn placesOf(probes: *const LightProbes) ![]Place {
++pub fn placesOf(probes: *const LightProbes) ![]Place {
+     const size = probes.shape.size;
+     return support.readBuffer(allocator, Place, try headless.sharedDevice(), probes.places, size[0] * size[1] * size[2]);
+ }
+ 
+ /// The place of probe `number` of the finest level among them.
+-fn placeOf(probes: *const LightProbes, number: [3]i32) usize {
++pub fn placeOf(probes: *const LightProbes, number: [3]i32) usize {
+     const size = probes.shape.size;
+     var slot: [3]usize = undefined;
+     for (&slot, number, size) |*at, one, side| at.* = @intCast(@mod(one, @as(i32, @intCast(side))));

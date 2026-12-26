@@ -167,6 +167,10 @@ pub const all = [_]Asked{
     ask("only some of my lamps have a shadow", "shadows"),
     ask("my objects look like they float", "shadows"),
     ask("every torch should cast shadows", "shadows"),
+    ask("ray tracing", "bounced_light"),
+    ask("does it have global illumination", "bounced_light"),
+    ask("why is my room so bright without a lamp in it", "bounced_light"),
+    ask("is there something like lumen", "bounced_light"),
     ask("glow effect", "effects"),
     ask("colour grading", "effects"),
     ask("jagged edges", "effects"),
@@ -693,7 +697,6 @@ pub const all = [_]Asked{
     // What zigame has only in part, or not at all, and the row that says so.
     ask("voice chat between players", "online"),
     ask("can players talk to each other", "online"),
-    ask("ray tracing", "light"),
     ask("in app purchases", "stores"),
     ask("vibration", "controls"),
     ask("make the controller shake", "controls"),

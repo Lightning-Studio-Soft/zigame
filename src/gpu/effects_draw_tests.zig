@@ -123,7 +123,7 @@ const DarkScene = struct {
     fn light(self: *const DarkScene) effects_draw.SceneLight {
         const size = self.all.size;
         const handle = self.all.handle;
-        return .{ .scene = handle, .scene_size = size, .lights = handle, .lights_size = size, .indices = handle, .indices_size = size, .offsets = handle, .offsets_size = size, .shadow = handle, .shadow_size = size, .environment = handle, .environment_size = size, .sun_map = self.view, .lamp_maps = self.cubes, .spot_maps = self.view, .atlas = handle, .atlas_size = size, .air = self.air_view, .compare = self.compare, .compare_round = self.compare, .smooth = self.smooth };
+        return .{ .scene = handle, .scene_size = size, .lights = handle, .lights_size = size, .indices = handle, .indices_size = size, .offsets = handle, .offsets_size = size, .shadow = handle, .shadow_size = size, .environment = handle, .environment_size = size, .sun_map = self.view, .lamp_maps = self.cubes, .spot_maps = self.view, .atlas = handle, .atlas_size = size, .air = self.air_view, .table = self.air_view, .compare = self.compare, .compare_round = self.compare, .smooth = self.smooth };
     }
 };
 
