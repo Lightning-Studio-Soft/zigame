@@ -33,7 +33,7 @@ pub const surface_src = @embedFile("../shaders/surface_layout.wgsl") ++ @embedFi
 /// `source` with a slot more at the end of `VertexOut`, which `io` ends with.
 fn handingOnRest(comptime source: []const u8, comptime io: []const u8) []const u8 {
     const close = "};\n";
-    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + io.len - close.len;
+    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + @embedFile("../shaders/light_probes.wgsl").len + io.len - close.len;
     if (!std.mem.eql(u8, source[at..][0..close.len], close) or !std.mem.eql(u8, io[io.len - close.len ..], close)) @compileError("VertexOut is not the last thing of its file");
     return source[0..at] ++ "    @location(12) at_rest: vec3<f32>,\n" ++ source[at..];
 }
@@ -209,11 +209,6 @@ pub const SurfacePipelines = struct {
         fn eql(a: Key, b: Key) bool {
             return a.variant == b.variant and a.parts.eql(b.parts);
         }
-
-        /// The one that can stand in for it.
-        fn underOtherSun(self: Key) Key {
-            return .{ .variant = self.variant.underOtherSun(), .parts = self.parts };
-        }
     };
 
     const Made = struct {
@@ -297,23 +292,6 @@ pub const SurfacePipelines = struct {
         self.built = kept;
     }
 
-    /// Those for the other kind of sun go that no longer stand in for any.
-    fn giveBackSpare(self: *SurfacePipelines, soft_sun: bool) void {
-        var kept: u32 = 0;
-        for (0..self.built) |index| {
-            const key = self.keys[index];
-            const slot = &self.pipelines[index];
-            if (key.variant.soft_sun != soft_sun and slot.order == null and self.standsIn(key) != null) {
-                slot.release();
-                continue;
-            }
-            self.keys[kept] = key;
-            self.pipelines[kept] = slot.*;
-            kept += 1;
-        }
-        self.built = kept;
-    }
-
     /// Every pipeline and bind group `draws` need, before a pass records them.
     pub fn prepare(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hdr: bool) void {
         const builder = &owner.builder;
@@ -367,9 +345,8 @@ pub const SurfacePipelines = struct {
     /// with no part, one past `max_pipelines`, and one whose own is being made.
     pub fn pipelineFor(self: *const SurfacePipelines, owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
         if (draw.surface.eql(.empty)) return null;
-        const key = keyOf(owner, draw, hdr);
-        if (self.find(key)) |place| if (self.pipelines[place].pipeline) |there| return there;
-        return self.standsIn(key);
+        const place = self.find(keyOf(owner, draw, hdr)) orelse return null;
+        return if (self.pipelines[place].pipeline) |there| there else null;
     }
 
     /// Go on when the pipeline of `draw` is there, where nothing is that could
@@ -384,8 +361,7 @@ pub const SurfacePipelines = struct {
 
     /// Whether `draw` has one, though it may be in the making.
     pub fn knows(self: *const SurfacePipelines, owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) bool {
-        const key = keyOf(owner, draw, hdr);
-        return !draw.surface.eql(.empty) and (self.find(key) orelse self.find(key.underOtherSun())) != null;
+        return !draw.surface.eql(.empty) and self.find(keyOf(owner, draw, hdr)) != null;
     }
 
     /// Group 3 of `draw`; `prepare` made it.
@@ -416,16 +392,8 @@ pub const SurfacePipelines = struct {
         return null;
     }
 
-    /// The pipeline for the other kind of sun, if that is there.
-    fn standsIn(self: *const SurfacePipelines, key: Key) ?wgpu.WGPURenderPipeline {
-        const place = self.find(key.underOtherSun()) orelse return null;
-        return if (self.pipelines[place].pipeline) |there| there else null;
-    }
-
     fn ensurePipeline(self: *SurfacePipelines, owner: *ForwardPipeline, key: Key) void {
-        if (owner.makesDo() and self.find(key) == null and self.standsIn(key) != null) return;
         const place = self.find(key) orelse place: {
-            if (self.built == self.most) self.giveBackSpare(owner.soft_sun);
             if (self.built == self.most) {
                 // Two of them for each kind.
                 if (!self.warned) log.warn("more than {d} kinds of surface with depth, detail or wear: the rest are drawn without", .{self.most / 2});

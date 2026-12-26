@@ -1,8 +1,20 @@
-//! No shader of the engine writes one lane of a local vector by a running
-//! index (`lit[i] = …`). NVIDIA's Vulkan driver lost such a write inside a
-//! loop: no sun cast a shadow on an RTX 4080 SUPER, while the same shader was
-//! right on AMD and Apple (2026-12-13; docs/RENDERING.md → "What a lit pixel
-//! costs"). Only that card can fail the pictures, so this fails everywhere.
+//! Lines of the engine's shaders that one kind of machine gets wrong, so that
+//! they fail on every other one too.
+//!
+//! No shader writes one lane of a local or private vector by a running index
+//! (`lit[i] = …`). NVIDIA's Vulkan driver lost such a write inside a loop: no
+//! sun cast a shadow on an RTX 4080 SUPER, while the same shader was right on
+//! AMD and Apple (2026-12-13; docs/RENDERING.md → "What a lit pixel costs").
+//!
+//! And none adds up a whole `vec3<i32>` that lies in a structure
+//! (`pair.number + step`). It lies packed there, wgpu writes the sum as one of
+//! `as_type<uint3>`, and Metal's compiler refuses that: the light probes had no
+//! shader on any Mac (docs/RENDERING.md, by "Metal has no sum").
+//!
+//! And none writes into an array of a local structure by a running index
+//! (`out.all[out.count] = other`). Direct3D's older compiler has no such write: it
+//! unrolls the loop around it, and where it can't it refuses the shader ("array
+//! reference cannot be used as an l-value").
 const std = @import("std");
 const folder_walk = @import("../util/folder_walk.zig");
 
@@ -12,13 +24,15 @@ const shader_dir = "src/shaders";
 /// The first line of `source` that writes so, counted from 1, or null.
 fn runningWrite(source: []const u8) ?usize {
     var names: [64][]const u8 = undefined;
-    var count: usize = 0;
+    // The file's own come first: they outlive a function.
+    const of_file = privateVectors(source, &names);
+    var count: usize = of_file;
     var lines = std.mem.splitScalar(u8, source, '\n');
     var number: usize = 0;
     while (lines.next()) |raw| {
         number += 1;
         // A function ends at the margin, and its names with it.
-        if (std.mem.startsWith(u8, raw, "}")) count = 0;
+        if (std.mem.startsWith(u8, raw, "}")) count = of_file;
         const line = std.mem.trim(u8, raw, " \t\r");
         if (std.mem.startsWith(u8, line, "//")) continue;
         if (localVector(line)) |name| {
@@ -31,6 +45,52 @@ fn runningWrite(source: []const u8) ?usize {
         for (names[0..count]) |name| if (writesByIndex(line, name)) return number;
     }
     return null;
+}
+
+/// The first line of `source` that writes by a running index into an array that a
+/// local structure has (`out.all[count] = one;`), counted from 1, or null.
+fn runningField(source: []const u8) ?usize {
+    var names: [64][]const u8 = undefined;
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    var number: usize = 0;
+    while (lines.next()) |raw| {
+        number += 1;
+        if (std.mem.startsWith(u8, raw, "}")) count = 0;
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (std.mem.startsWith(u8, line, "var ")) {
+            const rest = line["var ".len..];
+            const end = std.mem.indexOfAny(u8, rest, ":= ") orelse continue;
+            if (count == names.len) continue;
+            names[count] = rest[0..end];
+            count += 1;
+            continue;
+        }
+        for (names[0..count]) |name| {
+            if (!std.mem.startsWith(u8, line, name) or line.len == name.len or line[name.len] != '.') continue;
+            var end = name.len;
+            while (end < line.len and (isOfAName(line[end]) or line[end] == '.')) end += 1;
+            if (writesByIndex(line, line[0..end])) return number;
+        }
+    }
+    return null;
+}
+
+/// Puts the names of the vectors that `source` declares outside its functions
+/// (`var<private> sides: vec4<f32>;`) into `names`, and says how many they are.
+fn privateVectors(source: []const u8, names: *[64][]const u8) usize {
+    const starts = "var<private> ";
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| {
+        if (count == names.len or !std.mem.startsWith(u8, line, starts)) continue;
+        const rest = line[starts.len..];
+        const end = std.mem.indexOfAny(u8, rest, ":= ") orelse continue;
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, rest[end..], ":= "), "vec")) continue;
+        names[count] = rest[0..end];
+        count += 1;
+    }
+    return count;
 }
 
 /// The name a `var` line gives a vector, or null.
@@ -60,7 +120,55 @@ fn writesByIndex(line: []const u8, name: []const u8) bool {
     return false;
 }
 
-test "no shader writes a lane of a local vector by a running index" {
+/// The first line of `source` that adds, takes away or multiplies a whole
+/// `vec3<i32>` of a structure it declares, counted from 1, or null.
+fn packedSum(source: []const u8) ?usize {
+    var fields: [16][]const u8 = undefined;
+    var count: usize = 0;
+    var inside = false;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.startsWith(u8, raw, "struct ")) inside = true;
+        if (std.mem.startsWith(u8, raw, "}")) inside = false;
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (!inside or count == fields.len or std.mem.startsWith(u8, line, "//")) continue;
+        fields[count] = line[0 .. std.mem.indexOf(u8, line, ": vec3<i32>") orelse continue];
+        count += 1;
+    }
+    lines.reset();
+    var number: usize = 0;
+    while (lines.next()) |raw| {
+        number += 1;
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (std.mem.startsWith(u8, line, "//")) continue;
+        for (fields[0..count]) |field| if (reckonsWith(line, field)) return number;
+    }
+    return null;
+}
+
+/// Whether `line` reckons with the whole of `<something>.field`, not with a lane of it.
+fn reckonsWith(line: []const u8, field: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, line, from, field)) |at| {
+        from = at + field.len;
+        if (at == 0 or line[at - 1] != '.') continue;
+        if (from < line.len and (isOfAName(line[from]) or line[from] == '.' or line[from] == '[')) continue;
+        const after = std.mem.trimStart(u8, line[from..], " ");
+        if (after.len > 0 and std.mem.indexOfScalar(u8, "+-*", after[0]) != null) return true;
+        // Back over what it is a field of, as in `frame.pairs[index].number`.
+        var start = at;
+        while (start > 0 and (isOfAName(line[start - 1]) or std.mem.indexOfScalar(u8, ".[]", line[start - 1]) != null)) start -= 1;
+        const before = std.mem.trimEnd(u8, line[0..start], " ");
+        if (before.len > 0 and std.mem.indexOfScalar(u8, "+-*", before[before.len - 1]) != null) return true;
+    }
+    return false;
+}
+
+fn isOfAName(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_';
+}
+
+test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>" {
     const io = std.testing.io;
     var dir = try std.Io.Dir.cwd().openDir(io, shader_dir, .{ .iterate = true });
     defer dir.close(io);
@@ -76,6 +184,14 @@ test "no shader writes a lane of a local vector by a running index" {
         if (runningWrite(source)) |line| {
             wrong += 1;
             std.debug.print("{s}/{s}:{d}: writes a vector's lane by a running index; use a plain `if` (this file says why)\n", .{ shader_dir, entry.path, line });
+        }
+        if (runningField(source)) |line| {
+            wrong += 1;
+            std.debug.print("{s}/{s}:{d}: writes into a local structure's array by a running index; use a plain `if` (this file says why)\n", .{ shader_dir, entry.path, line });
+        }
+        if (packedSum(source)) |line| {
+            wrong += 1;
+            std.debug.print("{s}/{s}:{d}: reckons with a structure's whole vec3<i32>; take it lane by lane (this file says why)\n", .{ shader_dir, entry.path, line });
         }
     }
     try std.testing.expect(read > 20);
@@ -93,6 +209,9 @@ test "the scan knows the line that lost the shadows, and what is fine" {
     ;
     try std.testing.expectEqual(@as(?usize, 4), runningWrite(lost));
     try std.testing.expectEqual(@as(?usize, 3), runningWrite("fn f() {\n    var sum: vec3<f32>;\n    sum[axis] += 1.0;\n}"));
+    // One that belongs to the file, in its second function.
+    try std.testing.expectEqual(@as(?usize, 5), runningWrite("var<private> sides: vec4<f32>;\nfn f() {\n}\nfn g() {\n    sides[side] += 1.0;\n}"));
+    try std.testing.expectEqual(@as(?usize, null), runningWrite("var<private> sides: array<f32, 4>;\nfn f() {\n    sides[side] += 1.0;\n}"));
     const fine =
         \\fn f() {
         \\    var lit = vec2<f32>(1.0, 1.0);
@@ -107,4 +226,62 @@ test "the scan knows the line that lost the shadows, and what is fine" {
         \\}
     ;
     try std.testing.expectEqual(@as(?usize, null), runningWrite(fine));
+}
+
+test "the scan knows the line Direct3D refused, and what is fine" {
+    const refused =
+        \\fn picks() -> Picks {
+        \\    var out: Picks;
+        \\    for (var number = 0; number < 4; number++) {
+        \\        out.all[out.count] = other;
+        \\        out.count++;
+        \\    }
+        \\    return out;
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, 4), runningField(refused));
+    const fine =
+        \\fn picks() -> Picks {
+        \\    var out: Picks;
+        \\    out.all[1] = out.all[held];
+        \\    // out.all[held] = other;
+        \\    return out;
+        \\}
+        \\fn later() {
+        \\    out.all[held] = other;
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, null), runningField(fine));
+}
+
+test "the scan knows the line Metal refused, and what is fine" {
+    const refused =
+        \\struct Pair {
+        \\    // The first one's place.
+        \\    number: vec3<i32>,
+        \\    level: u32,
+        \\};
+        \\fn place(pair: Pair, second: u32) -> vec3<f32> {
+        \\    return vec3<f32>(pair.number + vec3<i32>(i32(second), 0, 0));
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, 7), packedSum(refused));
+    const declared = "struct Pair {\n    number: vec3<i32>,\n}\n";
+    try std.testing.expectEqual(@as(?usize, 4), packedSum(declared ++ "let far = step * pairs[index].number;"));
+    try std.testing.expectEqual(@as(?usize, 4), packedSum(declared ++ "let back = -pair.number;"));
+    const fine =
+        \\struct Pair {
+        \\    number: vec3<i32>,
+        \\    numbered: vec3<u32>,
+        \\}
+        \\fn place(pair: Pair, number: vec3<i32>) -> vec3<f32> {
+        \\    let next = pair.number.x + 1;
+        \\    let last = 1 - pair.number[2];
+        \\    let whole = number + vec3<i32>(1);
+        \\    let other = pair.numbered + vec3<u32>(1u);
+        \\    // pair.number + number
+        \\    return vec3<f32>(f32(next + last), vec2<f32>(pair.number.yz));
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, null), packedSum(fine));
 }

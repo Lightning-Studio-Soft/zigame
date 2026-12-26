@@ -190,6 +190,8 @@ test "surface: a flag is a dash and a name, never the arrow of a usage line" {
         errdefer std.debug.print("not a flag: `{s}`\n", .{line});
         const word = std.mem.trimStart(u8, flag, "-");
         try testing.expect(word.len != 0 and std.ascii.isAlphabetic(word[0]));
+        // Nor a part of what it takes: `--local|--keep-world` is as much as there is.
+        for (word) |letter| try testing.expect(std.ascii.isAlphanumeric(letter) or letter == '-' or letter == '|');
     }
     try testing.expect(flags > 300);
 }

@@ -67,19 +67,19 @@ pub const Plan = struct {
     }
 
     /// Which of those that are not there is made next, or null: all are.
-    pub fn next(self: *const Plan, lit: *const forward.LitPipelines, weathered: forward.Weathering, soft_sun: bool, hdr: bool) ?LitVariant {
+    pub fn next(self: *const Plan, lit: *const forward.LitPipelines, weathered: forward.Weathering, probes: bool, hdr: bool) ?LitVariant {
         var search = Search{ .plan = self, .lit = lit, .hdr = hdr };
         var expected = self.expected.iterator(.{});
         while (expected.next()) |place| {
             const variant = variantAt(place);
-            if (variant.suits(weathered) and variant.soft_sun == soft_sun) search.weigh(variant, 0);
+            if (variant.suits(weathered, probes)) search.weigh(variant, 0);
         }
-        // A screen has no weather and a hard sun, whatever the scene behind it has.
+        // A screen has no weather and no light probes, whatever the scene behind it has.
         var models = self.models.iterator(.{});
         while (models.next()) |place| search.weigh(variantAt(place), 0);
         if (!self.all or search.best != null) return search.best;
         var buffer: [forward.most_warmed]LitVariant = undefined;
-        for (forward.warmedVariants(weathered, soft_sun, &buffer)) |variant| {
+        for (forward.warmedVariants(weathered, probes, &buffer)) |variant| {
             const named = if (self.look) |look| look.names(variant) else true;
             search.weigh(variant, if (named) 1 else 2);
         }
@@ -150,7 +150,8 @@ pub fn placeOf(variant: LitVariant) @typeInfo(LitVariant).@"struct".backing_inte
     return @bitCast(variant);
 }
 
-fn variantAt(place: usize) LitVariant {
+/// `placeOf` the other way round.
+pub fn variantAt(place: usize) LitVariant {
     return @bitCast(@as(@typeInfo(LitVariant).@"struct".backing_integer.?, @intCast(place)));
 }
 
@@ -183,9 +184,7 @@ pub fn ensureFor(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hd
             if (custom.kinds[@intFromBool(hdr)] != null) continue;
         } else if (owner.ownPipelineFor(draw, hdr) != null) continue;
         const variant = owner.litVariant(draw, hdr);
-        if (owner.standsIn(variant)) {
-            expect(owner, variant);
-        } else if (owner.lit.get(variant) == null) {
+        if (owner.lit.get(variant) == null) {
             // Its own is being made and nothing is there that could stand in:
             // one wait, not two.
             if (draw.custom == null and surface_pipeline.SurfacePipelines.require(owner, draw, hdr)) continue;
@@ -295,7 +294,7 @@ fn takeOver(owner: *ForwardPipeline) void {
 /// A frame begins: it has what was made behind the frames before.
 pub fn begin(owner: *ForwardPipeline) void {
     if (comptime !possible) return;
-    takeOver(owner);
+    if (owner.sparing) takeOver(owner);
 }
 
 /// How many of `crew` workers make what no frame has asked for: never all of
@@ -309,13 +308,11 @@ pub fn mostAhead(crew: usize) usize {
 pub const least_crew = 2;
 
 /// A frame is drawn, and all that it needed is made. In a window that is `live`
-/// the workers are given what is made behind the frames: all that is not there where
-/// the driver compiles slowly, and elsewhere what another pipeline stands in for
-/// (`ForwardPipeline.standsIn`). Not before: a frame that
+/// the workers are given what is made behind the frames. Not before: a frame that
 /// has something to make has the processors to itself but for what is in hand.
 pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     if (comptime !possible) return;
-    if (!owner.sparing and owner.ahead.expected.count() == 0) return;
+    if (!owner.sparing) return;
     const builder = &owner.builder;
     if (!live or !builder.beside or builder.busy()) return;
     const plan = &owner.ahead;
@@ -327,7 +324,7 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
         if (builder.lend(&look.job)) plan.look = look else look.destroy();
     } else |_| {};
     while (builder.inHand() < most) {
-        const variant = plan.next(&owner.lit, owner.weathered, owner.soft_sun, owner.picture_hdr) orelse return;
+        const variant = plan.next(&owner.lit, owner.weathered, owner.probes, owner.picture_hdr) orelse return;
         if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules[@intFromBool(variant.skinned)] orelse null, .variant = variant })) return;
         plan.making.set(placeOf(variant));
     }
@@ -343,7 +340,7 @@ pub fn catchUp(owner: *ForwardPipeline) void {
     defer owner.builder.waited_for = waited_for;
     var expected = owner.ahead.expected;
     var places = owner.ahead.expected.iterator(.{});
-    while (places.next()) |place| if (!variantAt(place).suits(owner.weathered) or variantAt(place).soft_sun != owner.soft_sun) expected.unset(place);
+    while (places.next()) |place| if (!variantAt(place).suits(owner.weathered, owner.probes)) expected.unset(place);
     make(owner, &expected);
 }
 

@@ -145,11 +145,6 @@ pub const LayeredPipelines = struct {
         fn eql(a: Key, b: Key) bool {
             return a.variant == b.variant and a.layers.eql(b.layers);
         }
-
-        /// The one that can stand in for it.
-        fn underOtherSun(self: Key) Key {
-            return .{ .variant = self.variant.underOtherSun(), .layers = self.layers };
-        }
     };
 
     const Made = struct {
@@ -226,8 +221,7 @@ pub const LayeredPipelines = struct {
     /// surface, for a draw with none and one past `max_pipelines`.
     pub fn pipelineFor(self: *const LayeredPipelines, owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
         if (draw.layers.eql(.empty)) return null;
-        const key = keyOf(owner, draw, hdr);
-        return self.find(key) orelse self.find(key.underOtherSun());
+        return self.find(keyOf(owner, draw, hdr));
     }
 
     /// Group 3 of `draw`; `prepare` made it.
@@ -291,16 +285,14 @@ pub const LayeredPipelines = struct {
     /// would fill it. Not before: a picture of something dry between two frames of a
     /// window, as an asset's in the editor, is two changes, and the window draws on.
     pub fn forgetWeather(self: *LayeredPipelines, now: forward.Weathering) void {
-        if (self.built > self.roomy) self.giveBack(now, null);
+        if (self.built > self.roomy) self.giveBack(now);
     }
 
-    /// With a `soft_sun`, also those for the other kind of sun that no longer stand in for any.
-    fn giveBack(self: *LayeredPipelines, now: forward.Weathering, soft_sun: ?bool) void {
+    fn giveBack(self: *LayeredPipelines, now: forward.Weathering) void {
         var kept: u32 = 0;
         for (0..self.built) |index| {
             const key = self.keys[index];
-            const spare = if (soft_sun) |own| key.variant.soft_sun != own and self.find(key.underOtherSun()) != null else false;
-            if (spare or (!key.variant.translucent and key.variant.weather != now)) {
+            if (!key.variant.translucent and key.variant.weather != now) {
                 pipeline_share.releaseRenderPipeline(self.pipelines[index]);
                 continue;
             }
@@ -313,9 +305,8 @@ pub const LayeredPipelines = struct {
 
     fn ensurePipeline(self: *LayeredPipelines, owner: *const ForwardPipeline, key: Key) void {
         if (self.find(key) != null) return;
-        if (owner.makesDo() and self.find(key.underOtherSun()) != null) return;
         // More kinds of surface than half the table has: they come before another weather's.
-        if (self.built == max_pipelines) self.giveBack(owner.weathered, owner.soft_sun);
+        if (self.built == max_pipelines) self.giveBack(owner.weathered);
         if (self.built == max_pipelines) return;
         const made = &self.made.?;
         const skinned = @intFromBool(key.variant.skinned);

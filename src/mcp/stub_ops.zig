@@ -541,7 +541,6 @@ pub const StubOps = struct {
         .compare = compareFn,
         .listAside = listAsideFn,
         .restoreAside = restoreAsideFn,
-        .deleteAside = deleteAsideFn,
     };
 
     // ─── The harness (docs/TESTING.md) ───────────────────────────────────────
@@ -1570,10 +1569,6 @@ pub const StubOps = struct {
         _ = fromCtx(ctx);
         _ = allocator;
         _ = id;
-        return error.NotSupported;
-    }
-
-    fn deleteAsideFn(_: *anyopaque, _: std.mem.Allocator, _: []const u8) api.HistoryError!api.DeletedAside {
         return error.NotSupported;
     }
 

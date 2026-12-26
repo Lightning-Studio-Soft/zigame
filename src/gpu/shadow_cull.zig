@@ -11,7 +11,6 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
 const compute = @import("compute.zig");
-const constants = @import("constants.zig");
 const culling = @import("culling.zig");
 const downfall = @import("downfall.zig");
 const forward = @import("forward_pipeline.zig");
@@ -162,8 +161,6 @@ pub const Work = struct {
     views: u32 = 0,
     /// Every kept row's instance as it is now, on the GPU; there when `views` is.
     rows: ?*const Growing = null,
-    /// What of each layer of the sun's map is drawn, in the texels of the light's plane.
-    sun: [constants.MAX_SUN_CASCADES]shadow_keep.Region = @splat(.none),
 
     pub const Mover = struct {
         draw: DrawCommand,

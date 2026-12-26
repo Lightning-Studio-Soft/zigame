@@ -325,20 +325,6 @@ pub fn runUnheld(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOpt
     return collect(gpa, io, options, .{ .child = try start(io, piped(options)) });
 }
 
-/// `runUnheld` with a time limit, of a program that waits for others it started, as
-/// a git that signs does: nobody waits for those once the time is up. On Windows
-/// they end with it, or they would keep its output open and this run waiting;
-/// elsewhere they are left, for one may be asking for a password in the terminal.
-pub fn runUnheldTimed(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
-    if (comptime !possible or builtin.os.tag != .windows) return runUnheld(gpa, io, options);
-    var with_tree = piped(options);
-    with_tree.pgid = process_tree.spawn_pgid;
-    with_tree.start_suspended = process_tree.start_suspended;
-    var started: Started = .{ .child = try start(io, with_tree), .leads = true };
-    started.tree = process_tree.ProcessTree.adoptWhole(&started.child, std.fs.path.basename(options.argv[0]));
-    return collect(gpa, io, options, started);
-}
-
 /// `runHeld` of what may be a script that starts the program, as a Blender
 /// behind a `.cmd` is: past a limit the program ends with the script. Outside
 /// the editor that is so on Windows only: elsewhere a child in a tree of its

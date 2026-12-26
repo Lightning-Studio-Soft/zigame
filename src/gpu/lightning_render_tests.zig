@@ -100,6 +100,18 @@ test "lightning: a strike lights the clouds and the land, and is gone in a momen
     try expect(stage_fixture.apart(dark, after) < 1.5);
 }
 
+test "lightning: a strike lights the land where light bounces, too" {
+    var night = try Night.init(900);
+    defer night.stage.deinit();
+    night.stage.renderer.bounced.rounds = 4;
+    night.stage.world.getComponentMut(night.stage.sky, components.Environment).?.bounced_light = .low;
+    const dark = try night.at(-1);
+    defer allocator.free(dark);
+    const flash = try night.at(0);
+    defer allocator.free(flash);
+    try expect(brightness(flash, 0, height - 15, width, 15) > brightness(dark, 0, height - 15, width, 15) + 10);
+}
+
 test "lightning: a bolt is a line from the clouds to the ground" {
     var night = try Night.init(260);
     defer night.stage.deinit();

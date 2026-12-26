@@ -6,6 +6,7 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const headless = @import("headless.zig");
+const environment = @import("../components/environment.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const png = @import("../image/png.zig");
@@ -103,6 +104,11 @@ pub const Scene = struct {
         try scene.session.ops().setComponent(.{ .entity = try scene.weather(), .component = "Environment", .fields_json = "{\"sky\":\"atmosphere\",\"atmosphere_model\":\"full\",\"air\":true}" });
         // However long this card takes, the fire's box of air is drawn.
         try scene.session.ops().setPerfSettings("{\"effects_ms\":0}");
+
+        const sky = environment.owner(&scene.session.world) orelse try scene.spawn("Sky", "{\"Environment\":{}}");
+        try scene.session.ops().setComponent(.{ .entity = sky, .component = "Environment", .fields_json = "{\"bounced_light\":\"low\"}" });
+        // Its passes and what they keep are the same, however soon it is done learning.
+        scene.renderer.world.bounced.rounds = 3;
 
         try scene.session.ops().setPlayState(.playing);
         return scene;
