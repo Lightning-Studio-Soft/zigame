@@ -1,0 +1,51 @@
+diff --git a/proofs/tint.mjs b/proofs/tint.mjs
+new file mode 100644
+index 0000000..6f689bf
+--- /dev/null
++++ b/proofs/tint.mjs
+@@ -0,0 +1,45 @@
++// The fog's shaders through the browser's own compiler: Chrome on its software card makes each module and its pipeline.
++import fs from "node:fs";
++import { launchChrome, serveFolder } from "../tools/web/chrome.mjs";
++const read = (...names) => names.map((name) => fs.readFileSync(`src/shaders/${name}.wgsl`, "utf8")).join("");
++const light = read("scene_uniforms", "environment", "tonemap", "air", "air_sheet", "air_sun");
++const cases = [
++  ["air_light", light, "cs_light", true],
++  ["air_sum", light + read("air_sum"), "cs_sum", true],
++  ["air_blocks", read("air_sheet", "air_blocks"), "cs_blocks", true],
++  ["broken on purpose", read("air_sheet", "air_blocks").replace("fn cs_blocks", "fn of cs_blocks"), "cs_blocks", false],
++];
++fs.mkdirSync("proofs/page", { recursive: true });
++fs.writeFileSync("proofs/page/index.html", "<!DOCTYPE html><title>shaders</title>");
++const server = await serveFolder("proofs/page");
++const chrome = await launchChrome({ args: ["--use-webgpu-adapter=swiftshader", "--enable-unsafe-swiftshader", "--no-sandbox"] });
++let bad = 0;
++try {
++  await chrome.navigate(server.url);
++  console.log(chrome.version, await chrome.evaluate(`(async () => {
++    const adapter = await navigator.gpu?.requestAdapter({ forceFallbackAdapter: true }) ?? await navigator.gpu?.requestAdapter();
++    if (!adapter) throw new Error("no adapter");
++    window.device = await adapter.requestDevice();
++    return JSON.stringify([adapter.info.vendor, adapter.info.architecture]);
++  })()`));
++  for (const [name, code, entry, takes] of cases) {
++    const said = JSON.parse(await chrome.evaluate(`(async () => {
++      device.pushErrorScope("validation");
++      const module = device.createShaderModule({ code: ${JSON.stringify(code)} });
++      const words = (await module.getCompilationInfo()).messages.map((one) => one.type + " " + one.lineNum + ": " + one.message);
++      let pipeline = "made";
++      try { await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: ${JSON.stringify(entry)} } }); }
++      catch (error) { pipeline = "refused: " + error.message; }
++      const error = await device.popErrorScope();
++      return JSON.stringify({ words, pipeline, error: error?.message ?? null });
++    })()`));
++    const taken = said.pipeline === "made" && !said.error;
++    if (taken !== takes) bad += 1;
++    console.log(`${name}: ${taken ? "taken" : "refused"}${taken === takes ? "" : "  <-- NOT WHAT IT SHOULD BE"}`, said.words.slice(0, 5), said.error?.slice(0, 300) ?? "");
++  }
++} finally {
++  await chrome.close();
++  await server.close();
++}
++console.log(bad ? "failed" : "passed");
++process.exit(bad ? 1 : 0);

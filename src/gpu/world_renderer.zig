@@ -1689,6 +1689,8 @@ pub const WorldRenderer = struct {
         errdefer self.shadow_maps.forget();
         try self.planShadowMaps(arena, &frame, if (environment) |value| value.shadow_memory else components.environment_mod.default_shadow_memory);
         self.pipeline.planSunBlocks(&frame, if (self.shadow_maps.work) |*work| &work.sun else null);
+        world_air.drewSun(self, &frame);
+        world_air.plannedShadows(self, data.gpu_lights[0..data.light_count]);
         if (self.instances.items.len > self.instance_capacity) {
             var capacity = self.instance_capacity;
             while (capacity < self.instances.items.len) capacity *= 2;

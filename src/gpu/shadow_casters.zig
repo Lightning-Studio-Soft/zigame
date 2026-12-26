@@ -13,6 +13,7 @@
 //! else. Which layer a row is in only ever changes what a frame costs, never
 //! what it shows.
 const std = @import("std");
+const air_moves = @import("air_moves.zig");
 const caster_changes = @import("caster_changes.zig");
 const culling = @import("culling.zig");
 
@@ -56,6 +57,11 @@ pub const Casters = struct {
     still: u32 = 0,
     /// Where the `still` layer changed.
     changes: caster_changes.Log = .{},
+    /// The casters that move, each for as long as it goes on: what a fog that
+    /// remembers asks (`air_moves.zig`).
+    moves: air_moves.Moves = .{},
+    /// The table was made anew: what comes with it was there before.
+    anew: bool = true,
     /// Another number whenever another set of rows is in a layer, or a row of
     /// it has another mesh, or is cut out by other pictures than before
     /// (`kept_draws.Kept.renewPictures`).
@@ -67,17 +73,20 @@ pub const Casters = struct {
         self.touched.deinit(allocator);
         self.restless.deinit(allocator);
         self.changes.deinit(allocator);
+        self.moves.deinit(allocator);
         self.* = undefined;
     }
 
-    /// The table forgot every row.
-    pub fn clear(self: *Casters) void {
+    /// The table forgets every row; `owners` still knows whose each is (`air_moves.Moves.wait`).
+    pub fn clear(self: *Casters, owners: anytype) void {
+        self.moves.wait(owners);
         self.rows.clearRetainingCapacity();
         self.touched.clearRetainingCapacity();
         self.restless.clearRetainingCapacity();
         self.still = 0;
         self.members += 1;
         self.changes.lose();
+        self.anew = true;
     }
 
     pub fn layerOf(self: *const Casters, row: u32) Layer {
@@ -90,6 +99,11 @@ pub const Casters = struct {
             // Without memory to say which: any of them.
             self.changes.lose();
         };
+    }
+
+    /// `row` is given to another caster: what the one before did is none of its doing.
+    pub fn handOver(self: *Casters, allocator: Allocator, row: u32) void {
+        if (self.layerOf(row) != .none) self.moves.gone(allocator, row, self.rows.items(.box)[row]);
     }
 
     fn hear(self: *Casters, allocator: Allocator, row: u32) Allocator.Error!void {
@@ -108,6 +122,7 @@ pub const Casters = struct {
     /// shadow now, or null when it throws none of the table's own.
     pub fn settle(self: *Casters, allocator: Allocator, table: anytype) Allocator.Error!void {
         self.frame +%= 1;
+        self.moves.next();
         const rows = self.rows.slice();
         try self.restless.ensureUnusedCapacity(allocator, self.touched.items.len);
         const before = .{ self.still, self.restless.items.len };
@@ -126,6 +141,9 @@ pub const Casters = struct {
                 rows.items(.model)[row] = thrown.model;
                 other = other or batch_changed;
                 if (moved) rows.items(.moved)[row] = self.frame;
+                if (!known and self.anew) {
+                    self.moves.standsAnew(allocator, row, thrown.box);
+                } else if (moved or batch_changed or thrown.by_material) self.moves.moved(allocator, row, if (known) box else thrown.box, thrown.box);
                 switch (layer.*) {
                     .none => {
                         self.join(allocator, row, thrown.box);
@@ -146,15 +164,20 @@ pub const Casters = struct {
             } else switch (layer.*) {
                 .none => {},
                 .still => {
+                    self.moves.gone(allocator, row, box);
                     self.changes.note(allocator, box);
                     self.still -= 1;
                     layer.* = .none;
                 },
                 // Taken out of the list below.
-                .restless => layer.* = .none,
+                .restless => {
+                    self.moves.gone(allocator, row, box);
+                    layer.* = .none;
+                },
             }
         }
         self.touched.clearRetainingCapacity();
+        self.anew = false;
         const settles = self.frame % settle_every == 0;
         var index: usize = 0;
         while (index < self.restless.items.len) {

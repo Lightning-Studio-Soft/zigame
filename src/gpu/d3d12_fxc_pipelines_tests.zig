@@ -500,6 +500,15 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         checker.close("{s} {s}", .{ what[0], way[0] });
     };
 
+    // Air that light shines through, with blocks of the maps of a sun and a lamp.
+    const lamp = try world.createNamedEntity("Lamp");
+    try world.setComponent(lamp, Transform, Transform.ident.translate(math.vec3(0, 4, 0)));
+    try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .intensity = 5, .cast_shadows = true });
+    world.getComponentMut(sky, components.Environment).?.air = true;
+    checker.open();
+    try renderer.renderWithSettings(&world, camera.camera(), &window, 0.4, .{});
+    checker.close("the lit air", .{});
+
     std.debug.print("FXC: {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(@as(usize, 0), checker.failures);
 }

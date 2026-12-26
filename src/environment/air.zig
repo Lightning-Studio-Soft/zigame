@@ -363,8 +363,9 @@ pub fn jitter(index: u32) [3]f32 {
 pub const picture_samples: u32 = 16;
 
 /// The frames a cell remembers: a few while the camera moves, more the longer
-/// it rests, so that a still picture is still. What changes in the scene does
-/// not wait for it (`steadied` in `shaders/air_sum.wgsl`).
+/// it rests, so that a still picture is still. Behind a door that opens it is a
+/// few, too (`gpu/air_moves.zig`); other light that changes is held to what is
+/// there now (`steadied` in `shaders/air_sum.wgsl`).
 pub const moving_memory: u32 = 10;
 pub const resting_memory: u32 = 48;
 
