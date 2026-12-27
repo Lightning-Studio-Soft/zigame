@@ -193,6 +193,18 @@ test "block_encode: every block decodes to what the encoder said, and how close 
     }
 }
 
+test "block_encode: a block that parts in two is tried both of the ways that lie closest" {
+    // A hard edge between two ramps, where the way that lies closest is not always the one that
+    // shows it best. With the closest one tried twice this comes to 0.725.
+    var sample = Sample{};
+    var total: f64 = 0;
+    const count = 4000;
+    for (0..count) |_| total += block_encode.encodeBc7(&sample.next(.ramp_and_edge)).err;
+    const rms = @sqrt(total / count / 64);
+    errdefer std.debug.print("off by {d:.4} of 255, root mean square\n", .{rms});
+    try std.testing.expect(rms < 0.71);
+}
+
 test "block_encode: every value of a flat block comes back exactly" {
     for (0..256) |value| {
         const level: u8 = @intCast(value);

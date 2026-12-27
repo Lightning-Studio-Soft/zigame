@@ -25,6 +25,15 @@ fn namesOf(arena: std.mem.Allocator, text: []const u8) !Names {
     return names;
 }
 
+/// What every release took although its own `--help` did not name it, so its surface does not
+/// either. A row for one would have a line turned down there that works.
+const never_named = [_][]const u8{"flag aside list --json"};
+
+fn wasNeverNamed(name: []const u8) bool {
+    for (never_named) |each| if (std.mem.eql(u8, each, name)) return true;
+    return false;
+}
+
 /// Whether the table says that release `engine` lacks `command`, or `flag` of it.
 fn isSaid(engine: []const u8, command: []const u8, flag: ?[]const u8) bool {
     for (new_commands.table) |row| {
@@ -58,7 +67,7 @@ test "new_commands: each command and flag that a release lacks has its row, and 
                 // It came with its command.
                 if (!had.contains(try std.fmt.allocPrint(arena, "command {s}", .{command}))) continue;
             } else continue;
-            const lacks = !had.contains(name.*);
+            const lacks = !had.contains(name.*) and !wasNeverNamed(name.*);
             if (isSaid(release.version, command, flag) == lacks) continue;
             wrong += 1;
             std.debug.print("zigame {s} {s} `{s}{s}{s}`\n", .{ release.version, if (lacks) "lacks" else "has", command, if (flag != null) " " else "", flag orelse "" });
@@ -109,10 +118,12 @@ test "new_commands: a typed line lacks what its command or one of its flags lack
     try expectLacked("ui lint --live", "1.0.0", &.{ "ui", "lint", "game", "--live" });
     try expectLacked("screenshot --view", "1.0.0", &.{ "screenshot", "game", "--view", "overdraw" });
     try expectLacked("perf <dir>", "1.0.0", &.{ "perf", "game" });
+    try expectLacked("aside delete", "1.0.0", &.{ "aside", "game", "delete", "ffa9c72", "--json" });
     try expectLacked("perf <dir>", "1.0.0", &.{ "perf", "--memory", "game", "--frames", "600", "--json" });
     // What that version has, and a folder called like a new command.
     try expectLacked(null, "1.0.0", &.{ "screenshot", "game", "--debug", "all" });
     try expectLacked(null, "1.0.0", &.{ "perf", "game", "ls" });
+    try expectLacked(null, "1.0.0", &.{ "aside", "game", "list", "--json" });
     try expectLacked(null, "1.0.0", &.{ "perf", "game", "set", "{\"budget_ms\":33.3}" });
     try expectLacked(null, "1.0.0", &.{ "rumble", "game", "--low", "0.5" });
     try expectLacked(null, "1.0.0", &.{ "scene", "edit", "ls" });

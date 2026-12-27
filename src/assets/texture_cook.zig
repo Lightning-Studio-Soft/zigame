@@ -292,7 +292,8 @@ fn slopes(pixels: *const block_encode.Pixels) error{NotNormals}![16][2]f32 {
 
 // ─── Kept between runs ─────────────────────────────────────────────────────
 
-/// The next number when the same picture gives other blocks.
+/// The next number when what is kept of a picture no longer does. Blocks that only come a little
+/// closer do not ask for it: every picture of every project would be made again.
 const version = "texture 2";
 
 /// For `Prepare.at_once`: every level.

@@ -119,8 +119,11 @@ const Block = struct {
             }
             const off = offLine(whole - second) + offLine(second);
             if (off < errors[0]) {
-                best = .{ @intCast(index), best[0] };
-                errors = .{ off, errors[0] };
+                // One after the other: `best = .{ index, best[0] }` would read what it has just written.
+                best[1] = best[0];
+                errors[1] = errors[0];
+                best[0] = @intCast(index);
+                errors[0] = off;
             } else if (off < errors[1]) {
                 best[1] = @intCast(index);
                 errors[1] = off;
