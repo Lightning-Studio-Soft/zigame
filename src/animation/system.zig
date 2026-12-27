@@ -56,6 +56,8 @@ pub const Hooks = struct {
     on_finished: ?FinishedHook = null,
     /// Told each event of an animation state machine as its time comes.
     on_event: ?states_mod.EventHook = null,
+    /// Whose place something else says: no clip moves those.
+    placed_elsewhere: ?PlacedElsewhere = null,
 };
 
 /// Called when a clip that does not loop reaches its end: the `Animator`'s
@@ -85,6 +87,13 @@ pub const MoveCharacter = struct {
     ctx: *anyopaque,
     /// False when nothing answers to `entity` (no body yet).
     move: *const fn (ctx: *anyopaque, entity: Entity, velocity: [4]f32) bool,
+};
+
+/// "Does something else say where this entity stands?": on a client the snapshots
+/// of a match do (`net/state_sync_client.zig`).
+pub const PlacedElsewhere = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, entity: Entity) bool,
 };
 
 /// `tick`, with the engine's hooks (the session passes its model library).
@@ -448,6 +457,8 @@ fn moveByTravel(
 ) void {
     // What a clip travels under a body that gets up goes nowhere.
     if (body_pose.holdOf(world, entity) != .none) return;
+    // The pose is without the travel all the same (`root_motion.strip`).
+    if (hooks.placed_elsewhere) |placed| if (placed.call(placed.ctx, entity)) return;
     const to_world = math.mul(entry.import_root, world_matrices.worldOf(world, entity));
     const moved = math.mul(math.vec4(travel[0], travel[1], travel[2], 0), to_world);
     const world_delta = math.vec3(moved[0], moved[1], moved[2]);

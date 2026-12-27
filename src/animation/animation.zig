@@ -89,6 +89,7 @@ pub const BonePose = system.BonePose;
 pub const boneWorldTransform = system.boneWorldTransform;
 pub const Raycast = system.Raycast;
 pub const RayHit = system.RayHit;
+pub const PlacedElsewhere = system.PlacedElsewhere;
 
 test {
     std.testing.refAllDecls(@This());

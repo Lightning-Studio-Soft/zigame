@@ -63,6 +63,26 @@ export fn smoke_vendor_length() u32 {
     return vendor_length;
 }
 
+var limits: wgpu.WGPULimits = .{};
+/// Every limit's name, in the order of webgpu.h.
+const limit_names = @typeInfo(wgpu.WGPULimits).@"struct".field_names[1..];
+
+/// `wgpuDeviceGetLimits`: how many limits there are to ask for (`smoke_limit`), 0 when it failed.
+export fn smoke_limits() u32 {
+    // Not zeroes: a field that is not written, or only half of it, has to show.
+    @memset(std.mem.asBytes(&limits), 0xff);
+    limits.nextInChain = null;
+    return if (wgpu.wgpuDeviceGetLimits(device, &limits) == wgpu.WGPUStatus_Success) limit_names.len else 0;
+}
+
+/// The `index`th limit as the last `smoke_limits` read it.
+export fn smoke_limit(index: u32) f64 {
+    inline for (limit_names, 0..) |name, place| {
+        if (place == index) return @floatFromInt(@field(limits, name));
+    }
+    return -1;
+}
+
 fn target(width: u32, height: u32, usage: wgpu.WGPUTextureUsage) wgpu.WGPUTexture {
     return wgpu.wgpuDeviceCreateTexture(device, &wgpu.WGPUTextureDescriptor{
         .label = text("smoke target"),

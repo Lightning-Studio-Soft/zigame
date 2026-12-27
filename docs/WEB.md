@@ -257,10 +257,11 @@ preferred canvas format `bgra8unorm`), 37 checks, and since then the wall and th
 
 - **layout** — the generated files are current; the wasm32 layout tests pass (6/6).
 - **imports** — every implemented function's JS arity equals its wasm import's (all 228
-  through `wgpu_imports_probe.zig`), every i64 result is a BigInt, all 85 functions `src/gpu`,
+  through `wgpu_imports_probe.zig`), every i64 result is a BigInt, all 98 functions `src/gpu`,
   `src/runtime`, `src/platform`, `src/assets` and dvui's wgpu backend call are implemented,
   and a `-1n` size means the whole buffer.
-- **(a) `wgpu_smoke.wasm`** (12 KB) — adapter and device before their calls return; a clear
+- **(a) `wgpu_smoke.wasm`** (13 KB) — adapter and device before their calls return; every limit
+  of the device in its own field; a clear
   reads back `[64,127,191,255]`; an indexed triangle tinted by a uniform `[0,127,0]` at the
   centre, black corners; a 4×4 `WriteTexture` sampled nearest gives exact red/green/blue/white
   quadrants, and `CopyTextureToBuffer` of the 2×2 block where they meet (rows 256 bytes
@@ -308,12 +309,12 @@ taken over the DevTools protocol).
 
 ### Not implemented
 
-111 of the module's 228 functions are stubs that throw *"wgpuX is not implemented by the
+110 of the module's 228 functions are stubs that throw *"wgpuX is not implemented by the
 WebGPU bridge"* — the engine and dvui call none in a browser: labels (`*SetLabel`), debug markers
 and groups, render bundles, query sets and timestamps, occlusion and pipeline-statistics
 queries, indirect dispatch and multi-draw, `ClearTexture`, async pipeline creation,
 `ShaderModuleGetCompilationInfo` (the bridge reads compilation messages itself),
-`InstanceWaitAny`, `QueueSubmitForIndex`, limit/feature/WGSL-feature enumeration,
+`InstanceWaitAny`, `QueueSubmitForIndex`, an adapter's limits, feature and WGSL-feature enumeration,
 `BufferRead/WriteMappedRange`, external textures, immediates (push constants), SPIR-V and
 the native-only extras (Metal handles, graphics-debugger capture, log callbacks,
 `EnumerateAdapters`). `bridge.missing` lists what a module imported that the bridge stubbed.

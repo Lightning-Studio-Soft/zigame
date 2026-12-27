@@ -1095,6 +1095,10 @@ pub const Session = struct {
     /// was made in (`net/state_sync_client.zig`). Set for one tick at a time;
     /// null otherwise.
     after_physics: ?AfterPhysics = null,
+    /// Asked by the animation: what the snapshots of a match put in its place
+    /// does not go on by its clip as well (`net/state_sync_client.zig`). Set for
+    /// one tick at a time; null otherwise.
+    placed_elsewhere: ?animation.PlacedElsewhere = null,
 
     pub const InputSource = enum { local, network };
 

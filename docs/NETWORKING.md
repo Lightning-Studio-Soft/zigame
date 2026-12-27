@@ -1695,7 +1695,9 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
     float-interpolating, and an animation's clock (`Animator.time`, an `AnimationLayers` row's,
     an `AnimationStates` row's time and fade) is drawn between two snapshots only the way it
     runs: backwards for a clip with a `speed` below 0, never for one that started again;
-    `root_motion` of either is suppressed on `.proxy` entities.
+    a clip with `root_motion` moves nothing that the snapshots put in its place (`.proxy`): its
+    travel is in them already, and the picture is without it, as on the host. Where the `Transform`
+    is not sent (a model below its body, `fields` just `Animator`), it stays where it is on a client.
   - A looping clip's clock runs on for ever, past the hour `Animator.time` holds, and below 0
     when it plays backwards: what is sent is the same moment of the clip inside the field's
     range (`Animator.keptTime`).

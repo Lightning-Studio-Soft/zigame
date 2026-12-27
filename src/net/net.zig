@@ -99,6 +99,7 @@ test {
     _ = @import("ragdoll_sync_tests.zig");
     _ = @import("ragdoll_told_of_tests.zig");
     _ = @import("upgrades_tests.zig");
+    _ = @import("walked_by_clip_tests.zig");
     _ = @import("review_net_tests.zig");
     _ = @import("ground_worlds_tests.zig");
 }

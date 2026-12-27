@@ -542,6 +542,19 @@ pub const Client = struct {
         return if (remote.local == local) remote else null;
     }
 
+    /// Whether the snapshots put `entity` where it is: what its clip travels is
+    /// in them already. One whose `Transform` is not sent (a model below its body)
+    /// stays where it is here.
+    fn isPlaced(ctx: *anyopaque, entity: Entity) bool {
+        const self: *const Client = @ptrCast(@alignCast(ctx));
+        if (self.remoteOf(entity)) |remote| return remote.mode == .proxy;
+        // What went on the host and is still in the picture.
+        for (self.roster.replaced.items) |*old| {
+            if (old.remote.local == entity) return old.remote.mode == .proxy;
+        }
+        return false;
+    }
+
     /// The host refused an action: what it had moved the own player by comes
     /// off in a few frames.
     pub fn hurry(self: *Client) void {
@@ -603,6 +616,7 @@ pub const Client = struct {
         session.net_present = self.net.seated();
         // A prop brought to the present gets its velocity once its body exists.
         session.after_physics = .{ .ctx = self, .call = afterPhysicsHook };
+        session.placed_elsewhere = .{ .ctx = self, .call = isPlaced };
         const scripts = session.scripts;
         if (scripts) |runtime| runtime.lag_comp = &self.seen;
         session.actions.side = .{ .client = &self.actions };
@@ -622,6 +636,7 @@ pub const Client = struct {
         session.actions.tick = null;
         if (scripts) |runtime| runtime.lag_comp = null;
         session.after_physics = null;
+        session.placed_elsewhere = null;
         self.writeDown(session);
         try self.actions.endFrame(session, self.tick);
         self.tick += 1;
@@ -1098,14 +1113,6 @@ pub const Client = struct {
         self.breakIfBroken(session, remote, record);
         try show(world, remote, record, view.options, 0);
         self.runStories(world, remote, &view);
-        // Proxy transforms are already driven by snapshots; disable root_motion
-        // so the animation pass does not double-move the proxy.
-        if (world.getComponentMut(remote.local, components.Animator)) |animator| {
-            animator.root_motion = false;
-        }
-        if (world.getComponentMut(remote.local, components.AnimationLayers)) |stack| {
-            for (stack.listMut()) |*layer| layer.root_motion = false;
-        }
         if (remote.dynamic) {
             if (world.getComponentMut(remote.local, components.RigidBody)) |body| sync.proxyBody(body);
         }
