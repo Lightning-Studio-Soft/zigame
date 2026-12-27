@@ -148,6 +148,21 @@ pub fn stateDigest(self: *const Session) u64 {
     return hasher.final();
 }
 
+/// **What one call may have changed, as a number**: the state, and every entity as
+/// a scene file writes it. The state digest alone misses what is saved and not in
+/// it: a draw-only field, a value a script declares with `zigame.fields`, siblings
+/// in another order. Ask it before the call and after; it writes the whole world
+/// out, so never every frame.
+pub fn contentDigest(self: *const Session) u64 {
+    var buffer: [4096]u8 = undefined;
+    var text: std.Io.Writer.Hashing(std.hash.Wyhash) = .initHasher(.init(stateDigest(self)), &buffer);
+    var json: std.json.Stringify = .{ .writer = &text.writer };
+    // A hash takes whatever is written to it.
+    serialization.writeWorld(&json, &self.world, &self.registry) catch unreachable;
+    text.writer.flush() catch unreachable;
+    return text.hasher.final();
+}
+
 /// The first entity with this name, or null. Names are not unique in the
 /// ECS, so this is "the one a person means": the first in id order.
 pub fn findEntityByName(self: *const Session, name: []const u8) ?Entity {

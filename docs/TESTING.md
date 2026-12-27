@@ -117,7 +117,8 @@ turns either on.
 ### The state digest
 
 `get_state` and `t.digest()` return one 64-bit number that stands for the whole world:
-every entity's id, name and parent, and every field of every registered component.
+every entity's id, name and parent, and every field of every registered component
+but the draw-only ones.
 
 - **Order-independent over entities and components**: the per-entity hashes are combined
   with wrapping addition, so store order — an implementation detail — never moves it.
@@ -129,6 +130,13 @@ every entity's id, name and parent, and every field of every registered componen
   the padding between an `f32` and a 16-byte `math.Vec` (which is `undefined` in a struct
   literal, i.e. stack garbage) never reaches the hash. A byte-wise digest reports "changed"
   on two identical worlds.
+- **A draw-only field is not state.** One marked `.presentation = true` changes the picture
+  and nothing the simulation reads (a crowd's followers, how much of the wind a rule of
+  `TerrainScatter` sways with), so the digest leaves it out, in a component and in the rows of
+  its tables alike; a table with no other field is left out whole. Where the simulation
+  reads how many rows a table has, one of its fields has to stay state.
+  `src/surface/surface_tests.zig` fails when a row field 1.0.0 had, whose digests counted it,
+  is marked so.
 - **A field newer than a release is state only once it is used.** A field or row table added
   to a component a release already had names that release's successor in its descriptor
   (`.since = "1.1.0"`), and the digest leaves it out while it holds its default or has no

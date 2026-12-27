@@ -35,9 +35,9 @@ pub fn eval(session: *Session, allocator: Allocator, request: api.EvalRequest) a
     };
     var output: [scripting.console.max_output]u8 = undefined;
     if (!request.allow_writes) {
-        const before = session.stateDigest();
+        const before = session.contentDigest();
         const outcome = scripting.console.evaluate(scripts, &session.console_envs, request.source, .read_only, &output);
-        if (session.stateDigest() != before) {
+        if (session.contentDigest() != before) {
             log.err("eval: a read-only line changed the world: {s}", .{request.source});
             return result(allocator, false, "a read-only line changed the world — a hole in the console's sandbox, logged", true, 0);
         }

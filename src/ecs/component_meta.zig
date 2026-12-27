@@ -122,9 +122,10 @@ pub const FieldDescriptor = struct {
     sent_step: f32 = 0,
     /// **Draw-only**: the field changes what is drawn and nothing the
     /// simulation reads (a crowd's visual followers, its impostor distance).
-    /// The state digest skips it (`harness/digest.zig`, D35: the GPU only
-    /// draws), so two machines that draw differently still agree; the scene
-    /// file, the schema, the inspector and `set_component` see it as usual.
+    /// The state digest skips it, in a row as in the component itself
+    /// (`harness/digest.zig`, D35: the GPU only draws), so two machines that
+    /// draw differently still agree; the scene file, the schema, the inspector
+    /// and `set_component` see it as usual.
     presentation: bool = false,
     /// **Left out of a scene file while it holds its default.** Every field
     /// added to a component after 1.0.0 sets it, so a scene an older engine

@@ -133,6 +133,34 @@ test "the digest moves when the world does, and two identical runs agree" {
     try expectEqual(after, fixture.session.stateDigest());
 }
 
+test "the content digest tells what the file would hold and the state digest leaves out, and put back it is as it was" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const session = fixture.session;
+    const world = &session.world;
+    const shelf = try world.createNamedEntity("Shelf");
+    const jar = try world.createNamedEntity("Jar");
+    const cup = try world.createNamedEntity("Cup");
+    try world.setParent(jar, shelf);
+    try world.setParent(cup, shelf);
+    try world.setComponent(shelf, components.Crowd, .{});
+    const state = session.stateDigest();
+    const content = session.contentDigest();
+    try expectEqual(content, session.contentDigest());
+
+    world.getComponentMut(shelf, components.Crowd).?.impostor_distance = 60;
+    try expectEqual(state, session.stateDigest());
+    try expect(content != session.contentDigest());
+    world.getComponentMut(shelf, components.Crowd).?.impostor_distance = 0;
+    try expectEqual(content, session.contentDigest());
+
+    try world.setParentAt(cup, shelf, 0);
+    try expectEqual(state, session.stateDigest());
+    try expect(content != session.contentDigest());
+    try world.setParentAt(cup, shelf, 1);
+    try expectEqual(content, session.contentDigest());
+}
+
 // ─── Events ──────────────────────────────────────────────────────────────────
 
 test "the trace records what the ops did, with frames, and filters" {
