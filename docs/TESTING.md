@@ -3221,6 +3221,11 @@ the self-hosted x86_64 backend emits no coverage points and the run ends in `cor
 file: pcs_len was zero`. Coverage-guided mode mutates bytes near the seeds; the structure-aware
 edits are corpus mode's, which is why both run.
 
+A target may do less with an input there (`Target.run_guided`), and `ZIGAME_FUZZ_INPUT` runs a file
+both ways. `nav_level` does: it plays a level on one thread, with two tiles at first and 40,000 pieces a
+tile instead of 150,000. The threads of an instrumented binary all count in the same counters and hold
+each other up: three take longer than one, and a dense level went past the 10 s an input may take.
+
 A finding ends the run. Zig keeps the input in `.zig-cache/f/crash` (a little-endian u32
 length, then the bytes the target was given), and a hang is named by the watchdog, as in corpus
 mode. `tools/ci/fuzz.sh` prints that input in base64 and the command that runs it again:
