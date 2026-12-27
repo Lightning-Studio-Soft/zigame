@@ -3,6 +3,7 @@
 // WorldRenderer — reading every answer back as pixels or bytes, then POSTs the results (and
 // the pixels) to the check server. The engine's frame is left on the canvas for the screenshot.
 import { acquireGpu, createWebGpuBridge } from "/web/zigame-webgpu.js";
+import { structs } from "/web/wgpu-layout.js";
 import { wasiImports } from "./wasi-min.js";
 
 const results = { checks: [], images: {}, errors: [], warnings: [], missing: {}, info: {} };
@@ -87,6 +88,12 @@ async function smoke(gpu, config) {
   const backend = smokeModule.smoke_adapter_backend();
   check("smoke: wgpuAdapterGetInfo says WebGPU, with the adapter's vendor string", backend === config.constants.WGPUBackendType_WebGPU && smokeModule.smoke_vendor_length() === (gpu.adapter.info?.vendor ?? "").length,
     `backend ${backend}, vendor "${gpu.adapter.info?.vendor}" (${smokeModule.smoke_vendor_length()} bytes)`);
+
+  const limits = Object.keys(structs.WGPULimits).filter((name) => !name.startsWith("$") && name !== "nextInChain");
+  const limitCount = smokeModule.smoke_limits();
+  const wrongLimits = limits.filter((name, index) => smokeModule.smoke_limit(index) !== (gpu.device.limits[name] ?? 0));
+  check("smoke: wgpuDeviceGetLimits gives every limit of the device in its own field", limitCount === limits.length && gpu.device.limits.maxBufferSize > 0 && wrongLimits.length === 0,
+    wrongLimits.length ? wrongLimits.join(", ") : `${limitCount} limits, a texture's side ${gpu.device.limits.maxTextureDimension2D}, a buffer's size ${gpu.device.limits.maxBufferSize}`);
 
   const clear = bridge.lookup(smokeModule.smoke_clear(32, 32, 0.25, 0.5, 0.75, 1.0));
   const cleared = await readTexture(gpu.device, clear);

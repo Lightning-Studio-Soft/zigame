@@ -211,6 +211,9 @@ const kinds = [
  */
 export const modelCanvasName = "#zigame-models";
 
+/** The limits that are a uint64_t in webgpu.h; the others are a uint32_t. */
+const wideLimits = new Set(["maxUniformBufferBindingSize", "maxStorageBufferBindingSize", "maxBufferSize"]);
+
 /**
  * A bridge over one adapter and device. `canvas` overrides the canvas the surface selector would
  * find (an OffscreenCanvas, a test's own canvas). `surfaceFormats` is what
@@ -741,6 +744,15 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     },
     wgpuDeviceGetQueue(deviceHandle) {
       return register(get(deviceHandle).queue, "queue");
+    },
+    wgpuDeviceGetLimits(deviceHandle, limits) {
+      const source = get(deviceHandle).limits;
+      for (const [field, offset] of Object.entries(layout.WGPULimits)) {
+        if (field.startsWith("$") || field === "nextInChain") continue;
+        // 0 for what this browser has no word of.
+        (wideLimits.has(field) ? setU64 : setU32)(limits + offset, source[field] ?? 0);
+      }
+      return K.WGPUStatus_Success;
     },
     wgpuDeviceHasFeature(deviceHandle, feature) {
       const name = E.feature.toJs.get(feature);
