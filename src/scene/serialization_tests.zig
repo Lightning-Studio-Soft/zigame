@@ -38,6 +38,7 @@ fn populate(world: *World) !void {
     renderer.setMesh("sphere");
     renderer.setMaterial("red");
     try world.setComponent(ball, components.MeshRenderer, renderer);
+    try world.setComponent(ball, components.Fur, .{ .quality = .medium, .length = 0.04, .layers = 16, .wind = math.vec3(0, 0, 0.2) });
     try world.setComponent(ball, components.Spinner, .{ .axis = math.vec3(1, 0, 0), .degrees_per_second = -45, .enabled = false });
     var material = components.MaterialComponent{
         .base_color = math.vec4(0.9, 0.4, 0.1, 1),

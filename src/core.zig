@@ -317,6 +317,7 @@ pub const assets = struct {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 test {
+    _ = @import("creature/check.zig");
     const std = @import("std");
     std.testing.refAllDecls(@This());
     // `refAllDecls` is not recursive: a file reached only through one of the
@@ -799,6 +800,7 @@ test {
     _ = @import("project/ui_validate_values.zig");
     _ = @import("project/story_files.zig");
     _ = @import("project/story_players.zig");
+    _ = @import("fur/paint_tests.zig");
     _ = @import("scene/mesh/mesh.zig");
     _ = @import("scripting/ui_bindings.zig");
     _ = @import("scripting/quest_bindings.zig");

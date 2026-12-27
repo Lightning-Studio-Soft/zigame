@@ -157,6 +157,8 @@ pub const Command = enum {
     /// `zigame limbs <dir> [--seconds N] [--json]` — every `LimbIk` limb with
     /// its reach, contact drift and palm angle (`limb_stats` op).
     limbs,
+    /// Inspect the skin and coat of one model or entity.
+    check_creature,
     /// `zigame nav <dir> report | route <from> <to>` — what of the level can be
     /// walked on and how its agents do, and the way between two places
     /// (`nav_report` and `nav_route` ops, docs/NAVIGATION.md → "Seeing it").
@@ -917,6 +919,8 @@ pub const Invocation = struct {
 
     /// `test --filter X`: only cases whose name or file contains this.
     filter: ?[]const u8 = null,
+    /// Include the fresh reviewer's questions.
+    questions: bool = false,
     /// `--json`: machine-readable output (CI, an agent parsing the result).
     json: bool = false,
     /// `test --junit <path>`: also write a JUnit XML report there.
@@ -1386,6 +1390,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.new_update_key = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--questions") and std.mem.eql(u8, command, "check-creature")) {
+            invocation.questions = true;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--json")) {
             invocation.json = true;
             continue;
@@ -1660,6 +1668,13 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         .schema => {
             if (found.len < 2) return error.MissingArgument;
             if (found.len > 3) return error.TooManyArguments;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+        },
+        .check_creature => {
+            const expected: usize = if (invocation.entity == null) 3 else 2;
+            if (found.len < expected) return error.MissingArgument;
+            if (found.len > expected) return error.TooManyArguments;
             invocation.dir = found[1];
             invocation.rest_start = 2;
         },
@@ -2542,6 +2557,8 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "play-look")) return .play_look;
     if (std.mem.eql(u8, name, "agent-model")) return .agent_model;
     if (std.mem.eql(u8, name, "agent_model")) return null;
+    if (std.mem.eql(u8, name, "check-creature")) return .check_creature;
+    if (std.mem.eql(u8, name, "check_creature")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
     if (std.mem.eql(u8, name, "start-history")) return .start_history;
@@ -3107,6 +3124,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
     .{ .syntax = "zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]", .tool = "animation_graph" },
     .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
+    .{ .syntax = "zigame check-creature <dir> (<model> | --entity <id>) [--out .zigame/<folder>] [--questions] [--json]", .tool = "check_creature" },
     .{ .syntax = "zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]", .tool = "nav_report" },
     .{ .syntax = "zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]", .tool = "nav_route" },
     .{ .syntax = "zigame ragdolls <dir> [--seconds N] [--json]", .tool = "ragdoll_stats" },
@@ -3167,7 +3185,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame rollback <dir> --latest (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Return to latest: roll forward to the checkpoint the line was at before the rollbacks. Same required flags, same plan." },
     .{ .syntax = "zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]", .text = "Name a checkpoint so it can be found again (an annotated git tag v/<slug>), list the names, or remove one. Deleting a version never touches the checkpoint. Bare `zigame version` prints the engine version instead." },
     .{ .syntax = "zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]", .text = "Try something on a branch. `new` creates fork/<slug> without switching to it; `list` shows every fork with how far ahead of and behind the main line it is; `switch` checks one out (same required flags as rollback, same plan); `main` promotes the fork you are on to the main line and keeps the old one as a fork; `compare` diffs two revisions by file and, for scenes, by entity and component field." },
-    .{ .syntax = "zigame aside [dir] list | restore <id> | delete <id> [--json]", .text = "The sets of files kept aside under .zigame/aside/: what a rollback or a switch would have deleted, what --discard threw away, and what was in no checkpoint where the history wrote a file (that comes back by itself once the project is where it was). `list` says how much room each takes. `restore` commits what it puts back, but for what was in no checkpoint, and removes the set. `delete` deletes one set for good; none goes by itself." },
+    .{ .syntax = "zigame aside [dir] list | restore <id> [--json] | delete <id> [--json]", .text = "The sets of files kept aside under .zigame/aside/: what a rollback or a switch would have deleted, what --discard threw away, and what was in no checkpoint where the history wrote a file (that comes back by itself once the project is where it was). `list` says how much room each takes and accepts --json too. `restore` commits what it puts back, but for what was in no checkpoint, and removes the set. `delete` deletes one set for good; none goes by itself." },
     .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views|graph] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
     .{ .syntax = "zigame ui lint <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--baseline <file>] [--json]", .text = "The same frame, run through the layout rules: a lone child off the centre of its button, text that does not fit, a value column that does not line up, a label off its row's centre line, a hit target under 24 px, a sibling gap off the 4 px grid, a child outside its parent, siblings overlapping, and edges off the physical pixel at fractional scales. One line per finding, then a count per rule; exit 1 when anything is found. --baseline names a lint-baseline.json whose findings are somebody else's to fix: they are listed apart and do not fail the run, and with no --pane or --scale every pane is measured at every scale, and at the interface sizes the ratchet measures (1.0 x 1.5, 1.75 x 1.25)." },
     .{ .syntax = "zigame ui shots <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out <dir>]", .text = "Render each pane headless to .zigame/ui/<pane>@<scale>.png (or into --out), to look at. --live draws the game's picture in the preview, as the running editor does, instead of \"preparing preview…\": for a screenshot of anything over it. zigame's own recorded pictures are written by its tests (ZIGAME_UI_FIXTURES=write)." },

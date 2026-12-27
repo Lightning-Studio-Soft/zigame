@@ -90,6 +90,7 @@ pub const occluder_mod = @import("occluder.zig");
 pub const planet_mod = @import("planet.zig");
 pub const terrain_volume_mod = @import("terrain_volume.zig");
 pub const outline_mod = @import("outline.zig");
+pub const fur_mod = @import("fur.zig");
 pub const face_shading_mod = @import("face_shading.zig");
 pub const hit_flash_mod = @import("hit_flash.zig");
 
@@ -300,6 +301,7 @@ pub const Planet = planet_mod.Planet;
 /// A flat, bounded, diggable ground from a seed (docs/PROCGEN.md).
 pub const TerrainVolume = terrain_volume_mod.TerrainVolume;
 pub const Outline = outline_mod.Outline;
+pub const Fur = fur_mod.Fur;
 pub const FaceShading = face_shading_mod.FaceShading;
 pub const HitFlash = hit_flash_mod.HitFlash;
 pub const MaterialModel = material_mod.Model;
@@ -505,6 +507,7 @@ pub const occluder_meta = occluder_mod.meta;
 pub const planet_meta = planet_mod.meta;
 pub const terrain_volume_meta = terrain_volume_mod.meta;
 pub const outline_meta = outline_mod.meta;
+pub const fur_meta = fur_mod.meta;
 pub const face_shading_meta = face_shading_mod.meta;
 pub const hit_flash_meta = hit_flash_mod.meta;
 pub const player_slot_meta = player_slot_mod.meta;
@@ -707,6 +710,7 @@ pub const builtin_metas = [_]ComponentMeta{
     posed_bones_meta,
     effect_meta,
     blend_shapes_meta,
+    fur_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -813,6 +817,7 @@ test {
     _ = @import("team.zig");
     _ = @import("room.zig");
     _ = @import("surface_wear.zig");
+    _ = @import("fur_tests.zig");
     _ = @import("ui_list.zig");
     _ = @import("show_when.zig");
     _ = @import("text_field.zig");

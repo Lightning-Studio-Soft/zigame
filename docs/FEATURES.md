@@ -258,6 +258,20 @@ A flat wall or street gets real depth from a height map or a normal map: bricks 
 - **Where:** Ask for it. By hand: click the object, press I and raise Depth in its Material, to 0.03 for cobbles. Close and far, below it, has the grain, the pattern and the metres.
 - **Say:** “Make the cobbles of the street stand out, and hide that their pattern repeats.”
 
+### Check a model
+
+Is my creature ready? Find holes, loose skin, sharp creases, bald spots and steps in the coat. See the faults in red from four sides and get questions for a fresh reviewer. *New in 1.1.* [Read more](ASSETS.md#check-a-creature)
+
+- **Where:** Ask for `/check_creature` assets/pet.glb or use check_creature with an entity to read its Fur maps. A .creature.json beside the model includes it in check.
+- **Say:** “Check my creature before I show it.”
+
+### Fur on an animal
+
+A coat follows a mesh as it moves. Pictures set the length, direction, colour, wetness and dirt of the hair. *New in 1.1.* [Read more](RENDERING.md#fur)
+
+- **Where:** On a MeshRenderer, choose Add component, Rendering, Fur. Set Length in metres and Layers for detail. In Lua use zigame.fur.raycast, then cut, brush, dye, wet, dirt or grow.
+- **Say:** “Give this creature a fluffy coat with short fur around the eyes.”
+
 ### Dirt, rust, moss, snow and puddles on things
 
 One object or a whole street gets dirty, rusty, mossy, dusty, wet or snowy, a little or all over. Snow lies on top, water stands in the low places, edges are rubbed bare, and nobody has to paint where. It can change while the game plays. *New in 1.1.* [Read more](RENDERING.md#wear)
@@ -801,7 +815,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; and 20 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; and 21 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

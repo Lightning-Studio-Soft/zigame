@@ -67,6 +67,7 @@ pub const ui_screen = @import("targets/ui_screen.zig");
 pub const ui_text = @import("targets/ui_text.zig");
 pub const nav_level = @import("targets/nav_level.zig");
 pub const story = @import("targets/story.zig");
+pub const creature = @import("targets/creature.zig");
 pub const skeleton_body = @import("targets/skeleton_body.zig");
 pub const pose_file = @import("targets/pose_file.zig");
 pub const clip_file = @import("targets/clip_file.zig");
@@ -135,6 +136,7 @@ pub const all = [_]*const fuzz.Target{
     &story.timeline,
     &story.talk,
     &story.quest,
+    &creature.target,
     &skeleton_body.target,
     &pose_file.target,
     &clip_file.target,

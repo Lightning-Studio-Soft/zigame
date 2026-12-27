@@ -47,6 +47,8 @@ pub const DeviceError = error{
 pub const AdapterChoice = enum {
     /// Unset: a hardware adapter, else wgpu's fallback (software) one.
     any,
+    /// Prefer the power-saving GPU for measurements on hybrid machines.
+    low_power,
     /// `software`: wgpu's fallback adapter alone, Mesa's lavapipe on Vulkan and
     /// WARP on Direct3D 12, so a machine with a GPU renders as CI's runners do.
     software,
@@ -55,6 +57,7 @@ pub const AdapterChoice = enum {
     /// not know, which `init` refuses rather than reading it as unset.
     pub fn parse(value: ?[]const u8) ?AdapterChoice {
         const name = value orelse return .any;
+        if (std.mem.eql(u8, name, "low-power")) return .low_power;
         if (std.mem.eql(u8, name, "software")) return .software;
         return null;
     }
@@ -63,13 +66,14 @@ pub const AdapterChoice = enum {
     pub fn fallbacks(choice: AdapterChoice) []const bool {
         return switch (choice) {
             .any => &.{ false, true },
+            .low_power => &.{false},
             .software => &.{true},
         };
     }
 };
 
 /// One request for an adapter.
-pub const Ask = struct { backend: wgpu.WGPUBackendType, fallback: bool };
+pub const Ask = struct { backend: wgpu.WGPUBackendType, fallback: bool, low_power: bool = false };
 
 /// **What `HeadlessDevice.init` asks wgpu for, in order**: the drivers the window asks for
 /// (`device.adapterPreference`), so a picture is drawn by the one that draws the window. Asked
@@ -77,7 +81,7 @@ pub const Ask = struct { backend: wgpu.WGPUBackendType, fallback: bool };
 pub fn asks(choice: AdapterChoice, preference: device_mod.AdapterPreference, buffer: *[4]Ask) []const Ask {
     var count: usize = 0;
     for (choice.fallbacks()) |fallback| for (preference.slice()) |backend| {
-        buffer[count] = .{ .backend = backend, .fallback = fallback };
+        buffer[count] = .{ .backend = backend, .fallback = fallback, .low_power = choice == .low_power };
         count += 1;
     };
     return buffer[0..count];
@@ -385,7 +389,7 @@ fn requestAdapter(instance: wgpu.WGPUInstance, ask: Ask) wgpu.WGPUAdapter {
     const options = wgpu.WGPURequestAdapterOptions{
         .nextInChain = null,
         .compatibleSurface = null,
-        .powerPreference = wgpu.WGPUPowerPreference_HighPerformance,
+        .powerPreference = if (ask.low_power) wgpu.WGPUPowerPreference_LowPower else wgpu.WGPUPowerPreference_HighPerformance,
         .backendType = ask.backend,
         .forceFallbackAdapter = @intFromBool(ask.fallback),
     };

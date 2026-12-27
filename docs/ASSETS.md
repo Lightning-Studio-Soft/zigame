@@ -48,6 +48,92 @@ Deleting a person's file is the person's decision, like `rollback` and `undo`
 `list_assets` tells the agent which assets have no users, and its `remove_file`
 asks for each one, never takes a used file, and never one Undo could not bring back.
 
+## Check a creature
+
+Check the exported skin before showing it. From the project folder run
+
+```sh
+zigame check-creature . assets/pet.glb --questions
+zigame check-creature . --entity 7 --json
+```
+
+In the chat use `/check_creature assets/pet.glb`. An agent calls
+`check_creature` with `{"entity":7,"detail":true}` or `{"model":"assets/pet.glb"}`.
+The first reads the entity's **Fur**, including the maps, part and length.
+The second reads the model and its optional declarations. Without a coat the
+report says the fur tests were skipped. Mesh and weight tests still run.
+A file check needs no running scene, Blender, GPU or Python.
+
+Look at `.zigame/creature/marks.png` from the front, right, back and left.
+Red marks are the places to look, including warnings. The sheet shows the
+skin in its rest pose. For the actual coat, take a screenshot in game.
+`report.json` beside the picture gives the amount, limit, suggested repair
+and locations for each finding. `--out .zigame/wolf` keeps a separate pair.
+A failure exits 1. A warning invites a look and leaves the exit code alone.
+The short agent reply gives a sample. Ask for `detail` for the report or
+`questions` for the reviewer's list.
+
+### Declare a place on purpose
+
+Put `pet.glb.creature.json` beside `pet.glb`. Even `{}` opts the file into
+`zigame check`. A model without that file is left alone. The schema is
+`.zigame/schema/creature.schema.json` or `get_schema` with
+`{"component":"creature","full":true}`. This example names a pair of soles.
+
+```json
+{
+  "part": "Body",
+  "shape": "assets/coat/shape.png",
+  "color": "assets/coat/dye.png",
+  "long": 0.1,
+  "bare": [
+    {"name":"front soles","at":[0.07,0,0.12],"reach":[0.05,0.02,0.08]}
+  ],
+  "limits": {"hole_mm":12},
+  "drawing": {"eye height / head width":0.15}
+}
+```
+
+- Use a node name for `part`. Otherwise the largest skinned node by face
+  count is the body, falling back to the largest mesh. A `#Node` selects
+  the body too. Name different parts distinctly. Other nodes can fill
+  openings such as eye sockets and get their own face and rim tests.
+- The three coat fields are optional. `long` is the maximum length in
+  metres. Omitted maps mean upright full-length hair and plain dye.
+  With none of the three, project validation looks for active Fur on
+  the model in scenes. Supply the fields to check a coat on disk instead.
+  An explicit entity check always follows the selected entity.
+- `at` and `reach` are the centre and three radii of an ellipsoid in model
+  metres after import, before the entity transform. X runs across, Y up,
+  Z forward. A positive X matches both sides unless `"both":false`.
+  Only sharp valleys, bald spots and steep length changes can be excused.
+  Each place gets a line in `excused`, even at zero. The first matching
+  place gets the length in mm or area in cm2 before patch sizes are tested.
+  Check these totals for a region that covers too much.
+- `limits` changes individual defaults listed in the schema. The amount
+  for valleys, bare spots, abrupt changes and partings is the total over
+  patches that each passed the stated threshold. Each location gives
+  the nearest skin vertex's strongest bone, coordinates and amount.
+  Abrupt changes also give the peak mm change per mm of skin. Cuts use
+  the 98th percentile and name the worst pair. Up to 256 places per
+  finding are listed. All affected samples are marked.
+- `drawing` compares ratios. Use two parts starting with `eye`, a
+  `nose` part for nose width, and `head` and optionally `jaw` bones.
+  Stand the feet at Y zero. The report gives the measured ratios and
+  warns on a difference over 25 percent by default.
+
+The tests weld positions to a millionth of a metre. An open rim over
+12 mm counts unless the median distance to another part is at most 6 mm.
+The layout and coat are sampled on a 512 by 512 grid in the first UV tile.
+Small marks between samples can escape it. The distances suit a small animal.
+A wide mirrored UV layout, deliberate folds and large props can raise
+findings. Hair tips and round eyes are estimates, without wind or animation.
+
+**Ask someone who has not seen the work.** Put the drawing beside all four
+rendered views and a clip from the game. Have them answer the questions
+before showing the findings. The numbers cannot judge charm, likeness or
+motion. Watch the eyelids, mouth corners and ear roots through a whole move.
+
 ## What an import does
 
 ```

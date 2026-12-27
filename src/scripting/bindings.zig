@@ -541,6 +541,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     pushReadOnlyProxy(lua);
     lua.setField(-2, "animation");
 
+    lua.newTable();
+    @import("fur_bindings.zig").install(lua);
+    pushReadOnlyProxy(lua);
+    lua.setField(-2, "fur");
+
     // Tilemap cell queries and runtime edits (docs/RENDERING.md).
     lua.newTable();
     setFn(lua, "get", luaTilemapGet);
@@ -7228,7 +7233,7 @@ const max_turbulence: f32 = 50;
 /// the next tick — and the arguments are all read before the garment is
 /// taken, since reading a table runs its `__index`, which may remove the
 /// Cloth and make the system free the instance.
-fn finiteVec3Arg(lua: *Lua, index: i32, what: []const u8) core.math.Vec {
+pub fn finiteVec3Arg(lua: *Lua, index: i32, what: []const u8) core.math.Vec {
     const value = vec3Arg(lua, index);
     const lanes: [4]f32 = value;
     for (lanes[0..3]) |lane| {
@@ -7239,7 +7244,7 @@ fn finiteVec3Arg(lua: *Lua, index: i32, what: []const u8) core.math.Vec {
 
 /// The number at `index` (a numeric string too), `default` when there is
 /// none; a NaN or infinite one is an error (`finiteVec3Arg`).
-fn finiteNumberAt(lua: *Lua, index: i32, default: f32, what: []const u8) f32 {
+pub fn finiteNumberAt(lua: *Lua, index: i32, default: f32, what: []const u8) f32 {
     const value: f32 = @floatCast(lua.toNumber(index) catch return default);
     if (!std.math.isFinite(value)) raise(lua, "{s}: needs finite numbers", .{what});
     return value;

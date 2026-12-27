@@ -163,6 +163,15 @@ test "synthetic: skin joints and inverseBindMatrices (MAT4 accessor) decode exac
     }
 }
 
+test "creature inspection sees authored weights before the renderer repairs them" {
+    const bytes = try syntheticSkinnedGltf(testing.allocator, false);
+    defer testing.allocator.free(bytes);
+    var model = try gltf.inspect(testing.allocator, bytes, null);
+    defer model.deinit();
+    const first = model.primitives[0].skin_vertices.?[0];
+    for (first.weights) |weight| try testing.expectApproxEqAbs(@as(f32, 0.2), weight, 1e-6);
+}
+
 test "synthetic: JOINTS_0/WEIGHTS_0 use skin-local indices and renormalise" {
     var model = try parseSyntheticOk(testing.allocator);
     defer model.deinit();

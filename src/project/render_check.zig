@@ -91,6 +91,37 @@ pub fn check(
         const label = labelOf(world, entity, &label_buffer);
         try checkMaterial(allocator, collector, project, rel, label, material);
     }
+    for (world.entitiesWith(components.Fur)) |entity| {
+        const coat = world.getComponent(entity, components.Fur).?;
+        const label = labelOf(world, entity, &label_buffer);
+        if (!world.hasComponent(entity, components.MeshRenderer)) try collector.add(.warn, rel, null, "{s}: Fur without a MeshRenderer draws nothing", .{label});
+        if (coat.part_len != 0) if (world.getComponent(entity, components.MeshRenderer)) |renderer| {
+            const mesh = renderer.getMesh();
+            const ref = asset_path.parseRef(mesh);
+            if (!asset_path.isAssetRef(mesh) or (ref.fragment != null and !std.mem.eql(u8, ref.fragment.?, coat.partName()))) {
+                try collector.add(.err, rel, null, "{s}: Fur.part '{s}' is not a node of {s}", .{ label, coat.partName(), mesh });
+            } else {
+                const target = try std.fmt.allocPrint(allocator, "{s}#{s}", .{ ref.path, coat.partName() });
+                defer allocator.free(target);
+                const subject = try std.fmt.allocPrint(allocator, "{s} Fur.part", .{label});
+                defer allocator.free(subject);
+                try checkers.mesh(allocator, collector, project, rel, subject, target, "");
+            }
+        };
+        const shape = try checkFurMap(allocator, collector, project, rel, label, "shape_map", coat.shapeMap());
+        const color = try checkFurMap(allocator, collector, project, rel, label, "color_map", coat.colorMap());
+        const state = try checkFurMap(allocator, collector, project, rel, label, "state_map", coat.stateMap());
+        const regions = try checkFurMap(allocator, collector, project, rel, label, "region_map", coat.regionMap());
+        if (regions) |size| if (shape orelse color orelse state) |expected| {
+            if (!std.meta.eql(size, expected)) try collector.add(.err, rel, null, "{s}: Fur.region_map ({d}x{d}) must match the other fur maps ({d}x{d})", .{ label, size[0], size[1], expected[0], expected[1] });
+        };
+        if (state) |size| if (shape orelse color) |expected| {
+            if (!std.meta.eql(size, expected)) try collector.add(.err, rel, null, "{s}: Fur.state_map ({d}x{d}) must match the other fur maps ({d}x{d})", .{ label, size[0], size[1], expected[0], expected[1] });
+        };
+        if (shape != null and color != null and !std.meta.eql(shape.?, color.?)) {
+            try collector.add(.err, rel, null, "{s}: Fur.color_map ({d}x{d}) must match Fur.shape_map ({d}x{d})", .{ label, color.?[0], color.?[1], shape.?[0], shape.?[1] });
+        }
+    }
     for (world.entitiesWith(components.Outline)) |entity| {
         const outline = world.getComponent(entity, components.Outline) orelse continue;
         const label = labelOf(world, entity, &label_buffer);
@@ -318,4 +349,27 @@ test {
     _ = @import("render_check_tests.zig");
     // Phase 22: outlines, face shading, custom shaders, ramps and LUTs.
     _ = @import("render_check_stylized_tests.zig");
+}
+
+fn checkFurMap(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, rel: []const u8, label: []const u8, field: []const u8, path: []const u8) error{OutOfMemory}!?[2]u32 {
+    const map = @import("../assets/fur_map.zig");
+    if (path.len == 0) return null;
+    if (!map.validPath(path)) {
+        try collector.add(.err, rel, null, "{s}: Fur.{s} needs a PNG under assets/, got {s}", .{ label, field, path });
+        return null;
+    }
+    const bytes = project.readFile(allocator, path, map.max_bytes) catch |err| {
+        try collector.add(.err, rel, null, "{s}: cannot read Fur.{s} {s} ({s})", .{ label, field, path, @errorName(err) });
+        return null;
+    };
+    defer allocator.free(bytes);
+    const regions = std.mem.eql(u8, field, "region_map");
+    const color = std.mem.eql(u8, field, "color_map");
+    var picture_data = (if (regions) map.decodeRegions(allocator, bytes) else map.decode(allocator, bytes, color)) catch |err| {
+        const format = if (regions) "8-bit greyscale" else if (color) "RGB8 or RGBA8" else "RGBA8";
+        try collector.add(.err, rel, null, "{s}: Fur.{s} {s} needs a non-interlaced {s} PNG up to {d} pixels per side ({s})", .{ label, field, path, format, map.max_side, @errorName(err) });
+        return null;
+    };
+    defer picture_data.deinit(allocator);
+    return .{ picture_data.width, picture_data.height };
 }

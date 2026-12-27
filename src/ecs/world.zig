@@ -136,6 +136,8 @@ pub const world_epoch_shift = 40;
 
 /// World — manages all entities and component stores.
 pub const World = struct {
+    /// Sparse, per-entity paint. No pictures in component or scene bytes.
+    fur_edits: @import("../fur/edits.zig").Store = .{},
     allocator: std.mem.Allocator,
     entities: EntityAllocator,
     /// Component stores keyed by type_id (heap-allocated so pointers are stable).
@@ -266,6 +268,7 @@ pub const World = struct {
     }
 
     pub fn deinit(self: *World) void {
+        self.fur_edits.deinit(self.allocator);
         for (self.store_list.items) |store| {
             store.deinit();
             self.allocator.destroy(store);
@@ -283,6 +286,7 @@ pub const World = struct {
 
     /// Remove every entity and component but keep the stores and their capacity.
     pub fn clear(self: *World) void {
+        self.fur_edits.deinit(self.allocator);
         self.bump();
         if (self.journal) |journal| journal.noteCleared();
         for (self.store_list.items) |store| {
@@ -405,6 +409,7 @@ pub const World = struct {
         self.bumpEntity(entity);
         const held = if (self.journal) |journal| journal.noteDestroyed(self, entity) else false;
 
+        self.fur_edits.remove(self.allocator, entity);
         // Remove from all component stores
         for (self.store_list.items) |store| {
             if (!store.has(entity)) continue;
@@ -882,6 +887,7 @@ pub const World = struct {
 
     fn removeFrom(self: *World, store: *ErasedStore, entity: Entity) void {
         if (!store.has(entity)) return;
+        if (self.fur_edits.by_entity.count() != 0 and store.type_id == typeId(@import("../components/fur.zig").Fur)) self.fur_edits.remove(self.allocator, entity);
         if (self.journal) |journal| journal.noteComponent(self, store, entity);
         store.remove(entity);
         self.bump();

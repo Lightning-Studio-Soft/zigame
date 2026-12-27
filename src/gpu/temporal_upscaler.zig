@@ -162,7 +162,7 @@ pub const TemporalUpscaler = struct {
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, shown_format: wgpu.WGPUTextureFormat) TemporalUpscaler {
         const layout = screen_pass.createLayout(device, "temporal", &.{ .uniform, .texture, .depth, .exact_texture, .texture, .texture, .texture, .sampler, .texture });
-        const source = @embedFile("../shaders/temporal.wgsl");
+        const source = @embedFile("../shaders/fur_velocity_tag.wgsl") ++ @embedFile("../shaders/temporal.wgsl");
         return .{
             .device = device,
             .queue = queue,

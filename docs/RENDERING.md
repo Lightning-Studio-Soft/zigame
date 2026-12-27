@@ -4905,8 +4905,9 @@ camera that stood still). `gpu/velocity_pass.zig` draws again only what moved **
 with both frames' positions, into an `RG16Float` target: the move in uv since the last frame,
 16 where nothing moved by itself. It has no depth buffer of its own: a pixel counts only
 where the main pass's depth is this surface's, so a wall in front, a cutout's holes and a
-crossfade's dither are right without being drawn. A frame where nothing moved by itself draws
-no vectors. What each thing keeps of the last frame:
+crossfade's dither are right without being drawn. A still frame needs no vectors except for fur when
+smoothing over time. Its visible samples carry a tag in the motion target's second
+half float (`fur_velocity_tag.wgsl`). What each thing keeps of the last frame:
 
 | What moves | Kept |
 | --- | --- |
@@ -5535,6 +5536,121 @@ for the edge (a cascade pick); a scene without a toon material pays nothing. **L
 ambient is the PBR ambient (flat or IBL), so a scene with an `Environment` lights a toon surface's
 base the way it lights a PBR one; several lights each add their shadow-side leak; no per-light
 tint; a point light's cube shadow is one comparison, unfiltered, so its toon edge is the map's own.
+
+## Fur
+
+Add a `Fur` to a `MeshRenderer` to grow a coat over the skin. A sphere with
+`"Fur": {}` starts with 32 layers of warm, dry hair, up to 0.075 metres long.
+Use `length` for metres, `density` for hair cells across a UV tile and `layers`
+(8 to 96) for the maximum number of samples from skin to tip. Disabling the coat
+or setting length or density to zero skips it.
+
+Each picture draws the hair by chance, and smoothing over time (`taa`, or the `temporal`
+upscaler) makes strands of it. While a pet turns, `coat_past` of `temporal.wgsl` and
+`post_effects.wgsl` compares sixteen places of the coat around a pixel, before and now: there the
+chance evens out, so what is left is a wrong colour. The past is moved by it, or forgotten where
+it shows something else. A coat keeps its own colours in a fast turn.
+
+A game's options screen can set `quality` on each coat. For example,
+`pet:set("Fur", { quality = "medium" })` changes the next picture without
+changing the authored layer count, the maps or the simulation.
+
+| Quality | Close view of long hair | Sun and lamp shadows |
+| --- | --- | --- |
+| `auto` | Medium on a discrete GPU, low elsewhere | As selected |
+| `low` | Up to 12 | One layer |
+| `medium` | Up to 24 | Two layers |
+| `high` (default) | Up to 32 | Two layers |
+| `full` | All authored layers at any distance | Six layers with individual strands |
+
+Auto uses the adapter type at draw time. It stays steady under changing load.
+The first four settings take fewer samples on short hair and when the longest
+hair spans less than 128 pixels, down to six. The estimate uses the near side
+of the coat bounds and respects orthographic cameras. The last sample moves
+through the skin as the view changes. Colour and motion use the same heights.
+Each sample covers more of the gap left by skipped layers to keep the
+coat from darkening. At most five samples combine into one.
+At low counts the fine tips can look thinner, especially in a single still.
+Use `full` to compare a close cut at the authored count.
+
+With a `rendering.resolution` block, temporal smoothing and TAA follow the
+front hair in a 3?3 neighbourhood even when a sample sees the wall through
+the coat. The temporal upscaler can also borrow the previous frame's motion
+for one missed neighbourhood near a slow edge. A passing tool still uses
+its own motion and the usual limits on old colour.
+
+For pointed locks try `"clump":0.74`. Long hair gathers and tapers towards
+the tips. Very short fur stays plush without partings. To see where a cut
+or bare spot starts, [check the creature](ASSETS.md#check-a-creature).
+
+Give `part` a model node name, as in `"Fur": {"part":"Pup"}`, to cover just
+that node. The other nodes keep their skin and animation. This uses the same
+names as the fragment of `assets/pet.glb#Pup`. Leave `part` empty to coat
+the whole mesh. A missing node leaves the model bare and produces a warning.
+
+Each picture is optional. Use non-interlaced RGBA8 PNG files under `assets/`,
+all the same dimensions, up to 4096 pixels on each side. Preserve RGB under
+transparent pixels when exporting. The shape and state maps carry numbers and
+must bypass colour correction. An RGB8 dye picture gets opaque alpha.
+For `region_map` use an 8-bit greyscale PNG or equal RGB channels. The
+engine ignores alpha. Export the labels without colour correction or smoothing.
+The linear tints multiply the dye and may exceed 1.
+
+| Map | Channels | When omitted |
+| --- | --- | --- |
+| `shape_map` | RGB = 0.5 + 0.5 * lean in model rest space. A = fraction of `length`. | upright, full length |
+| `color_map` | sRGB dye, multiplied by the linear root and tip tints. Leave alpha at 1. | white |
+| `state_map` | R = wetness, G = dirt, B = brushed smooth: 0 hangs in locks, 1 has none. A reserved. | clean, dry, in locks |
+| `region_map` | Read-only grooming labels, one byte per root. Zero is unassigned. | all roots have label 0 |
+
+A neutral grey (127 or 128 per channel) grows along the normal. Paint the lean
+towards a direction on the surface. Its magnitude goes from zero (upright) to
+one (flat). Use the **same rest-space vector on both sides of a seam**.
+The coat uses the first UV layout. Give every part its own space, with even
+texel density, padding around islands and no overlaps. Give matching vertices
+the same positions and joint weights. Match the maps across the split and hide
+seams on the underside where possible. Tangents are unnecessary. Individual
+procedural hairs restart at UV cuts. Use zero length on eyes, claws and other
+bare parts. A cut smaller than a triangle can disappear if no vertex or nearby
+edge sample touches the remaining hair. Use more vertices where fine shaping matters.
+
+The renderer keeps separate, copy-destination textures per entity, independent
+of the streamed material cache. Unspecified maps use one-pixel defaults.
+Each primitive takes one instanced draw after opaque surfaces. The outer layers
+draw first with depth writes. A vertex samples the length at its root and along
+incident edges, bends with the comb, gravity and wind, and uses the skin's joints.
+The fragment tests its own length at the original UV. The light follows the
+same bends, trims and bare spots. The cheaper shadows use continuous surfaces
+at 55% and (with two layers) 28% of the length. The coat obeys the mesh's shadow switches.
+Each pixel and layer has its own coverage threshold. Temporal anti-aliasing
+moves the thresholds and shifts all layers by a fraction of a step each frame.
+Single shots and views without temporal smoothing hold both fixed. For
+animated coats use the temporal upscaler in the project's `rendering.resolution`
+settings at scale 1 to track motion from the skin and the wind.
+`zigame check` names missing, malformed and mismatched maps.
+
+### Cutting, brushing and dyeing at run time
+
+[The Lua grooming tools](SCRIPTING.md#grooming-fur) work on the animation
+pose at the simulation tick. A ray tests the outer envelope and samples
+towards the skin at sharp length changes. The calculation uses the same
+joint weights, incident edge taps, gravity, wind, lean and curl at half
+and full height as the vertex shader. Individual gaps between locks and
+per-pixel dither do not move the cursor. Presentation interpolation, morph
+targets and camera-dependent detail meshes can differ from this surface.
+Use the full mesh for close work. Fine cuts are limited by the mesh and map.
+
+A stroke projects the skin along the incoming direction for depth and facing
+checks, then visits nearby triangles in UV space. Give islands a border of
+at least two texels. Paint the same region label on both sides of a seam,
+including the padding. The ray takes the nearest label at the root UV.
+Only the grooming tools load this map. It stays out of the GPU textures
+and saved tiles. Wetness, dirt and smoothness are independent of dye.
+The renderer uploads changed 16 by 16 tiles. A missing one-pixel map grows
+to its working size at first use. Each renderer remembers its own revision.
+Restoring an older coat replaces its GPU copy on the next draw.
+
+Edit `src/shaders/fur_strand.wgsl` to tune the locks, coverage, colour and shine.
 
 ## Outlines
 

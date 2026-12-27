@@ -36,3 +36,22 @@ pub fn rms(truth: []const u8, picture: []const u8) f64 {
     }
     return @sqrt(sum / @as(f64, @floatFromInt(truth.len / 4 * 3)));
 }
+
+/// Resolve a square grid of samples per pixel in linear light. The source
+/// is an opaque RGBA8 frame of size (width * side) by (height * side).
+pub fn resolve(samples: []const u8, width: u32, height: u32, side: u32) ![]u8 {
+    const allocator = std.testing.allocator;
+    std.debug.assert(side > 0 and samples.len == @as(usize, width) * height * side * side * 4);
+    var light: [256]f32 = undefined;
+    for (&light, 0..) |*value, code| value.* = std.math.pow(f32, @as(f32, @floatFromInt(code)) / 255.0, 2.2);
+    const picture = try allocator.alloc(u8, @as(usize, width) * height * 4);
+    const share = 1.0 / @as(f32, @floatFromInt(side * side));
+    for (0..height) |row| for (0..width) |column| for (0..4) |channel| {
+        var sum: f32 = 0;
+        for (0..side) |down| for (0..side) |along| {
+            sum += light[samples[((row * side + down) * width * side + column * side + along) * 4 + channel]];
+        };
+        picture[(row * width + column) * 4 + channel] = @round(std.math.pow(f32, sum * share, 1.0 / 2.2) * 255.0);
+    };
+    return picture;
+}

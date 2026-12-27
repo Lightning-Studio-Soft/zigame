@@ -896,9 +896,25 @@ pub const merged_name = "merged";
 /// Parse a `.gltf` or `.glb` from memory. External URIs go through `resolver`
 /// (null: they fail with `MissingResource`). Caller owns the `Model`.
 pub fn parse(parent: Allocator, bytes: []const u8, resolver: ?Resolver, diag: ?*Diag) Error!Model {
+    return parseModel(parent, bytes, resolver, diag, false);
+}
+
+/// Keep authored weights so a model check measures them before the renderer
+/// repairs them. Never put this copy into a renderer or animator.
+pub fn inspect(parent: Allocator, bytes: []const u8, resolver: ?Resolver) Error!Model {
+    return parseModel(parent, bytes, resolver, null, true);
+}
+
+/// A surface normal through a primitive's placement, including uneven scale.
+pub fn placeNormal(matrix: Mat, normal: [3]f32) [3]f32 {
+    return normalMatrix(matrix).apply(normal);
+}
+
+fn parseModel(parent: Allocator, bytes: []const u8, resolver: ?Resolver, diag: ?*Diag, keep_weights: bool) Error!Model {
     var model = try Model.init(parent);
     errdefer model.deinit();
     var loader = Loader{
+        .keep_weights = keep_weights,
         .arena = model.arena.allocator(),
         .model = &model,
         .resolver = resolver,
@@ -1247,6 +1263,7 @@ const MeshEntry = struct { name: []const u8, primitives: []MeshPrimitive };
 const BufferViewSlice = struct { data: []const u8, stride: ?usize };
 
 const Loader = struct {
+    keep_weights: bool = false,
     arena: Allocator,
     model: *Model,
     resolver: ?Resolver,
@@ -1905,7 +1922,7 @@ const Loader = struct {
             var skin_vertices: ?[]const SkinVertex = null;
             if (joints_acc != null and weights_acc != null) {
                 const sv = try self.arena.alloc(SkinVertex, vertex_count);
-                for (sv, 0..) |*out, element| out.* = buildSkinVertex(joints_acc.?, weights_acc.?, element);
+                for (sv, 0..) |*out, element| out.* = buildSkinVertex(joints_acc.?, weights_acc.?, element, self.keep_weights);
                 skin_vertices = sv;
             }
             var colors: ?[]const [4]u8 = null;
@@ -1947,7 +1964,7 @@ const Loader = struct {
                 const uv = readUv(&uvs, &plan.first, element);
                 vertices[triangle + corner] = Vertex.new(corners[corner], normal, math.vec2(uv[0], uv[1]));
                 flat_indices[triangle + corner] = @intCast(triangle + corner);
-                if (flat_skin) |sv| sv[triangle + corner] = buildSkinVertex(joints_acc.?, weights_acc.?, element);
+                if (flat_skin) |sv| sv[triangle + corner] = buildSkinVertex(joints_acc.?, weights_acc.?, element, self.keep_weights);
                 if (flat_colors) |painted| painted[triangle + corner] = readColor(&colors_acc.?, element);
                 if (flat_uvs1) |laid| laid[triangle + corner] = readUv(&second_uvs, second.?, element);
             }
@@ -2587,7 +2604,7 @@ fn matFromAccessor(acc: *const Accessor, element: usize) Mat {
 /// off); an all-zero weight row (never seen in practice, but not forbidden)
 /// falls back to fully bound to joint 0 rather than collapsing the vertex to
 /// the origin.
-fn buildSkinVertex(joints: Accessor, weights: Accessor, element: usize) SkinVertex {
+fn buildSkinVertex(joints: Accessor, weights: Accessor, element: usize, keep_weights: bool) SkinVertex {
     var out = SkinVertex{};
     var sum: f32 = 0;
     for (0..4) |lane| {
@@ -2595,6 +2612,7 @@ fn buildSkinVertex(joints: Accessor, weights: Accessor, element: usize) SkinVert
         out.weights[lane] = weights.readFloat(element, lane);
         sum += out.weights[lane];
     }
+    if (keep_weights) return out;
     if (sum > 1e-6) {
         for (&out.weights) |*w| w.* /= sum;
     } else {

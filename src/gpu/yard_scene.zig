@@ -172,20 +172,9 @@ pub const Yard = struct {
     /// light: what every other way of drawing it is measured against. Drawn
     /// that many times as large, so its textures are as fine as its samples.
     pub fn reference(self: *const Yard, through: *world_renderer.WorldRenderer, device: *headless.HeadlessDevice, width: u32, height: u32, side: u32) ![]u8 {
-        var light: [256]f32 = undefined;
-        for (&light, 0..) |*value, code| value.* = std.math.pow(f32, @as(f32, @floatFromInt(code)) / 255.0, 2.2);
         const samples = try self.draw(through, device, width * side, height * side, .{});
         defer allocator.free(samples);
-        const picture = try allocator.alloc(u8, @as(usize, width) * height * 4);
-        const share = 1.0 / @as(f32, @floatFromInt(side * side));
-        for (0..height) |row| for (0..width) |column| for (0..4) |channel| {
-            var sum: f32 = 0;
-            for (0..side) |down| for (0..side) |along| {
-                sum += light[samples[((row * side + down) * width * side + column * side + along) * 4 + channel]];
-            };
-            picture[(row * width + column) * 4 + channel] = @round(std.math.pow(f32, sum * share, 1.0 / 2.2) * 255.0);
-        };
-        return picture;
+        return @import("picture_error.zig").resolve(samples, width, height, side);
     }
 
     /// Put what moves where it is at this frame.

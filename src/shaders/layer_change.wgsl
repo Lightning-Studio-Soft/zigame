@@ -59,7 +59,7 @@ fn motion_at(pixel: vec2<i32>) -> vec2<f32> {
     if (layer.frame.z > 0.5) {
         let stored = textureLoad(layer_motion, pixel, 0).xy;
         if (stored.x < 8.0) {
-            return stored;
+            return read_motion(stored);
         }
     }
     let uv = (vec2<f32>(pixel) + 0.5) / layer.frame.xy;

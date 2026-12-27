@@ -1,0 +1,141 @@
+//! Instanced shells. The skin and its hull share the vertex and joint buffers.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const forward = @import("forward_pipeline.zig");
+const share = @import("pipeline_share.zig");
+const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
+const Skin = @import("../assets/gltf.zig").SkinVertex;
+const Instance = @import("gpu_types.zig").InstanceData;
+const Pipeline = forward.ForwardPipeline;
+const Pass = enum(u8) { ldr, hdr, shadow, detailed_shadow };
+
+fn shadowPass(draw: *const forward.DrawCommand) Pass {
+    return if (draw.fur_shadow_layers > 2) .detailed_shadow else .shadow;
+}
+
+fn label(s: []const u8) wgpu.WGPUStringView {
+    return .{ .data = s.ptr, .length = s.len };
+}
+
+/// Lazy variants for rigid and animated meshes in each pass.
+pub const Pipelines = struct {
+    map_layout: wgpu.WGPUBindGroupLayout = null,
+    variants: [2][4]wgpu.WGPURenderPipeline = @splat(@splat(null)),
+
+    /// Shared only by coat passes. The shape map is read in both stages.
+    pub fn layout(self: *Pipelines, device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
+        if (self.map_layout == null) {
+            const both = wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment;
+            const tex = wgpu.WGPUTextureBindingLayout{ .nextInChain = null, .sampleType = wgpu.WGPUTextureSampleType_Float, .viewDimension = wgpu.WGPUTextureViewDimension_2D, .multisampled = 0 };
+            const entries = [_]wgpu.WGPUBindGroupLayoutEntry{
+                forward.bindGroupLayoutEntry(8, both, .{ .texture = tex }),
+                forward.bindGroupLayoutEntry(9, wgpu.WGPUShaderStage_Fragment, .{ .texture = tex }),
+                forward.bindGroupLayoutEntry(10, wgpu.WGPUShaderStage_Fragment, .{ .texture = tex }),
+                forward.bindGroupLayoutEntry(11, both, .{ .sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Filtering } }),
+            };
+            self.map_layout = share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("fur"), .entryCount = entries.len, .entries = &entries });
+        }
+        return self.map_layout;
+    }
+
+    /// Release only the variants actually used.
+    pub fn deinit(self: *Pipelines) void {
+        if (self.map_layout != null) share.releaseBindGroupLayout(self.map_layout);
+        for (self.variants) |row| for (row) |pipe| if (pipe != null) share.releaseRenderPipeline(pipe);
+    }
+
+    /// Build colour and shadow variants before either pass begins.
+    pub fn prepare(self: *Pipelines, pipeline: *Pipeline, draw: *const forward.DrawCommand, hdr: bool) void {
+        const skin = draw.skin_vertex_buffer != null;
+        const slot = &self.variants[@intFromBool(skin)][@intFromBool(hdr)];
+        if (slot.* == null) slot.* = make(pipeline, skin, if (hdr) .hdr else .ldr);
+        const shadow = &self.variants[@intFromBool(skin)][@backingInt(shadowPass(draw))];
+        if (draw.cast_shadows and shadow.* == null) shadow.* = make(pipeline, skin, shadowPass(draw));
+    }
+
+    /// Group zero already holds either the scene or the light.
+    pub fn encode(self: *const Pipelines, pipeline: *const Pipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const forward.DrawCommand, kind: Pass) wgpu.WGPURenderPipeline {
+        const variant = if (kind == .shadow) shadowPass(draw) else kind;
+        const pipe = self.variants[@intFromBool(draw.skin_vertex_buffer != null)][@backingInt(variant)];
+        wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipe);
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.outline_normal_buffer.?, 0, @as(u64, draw.vertex_count) * 12);
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(Instance), @as(u64, draw.instance_count) * @sizeOf(Instance));
+        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, draw.material_bind_group, 0, null);
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 3, draw.color_buffer.?, 0, @as(u64, draw.vertex_count) * 16);
+        const layers = if (kind == .shadow) @min(draw.instance_count, draw.fur_shadow_layers) else draw.instance_count;
+        if (draw.skin_vertex_buffer) |skin| {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 4, skin, 0, @as(u64, draw.vertex_count) * @sizeOf(Skin));
+            var offset = draw.joint_offset;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, pipeline.joint_bind_group, 1, &offset);
+        }
+        if (draw.index_buffer) |indices| {
+            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, indices, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * 4);
+            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, layers, 0, 0, 0);
+        } else wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, layers, 0, 0);
+        return pipe;
+    }
+};
+
+fn make(pipeline: *Pipeline, skin: bool, kind: Pass) wgpu.WGPURenderPipeline {
+    const shadow = kind == .shadow or kind == .detailed_shadow;
+    const source: []const u8 = if (shadow) @embedFile("../shaders/fur_shadow.wgsl") ++ common else forward.main_shader_src ++ common ++ @embedFile("../shaders/fur_light.wgsl");
+    const shader = forward.createShaderModule(pipeline.device, "fur", source);
+    defer share.releaseShaderModule(shader);
+    const groups = [_]wgpu.WGPUBindGroupLayout{ if (shadow) pipeline.shadow_bind_group_layout else pipeline.scene_bind_group_layout, pipeline.fur.map_layout, pipeline.joint_bind_group_layout };
+    const layout = share.pipelineLayout(pipeline.device, &.{ .nextInChain = null, .label = label("fur"), .bindGroupLayoutCount = if (skin) 3 else 2, .bindGroupLayouts = &groups });
+    defer share.releasePipelineLayout(layout);
+    const vertex = [_]wgpu.WGPUVertexAttribute{
+        .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
+        .{ .format = wgpu.WGPUVertexFormat_Float32x2, .offset = 24, .shaderLocation = 2 },
+    };
+    const hull = [_]wgpu.WGPUVertexAttribute{.{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 1 }};
+    var instance: [10]wgpu.WGPUVertexAttribute = undefined;
+    for (&instance, 0..) |*attribute, i| attribute.* = .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = i * 16, .shaderLocation = @intCast(3 + i) };
+    const weights = [_]wgpu.WGPUVertexAttribute{
+        .{ .format = wgpu.WGPUVertexFormat_Uint16x4, .offset = 0, .shaderLocation = 14 },
+        .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 8, .shaderLocation = 15 },
+    };
+    const taps = [_]wgpu.WGPUVertexAttribute{.{ .format = wgpu.WGPUVertexFormat_Uint32x4, .offset = 0, .shaderLocation = 13 }};
+    const buffers = [_]wgpu.WGPUVertexBufferLayout{
+        .{ .arrayStride = @sizeOf(Vertex), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = vertex.len, .attributes = &vertex },
+        .{ .arrayStride = 12, .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = hull.len, .attributes = &hull },
+        .{ .arrayStride = @sizeOf(Instance), .stepMode = wgpu.WGPUVertexStepMode_Instance, .attributeCount = instance.len, .attributes = &instance },
+        .{ .arrayStride = 16, .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = taps.len, .attributes = &taps },
+        .{ .arrayStride = @sizeOf(Skin), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = weights.len, .attributes = &weights },
+    };
+    const face = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
+    const depth = wgpu.WGPUDepthStencilState{
+        .nextInChain = null,
+        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .depthWriteEnabled = @intFromBool(true),
+        .depthCompare = wgpu.WGPUCompareFunction_Less,
+        .stencilFront = face,
+        .stencilBack = face,
+        .stencilReadMask = 0xFF,
+        .stencilWriteMask = 0xFF,
+        .depthBias = 0,
+        .depthBiasSlopeScale = 0,
+        .depthBiasClamp = 0,
+    };
+    const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = if (kind == .hdr) pipeline.hdr_format else pipeline.surface_format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
+    return share.renderPipeline(pipeline.device, &.{
+        .nextInChain = null,
+        .label = label("fur"),
+        .layout = layout,
+        .vertex = .{ .nextInChain = null, .module = shader, .entryPoint = label(if (skin) "vs_fur_skin" else "vs_fur"), .constantCount = 0, .constants = null, .bufferCount = if (skin) 5 else 4, .buffers = &buffers },
+        .primitive = .{ .nextInChain = null, .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_Back, .unclippedDepth = @intFromBool(false) },
+        .depthStencil = &depth,
+        .multisample = .{ .nextInChain = null, .count = 1, .mask = 0xFFFFFFFF, .alphaToCoverageEnabled = @intFromBool(false) },
+        .fragment = &.{ .nextInChain = null, .module = shader, .entryPoint = label(switch (kind) {
+            .shadow => "fs_fur_shadow",
+            .detailed_shadow => "fs_fur_detailed_shadow",
+            .ldr => "fs_fur",
+            .hdr => "fs_fur_hdr",
+        }), .constantCount = 0, .constants = null, .targetCount = if (shadow) 0 else 1, .targets = if (shadow) null else &target },
+    });
+}
+
+const geometry = @embedFile("../shaders/fur.wgsl");
+/// Motion, light and shadows all evaluate the same hair curve.
+pub const common = geometry ++ @embedFile("../shaders/fur_strand.wgsl");

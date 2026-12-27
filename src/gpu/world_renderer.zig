@@ -77,12 +77,6 @@ const PointLight = @import("../scene/light/point.zig").PointLight;
 const SpotLight = @import("../scene/light/spot.zig").SpotLight;
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const trace = @import("../util/trace.zig");
-const cube_mesh = @import("../scene/mesh/cube.zig");
-const plane_mesh = @import("../scene/mesh/plane.zig");
-const sphere_mesh = @import("../scene/mesh/sphere.zig");
-const cylinder_mesh = @import("../scene/mesh/cylinder.zig");
-const cone_mesh = @import("../scene/mesh/cone.zig");
-const torus_mesh = @import("../scene/mesh/torus.zig");
 const asset_cache = @import("../assets/cache.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const material_file = @import("../assets/material_file.zig");
@@ -192,33 +186,8 @@ pub const z_far: f32 = 100.0;
 
 /// Side of the `plane` primitive in metres (a ground at scale 1, like Unity's);
 /// the other primitives are unit-sized (cube 1 m, sphere radius 0.5).
-pub const plane_size: f32 = 10.0;
-
-/// The primitive meshes a `MeshRenderer.mesh` name can select.
-pub const Primitive = enum {
-    cube,
-    sphere,
-    plane,
-    cylinder,
-    cone,
-    torus,
-
-    pub fn fromName(name: []const u8) ?Primitive {
-        return std.meta.stringToEnum(Primitive, name);
-    }
-
-    /// Its triangles, owned by the caller.
-    pub fn build(self: Primitive, allocator: std.mem.Allocator) !mesh_mod.Mesh {
-        return switch (self) {
-            .cube => cube_mesh.cube(allocator),
-            .sphere => sphere_mesh.sphere(allocator, 0.5, 32, 20),
-            .plane => plane_mesh.plane(allocator, plane_size),
-            .cylinder => cylinder_mesh.cylinder(allocator, 0.5, 1.0, 32),
-            .cone => cone_mesh.cone(allocator, 0.5, 1.0, 32),
-            .torus => torus_mesh.torus(allocator, 0.5, 0.15, 32, 16),
-        };
-    }
-};
+pub const plane_size = @import("../scene/mesh/primitive.zig").plane_size;
+pub const Primitive = @import("../scene/mesh/primitive.zig").Primitive;
 
 /// An offscreen colour target the pipeline renders into. Usable as a dvui
 /// texture (`TextureBinding`) and as a readback source (`CopySrc`).
@@ -474,6 +443,7 @@ pub const WorldRenderer = struct {
     gpu_memory: GpuMemory = .{},
     /// Mesh names already reported as unknown, so the log is not flooded.
     warned_unknown_mesh: bool = false,
+    warned_unknown_fur_part: bool = false,
     warned_unknown_variant: bool = false,
     /// Skinned draws staged for the shared joint buffer so far THIS frame
     /// (docs/RENDERING.md → "Animation") — reset each `collectInstances`, used
@@ -806,6 +776,8 @@ pub const WorldRenderer = struct {
     cloth_interp_scratch: std.ArrayList(mesh_mod.Vertex) = .empty,
     /// The `time` this frame renders at (the scene clock the water rolls with).
     frame_time: f32 = 0,
+    fur_sample: f32 = 0,
+    fur_view: @import("detail_choice.zig").View = .{},
     /// What whoever looks at this frame's world has asked of its picture.
     viewer: Viewer = .{},
     /// Terrain meshes built from scratch, ever (docs/RENDERING.md →
@@ -875,6 +847,8 @@ pub const WorldRenderer = struct {
     /// This frame's outline hulls (docs/RENDERING.md → "Outlines"), drawn in
     /// their own pass after the opaque one.
     outline_draws: std.ArrayList(forward.DrawCommand) = .empty,
+    fur_cache: @import("fur_maps.zig").Cache = .{},
+    fur_draws: std.ArrayList(forward.DrawCommand) = .empty,
     /// Custom materials by shader path (docs/RENDERING.md → "Custom materials").
     custom_pipelines: std.StringHashMapUnmanaged(*CustomEntry) = .empty,
     /// Shader files that failed, ever (the number a test reads).
@@ -1122,6 +1096,8 @@ pub const WorldRenderer = struct {
         self.layer_lookup.deinit(self.allocator);
         self.surfaces.deinit(self.allocator);
         self.outline_draws.deinit(self.allocator);
+        self.fur_draws.deinit(self.allocator);
+        self.fur_cache.deinit(self.allocator);
         self.dropCustomPipelines();
         self.custom_pipelines.deinit(self.allocator);
         self.dropLut();
@@ -1159,6 +1135,7 @@ pub const WorldRenderer = struct {
     /// The project whose `assets/` the scene refers to (absolute root). Drops
     /// every cached asset.
     pub fn setAssetRoot(self: *WorldRenderer, root: []const u8) void {
+        self.fur_cache.deinit(self.allocator);
         self.assets.setRoot(root) catch |err| log.err("asset root not set ({s}); assets will not load", .{@errorName(err)});
         // Shaders and LUTs are read from the root too.
         self.forgetKept();
@@ -1183,6 +1160,7 @@ pub const WorldRenderer = struct {
 
     /// A file under `assets/` changed on disk: forget it so the next frame reloads it.
     pub fn invalidateAsset(self: *WorldRenderer, path: []const u8) void {
+        self.fur_cache.invalidate(path);
         self.assets.invalidate(path);
         // The HDRI an `Environment` is lit by is an asset too.
         self.environment_maps.invalidate(path);
@@ -1241,7 +1219,7 @@ pub const WorldRenderer = struct {
             }
             self.gpu_memory = sum;
         }
-        return .{ .textures = self.gpu_memory.textures, .meshes = self.gpu_memory.meshes };
+        return .{ .textures = self.gpu_memory.textures + self.fur_cache.texture_bytes, .meshes = self.gpu_memory.meshes + self.fur_cache.edge_bytes };
     }
 
     pub fn frameStats(self: *const WorldRenderer) FrameStats {
@@ -1267,8 +1245,8 @@ pub const WorldRenderer = struct {
             .heaviest_entity = self.heaviest_entity,
             .heaviest_triangles = self.heaviest_triangles,
             // The sum as of the last render (`render` refreshes it).
-            .texture_bytes = self.gpu_memory.textures,
-            .mesh_bytes = self.gpu_memory.meshes,
+            .texture_bytes = self.gpu_memory.textures + self.fur_cache.texture_bytes,
+            .mesh_bytes = self.gpu_memory.meshes + self.fur_cache.edge_bytes,
             .textures = self.assets.textureUse(self.gpu_memory.textures),
             .crowd = self.crowd_draw.totals(),
             .faded = self.faded_count,
@@ -1407,6 +1385,8 @@ pub const WorldRenderer = struct {
         self.pipeline.picture_hdr = early_post != null and !self.capturing;
         const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
+        // A single readback has no history to smooth a changing sample.
+        self.fur_sample = if (jitters and (!self.readback or self.film) and !self.capturing) @floatFromInt(self.view_frame % 1024) else 0;
         const jitter: [2]f32 = if (rebuilds) temporal_upscaler_mod.TemporalUpscaler.jitter(age, size) else if (jitters) taa_jitter.offset(self.view_frame) else .{ 0, 0 };
         // What is a pixel or two wide and somewhere else on the next frame goes
         // onto the whole picture, when that is another one than the scene is drawn
@@ -1642,6 +1622,9 @@ pub const WorldRenderer = struct {
 
         // Instances.
         self.beginDetail(view_proj, camera.position(), size.detailHeight());
+        // Fur also scales in a film or a still, independently of mesh LOD.
+        const eye = camera_view.position;
+        self.fur_view = .of(.{ view_proj[0], view_proj[1], view_proj[2], view_proj[3] }, .{ eye[0], eye[1], eye[2] }, size.detailHeight());
         self.decal_plan.view_proj = view_proj;
         const culled = self.cull_stats;
         // Through the scene's own view-projection: the matrix the main pass
@@ -1783,6 +1766,7 @@ pub const WorldRenderer = struct {
         // and its instances are uploaded; and first of all what hides them
         // (docs/RENDERING.md → "What hides what"). The passes are recorded
         // right behind it: nothing that can fail may stand between the two.
+        for (self.fur_draws.items) |*draw| self.pipeline.fur.prepare(&self.pipeline, draw, hdr);
         try self.layOutOnGpu();
         self.beginShadowMaps();
         world_downfall.ready(self, main_draws);
@@ -1917,6 +1901,8 @@ pub const WorldRenderer = struct {
             velocity_view = try self.velocity.?.render(.{
                 .draws = self.draws.items[0..self.opaque_count],
                 .outlines = self.outline_draws.items,
+                .fur_layout = self.pipeline.fur.map_layout,
+                .tag_still_fur = jitters,
                 .instances = self.instances.items,
                 .previous = self.instance_previous.items,
                 .instance_buffer = self.instance_buffer,
@@ -2545,6 +2531,7 @@ test {
     // shadow's side, every stylized post stage, custom materials, captures.
     _ = @import("toon_render_tests.zig");
     _ = @import("outline_render_tests.zig");
+    _ = @import("fur_render_tests.zig");
     _ = @import("face_shading_render_tests.zig");
     _ = @import("stylized_post_render_tests.zig");
     // The art styles, each rendered and told apart (docs/RENDERING.md -> "Art styles").

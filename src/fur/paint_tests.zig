@@ -1,0 +1,559 @@
+//! Direct simulation checks. No graphics device is involved.
+const std = @import("std");
+const m = @import("../math/vec.zig");
+const c = @import("../components/mod.zig");
+const World = @import("../ecs/world.zig").World;
+const Snapshot = @import("../ecs/world_snapshot.zig").WorldSnapshot;
+const Registry = @import("../ecs/component_registry.zig").ComponentRegistry;
+const Library = @import("../animation/library.zig").Library;
+const surface = @import("surface.zig");
+const stroke = @import("stroke.zig");
+const blade = @import("blade.zig");
+const codec = @import("codec.zig");
+const save = @import("../save/save.zig");
+const alloc = std.testing.allocator;
+const expect = std.testing.expect;
+const equal = std.testing.expectEqual;
+const vec = m.vec3;
+const Hit = surface.Hit;
+
+const Ball = struct {
+    world: World,
+    library: Library,
+    cache: surface.Cache = .{},
+    id: u32,
+
+    fn init() !Ball {
+        var world = World.init(alloc);
+        errdefer world.deinit();
+        const id = try world.createNamedEntity("Coat");
+        var mesh: c.MeshRenderer = .{};
+        mesh.setMesh("sphere");
+        try world.setComponent(id, c.MeshRenderer, mesh);
+        try world.setComponent(id, c.Transform, .{});
+        try world.setComponent(id, c.Fur, .{ .length = 0.08, .gravity = 0, .clump = 0, .curl = 0 });
+        var mark: c.Persist = .{};
+        @memcpy(mark.key[0..3], "pet");
+        mark.key_len = 3;
+        try world.setComponent(id, c.Persist, mark);
+        return .{ .world = world, .library = Library.init(alloc), .id = id };
+    }
+    fn deinit(self: *Ball) void {
+        self.cache.deinit(alloc);
+        self.library.deinit();
+        self.world.deinit();
+    }
+    fn pet(self: *Ball) !*surface.Pet {
+        return self.cache.get(alloc, &self.world, &self.library, self.id, 0);
+    }
+    fn point(self: *Ball) !Hit {
+        const live = try self.pet();
+        return live.raycast(surface.Ray.init(vec(0, 0, 2), vec(0, 0, -4)), 3) orelse error.NoHit;
+    }
+    fn apply(self: *Ball, hit: Hit, options: stroke.Options) !stroke.Result {
+        return stroke.apply(&self.world, self.id, try self.pet(), hit, options);
+    }
+    fn digest(self: *Ball) u64 {
+        return self.world.fur_edits.by_entity.getPtr(self.id).?.digest();
+    }
+};
+test "Fur ray touches tips, misses beyond range, follows translation rotation and nonuniform scale" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const hit = try ball.point();
+    try std.testing.expectApproxEqAbs(@as(f32, 1.42), hit.distance, 0.001);
+    try expect(hit.normal[2] > 0.99 and hit.point[2] > hit.root[2] + 0.075);
+    try expect((try ball.pet()).raycast(hit.ray, 1) == null);
+    try equal(0, ball.world.fur_edits.by_entity.count());
+    try ball.world.setComponent(ball.id, c.Transform, .{ .position = vec(3, -2, 1), .rotation = m.quatFromAxisAngle(m.vec3_up, std.math.pi * 0.5), .scale = vec(2, 1, 0.5) });
+    const moved = (try ball.pet()).raycast(surface.Ray.init(vec(3, -2, 3), m.vec3_forward), 4) orelse return error.NoHit;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.92), moved.distance, 0.002);
+    try expect((try ball.apply(moved, .{ .tool = .wet })).changed > 0);
+}
+
+test "Fur plane and capsule meet the bend, respect the guard and miss beyond the edge" {
+    const hair = blade.Hair{ .root = vec(0, 0, 0), .half = vec(0.01, 0.04, 0), .tip = vec(0.04, 0.08, 0) };
+    var head = blade.Blade{ .center = hair.at(0.5), .axis = m.vec3_up, .radius = 0.002, .guard = 0 };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), head.clip(hair, 0.08), 0.0001);
+    head.center = vec(0.02, 0.04, 0);
+    try equal(@as(f32, 1), head.clip(hair, 0.08));
+    head.center = vec(0.01, 0.04, -0.01);
+    head.end = vec(0.01, 0.04, 0.01);
+    const cut = head.clip(hair, 0.08);
+    try expect(cut > 0.46 and cut < 0.5);
+    head.guard = 0.06;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), head.clip(hair, 0.08), 0.0001);
+}
+
+test "Fur repeat clip keeps exact bytes, returns colour and samples, grows only to its original length" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const hit = try ball.point();
+    const opt = stroke.Options{ .tool = .cut, .radius = 0.08, .guard = 0.006 };
+    const first = try ball.apply(hit, opt);
+    try expect(first.changed > 0 and first.removed > 0 and first.count == 6 and first.color[0] > 0.99);
+    const digest = ball.digest();
+    const second = try ball.apply(hit, opt);
+    try equal(0, second.changed);
+    try equal(digest, ball.digest());
+    const trimmed = try ball.point();
+    try expect(trimmed.distance > hit.distance + 0.04);
+    try expect((try ball.apply(hit, .{ .tool = .grow, .radius = 0.2 })).changed > 0);
+    try std.testing.expectApproxEqAbs(hit.distance, (try ball.point()).distance, 0.001);
+}
+
+test "Fur brush crosses the UV seam. Dye, wetness and dirt leave the opposite side alone" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try ball.pet();
+    const part = live.parts[0];
+    var seam = m.vec3_zero;
+    for (part.mesh.vertices, part.roots) |vert, root| if (vert.u < 0.001 and @abs(vert.v - 0.5) < 0.001) {
+        seam = root;
+        break;
+    };
+    const hit = live.raycast(surface.Ray.init(surface.scale(seam, 4), -seam), 3) orelse return error.NoHit;
+    try expect((try ball.apply(hit, .{ .tool = .brush, .direction = m.vec3_up, .radius = 0.12 })).changed > 0);
+    const middle = live.maps.width * live.maps.height / 2;
+    for ([2]usize{ middle, middle + live.maps.width - 1 }) |idx| {
+        try expect(live.maps.pixels[0][idx][1] > 185);
+        try expect(live.maps.pixels[2][idx][2] > 200);
+    }
+    const far = middle + live.maps.width / 2;
+    try equal(0, live.maps.pixels[2][far][2]);
+    for ([_]stroke.Tool{ .wet, .dirt }, 0..) |tool, lane| {
+        _ = try ball.apply(hit, .{ .tool = tool, .strength = 1, .radius = 0.12 });
+        try equal(255, live.maps.pixels[2][middle][lane]);
+        _ = try ball.apply(hit, .{ .tool = tool, .strength = -1, .radius = 0.12 });
+        try equal(0, live.maps.pixels[2][middle][lane]);
+    }
+    const dye = try ball.apply(hit, .{ .tool = .dye, .color = vec(0, 0, 1), .radius = 0.15 });
+    try expect(dye.changed > 0);
+    try equal(255, live.maps.pixels[1][far][0]);
+    try expect(live.maps.pixels[1][middle][0] < 100);
+}
+
+test "Fur Persist, world rewind and in-memory copies retain exact tiles. Bad data is refused" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var registry = Registry.init(alloc);
+    defer registry.deinit();
+    try c.registerBuiltins(&registry);
+    const hit = try ball.point();
+    const before = try save.write(alloc, &ball.world, &registry, .{});
+    defer alloc.free(before);
+    try expect(std.mem.indexOf(u8, before, "\"fur\"") == null);
+    _ = try ball.apply(hit, .{ .tool = .dirt });
+    const digest = ball.digest();
+    const text = try save.write(alloc, &ball.world, &registry, .{});
+    defer alloc.free(text);
+    try expect(text.len < before.len + 8192);
+    var rewind = try Snapshot.capture(alloc, &ball.world);
+    defer rewind.deinit(alloc);
+    const patch = ball.world.fur_edits.by_entity.getPtr(ball.id).?;
+    const raw = try codec.snapshot(alloc, patch);
+    defer alloc.free(raw);
+    try std.testing.expectError(error.Malformed, codec.parse(alloc, raw[0 .. raw.len - 1], patch.key));
+    try std.testing.expectError(error.Malformed, codec.parse(alloc, raw, patch.key +% 1));
+    _ = try ball.apply(hit, .{ .tool = .wet });
+    try expect(ball.digest() != digest);
+    try rewind.restore(&ball.world);
+    try equal(digest, ball.digest());
+    _ = try save.read(alloc, &ball.world, &registry, before);
+    try equal(0, ball.world.fur_edits.by_entity.count());
+    _ = try save.read(alloc, &ball.world, &registry, text);
+    try equal(digest, ball.digest());
+    ball.world.destroyEntity(ball.id);
+    try equal(0, ball.world.fur_edits.by_entity.count());
+}
+
+test "Fur overlapping guarded passes leave one length across a curved surface" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try ball.pet();
+    const first = try ball.point();
+    const second = live.raycast(surface.Ray.init(vec(0.08, 0, 2), vec(0, 0, -1)), 3) orelse return error.NoHit;
+    const opt = stroke.Options{ .tool = .cut, .radius = 0.12, .guard = 0.014 };
+    const left = try ball.apply(first, opt);
+    const right = try ball.apply(second, opt);
+    try expect(left.changed > 100 and right.changed > 100);
+    var changed: u32 = 0;
+    for (live.maps.pixels[0]) |pixel| {
+        if (pixel[3] == 255) continue;
+        try equal(45, pixel[3]); // ceil(255 * 14 / 80)
+        changed += 1;
+    }
+    try equal(left.changed + right.changed, changed);
+    try equal(0, (try ball.apply(first, opt)).changed);
+    try equal(0, (try ball.apply(second, opt)).changed);
+}
+
+test "Fur cut leaves no long hair in the blend along the edge of a map piece, and nothing beyond it changes" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.02, 0.02, 0.02),
+    });
+    const float = @import("maps.zig").float;
+    const live = try ball.pet();
+    const part = &live.parts[0];
+    const size = float(live.maps.width);
+    // A piece in the middle of the map. Its edges run 0.4 of a texel past a
+    // texel's side, so the blend there still takes a tenth from the next row out.
+    const low = 100.4 / size;
+    const high = 300.6 / size;
+    const vertices = try alloc.dupe(@TypeOf(part.mesh.vertices[0]), part.mesh.vertices);
+    defer alloc.free(vertices);
+    for (vertices) |*vertex| {
+        vertex.u = low + (high - low) * vertex.u;
+        vertex.v = low + (high - low) * vertex.v;
+    }
+    part.mesh.vertices = vertices;
+    const cut = try ball.apply(try ball.point(), .{ .tool = .cut, .radius = 0.4, .guard = 0.01 });
+    try expect(cut.changed > 200 * 200);
+    for (0..1001) |step| {
+        const along = low + (high - low) * float(step) / 1000;
+        for ([4]m.Vec{ vec(low, along, 0), vec(high, along, 0), vec(along, low, 0), vec(along, high, 0) }) |uv| {
+            try std.testing.expectApproxEqAbs(@as(f32, 32.0 / 255.0), live.maps.sample(uv)[3], 0.0001);
+        }
+    }
+    for (live.maps.pixels[0], 0..) |pixel, idx| {
+        const col = idx % live.maps.width;
+        const row = idx / live.maps.width;
+        const inside = @min(col, row) >= 99 and @max(col, row) <= 301;
+        if (!inside) try equal(255, pixel[3]);
+    }
+}
+
+test "Fur root regions gate every stroke, including a crossing blade and both edges of a seam" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try ball.pet();
+    try equal(0, (try ball.point()).region);
+    try expect(live.maps.regions == null);
+    const part = live.parts[0];
+    var seam = m.vec3_zero;
+    for (part.mesh.vertices, part.roots) |vert, root| if (vert.u < 0.001 and @abs(vert.v - 0.5) < 0.001) {
+        seam = root;
+        break;
+    };
+    const ray = surface.Ray.init(surface.scale(seam, 4), -seam);
+    const hit = live.raycast(ray, 3) orelse return error.NoHit;
+    const labels = try alloc.alloc(u8, live.maps.original.len);
+    defer alloc.free(labels);
+    const mid = labels.len / 2;
+    @memset(labels[0..mid], 1);
+    @memset(labels[mid..], 255);
+    live.maps.regions = labels;
+    try equal(1, live.maps.region(vec(0, 0.49999, 0)));
+    try equal(255, live.maps.region(vec(1, 0.50001, 0)));
+    try equal(255, live.maps.region(vec(1, 1, 0)));
+    const labelled = live.raycast(ray, 3) orelse return error.NoHit;
+    try equal(live.maps.region(labelled.uv), labelled.region);
+    var mask: stroke.Regions = .empty;
+    mask.set(255);
+    for ([_]stroke.Tool{ .brush, .dye, .wet, .dirt, .cut, .grow }) |tool| {
+        const result = try ball.apply(hit, .{ .tool = tool, .regions = mask, .radius = 0.12, .direction = m.vec3_up, .color = vec(1, 0, 0) });
+        try expect(result.changed > 0);
+        if (tool == .cut) {
+            for ([2]usize{ mid, mid + live.maps.width - 1 }) |idx| try equal(16, live.maps.pixels[0][idx][3]);
+        }
+    }
+    const center = hit.root + surface.scale(hit.normal, 0.02);
+    const blade_cut = try ball.apply(hit, .{ .tool = .cut, .regions = mask, .radius = 0.1, .center = center });
+    try expect(blade_cut.changed > 0);
+    const capsule = try ball.apply(hit, .{ .tool = .cut, .regions = mask, .radius = 0.04, .center = center, .end = center - surface.scale(hit.normal, 0.04) });
+    try expect(capsule.changed > 0);
+    for (live.maps.pixels, @import("maps.zig").defaults) |plane, blank| {
+        for (plane[0..mid]) |pixel| try equal(blank, pixel);
+    }
+    mask.set(1);
+    try expect((try ball.apply(hit, .{ .tool = .cut, .regions = mask, .radius = 0.1 })).changed > 0);
+    try equal(16, live.maps.pixels[0][mid - 1][3]);
+}
+
+test "Fur Lua reads unblended labels, validates region lists and keeps snapshots across region changes" {
+    const support = @import("../scripting/test_support.zig");
+    var library = Library.init(alloc);
+    defer library.deinit();
+    var harness: support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    library.setRoot(harness.root());
+    harness.runtime.animation_library = &library;
+    try harness.tmp.dir.createDirPath(std.testing.io, "assets");
+    const pixels = try alloc.alloc([4]u8, 128 * 128);
+    defer alloc.free(pixels);
+    @memset(pixels[0 .. 128 * 64], .{ 7, 7, 7, 255 });
+    @memset(pixels[128 * 64 ..], .{ 231, 231, 231, 255 });
+    const png = try @import("../image/png.zig").encodeRgba(alloc, 128, 128, std.mem.sliceAsBytes(pixels));
+    defer alloc.free(png);
+    try harness.write("assets/parts.png", png);
+    try harness.write("scripts/stroke.lua",
+        \\function on_update(self)
+        \\  local f = zigame.fur
+        \\  local function hit() return assert(f.raycast(self,{0,0,2},{0,0,-1})) end
+        \\  assert(hit().region == 0)
+        \\  assert(f.dirt(self,hit(),{region=7}) == 0)
+        \\  self:set("Fur",{region_map="assets/parts.png"})
+        \\  local h = hit()
+        \\  assert(h.region == (h.uv.y < 0.5 and 7 or 231))
+        \\  assert(f.snapshot(self) == "")
+        \\  for _,bad in ipairs({-1,256,0.5,"7",false,{7,256},{7,true},{[2]=7}}) do
+        \\    assert(not pcall(f.wet,self,h,{region=bad}))
+        \\  end
+        \\  assert(f.wet(self,h,{region={}}) == 0)
+        \\  assert(f.wet(self,h,{region={0,255}}) == 0)
+        \\  assert(h.length > 0)
+        \\  assert(f.snapshot(self) == "")
+        \\  assert(f.wet(self,h,{radius=0.12,region=7}) > 0)
+        \\  assert(f.wet(self,h,{radius=0.12,region={7,231}}) > 0)
+        \\  local bytes = f.snapshot(self)
+        \\  self:set("Fur",{region_map=""})
+        \\  assert(hit().region == 0 and f.snapshot(self) == bytes)
+        \\  assert(f.dirt(self,h,{region=0,radius=0.12}) > 0)
+        \\  assert(f.restore(self,bytes))
+        \\  self:set("Fur",{region_map="assets/parts.png"})
+        \\  assert(hit().region == h.region and f.snapshot(self) == bytes)
+        \\end
+    );
+    const id = try harness.spawnScript("Pet", "scripts/stroke.lua");
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try harness.world.setComponent(id, c.MeshRenderer, mesh);
+    try harness.world.setComponent(id, c.Fur, .{ .gravity = 0, .clump = 0, .curl = 0 });
+    try harness.world.setComponent(id, c.Transform, .{});
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+    try expect(harness.world.fur_edits.by_entity.count() == 1);
+}
+
+test "Fur cached UV spans and the bounded fallback write identical tiles" {
+    var cached = try Ball.init();
+    defer cached.deinit();
+    var direct = try Ball.init();
+    defer direct.deinit();
+    const ready = try cached.pet();
+    const plain = try direct.pet();
+    plain.remaining_rows = 0;
+    const initial = ready.remaining_rows;
+    for ([_]f32{ -0.1, 0.0, 0.13 }) |offset| {
+        const ray = surface.Ray.init(vec(offset, 0.028, 2), vec(0, 0, -1));
+        const hit = ready.raycast(ray, 3) orelse return error.NoHit;
+        try equal(hit.region, plain.raycast(ray, 3).?.region);
+        for ([_]stroke.Tool{ .wet, .brush, .dye, .cut, .grow, .dirt }) |tool| {
+            const options = stroke.Options{ .tool = tool, .radius = 0.11, .strength = 0.54, .color = vec(0.72, 0.16, 0.38) };
+            const fast = try cached.apply(hit, options);
+            const slow = try direct.apply(hit, options);
+            try equal(slow.changed, fast.changed);
+            try equal(slow.removed, fast.removed);
+            try equal(direct.digest(), cached.digest());
+        }
+    }
+    try expect(ready.remaining_rows < initial);
+    try equal(0, plain.remaining_rows);
+}
+
+test "Fur guard on a steep surface does not mistake the same face for a blocker" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    const tilt = 0.14;
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), tilt),
+        .scale = vec(0.1, 0.1, 0.1),
+    });
+    const live = try ball.pet();
+    const hit = Hit{
+        .ray = surface.Ray.init(vec(0, 0, 1), vec(0, 0, -1)),
+        .normal = vec(0, @cos(tilt), @sin(tilt)),
+        .point = m.vec3_zero,
+        .root = m.vec3_zero,
+        .uv = m.vec2(0.5, 0.5),
+        .distance = 1,
+    };
+    const radius = 0.12;
+    const opt = stroke.Options{ .tool = .cut, .radius = radius, .guard = 0.014 };
+    const result = try ball.apply(hit, opt);
+    const size = live.maps.width;
+    const float = @import("maps.zig").float;
+    var expected: usize = 0;
+    for (0..size) |row| for (0..size) |col| {
+        const horizontal = (float(col) + 0.5) / float(size) - 0.5;
+        const vertical = (float(row) + 0.5) / float(size) - 0.5;
+        if (horizontal * horizontal + vertical * vertical <= radius * radius) {
+            expected += 1;
+            try equal(45, live.maps.pixels[0][row * size + col][3]);
+        }
+    };
+    try equal(expected, result.changed);
+    try equal(0, (try ball.apply(hit, opt)).changed);
+}
+
+test "Fur guard resolves a bare occluder's edge between nearby roots in the same depth cell" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.1, 0.1, 0.1),
+    });
+    const live = try ball.pet();
+    const hit = try ball.point();
+    // The near plane covers x >= 2 mm. The first two texel centres
+    // are at 0.98 and 2.93 mm. The depth cell samples at 3.53 mm.
+    var pair = [2]surface.Part{ live.parts[0], live.parts[0] };
+    var roots: [4]m.Vec = undefined;
+    var projected: [4]m.Vec = undefined;
+    var candidates: [2]u32 = undefined;
+    for (&roots, pair[0].roots) |*root, base| root.* = base + vec(0.502, 0, 0.05);
+    pair[1].coated = false;
+    pair[1].roots = &roots;
+    pair[1].projected = &projected;
+    pair[1].candidates = &candidates;
+    pair[1].world_min = vec(0.002, -0.5, 0.049);
+    pair[1].world_max = vec(1.002, 0.5, 0.051);
+    live.parts = &pair;
+    const result = try ball.apply(hit, .{ .tool = .cut, .radius = 0.12, .guard = 0.014 });
+    try expect(result.changed > 0);
+    const middle = live.maps.width * 256 + 256;
+    try equal(45, live.maps.pixels[0][middle][3]);
+    try equal(255, live.maps.pixels[0][middle + 1][3]);
+}
+
+test "Fur short hair stands up and long hair does not, a blade still leaves it at the plane, and grown hair lies down again" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.02, 0.02, 0.02),
+    });
+    const live = try ball.pet();
+    const hit = try ball.point();
+    const middle = (live.maps.width + 1) * (live.maps.width / 2);
+    const shape = live.maps.pixels[0];
+    // Comb it flat to one side first, out to the corners: a hair's curve comes from the vertices.
+    for (0..6) |_| _ = try ball.apply(hit, .{ .tool = .brush, .radius = 0.6, .direction = vec(1, 0, 0) });
+    const lies = leanOf(shape[middle]);
+    try expect(lies > 0.8);
+    _ = try ball.apply(hit, .{ .tool = .cut, .radius = 0.12, .guard = 0.016 });
+    try equal(51, shape[middle][3]);
+    try expect(stroke.leaning(0.016) < 0.7 and stroke.leaning(0.05) == 1);
+    try std.testing.expectApproxEqAbs(lies * stroke.leaning(0.016), leanOf(shape[middle]), 0.03);
+    for (0..8) |_| _ = try ball.apply(hit, .{ .tool = .grow, .radius = 0.12 });
+    try equal(255, shape[middle][3]);
+    try std.testing.expectApproxEqAbs(lies, leanOf(shape[middle]), 0.04);
+    // Five centimetres are still long: they lie as before.
+    _ = try ball.apply(hit, .{ .tool = .cut, .radius = 0.12, .guard = 0.05 });
+    try std.testing.expectApproxEqAbs(lies, leanOf(shape[middle]), 0.04);
+
+    // Two centimetres above the skin: whatever crosses is cut there, and what is
+    // left ends there too, though it now stands steeper than before.
+    const root = vec(0, 0, 0);
+    _ = try ball.apply(hit, .{ .tool = .cut, .radius = 0.03, .guard = 0.002, .center = root + vec(0, 0, 0.02), .normal = vec(0, 0, 1) });
+    const left = @import("maps.zig").float(shape[middle][3]) / 255 * 0.08;
+    const angle = leanOf(shape[middle]) * std.math.pi / 2.0;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.02), left * (0.28 + 0.72 * @cos(angle)), 0.0012);
+}
+
+test "Fur scissors: what crosses the blade ends at it, and nothing beside, behind or too short changes" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.02, 0.02, 0.02),
+    });
+    const live = try ball.pet();
+    const hit = try ball.point();
+    const float = @import("maps.zig").float;
+    for (0..6) |_| _ = try ball.apply(hit, .{ .tool = .brush, .radius = 0.6, .direction = vec(1, 0, 0) });
+    const reach = 0.72 * @sin(leanOf(live.maps.pixels[0][0]) * std.math.pi / 2.0) * 0.08;
+    try expect(reach > 0.05);
+    // The blade stands at x = 0.01, from y = -0.03 to 0.03, and all hair lies toward +x.
+    const cut = stroke.Options{ .tool = .cut, .guard = 0.03, .center = vec(0.01, -0.03, 0.02), .end = vec(0.01, 0.03, 0.02), .normal = vec(0, 0, 1), .depth = 0.1 };
+    try expect((try ball.apply(hit, cut)).changed > 0);
+    const part = &live.parts[0];
+    const size = live.maps.width;
+    var at_edge: usize = 0;
+    for (0..size) |row| for (0..size) |col| {
+        const u = (float(col) + 0.5) / float(size);
+        const v = (float(row) + 0.5) / float(size);
+        // The plane's corners say where a texel lies.
+        var x: f32 = 0;
+        var y: f32 = 0;
+        for (part.roots, 0..) |root, idx| {
+            const corner = part.uv(idx);
+            const share = (if (corner[0] > 0.5) u else 1 - u) * (if (corner[1] > 0.5) v else 1 - v);
+            x += root[0] * share;
+            y += root[1] * share;
+        }
+        const long = float(live.maps.pixels[0][row * size + col][3]) / 255 * 0.08;
+        if (@abs(y) > 0.031 or x > 0.0105 or x + reach < 0.0095) {
+            try equal(0.08, long);
+        } else if (@abs(y) < 0.029 and x < 0.0095 and x + reach > 0.0105) {
+            // Its tip lies on the line, but no hair gets shorter than the guard.
+            const ends = x + reach * long / 0.08;
+            if (long > 0.031) {
+                try std.testing.expectApproxEqAbs(@as(f32, 0.01), ends, 0.0006);
+                at_edge += 1;
+            } else try expect(ends > 0.009);
+        }
+    };
+    try expect(at_edge > 1000);
+    try expect((try ball.apply(hit, cut)).changed * 50 < at_edge);
+}
+
+fn leanOf(pixel: [4]u8) f32 {
+    const maps = @import("maps.zig");
+    const lean = surface.scale(maps.unpack(pixel), 2) - m.vec3_one;
+    return @sqrt(surface.dot(lean, lean));
+}
+
+test "Fur soft trim tapers to the rim and repeated strokes stop at the guard" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.1, 0.1, 0.1),
+    });
+    const live = try ball.pet();
+    const hit = try ball.point();
+    const middle = (live.maps.width + 1) * (live.maps.width / 2);
+    const shape = live.maps.pixels[0];
+    var opt = stroke.Options{ .tool = .cut, .radius = 0.125, .guard = 0.014, .amount = 0 };
+    try equal(0, (try ball.apply(hit, opt)).changed);
+    opt.amount = 0.02;
+    const first = try ball.apply(hit, opt);
+    try expect(first.changed > 100 and first.count == 6);
+    const float = @import("maps.zig").float;
+    try expect(first.removed > 0 and first.removed < float(first.changed) * opt.amount.?);
+    // 512 texels across a metre. The centre loses 63 whole steps out
+    // of 255, half way loses fewer, and the rim loses none.
+    try equal(192, shape[middle][3]);
+    const halfway = middle + live.maps.width / 16;
+    try expect(shape[halfway][3] > 192 and shape[halfway][3] < 255);
+    try equal(255, shape[middle + live.maps.width / 8 - 1][3]);
+    try equal(255, shape[middle + live.maps.width / 8][3]);
+    _ = try ball.apply(hit, opt);
+    try equal(129, shape[middle][3]);
+    for (0..3) |_| _ = try ball.apply(hit, opt);
+    try equal(45, shape[middle][3]);
+    for (shape) |pixel| try expect(pixel[3] >= 45);
+}

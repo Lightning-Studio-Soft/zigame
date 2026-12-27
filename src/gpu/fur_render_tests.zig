@@ -1,0 +1,401 @@
+//! The real skin, shell and depth passes on a shared headless device.
+const std = @import("std");
+const headless = @import("headless.zig");
+const renderer = @import("world_renderer.zig");
+const World = @import("../ecs/world.zig").World;
+const components = @import("../components/mod.zig");
+const math = @import("../math/vec.zig");
+const png = @import("../image/png.zig");
+const reference = @import("reference_picture.zig");
+const allocator = std.testing.allocator;
+const side = 320;
+
+fn frame(device: *headless.HeadlessDevice, painter: *renderer.WorldRenderer, world: *const World) ![]u8 {
+    const camera = renderer.EntityCamera.lookingAt(math.vec3(0, 1, 2.4), math.vec3(0, 1, 0));
+    return headless.renderToPixels(allocator, painter, device.instance, world, camera.camera(), side, side, 0, null);
+}
+
+test "Fur leaves the frame byte identical after a shave, disable or removal" {
+    const device = try headless.sharedDevice();
+    var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer painter.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    const ball = try world.createNamedEntity("Ball");
+    try world.setComponent(ball, components.Transform, components.Transform.ident.translate(math.vec3(0, 1, 0)));
+    var mesh: components.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try world.setComponent(ball, components.MeshRenderer, mesh);
+    const bare = try frame(device, &painter, &world);
+    defer allocator.free(bare);
+    try std.testing.expectEqual(0, painter.fur_draws.items.len);
+    try world.setComponent(ball, components.Fur, .{});
+    const grown = try frame(device, &painter, &world);
+    defer allocator.free(grown);
+    try std.testing.expect(!std.mem.eql(u8, bare, grown));
+    try std.testing.expectEqual(2, painter.fur_draws.items[0].fur_shadow_layers);
+    const near = painter.fur_draws.items[0].instance_count;
+    try std.testing.expect(near > 6 and near <= 32);
+    const far_camera = renderer.EntityCamera.lookingAt(math.vec3(0, 1, 25), math.vec3(0, 1, 0));
+    const away = try headless.renderToPixels(allocator, &painter, device.instance, &world, far_camera.camera(), side, side, 0, null);
+    defer allocator.free(away);
+    try std.testing.expect(painter.fur_draws.items[0].instance_count < near);
+    for ([_]?components.Fur{ .{ .length = 0 }, .{ .enabled = false }, null }) |coat| {
+        if (coat) |value| try world.setComponent(ball, components.Fur, value) else world.removeComponent(ball, components.Fur);
+        const pixels = try frame(device, &painter, &world);
+        defer allocator.free(pixels);
+        try std.testing.expectEqual(0, painter.fur_draws.items.len);
+        try std.testing.expectEqualSlices(u8, bare, pixels);
+    }
+}
+
+fn writeMap(dir: std.Io.Dir, path: []const u8, value: [4]u8) !void {
+    const bytes = try png.encodeRgba(allocator, 1, 1, &value);
+    defer allocator.free(bytes);
+    try dir.writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
+}
+
+test "Fur follows a waving skinned arm with both maps and an all-zero length map reveals the skin" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "assets");
+    const glb = try @import("../assets/toon_fixtures.zig").humanoidGlb(allocator);
+    defer allocator.free(glb);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/body.glb", .data = glb });
+    const shape = "assets/shape.png";
+    const dye = "assets/dye.png";
+    try writeMap(tmp.dir, shape, .{ 128, 156, 128, 255 });
+    try writeMap(tmp.dir, dye, .{ 120, 180, 255, 255 });
+    var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer painter.deinit();
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    painter.setAssetRoot(path[0..try tmp.dir.realPath(std.testing.io, &path)]);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const body = try world.createNamedEntity("Body");
+    try world.setComponent(body, components.Transform, .{});
+    var mesh: components.MeshRenderer = .{};
+    mesh.setMesh("assets/body.glb");
+    try world.setComponent(body, components.MeshRenderer, mesh);
+    var animator: components.Animator = .{};
+    animator.setClip("Wave");
+    try world.setComponent(body, components.Animator, animator);
+    const sun = try world.createNamedEntity("Sun");
+    try world.setComponent(sun, components.Transform, .{ .rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(0.3, -0.8, -0.6))) });
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.5, .cast_shadows = true });
+    var coat = components.Fur{ .layers = 16, .quality = .full, .shape_map_len = shape.len, .color_map_len = dye.len };
+    @memcpy(coat.part[0..4], "Body");
+    coat.part_len = 4;
+    @memcpy(coat.shape_map[0..shape.len], shape);
+    @memcpy(coat.color_map[0..dye.len], dye);
+    try world.setComponent(body, components.Fur, coat);
+    const rest = try frame(device, &painter, &world);
+    defer allocator.free(rest);
+    animator.time = 0.5;
+    try world.setComponent(body, components.Animator, animator);
+    const wave = try frame(device, &painter, &world);
+    defer allocator.free(wave);
+    try std.testing.expect(!std.mem.eql(u8, rest, wave));
+    try std.testing.expectEqual(1, painter.fur_draws.items.len);
+    try std.testing.expect(painter.fur_draws.items[0].skin_vertex_buffer != null);
+    // The native frame must repeat on one device. Between devices a
+    // rounding difference at a strand boundary can pick a different hair.
+    // Measure coverage in linear light as in the render scale tests.
+    const again = try frame(device, &painter, &world);
+    defer allocator.free(again);
+    try reference.expectExact(device.repeats, wave, again);
+    const camera = renderer.EntityCamera.lookingAt(math.vec3(0, 1, 2.4), math.vec3(0, 1, 0));
+    {
+        const grid = 8;
+        const samples = try headless.renderToPixels(allocator, &painter, device.instance, &world, camera.camera(), side * grid, side * grid, 0, null);
+        defer allocator.free(samples);
+        const coat_picture = try @import("picture_error.zig").resolve(samples, side, side, grid);
+        defer allocator.free(coat_picture);
+        try reference.expect(.render, "fur_wave", .{ .pixels = coat_picture, .width = side, .height = side });
+    }
+    // A film retains the last joint pose. Exercise the depth-matched
+    // velocity pipeline as well as the single-shot colour pipeline.
+    try std.testing.expectEqual(6, painter.fur_draws.items[0].fur_shadow_layers);
+    coat.quality = .low;
+    try world.setComponent(body, components.Fur, coat);
+    painter.film = true;
+    for (0..3) |tick| {
+        const time = @as(f32, @floatFromInt(tick)) / 60;
+        world.getComponentMut(body, components.Animator).?.time = 0.5 + time;
+        const film = try headless.renderToPixelsWithSettings(allocator, &painter, device.instance, &world, camera.camera(), side, side, time, null, .{ .resolution = .{} });
+        allocator.free(film);
+    }
+    try std.testing.expect(painter.velocity.?.drew);
+    try std.testing.expectEqual(1, painter.fur_draws.items[0].fur_shadow_layers);
+    painter.film = false;
+    world.getComponentMut(body, components.Animator).?.time = 0.5;
+    try writeMap(tmp.dir, shape, .{ 128, 128, 128, 0 });
+    painter.invalidateAsset(shape);
+    const shaved = try frame(device, &painter, &world);
+    defer allocator.free(shaved);
+    try std.testing.expect(!std.mem.eql(u8, wave, shaved));
+    world.removeComponent(body, components.Fur);
+    const bare = try frame(device, &painter, &world);
+    defer allocator.free(bare);
+    try std.testing.expectEqualSlices(u8, bare, shaved);
+    @memcpy(coat.part[0..4], "Oops");
+    try world.setComponent(body, components.Fur, coat);
+    const unknown = try frame(device, &painter, &world);
+    defer allocator.free(unknown);
+    try std.testing.expectEqual(0, painter.fur_draws.items.len);
+    try std.testing.expect(painter.warned_unknown_fur_part);
+    try std.testing.expectEqualSlices(u8, bare, unknown);
+    coat.part_len = 0;
+    try world.setComponent(body, components.Fur, coat);
+    const whole = try frame(device, &painter, &world);
+    defer allocator.free(whole);
+    try std.testing.expectEqual(2, painter.fur_draws.items.len);
+}
+
+test "Fur pictures are independent for two wearers even at identical paths" {
+    const device = try headless.sharedDevice();
+    var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer painter.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    var mesh: components.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    for ([_]f32{ -0.52, 0.52 }) |x| {
+        const id = try world.createEntity();
+        try world.setComponent(id, components.Transform, components.Transform.ident.translate(math.vec3(x, 1, 0)));
+        try world.setComponent(id, components.MeshRenderer, mesh);
+        try world.setComponent(id, components.Fur, .{});
+    }
+    const pixels = try frame(device, &painter, &world);
+    defer allocator.free(pixels);
+    try std.testing.expectEqual(2, painter.fur_cache.coats.count());
+    var coats = painter.fur_cache.coats.valueIterator();
+    const first = coats.next().?.maps.?;
+    const second = coats.next().?.maps.?;
+    try std.testing.expect(first.shape.texture != second.shape.texture);
+    try std.testing.expect(first.color.texture != second.color.texture);
+    try std.testing.expect(first.state.texture != second.state.texture);
+    try std.testing.expectEqual(1, painter.fur_cache.edges.count());
+}
+
+test "Fur stroke reaches an existing renderer, another renderer and undo" {
+    const device = try headless.sharedDevice();
+    var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer painter.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    var library = @import("../animation/library.zig").Library.init(allocator);
+    defer library.deinit();
+    const surface = @import("../fur/surface.zig");
+    const stroke = @import("../fur/stroke.zig");
+    var cache: surface.Cache = .{};
+    defer cache.deinit(allocator);
+    const id = try world.createEntity();
+    var mesh: components.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try world.setComponent(id, components.Transform, .{ .position = math.vec3(0, 1, 0) });
+    try world.setComponent(id, components.MeshRenderer, mesh);
+    try world.setComponent(id, components.Fur, .{});
+    const original = try frame(device, &painter, &world);
+    defer allocator.free(original);
+    const pet = try cache.get(allocator, &world, &library, id, 0);
+    const hit = pet.raycast(surface.Ray.init(math.vec3(0, 1, 2.4), math.vec3_forward), 4) orelse return error.NoContact;
+    const result = try stroke.apply(&world, id, pet, hit, .{ .tool = .dye, .color = math.vec3(1, 0, 0), .radius = 0.2 });
+    try std.testing.expect(result.changed > 0);
+    const dyed = try frame(device, &painter, &world);
+    defer allocator.free(dyed);
+    try std.testing.expect(!std.mem.eql(u8, original, dyed));
+    const texture = painter.fur_cache.coats.get(id).?.maps.?.color.texture;
+    _ = try stroke.apply(&world, id, pet, hit, .{ .tool = .dye, .color = math.vec3(0, 1, 0), .radius = 0.09 });
+    const green = try frame(device, &painter, &world);
+    defer allocator.free(green);
+    try std.testing.expect(!std.mem.eql(u8, green, dyed));
+    try std.testing.expect(texture == painter.fur_cache.coats.get(id).?.maps.?.color.texture);
+    var other = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer other.deinit();
+    const replayed = try frame(device, &other, &world);
+    defer allocator.free(replayed);
+    try reference.expectExact(device.repeats, green, replayed);
+    world.fur_edits.remove(allocator, id);
+    const restored = try frame(device, &painter, &world);
+    defer allocator.free(restored);
+    try reference.expectExact(device.repeats, original, restored);
+}
+
+const CoatFilm = struct {
+    world: World,
+    painter: renderer.WorldRenderer,
+    device: *headless.HeadlessDevice,
+    ball: u32,
+    tick: usize = 0,
+    taa: bool = false,
+
+    fn init() !CoatFilm {
+        const device = try headless.sharedDevice();
+        var world = World.init(allocator);
+        errdefer world.deinit();
+        const wall = try world.createEntity();
+        try world.setComponent(wall, components.Transform, .{ .position = math.vec3(0, 0, -2), .scale = math.vec3(6, 6, 0.1) });
+        var mesh: components.MeshRenderer = .{ .cast_shadows = false };
+        mesh.setMesh("cube");
+        mesh.setMaterial("#eeeeee");
+        try world.setComponent(wall, components.MeshRenderer, mesh);
+        try world.setComponent(wall, components.MaterialComponent, .{ .unlit = true });
+        const ball = try world.createEntity();
+        mesh.setMesh("sphere");
+        mesh.setMaterial("#101010");
+        try world.setComponent(ball, components.MeshRenderer, mesh);
+        try world.setComponent(ball, components.Transform, .{});
+        const dark = math.vec3(0.04, 0.04, 0.04);
+        try world.setComponent(ball, components.Fur, .{ .length = 0.12, .layers = 24, .quality = .full, .gravity = 0, .root_tint = dark, .tip_tint = dark });
+        var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        painter.film = true;
+        return .{ .world = world, .painter = painter, .device = device, .ball = ball };
+    }
+
+    fn deinit(self: *CoatFilm) void {
+        self.painter.deinit();
+        self.world.deinit();
+    }
+
+    // Orthographic, 160 pixels per metre. Translate the ball by whole
+    // pixels so that a pixel of the coat lines up exactly across the film.
+    fn draw(self: *CoatFilm, offset: i32) ![]u8 {
+        var camera = renderer.EntityCamera.lookingAt(math.vec3(0, 0, 3), math.vec3_zero);
+        camera.mode = .orthographic;
+        camera.ortho_size = 1;
+        const shift = @as(f32, @floatFromInt(offset)) / 160;
+        self.world.getComponentMut(self.ball, components.Transform).?.position = math.vec3(2 * shift, -shift, 0);
+        self.tick += 1;
+        const time = @as(f32, @floatFromInt(self.tick)) / 60;
+        return headless.renderToPixelsWithSettings(allocator, &self.painter, self.device.instance, &self.world, camera.camera(), side, side, time, null, .{ .resolution = .{ .scale = 1, .upscaler = if (self.taa) .spatial else .temporal } });
+    }
+};
+
+test "Fur temporal edge follows a moving ball across a light wall for 30 frames" {
+    try movingEdge(false);
+}
+
+test "Fur TAA follows a moving ball across a light wall for 30 frames" {
+    try movingEdge(true);
+}
+
+fn movingEdge(taa: bool) !void {
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    if (taa) {
+        const camera = try film.world.createEntity();
+        try film.world.setComponent(camera, components.CameraComponent, .{ .active = true });
+        try film.world.setComponent(camera, components.PostProcess, .{ .taa = true, .fxaa = false });
+        film.taa = true;
+    }
+    const frames = 30;
+    const width = 208;
+    const track = try allocator.alloc([frames]u8, width * width);
+    defer allocator.free(track);
+    for (0..6) |tick| allocator.free(try film.draw(@as(i32, @intCast(tick)) - 21));
+    for (0..frames) |tick| {
+        const pixels = try film.draw(@as(i32, @intCast(tick)) - 15);
+        defer allocator.free(pixels);
+        const left = (side - width) / 2 + 2 * tick - 30;
+        const top = (side - width) / 2 + tick - 15;
+        for (track, 0..) |*samples, index| {
+            samples[tick] = pixels[4 * ((top + index / width) * side + left + index % width)];
+        }
+    }
+    // Define the outline by the aligned time average. A sample of the
+    // opposite surface well inside either region is a speck.
+    var inside: usize = 0;
+    var outside: usize = 0;
+    var solid: usize = 0;
+    for (track) |samples| {
+        var total: usize = 0;
+        for (samples) |sample| total += sample;
+        solid += @intFromBool(total < frames * 80);
+        for (samples) |sample| {
+            inside += @intFromBool(total < frames * 110 and sample > 195);
+            outside += @intFromBool(total > frames * 195 and sample < 110);
+        }
+    }
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur {s} 30 frames: {d} solid, {d} wall inside, {d} fur outside\n", .{ if (taa) "TAA" else "temporal", solid, inside, outside });
+    // A bare sphere only fills about 20,100 pixels.
+    try std.testing.expect(solid > 21000 and solid < 32000);
+    try std.testing.expect(inside < 25);
+    try std.testing.expect(outside < 20);
+}
+
+test "Fur temporal follows a coat that changes colour while it moves" {
+    try movingColour(false);
+}
+
+test "Fur TAA follows a coat that changes colour while it moves" {
+    try movingColour(true);
+}
+
+/// Mean red of a square in the middle of the ball: over so many hairs, only a
+/// wrong colour moves it, not their grain.
+fn meanOfBall(pixels: []const u8, offset: i32) f32 {
+    const left: usize = @intCast(side / 2 - 40 + 2 * offset);
+    const top: usize = @intCast(side / 2 - 40 + offset);
+    var total: usize = 0;
+    for (0..80 * 80) |index| total += pixels[4 * ((top + index / 80) * side + left + index % 80)];
+    return @as(f32, @floatFromInt(total)) / (80 * 80);
+}
+
+// A pet that turns shows another side: here its coat goes from pale to dark at
+// once. What the smoothing holds of the old side is a stain on the new one.
+fn movingColour(taa: bool) !void {
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    if (taa) {
+        const camera = try film.world.createEntity();
+        try film.world.setComponent(camera, components.CameraComponent, .{ .active = true });
+        try film.world.setComponent(camera, components.PostProcess, .{ .taa = true, .fxaa = false });
+        film.taa = true;
+    }
+    const fur = film.world.getComponentMut(film.ball, components.Fur).?;
+    const pale = math.vec3(0.30, 0.30, 0.30);
+    const dark = math.vec3(0.12, 0.12, 0.12);
+    fur.root_tint = pale;
+    fur.tip_tint = pale;
+    for (0..14) |tick| allocator.free(try film.draw(@as(i32, @intCast(tick)) - 14));
+    fur.root_tint = dark;
+    fur.tip_tint = dark;
+    var early: f32 = 0;
+    for (0..4) |tick| {
+        const offset: i32 = @intCast(tick);
+        const pixels = try film.draw(offset);
+        defer allocator.free(pixels);
+        early = meanOfBall(pixels, offset);
+    }
+    var settled: f32 = 0;
+    for (0..40) |_| {
+        const pixels = try film.draw(4);
+        defer allocator.free(pixels);
+        settled = meanOfBall(pixels, 4);
+    }
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur {s} colour: {d:.1} after four frames, {d:.1} settled\n", .{ if (taa) "TAA" else "temporal", early, settled });
+    try std.testing.expectApproxEqAbs(settled, early, 3);
+}
+
+test "Fur temporal edge leaves the wall clear when the ball stops and leaves" {
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    for (0..12) |tick| allocator.free(try film.draw(@as(i32, @intCast(tick)) * 2 - 22));
+    for ([_]i32{ 0, 0, 400, 400 }) |offset| {
+        const pixels = try film.draw(offset);
+        defer allocator.free(pixels);
+        const wall = pixels[0];
+        try std.testing.expect(wall > 195);
+        var trails: usize = 0;
+        for (0..side * side) |index| {
+            const across = @as(i32, @intCast(index % side)) - side / 2;
+            const down = @as(i32, @intCast(index / side)) - side / 2;
+            if (offset == 0 and across * across + down * down < 103 * 103) continue;
+            trails += @intFromBool(pixels[4 * index] +| 4 < wall);
+        }
+        if (@import("render_test_support.zig").printMode()) std.debug.print("Fur temporal wall {d}, trails {d}\n", .{ wall, trails });
+        try std.testing.expectEqual(0, trails);
+    }
+}

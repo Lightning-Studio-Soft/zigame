@@ -56,14 +56,18 @@ const DEPTH_DIGITS: f32 = 1e-6;
 // The furthest a motion says it went, in pictures: further is off the picture.
 const MOTION_FURTHEST: f32 = 4.0;
 
-@fragment
-fn fs_velocity(in: VelocityOut) -> @location(0) vec2<f32> {
+fn visible_velocity(in: VelocityOut) -> vec2<f32> {
     let slope = fwidth(in.clip_position.z);
     let seen = textureLoad(scene_depth, vec2<i32>(in.clip_position.xy), 0);
     if (abs(in.clip_position.z - seen) > slope * DEPTH_SLIVER + DEPTH_DIGITS) {
         discard;
     }
     return as_kept(motion_between(in.now, in.before), false);
+}
+
+@fragment
+fn fs_velocity(in: VelocityOut) -> @location(0) vec2<f32> {
+    return visible_velocity(in);
 }
 
 // A motion as the target keeps it, in halves. The last digit of x, a thousandth of how

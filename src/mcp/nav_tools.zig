@@ -63,6 +63,11 @@ fn optionalMetres(args: Args, key: []const u8) CallError!?f32 {
 /// The answer, and the map it names as a picture.
 fn writeWithMap(ctx: Context, out: *Stringify, text: []const u8, map: ?api.NavMap) CallError!void {
     const png: ?[]u8 = if (map) |drawn| tools.readProjectFile(ctx, drawn.path) catch null else null;
+    try writeWithPicture(ctx, out, text, png);
+}
+
+/// A text answer and its optional PNG.
+pub fn writeWithPicture(ctx: Context, out: *Stringify, text: []const u8, png: ?[]const u8) CallError!void {
     try out.beginObject();
     try out.objectField("content");
     try out.beginArray();

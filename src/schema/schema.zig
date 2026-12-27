@@ -69,6 +69,10 @@ pub fn exportAll(allocator: std.mem.Allocator, registry: *const ComponentRegistr
     defer allocator.free(settings_path);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = settings_path, .data = import_settings.schema_json });
 
+    const creature_path = try std.fs.path.join(allocator, &.{ dir, "creature.schema.json" });
+    defer allocator.free(creature_path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = creature_path, .data = @import("../creature/places.zig").schema });
+
     for (registry.allMetas()) |*meta| {
         const json = try componentSchema(allocator, meta);
         defer allocator.free(json);

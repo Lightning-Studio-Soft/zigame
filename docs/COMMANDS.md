@@ -447,6 +447,8 @@ zig-out/bin/zigame asset <dir> borrow assets/x.glb [assets/y.glb] [--clips '{"Wa
                                                # what comes out wrong, null in them takes a correction back, --remove gives clips
                                                # back. Writes <x>.clips.json and prints how each clip came over; with x alone it only
                                                # reads — the borrow_clips op / `/borrow_clips` (docs/RENDERING.md → "Clips from another model")
+zig-out/bin/zigame check-creature <dir> (<model> | --entity <id>) [--out .zigame/<folder>] [--questions] [--json]
+                                               # check a skin and its coat, write marks.png and report.json, exit 1 on a fault (ASSETS.md)
 zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>] [--json]
                                                # the ENGINE's own views of one model file (render_asset): PNGs and a
                                                # labelled sheet under .zigame/captures/views/<name>/, framed to its
@@ -806,7 +808,7 @@ zig-out/bin/zigame rollback <dir> <id>|--latest (--delete|--keep-aside) (--save-
                                                # REFUSES (exit 2) without the flags it asks for — the second run is the confirmation
 zig-out/bin/zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]  # named versions (tags v/<slug>)
 zig-out/bin/zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]
-zig-out/bin/zigame aside [dir] list | restore <id> | delete <id> [--json]                 # files a rollback kept instead of deleting, what Discard threw away and what no
+zig-out/bin/zigame aside [dir] list [--json] | restore <id> [--json] | delete <id> [--json]                 # files a rollback kept instead of deleting, what Discard threw away and what no
                                                # checkpoint held, and what each set takes; a set stays until you restore or
                                                # delete it (docs/HISTORY.md → "What is in no checkpoint")
 ```

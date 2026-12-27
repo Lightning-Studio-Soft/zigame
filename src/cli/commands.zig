@@ -290,6 +290,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .cloth => return game_commands.runCloth(init, invocation, out),
         .animation => return animation_commands.runAnimation(init, invocation, out),
         .limbs => return game_commands.runLimbs(init, invocation, out),
+        .check_creature => return @import("creature_commands.zig").run(init, invocation, out),
         .nav => return nav_commands.runNav(init, invocation, out),
         .ragdolls => return body_commands.runRagdolls(init, invocation, out),
         .body => return body_commands.run(init, invocation, out),

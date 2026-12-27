@@ -210,11 +210,14 @@ test "drawing with OpenGL is said, because it cannot draw a 3D scene" {
     }
 }
 
-test "ZIGAME_ADAPTER: unset is any adapter, a GPU first; software is the fallback alone; anything else is refused" {
+test "ZIGAME_ADAPTER: unset is any adapter, a GPU first; low-power prefers integrated; software is the fallback alone" {
     try std.testing.expectEqual(headless.AdapterChoice.any, headless.AdapterChoice.parse(null).?);
     try std.testing.expectEqualSlices(bool, &.{ false, true }, headless.AdapterChoice.any.fallbacks());
     try std.testing.expectEqual(headless.AdapterChoice.software, headless.AdapterChoice.parse("software").?);
     try std.testing.expectEqualSlices(bool, &.{true}, headless.AdapterChoice.software.fallbacks());
+    const low = headless.AdapterChoice.parse("low-power").?;
+    try std.testing.expectEqual(headless.AdapterChoice.low_power, low);
+    try std.testing.expectEqualSlices(bool, &.{false}, low.fallbacks());
     // A misspelt name must not quietly run on the GPU the machine has.
     try std.testing.expectEqual(@as(?headless.AdapterChoice, null), headless.AdapterChoice.parse("lavapipe"));
     try std.testing.expectEqual(@as(?headless.AdapterChoice, null), headless.AdapterChoice.parse(""));

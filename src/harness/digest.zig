@@ -95,6 +95,7 @@ fn entityHash(world: *const World, registry: *const ComponentRegistry, entity: E
     }
 
     var components: u64 = 0;
+    if (world.fur_edits.by_entity.getPtr(entity)) |patch| components +%= patch.digest();
     for (registry.allMetas()) |*meta| {
         const ptr = world.getComponentByMeta(entity, meta) orelse continue;
         components +%= componentHash(meta, ptr, reading);

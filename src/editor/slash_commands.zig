@@ -721,6 +721,7 @@ pub const commands = [_]Command{
     .{ .name = "animation_states", .tool = "animation_states", .usage = "/animation_states <entity> [--frames N]", .positionals = &.{"entity"}, .required = 1, .options = &.{opt(.frames, "frames")} },
     .{ .name = "animation_graph", .tool = "animation_graph", .usage = "/animation_graph [entity] [--file assets/x.states.json] [--out x.png] [--scale S]", .positionals = &.{"entity"}, .options = &.{ opt(.file, "file"), opt(.out, "out"), opt(.scale, "scale") }, .checkpoint = .never },
     .{ .name = "limb_stats", .tool = "limb_stats", .usage = "/limb_stats [filter]", .positionals = &.{"filter"} },
+    .{ .name = "check_creature", .tool = "check_creature", .usage = "/check_creature <model> [{\"detail\":true}]", .positionals = &.{"model"}, .checkpoint = .never },
     .{ .name = "nav_report", .tool = "nav_report", .usage = "/nav_report [entity] [--at x,y,z] [--radius M] [--out map.png] [{\"detail\":true}]", .positionals = &.{"entity"}, .options = &.{ opt(.at_position, "near"), opt(.radius, "reach"), opt(.out, "out") }, .checkpoint = .never },
     .{ .name = "nav_route", .tool = "nav_route", .usage = "/nav_route <entity> [target] [--at x,y,z] [--out map.png] [{\"jump_far\":M}]", .positionals = &.{ "entity", "target" }, .options = &.{ opt(.at_position, "to"), opt(.out, "out") }, .checkpoint = .never },
     .{ .name = "ragdoll_stats", .tool = "ragdoll_stats", .usage = "/ragdoll_stats [filter]", .positionals = &.{"filter"} },
