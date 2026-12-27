@@ -241,6 +241,13 @@ fn frameWorld(world: *World) !void {
 }
 
 const custom_surface = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in) + in.emissive, in.alpha); }\n";
+const asking_surface =
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    var bed = in;
+    \\    bed.world_position -= in.view_dir;
+    \\    return vec4<f32>(direct_light(bed), in.alpha);
+    \\}
+;
 const sphere_sdf = "fn sdf_distance(p: vec3f) -> f32 { return length(p) - 1.0; }\n";
 
 test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
@@ -337,6 +344,20 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         if (build.answer.problem()) |text| {
             checker.failures += 1;
             std.debug.print("FXC: custom material, skinned {}, weather {t}: {s}\n", .{ skinned, weathered, text });
+        }
+    }
+
+    // And one that asks how much sun comes to another place than it draws, which has the rays once more (`sun_asks.zig`).
+    for ([_]bool{ false, true }) |skinned| {
+        renderer.pipeline.weathered = .none;
+        renderer.pipeline.soft_sun = !skinned;
+        checker.open();
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, asking_surface, skinned, gpu.instance);
+        defer build.deinit();
+        checker.close("custom material that asks for another place, skinned {}", .{skinned});
+        if (build.answer.problem()) |text| {
+            checker.failures += 1;
+            std.debug.print("FXC: custom material that asks for another place, skinned {}: {s}\n", .{ skinned, text });
         }
     }
 

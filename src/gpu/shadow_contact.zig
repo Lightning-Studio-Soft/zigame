@@ -18,7 +18,7 @@ const post_pipeline = @import("post_pipeline.zig");
 const submit = @import("submit.zig");
 
 const label = kept_gather.label;
-const source = forward.main_shader_src ++ @embedFile("../shaders/shadow_contact.wgsl");
+const source = forward.alone_shader_src ++ @embedFile("../shaders/shadow_contact.wgsl");
 
 /// Metres a shadow reaches at most.
 pub const longest: f32 = 5;

@@ -1,9 +1,9 @@
 //! **What a soft sun's shadow answers from the blocks of its map is what its reads
-//! would give**, bit for bit (`sun_known` in `pbr.wgsl`, docs/RENDERING.md → "Soft
-//! shadows"), also where a picture seldom looks: a search that ends just past what a
-//! level of the blocks knows, a pixel on the line between two texels or at the map's
-//! edge, a surface a hair before or behind another. A compute pass asks both ways at
-//! made-up places and counts the answers that differ.
+//! would give**, bit for bit but for the last one of a sum (`sun_known` in `pbr.wgsl`,
+//! docs/RENDERING.md → "Soft shadows"), also where a picture seldom looks: a search that
+//! ends just past what a level of the blocks knows, a pixel on the line between two texels
+//! or at the map's edge, a surface a hair before or behind another. A compute pass asks
+//! both ways at made-up places and counts the answers that differ.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const compute = @import("compute.zig");
@@ -71,6 +71,9 @@ const places =
     \\    let word = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
     \\    return f32(((word >> 22u) ^ word) >> 8u) / 16777216.0;
     \\}
+    \\// What a point's quad hears of its rays, and what the point makes of them and of the quad's.
+    \\var<private> lookup_rays: vec4<f32> = vec4<f32>(0.0);
+    \\var<private> lookup_shared: f32 = 0.0;
     \\@compute @workgroup_size(16, 16)
     \\fn cs_lookup(@builtin(global_invocation_id) id: vec3<u32>) {
     \\    var state = (id.x * 73856093u) ^ (id.y * 19349663u) ^ (lookup_seed.x * 83492791u);
@@ -102,9 +105,12 @@ const places =
     \\    let turned = lookup_next(&state) * 6.2831853;
     \\    let lookup_tilt = vec4<f32>(lookup_next(&state), lookup_next(&state), lookup_next(&state), lookup_next(&state));
     \\    let known = lookup_ask(layer, uv, depth, params, turned, lookup_tilt);
+    \\    let heard = vec4<f32>(lookup_rays.xyz, lookup_shared);
     \\    let read = lookup_ask(layer, uv, depth, vec4<f32>(params.xyz, 0.0), turned, lookup_tilt);
+    \\    let again = vec4<f32>(lookup_rays.xyz, lookup_shared);
+    \\    let differs = bitcast<u32>(heard.x) != bitcast<u32>(again.x) || !all(abs(heard - again) <= lookup_close * abs(again)) || !(abs(known - read) <= lookup_close);
     \\    if (read == 1.0) { atomicAdd(&lookup_found.lit, 1u); } else if (read == 0.0) { atomicAdd(&lookup_found.dark, 1u); } else { atomicAdd(&lookup_found.between, 1u); }
-    \\    if (bitcast<u32>(known) != bitcast<u32>(read) && atomicAdd(&lookup_found.wrong, 1u) == 0u) {
+    \\    if (differs && atomicAdd(&lookup_found.wrong, 1u) == 0u) {
     \\        lookup_found.first = array<f32, 8>(uv.x * side, uv.y * side, f32(layer), depth, search, known, read, 0.0);
     \\    }
     \\}
@@ -112,6 +118,7 @@ const places =
 
 /// Against 1.0's bias.
 const biased =
+    \\const lookup_close: f32 = 0.0;
     \\fn lookup_ask(layer: i32, uv: vec2<f32>, depth: f32, params: vec4<f32>, turned: f32, tilt: vec4<f32>) -> f32 {
     \\    return sun_pcss(layer, uv, depth, params, turned);
     \\}
@@ -119,6 +126,11 @@ const biased =
 
 /// Along a surface of any slope, from flat to nearly edge on, or that of the ground the point stands on.
 const slopes =
+    \\// The view of what lies near is off here, so that nobody asks for these.
+    \\const lookup_place = vec3<f32>(0.0);
+    \\const lookup_normal = vec3<f32>(0.0, 1.0, 0.0);
+    \\// The rays say how near things are in sums of which a compiler may round the last bit one way here and the other way there.
+    \\const lookup_close: f32 = 0.00001;
     \\fn lookup_ask(layer: i32, uv: vec2<f32>, depth: f32, params: vec4<f32>, turned: f32, tilt: vec4<f32>) -> f32 {
     \\    let side = f32(textureDimensions(sun_shadow_map).x);
     \\    var slope = (tilt.xy - 0.5) * pow(10.0, -1.0 - 5.0 * tilt.z);
@@ -130,12 +142,18 @@ const slopes =
     \\    }
     \\    // What throws a shadow may have to lie further before the surface than what is asked about.
     \\    let spare = max(tilt.w - 0.5, 0.0) * pow(10.0, -1.0 - 5.0 * tilt.x);
-    \\    let lit = sun_meets_soft(uv, layer, stands, spare, slope, params, turned);
-    \\    if (lit <= 1.0) { return lit; }
-    \\    // As narrow as a hard sun's: its reads, and a look at the surface itself that may be as sure as it likes.
-    \\    let close = sun_meets_read(uv, layer, stands, SHADOW_TENT_PBR, false);
-    \\    let without = sun_meets_read(uv, layer, stands - spare, SHADOW_TENT_PBR, false);
-    \\    return sun_meets_edge(mix(close, max(close, without), tilt.y), SUN_MEETS_EDGE);
+    \\    // And the surface as much deeper as a point is moved off it.
+    \\    let off = tilt.w * pow(10.0, -2.0 - 4.0 * tilt.y);
+    \\    var look = sun_meets_soft(SunMeetsAt(true, uv, stands, spare, off, 0.0), layer, slope, params, turned, u32(tilt.x * 4.0), 4u);
+    \\    if (look.hard < 0.0) {
+    \\        // As narrow as a hard sun's: its reads, and a look at the surface itself that may be as sure as it likes.
+    \\        let close = sun_meets_read(uv, layer, stands, SHADOW_TENT_PBR, false);
+    \\        let without = sun_meets_read(uv, layer, stands - spare, SHADOW_TENT_PBR, false);
+    \\        look.hard = select(0.0, sun_meets_edge(mix(close, max(close, without), tilt.y), SUN_MEETS_EDGE), look.beside > 0.0);
+    \\    }
+    \\    lookup_rays = look.rays;
+    \\    lookup_shared = sun_meets_end(lookup_place, lookup_normal, look, layer, 0.5 * (look.rays + vec4<f32>(tilt.w, tilt.x, tilt.x + tilt.y, 1.0)), turned, 8.0);
+    \\    return sun_meets_end(lookup_place, lookup_normal, look, layer, look.rays, turned, 8.0);
     \\}
 ;
 
@@ -210,15 +228,22 @@ fn ask(way: Way) !Found {
             compute.bufferBindGroupEntry(4, shadows, @sizeOf(shadow_system.GpuShadowData)),
             zeroes(wgpu.WGPUBindGroupEntry),
             zeroes(wgpu.WGPUBindGroupEntry),
+            zeroes(wgpu.WGPUBindGroupEntry),
+            zeroes(wgpu.WGPUBindGroupEntry),
         };
         entries[2].binding = 5;
         entries[2].textureView = map.view;
         entries[3].binding = 15;
         entries[3].sampler = sampler;
+        // The end of a soft sun's shadow may look at the view of what lies near, too. It is off here.
+        entries[4].binding = 13;
+        entries[4].textureView = map.view;
+        entries[5].binding = 7;
+        entries[5].sampler = sampler;
         const own = [_]wgpu.WGPUBindGroupEntry{ compute.bufferBindGroupEntry(0, seeds, 16), compute.bufferBindGroupEntry(1, answers, @sizeOf(Found)) };
         const pass = wgpu.wgpuCommandEncoderBeginComputePass(encoder, null);
         wgpu.wgpuComputePassEncoderSetPipeline(pass, pipeline);
-        for ([_][]const wgpu.WGPUBindGroupEntry{ &entries, &own }, 0..) |given, index| {
+        for ([_][]const wgpu.WGPUBindGroupEntry{ entries[0..if (way == .slopes) 6 else 4], &own }, 0..) |given, index| {
             const layout = wgpu.wgpuComputePipelineGetBindGroupLayout(pipeline, @intCast(index));
             defer wgpu.wgpuBindGroupLayoutRelease(layout);
             const group = wgpu.wgpuDeviceCreateBindGroup(device.device, &.{ .nextInChain = null, .label = .{ .data = "lookup", .length = 6 }, .layout = layout, .entryCount = given.len, .entries = given.ptr });

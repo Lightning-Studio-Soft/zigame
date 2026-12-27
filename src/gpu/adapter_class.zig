@@ -23,6 +23,12 @@ pub const Adapter = struct {
     pub fn isWindowsSoftware(self: Adapter) bool {
         return self.type == wgpu.WGPUAdapterType_CPU and self.backend == wgpu.WGPUBackendType_D3D12;
     }
+
+    /// Mesa drawing in software on Linux. It makes no texture read that only pixels past the edge of their triangle wait for, so what
+    /// those tell the drawn pixels beside them (`dpdx`) is wrong wherever it hangs on a read under a condition.
+    pub fn readsForDrawnPixelsOnly(self: Adapter) bool {
+        return self.type == wgpu.WGPUAdapterType_CPU and self.backend == wgpu.WGPUBackendType_Vulkan;
+    }
 };
 
 var kind = std.atomic.Value(wgpu.WGPUAdapterType).init(wgpu.WGPUAdapterType_Unknown);

@@ -14,9 +14,9 @@
 //!    (`crowd_place`, shared with every draw stage), and appends its number to
 //!    each list it belongs in: the camera's mesh list, the impostor list past
 //!    `impostor_distance`, every sun cascade whose volume its sphere meets
-//!    AND whose receivers its shadow can reach (`cascadeSlabs`), and the
-//!    point/spot list. Each append counts itself into that list's
-//!    indirect-args slot with an atomic.
+//!    AND whose receivers its shadow can reach (`cascadeSlabs`), the nearby
+//!    page if it meets a tile, and the point/spot list. Each append counts
+//!    itself into that list's indirect-args slot with an atomic.
 //! 3. **The draws** are ordinary `forward.DrawCommand`s carrying an
 //!    `IndirectDraw`: the main pass draws the mesh list (and the card list)
 //!    with `drawIndexedIndirect` / `drawIndirect`, every shadow pass the list
@@ -40,6 +40,7 @@ const gpu_types = @import("gpu_types.zig");
 const shadow_system = @import("shadow_system.zig");
 const constants = @import("constants.zig");
 const submit = @import("submit.zig");
+const sun_asks = @import("sun_asks.zig");
 const compute = @import("compute.zig");
 const culling = @import("culling.zig");
 const crowd_motion = @import("crowd_motion.zig");
@@ -68,6 +69,7 @@ pub const Params = extern struct {
     camera: [4]f32 = @splat(0),
     planes: [6][4]f32 = @splat(@splat(0)),
     cascade_planes: [max_cascades * 6][4]f32 = @splat(@splat(0)),
+    under: Under = .{},
     spheres: [max_spheres][4]f32 = @splat(@splat(0)),
     albedo: [4]f32 = @splat(0),
     pbr: [4]f32 = @splat(0),
@@ -110,7 +112,7 @@ pub const Params = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Params) == (20 + 6 + max_cascades * 7 + max_spheres + max_attackables * 2) * 16);
+    std.debug.assert(@sizeOf(Params) == (20 + 6 + 6 + max_cascades * 7 + max_spheres + max_attackables * 2) * 16);
 }
 
 /// The most attackables whose reach a crowd's units show their attack in,
@@ -135,7 +137,7 @@ pub const max_spheres: u32 = constants.MAX_SHADOW_CASTING_LIGHTS + constants.MAX
 /// sun cascade, the point/spot card casters, then the mid-distance mesh's
 /// three — the camera's, each sun cascade's and the point/spot casters
 /// (`SECTION_*` in the shader). A crowd with no mid-distance mesh allocates
-/// the first twelve only.
+/// only the first twelve in its main binding.
 pub const section_mesh: u32 = 0;
 pub const section_impostor: u32 = 1;
 pub const section_cascade: u32 = 2;
@@ -145,7 +147,12 @@ pub const section_card_local: u32 = section_card_cascade + max_cascades;
 pub const section_lod: u32 = section_card_local + 1;
 pub const section_lod_cascade: u32 = section_lod + 1;
 pub const section_lod_local: u32 = section_lod_cascade + max_cascades;
-pub const section_count: u32 = section_lod_local + 1;
+/// The page has its own counts, even when its lists borrow the unused
+/// fourth cascade's space. Mesh, card, then the mid-distance mesh.
+const section_under: u32 = section_lod_local + 1;
+const section_under_card: u32 = section_under + 1;
+const section_under_lod: u32 = section_under + 2;
+pub const section_count: u32 = section_under_lod + 1;
 /// The sections a crowd without a mid-distance mesh lays out.
 pub const sections_without_lod: u32 = section_lod;
 /// Words in one indirect-args slot (an indexed draw's five).
@@ -182,6 +189,28 @@ pub const atlas_yaw_cells: u32 = 8;
 pub const atlas_pitch_cells: u32 = 4;
 pub const atlas_cell_texels: u32 = 64;
 
+/// All four tiles of the sun's page have the same axes. Project a sphere
+/// just once, then test its extents against all four translations at once.
+const Under = extern struct {
+    /// xyz project a point, w projects a radius (zero without a page).
+    axes: [3][4]f32 = @splat(@splat(0)),
+    /// One translation per tile, with depth centred on zero like x and y.
+    offsets: [3][4]f32 = @splat(@splat(0)),
+
+    fn from(page: *const shadow_system.ShadowFrameData.Under) Under {
+        var result = Under{};
+        const m = page.matrices[0];
+        inline for (0..3) |i| {
+            const axis = math.vec3(m[0][i], m[1][i], m[2][i]);
+            result.axes[i] = .{ axis[0], axis[1], axis[2], math.length3(axis)[0] };
+            for (page.matrices, 0..) |matrix, tile| {
+                result.offsets[i][tile] = matrix[3][i] - (if (i == 2) @as(f32, 0.5) else 0);
+            }
+        }
+        return result;
+    }
+};
+
 /// This frame's view, for every crowd's cull pass (`cullFor`).
 pub const Cull = struct {
     /// Off: every instance is in every list (the culling tests' reference).
@@ -191,6 +220,7 @@ pub const Cull = struct {
     camera: [3]f32 = .{ 0, 0, 0 },
     cascade_count: u32 = 0,
     cascade_planes: [max_cascades][6][4]f32 = @splat(@splat(.{ 0, 0, 0, 1 })),
+    under: Under = .{},
     sphere_count: u32 = 0,
     spheres: [max_spheres][4]f32 = @splat(@splat(0)),
     /// The frame's clock (the idle clip's).
@@ -274,6 +304,7 @@ pub fn cullFor(view_proj: Mat, camera: Vec, frame: *const shadow_system.ShadowFr
             cull.cascade_planes[index] = normalizedPlanes(culling.Frustum.fromViewProj(cascade.view_proj));
         }
         cull.cascade_slabs = cascadeSlabs(frame);
+        if (frame.under) |*page| cull.under = .from(page);
         cull.forward = .{ frame.camera_forward[0], frame.camera_forward[1], frame.camera_forward[2] };
         // The orthographic depth grows the way the light travels.
         const depth_row = frame.cascades[0].view_proj;
@@ -442,12 +473,12 @@ pub const Counts = struct {
     mesh: u32 = 0,
     lod: u32 = 0,
     impostor: u32 = 0,
-    /// Instances in each mesh shadow list (cascades, then point/spot).
-    shadow: [max_cascades + 1]u32 = @splat(0),
+    /// Instances in each mesh shadow list (cascades, lamps, then the page).
+    shadow: [forward.indirect_shadow_lists]u32 = @splat(0),
     /// Instances casting the mid-distance mesh's shadow (the same lists).
-    lod_shadow: [max_cascades + 1]u32 = @splat(0),
-    /// Instances casting their card's shadow (cascades, then point/spot).
-    card_shadow: [max_cascades + 1]u32 = @splat(0),
+    lod_shadow: [forward.indirect_shadow_lists]u32 = @splat(0),
+    /// Instances casting their card's shadow (cascades, lamps, then the page).
+    card_shadow: [forward.indirect_shadow_lists]u32 = @splat(0),
     /// Instances the cull pass looked at (rows × (followers + 1)).
     considered: u32 = 0,
     /// Instances in the camera's frustum that the occluders hid (Hi-Z;
@@ -531,9 +562,11 @@ const State = struct {
     groups_vat_id: u64 = 0,
     groups_lod_id: u64 = 0,
     groups_atlas_id: u64 = 0,
-    /// List sections laid out: every one with a mid-distance mesh,
-    /// `sections_without_lod` without.
+    /// Sections in the main binding, including the mid-distance mesh's
+    /// six only when there is one.
     sections: u32,
+    /// Extra list sections needed only when all four cascades are taken.
+    extra: u32,
     mesh_draw: forward.IndirectDraw = undefined,
     lod_draw: forward.IndirectDraw = undefined,
     impostor_draw: forward.IndirectDraw = undefined,
@@ -551,6 +584,16 @@ const State = struct {
     crowd: u64 = 0,
     atlas: ?Atlas = null,
     seen: u64 = 0,
+
+    fn shadowLists(self: *const State, draw: *forward.IndirectDraw, first: u32, page: u32, cascades: u32) void {
+        for (0..forward.under_list) |list| {
+            draw.shadow_groups[list] = self.render_groups[first + list];
+            draw.shadow_offsets[list] = (first + list) * args_words * 4;
+        }
+        const section = if (cascades < max_cascades) first + max_cascades - 1 else page;
+        draw.shadow_groups[forward.under_list] = self.render_groups[section];
+        draw.shadow_offsets[forward.under_list] = page * args_words * 4;
+    }
 
     fn releaseGroups(self: *State) void {
         for (&self.render_groups) |*group| {
@@ -957,7 +1000,7 @@ pub const CrowdDraw = struct {
                 look_now.lod = null;
             }
         }
-        const sections: u32 = if (look_now.lod != null) section_count else sections_without_lod;
+        const sections: u32 = if (look_now.lod != null) section_under else sections_without_lod;
         const drawn_cap: u32 = if (look_now.lod != null) max_drawn_lod else max_drawn;
         var followers: u32 = @min(look_now.followers, max_followers);
         const cap_followers = drawn_cap / @max(units.capacity, 1);
@@ -985,7 +1028,10 @@ pub const CrowdDraw = struct {
                 }
             }
         }
-        const state = try self.stateFor(entity, units.capacity, units.capacity * (followers + 1), sections);
+        // Keep the space while the layer is reserved, even at sunset.
+        const full = pipeline.sun_under and cull.cascade_count == max_cascades;
+        const extra: u32 = if (!full) 0 else if (look_now.lod != null) 3 else if (cards) 2 else 1;
+        const state = try self.stateFor(entity, units.capacity, units.capacity * (followers + 1), sections, extra);
         state.seen = self.frame;
         if (state.crowd != look_now.crowd) for (0..state.motion.len) |line| state.dropPlaces(@intCast(line));
         state.crowd = look_now.crowd;
@@ -1012,9 +1058,11 @@ pub const CrowdDraw = struct {
         var args: [(section_count + 1) * args_words]u32 = @splat(0);
         for (0..section_count) |section| args[section * args_words] = mesh_indices;
         args[section_impostor * args_words] = 6;
+        args[section_under_card * args_words] = 6;
         for (0..max_cascades + 1) |list| args[(section_card_cascade + list) * args_words] = 6;
         if (look_now.lod) |lod| {
             args[section_lod * args_words] = lod.mesh.index_count;
+            args[section_under_lod * args_words] = lod.mesh.index_count;
             for (0..max_cascades + 1) |list| args[(section_lod_cascade + list) * args_words] = lod.mesh.index_count;
         }
         wgpu.wgpuQueueWriteBuffer(self.queue, state.args, 0, &args, args_bytes);
@@ -1042,11 +1090,7 @@ pub const CrowdDraw = struct {
             .has_further = look_now.lod != null or cards,
             .shadow_copies = state.counts.shadow,
         };
-        for (0..forward.indirect_shadow_lists) |list| {
-            const section: u32 = @intCast(section_cascade + list);
-            state.mesh_draw.shadow_groups[list] = state.render_groups[section];
-            state.mesh_draw.shadow_offsets[list] = @as(u64, section) * args_words * 4;
-        }
+        state.shadowLists(&state.mesh_draw, section_cascade, section_under, cull.cascade_count);
         const shown = state.counts;
         prepared.draws[0] = .{
             .vertex_buffer = mesh.vertex_buffer,
@@ -1075,11 +1119,7 @@ pub const CrowdDraw = struct {
                 .has_further = cards,
                 .shadow_copies = state.counts.lod_shadow,
             };
-            for (0..forward.indirect_shadow_lists) |list| {
-                const section: u32 = @intCast(section_lod_cascade + list);
-                state.lod_draw.shadow_groups[list] = state.render_groups[section];
-                state.lod_draw.shadow_offsets[list] = @as(u64, section) * args_words * 4;
-            }
+            state.shadowLists(&state.lod_draw, section_lod_cascade, section_under_lod, cull.cascade_count);
             prepared.draws[prepared.count] = .{
                 .vertex_buffer = lod.mesh.vertex_buffer,
                 .vertex_count = lod.mesh.vertex_count,
@@ -1107,12 +1147,8 @@ pub const CrowdDraw = struct {
                 .stage = .card,
                 .shadow_copies = state.counts.card_shadow,
             };
-            // The same quad into every sun cascade and every point/spot map.
-            for (0..forward.indirect_shadow_lists) |list| {
-                const section: u32 = @intCast(section_card_cascade + list);
-                state.impostor_draw.shadow_groups[list] = state.render_groups[section];
-                state.impostor_draw.shadow_offsets[list] = @as(u64, section) * args_words * 4;
-            }
+            // The same quad into every shadow map.
+            state.shadowLists(&state.impostor_draw, section_card_cascade, section_under_card, cull.cascade_count);
             prepared.draws[prepared.count] = .{
                 .vertex_buffer = null,
                 .vertex_count = 6,
@@ -1198,12 +1234,12 @@ pub const CrowdDraw = struct {
         readback.state.store(if (status == wgpu.WGPUMapAsyncStatus_Success) .ready else .failed, .release);
     }
 
-    fn stateFor(self: *CrowdDraw, entity: Entity, capacity: u32, instances: u32, sections: u32) !*State {
+    fn stateFor(self: *CrowdDraw, entity: Entity, capacity: u32, instances: u32, sections: u32, extra: u32) !*State {
         const list_stride = std.mem.alignForward(u32, @max(instances, 1), 64);
         const slot = try self.states.getOrPut(self.allocator, entity);
         if (slot.found_existing) {
             const existing = slot.value_ptr.*;
-            if (existing.capacity == capacity and existing.list_stride == list_stride and existing.sections == sections) return existing;
+            if (existing.capacity == capacity and existing.list_stride == list_stride and existing.sections == sections and existing.extra == extra) return existing;
             existing.release(self.device);
             self.allocator.destroy(existing);
         }
@@ -1212,16 +1248,20 @@ pub const CrowdDraw = struct {
         errdefer self.allocator.destroy(state);
         const rows_bytes = rowsBytes(capacity);
         const lists_bytes: u64 = @as(u64, list_stride) * 4 * sections;
+        // The ordinary lists can fill a 128 MiB storage binding. Give the
+        // overflow a separate, disjoint binding, one dummy word when unused.
+        const extra_bytes = @max(@as(u64, list_stride) * 4 * extra, 4);
         const placed_bytes = placedBytes(instances);
         state.* = .{
             .capacity = capacity,
             .instance_capacity = instances,
             .list_stride = list_stride,
             .sections = sections,
+            .extra = extra,
             .rows = createBuffer(self.device, "crowd_rows", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, rows_bytes),
             .placed = createBuffer(self.device, "crowd_placed", wgpu.WGPUBufferUsage_Storage, placed_bytes),
             .params = createBuffer(self.device, "crowd_params", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(Params)),
-            .lists = createBuffer(self.device, "crowd_lists", wgpu.WGPUBufferUsage_Storage, lists_bytes),
+            .lists = createBuffer(self.device, "crowd_lists", wgpu.WGPUBufferUsage_Storage, lists_bytes + extra_bytes),
             .args = createBuffer(self.device, "crowd_args", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_Indirect | wgpu.WGPUBufferUsage_CopyDst | wgpu.WGPUBufferUsage_CopySrc, args_bytes),
             .cull_group = null,
             .readbacks = .{
@@ -1235,6 +1275,7 @@ pub const CrowdDraw = struct {
             bufferEntry(2, state.lists, 0, lists_bytes),
             bufferEntry(3, state.args, 0, args_bytes),
             bufferEntry(4, state.placed, 0, placed_bytes),
+            bufferEntry(5, state.lists, lists_bytes, extra_bytes),
         };
         state.cull_group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{
             .nextInChain = null,
@@ -1263,8 +1304,10 @@ pub const CrowdDraw = struct {
         if (state.render_groups[0] != null and state.groups_vat_id == vat_id and state.groups_lod_id == lod_id and state.groups_atlas_id == atlas_id) return;
         state.releaseGroups();
         const section_bytes: u64 = @as(u64, state.list_stride) * 4;
-        for (state.render_groups[0..state.sections], 0..) |*group, section| {
-            const lod_section = section >= section_lod and lod_buffer != null;
+        for (0..state.sections + state.extra) |section| {
+            const index = if (section < state.sections) section else section_under + (section - state.sections);
+            const group = &state.render_groups[index];
+            const lod_section = (index >= section_lod and index < section_under) or index == section_under_lod;
             const entries = [_]wgpu.WGPUBindGroupEntry{
                 bufferEntry(0, state.placed, 0, placedBytes(state.instance_capacity)),
                 bufferEntry(1, state.params, 0, @sizeOf(Params)),
@@ -1408,6 +1451,7 @@ pub const CrowdDraw = struct {
                 bufferLayout(2, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage),
                 bufferLayout(3, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage),
                 bufferLayout(4, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage),
+                bufferLayout(5, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage),
             };
             self.cull_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .entryCount = entries.len, .entries = &entries });
         }
@@ -1532,7 +1576,7 @@ const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/cro
 /// The crowd's main stages spliced into the forward pipeline's module, as a
 /// custom material is (`custom_module.zig`).
 pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
-    common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+    common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
 
 /// The atlas: normals in RGB, coverage in alpha (and the look's albedo +
 /// metal, premultiplied by coverage).
@@ -1626,6 +1670,7 @@ pub fn paramsFor(look: Look, cull: *const Cull, rows: u32, followers: u32, capac
         for (0..6) |plane| params.cascade_planes[cascade * 6 + plane] = cull.cascade_planes[cascade][plane];
     }
     params.spheres = cull.spheres;
+    params.under = cull.under;
     const lit = cull.light[0] != 0 or cull.light[1] != 0 or cull.light[2] != 0;
     params.slices = .{ cull.forward[0], cull.forward[1], cull.forward[2], if (cull.slices and lit) 1 else 0 };
     params.sun = .{ cull.light[0], cull.light[1], cull.light[2], std.math.clamp(cull.floor, -unbounded, unbounded) };
@@ -1735,9 +1780,14 @@ fn readCounts(buffer: wgpu.WGPUBuffer, considered: u32) ?Counts {
     counts.mesh = words[section_mesh * args_words + 1];
     counts.lod = words[section_lod * args_words + 1];
     counts.impostor = words[section_impostor * args_words + 1];
-    for (&counts.shadow, 0..) |*value, list| value.* = words[(section_cascade + list) * args_words + 1];
-    for (&counts.lod_shadow, 0..) |*value, list| value.* = words[(section_lod_cascade + list) * args_words + 1];
-    for (&counts.card_shadow, 0..) |*value, list| value.* = words[(section_card_cascade + list) * args_words + 1];
+    for (0..forward.under_list) |list| {
+        counts.shadow[list] = words[(section_cascade + list) * args_words + 1];
+        counts.lod_shadow[list] = words[(section_lod_cascade + list) * args_words + 1];
+        counts.card_shadow[list] = words[(section_card_cascade + list) * args_words + 1];
+    }
+    counts.shadow[forward.under_list] = words[section_under * args_words + 1];
+    counts.lod_shadow[forward.under_list] = words[section_under_lod * args_words + 1];
+    counts.card_shadow[forward.under_list] = words[section_under_card * args_words + 1];
     counts.occluded = words[occluded_slot * args_words + 1];
     return counts;
 }

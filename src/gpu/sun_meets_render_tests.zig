@@ -34,6 +34,24 @@ pub const Sun = struct {
     quality: Quality = .high,
     /// So many metres from the camera its shadows end. Fewer make each of the map's texels finer.
     far: f32 = 40,
+
+    /// The sun under which 1.0 drew the edge of a shadow as wide as this one's is: half as wide (`SunSettings.penumbraPerMetre`).
+    fn before(self: Sun) Sun {
+        var out = self;
+        out.softness = std.math.radiansToDegrees(2 * std.math.atan(@tan(std.math.degreesToRadians(self.softness) / 2) / 2));
+        return out;
+    }
+
+    /// One of `count` hard suns that stand evenly all over this one's disc: the mean of their pictures is what a sun so wide truly shows.
+    fn piece(self: Sun, count: usize, number: usize) Sun {
+        const from: f32 = @floatFromInt(number);
+        const out = self.softness / 2 * @sqrt((from + 0.5) / @as(f32, @floatFromInt(count)));
+        var small = self;
+        small.softness = 0;
+        small.height += out * @sin(from * 2.39996);
+        small.way += out * @cos(from * 2.39996) / @cos(std.math.degreesToRadians(self.height));
+        return small;
+    }
 };
 
 /// A lamp `away` metres outside the wall at -X, that shines down into the room.
@@ -165,7 +183,7 @@ pub const Light = struct {
 
 /// With how many maps a sun so wide meets what throws its shadow at `high`.
 fn enough(softness: f32) u32 {
-    return if (softness > 0.7) 3 else 1;
+    return if (softness > 1.4) 3 else 1;
 }
 
 /// Four walls and a roof `thick` metres thick round 4 m by 3, 2.4 m high. The ground is somebody else's.
@@ -203,7 +221,7 @@ test "the sun does not shine into a closed room" {
         _ = try stage.box(.{ 0.4, 1.2, -1.4 }, .{ 1.2, 0.03, 0.2 });
         var before = Light{};
         var after = Light{};
-        for ([_][2]f32{ .{ 5, 80 }, .{ 10, 125 }, .{ 20, 260 }, .{ 35, 215 }, .{ 70, 305 } }) |sun| for ([_]f32{ 0, 0.5, 0.7 }) |softness| {
+        for ([_][2]f32{ .{ 5, 80 }, .{ 10, 125 }, .{ 20, 260 }, .{ 35, 215 }, .{ 70, 305 } }) |sun| for ([_]f32{ 0, 0.5, 1.4 }) |softness| {
             const under = Sun{ .height = sun[0], .way = sun[1], .maps = wall.maps, .softness = softness, .quality = wall.quality };
             // From a step aside first, so that the map is one that is kept and goes round.
             const there = stage.view.pos;
@@ -265,14 +283,14 @@ test "no surface is striped by its own shadow" {
         };
         for ([_]Sun{
             // A soft shadow's reads have to follow a floor that goes a long way down in the map from one texel to the next.
-            .{ .height = 1, .way = 35, .maps = 3, .softness = 0.6 },
-            .{ .height = 2, .way = 35, .maps = 3, .softness = 0.6 },
-            .{ .height = 3, .way = 35, .maps = 3, .softness = 0.6 },
+            .{ .height = 1, .way = 35, .maps = 3, .softness = 1.2 },
+            .{ .height = 2, .way = 35, .maps = 3, .softness = 1.2 },
+            .{ .height = 3, .way = 35, .maps = 3, .softness = 1.2 },
             .{ .height = 10, .way = 80 },
             .{ .height = 20, .way = 100, .quality = .low },
-            .{ .height = 50, .way = 260, .softness = 0.6, .quality = .medium },
+            .{ .height = 50, .way = 260, .softness = 1.2, .quality = .medium },
             .{ .height = 70, .way = 305, .maps = 3 },
-            .{ .height = 88, .way = 350, .softness = 0.6, .quality = .low },
+            .{ .height = 88, .way = 350, .softness = 1.2, .quality = .low },
         }) |sun| {
             // A low sun does throw a hill's own shadow on it.
             if (what == .hill and sun.height < 50) continue;
@@ -310,7 +328,7 @@ test "a shadow begins at the foot of what throws it" {
     defer stage.destroy();
     _ = try stage.box(.{ 0, -0.5, 0 }, .{ 60, 1, 60 });
     _ = try stage.box(.{ 0, 0.5, 0 }, .{ 0.06, 1, 0.06 });
-    for ([_]Quality{ .low, .medium, .high }) |quality| for ([_]f32{ 0, 0.6 }) |softness| {
+    for ([_]Quality{ .low, .medium, .high }) |quality| for ([_]f32{ 0, 1.2 }) |softness| {
         var gaps: [2]f32 = undefined;
         for (&gaps, [_]bool{ false, true }) |*gap, meets| {
             // From -X, so the shadow lies along the middle row to the right of the post.
@@ -339,7 +357,7 @@ test "a board close over the ground throws its shadow under a high sun" {
     stage.view.fov_y = std.math.degreesToRadians(24);
     _ = try stage.box(.{ 0, -0.5, 0 }, .{ 60, 1, 60 });
     _ = try stage.box(.{ 0, 0.04, 0 }, .{ 1, 0.006, 1 });
-    for ([_]f32{ 0, 0.6 }) |softness| {
+    for ([_]f32{ 0, 1.2 }) |softness| {
         const none = try stage.draw(.{ .height = 80, .way = 20 }, null);
         defer allocator.free(none);
         var dark = [2]u64{ 0, 0 };
@@ -411,7 +429,7 @@ test "a hundred kilometres from the middle of the world nothing is speckled by i
     const stage = try Stage.create(.lookingAt(math.vec3(far + 0.4, 1.9, far + 3.6), math.vec3(far, 0.1, far)), 160, 90);
     defer stage.destroy();
     _ = try stage.put("sphere", .{ .position = math.vec3(far, 0, far), .scale = math.vec3(2, 2, 2) });
-    for ([_]f32{ 0, 0.6 }) |softness| for ([_][2]f32{ .{ 15, 40 }, .{ 40, 40 } }) |place| {
+    for ([_]f32{ 0, 1.2 }) |softness| for ([_][2]f32{ .{ 15, 40 }, .{ 40, 40 } }) |place| {
         const sun = Sun{ .height = place[0], .way = place[1], .maps = 3, .softness = softness };
         const bare = try stage.draw(sun, null);
         defer allocator.free(bare);
@@ -434,11 +452,12 @@ test "a thin thing throws its shadow under a wide sun as well, all along it" {
     // `.least`: how light it stays, for something so thin hides only a part of a wide sun.
     const Case = struct { thick: f32, high: f32, softness: f32, least: u32 = 0 };
     for ([_]Case{
-        .{ .thick = 0.03, .high = 0.4, .softness = 0.6 },
-        .{ .thick = 0.015, .high = 1.5, .softness = 0.6, .least = 130 },
-        .{ .thick = 0.015, .high = 0.4, .softness = 1.5 },
-        .{ .thick = 0.015, .high = 0.4, .softness = 3, .least = 140 },
-        .{ .thick = 0.015, .high = 0.15, .softness = 6 },
+        .{ .thick = 0.03, .high = 0.4, .softness = 1.2 },
+        .{ .thick = 0.015, .high = 1.5, .softness = 1.2, .least = 130 },
+        .{ .thick = 0.015, .high = 0.4, .softness = 0.5 },
+        .{ .thick = 0.015, .high = 0.4, .softness = 3 },
+        .{ .thick = 0.015, .high = 0.4, .softness = 6, .least = 140 },
+        .{ .thick = 0.015, .high = 0.15, .softness = 10 },
     }) |case| {
         var view = EntityCamera.lookingAt(math.vec3(0, 8, 0), math.vec3(0, 0, 0));
         view.up = math.vec3(0, 0, -1);
@@ -464,7 +483,7 @@ test "a thin thing throws its shadow under a wide sun as well, all along it" {
         const lit = picture[(across / 2 * across + across - 20) * 4 + 1];
         errdefer std.debug.print("{any}: a pixel strays by {d}, the shadow is {d} dark, the floor {d}\n", .{ case, strays, darkest, lit });
         try expect(lit > 100 and darkest < lit);
-        if (case.softness < 1) try expect(darkest < @as(u32, lit) * 9 / 10);
+        if (case.softness < 2) try expect(darkest < @as(u32, lit) * 9 / 10);
         try expect(darkest >= case.least and strays <= 50);
     }
 }
@@ -477,7 +496,7 @@ test "a board close over the ground throws its shadow in the second of three map
     stage.view.fov_y = std.math.degreesToRadians(2);
     _ = try stage.box(.{ 0, -0.5, 0 }, .{ 60, 1, 60 });
     _ = try stage.box(.{ 0, 0.06, 0 }, .{ 1, 0.02, 1 });
-    for ([_][2]f32{ .{ 28, 0 }, .{ 45, 0 }, .{ 45, 0.5 } }) |light| {
+    for ([_][2]f32{ .{ 28, 0 }, .{ 45, 0 }, .{ 45, 0.5 }, .{ 45, 1 } }) |light| {
         const sun = Sun{ .height = light[0], .way = 35, .softness = light[1], .maps = 3, .far = 200 };
         const right = try stage.draw(.{ .height = sun.height, .way = sun.way, .softness = sun.softness, .maps = 4, .far = 44.4 }, true);
         defer allocator.free(right);
@@ -507,7 +526,7 @@ test "a pipe on a wall has no row of dots beside it" {
         .rotation = math.quatFromNormAxisAngle(math.vec3(0, 0, 1), std.math.degreesToRadians(3)),
         .scale = math.vec3(0.06, 1.4, 0.06),
     });
-    for ([_]f32{ 0, 0.5, 0.7 }) |softness| for ([_][2]f32{ .{ 20, 68 }, .{ 20, 75 }, .{ 35, 75 }, .{ 50, 68 } }) |light| {
+    for ([_]f32{ 0, 0.5, 1.4 }) |softness| for ([_][2]f32{ .{ 20, 68 }, .{ 20, 75 }, .{ 35, 75 }, .{ 50, 68 } }) |light| {
         const picture = try stage.draw(.{ .height = light[0], .way = light[1], .softness = softness }, true);
         defer allocator.free(picture);
         // A shadow along the pipe is as dark three pixels further up and down, a dot is not.
@@ -550,11 +569,11 @@ fn pipes(across: u32, high: u32) !*Stage {
 }
 
 test "with one map pipes and signs on a wall throw no grain under a sun as wide as the real one, nor a little wider" {
-    // A wide filter's reads find the next pipe there, and beside each it was all grain from about a degree on.
+    // A wide filter's reads find the next pipe there, and beside each it was all grain from about two degrees on.
     const across = 1280;
     const stage = try pipes(across, 720);
     defer stage.destroy();
-    for ([_][2]f32{ .{ 20, 68 }, .{ 35, -70 } }) |light| for ([_]f32{ 0.5, 0.7 }) |softness| {
+    for ([_][2]f32{ .{ 20, 68 }, .{ 35, -70 } }) |light| for ([_]f32{ 0.5, 1.4 }) |softness| {
         var grains: [2]u32 = undefined;
         for (&grains, [_]bool{ false, true }) |*grain, meets| {
             const picture = try stage.draw(.{ .height = light[0], .way = light[1], .softness = softness }, meets);
@@ -567,18 +586,497 @@ test "with one map pipes and signs on a wall throw no grain under a sun as wide 
     };
 }
 
-test "in coarse maps a sun wider than 0.7 degrees throws the shadow it threw in 1.0" {
+/// A wall seen from the front, a pipe 5 cm before it and a roof far off whose shadow begins below: the sun comes along the wall.
+const Pipe = struct {
+    stage: *Stage,
+
+    const across = 640;
+    /// Left of the pipe, where its own shadow falls: so many columns, and rows that end above the roof's shadow and below its edge.
+    const columns = 66;
+    const above = 110;
+    const below = 215;
+
+    fn create() !Pipe {
+        const stage = try Stage.create(.lookingAt(math.vec3(2.2, 1.7, 2.0), math.vec3(2.2, 1.6, -0.1)), across, 360);
+        errdefer stage.destroy();
+        stage.view.fov_y = std.math.degreesToRadians(60);
+        _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+        _ = try stage.box(.{ 2.6, 2, -0.1 }, .{ 8, 4, 0.2 });
+        _ = try stage.box(.{ 0.6, 2, 0.08 }, .{ 0.05, 4, 0.05 });
+        _ = try stage.box(.{ 12.2, 5, 1.9 }, .{ 6, 0.2, 6 });
+        return .{ .stage = stage };
+    }
+
+    /// The green of that part of the picture, from row `first` to `last`.
+    fn part(self: Pipe, sun: Sun, meets: bool, first: usize, last: usize) ![]u8 {
+        const picture = try self.stage.draw(sun, meets);
+        defer allocator.free(picture);
+        const out = try allocator.alloc(u8, columns * (last - first));
+        for (out, 0..) |*level, at| level.* = picture[((first + at / columns) * across + at % columns) * 4 + 1];
+        return out;
+    }
+
+    /// How many pixels stand out from both beside them by more than `levels`.
+    fn dots(seen: []const u8, levels: u8) u32 {
+        var count: u32 = 0;
+        for (1..seen.len - 1) |at| {
+            const column = at % columns;
+            if (column == 0 or column == columns - 1) continue;
+            const low = @min(seen[at - 1], seen[at + 1]);
+            const high = @max(seen[at - 1], seen[at + 1]);
+            count += @intFromBool(seen[at] > high +| levels or seen[at] +| levels < low);
+        }
+        return count;
+    }
+};
+
+test "a pipe on a wall has no grain beside it however wide the sun is that shines along the wall" {
+    // Its shadow falls far to the side there, and the search's reads that met the pipe itself made the wall between the two dark,
+    // pixel by pixel. A roof far off is what throws the wide edge.
+    const pipe: Pipe = try .create();
+    defer pipe.stage.destroy();
+    var most: u32 = 0;
+    for ([_]Quality{ .medium, .high }) |quality| for ([_]u32{ 1, 3 }) |maps| {
+        var sun = Sun{ .height = 20, .way = 75, .maps = maps, .quality = quality, .far = if (maps == 3) 80 else 40 };
+        // The steps of a coarse map's narrow shadows stand out as well, under a sun without a size too.
+        const steps = try pipe.part(sun, true, 0, Pipe.above);
+        defer allocator.free(steps);
+        for ([_]f32{ 0.25, 0.5, 0.7, 1, 1.4, 2, 3 }) |softness| {
+            sun.softness = softness;
+            const seen = try pipe.part(sun, true, 0, Pipe.above);
+            defer allocator.free(seen);
+            const grain = Pipe.dots(seen, 8) -| Pipe.dots(steps, 8);
+            errdefer std.debug.print("{any}: {d} dots\n", .{ sun, grain });
+            most = @max(most, grain);
+            try expect(grain <= 5);
+        }
+    };
+    std.debug.print("beside a pipe the sun shines past: {d} dots at most\n", .{most});
+}
+
+/// The light that a level of a picture stands for, 1 at the brightest.
+fn lightOf(level: u8) f32 {
+    return std.math.pow(f32, @as(f32, @floatFromInt(level)) / 255, 2.2);
+}
+
+test "the wide edge of a soft sun's shadow has no more grain than all four pixels' rays leave together" {
+    // Straight down on the edge of a board 6 m over the floor, wide in the picture: every pixel of a column ought to be as light as the others.
+    const across = 160;
+    var view = EntityCamera.lookingAt(math.vec3(0, 12, 0), math.vec3(0, 0, 0));
+    view.up = math.vec3(0, 0, -1);
+    view.mode = .orthographic;
+    view.ortho_size = 0.4;
+    for ([_]Quality{ .high, .medium }) |quality| for ([_]f32{ 1, 3 }) |softness| {
+        const stage = try Stage.create(view, across, across);
+        defer stage.destroy();
+        _ = try stage.box(.{ 0, -0.5, 0 }, .{ 60, 1, 60 });
+        _ = try stage.box(.{ -6 - 10, 6, 0 }, .{ 20, 0.2, 40 });
+        const picture = try stage.draw(.{ .height = 45, .way = -90, .maps = 3, .quality = quality, .softness = softness }, true);
+        defer allocator.free(picture);
+        var squares: f64 = 0;
+        var pixels: f64 = 0;
+        for (0..across) |column| {
+            var sum: f64 = 0;
+            for (0..across) |row| sum += lightOf(picture[(row * across + column) * 4 + 1]);
+            const mean = sum / across;
+            for (0..across) |row| squares += std.math.pow(f64, lightOf(picture[(row * across + column) * 4 + 1]) - mean, 2);
+            pixels += across;
+        }
+        const grain = @sqrt(squares / pixels) * 255;
+        std.debug.print("{t}, {d} degrees: a grain of {d:.2} levels\n", .{ quality, softness, grain });
+        // 2.6 and 4.3 at most; at 1 degree it is 5.3 where each pixel knows of its own rays alone.
+        try expect(grain < @as(f64, if (softness > 1) 5.5 else 4));
+    };
+}
+
+test "light that comes past a narrow beam reaches the ground before a low board, wherever the texels of the map fall" {
+    // The shade of a beam 8 m up ends where the shade of a board close over the ground begins. Between them lies a strip of light about as wide as a
+    // texel: one drawing of the map has it and the next one doesn't, and the ground there must not go dark with it.
+    const across = 128;
+    var view = EntityCamera.lookingAt(math.vec3(-4, 2.4, 0), math.vec3(0, 0, 0));
+    view.mode = .orthographic;
+    view.ortho_size = 0.25;
+    const stage = try Stage.create(view, across, across);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 60, 1, 60 });
+    _ = try stage.box(.{ 2.8, 0.3, 0 }, .{ 6, 0.02, 40 });
+    const beam = try stage.box(.{ -8, 8, 0 }, .{ 0.08, 0.08, 40 });
+    const sun = Sun{ .height = 45, .way = -90, .maps = 3, .softness = 1, .far = 60 };
+    const suns = 32;
+    var least: f32 = 1;
+    var most: f32 = -1;
+    for (0..12) |number| {
+        const aside = -0.04 + 0.005 * @as(f32, @floatFromInt(number));
+        stage.world.getComponentMut(beam, Transform).?.position = math.vec3(-8 + aside, 8, 0);
+        // The ground from 12 to 3 cm before the shade of the board.
+        const Strip = struct {
+            fn of(picture: []const u8) f32 {
+                var sum: f32 = 0;
+                for (56..68) |row| for (0..across) |column| {
+                    sum += lightOf(picture[(row * across + column) * 4 + 1]) / (12 * across);
+                };
+                return sum;
+            }
+        };
+        var truth: f32 = 0;
+        for (0..suns) |piece| {
+            const picture = try stage.draw(sun.piece(suns, piece), true);
+            defer allocator.free(picture);
+            truth += Strip.of(picture) / suns;
+        }
+        const picture = try stage.draw(sun, true);
+        defer allocator.free(picture);
+        const apart = Strip.of(picture) - truth;
+        std.debug.print("a beam {d:.3} m aside: light {d:.3}, truly {d:.3}\n", .{ aside, Strip.of(picture), truth });
+        least = @min(least, apart);
+        most = @max(most, apart);
+    }
+    errdefer std.debug.print("from {d:.3} too dark to {d:.3} too light\n", .{ -least, most });
+    // A pixel that called itself dark because its own quarter of the rays had met nothing open made it 0.10 too dark.
+    try expect(least > -0.085 and most < 0.085);
+}
+
+test "what is small keeps its own shadow in the wide shade of what is far above it, and throws none beside that" {
+    // 1.0 has one width for all that shades a point, so under a beam the shadows of posts are gone. And a point that the beam hides from the
+    // map asks beside it: straight out from under the beam that met the post next to the point, and drew it a shadow it doesn't throw.
+    const side = 400;
+    // Where on the ground the shades of the beams cross, 8 m below them, under a sun 45 degrees high from +Z.
+    const middle: f32 = -8;
+    const stage = try Stage.create(.lookingAt(math.vec3(0, 7, middle + 0.01), math.vec3(0, 0, middle)), side, side);
+    defer stage.destroy();
+    stage.view.fov_y = std.math.degreesToRadians(45);
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    _ = try stage.box(.{ 0, 8, 0 }, .{ 40, 0.3, 0.3 });
+    _ = try stage.box(.{ 0, 8, 0 }, .{ 0.3, 0.3, 40 });
+    _ = try stage.put("sphere", .{ .position = math.vec3(-1.4, 0.25, middle + 0.75), .scale = math.vec3(0.5, 0.5, 0.5) });
+    for ([_]math.Vec{ math.vec3(0.9, 0.4, middle + 0.1), math.vec3(-0.35, 0.4, middle + 0.9), math.vec3(0.4, 0.4, middle - 0.6) }) |post| _ = try stage.box(.{ post[0], post[1], post[2] }, .{ 0.1, 0.8, 0.1 });
+    _ = try stage.box(.{ 1.5, 0.1, middle }, .{ 0.06, 0.06, 2.6 });
+    _ = try stage.box(.{ -0.9, 0.3, middle - 1.2 }, .{ 0.7, 0.04, 0.5 });
+    const suns = 32;
+    var worse: u32 = 0;
+    for ([_]f32{ 0, 25 }) |way| for ([_]f32{ 1, 3 }) |softness| {
+        const sun = Sun{ .height = 45, .way = way, .maps = 3, .softness = softness, .far = 60 };
+        // In light, and not in the picture's levels, or the mean of a lit and a dark one is too dark.
+        var sum: [side * side]f32 = @splat(0);
+        for (0..suns) |number| {
+            const picture = try stage.draw(sun.piece(suns, number), true);
+            defer allocator.free(picture);
+            for (&sum, 0..) |*all, at| all.* += lightOf(picture[at * 4 + 1]) / suns;
+        }
+        for ([_]Quality{ .medium, .high }) |quality| {
+            var off: [2]u32 = @splat(0);
+            for (&off, [_]bool{ false, true }) |*count, meets| {
+                var one = if (meets) sun else sun.before();
+                one.quality = quality;
+                const picture = try stage.draw(one, meets);
+                defer allocator.free(picture);
+                for (sum, 0..) |all, at| count.* += @intFromBool(@abs(all - lightOf(picture[at * 4 + 1])) > 0.25);
+            }
+            std.debug.print("small things under two beams, {s}, sun {d} degrees wide from {d}: {d} pixels far off, {d} in 1.0's way\n", .{ @tagName(quality), softness, way, off[1], off[0] });
+            worse += @intFromBool(off[1] * 2 >= off[0]);
+        }
+    };
+    try std.testing.expectEqual(0, worse);
+}
+
+test "what stands close keeps its whole shadow where bars high above throw theirs over it" {
+    // Under a bar the map tells of the bar alone. A point that took the light beyond the wall's foot for its own drew a light wedge into
+    // the wall's shadow and a light line along its foot, and most of the ball's was gone.
+    const side = 400;
+    const stage = try Stage.create(.lookingAt(math.vec3(0.3, 4, 0.01), math.vec3(0.3, 0, 0)), side, side);
+    defer stage.destroy();
+    stage.view.fov_y = std.math.degreesToRadians(45);
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    _ = try stage.box(.{ 1.1, 0.4, 0 }, .{ 0.1, 0.8, 2.2 });
+    _ = try stage.put("sphere", .{ .position = math.vec3(0.5, 0.3, 0.7), .scale = math.vec3(0.35, 0.35, 0.35) });
+    try barsAbove(stage);
+    const suns = 32;
+    var most: u32 = 0;
+    for ([_]f32{ 22, 22.6, 23.2, 23.8 }) |way| {
+        const sun = Sun{ .height = 42, .way = way, .maps = 3, .softness = 1, .far = 60 };
+        var sum: [side * side]f32 = @splat(0);
+        for (0..suns) |number| {
+            const picture = try stage.draw(sun.piece(suns, number), true);
+            defer allocator.free(picture);
+            for (&sum, 0..) |*all, at| all.* += lightOf(picture[at * 4 + 1]) / suns;
+        }
+        for ([_]Quality{ .medium, .high }) |quality| {
+            var one = sun;
+            one.quality = quality;
+            const picture = try stage.draw(one, true);
+            defer allocator.free(picture);
+            const torn = try largestTorn(&sum, picture, side);
+            std.debug.print("near shadows under bars, {s}, sun from {d}: {d} pixels of light in the largest patch\n", .{ @tagName(quality), way, torn });
+            most = @max(most, torn);
+        }
+    }
+    try expect(most <= 60);
+}
+
+/// Bars crosswise 10 m up, whose shades cross at the middle of the ground under a sun 42 degrees high from 22 degrees.
+fn barsAbove(stage: *Stage) !void {
+    for (0..7) |bar| {
+        const aside = 0.8 * (@as(f32, @floatFromInt(bar)) - 3);
+        _ = try stage.box(.{ 4.3 + aside, 10, 10.2 }, .{ 0.12, 0.12, 7 });
+        _ = try stage.box(.{ 4.3, 10, 10.2 + aside }, .{ 7, 0.12, 0.12 });
+    }
+}
+
+test "the ground under bars high above has no dark cracks under a wide sun" {
+    // Where a point in the map lies under a bar and the next one doesn't, the two looked in different places for what stands close, and a dark
+    // line ran over ground on which such a sun leaves only soft shades.
+    const side = 400;
+    const stage = try Stage.create(.lookingAt(math.vec3(0.3, 4, 0.01), math.vec3(0.3, 0, 0)), side, side);
+    defer stage.destroy();
+    stage.view.fov_y = std.math.degreesToRadians(45);
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    try barsAbove(stage);
+    var most: u32 = 0;
+    for ([_]f32{ 2, 3 }) |wide| for ([_]Quality{ .medium, .high }) |quality| {
+        const picture = try stage.draw(.{ .height = 42, .way = 22, .maps = 3, .softness = wide, .far = 60, .quality = quality }, true);
+        defer allocator.free(picture);
+        const cracks = cracksOf(side, picture);
+        std.debug.print("cracks under bars, {s}, a sun {d} degrees wide: {d} squares\n", .{ @tagName(quality), wide, cracks });
+        most = @max(most, cracks);
+    };
+    try expect(most <= 5);
+}
+
+/// How many squares of 4 by 12 pixels in `picture` are part of a dark line that runs up and down in it: darker than those 8 pixels off on either
+/// side by more than 6 percent of the full light, with another such one above or below. Grain leaves single ones.
+fn cracksOf(comptime side: usize, picture: []const u8) u32 {
+    const across = side / 4;
+    const down = side / 12;
+    var light: [across * down]f32 = @splat(0);
+    for (0..down * 12) |y| for (0..across * 4) |x| {
+        light[y / 12 * across + x / 4] += lightOf(picture[(y * side + x) * 4 + 1]) / (4 * 12);
+    };
+    const full = std.mem.max(f32, &light);
+    var dark: [across * down]bool = @splat(false);
+    for (0..down) |y| for (2..across - 2) |x| {
+        const at = y * across + x;
+        dark[at] = @min(light[at - 2], light[at + 2]) - light[at] > 0.06 * full;
+    };
+    var count: u32 = 0;
+    for (1..down - 1) |y| for (2..across - 2) |x| {
+        const at = y * across + x;
+        if (dark[at] and (std.mem.findScalar(bool, dark[at - across - 1 ..][0..3], true) != null or std.mem.findScalar(bool, dark[at + across - 1 ..][0..3], true) != null)) count += 1;
+    };
+    return count;
+}
+
+/// The most pixels in one patch that are lit in `picture` and lie in the middle of what is dark in `truth`, both `side` pixels wide.
+fn largestTorn(truth: []const f32, picture: []const u8, side: usize) !u32 {
+    var full: f32 = 0;
+    for (truth) |light| full = @max(full, light);
+    const torn = try allocator.alloc(bool, truth.len);
+    defer allocator.free(torn);
+    @memset(torn, false);
+    for (3..side - 3) |y| for (3..side - 3) |x| {
+        var dark = true;
+        for (y - 3..y + 4) |row| for (truth[row * side + x - 3 ..][0..7]) |light| {
+            dark = dark and light < 0.02 * full;
+        };
+        torn[y * side + x] = dark and lightOf(picture[(y * side + x) * 4 + 1]) > 0.06 * full;
+    };
+    var most: u32 = 0;
+    var open: std.ArrayList(usize) = .empty;
+    defer open.deinit(allocator);
+    for (0..torn.len) |first| {
+        if (!torn[first]) continue;
+        torn[first] = false;
+        try open.append(allocator, first);
+        var count: u32 = 0;
+        while (open.pop()) |at| {
+            count += 1;
+            for ([_]usize{ at - 1, at + 1, at - side, at + side }) |next| if (torn[next]) {
+                torn[next] = false;
+                try open.append(allocator, next);
+            };
+        }
+        most = @max(most, count);
+    }
+    return most;
+}
+
+test "nothing as high as a person has black marks on its top in the wide shade of a grid" {
+    // The search for what stands close took the side of the thing itself, seen below its rim, for a wall before the point.
+    const side = 400;
+    const stage = try Stage.create(.lookingAt(math.vec3(0, 3.8, 0.01), math.vec3(0, 1.8, 0)), side, side);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    const person = try stage.box(.{ 0, 0.9, 0 }, .{ 0.5, 1.8, 0.4 });
+    // Bars 12 cm thick and 80 cm apart, ten metres up.
+    for (0..7) |bar| {
+        const along: f32 = 0.8 * @as(f32, @floatFromInt(bar));
+        _ = try stage.box(.{ 3.2 + along, 10, 9.2 }, .{ 0.12, 0.12, 7 });
+        _ = try stage.box(.{ 5.6, 10, 6.8 + along }, .{ 7, 0.12, 0.12 });
+    }
+    const suns = 32;
+    var most: u32 = 0;
+    for ([_]f32{ 0, 0.5, 0.75 }) |aside| {
+        try stage.world.setComponent(person, Transform, .{ .position = math.vec3(aside, 0.9, 0), .scale = math.vec3(0.5, 1.8, 0.4) });
+        stage.view = .lookingAt(math.vec3(aside, 3.8, 0.01), math.vec3(aside, 1.8, 0));
+        stage.view.fov_y = std.math.degreesToRadians(45);
+        const sun = Sun{ .height = 42, .way = 22, .maps = 3, .softness = 2, .far = 80 };
+        var truth: [side * side]f32 = @splat(0);
+        for (0..suns) |number| {
+            const picture = try stage.draw(sun.piece(suns, number), true);
+            defer allocator.free(picture);
+            for (&truth, 0..) |*all, at| all.* += lightOf(picture[at * 4 + 1]) / suns;
+        }
+        const full = std.mem.max(f32, &truth);
+        for ([_]Quality{ .medium, .high }) |quality| {
+            var one = sun;
+            one.quality = quality;
+            const picture = try stage.draw(one, true);
+            defer allocator.free(picture);
+            // The top is 120 pixels wide and 96 high in the middle of the picture.
+            var marks: u32 = 0;
+            for (side / 2 - 46..side / 2 + 46) |y| for (side / 2 - 58..side / 2 + 58) |x| {
+                const at = y * side + x;
+                if (truth[at] > 0.1 * full and lightOf(picture[at * 4 + 1]) < 0.02 * full) marks += 1;
+            };
+            std.debug.print("black marks on a person's top, {s}, {d} m aside: {d} of {d} pixels\n", .{ @tagName(quality), aside, marks, 92 * 116 });
+            most = @max(most, marks);
+        }
+    }
+    try expect(most <= 20);
+}
+
+test "the shadow of a pipe goes on where the wide edge of a roof's lies over it, without dots or a frayed edge" {
+    // Behind the roof the map doesn't tell of the pipe. What does is the place where the way out from behind it ends.
+    const pipe: Pipe = try .create();
+    defer pipe.stage.destroy();
+    var most: usize = 0;
+    for ([_]f32{ 1, 2, 3 }) |softness| {
+        for ([_]Quality{ .medium, .high }) |quality| for ([_]u32{ 1, 3 }) |maps| {
+            const sun = Sun{ .height = 20, .way = 75, .maps = maps, .softness = softness, .quality = quality, .far = if (maps == 3) 80 else 40 };
+            const seen = try pipe.part(sun, true, Pipe.above, Pipe.below);
+            defer allocator.free(seen);
+            const dots = Pipe.dots(seen, 40);
+            errdefer std.debug.print("{any}: {d} dots\n", .{ sun, dots });
+            most = @max(most, dots);
+            try expect(dots <= 15);
+        };
+        // The true picture is the mean of many small suns all over the wide one. Only the finest maps show the pipe's shadow whole.
+        const suns = 32;
+        const sun = Sun{ .height = 20, .way = 75, .maps = 3, .softness = softness, .far = 80 };
+        var sum: [Pipe.columns * (Pipe.below - Pipe.above)]u32 = @splat(0);
+        for (0..suns) |number| {
+            const seen = try pipe.part(sun.piece(suns, number), true, Pipe.above, Pipe.below);
+            defer allocator.free(seen);
+            for (&sum, seen) |*all, level| all.* += level;
+        }
+        var off: [2]u32 = @splat(0);
+        for (&off, [_]bool{ false, true }) |*count, meets| {
+            const seen = try pipe.part(if (meets) sun else sun.before(), meets, Pipe.above, Pipe.below);
+            defer allocator.free(seen);
+            for (sum, seen) |all, level| count.* += @intFromBool(@abs(@as(i32, @intCast(all / suns)) - level) > 48);
+        }
+        std.debug.print("where a pipe's shadow runs into a wide edge, sun {d} degrees wide: {d} pixels far off, {d} in 1.0's way\n", .{ softness, off[1], off[0] });
+        try expect(off[1] * 2 < off[0]);
+    }
+    std.debug.print("where a pipe's shadow runs into a wide edge: {d} dots at most\n", .{most});
+}
+
+test "a closed room built onto a tower stays dark under a soft sun" {
+    // The map holds the tower before one end of the room and the room's own roof before the other. Where a read that meets the roof counted
+    // as open sky the sun shone in, and a steep one past both: at a point behind the tower's edge the map doesn't tell of the roof.
+    const stage = try Stage.create(.lookingAt(math.vec3(0, 1.2, 0), math.vec3(-1.5, 1.9, 0.4)), 240, 180);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    try room(stage, 0.1);
+    _ = try stage.box(.{ 4.1, 6, 0 }, .{ 4, 12, 3.2 });
+    _ = try stage.box(.{ 0.6, 2.9, -0.7 }, .{ 0.6, 0.8, 0.6 });
+    _ = try stage.box(.{ 0.2, 5.5, -1.2 }, .{ 5, 0.1, 0.2 });
+    const widths = [_]f32{ 1, 1.4, 3 };
+    var most: [widths.len]u64 = @splat(0);
+    for ([_][2]math.Vec{ .{ math.vec3(0, 1.2, 0), math.vec3(-1.5, 1.9, 0.4) }, .{ math.vec3(-1.6, 1.2, 0), math.vec3(2, 1.7, 0) } }) |look| {
+        stage.view = .lookingAt(look[0], look[1]);
+        stage.view.fov_y = std.math.degreesToRadians(90);
+        for ([_]Quality{ .medium, .high }) |quality| for ([_][2]f32{ .{ 40, 75 }, .{ 70, 110 }, .{ 70, 70 }, .{ 75, 100 }, .{ 60, 120 } }) |light| for (widths, &most) |softness, *lightest| {
+            const picture = try stage.draw(.{ .height = light[0], .way = light[1], .maps = 3, .softness = softness, .quality = quality }, true);
+            defer allocator.free(picture);
+            lightest.* = @max(lightest.*, Light.of(picture).sum);
+        };
+    }
+    std.debug.print("a closed room onto a tower, suns 1, 1.4 and 3 degrees wide: {any} levels of light at most\n", .{most});
+    // In all its pixels together. Where the sun looks along the joint of two walls a wide one leaves a line of some.
+    for (most, [_]u64{ 200, 500, 2500 }) |lightest, limit| try expect(lightest <= limit);
+}
+
+test "a post in a wall's wide shade draws no line on the ground before its foot" {
+    // From the ground before the post the map shows the wall, and above that the post. It doesn't go on down to that ground: it ends at its foot.
+    const wide = 320;
+    const high = 240;
+    // The wall's shade ends just behind the posts, so their feet are hidden and their heads are not. Once without them and once with them;
+    // they are at the picture's upper end, and only the ground before them counts.
+    var stages: [2]*Stage = undefined;
+    for (&stages, 0..) |*stage, posts| {
+        stage.* = try .create(.lookingAt(math.vec3(0, 3, 0.51), math.vec3(0, 0, 0.5)), wide, high);
+        errdefer stage.*.destroy();
+        stage.*.view.fov_y = std.math.degreesToRadians(30);
+        _ = try stage.*.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+        _ = try stage.*.box(.{ 5, 2, 6 }, .{ 10, 4, 0.2 });
+        for ([_]f32{ 0.04, 0.14 }) |across| if (posts > 0) {
+            _ = try stage.*.box(.{ across, 0.4, -0.1 }, .{ 0.06, 0.8, 0.06 });
+        };
+    }
+    defer for (stages) |stage| stage.destroy();
+    var most: u32 = 0;
+    for ([_]Quality{ .medium, .high }) |quality| for ([_]f32{ 1, 2, 3 }) |softness| for ([_]u32{ 1, 3 }) |maps| {
+        const sun = Sun{ .height = 33, .way = 0, .maps = maps, .softness = softness, .quality = quality, .far = if (maps == 3) 60 else 30 };
+        const bare = try stages[0].draw(sun, true);
+        defer allocator.free(bare);
+        const picture = try stages[1].draw(sun, true);
+        defer allocator.free(picture);
+        var line: u32 = 0;
+        for (wide * high / 5..wide * high) |at| line += @intFromBool(lightOf(picture[at * 4 + 1]) < lightOf(bare[at * 4 + 1]) - 0.05);
+        std.debug.print("a post in a wall's shade, sun {d} degrees wide, {s}, {d} maps: {d} pixels darker than without it\n", .{ softness, @tagName(quality), maps, line });
+        most = @max(most, line);
+    };
+    try expect(most <= 50);
+}
+
+test "a closed room under a roof on posts stays dark under a soft sun" {
+    // A post hides the joint of two walls from the map. Up and down it the way never ends, and across it ends at the wall outside.
+    const stage = try Stage.create(.lookingAt(math.vec3(1.7, 2.2, 1.3), math.vec3(-0.9, 0.6, -1.4)), 240, 135);
+    defer stage.destroy();
+    stage.view.fov_y = std.math.degreesToRadians(85);
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    try room(stage, 0.1);
+    _ = try stage.box(.{ 0, 5.8, 0 }, .{ 9, 0.2, 9 });
+    for ([_]f32{ -4.2, 4.2 }) |x| for ([_]f32{ -4.2, 4.2 }) |z| {
+        _ = try stage.box(.{ x, 2.85, z }, .{ 0.2, 5.7, 0.2 });
+    };
+    const widths = [_]f32{ 1, 1.4, 3 };
+    var most: [widths.len]u64 = @splat(0);
+    for ([_][2]math.Vec{ .{ math.vec3(1.7, 2.2, 1.3), math.vec3(-0.9, 0.6, -1.2) }, .{ math.vec3(-1.7, 2.2, -1.3), math.vec3(0.9, 0.6, 1.2) } }) |look| {
+        stage.view = .lookingAt(look[0], look[1]);
+        stage.view.fov_y = std.math.degreesToRadians(85);
+        for ([_]Quality{ .medium, .high }) |quality| for (0..8) |number| for (widths, &most) |softness, *lightest| {
+            const picture = try stage.draw(.{ .height = 15, .way = 40 + 3 * @as(f32, @floatFromInt(number)), .maps = 3, .softness = softness, .quality = quality }, true);
+            defer allocator.free(picture);
+            lightest.* = @max(lightest.*, Light.of(picture).sum);
+        };
+    }
+    std.debug.print("a closed room under a roof on posts, suns 1, 1.4 and 3 degrees wide: {any} levels of light at most\n", .{most});
+    for (most, [_]u64{ 200, 500, 2500 }) |lightest, limit| try expect(lightest <= limit);
+}
+
+test "in coarse maps a sun wider than 3 degrees throws the shadow that one half as wide threw in 1.0, and at `low` one wider than 1.4" {
     const stage = try pipes(320, 180);
     defer stage.destroy();
-    for (std.enums.values(Quality)) |quality| for ([_]f32{ 0, 0.7, 0.71, 4 }) |softness| for ([_]u32{ 1, 2, 3 }) |maps| {
+    for (std.enums.values(Quality)) |quality| for ([_]f32{ 0, 1.4, 1.41, 3, 3.01, 4 }) |softness| for ([_]u32{ 1, 2, 3 }) |maps| {
         const sun = Sun{ .height = 20, .way = 68, .maps = maps, .softness = softness, .quality = quality };
-        const before = try stage.draw(sun, false);
+        const before = try stage.draw(sun.before(), false);
         defer allocator.free(before);
         const now = try stage.draw(sun, true);
         defer allocator.free(now);
         const apart = Light.between(before, now);
         errdefer std.debug.print("{any}: {d} levels apart, {d} at most\n", .{ sun, apart.sum, apart.most });
-        const meets = softness < 0.705 or (quality == .high and maps == 3);
+        const meets = softness < @as(f32, if (quality == .low) 1.405 else 3.005) or (quality == .high and maps == 3);
         if (meets) try expect(apart.sum > 5_000) else try reference_picture.expectExact(stage.device.repeats, before, now);
         // Its blocks are of the kind it asks.
         if (softness > 0) try expect(stage.renderer.pipeline.sun_blocks.bounds == meets);
@@ -591,7 +1089,7 @@ test "a running game that changes its shadows' quality has the other way's pictu
     var last: ?[]u8 = null;
     defer if (last) |picture| allocator.free(picture);
     // A wide sun meets what throws its shadow at `high` alone, and one that grows narrow does at `medium` as well.
-    for ([_]Quality{ .high, .medium, .high, .low, .medium, .medium }, [_]f32{ 4, 4, 4, 4, 4, 0.7 }) |quality, softness| {
+    for ([_]Quality{ .high, .medium, .high, .low, .medium, .medium }, [_]f32{ 4, 4, 4, 4, 4, 1.4 }) |quality, softness| {
         const sun = Sun{ .height = 20, .way = 68, .maps = 3, .softness = softness, .quality = quality };
         const picture = try running.draw(sun, true);
         if (last) |before| {
@@ -646,7 +1144,7 @@ test "thin things close together shade each other no more than they do, or than 
                 _ = try stage.box(.{ at - 0.5, 0.5, -behind }, .{ 0.02, 1, 0.02 });
             },
         };
-        for ([_][2]f32{ .{ 28, 0 }, .{ 45, 0 }, .{ 28, 0.5 } }) |light| {
+        for ([_][2]f32{ .{ 28, 0 }, .{ 45, 0 }, .{ 28, 0.5 }, .{ 28, 1 } }) |light| {
             const sun = Sun{ .height = light[0], .way = 35, .softness = light[1], .far = 80 };
             const right = try stage.draw(.{ .height = sun.height, .way = sun.way, .softness = sun.softness, .far = 6 }, true);
             defer allocator.free(right);
@@ -798,7 +1296,7 @@ test "everything the sun shades agrees where its shadow is" {
         const night = try stage.draw(.{ .height = -60 }, true);
         defer allocator.free(night);
         if (kind != .toon) @memset(night, 0);
-        for ([_]Sun{ .{ .height = 10, .way = 125, .maps = 3, .softness = 0.6 }, .{ .height = 35, .way = 215, .maps = 3 } }) |sun| {
+        for ([_]Sun{ .{ .height = 10, .way = 125, .maps = 3, .softness = 1.2 }, .{ .height = 35, .way = 215, .maps = 3 } }) |sun| {
             const bare = try stage.draw(sun, null);
             defer allocator.free(bare);
             try expect(Light.between(night, bare).most > 40);
@@ -841,7 +1339,7 @@ test "a game's own shader is told how lit a place is that it does not draw" {
     const root = buffer[0..try files.dir.realPath(std.testing.io, &buffer)];
 
     const side = 160;
-    for ([_]Sun{ .{ .height = 35, .way = -90 }, .{ .height = 35, .way = -90, .maps = 3, .quality = .low }, .{ .height = 20, .way = -90, .maps = 3, .softness = 0.6 } }) |sun| {
+    for ([_]Sun{ .{ .height = 35, .way = -90 }, .{ .height = 35, .way = -90, .maps = 3, .quality = .low }, .{ .height = 20, .way = -90, .maps = 3, .softness = 1.2 } }) |sun| {
         var view = EntityCamera.lookingAt(math.vec3(0, 16, 0), math.vec3(0, 0, 0));
         view.up = math.vec3(0, 0, -1);
         view.mode = .orthographic;
@@ -887,7 +1385,7 @@ test "a game's own shader is told how lit a place is that it does not draw" {
                 stage.world.getComponentMut(pane, components.MaterialComponent).?.setShader("nowhere.wgsl");
                 const nowhere = try stage.draw(sun, meets);
                 defer allocator.free(nowhere);
-                const as_ever = try stage.draw(sun, false);
+                const as_ever = try stage.draw(if (meets) sun.before() else sun, false);
                 defer allocator.free(as_ever);
                 try expect(Light.between(nowhere, as_ever).most == 0);
             }
@@ -1163,8 +1661,8 @@ test "a shadow's edge is as wide as 1.0 drew it on a toon surface, and at `low`"
         .{ .toon = true, .quality = .high },
         .{ .toon = true, .quality = .medium },
         .{ .toon = false, .quality = .low },
-        .{ .toon = true, .quality = .high, .softness = 0.1 },
-        .{ .toon = false, .quality = .low, .softness = 0.1 },
+        .{ .toon = true, .quality = .high, .softness = 0.2 },
+        .{ .toon = false, .quality = .low, .softness = 0.2 },
     }) |case| {
         var view = EntityCamera.lookingAt(math.vec3(0, 8, 0), math.vec3(0, 0, 0));
         view.up = math.vec3(0, 0, -1);
@@ -1255,4 +1753,114 @@ test "a lit decal over the joints of a closed room lets no light in, up to the p
             try expect(Light.of(old).most > 60);
         }
     }
+}
+
+test "gridshadow keeps the shadow of a wall and a ball under high bars" {
+    // The bar overhead hides the local caster in the sun's map. Part of
+    // the disc clears it, but none of those rays can miss the local caster.
+    var view = EntityCamera.lookingAt(math.vec3(20.6, 3.2, -1.6), math.vec3(20, 0, -6.2));
+    view.fov_y = std.math.degreesToRadians(@as(f32, 34));
+    view.near = 0.05;
+    view.far = 300;
+    const stage = try Stage.create(view, 640, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    _ = try stage.box(.{ 21.7, 0.4, -6.3 }, .{ 0.1, 0.8, 2.2 });
+    _ = try stage.put("sphere", .{ .position = math.vec3(21.1, 0.3, -5.6), .scale = math.vec3(0.35, 0.35, 0.35) });
+    for ([_]f32{ 10, 7 }) |height| {
+        const shift = 10 - height;
+        for (0..7) |index| {
+            const step = 0.8 * @as(f32, @floatFromInt(index));
+            _ = try stage.box(.{ 24.6 + step - 0.448 * shift, height, 4 - 1.016 * shift }, .{ 0.12, 0.12, 7 });
+            _ = try stage.box(.{ 27 - 0.448 * shift, height, 1.6 + step - 1.016 * shift }, .{ 7, 0.12, 0.12 });
+        }
+        const picture = try stage.draw(.{ .height = 42, .way = 23.78, .maps = 3, .far = 80, .softness = 1 }, true);
+        defer allocator.free(picture);
+        // Two small patches of floor well inside the geometric umbra.
+        var lit: [2]u32 = @splat(0);
+        for ([_][4]usize{ .{ 409, 204, 416, 212 }, .{ 455, 108, 462, 118 } }, &lit) |bounds, *count| {
+            for (bounds[1]..bounds[3]) |row| for (bounds[0]..bounds[2]) |column| {
+                count.* += @intFromBool(picture[(row * 640 + column) * 4 + 1] > 16);
+            };
+        }
+        errdefer std.debug.print("bars down to {d} m, lit pixels at ball and wall {any}\n", .{ height, lit });
+        try expect(lit[0] <= 2);
+        try expect(lit[1] <= 2);
+        if (height == 10) {
+            // Looking down from above the grid used to put it back between
+            // the map and the ball. Track a patch of the same floor.
+            stage.view = .lookingAt(math.vec3(20.6, 12, -1.6), math.vec3(21.1, 0, -5.95));
+            defer stage.view = view;
+            stage.view.fov_y = std.math.degreesToRadians(@as(f32, 10));
+            stage.view.near = view.near;
+            stage.view.far = view.far;
+            const above = try stage.draw(.{ .height = 42, .way = 23.78, .maps = 3, .far = 80, .softness = 1 }, true);
+            defer allocator.free(above);
+            var bright: u32 = 0;
+            for (192..204) |row| for (286..296) |column| {
+                bright += @intFromBool(above[(row * 640 + column) * 4 + 1] > 16);
+            };
+            errdefer std.debug.print("from above the grid, {d} bright pixels in the ball shadow\n", .{bright});
+            try expect(bright <= 2);
+        }
+    }
+}
+
+test "gridshadow a grid over a roof cannot draw bright lines in the roof's shadow" {
+    // Part of the disc clears the grid at ten metres. The roof at eight
+    // metres covers that whole part too, but a low map clips away both.
+    var view = EntityCamera.lookingAt(math.vec3(27.6, 3.2, -1.6), math.vec3(27, 0, -6.2));
+    view.fov_y = std.math.degreesToRadians(@as(f32, 34));
+    view.near = 0.05;
+    view.far = 300;
+    const stage = try Stage.create(view, 640, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    _ = try stage.box(.{ 30.5, 8, 16 }, .{ 6.6, 0.2, 28 });
+    for (0..7) |index| {
+        const step = 0.8 * @as(f32, @floatFromInt(index));
+        _ = try stage.box(.{ 24.6 + step, 10, 4 }, .{ 0.12, 0.12, 7 });
+        _ = try stage.box(.{ 27, 10, 1.6 + step }, .{ 7, 0.12, 0.12 });
+    }
+    const picture = try stage.draw(.{ .height = 42, .way = 22, .softness = 0.5, .quality = .medium }, true);
+    defer allocator.free(picture);
+    var lit: usize = 0;
+    for (205..340) |row| for (20..190) |column| {
+        lit += @intFromBool(picture[(row * 640 + column) * 4 + 1] > 16);
+    };
+    errdefer std.debug.print("{d} lit pixels in the shadow of a roof under a grid\n", .{lit});
+    try expect(lit == 0);
+}
+
+test "gridshadow a pair of thin posts cannot darken the gap between their shadows under a beam" {
+    var view = EntityCamera.lookingAt(math.vec3(20.6, 3.2, -1.6), math.vec3(20, 0, -6.2));
+    view.fov_y = std.math.degreesToRadians(@as(f32, 34));
+    view.near = 0.05;
+    view.far = 300;
+    const stage = try Stage.create(view, 1280, 720);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    _ = try stage.box(.{ 27, 10, 5.6 }, .{ 7, 0.12, 0.12 });
+    const sun = Sun{ .height = 42, .way = 22, .maps = 3, .far = 80, .softness = 1 };
+    const before = try stage.draw(sun, true);
+    defer allocator.free(before);
+    for ([_]f32{ 19.7, 19.8 }) |x| _ = try stage.box(.{ x, 0.25, -4.65 }, .{ 0.02, 0.5, 0.02 });
+    const after = try stage.draw(sun, true);
+    defer allocator.free(after);
+
+    // At the posts' centre plane the central rays from these patches
+    // cross at x = 19.669 to 19.682, or 19.772 to 19.782. Even the
+    // rim of the sun misses both posts. Only the beam casts shade here.
+    var open: u32 = 0;
+    var lit: u32 = 0;
+    for ([_][2]usize{ .{ 492, 556 }, .{ 494, 562 }, .{ 519, 562 } }) |at| {
+        for (at[1]..at[1] + 3) |row| for (at[0]..at[0] + 3) |column| {
+            const green = (row * 1280 + column) * 4 + 1;
+            open += before[green];
+            lit += after[green];
+        };
+    }
+    errdefer std.debug.print("the beam alone leaves {d} levels of light, the posts leave {d}\n", .{ open, lit });
+    try expect(open > 27 * 40);
+    try expect(lit * 3 >= open * 2);
 }

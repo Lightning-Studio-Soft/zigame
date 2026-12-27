@@ -325,7 +325,9 @@ fn fs_impostor(in: ImpostorOut) -> @location(0) vec4<f32> {
     if (crowd.look.x == 1u) {
         look = impostor_look(in, cells);
     }
-    let shaded = shade(impostor_surface(in, texel, look));
+    let surface = impostor_surface(in, texel, look);
+    sun_see(surface.world_normal, surface.world_position, in.clip_position.xy, sun_tent_of(surface.style), surface.receive_shadows > 0.5 && surface.unlit <= 0.5);
+    let shaded = shade(surface);
     var color = shaded.color;
     if (!shaded.unlit) {
         if (shaded.fog > 0.0) {
@@ -353,7 +355,9 @@ fn fs_impostor_hdr(in: ImpostorOut) -> @location(0) vec4<f32> {
     if (crowd.look.x == 1u) {
         look = impostor_look(in, cells);
     }
-    let shaded = shade(impostor_surface(in, texel, look));
+    let surface = impostor_surface(in, texel, look);
+    sun_see(surface.world_normal, surface.world_position, in.clip_position.xy, sun_tent_of(surface.style), surface.receive_shadows > 0.5 && surface.unlit <= 0.5);
+    let shaded = shade(surface);
     var color = shaded.color;
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);

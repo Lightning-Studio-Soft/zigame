@@ -515,3 +515,121 @@ test "shadow atlas: a budget puts lights off, and each has its turn" {
 test "shadow atlas: a renderer is no larger for it, since renderers are handed on by value" {
     try expect(@sizeOf(@FieldType(WorldRenderer, "shadow_maps")) < 48 << 10);
 }
+
+/// A single sun above a full atlas of stationary spots.
+fn lightAtlas(rig: *Rig) !Entity {
+    const atlas = @import("shadow_atlas.zig");
+    const renderer = &rig.renderers[0];
+    renderer.kept.patient = true;
+    _ = try rig.mesh("cube", .{ 0, -0.25, 0 }, .{ 24, 0.5, 24 });
+    _ = try rig.mesh("cube", .{ 0, 1, 0 }, .{ 2, 2, 2 });
+    rig.environment = try askFor(rig, atlas.most_lights);
+    const sun = try rig.light(.{ 0, 0, 0 }, .{ .kind = .directional, .intensity = 1.5, .shadow_softness = 1 });
+    for (0..atlas.most_lights) |index| {
+        const angle = @as(f32, @floatFromInt(index)) * 0.098;
+        _ = try rig.light(.{ @sin(angle) * 3, 4, @cos(angle) * 3 }, .{ .kind = .spot, .intensity = 1, .range = 7, .outer_cone = 40 });
+    }
+    return sun;
+}
+
+test "gridshadow keeps every atlas spot, reuses the extra map and frees its page when disabled" {
+    const atlas = @import("shadow_atlas.zig");
+    const rig = try Rig.create();
+    defer rig.destroy();
+    const renderer = &rig.renderers[0];
+    const sun = try lightAtlas(rig);
+    const sky = rig.environment.?;
+    const maps = &renderer.shadow_maps;
+    const pipeline = &renderer.pipeline;
+    for (0..8) |frame| {
+        rig.world.shadows_meet_casters = frame != 2;
+        rig.world.getComponentMut(sky, components.Environment).?.shadow_quality = if (frame == 3) .low else .high;
+        const light = rig.world.getComponentMut(sun, components.LightComponent).?;
+        light.shadow_softness = if (frame == 4) 0 else 1;
+        light.cast_shadows = frame != 6;
+        const before = maps.drawnPasses();
+        try renderer.renderWithSettings(&rig.world, rig.view.camera(), &rig.targets[0], 0, .{});
+        const picture = try headless.readback(allocator, rig.device.instance, rig.device.device, rig.device.queue, &rig.targets[0]);
+        defer allocator.free(picture);
+        const enabled = frame < 2 or frame == 5 or frame == 7;
+        try expectEqual(enabled, pipeline.sun_under);
+        try expectEqual(@as(u32, atlas.pages), pipeline.spot_shadow_layers);
+        var count: usize = 0;
+        for (&maps.atlas.?.slots) |*slot| if (slot.used and slot.spot and slot.now[0] != null) {
+            count += 1;
+        };
+        try expectEqual(@as(usize, atlas.most_lights), count);
+        if (frame == 1) try expectEqual(before, maps.drawnPasses());
+    }
+}
+
+test "gridshadow sunset leaves all the lamps in their kept maps" {
+    const rig = try Rig.create();
+    defer rig.destroy();
+    const sun = try lightAtlas(rig);
+    const renderer = &rig.renderers[0];
+    const maps = &renderer.shadow_maps;
+    // Warm the atlas, lower the sun out of the page, bring it back,
+    // then take it all the way through the horizon.
+    for ([_]f32{ 6, 2, 5, 0, -3 }, 0..) |degrees, frame| {
+        rig.placeOf(sun).* = Transform.ident.withRotation(math.vec3(1, 0, 0), -std.math.degreesToRadians(degrees));
+        const before = if (maps.drawer) |*drawer| drawer.drawn_views else 0;
+        try renderer.renderWithSettings(&rig.world, rig.view.camera(), &rig.targets[0], 0, .{});
+        allocator.free(try headless.readback(allocator, rig.device.instance, rig.device.device, rig.device.queue, &rig.targets[0]));
+        const drawn = maps.drawer.?.drawn_views - before;
+        // The main sun map and, only when high enough, the page.
+        if (frame != 0) try expectEqual(if (degrees >= 5) @as(u64, 2) else 1, drawn);
+        try expect(renderer.pipeline.sun_under);
+    }
+}
+
+test "gridshadow a crowd under bars beyond the first cascade casts the same shadows with culling" {
+    const meets = @import("sun_meets_render_tests.zig");
+    const crowd = @import("../crowd/crowd.zig");
+    var crowds = crowd.Crowds.init(allocator, std.testing.io);
+    defer crowds.deinit();
+    var view = world_renderer.EntityCamera.lookingAt(math.vec3(0, 3.2, 3), math.vec3(0, 0, -6.2));
+    view.fov_y = std.math.degreesToRadians(@as(f32, 34));
+    view.near = 0.05;
+    view.far = 300;
+    const stage = try meets.Stage.create(view, 640, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    for (0..7) |index| {
+        const aside = 0.8 * (@as(f32, @floatFromInt(index)) - 3);
+        _ = try stage.box(.{ 4.16 + aside, 10, 4.1 }, .{ 0.12, 0.12, 7 });
+        _ = try stage.box(.{ 4.16, 10, 4.1 + aside }, .{ 7, 0.12, 0.12 });
+    }
+    const swarm = try stage.world.createEntity();
+    try stage.world.setComponent(swarm, Transform, .{ .position = math.vec3(0, 0, -6.2) });
+    try stage.world.setComponent(swarm, components.Crowd, .{ .capacity = 24, .spawn_at_start = 24, .spawn_radius = 1.4, .region_size = 16, .radius = 0.15, .unit_height = 0.8 });
+    try crowds.sync(&stage.world);
+    for ([_]u32{ 3, 4 }) |maps| {
+        // Exercise the page both in a spare cascade slot and with every
+        // cascade in use. Include cards and a distant unit outside all tiles.
+        if (maps == 4) {
+            stage.renderer.keep_shadow_maps = false;
+            stage.world.getComponentMut(swarm, components.Crowd).?.impostor_distance = 9.6;
+            crowds.instanceOf(swarm).?.sim.units.x[0] = 32;
+        }
+        const sun = meets.Sun{ .height = 42, .way = 22, .maps = maps, .far = 40, .softness = 1 };
+        stage.renderer.crowd_cascade_slices = true;
+        allocator.free(try stage.draw(sun, true));
+        const sliced = try stage.draw(sun, true);
+        defer allocator.free(sliced);
+        const kept = try stage.renderer.crowd_draw.readCountsNow(stage.device.instance, swarm);
+        stage.renderer.crowd_cascade_slices = false;
+        allocator.free(try stage.draw(sun, true));
+        const whole = try stage.draw(sun, true);
+        defer allocator.free(whole);
+        try reference_picture.expectSame(sliced, whole);
+        // The last list of each kind holds the casters for the page.
+        const page = kept.shadow.len - 1;
+        if (maps == 3) {
+            try expect(kept.shadow[page] > kept.shadow[0]);
+        } else {
+            try expect(kept.shadow[page] > 0 and kept.card_shadow[page] > 0);
+            try expectEqual(23, kept.shadow[page] + kept.card_shadow[page]);
+        }
+    }
+}

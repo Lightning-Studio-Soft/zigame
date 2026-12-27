@@ -146,6 +146,11 @@ fn sample_sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f
     return sample_sun_shadow_tent(world_pos, normal, n_dot_l, SHADOW_TENT_PBR);
 }
 
+/// The tent's reach for a surface of this `style` (`shade_lights`).
+fn sun_tent_of(style: f32) -> i32 {
+    return select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, LIT_TOON && u32(style + 0.5) > 0u);
+}
+
 /// `sample_sun_shadow` with the tent's reach given (`SHADOW_TENT_*`).
 ///
 /// Two to four cascades (docs/RENDERING.md -> "Cascades"): the one the
@@ -156,36 +161,16 @@ fn sample_sun_shadow_tent(world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32,
     if (shadow_data.sun_enabled == 0u) {
         return 1.0;
     }
+    // A pixel that has found it out already (`sun_see`).
+    if (sun_seen >= 0.0 && !(LIT_TOON && sun_shades_itself) && !(SUN_ASKS_ELSEWHERE && any(world_pos != sun_normal_place))) {
+        return sun_seen;
+    }
     // One hard cascade — every scene that does not ask for more — is read
     // whatever the depth, with the bias it has always had (`sample_cascade`).
     let single = shadow_data.cascade_count <= 1u && shadow_data.sun_penumbra <= 0.0;
-    var index: u32 = 0u;
-    // How far into the next cascade: 0 is this one alone.
-    var fade: f32 = 0.0;
-    var layers: u32 = 1u;
+    var cascades = SunCascades(0u, 1u, 0.0);
     if (!single) {
-        let depth = dot(world_pos - scene.camera_pos, shadow_data.camera_forward.xyz);
-        let count = min(shadow_data.cascade_count, 4u);
-        index = count;
-        for (var i: u32 = 0u; i < count; i = i + 1u) {
-            if (depth <= shadow_data.cascade_splits[i]) {
-                index = i;
-                break;
-            }
-        }
-        if (index >= count) {
-            return 1.0;
-        }
-        var start: f32 = 0.0;
-        if (index > 0u) {
-            start = shadow_data.cascade_splits[index - 1u];
-        }
-        let end = shadow_data.cascade_splits[index];
-        let band = shadow_data.cascade_blend * (end - start);
-        if (band > 0.0 && depth > end - band) {
-            fade = smoothstep(0.0, 1.0, (depth - (end - band)) / band);
-            layers = select(1u, 2u, index + 1u < count);
-        }
+        cascades = sun_cascades(world_pos);
     }
     // A loop, not two calls: the filter is the biggest thing in this shader,
     // and every call is another copy of it ("What a lit pixel costs").
@@ -194,15 +179,49 @@ fn sample_sun_shadow_tent(world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32,
     // 2026-12-13).
     var here: f32 = 1.0;
     var next: f32 = 1.0;
-    for (var i: u32 = 0u; i < layers; i = i + 1u) {
-        let lit = sample_cascade(index + i, world_pos, normal, n_dot_l, tent, single);
+    for (var i: u32 = 0u; i < cascades.layers; i = i + 1u) {
+        let lit = sample_cascade(cascades.index + i, world_pos, normal, n_dot_l, tent, single);
         if (i == 0u) {
             here = lit;
         } else {
             next = lit;
         }
     }
-    return mix(here, next, fade);
+    return mix(here, next, cascades.fade);
+}
+
+/// Which cascades of the sun's map a point is read from (`sun_cascades`).
+struct SunCascades {
+    index: u32,
+    /// How many, from `index` on: 0 past them all, where everything is lit.
+    layers: u32,
+    /// How far into the next one: 0 is this one alone.
+    fade: f32,
+}
+
+fn sun_cascades(world_pos: vec3<f32>) -> SunCascades {
+    let depth = dot(world_pos - scene.camera_pos, shadow_data.camera_forward.xyz);
+    let count = min(shadow_data.cascade_count, 4u);
+    var index = count;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        if (depth <= shadow_data.cascade_splits[i]) {
+            index = i;
+            break;
+        }
+    }
+    if (index >= count) {
+        return SunCascades(0u, 0u, 0.0);
+    }
+    var start: f32 = 0.0;
+    if (index > 0u) {
+        start = shadow_data.cascade_splits[index - 1u];
+    }
+    let end = shadow_data.cascade_splits[index];
+    let band = shadow_data.cascade_blend * (end - start);
+    if (band > 0.0 && depth > end - band) {
+        return SunCascades(index, select(1u, 2u, index + 1u < count), smoothstep(0.0, 1.0, (depth - (end - band)) / band));
+    }
+    return SunCascades(index, 1u, 0.0);
 }
 
 // The cascaded path's bias, in shadow texels of the cascade being read: the
@@ -228,7 +247,7 @@ fn sample_cascade(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: 
         let own_normal = sun_normal_at(world_pos, normal);
         // Only a game's own shader may ask for a place and not know its normal.
         if (!SUN_ASKS_ELSEWHERE || any(own_normal != vec3<f32>(0.0))) {
-            return sun_meets_cascade(index, world_pos, own_normal, tent);
+            return sun_meets_again(index, world_pos, own_normal, tent);
         }
     }
     let params = shadow_data.cascade_params[index];
@@ -1719,6 +1738,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         surf.world_normal = -surf.world_normal;
     }
     sun_normal_see(surf.world_normal, surf.world_position);
+    sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
     let shaded = shade(surf);
     var color = shaded.color;
     // Unlit skipped tone mapping before this refactor and still does; `shade`
@@ -1762,6 +1782,7 @@ fn fs_main_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locatio
         surf.world_normal = -surf.world_normal;
     }
     sun_normal_see(surf.world_normal, surf.world_position);
+    sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
     let shaded = shade(surf);
     var color = shaded.color;
     if (shaded.fog > 0.0) {

@@ -428,9 +428,17 @@ upload and the draws), then `CrowdDraw.dispatch` once for every crowd (the cull,
    mid-distance mesh") or its card list past `impostor_distance`; each
    sun cascade's mesh or card casters (against the cascade's own light frustum, **and only
    when its shadow can land on a receiver that samples that cascade** — below); the
-   point/spot casters (against each light's reach). Each append counts itself into that list's
-   indirect-args slot with an atomic. Order is the atomics': an opaque, depth-tested draw is
-   the same picture in any order.
+   point/spot casters (against each light's reach) and the nearby page of a soft sun.
+   Each append counts itself into that list's indirect-args slot with an atomic. The atomics
+   decide the order. An opaque, depth-tested draw gives the same picture in any order.
+
+   **The nearby page** (docs/RENDERING.md → "A shadow under a roof") can reach past the
+   first cascade. Its four tiles share their axes, so the cull pass projects a unit's sphere
+   once, tests the four offsets together and lists the unit once if it meets any tile.
+   With up to three cascades the page borrows the fourth cascade's list space. With four
+   it takes a separate storage binding. The mesh list takes four bytes per possible
+   instance, followers included. Cards and mid-distance meshes each take another list when used.
+   Each list rounds up to a multiple of 64 instances. The main binding stays within 128 MiB.
 
    **A unit casts only into the cascades it can shadow** (`crowd_draw.cascadeSlabs`,
    `reaches_cascade` in `shaders/crowd_common.wgsl`). The cascades' light volumes overlap,
@@ -642,8 +650,8 @@ clips (Swarmfall's is the art pipeline's `lods.mid`, docs/ASSETS.md): baked with
 the model's scale, so nothing moves at the switch but triangles. A level whose clips are not
 the model's frame for frame is refused with one log line (`VatGpu.sameFrames`). The cull pass
 keeps a third set of lists — the camera's, each sun cascade's and the point/spot lights' —
-between the meshes and the cards, laid out only for a crowd that has one (eighteen sections
-instead of twelve, so such a crowd draws at most 1.86 million instances, `max_drawn_lod`).
+between the meshes and the cards, laid out only for a crowd that has one. Its main binding
+has eighteen sections, so such a crowd draws at most 1.86 million instances (`max_drawn_lod`).
 
 **Its shadow.** A mid-level unit casts its own mesh's shadow while it is within twice
 `lod_distance` (`lod_mesh_shadow_reach`), where a shadow is still a creature on screen; past

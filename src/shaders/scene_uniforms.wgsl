@@ -61,7 +61,7 @@ struct ShadowData {
     cascade_count: u32,
     // The blend band, as a fraction of each cascade.
     cascade_blend: f32,
-    // The sun's penumbra per metre past a caster (0 = the fixed filter).
+    // Half of the sun's penumbra per metre past a caster (0 = the fixed filter).
     sun_penumbra: f32,
     spot_indices: array<vec4<u32>, 2>,   // which light index owns spot map i
     spot_view_proj: array<mat4x4<f32>, 8>,
@@ -80,6 +80,9 @@ struct ShadowData {
     // goes round at its edges (docs/RENDERING.md -> "Kept shadow maps"). .z of the first: 1 in a
     // project whose shadows meet what throws them (`shadows_meet`), .w where the sun's does (`sun_shadow_meets`).
     cascade_offsets: array<vec4<f32>, 4>,
+    // Last layer of the spot array. Zero unless the sun has a clipped map.
+    under_view_proj: array<mat4x4<f32>, 4>,
+    under_fade: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;

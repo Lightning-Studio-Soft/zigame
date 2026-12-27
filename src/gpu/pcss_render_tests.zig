@@ -132,6 +132,77 @@ test "a sun with a size softens the far end of a shadow and keeps the foot sharp
     for ([_][2]usize{ .{ 0, 0 }, .{ 0, 1 }, .{ 1, 0 } }) |at| try std.testing.expect(ways[1][at[0]][at[1]] <= ways[0][at[0]][at[1]] + 0.5);
 }
 
+/// How wide the edge along the middle of `pixels` is, a picture `metres` wide that is light at one end and dark at the other: from a
+/// tenth of the light to nine tenths of it, in metres. `down`: it goes on from row to row.
+fn edgeMetres(pixels: []const u8, metres: f32, down: bool) f32 {
+    var light: [size]f32 = @splat(0);
+    for (0..size) |at| {
+        // Over an eighth of a picture, for a filter's reads leave grain in it.
+        for (size / 2 - size / 16..size / 2 + size / 16) |beside| {
+            const pixel = if (down) at * size + beside else beside * size + at;
+            const level = @as(f32, @floatFromInt(pixels[pixel * 4 + 1])) / 255.0;
+            light[at] += if (level <= 0.04045) level / 12.92 else std.math.pow(f32, (level + 0.055) / 1.055, 2.4);
+        }
+    }
+    const span = light[size - 1] - light[0];
+    var ends: [2]f32 = undefined;
+    for ([_]f32{ 0.1, 0.9 }, &ends) |part, *end| {
+        const level = light[0] + span * part;
+        const past = for (1..size) |at| {
+            if ((light[at] - level) * span >= 0) break at;
+        } else size - 1;
+        end.* = @as(f32, @floatFromInt(past)) - (light[past] - level) / (light[past] - light[past - 1]);
+    }
+    return (ends[1] - ends[0]) * metres / size;
+}
+
+test "a sun's shadow has an edge as wide as the sun makes it, and in a project from 1.0 twice as wide" {
+    // Behind a post 0.6 m thick, and behind the edge of a roof 4 m up: 4 m from its foot, with the sun 45 degrees high. So much of the
+    // half-shadow of an even disc lies between a tenth of its light and nine tenths.
+    const between = 0.687;
+    var least: [2]f32 = @splat(9);
+    var most: [2]f32 = @splat(0);
+    for ([_]bool{ false, true }) |roof| for ([_]f32{ 0.5, 2, 4, 10 }) |softness| for ([_]u32{ 1, 3 }) |maps| {
+        // A wider sun leaves no core behind the post, and three maps of the little that is seen here are so fine that its filter ends
+        // at its most (`PCSS_MAX_TEXELS`).
+        if (softness > 2 and (!roof or maps > 1)) continue;
+        const across = 2 * @tan(std.math.degreesToRadians(softness) / 2) * 4 * @sqrt(2.0) * @as(f32, if (roof) @sqrt(2.0) else 1);
+        const metres = @max(4 * across, 0.4);
+        var world = try poleWorld(.{ .kind = .directional, .intensity = 2, .shadow_softness = softness, .shadow_cascades = maps });
+        defer world.deinit();
+        // The picture of a wide sun's edge is wider than the floor.
+        const things = world.entitiesWith(components.MeshRenderer);
+        const thing = things[1];
+        try world.setComponent(things[0], Transform, Transform.ident.withScaleVec(math.vec3(4, 1, 4)));
+        // Its shadow's edge lies along the middle of the picture. A post's far face is where the light leaves it last.
+        if (roof) try world.setComponent(thing, Transform, .{ .position = math.vec3(-3, 2, 0), .scale = math.vec3(6, 4, 12) });
+        var camera = world_renderer.EntityCamera.lookingAt(math.vec3(4, 10, if (roof) 0 else -0.3), math.vec3(4, 0, if (roof) 0 else -0.3));
+        camera.up = math.vec3(0, 0, -1);
+        camera.mode = .orthographic;
+        camera.ortho_size = metres / 2;
+        const eye = try world.createNamedEntity("Camera");
+        try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try world.setComponent(eye, components.PostProcess, .{ .tonemap = .none });
+        var widths: [2]f32 = undefined;
+        for ([_]bool{ true, false }, &widths) |meets, *width| {
+            world.shadows_meet_casters = meets;
+            const device = try headless.sharedDevice();
+            var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+            defer renderer.deinit();
+            const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), size, size, 0, null);
+            defer allocator.free(pixels);
+            width.* = edgeMetres(pixels, metres, !roof) / (between * across);
+            least[@intFromBool(!meets)] = @min(least[@intFromBool(!meets)], width.*);
+            most[@intFromBool(!meets)] = @max(most[@intFromBool(!meets)], width.*);
+        }
+        errdefer std.debug.print("{s}, a sun {d} degrees wide, {d} maps: the edge is {d:.2} times as wide as the sun makes it, and {d:.2} times in 1.0\n", .{ if (roof) "roof" else "post", softness, maps, widths[0], widths[1] });
+        try std.testing.expect(widths[0] > 0.7 and widths[0] < 1.3);
+        // 1.0's ends there in one map as well.
+        if (softness < 10) try std.testing.expect(widths[1] > 1.4 and widths[1] < 2.4);
+    };
+    std.debug.print("a sun's shadow edge against its own width: {d:.2} to {d:.2}, in 1.0 {d:.2} to {d:.2}\n", .{ least[0], most[0], least[1], most[1] });
+}
+
 test "a spot with a radius softens the far end of its shadow too" {
     const camera = topCamera();
     var widths: [2][2]f32 = undefined;

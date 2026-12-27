@@ -488,6 +488,11 @@ fn grain_frame(normal: vec3<f32>, maps: Maps) -> mat2x3<f32> {
     return mat2x3<f32>(tangent, select(up, -up, dot(up, down) > 0.0));
 }
 
+/// The side of the surface that its shadow is looked up from: a leaf is lit from behind too.
+fn sun_side(normal: vec3<f32>) -> vec3<f32> {
+    return select(normal, -normal, LAYER_DIFFUSE_TRANSMISSION && dot(normal, sun_meets_away()) > 0.0);
+}
+
 @fragment
 fn fs_layers(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     var surf = in;
@@ -495,6 +500,7 @@ fn fs_layers(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
         surf.world_normal = -surf.world_normal;
     }
     sun_normal_see(surf.world_normal, surf.world_position);
+    sun_see(sun_side(surf.world_normal), surf.world_position, in.clip_position.xy, SHADOW_TENT_PBR, in.receive_shadows > 0.5);
     let shaded = shade_layers(surf);
     var color = shaded.color;
     if (shaded.fog > 0.0) {
@@ -510,6 +516,7 @@ fn fs_layers_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     sun_normal_see(surf.world_normal, surf.world_position);
+    sun_see(sun_side(surf.world_normal), surf.world_position, in.clip_position.xy, SHADOW_TENT_PBR, in.receive_shadows > 0.5);
     let shaded = shade_layers(surf);
     var color = shaded.color;
     if (shaded.fog > 0.0) {
