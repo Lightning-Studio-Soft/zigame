@@ -56,7 +56,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "shadow_cascades", .display_name = "Shadow Cascades", .field_type = .int, .min = 1.0, .max = 4.0, .tooltip = "Sun only: how many shadow maps split the view out to Shadow Distance (1-4). More = sharp near shadows over a long reach." },
     .{ .name = "shadow_distance", .display_name = "Shadow Distance", .field_type = .float, .min = 1.0, .max = 2000.0, .tooltip = "Sun only: metres from the camera the shadows reach." },
     .{ .name = "cascade_blend", .display_name = "Cascade Blend", .field_type = .float, .min = 0.0, .max = 0.5, .speed = 0.01, .tooltip = "Sun only: the fraction of each cascade over which it fades into the next, hiding the seam. 0 = hard switch." },
-    .{ .name = "shadow_softness", .display_name = "Shadow Softness", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.05, .tooltip = "Light size for soft shadows that sharpen where they touch their caster: degrees for a sun (0.5 is the real sun), metres of radius for a spot. 0 = fixed hard filter. Wider than 0.7 degrees: take 3 Shadow Cascades at Shadow Quality high, or the sun can shine through thin walls as in 1.0." },
+    .{ .name = "shadow_softness", .display_name = "Shadow Softness", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.05, .tooltip = "Light size for soft shadows that sharpen where they touch their caster: degrees for a sun (0.5 is the real sun), metres of radius for a spot. 0 = fixed hard filter. Wider than 3 degrees (1.4 at low): take 3 Shadow Cascades at Shadow Quality high, or the sun can shine through thin walls as in 1.0." },
 };
 
 pub const meta = component_meta.describe(LightComponent, .{

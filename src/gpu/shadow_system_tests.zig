@@ -323,7 +323,7 @@ test "GpuShadowData matches the WGSL uniform layout" {
     try std.testing.expectEqual(@as(usize, 832), @offsetOf(shadow.GpuShadowData, "cascade_view_proj"));
     try std.testing.expectEqual(@as(usize, 1088), @offsetOf(shadow.GpuShadowData, "cascade_params"));
     try std.testing.expectEqual(@as(usize, 1152), @offsetOf(shadow.GpuShadowData, "cascade_offsets"));
-    try std.testing.expectEqual(@as(usize, 1216), @sizeOf(shadow.GpuShadowData));
+    try std.testing.expectEqual(@as(usize, 1536), @sizeOf(shadow.GpuShadowData));
 }
 
 test "a spot's shadow projection holds its whole outer cone, just inside the edge" {
@@ -454,8 +454,9 @@ test "cascade settings a file could hold are made usable" {
 }
 
 test "a light's size becomes the penumbra the shader widens by" {
-    // The real sun, half a degree across: 8.7 mm of penumbra per metre.
-    try std.testing.expectApproxEqAbs(@as(f32, 0.0087266), (shadow.SunSettings{ .softness = 0.5 }).penumbraPerMetre(), 1e-6);
+    // The real sun, half a degree across: 8.7 mm of penumbra per metre, so 4.4 to either side. 1.0 took all of it for one.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0043633), (shadow.SunSettings{ .softness = 0.5 }).penumbraPerMetre(), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0087266), (shadow.SunSettings{ .softness = 0.5, .meets = false }).penumbraPerMetre(), 1e-6);
     try std.testing.expectEqual(@as(f32, 0), (shadow.SunSettings{}).penumbraPerMetre());
     const camera = testCamera(math.vec3(0, 3, 6), math.vec3(0, 0, 0));
     const lights = [_]GpuLight{
@@ -464,7 +465,7 @@ test "a light's size becomes the penumbra the shader widens by" {
     };
     const frame = shadow.buildShadowFrameWith(&lights, camera, .{ .softness = 2 }, 2048);
     const uploaded = shadow.toGpuShadowData(&frame);
-    try std.testing.expectApproxEqAbs(2.0 * @tan(std.math.degreesToRadians(@as(f32, 1.0))), uploaded.sun_penumbra, 1e-6);
+    try std.testing.expectApproxEqAbs(@tan(std.math.degreesToRadians(@as(f32, 1.0))), uploaded.sun_penumbra, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), uploaded.spot_params[0][0], 1e-6);
     // A hard sun and a hard spot upload zeros: the shader's old paths.
     const hard = shadow.toGpuShadowData(&shadow.buildShadowFrameWith(&lights[0..1].*, camera, .{}, 2048));
@@ -478,16 +479,18 @@ test "the sun's shadow meets what throws it, but a wide sun's in coarse maps kee
     const Case = struct { sun: shadow.SunSettings, size: u32 = 4096, lamps: f32 = 1, own: f32 };
     for ([_]Case{
         .{ .sun = .{}, .own = 1 },
-        .{ .sun = .{ .softness = 0.7 }, .own = 1 },
+        .{ .sun = .{ .softness = 3 }, .own = 1 },
         // As it comes out of a sum.
-        .{ .sun = .{ .softness = 0.70001 }, .own = 1 },
-        .{ .sun = .{ .softness = 0.71 }, .own = 0 },
+        .{ .sun = .{ .softness = 3.0001 }, .own = 1 },
+        .{ .sun = .{ .softness = 3.01 }, .own = 0 },
         .{ .sun = .{ .cascades = 0, .softness = 10 }, .own = 0 },
-        .{ .sun = .{ .cascades = 2, .softness = 0.71 }, .own = 0 },
+        .{ .sun = .{ .cascades = 2, .softness = 3.01 }, .own = 0 },
         .{ .sun = .{ .cascades = 3, .softness = 10 }, .own = 1 },
-        .{ .sun = .{ .cascades = 4, .softness = 0.71 }, .own = 1 },
-        .{ .sun = .{ .cascades = 3, .softness = 0.71 }, .size = 2048, .own = 0 },
-        .{ .sun = .{ .cascades = 1, .softness = 0.7 }, .size = 1024, .own = 1 },
+        .{ .sun = .{ .cascades = 4, .softness = 3.01 }, .own = 1 },
+        .{ .sun = .{ .cascades = 1, .softness = 3 }, .size = 2048, .own = 1 },
+        .{ .sun = .{ .cascades = 3, .softness = 3.01 }, .size = 2048, .own = 0 },
+        .{ .sun = .{ .cascades = 1, .softness = 1.4 }, .size = 1024, .own = 1 },
+        .{ .sun = .{ .cascades = 3, .softness = 1.41 }, .size = 1024, .own = 0 },
         .{ .sun = .{}, .size = 1024, .own = 1 },
         .{ .sun = .{ .softness = std.math.nan(f32) }, .own = 1 },
         .{ .sun = .{ .cascades = 3, .softness = 4, .meets = false }, .lamps = 0, .own = 0 },
@@ -607,6 +610,72 @@ test "the tent's taps weigh every texel as the comparisons they stand for" {
                 if (texel + 1 < read.len) read[texel + 1] += tap[1] * between;
             }
             for (wanted, read) |expected, found| try std.testing.expectApproxEqAbs(expected, found, 1e-5);
+        }
+    }
+}
+
+test "gridshadow keeps each receiver's clipping height while the eye climbs" {
+    const lights = [_]GpuLight{.{ .dir_y = -1, .dir_w = 0, .col_w = 2, .param_z = 1 }};
+    for (0..90) |i| {
+        const y = 1.6 + @as(f32, @floatFromInt(i)) * 3 / 89;
+        const eye = math.vec3(0, y, 5);
+        const camera = testCamera(eye, math.vec3(0, 0, 0));
+        const frame = shadow.buildShadowFrameWith(&lights, camera, .{ .softness = 1 }, 4096);
+        const bands = frame.underProjection(eye, 4096) orelse return error.NoUnder;
+        try expect(frame.underProjection(eye, 1024) == null);
+        const floor = bands.matrices[0];
+        try std.testing.expectEqual(@as(f32, 3.5 / 8.0), floor[3][2]);
+        try std.testing.expectEqual(@as(f32, -1.0 / 8.0), floor[1][2]);
+        try expect(bands.fade[0][2] == 1);
+        // Every translation is a whole number of texels.
+        for (bands.matrices) |matrix| inline for (0..2) |axis| {
+            const texels = matrix[3][axis] * 256;
+            try std.testing.expectEqual(@round(texels), texels);
+        };
+    }
+}
+
+test "gridshadow the subtexel position of a post follows its height when the sun turns" {
+    const eye = math.vec3(20.6, 3.2, -1.6);
+    const camera = testCamera(eye, math.vec3(20, 0, -6.2));
+    var reference: [2]f32 = undefined;
+    for ([_]f32{ 22.0, 22.04 }, 0..) |way, i| {
+        const angle = math.toRadians(way);
+        const lights = [_]GpuLight{.{ .dir_x = -@sin(angle) * 0.74314, .dir_y = -0.66913, .dir_z = -@cos(angle) * 0.74314, .dir_w = 0, .col_w = 2, .param_z = 1 }};
+        const frame = shadow.buildShadowFrameWith(&lights, camera, .{ .softness = 1 }, 4096);
+        const under = frame.underProjection(eye, 4096) orelse return error.NoUnder;
+        const matrix = under.matrices[0];
+        // The two directions differ by just enough to redraw a kept map. At
+        // a height of 25 cm that is about 0.01 texel of actual movement.
+        const post = zm.mul(math.vec4(19.8, 0.25, -4.65, 1), matrix);
+        inline for (0..2) |axis| {
+            const at = post[axis] * 256;
+            if (i == 0) {
+                reference[axis] = at;
+            } else {
+                const shift = at - reference[axis];
+                // A whole texel shift is fine. Only the fractional part moves the coverage.
+                try expect(@abs(shift - @round(shift)) < 0.025);
+            }
+        }
+    }
+}
+
+test "gridshadow keeps the floor on the view axis through a sixteen metre approach" {
+    const lights = [_]GpuLight{.{ .dir_x = -0.3, .dir_y = -0.669, .dir_z = -0.68, .dir_w = 0, .col_w = 2, .param_z = 1 }};
+    const floor = math.vec3(21, 0, -5.7);
+    // Zoom to keep a point 3.2 m below the eye in the middle of the
+    // picture as the view gets shallower. It should still be inside
+    // the page's fade at the far end of the approach.
+    for (0..12) |step| {
+        const distance = 5 + @as(f32, @floatFromInt(step));
+        const along = @sqrt(distance * distance - 3.2 * 3.2);
+        const eye = floor + math.vec3(0.228 * along, 3.2, 0.974 * along);
+        const frame = shadow.buildShadowFrameWith(&lights, testCamera(eye, floor), .{ .softness = 1 }, 4096);
+        const under = frame.underProjection(eye, 4096) orelse return error.NoUnder;
+        const clip = zm.mul(math.vec4(floor[0], floor[1], floor[2], 1), under.matrices[0]);
+        inline for (0..2) |axis| {
+            try expect(@abs(clip[axis] + under.fade[0][axis]) < 0.85);
         }
     }
 }

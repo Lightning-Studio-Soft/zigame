@@ -497,6 +497,7 @@ test {
     _ = @import("gpu/small_particles.zig");
     _ = @import("gpu/sprite_motion.zig");
     _ = @import("gpu/sprite_pipeline.zig");
+    _ = @import("gpu/sun_asks.zig");
     _ = @import("gpu/temporal_upscaler.zig");
     _ = @import("gpu/temporal_upscaler_tests.zig");
     _ = @import("gpu/velocity_pass.zig");

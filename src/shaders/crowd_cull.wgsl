@@ -19,6 +19,8 @@
 @group(0) @binding(3) var<storage, read_write> args: array<atomic<u32>>;
 // Where every listed instance stands, for the draw stages (`crowd_placed.wgsl`).
 @group(0) @binding(4) var<storage, read_write> placed_out: array<vec4<f32>>;
+// Only used if all four cascade lists are already occupied.
+@group(0) @binding(5) var<storage, read_write> extra: array<u32>;
 
 // Invocations per workgroup; `gpu/crowd_draw.zig` dispatches in rows of
 // `CULL_GROUPS_X` groups so a million instances stay under the 65,535 cap.
@@ -27,6 +29,20 @@ const CULL_GROUP_SIZE: u32 = 256u;
 fn push(section: u32, instance: u32) {
     let slot = atomicAdd(&args[section * ARGS_WORDS + 1u], 1u);
     lists[section * crowd.lists.x + slot] = instance;
+}
+
+// The page can see well past the first cascade, and down into a caster
+// hidden from the sun. Test its own clip volumes, independently of the
+// camera and cascades. Each lane is one tile. The depth range is half as
+// wide as x and y, with its midpoint already subtracted from the offsets.
+fn reaches_page(center: vec3<f32>, radius: f32) -> bool {
+    let x = crowd.under_axes[0];
+    let y = crowd.under_axes[1];
+    let z = crowd.under_axes[2];
+    let dx = abs(crowd.under_offsets[0] + dot(x.xyz, center)) - (1.0 + x.w * radius);
+    let dy = abs(crowd.under_offsets[1] + dot(y.xyz, center)) - (1.0 + y.w * radius);
+    let dz = abs(crowd.under_offsets[2] + dot(z.xyz, center)) - (0.5 + z.w * radius);
+    return any(max(dx, max(dy, dz)) <= vec4<f32>(0.0));
 }
 
 // Metres from the ground point `at` to the edge of attackable `index`, 0
@@ -123,6 +139,24 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     for (var cascade: u32 = 0u; cascade < crowd.lists.y; cascade = cascade + 1u) {
         if (crowd.lists.w == 0u || (sphere_in_planes(cascade * 6u, center, radius, true) && reaches_cascade(cascade, center, caster_radius))) {
             push(cascade_section + cascade, instance);
+            listed = true;
+        }
+    }
+    if (crowd.under_axes[0].w > 0.0) {
+        // The page's depth grows straight down. vs_card_shadow sees the
+        // horizontal box and pushes it down by 0.05 to 1.05 card radii.
+        // About the midpoint its corners reach at most sqrt(1 + 0.5²).
+        let card_y = crowd.atlas.w - 0.55 * crowd.atlas.z;
+        let page_center = select(center, placed.position + vec3<f32>(0.0, card_y, 0.0), quad_shadow);
+        let page_radius = select(radius, crowd.atlas.z * 1.12, quad_shadow);
+        if (crowd.lists.w == 0u || crowd.slices.w == 0.0 || reaches_page(page_center, page_radius)) {
+            let kind = select(select(0u, 2u, mid), 1u, quad_shadow);
+            let slot = atomicAdd(&args[(SECTION_UNDER + kind) * ARGS_WORDS + 1u], 1u);
+            if (crowd.lists.y < 4u) {
+                lists[(cascade_section + 3u) * crowd.lists.x + slot] = instance;
+            } else {
+                extra[kind * crowd.lists.x + slot] = instance;
+            }
             listed = true;
         }
     }

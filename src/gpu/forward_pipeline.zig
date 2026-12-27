@@ -69,6 +69,7 @@ const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const adapter_class = @import("adapter_class.zig");
 const lit_ahead = @import("lit_ahead.zig");
+const sun_asks = @import("sun_asks.zig");
 const sun_blocks_mod = @import("sun_blocks.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
@@ -236,10 +237,11 @@ pub fn encodeSeen(pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand) vo
     } else wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
 }
 
-/// The shadow passes a GPU-driven draw has a list for: one per sun cascade,
-/// then one shared by every point-light face and spot (docs/SCALE.md →
-/// "Drawing").
-pub const indirect_shadow_lists: u32 = MAX_SUN_CASCADES + 1;
+/// One caster list per cascade, one shared by lamps and one shared by the
+/// four tiles of the sun's extra page (docs/SCALE.md → "Drawing").
+pub const lamp_list: u32 = MAX_SUN_CASCADES;
+pub const under_list: u32 = lamp_list + 1;
+pub const indirect_shadow_lists: u32 = under_list + 1;
 
 /// What a pass needs to draw a GPU-driven draw (`DrawCommand.indirect`).
 pub const IndirectDraw = struct {
@@ -412,9 +414,9 @@ pub const initial_style_capacity: u32 = 64;
 /// `constants.JOINT_DRAW_STRIDE_BYTES` uses), so no device-limit query.
 pub const shadow_pass_slot_stride: u32 = 256;
 
-/// The most shadow passes one frame can record: every sun cascade, all six
+/// The most shadow matrices in one frame: every sun cascade, four height bands, all six
 /// faces of every budgeted point light and every budgeted spot.
-pub const max_shadow_passes: u32 = MAX_SUN_CASCADES + MAX_SHADOW_CASTING_LIGHTS * 6 + MAX_SPOT_SHADOWS;
+pub const max_shadow_passes: u32 = MAX_SUN_CASCADES + 4 + MAX_SHADOW_CASTING_LIGHTS * 6 + MAX_SPOT_SHADOWS;
 
 /// This frame's shadow-pass view-projections, one per 256-byte slot, in the
 /// order the passes are recorded — written with ONE `wgpuQueueWriteBuffer`
@@ -768,6 +770,8 @@ pub const ForwardPipeline = struct {
     shadow_work: ?shadow_cull.Work = null,
     /// How many layers `spot_shadow_texture` has; 0 while it is no real array.
     spot_shadow_layers: u32 = 0,
+    /// An extra layer after all the spot or atlas pages. Never takes a lamp's slot.
+    sun_under: bool = false,
 
     // Shadow sampler (comparison)
     shadow_sampler: wgpu.WGPUSampler,
@@ -1427,6 +1431,20 @@ pub const ForwardPipeline = struct {
     /// now, with nothing in it.
     pub fn ensureSpotShadowPages(self: *ForwardPipeline, layers: u32) bool {
         if (self.spot_shadow_layers >= layers) return false;
+        self.resizeSpotPages(layers);
+        return true;
+    }
+
+    /// Reserve one more page for a soft sun and release it when disabled.
+    /// A change invalidates every map in this array.
+    pub fn setSunUnder(self: *ForwardPipeline, enabled: bool) bool {
+        if (enabled == self.sun_under) return false;
+        self.sun_under = enabled;
+        self.resizeSpotPages(self.spot_shadow_layers);
+        return true;
+    }
+
+    fn resizeSpotPages(self: *ForwardPipeline, layers: u32) void {
         wgpu.wgpuBindGroupRelease(self.scene_bind_group);
         wgpu.wgpuTextureViewRelease(self.spot_shadow_view);
         // Released, never destroyed: this runs inside the frame's render,
@@ -1434,11 +1452,12 @@ pub const ForwardPipeline = struct {
         // placeholder, and the draws inside a probe still name it. The last
         // of those groups frees it (`environment_land_tests.zig`).
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
-        self.spot_shadow_texture = createDepthTextureArray(self.device, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, layers, "spot_shadow_depth");
-        self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, layers, "spot_shadow_view");
+        const pages = layers + @as(u32, @intFromBool(self.sun_under));
+        const side: u32 = if (pages == 0) 1 else SPOT_SHADOW_SIZE;
+        self.spot_shadow_texture = createDepthTextureArray(self.device, side, side, @max(pages, 1), "spot_shadow_depth");
+        self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, @max(pages, 1), "spot_shadow_view");
         self.spot_shadow_layers = layers;
         self.rebuildSceneBindGroup();
-        return true;
     }
 
     /// Point the HDR path's clear at `tonemap`/`exposure`: the background of
@@ -1722,6 +1741,7 @@ pub const ForwardPipeline = struct {
             var slots: ShadowPassSlots = .{};
             const cascades: u32 = if (frame.has_directional) @min(frame.cascade_count, self.sun_shadow_layers) else 0;
             for (frame.cascades[0..cascades]) |cascade| slots.add(cascade.view_proj);
+            if (frame.under) |*under| for (under.matrices) |matrix| slots.add(matrix);
             for (0..frame.local_shadow_count) |light_idx| {
                 const local = &frame.local_shadows[light_idx];
                 for (0..local.face_count) |face_idx| slots.add(local.face_view_projs[face_idx]);
@@ -1743,6 +1763,13 @@ pub const ForwardPipeline = struct {
                 slot += 1;
             }
 
+            if (frame.under != null) {
+                const view = createArrayLayerView(self.spot_shadow_texture, self.spot_shadow_layers, "sun_under");
+                defer wgpu.wgpuTextureViewRelease(view);
+                self.shadowPage(encoder, slot, view, "sun_under", draws, under_list, 4);
+                slot += 4;
+            }
+
             // Point light cubemap passes, one per face of each budgeted light.
             for (0..frame.local_shadow_count) |light_idx| {
                 const local = &frame.local_shadows[light_idx];
@@ -1751,7 +1778,7 @@ pub const ForwardPipeline = struct {
                     const layer: u32 = @intCast(light_idx * 6 + face_idx);
                     const face_view = createArrayLayerView(self.point_shadow_texture, layer, "point_face");
                     defer wgpu.wgpuTextureViewRelease(face_view);
-                    self.renderShadowPass(encoder, slot, face_view, "point_shadow", draws, MAX_SUN_CASCADES);
+                    self.renderShadowPass(encoder, slot, face_view, "point_shadow", draws, lamp_list);
                     slot += 1;
                 }
             }
@@ -1761,7 +1788,7 @@ pub const ForwardPipeline = struct {
                 const layer_view = createArrayLayerView(self.spot_shadow_texture, @intCast(spot_index), "spot_layer");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
                 passes.ofLight(frame.spot_shadows[spot_index].light_index);
-                self.renderShadowPass(encoder, slot, layer_view, "spot_shadow", draws, MAX_SUN_CASCADES);
+                self.renderShadowPass(encoder, slot, layer_view, "spot_shadow", draws, lamp_list);
                 slot += 1;
             }
             passes.ofNobody();
@@ -2187,7 +2214,7 @@ pub const ForwardPipeline = struct {
     /// written at uniform `slot` (`ShadowPassSlots`). Only draws that opted into
     /// casting (`DrawCommand.cast_shadows`) and let no light through contribute. `indirect_list` is
     /// which of a GPU-driven draw's shadow lists this pass draws: the sun
-    /// cascade's index, or `MAX_SUN_CASCADES` for a point face or a spot.
+    /// cascade's index, `lamp_list` for a point face or spot, or `under_list` for the page.
     fn renderShadowPass(
         self: *ForwardPipeline,
         encoder: wgpu.WGPUCommandEncoder,
@@ -2197,8 +2224,10 @@ pub const ForwardPipeline = struct {
         draws: []const DrawCommand,
         indirect_list: u32,
     ) void {
-        var dynamic_offset: u32 = slot * shadow_pass_slot_stride;
+        self.shadowPage(encoder, slot, view, label, draws, indirect_list, 1);
+    }
 
+    fn shadowPage(self: *ForwardPipeline, encoder: wgpu.WGPUCommandEncoder, slot: u32, view: wgpu.WGPUTextureView, label: []const u8, draws: []const DrawCommand, indirect_list: u32, comptime parts: u32) void {
         const attachment = wgpu.WGPURenderPassDepthStencilAttachment{
             .view = view,
             .depthLoadOp = wgpu.WGPULoadOp_Clear,
@@ -2221,11 +2250,19 @@ pub const ForwardPipeline = struct {
         };
         const pass = passes.beginRender(encoder, &desc);
         wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.shadow_pipeline);
-        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.shadow_bind_group, 1, &dynamic_offset);
         var current = self.shadow_pipeline;
-
-        for (draws) |*draw| if (!draw.lets_light) self.encodeShadowDraw(pass, draw, indirect_list, &current);
-
+        for (0..parts) |tile| {
+            if (parts > 1) {
+                const side = SPOT_SHADOW_SIZE / 2;
+                const x: u32 = @intCast((tile % 2) * side);
+                const y: u32 = @intCast((tile / 2) * side);
+                wgpu.wgpuRenderPassEncoderSetViewport(pass, @floatFromInt(x), @floatFromInt(y), @floatFromInt(side), @floatFromInt(side), 0, 1);
+                wgpu.wgpuRenderPassEncoderSetScissorRect(pass, x, y, side, side);
+            }
+            const dynamic_offset: u32 = (slot + @as(u32, @intCast(tile))) * shadow_pass_slot_stride;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.shadow_bind_group, 1, &dynamic_offset);
+            for (draws) |*draw| if (!draw.lets_light) self.encodeShadowDraw(pass, draw, indirect_list, &current);
+        }
         passes.endRender(pass);
     }
 
@@ -2374,10 +2411,17 @@ pub const ForwardPipeline = struct {
     }
 };
 
+/// The lit shader `text`, which ends with `sun_asks.own`, with another end.
+pub fn asking(comptime text: []const u8, comptime end: []const u8) []const u8 {
+    return text[0 .. text.len - sun_asks.own.len] ++ end;
+}
+
 /// The main mesh shader: every unskinned `LitPipelines` variant.
-pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
+/// The same for what draws no surface of its own, a decal and the contact shadows.
+pub const alone_shader_src = asking(main_shader_src, sun_asks.alone);
 /// The skinned twin: the same `pbr.wgsl` behind the skinning vertex stage.
-pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
+pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
 /// The sky pass.
 pub const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
@@ -2724,8 +2768,8 @@ fn createCustomPipeline(
         .depthBiasClamp = 0,
     };
     const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
-    // `custom_material.wgsl` hands `shade` style 0: never toon. And the file may ask how lit another place is (`sun_meets.wgsl`).
-    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned) ++ sunConstants(soft_sun) ++ .{constantEntry("SUN_ASKS_ELSEWHERE", true)};
+    // `custom_material.wgsl` hands `shade` style 0: never toon.
+    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned) ++ sunConstants(soft_sun);
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },
@@ -3139,7 +3183,7 @@ pub fn litConstants(toon: bool, holes: bool) [2]wgpu.WGPUConstantEntry {
 }
 
 /// Every switch of `pbr.wgsl` that `v` decides.
-fn variantConstants(v: LitVariant) [8]wgpu.WGPUConstantEntry {
+fn variantConstants(v: LitVariant) [9]wgpu.WGPUConstantEntry {
     return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned) ++ sunConstants(v.soft_sun);
 }
 
@@ -3151,10 +3195,11 @@ pub fn weatherConstants(weather: Weathering, lies: bool) [3]wgpu.WGPUConstantEnt
     return .{ constantEntry("LIT_WEATHER", weather != .none), constantEntry("LIT_WEATHER_PLAIN", weather == .plain), constantEntry("LIT_WEATHER_LIES", lies) };
 }
 
-/// The switch of a sun with a size (docs/RENDERING.md → "Soft shadows"), for any
-/// pipeline whose module holds `pbr.wgsl`.
-pub fn sunConstants(soft_sun: bool) [1]wgpu.WGPUConstantEntry {
-    return .{constantEntry("LIT_SOFT_SUN", soft_sun)};
+/// The switches of a sun with a size (docs/RENDERING.md → "Soft shadows"), for any
+/// pipeline whose module holds `pbr.wgsl`: whether there is one, and whether the
+/// pixels of a quad share its rays, which one driver cannot do.
+pub fn sunConstants(soft_sun: bool) [2]wgpu.WGPUConstantEntry {
+    return .{ constantEntry("LIT_SOFT_SUN", soft_sun), constantEntry("SUN_SHARES_RAYS", !adapter_class.current().readsForDrawnPixelsOnly()) };
 }
 
 /// The two switches about a material's maps, for any pipeline whose module

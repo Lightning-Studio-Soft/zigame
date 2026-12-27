@@ -115,23 +115,27 @@ pub const SunSettings = struct {
         };
     }
 
-    /// The widest sun, in degrees, whose shadow meets what throws it in every map. In one of coarse texels a wider filter
-    /// can't begin right before a wall: from about 1 degree on thin pipes throw grain on it.
-    pub const widest_in_every_map = 0.7;
+    /// The widest sun, in degrees, whose shadow meets what throws it in every map, and the widest that does in all but the smallest
+    /// (`low`'s). A wider one's filter reaches round walls that a coarse map draws too thin.
+    pub const widest_in_every_map = 1.4;
+    pub const widest_in_most_maps = 3.0;
 
     /// Whether the sun's shadow too meets what throws it, in maps of `map_size` texels a side, or keeps 1.0's bias.
     pub fn sunMeets(self: SunSettings, map_size: u32) bool {
         const settings = self.sanitized();
         // A hair more, so that a sun of just that width is on this side however its number was come by.
         const fine = settings.cascades >= 3 and map_size >= constants.CSM_CASCADE_SIZE;
-        return settings.meets and (fine or settings.softness <= widest_in_every_map + 0.001);
+        const widest: f32 = if (2 * map_size >= constants.CSM_CASCADE_SIZE) widest_in_most_maps else widest_in_every_map;
+        return settings.meets and (fine or settings.softness <= widest + 0.001);
     }
 
-    /// How wide a penumbra one metre of light travel past a caster throws:
-    /// `2 tan(diameter / 2)`, 0 without softness.
+    /// How wide the filter gets with every metre the light travels past a caster, from its middle to its rim: half of the
+    /// penumbra, `tan(diameter / 2)`, or 0 without softness. 1.0 took the whole penumbra for that half, so an edge was twice
+    /// as wide as the sun makes it, and a project from then keeps it.
     pub fn penumbraPerMetre(self: SunSettings) f32 {
         if (self.softness <= 0) return 0;
-        return 2.0 * @tan(std.math.degreesToRadians(self.softness) * 0.5);
+        const half = @tan(std.math.degreesToRadians(self.softness) * 0.5);
+        return if (self.meets) half else 2.0 * half;
     }
 };
 
@@ -381,12 +385,75 @@ pub const ShadowFrameData = struct {
     cascade_blend: f32 = 0,
     /// The camera's forward axis: view depth is `dot(p - camera, forward)`.
     camera_forward: Vec = math.vec3(0, 0, -1),
-    /// The sun's penumbra per metre (`SunSettings.penumbraPerMetre`); 0 = hard.
+    /// Half of the sun's penumbra per metre (`SunSettings.penumbraPerMetre`); 0 = hard.
     sun_penumbra: f32 = 0,
     /// `SunSettings.meets`, for the lamps too.
     meets: bool = false,
     /// And the sun's own (`SunSettings.sunMeets`).
     sun_meets: bool = false,
+    /// The additional depth below the high casters, when the shadow pass draws it.
+    under: ?Under = null,
+
+    pub const Under = struct {
+        // Height bands stay in their own quadrant as the camera moves. The
+        // actual shadow projection snaps to texels, the fade follows the eye.
+        matrices: [4]Mat,
+        fade: [4][4]f32,
+    };
+
+    /// Reserve the layer for as long as these shadow settings need it. At
+    /// sunset the projection can go away without evicting the lamps beside it.
+    pub fn needsUnder(self: *const ShadowFrameData, side: u32) bool {
+        return self.has_directional and self.sun_meets and self.sun_penumbra > 0 and side > constants.SPOT_SHADOW_SIZE;
+    }
+
+    /// Four overlapping height bands share one page. A receiver chooses a band
+    /// in world space, independent of the eye. Clipping discards overhead
+    /// casters in each band. The same projection works for every cascade.
+    pub fn underProjection(self: *const ShadowFrameData, eye: Vec, side: u32) ?Under {
+        const tilt = self.camera_forward[1];
+        const middle = eye[1] + 8 * tilt;
+        if (!self.needsUnder(side) or self.sun.direction[1] >= -0.05 or !std.math.isFinite(middle)) return null;
+        var result: Under = undefined;
+        const base = @floor(middle / 5);
+        for (0..4) |tile| {
+            // Choose the copy of this band nearest the middle of the view.
+            const band = base - 1 + @mod(@as(f32, @floatFromInt(tile)) - (base - 1), 4);
+            const height = band * 5;
+            // Follow the intersection with the view axis. Draw the centre
+            // a third of the way back toward six metres at shallow angles.
+            // Ease that preference on steep views and keep the result
+            // finite even when the view is parallel to the floor.
+            const preference = std.math.clamp(0.5 * tilt * tilt, 0.025, 0.08);
+            const ahead = std.math.clamp(((height - eye[1]) * tilt + 6 * preference) / (tilt * tilt + preference), 4, 16);
+            const focus = eye + self.camera_forward * math.splat3(ahead);
+            // Project onto the horizontal plane through the centre of this band.
+            // A small turn of the sun then moves a post's footprint only by
+            // its height times the change in slope, anywhere in the world.
+            const ray = self.sun.direction;
+            var matrix = zm.identity();
+            var fade: [4]f32 = .{ 0, 0, std.math.clamp((10 - @abs(middle - height)) / 2.5, 0, 1), 0 };
+            inline for (.{ 0, 2 }, 0..) |component, axis| {
+                const scale: f32 = if (axis == 0) 0.25 else -0.25;
+                const slope = ray[component] / ray[1];
+                matrix[0][axis] = 0;
+                matrix[2][axis] = 0;
+                matrix[component][axis] = scale;
+                matrix[1][axis] = -scale * slope;
+                const center = (focus[component] - (focus[1] - height) * slope) * scale;
+                const snapped = @round(center * 16) / 16;
+                matrix[3][axis] = height * slope * scale - snapped;
+                fade[axis] = snapped - center;
+            }
+            matrix[0][2] = 0;
+            matrix[1][2] = -1.0 / 8.0;
+            matrix[2][2] = 0;
+            matrix[3][2] = (height + 3.5) / 8.0;
+            result.matrices[tile] = matrix;
+            result.fade[tile] = fade;
+        }
+        return result;
+    }
 };
 
 /// Cubemap face view directions and up vectors.
@@ -661,7 +728,7 @@ pub const GpuShadowData = extern struct {
     cascade_count: u32,
     /// The blend band as a fraction of each cascade.
     cascade_blend: f32,
-    /// The sun's penumbra per metre of light travel past a caster; 0 = the
+    /// Half of the sun's penumbra per metre of light travel past a caster; 0 = the
     /// fixed filter (docs/RENDERING.md → "Soft shadows").
     sun_penumbra: f32,
     /// Which light in the lights[] array owns spot map i.
@@ -682,6 +749,9 @@ pub const GpuShadowData = extern struct {
     cascade_params: [MAX_SUN_CASCADES][4]f32,
     /// Per cascade: .xy where in its layer its first corner is (it goes round).
     cascade_offsets: [MAX_SUN_CASCADES][4]f32,
+    /// The clipped map, or zero when absent.
+    under_view_proj: [4][4][4]f32,
+    under_fade: [4][4]f32,
 
     comptime {
         // WGSL uniform structs are rounded up to 16 bytes; the Zig side must agree.
@@ -725,6 +795,10 @@ pub fn toGpuShadowData(frame: *const ShadowFrameData) GpuShadowData {
         data.cascade_offsets[index] = .{ frame.cascade_offsets[index][0], frame.cascade_offsets[index][1], @floatFromInt(@intFromBool(frame.meets)), @floatFromInt(@intFromBool(frame.sun_meets)) };
     }
 
+    if (frame.under) |*under| {
+        data.under_view_proj = @bitCast(under.matrices);
+        data.under_fade = under.fade;
+    }
     data.spot_count = frame.spot_shadow_count;
     for (frame.spot_shadows[0..frame.spot_shadow_count], 0..) |spot, slot| {
         data.spot_indices[slot] = spot.light_index;

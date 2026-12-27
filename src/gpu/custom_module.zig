@@ -15,6 +15,7 @@
 //! `surface/shader_names.zig`.
 const std = @import("std");
 const shader_check = @import("../project/shader_check.zig");
+const sun_asks = @import("sun_asks.zig");
 const wgsl = @import("wgsl.zig");
 
 const Allocator = std.mem.Allocator;
@@ -23,8 +24,10 @@ const Allocator = std.mem.Allocator;
 pub const custom_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/custom_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
 /// The same for a skinned one.
 pub const custom_skin_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
-/// What comes after the file.
-pub const custom_suffix = @embedFile("../shaders/custom_material.wgsl");
+/// What comes after the file, where that asks for no other place than it draws.
+pub const custom_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.sides;
+/// And where it may (`sun_asks.mayAskElsewhere`).
+pub const custom_asking_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.elsewhere;
 
 /// The engine's part of a module, on both sides of the file.
 pub const Engine = struct {
@@ -38,7 +41,9 @@ pub const Engine = struct {
 
 /// The text the compiler gets for a project's `file`. Caller frees.
 pub fn compose(allocator: Allocator, file: []const u8, skinned: bool) error{OutOfMemory}![]u8 {
-    return composeWith(allocator, .of(skinned), file);
+    var engine: Engine = .of(skinned);
+    if (sun_asks.mayAskElsewhere(file)) engine.after = custom_asking_suffix;
+    return composeWith(allocator, engine, file);
 }
 
 pub fn composeWith(allocator: Allocator, engine: Engine, file: []const u8) error{OutOfMemory}![]u8 {

@@ -209,8 +209,8 @@ pub const table = [_]Change{
         .name = "shadows_meet_casters",
         .title = "Shadows meet what throws them",
         .since = "1.1.0",
-        .now = "a shadow begins at the foot of what throws it, the sun's sharper there than it was, and neither the sun nor a lamp shines through thin walls and doors; for a sun wider than 0.7 degrees take 3 shadow_cascades at shadow_quality high, or the sun can shine through thin walls as in 1.0",
-        .before = "a shadow of the sun begins a little behind what throws it, up to 27 cm on a floor, and the sun shines through walls and doors thinner than about 35 cm, as a point lamp a few metres away does",
+        .now = "a shadow begins at the foot of what throws it, the sun's sharper there than it was, the edge under a soft sun is as wide as that sun makes it, and neither the sun nor a lamp shines through thin walls and doors; for a sun wider than 3 degrees (1.4 at low) take 3 shadow_cascades at shadow_quality high, or the sun can shine through thin walls as in 1.0",
+        .before = "a shadow of the sun begins a little behind what throws it, up to 27 cm on a floor, and the sun shines through walls and doors thinner than about 35 cm, as a point lamp a few metres away does; the edge under a soft sun is up to twice as wide as that sun makes it",
     },
     .{
         .name = "glass_lets_light_in",

@@ -2,6 +2,9 @@
 //! (docs/RENDERING.md → "Soft shadows"): the same picture, byte for byte, and
 //! most of its pixels never read the map. `Stage` draws each frame with two
 //! renderers; the second reads the map for every pixel.
+//!
+//! Its pixels share their rays by fours, but on the one renderer that cannot (`Adapter.readsForDrawnPixelsOnly`: Linux in software):
+//! a graphics card, and Windows in software, draw the shared form here.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
@@ -9,13 +12,15 @@ const presets = @import("../environment/presets.zig");
 const reference_picture = @import("reference_picture.zig");
 const shadow_changes = @import("shadow_changes_render_tests.zig");
 const compute = @import("compute.zig");
+const adapter_class = @import("adapter_class.zig");
 const constants = @import("constants.zig");
 const headless = @import("headless.zig");
 const shadow_keep = @import("shadow_keep.zig");
 const sun_blocks = @import("sun_blocks.zig");
 const submit = @import("submit.zig");
 const forward = @import("forward_pipeline.zig");
-const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
+const world_renderer = @import("world_renderer.zig");
+const WorldRenderer = world_renderer.WorldRenderer;
 
 const allocator = std.testing.allocator;
 const Stage = shadow_changes.Stage;
@@ -335,6 +340,88 @@ test "a sun that turns does without the blocks where they cost more than they sa
     for (0..40) |_| try frame(stage, "it stands again");
     try std.testing.expectEqualSlices(bool, &.{ true, true, true }, blocks.used[0..3]);
     try std.testing.expectEqual(turned + all, blocks.made_blocks);
+}
+
+test "a pixel past the edge of its triangle reads a texture for the pixels beside it, but on the one renderer known for that" {
+    // The four pixels of a quad share the rays of a soft sun (`sun_see`), also where some lie past the edge of the triangle and are there for the
+    // others alone. No adapter says whether it runs such pixels to their end, so this asks: they alone read a white texture, and
+    // tell the drawn ones. Where that comes out black, `sunConstants` has every pixel follow all the rays, and the tests here draw that.
+    const source =
+        \\struct Corner { @builtin(position) at: vec4<f32>, @location(0) inside: f32 };
+        \\@group(0) @binding(0) var white: texture_2d<f32>;
+        \\@vertex fn vs(@builtin(vertex_index) corner: u32) -> Corner {
+        \\    var places = array<vec2<f32>, 3>(vec2<f32>(-0.9, -0.8), vec2<f32>(0.9, -0.5), vec2<f32>(-0.4, 0.9));
+        \\    return Corner(vec4<f32>(places[corner], 0.0, 1.0), select(0.0, 1.0, corner == 0u));
+        \\}
+        \\@fragment fn fs(in: Corner) -> @location(0) vec4<f32> {
+        \\    var own: f32 = 1.0;
+        \\    if (in.inside < 0.0) {
+        \\        own = textureLoad(white, vec2<i32>(in.at.xy), 0).x;
+        \\    }
+        \\    let to = 1.0 - 2.0 * vec2<f32>(vec2<i32>(in.at.xy) & vec2<i32>(1));
+        \\    let told = min(own + to.x * dpdxFine(own), own + to.y * dpdyFine(own));
+        \\    return vec4<f32>(told, told, told, 1.0);
+        \\}
+    ;
+    const side = 64;
+    const device = try headless.sharedDevice();
+    var white = try world_renderer.ColorTarget.create(device.device, side, side);
+    defer white.deinit();
+    var target = try world_renderer.ColorTarget.create(device.device, side, side);
+    defer target.deinit();
+
+    const module = forward.createShaderModule(device.device, "past the edge", source);
+    defer wgpu.wgpuShaderModuleRelease(module);
+    const color = wgpu.WGPUColorTargetState{ .format = world_renderer.target_format, .writeMask = wgpu.WGPUColorWriteMask_All };
+    var fragment = std.mem.zeroes(wgpu.WGPUFragmentState);
+    fragment.module = module;
+    fragment.entryPoint = .{ .data = "fs", .length = 2 };
+    fragment.targetCount = 1;
+    fragment.targets = &color;
+    var wanted = std.mem.zeroes(wgpu.WGPURenderPipelineDescriptor);
+    wanted.vertex.module = module;
+    wanted.vertex.entryPoint = .{ .data = "vs", .length = 2 };
+    wanted.primitive.topology = wgpu.WGPUPrimitiveTopology_TriangleList;
+    wanted.primitive.frontFace = wgpu.WGPUFrontFace_CCW;
+    wanted.primitive.cullMode = wgpu.WGPUCullMode_None;
+    wanted.multisample = .{ .nextInChain = null, .count = 1, .mask = 0xFFFFFFFF, .alphaToCoverageEnabled = 0 };
+    wanted.fragment = &fragment;
+    const pipeline = wgpu.wgpuDeviceCreateRenderPipeline(device.device, &wanted);
+    defer wgpu.wgpuRenderPipelineRelease(pipeline);
+    const layout = wgpu.wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
+    defer wgpu.wgpuBindGroupLayoutRelease(layout);
+    var entry = std.mem.zeroes(wgpu.WGPUBindGroupEntry);
+    entry.textureView = white.view;
+    const group = wgpu.wgpuDeviceCreateBindGroup(device.device, &.{ .nextInChain = null, .label = .{ .data = "white", .length = 5 }, .layout = layout, .entryCount = 1, .entries = &entry });
+    defer wgpu.wgpuBindGroupRelease(group);
+
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, null);
+    for ([_]wgpu.WGPUTextureView{ white.view, target.view }) |view| {
+        var attachment = std.mem.zeroes(wgpu.WGPURenderPassColorAttachment);
+        attachment.view = view;
+        attachment.depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED;
+        attachment.loadOp = wgpu.WGPULoadOp_Clear;
+        attachment.storeOp = wgpu.WGPUStoreOp_Store;
+        attachment.clearValue = .{ .r = 1, .g = 1, .b = 1, .a = 1 };
+        var described = std.mem.zeroes(wgpu.WGPURenderPassDescriptor);
+        described.colorAttachmentCount = 1;
+        described.colorAttachments = &attachment;
+        const pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, &described);
+        if (view == target.view) {
+            wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, null);
+            wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+        }
+        wgpu.wgpuRenderPassEncoderEnd(pass);
+        wgpu.wgpuRenderPassEncoderRelease(pass);
+    }
+    submit.submitEncoder(device.queue, encoder, "past the edge");
+    const picture = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+    defer allocator.free(picture);
+    var missed: u32 = 0;
+    for (0..side * side) |pixel| missed += @intFromBool(picture[pixel * 4] < 128);
+    std.debug.print("past the edge of a triangle: {d} drawn pixels were told nothing\n", .{missed});
+    try std.testing.expectEqual(adapter_class.current().readsForDrawnPixelsOnly(), missed > 0);
 }
 
 /// A map of the sun's kind that a fragment shader writes.

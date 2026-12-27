@@ -559,6 +559,7 @@ fn trianglesOf(indexed: bool, index_count: u32, vertex_count: u32) u64 {
 fn shadowTriangles(arena: Allocator, renderer: *const WorldRenderer, shadows: *const shadow_system.ShadowFrameData) error{OutOfMemory}!std.AutoHashMapUnmanaged(usize, f64) {
     if (renderer.shadow_maps.triangles_by_mesh) |drawn| return drawn;
     const cascades: u32 = if (shadows.has_directional) @min(shadows.cascade_count, renderer.pipeline.sun_shadow_layers) else 0;
+    const tiles: u32 = if (shadows.under != null) 4 else 0;
     var others: u32 = shadows.spot_shadow_count;
     for (shadows.local_shadows[0..shadows.local_shadow_count]) |*local| others += local.face_count;
     var meshes: std.AutoHashMapUnmanaged(usize, f64) = .empty;
@@ -567,10 +568,14 @@ fn shadowTriangles(arena: Allocator, renderer: *const WorldRenderer, shadows: *c
         var copies: u64 = 0;
         if (draw.indirect) |indirect| {
             for (indirect.shadow_copies, 0..) |count, list| {
-                const times: u64 = if (list + 1 == indirect.shadow_copies.len) others else @intFromBool(list < cascades);
+                const times: u64 = switch (list) {
+                    forward.under_list => tiles,
+                    forward.lamp_list => others,
+                    else => @intFromBool(list < cascades),
+                };
                 copies += count * times;
             }
-        } else copies = @as(u64, draw.instance_count) * (cascades + others);
+        } else copies = @as(u64, draw.instance_count) * (cascades + others + tiles);
         const slot = try meshes.getOrPutValue(arena, meshKey(draw), 0);
         slot.value_ptr.* += @as(f64, @floatFromInt(copies * trianglesOf(draw.index_buffer != null, draw.index_count, draw.vertex_count))) / 1000;
     }
