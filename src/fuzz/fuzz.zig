@@ -63,6 +63,9 @@ pub const Target = struct {
     /// free everything, and return. Errors are allowed verdicts except
     /// `error.FuzzOracle`.
     run: *const fn (allocator: Allocator, input: []const u8) anyerror!void,
+    /// What the coverage-guided run does instead: less with each input, for a
+    /// target that takes too long in the binary instrumented for it.
+    run_guided: ?*const fn (allocator: Allocator, input: []const u8) anyerror!void = null,
     budget: Budget = .{},
     /// One variant is made for every so many that are asked for: more than 1
     /// for a target that does far more with an input than read it.
@@ -77,6 +80,13 @@ pub const Target = struct {
     /// A structure-aware edit (a GLB's JSON chunk, a PNG's pixels); null
     /// falls back to the generic mutator.
     mutate: ?*const fn (edits: *Mutator, allocator: Allocator, input: []const u8) error{OutOfMemory}!?[]u8 = null,
+
+    /// The target as the coverage-guided run has it.
+    pub fn forGuided(self: *const Target) Target {
+        var guided = self.*;
+        guided.run = self.run_guided orelse self.run;
+        return guided;
+    }
 };
 
 /// The clock and the ceilings one run is held to.
@@ -445,7 +455,8 @@ pub fn smithOne(context: SmithContext, smith: *std.testing.Smith) anyerror!void 
     const input = smith_buffer[0..len];
     const watchdog = guidedWatchdog(context);
     if (watchdog) |watching| watching.begin(.{ .target = context.target.name, .guided = true }, input);
-    const verdict = runOne(context.target, context.parent, input, context.limits);
+    const target = context.target.forGuided();
+    const verdict = runOne(&target, context.parent, input, context.limits);
     if (watchdog) |watching| watching.end();
     if (verdict.failed()) {
         report(.{ .target = context.target.name, .guided = true }, verdict, input);
