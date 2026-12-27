@@ -548,6 +548,7 @@ test {
     _ = @import("gpu/wgsl.zig");
     // The engine's own shaders: a line one graphics driver is known to lose.
     _ = @import("gpu/shader_write_scan_tests.zig");
+    _ = @import("gpu/shader_files.zig");
     _ = @import("ops/environment_ops.zig");
     // The art styles as data (docs/RENDERING.md -> "Art styles"): the
     // catalogue, the rules for what takes a surface and a line, the swatch.

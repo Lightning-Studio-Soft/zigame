@@ -86,6 +86,30 @@ release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderP
 - **`headless.census` leaves out** the pipelines and modules the share keeps that no caller
   holds, so a leak test counts what its code holds.
 
+## Shaders from disk
+
+The engine's shaders are compiled into zigame, so an edit under `src/shaders/` needs a new
+build. For work on them, build once with the switch and name the folder:
+
+```
+tools/zig build zigame -Doptimize=ReleaseFast -Dshader-files --prefix zig-out-look
+ZIGAME_SHADERS=<the engine>/src/shaders zig-out-look/bin/zigame run <game>
+```
+
+- **The next start shows an edit.** `gpu/shader_files.zig` reads the folder once, when the first
+  shader is made, and logs each file whose text differs from the one built in.
+- **A folder may hold some of the files:** the others are the ones built in. A folder with none is
+  told as an error, and nothing is replaced. The two shaders under `compute/` are not read.
+- **A mistake in a shader** is a GPU error in the log, with the line it is in and what is wrong. That
+  frame's work is dropped ("GPU errors"), so the picture stays empty, on purpose: the look of before
+  would hide the mistake. zigame goes on, and the next start reads the file again.
+- **It ends with a plain build.** Without `-Dshader-files` there is nothing of this in zigame, so a
+  release and the games packaged with it cannot read a shader from disk; `-Drelease` refuses it.
+  A changed shader reaches players only through that build, and the picture tests judge it there.
+- **How:** a pass joins its shader from whole files (`@embedFile(…) ++ …`), so an edited file's
+  old text is found in it and replaced, in the one place every module goes through
+  (`pipeline_share.shaderModule`). A pass that cut a file apart first would keep the old text.
+
 ## The swapchain
 
 **Each frame's swapchain image is a reference, given back after the present.**
@@ -5650,7 +5674,8 @@ The renderer uploads changed 16 by 16 tiles. A missing one-pixel map grows
 to its working size at first use. Each renderer remembers its own revision.
 Restoring an older coat replaces its GPU copy on the next draw.
 
-Edit `src/shaders/fur_strand.wgsl` to tune the locks, coverage, colour and shine.
+Edit `src/shaders/fur_strand.wgsl` to tune the locks, coverage, colour and shine:
+"Shaders from disk" shows an edit without a new build.
 
 ## Outlines
 
