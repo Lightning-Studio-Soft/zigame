@@ -1928,3 +1928,145 @@ test "gridshadow a pair of thin posts cannot darken the gap between their shadow
     try expect(open > 27 * 40);
     try expect(lit * 3 >= open * 2);
 }
+
+test "gridshadow the ground past the nearby map has no lines of what stands at other heights" {
+    // Four heights share the page. Where one of them ends the next one begins, and in that lie the bars themselves.
+    const across = 640;
+    var view = EntityCamera.lookingAt(math.vec3(0, 1.7, 2), math.vec3(0, 0.4, -8));
+    view.fov_y = std.math.degreesToRadians(55);
+    const stage = try Stage.create(view, across, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    for (0..24) |bar| {
+        const aside = 0.8 * (@as(f32, @floatFromInt(bar)) - 11.5);
+        _ = try stage.box(.{ 4.3 + aside, 10, 2.3 }, .{ 0.12, 0.12, 19 });
+        _ = try stage.box(.{ 4.3, 10, 2.3 + aside }, .{ 19, 0.12, 0.12 });
+    }
+    const picture = try stage.draw(.{ .height = 42, .way = 22, .maps = 3, .far = 80, .softness = 1 }, true);
+    defer allocator.free(picture);
+    // From so high up no bar hides the whole sun: nothing here is black, but for the grain where two shades cross.
+    var longest: u32 = 0;
+    for (165..360) |row| {
+        var run: u32 = 0;
+        for (0..across) |column| {
+            run = if (picture[(row * across + column) * 4 + 1] < 24) run + 1 else 0;
+            longest = @max(longest, run);
+        }
+    }
+    std.debug.print("the longest black line on the ground under bars: {d} pixels\n", .{longest});
+    try expect(longest <= 50);
+}
+
+test "gridshadow round things under high bars are not striped by the nearby map" {
+    const across = 640;
+    var view = EntityCamera.lookingAt(math.vec3(0, 1.3, 1.9), math.vec3(0, 0.35, 0));
+    view.fov_y = std.math.degreesToRadians(50);
+    const stage = try Stage.create(view, across, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    for (0..14) |bar| {
+        const aside = 0.5 * (@as(f32, @floatFromInt(bar)) - 6.5);
+        _ = try stage.box(.{ 4.3 + aside, 10, 10.3 }, .{ 0.12, 0.12, 7 });
+        _ = try stage.box(.{ 4.3, 10, 10.3 + aside }, .{ 7, 0.12, 0.12 });
+    }
+    _ = try stage.put("sphere", .{ .position = math.vec3(0, 0.45, -0.1), .scale = math.vec3(0.8, 0.8, 0.8) });
+    const lying = math.quatFromNormAxisAngle(math.vec3(0, 0, 1), 1.1);
+    _ = try stage.put("cylinder", .{ .position = math.vec3(0.8, 0.4, 0), .rotation = lying, .scale = math.vec3(0.4, 0.8, 0.4) });
+    const picture = try stage.draw(.{ .height = 42, .way = 22, .maps = 3, .far = 60, .softness = 1 }, true);
+    defer allocator.free(picture);
+    // Stripes lie across the picture: a pixel stands out from both above and below it, and so do those two. Grain leaves single ones.
+    const Stripes = struct {
+        fn standsOut(seen: []const u8, at: usize) bool {
+            const here: i32 = seen[at * 4 + 1];
+            const above = here - seen[(at - across) * 4 + 1];
+            const below = here - seen[(at + across) * 4 + 1];
+            return (above > 12 and below > 12) or (above < -12 and below < -12);
+        }
+    };
+    var stripes: u32 = 0;
+    for (110..200) |row| for (330..560) |column| {
+        const at = row * across + column;
+        stripes += @intFromBool(Stripes.standsOut(picture, at - across) and Stripes.standsOut(picture, at) and Stripes.standsOut(picture, at + across));
+    };
+    std.debug.print("stripes on round things under bars: {d} pixels\n", .{stripes});
+    try expect(stripes <= 350);
+}
+
+test "gridshadow late in the day a board keeps its shadow in the wide shade of a bar far away" {
+    // The lower the sun, the less the page counts. It has to count at all for what it covers in part.
+    const across = 640;
+    var view = EntityCamera.lookingAt(math.vec3(-2.5, 1.7, 2.5), math.vec3(0.4, 0.1, -1.5));
+    view.fov_y = std.math.degreesToRadians(50);
+    const stage = try Stage.create(view, across, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    _ = try stage.box(.{ -0.9, 0.3, -1 }, .{ 0.7, 0.04, 0.5 });
+    _ = try stage.box(.{ 0, 5.2, 35.6 }, .{ 40, 0.6, 0.3 });
+    const picture = try stage.draw(.{ .height = 8, .maps = 3, .far = 120, .softness = 1, .way = 0 }, true);
+    defer allocator.free(picture);
+    var light: [2]f32 = @splat(0);
+    for (&light, [_]usize{ 176, 225 }) |*sum, first| {
+        for (170..175) |row| for (first..first + 25) |column| {
+            sum.* += lightOf(picture[(row * across + column) * 4 + 1]) / (5 * 25);
+        };
+    }
+    std.debug.print("late in the day: light {d:.4} in the shadow of a board, {d:.4} beside it\n", .{ light[0], light[1] });
+    try expect(light[0] < 0.3 * light[1]);
+}
+
+test "nothing brightens the shadow of a pipe where the wide edge of a roof's lies over it" {
+    // Up and down the pipe its own shadow goes on. What lies across it in the light must not outweigh that.
+    const across = 640;
+    var view = EntityCamera.lookingAt(math.vec3(1.6, 1.7, 2), math.vec3(1.6, 1.6, -0.1));
+    view.fov_y = std.math.degreesToRadians(59.8);
+    const stage = try Stage.create(view, across, 360);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 300, 1, 300 });
+    _ = try stage.box(.{ 2.6, 2, -0.1 }, .{ 8, 4, 0.2 });
+    _ = try stage.box(.{ 1.7, 2, 0.08 }, .{ 0.05, 4, 0.05 });
+    _ = try stage.box(.{ 12.2, 5, 1.9 }, .{ 6, 0.2, 6 });
+    const picture = try stage.draw(.{ .height = 20, .way = 75, .maps = 3, .softness = 3, .far = 80 }, true);
+    defer allocator.free(picture);
+    // The middle of the pipe's shadow, above and below where the roof's begins.
+    var lit: u32 = 0;
+    for (60..150) |row| for (290..304) |column| {
+        lit += @intFromBool(picture[(row * across + column) * 4 + 1] > 16);
+    };
+    std.debug.print("lit pixels across a pipe's shadow: {d}\n", .{lit});
+    try expect(lit <= 20);
+}
+
+test "a shadow is as feathered on a lit decal as on the ground it lies on" {
+    // It asks for the sun by itself, and once a shader's end left out a soft one, with a hard edge in the decal.
+    const side = 320;
+    const stage = try Stage.create(.lookingAt(math.vec3(0, 4, 0.01), math.vec3(0, 0, 0)), side, side);
+    defer stage.destroy();
+    stage.view.fov_y = std.math.degreesToRadians(45);
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    _ = try stage.box(.{ 0, 10, 11.1 }, .{ 40, 0.3, 0.3 });
+    const sun = Sun{ .height = 42, .way = 0, .maps = 3, .softness = 2, .far = 60 };
+    const bare = try stage.draw(sun, true);
+    defer allocator.free(bare);
+    const mark = try stage.world.createEntity();
+    try stage.world.setComponent(mark, Transform, .ident);
+    try stage.world.setComponent(mark, components.Decal, .{ .size = math.vec3(6, 1, 6), .lit = true, .normal_fade = 0 });
+    try stage.world.setComponent(mark, components.MaterialComponent, .{ .base_color = .{ 0.7, 0.7, 0.7, 1 }, .roughness = 0.9 });
+    const picture = try stage.draw(sun, true);
+    defer allocator.free(picture);
+    var full: f32 = 0;
+    var least: f32 = 1;
+    var most: f32 = 0;
+    for (0..side) |row| {
+        // The shade runs along the rows.
+        var light: [2]f32 = @splat(0);
+        for (0..side) |column| {
+            for (&light, [_][]const u8{ bare, picture }) |*sum, seen| sum.* += lightOf(seen[(row * side + column) * 4 + 1]) / side;
+        }
+        full = @max(full, light[0]);
+        least = @min(least, light[0]);
+        most = @max(most, @abs(light[0] - light[1]));
+    }
+    std.debug.print("a decal in a wide edge: {d:.3} of the light apart at most, the shade's middle has {d:.3}\n", .{ most / full, least / full });
+    try expect(least < 0.8 * full);
+    try expect(most < 0.12 * full);
+}

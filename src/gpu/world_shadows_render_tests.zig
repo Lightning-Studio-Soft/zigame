@@ -633,3 +633,61 @@ test "gridshadow a crowd under bars beyond the first cascade casts the same shad
         }
     }
 }
+
+test "gridshadow what stands under high bars takes its shadow along, and leaves none where it stood" {
+    // Everywhere on this ground a part of the sun comes past the bars, so what lies in shadow there says the nearby page.
+    const rig = try Rig.create();
+    defer rig.destroy();
+    rig.view = .lookingAt(.{ 0, 2.6, 3.4, 1 }, .{ 0, 0, 0, 1 });
+    rig.environment = try rig.world.createEntity();
+    try rig.world.setComponent(rig.environment.?, components.Environment, .{ .shadow_quality = .high });
+    _ = try rig.mesh("cube", .{ 0, -0.25, 0 }, .{ 24, 0.5, 24 });
+    for (0..13) |index| {
+        const aside = 0.5 * (@as(f32, @floatFromInt(index)) - 6);
+        _ = try rig.mesh("cube", .{ aside, 10, 8.4 }, .{ 0.12, 0.12, 8 });
+        _ = try rig.mesh("cube", .{ 0, 10, 8.4 + aside }, .{ 8, 0.12, 0.12 });
+    }
+    // The page holds four heights beside each other, and this bar is in the next one.
+    _ = try rig.mesh("cube", .{ 0, 5.3, 4.8 }, .{ 3, 0.1, 0.1 });
+    const ball = try rig.mesh("sphere", .{ -0.7, 0.3, 0.4 }, .{ 0.5, 0.5, 0.5 });
+    const post = try rig.mesh("cube", .{ 0.6, 0.4, 0.2 }, .{ 0.1, 0.8, 0.1 });
+    rig.sun = try rig.light(.{ 0, 0, 0 }, .{ .kind = .directional, .intensity = 1.5, .shadow_cascades = 3, .shadow_softness = 1 });
+    rig.placeOf(rig.sun).* = Transform.ident.withRotation(math.vec3(1, 0, 0), -std.math.degreesToRadians(50));
+    const spot = try rig.light(.{ 0.5, 3, 0.5 }, .{ .kind = .spot, .intensity = 4, .range = 6, .outer_cone = 40 });
+    rig.world.getComponentMut(spot, components.LightComponent).?.cast_shadows = false;
+    _ = try rig.frame("the first frame");
+    try expect(rig.renderers[0].pipeline.sun_under);
+    try rig.settle();
+    // The spots' maps and the page lie in one texture, which is made anew.
+    rig.world.getComponentMut(spot, components.LightComponent).?.cast_shadows = true;
+    _ = try rig.frame("a spot throws shadows");
+    try rig.settle();
+
+    rig.move(ball, .{ 0.5, 0, -0.5 });
+    try expect(try rig.frame("the ball moved") > 0);
+    rig.move(ball, .{ 0.1, 0, 0 });
+    _ = try rig.frame("and rolls on");
+    try rig.settle();
+    rig.world.getComponentMut(post, components.MeshRenderer).?.visible = false;
+    _ = try rig.frame("the post is hidden");
+    rig.world.getComponentMut(post, components.MeshRenderer).?.visible = true;
+    _ = try rig.frame("it shows again");
+    rig.world.destroyEntity(ball);
+    _ = try rig.frame("the ball is gone");
+    _ = try rig.mesh("cube", .{ -0.4, 0.2, 0.9 }, .{ 0.8, 0.05, 0.3 });
+    _ = try rig.frame("a board came");
+    try rig.settle();
+    const softness = &rig.world.getComponentMut(rig.sun, components.LightComponent).?.shadow_softness;
+    for ([_]f32{ 0, 1 }) |wide| {
+        softness.* = wide;
+        _ = try rig.frame("the sun has another width");
+        try expectEqual(wide > 0, rig.renderers[0].pipeline.sun_under);
+        try rig.settle();
+    }
+    // Each of the four follows the camera by itself, in steps of its own.
+    for (1..12) |step| {
+        const along = 0.07 * @as(f32, @floatFromInt(step));
+        rig.look(.{ along, 2.6, 3.4 - along }, .{ along, 0, -along });
+        _ = try rig.frame("the camera walks");
+    }
+}
