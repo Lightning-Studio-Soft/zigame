@@ -1867,6 +1867,7 @@ pub const Session = struct {
     pub const freeSnapshotSummaries = harness_ops.freeSnapshotSummaries;
     pub const freeReplaySummaries = harness_ops.freeReplaySummaries;
     pub const stateDigest = harness_ops.stateDigest;
+    pub const contentDigest = harness_ops.contentDigest;
     pub const findEntityByName = harness_ops.findEntityByName;
     pub const recordEvent = harness_ops.recordEvent;
     pub const snapshot_dir = harness_ops.snapshot_dir;

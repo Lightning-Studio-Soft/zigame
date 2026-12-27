@@ -177,6 +177,26 @@ test "surface: a field added to a component a release had is marked, so old file
     try testing.expectEqual(@as(usize, 0), unmarked);
 }
 
+test "surface: no field of a row that 1.0.0 had is draw-only, because its digests counted every one" {
+    var registry = @import("../ecs/component_registry.zig").ComponentRegistry.init(testing.allocator);
+    defer registry.deinit();
+    try @import("../components/mod.zig").registerBuiltins(&registry);
+    const first = releases.all[0];
+    try testing.expectEqualStrings("1.0.0", first.version);
+    // The name is written as the surface writes it, or the search below would find nothing and pass.
+    try testing.expect(std.mem.indexOf(u8, first.surface, "\nfield Variables.vars[].name\t") != null);
+    var line: [256]u8 = undefined;
+    var counted: usize = 0;
+    for (registry.allMetas()) |*meta| for (meta.rows) |*table| for (table.fields) |*descriptor| {
+        if (!descriptor.presentation) continue;
+        const name = try std.fmt.bufPrint(&line, "\nfield {s}.{s}[].{s}\t", .{ meta.name, table.name, descriptor.name });
+        if (std.mem.indexOf(u8, first.surface, name) == null) continue;
+        counted += 1;
+        std.debug.print("1.0.0 counted {s} in its digests: leave it state and add a new field, or every replay recorded on it splits\n", .{std.mem.trim(u8, name, "\n\t")});
+    };
+    try testing.expectEqual(@as(usize, 0), counted);
+}
+
 test "surface: a flag is a dash and a name, never the arrow of a usage line" {
     const text = try surface.declared(testing.allocator);
     defer testing.allocator.free(text);

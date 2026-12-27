@@ -213,6 +213,92 @@ test "a call that changes the stopped world is one checkpoint; while playing it 
     try fixture.ops().setPlayState(.stopped);
 }
 
+/// A scene of things a tool can change with the state digest where it was, and the tools.
+const drawn_tools =
+    \\register_tool { name = "build", description = "The scene the others change.", handler = function()
+    \\  zigame.world.spawn("Swarm"):add("Crowd", {})
+    \\  zigame.world.spawn("Hills"):add("TerrainScatter", { rules = { { density = 0.5 } } })
+    \\  zigame.world.spawn("Runner"):add("Script", { path = "scripts/runner.lua" })
+    \\  local shelf = zigame.world.spawn("Shelf")
+    \\  zigame.world.spawn("Jar"):set_parent(shelf)
+    \\  zigame.world.spawn("Cup"):set_parent(shelf)
+    \\end }
+    \\register_tool { name = "cards", description = "Where a crowd turns into cards.", schema = { properties = { metres = { type = "number" } } }, handler = function(args)
+    \\  zigame.world.find("Swarm"):set("Crowd", { impostor_distance = args.metres })
+    \\end }
+    \\register_tool { name = "calm", description = "Grass that hardly sways.", handler = function()
+    \\  zigame.world.find("Hills"):set("TerrainScatter", { rules = { { density = 0.5, weather_wind = 0.25 } } })
+    \\end }
+    \\register_tool { name = "hurry", description = "A faster runner.", handler = function()
+    \\  zigame.world.find("Runner"):set("Script", { speed = 9.5 })
+    \\end }
+    \\register_tool { name = "to_the_back", description = "The jar behind the cup.", handler = function()
+    \\  local jar = zigame.world.find("Jar")
+    \\  jar:set_parent()
+    \\  jar:set_parent(zigame.world.find("Shelf"))
+    \\end }
+    \\
+;
+
+test "a call that changes only what the state digest leaves out is saved with a checkpoint too, and one that changes nothing is not" {
+    var fixture = try Fixture.init(true);
+    defer fixture.deinit();
+    const probe = std.process.run(allocator, io, .{ .argv = &.{ "git", "rev-parse", "HEAD" }, .cwd = .{ .path = fixture.root } }) catch return error.SkipZigTest;
+    allocator.free(probe.stdout);
+    allocator.free(probe.stderr);
+    if (!probe.term.success()) return error.SkipZigTest;
+    try fixture.session.project.writeFile("tools/drawn.lua", drawn_tools);
+    try fixture.session.project.writeFile("scripts/runner.lua", "zigame.fields { speed = { 5, min = 0, max = 20 } }\n");
+    var built = try fixture.ops().callProjectTool(allocator, .{ .name = "build", .checkpoint = .agent_turn });
+    defer built.deinit();
+    try expectEqualStrings("", built.err);
+    try expectEqual(@as(usize, 40), built.commit.len);
+
+    const Case = struct { tool: []const u8, arguments: []const u8 = "{}", in_file: []const u8 };
+    const cases = [_]Case{
+        // A draw-only field of a component, and one of a row.
+        .{ .tool = "cards", .arguments = "{\"metres\":62.5}", .in_file = "\"impostor_distance\": 62.5" },
+        .{ .tool = "calm", .in_file = "\"weather_wind\": 0.25" },
+        // A value its script declares; siblings in another order.
+        .{ .tool = "hurry", .in_file = "\"speed\": 9.5" },
+        .{ .tool = "to_the_back", .in_file = "\"children\": [" },
+    };
+    var lost: usize = 0;
+    for (cases) |case| {
+        const state = fixture.session.stateDigest();
+        const old = try fixture.session.project.readFile(allocator, "scenes/main.json", 1 << 20);
+        defer allocator.free(old);
+        try expect(std.mem.indexOf(u8, old, case.in_file) == null);
+        var result = try fixture.ops().callProjectTool(allocator, .{ .name = case.tool, .arguments_json = case.arguments, .checkpoint = .agent_turn });
+        defer result.deinit();
+        try expectEqualStrings("", result.err);
+        // The case is what it says.
+        try expectEqual(state, fixture.session.stateDigest());
+        const scene = try fixture.session.project.readFile(allocator, "scenes/main.json", 1 << 20);
+        defer allocator.free(scene);
+        if (result.changed and result.commit.len == 40 and std.mem.indexOf(u8, scene, case.in_file) != null) continue;
+        lost += 1;
+        std.debug.print("{s}: changed={}, commit \"{s}\", in the file: {}\n", .{ case.tool, result.changed, result.commit, std.mem.indexOf(u8, scene, case.in_file) != null });
+    }
+    try expectEqual(@as(usize, 0), lost);
+
+    // The same once more changes nothing, and commits nothing.
+    for (cases[0..3]) |case| {
+        var again = try fixture.ops().callProjectTool(allocator, .{ .name = case.tool, .arguments_json = case.arguments, .checkpoint = .agent_turn });
+        defer again.deinit();
+        try expect(!again.changed);
+        try expectEqualStrings("", again.commit);
+    }
+
+    // While playing, the Keep card offers it.
+    try fixture.ops().setPlayState(.playing);
+    var playing = try fixture.ops().callProjectTool(allocator, .{ .name = "cards", .arguments_json = "{\"metres\":80}", .checkpoint = .agent_turn });
+    defer playing.deinit();
+    try expect(playing.changed);
+    try expectEqual(@as(u32, 1), playing.kept);
+    try fixture.ops().setPlayState(.stopped);
+}
+
 test "the project tool ops cross the owner-thread mailbox" {
     var fixture = try Fixture.init(false);
     defer fixture.deinit();

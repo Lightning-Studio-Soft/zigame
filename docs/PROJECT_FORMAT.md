@@ -2066,7 +2066,8 @@ to:
 - **A handler error** comes back in words with its file and line (`tools/waves.lua:12: no
   arena in this scene`) — an MCP `isError` result, the CLI's exit 1 — and is never a script
   failure of the game.
-- **A call that changes the world** is kept like any other change: while playing, each
+- **A call that changes the world** is kept like any other change, also when it changes only
+  the picture, a script's declared fields or the order of siblings: while playing, each
   changed component is a play-mode edit the Keep card offers back at Stop; while stopped,
   the call is ONE checkpoint — `agent: project tool <name>` for the agent's call,
   `edit: project tool <name>` for `zigame tool` (which also saves the scene when there is no
