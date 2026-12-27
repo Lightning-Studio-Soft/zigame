@@ -601,7 +601,9 @@ fn roofTile(part: *Part, center: [3]f32, half: [3]f32, roll: f32) error{OutOfMem
     for (part.positions.items[first..], part.normals.items[first..]) |*position, *normal| {
         const local = sub(position.*, center);
         position.* = add(center, .{ local[0] * c - local[1] * s, local[0] * s + local[1] * c, local[2] });
-        normal.* = .{ normal[0] * c - normal[1] * s, normal[0] * s + normal[1] * c, normal[2] };
+        // From a copy: an initialiser is written in place, so the second number would read the new first.
+        const straight = normal.*;
+        normal.* = .{ straight[0] * c - straight[1] * s, straight[0] * s + straight[1] * c, straight[2] };
     }
 }
 
