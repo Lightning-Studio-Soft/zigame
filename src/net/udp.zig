@@ -14,6 +14,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const transport_mod = @import("transport.zig");
+const listen_address = @import("../util/listen_address.zig");
 
 const log = @import("../util/log.zig").scoped(.net);
 
@@ -62,10 +63,12 @@ pub const Udp = struct {
 
     pub const BindError = error{ Unavailable, OutOfMemory, BindFailed, SpawnFailed };
 
-    /// Bind `address` (port 0 for any free one) and start receiving.
+    /// Bind `at` (port 0 for any free one) and start receiving. A test build
+    /// binds the loopback only (`listen_address.zig`).
     /// Heap-allocated: the thread holds the address.
     pub fn bind(allocator: Allocator, at: IpAddress) BindError!*Udp {
         if (comptime !available) return error.Unavailable;
+        if (listen_address.refusesInTest(at)) return error.BindFailed;
         const self = try allocator.create(Udp);
         errdefer allocator.destroy(self);
         const ring = try allocator.alloc(Slot, ring_len);

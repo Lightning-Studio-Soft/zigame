@@ -36,6 +36,7 @@ const jsonrpc = @import("jsonrpc.zig");
 const tools = @import("tools.zig");
 const port_owner = @import("port_owner.zig");
 const resources = @import("resources.zig");
+const listen_address = @import("../util/listen_address.zig");
 const Stringify = std.json.Stringify;
 
 const log = @import("../util/log.zig").scoped(.mcp);
@@ -220,7 +221,7 @@ pub fn bearerMatches(token: []const u8, authorization: ?[]const u8) bool {
 pub const ApproveHandler = tools.ApproveHandler;
 
 pub const StartError = error{
-    /// `Options.host` is not an IP literal.
+    /// `Options.host` is not an IP literal, or in a test build not the loopback.
     InvalidHost,
 } || std.Io.net.IpAddress.ListenError || std.Thread.SpawnError || std.mem.Allocator.Error;
 
@@ -274,6 +275,7 @@ pub const Server = struct {
         errdefer if (options.io == null) self.threaded.deinit();
         self.io = options.io orelse self.threaded.io();
         const address = std.Io.net.IpAddress.parse(options.host, options.port) catch return error.InvalidHost;
+        if (listen_address.refusesInTest(address)) return error.InvalidHost;
         // A port somebody already listens on is busy — on Windows the bind
         // itself would succeed and two editors would share it (port_owner.zig).
         if (options.port != 0 and address == .ip4 and port_owner.listening(address.ip4.bytes, options.port)) return error.AddressInUse;
