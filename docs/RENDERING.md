@@ -771,6 +771,18 @@ mean of two runs:
 | `own_shaders` | 52.3 s | 18.0 s |
 | `swarmfall` | 36.6 s | 7.1 s |
 
+**A sun's shadow as wide as the sun makes it costs a longer start there** ("The sun meets what throws
+the shadow", below): the lit shader holds more, and a hard sun's holds it too. How long a window with
+one box on a ground takes to its first picture, on two of GitHub's Windows machines with Windows'
+software card, a debug build, before that shadow and with it in turn:
+
+| | before | now | later by |
+| --- | --- | --- | --- |
+| first machine, a hard sun | 12.3 s | 14.2 s | 1.9 s |
+| first machine, a soft sun | 15.1 s | 17.9 s | 2.8 s |
+| second machine, a hard sun | 10.1 s | 11.3 s | 1.1 s |
+| second machine, a soft sun | 12.2 s | 13.8 s | 1.5 s |
+
 The price is a halt when something with a new look comes in the first seconds: the frame waits for
 its pipelines, which were all there before. On that card it is 5 to 10 s for a scene with four new
 looks three seconds into the game, and 2 to 7 s for the first 3D model on a screen; both come up
@@ -4330,7 +4342,10 @@ deep shade, and asks it from another place:
   costs less than the filter it replaced. Each pixel's eight fill the disc by themselves, and all four together do. The grain of a wide
   edge is two pixels wide, and one for the pixel's own rays, which count 2.25 times: if all four had the same light, TAA and the render
   scale's `temporal` upscaler would flicker. It happens at the top of the fragment stage, where every pixel comes by, before anything
-  else is asked of the surface; the lights only read what it found. A pixel past the edge of its triangle takes part as well, in a wall
+  else is asked of the surface; the lights only read what it found. **Only pixels that ask the same map share** (`asked`): across a split
+  between two of the sun's maps, and past the end of the last one, the neighbour's answer is another map's or none, and full light mixed
+  in draws a line one pixel high through every wide edge there. Even maps have the loop's one turn and odd ones the other, so a map in
+  both pixels meets itself. A pixel past the edge of its triangle takes part as well, in a wall
   or outside a room. So full light and none are never shared, and whether a point is shut in, what stands close before it and what the
   hard sun's reads say each pixel finds out for itself. A decal, a contact shadow and a game's own shader that asks for another place
   have no quad, and follow every second ray by themselves. On Mesa's software renderer, which reads no texture for a pixel past the edge
@@ -6267,8 +6282,11 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   only; WARP will do).
 - ⚠ **FXC can also get a shader wrong without a word.** `tent_axis` returned its structure from two places, and once the
   edge of a shadow was read twice, everything a soft sun shone on was black or random on Direct3D 12, and right everywhere
-  else. One way out mended it, and its pipelines compile sooner. Only a picture tells: after a change to how the sun's map is
-  read run `sun_meets_render_tests` on Windows; WARP will do.
+  else. One way out mended it, and its pipelines compile sooner. It came back when `sun_meets_look`, `sun_meets_soft`
+  and `sun_cascades` did the same: a landscape under a soft sun was black in the open and partly lit in a closed room, and a game's own
+  shader that asks for another place than it draws never ended. What such a function gives then depends on what was drawn before, so
+  a picture drawn first can be right. Many other functions do it and are right. `sun_asks_tests.zig` holds the sun's to one way out.
+  Only a picture tells: after a change to how the sun's map is read run `sun_meets_render_tests` on Windows; WARP will do.
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

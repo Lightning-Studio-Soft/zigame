@@ -160,20 +160,22 @@ fn sun_see(normal: vec3<f32>, place: vec3<f32>, pixel: vec2<f32>, tent: i32, ask
     }
     var here: f32 = 1.0;
     var next: f32 = 1.0;
+    // Even cascades have one turn and odd ones the other: across a split the pixels of a quad ask the same one in the same turn.
     for (var i: u32 = 0u; i < clamp(shadow_data.cascade_count, 1u, 2u); i = i + 1u) {
+        let after = (i ^ cascades.index) & 1u;
         var look = sun_meets_open();
-        if (asks && i < cascades.layers) {
-            look = sun_meets_look(cascades.index + i, place, own, tent, phi, first, every);
+        if (asks && after < cascades.layers) {
+            look = sun_meets_look(cascades.index + after, place, own, tent, phi, first, every);
         }
         var rays = look.rays;
         if (SUN_SHARES_RAYS && soft) {
-            rays = sun_meets_share(rays, odd);
+            rays = sun_meets_share(rays, select(-1.0, f32(cascades.index + after), look.at.inside), odd);
         }
         var lit: f32 = 1.0;
-        if (asks && i < cascades.layers) {
-            lit = sun_meets_end(place, own, look, i32(cascades.index + i), rays, phi, f32(SUN_MEETS_RAYS / every));
+        if (asks && after < cascades.layers) {
+            lit = sun_meets_end(place, own, look, i32(cascades.index + after), rays, phi, f32(SUN_MEETS_RAYS / every));
         }
-        if (i == 0u) {
+        if (after == 0u) {
             here = lit;
         } else {
             next = lit;
@@ -182,14 +184,19 @@ fn sun_see(normal: vec3<f32>, place: vec3<f32>, pixel: vec2<f32>, tent: i32, ask
     sun_seen = mix(here, next, cascades.fade);
 }
 
-/// What the four pixels of a quad found, each but for those whose light is another surface's.
-fn sun_meets_share(own: vec4<f32>, odd: vec2<f32>) -> vec4<f32> {
+/// What the four pixels of a quad found, each but for those whose light is another surface's, and those that `asked` another cascade or
+/// none (below 0): past a split, or past the edge of the last map, where nothing is known and all is light.
+fn sun_meets_share(own: vec4<f32>, asked: f32, odd: vec2<f32>) -> vec4<f32> {
     let to = 1.0 - 2.0 * odd;
     let across = own + to.x * dpdxFine(own);
     let down = own + to.y * dpdyFine(own);
     let both = across + to.y * dpdyFine(across);
+    let asked_across = asked + to.x * dpdxFine(asked);
+    let asked_down = asked + to.y * dpdyFine(asked);
+    let asked_both = asked_across + to.y * dpdyFine(asked_across);
+    let same = select(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(asked_across, asked_down, asked_both) == vec3<f32>(asked));
     // Full light and none are never shared: that is a pixel past the edge of its triangle, inside the wall that the ground ends at.
-    let alike = 1.0 - smoothstep(vec3<f32>(0.5), vec3<f32>(1.0), abs(vec3<f32>(across.x, down.x, both.x) - own.x));
+    let alike = same * (1.0 - smoothstep(vec3<f32>(0.5), vec3<f32>(1.0), abs(vec3<f32>(across.x, down.x, both.x) - own.x)));
     let open = (SUN_MEETS_OWN * own.x + dot(alike, vec3<f32>(across.x, down.x, both.x))) / (SUN_MEETS_OWN + dot(alike, vec3<f32>(1.0)));
     let near = own.yzw + alike.x * across.yzw + alike.y * down.yzw + alike.z * both.yzw;
     return vec4<f32>(open, near.xy / max(near.z, 1e-9), near.z);
@@ -398,20 +405,21 @@ fn sun_meets_open() -> SunMeetsLook {
 /// one with this `tent`.
 fn sun_meets_look(index: u32, place: vec3<f32>, normal: vec3<f32>, tent: i32, phi: f32, first: u32, every: u32) -> SunMeetsLook {
     let at = sun_meets_at(index, place, normal);
-    if (!at.inside) {
-        return sun_meets_open();
-    }
     let soft = shadow_data.sun_penumbra > 0.0;
-    var look = SunMeetsLook(vec4<f32>(1.0, 0.0, 0.0, 0.0), -1.0, 1.0, at, vec2<f32>(0.0), 0.0);
-    if (soft) {
-        look = sun_meets_soft(at, i32(index), sun_meets_slope(index, normal, at.deeper), shadow_data.cascade_params[index], phi, first, every);
+    // ⚠ One way out of a function that hands back a structure, here and below (`tent_axis`).
+    var look = sun_meets_open();
+    if (at.inside) {
+        look = SunMeetsLook(vec4<f32>(1.0, 0.0, 0.0, 0.0), -1.0, 1.0, at, vec2<f32>(0.0), 0.0);
+        if (soft) {
+            look = sun_meets_soft(at, i32(index), sun_meets_slope(index, normal, at.deeper), shadow_data.cascade_params[index], phi, first, every);
+        }
+        if (look.hard < 0.0 && look.beside > 0.0) {
+            // Beside a wide edge a tent in every quality. A hard sun's is one comparison where `shadow_quality` is low, as in
+            // `sample_cascade`.
+            look.hard = sun_meets_hard(index, place, normal, at, select(tent, SHADOW_TENT_PBR, soft), !soft && env.lighting.w > 0.5);
+        }
+        look.hard = max(look.hard, 0.0);
     }
-    if (look.hard < 0.0 && look.beside > 0.0) {
-        // Beside a wide edge a tent in every quality. A hard sun's is one comparison where `shadow_quality` is low, as in
-        // `sample_cascade`.
-        look.hard = sun_meets_hard(index, place, normal, at, select(tent, SHADOW_TENT_PBR, soft), !soft && env.lighting.w > 0.5);
-    }
-    look.hard = max(look.hard, 0.0);
     return look;
 }
 
@@ -455,28 +463,34 @@ fn sun_meets_soft(at: SunMeetsAt, layer: i32, slope: vec2<f32>, params: vec4<f32
     // How many texels to either side the edge goes that something throws a depth of 1 before the surface.
     let per_depth = params.y * shadow_data.sun_penumbra / params.z * f32(textureDimensions(sun_shadow_map).x);
     var reach = clamp(at.depth * per_depth, 1.0, PCSS_MAX_TEXELS);
+    // What the blocks know: how lit it is where all is alike, and more than 1 where it isn't.
+    var known: f32 = 2.0;
     if (LIT_SOFT_SUN && params.w > 0.0) {
         // Nothing within the reach is nearer to the light than that, so no edge is wider; and within that again.
         for (var i = 0; i < 2; i = i + 1) {
             let most = sun_meets_around(at.uv, layer, at.depth, slope, min(reach * 1.4142136, PCSS_MAX_TEXELS) + 1.0, params.w);
             reach = min(reach, select(clamp(most.y * per_depth, 1.0, PCSS_MAX_TEXELS), 1.0, most.x <= 0.0));
         }
-        let known = sun_meets_alike(at.uv, layer, at.depth, at.spare, slope, reach, params.w, per_depth);
-        if (known <= 1.0) {
-            // What throws no wide edge leaves every ray open.
-            let open = select(known, 1.0, reach <= SUN_MEETS_NARROW);
-            return SunMeetsLook(vec4<f32>(open, 0.0, 0.0, 0.0), known, open, at, slope, per_depth);
-        }
+        known = sun_meets_alike(at.uv, layer, at.depth, at.spare, slope, reach, params.w, per_depth);
     }
-    if (reach <= SUN_MEETS_NARROW) {
-        return SunMeetsLook(vec4<f32>(1.0, 0.0, 0.0, 0.0), -1.0, 1.0, at, slope, per_depth);
+    // What throws no wide edge leaves every ray open.
+    let narrow = reach <= SUN_MEETS_NARROW;
+    var look = SunMeetsLook(vec4<f32>(1.0, 0.0, 0.0, 0.0), -1.0, 1.0, at, slope, per_depth);
+    if (known <= 1.0) {
+        let open = select(known, 1.0, narrow);
+        look.rays.x = open;
+        look.hard = known;
+        look.beside = open;
+    } else if (!narrow) {
+        // What stands close before the point the hard sun's reads say, where the map sees past what is far.
+        let beside = sun_meets_edge(sun_tent(at.uv, layer, at.depth - max(SUN_MEETS_NARROW / per_depth, at.spare), SHADOW_TENT_PBR), SUN_MEETS_EDGE);
+        let rays = sun_meets_rays(at.uv, layer, at.depth, at.above, slope, per_depth, reach, params.w, beside >= 1.0, phi, first, every);
+        // Where no ray comes past, or the map sees the point itself, nobody asks what stands beside it.
+        let quiet = rays.open <= 0.0 || beside >= 1.0;
+        look.rays = vec4<f32>(rays.open, select(vec3<f32>(rays.near, 1.0), vec3<f32>(0.0), quiet));
+        look.beside = beside;
     }
-    // What stands close before the point the hard sun's reads say, where the map sees past what is far.
-    let beside = sun_meets_edge(sun_tent(at.uv, layer, at.depth - max(SUN_MEETS_NARROW / per_depth, at.spare), SHADOW_TENT_PBR), SUN_MEETS_EDGE);
-    let rays = sun_meets_rays(at.uv, layer, at.depth, at.above, slope, per_depth, reach, params.w, beside >= 1.0, phi, first, every);
-    // Where no ray comes past, or the map sees the point itself, nobody asks what stands beside it.
-    let quiet = rays.open <= 0.0 || beside >= 1.0;
-    return SunMeetsLook(vec4<f32>(rays.open, select(vec3<f32>(rays.near, 1.0), vec3<f32>(0.0), quiet)), -1.0, beside, at, slope, per_depth);
+    return look;
 }
 
 /// How lit a pixel is by what `look` found there and what the `rays` say of all that looked, `many` of them each.

@@ -9,6 +9,7 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const reference_picture = @import("reference_picture.zig");
+const shadow_system = @import("shadow_system.zig");
 const png = @import("../image/png.zig");
 const height_map = @import("../terrain/height_map.zig");
 const crowd = @import("../crowd/crowd.zig");
@@ -34,6 +35,8 @@ pub const Sun = struct {
     quality: Quality = .high,
     /// So many metres from the camera its shadows end. Fewer make each of the map's texels finer.
     far: f32 = 40,
+    /// How much of each map's range fades into the next.
+    blend: f32 = 0.1,
 
     /// The sun under which 1.0 drew the edge of a shadow as wide as this one's is: half as wide (`SunSettings.penumbraPerMetre`).
     fn before(self: Sun) Sun {
@@ -122,6 +125,7 @@ pub const Stage = struct {
             .shadow_cascades = sun.maps,
             .shadow_softness = sun.softness,
             .shadow_distance = sun.far,
+            .cascade_blend = sun.blend,
         });
         return self.picture(sun.quality);
     }
@@ -899,6 +903,55 @@ fn largestTorn(truth: []const f32, picture: []const u8, side: usize) !u32 {
     return most;
 }
 
+/// By how many levels one of these rows is lighter, all in all, than the lighter one of the two beside it.
+fn lineOfLight(picture: []const u8, across: usize, rows: [2]usize) f32 {
+    var most: f32 = 0;
+    for (rows[0]..rows[1]) |y| {
+        var three: [3]f32 = @splat(0);
+        for (&three, y - 1..) |*all, row| {
+            for (0..across) |x| all.* += @floatFromInt(picture[(row * across + x) * 4 + 1]);
+        }
+        most = @max(most, (three[1] - @max(three[0], three[2])) / @as(f32, @floatFromInt(across)));
+    }
+    return most;
+}
+
+test "no line of light runs through a soft sun's wide edges where two of its maps meet, nor where the last one ends" {
+    // The four pixels of a quad put together what they found. Across a split they ask different maps, and past the last one none.
+    const across = 240;
+    const high = 160;
+    const middle = high / 2;
+    const stage = try Stage.create(.lookingAt(math.vec3(0, 1, 0), math.vec3(-1, 0, -1)), across, high);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 200, 1, 200 });
+    // Bars ten metres up over all the ground that is seen: every split lies in their wide edges, and no edge along the picture's rows.
+    for (0..100) |bar| {
+        const along: f32 = 0.8 * @as(f32, @floatFromInt(bar));
+        _ = try stage.box(.{ -5, 10, 20 - along }, .{ 80, 0.12, 0.12 });
+        _ = try stage.box(.{ -45 + along, 10, -20 }, .{ 0.12, 0.12, 80 });
+    }
+    const fov: f32 = std.math.degreesToRadians(20.0);
+    var most: f32 = 0;
+    for ([_]u32{ 1, 2, 3, 4 }) |maps| for ([_]f32{ 0, 0.1 }) |blend| for ([_]Quality{ .medium, .high }) |quality| {
+        const sun = Sun{ .height = 42, .way = 22, .maps = maps, .softness = 1, .quality = quality, .far = 30, .blend = blend };
+        for (shadow_system.cascadeSplits(stage.view.near, sun.far, maps)[0..maps]) |end| {
+            // Each split in turn lies one row below the middle of the picture, which is between the two rows of a quad.
+            const up = end * @sin(0.3);
+            const down = 0.3 + fov / high;
+            stage.view = .lookingAt(math.vec3(0, up, 0), math.vec3(-0.5 * @cos(down), up - @sin(down), -0.866 * @cos(down)));
+            stage.view.fov_y = fov;
+            const picture = try stage.draw(sun, true);
+            defer allocator.free(picture);
+            const line = lineOfLight(picture, across, .{ middle - 4, middle + 4 });
+            const beside = @max(lineOfLight(picture, across, .{ middle - 24, middle - 4 }), lineOfLight(picture, across, .{ middle + 4, middle + 24 }));
+            if (line > beside + 2) std.debug.print("a line of light {d:.1} levels bright, {d:.1} beside it, {d:.2} m away: {any}\n", .{ line, beside, end, sun });
+            most = @max(most, line - beside);
+        }
+    };
+    std.debug.print("the brightest line where two of a sun's maps meet: {d:.1} levels more than beside it\n", .{most});
+    try expect(most <= 5);
+}
+
 test "nothing as high as a person has black marks on its top in the wide shade of a grid" {
     // The search for what stands close took the side of the thing itself, seen below its rim, for a wall before the point.
     const side = 400;
@@ -1227,6 +1280,7 @@ test "everything the sun shades agrees where its shadow is" {
 
     const Kind = enum { plain, toon, layered, deep, worn, painted, custom, landscape, body, crowd, cards };
     var before = Light{};
+    var all_right = true;
     for (std.enums.values(Kind)) |kind| for ([_]bool{ false, true }) |inside| {
         const stage = try Stage.create(.lookingAt(math.vec3(1.7, 2.2, 1.3), math.vec3(-0.8, 0, -0.6)), 160, 90);
         defer stage.destroy();
@@ -1303,14 +1357,17 @@ test "everything the sun shades agrees where its shadow is" {
             const picture = try stage.draw(sun, true);
             defer allocator.free(picture);
             const wrong = Light.between(if (inside) night else bare, picture);
-            errdefer std.debug.print("{s} {s} under {any}: {d} levels wrong, {d} at most\n", .{ @tagName(kind), if (inside) "in a closed room" else "alone", sun, wrong.sum, wrong.most });
-            try expect(wrong.sum <= 60);
+            if (wrong.sum > 60) {
+                all_right = false;
+                std.debug.print("{s} {s} under {any}: {d} levels wrong, {d} at most\n", .{ @tagName(kind), if (inside) "in a closed room" else "alone", sun, wrong.sum, wrong.most });
+            }
             if (!inside) continue;
             const old = try stage.draw(sun, false);
             defer allocator.free(old);
             before.add(.between(night, old));
         }
     };
+    try expect(all_right);
     // And under 1.0's bias the same rooms are not dark.
     try expect(before.sum > 1000);
 }
@@ -1358,7 +1415,14 @@ test "a game's own shader is told how lit a place is that it does not draw" {
             stage.world.getComponentMut(floor, components.MaterialComponent).?.setShader("both.wgsl");
             const both = try stage.draw(sun, meets);
             defer allocator.free(both);
-            try expect(Light.between(own, both).most == 0);
+            var apart: u32 = 0;
+            var last: usize = 0;
+            for (0..side * side) |at| if (own[at * 4 + 1] != both[at * 4 + 1]) {
+                apart += 1;
+                last = at;
+            };
+            if (apart > 0) std.debug.print("{any}, meets {}: {d} pixels apart, {d} levels at most, the last in column {d} of row {d}\n", .{ sun, meets, apart, Light.between(own, both).most, last % side, last / side });
+            try expect(apart == 0);
             for ([_]f32{ 0.5, 10 }) |high| {
                 // Aslant: its own face is not the floor's.
                 const pane = try stage.put("cube", .{ .position = math.vec3(0, high, 0), .rotation = math.quatFromNormAxisAngle(math.vec3(0, 0, 1), 0.35), .scale = math.vec3(2.6, 0.01, 2.6) });

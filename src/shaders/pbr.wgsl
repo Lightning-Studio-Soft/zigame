@@ -209,19 +209,21 @@ fn sun_cascades(world_pos: vec3<f32>) -> SunCascades {
             break;
         }
     }
-    if (index >= count) {
-        return SunCascades(0u, 0u, 0.0);
+    // ⚠ One way out: `tent_axis`.
+    var found = SunCascades(0u, 0u, 0.0);
+    if (index < count) {
+        var start: f32 = 0.0;
+        if (index > 0u) {
+            start = shadow_data.cascade_splits[index - 1u];
+        }
+        let end = shadow_data.cascade_splits[index];
+        let band = shadow_data.cascade_blend * (end - start);
+        found = SunCascades(index, 1u, 0.0);
+        if (band > 0.0 && depth > end - band) {
+            found = SunCascades(index, select(1u, 2u, index + 1u < count), smoothstep(0.0, 1.0, (depth - (end - band)) / band));
+        }
     }
-    var start: f32 = 0.0;
-    if (index > 0u) {
-        start = shadow_data.cascade_splits[index - 1u];
-    }
-    let end = shadow_data.cascade_splits[index];
-    let band = shadow_data.cascade_blend * (end - start);
-    if (band > 0.0 && depth > end - band) {
-        return SunCascades(index, select(1u, 2u, index + 1u < count), smoothstep(0.0, 1.0, (depth - (end - band)) / band));
-    }
-    return SunCascades(index, 1u, 0.0);
+    return found;
 }
 
 // The cascaded path's bias, in shadow texels of the cascade being read: the

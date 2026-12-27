@@ -196,3 +196,39 @@ test "sun asks: all of the engine's that asks the sun about a place is known by 
     }
     try testing.expectEqual(sun_asks.about_a_place.len, found);
 }
+
+test "sun asks: what the sun's functions find in its map they hand back in one place" {
+    // With two, Direct3D 12 gave a soft sun's ground a value that nobody had set: black in the open, partly lit in a closed room
+    // (docs/RENDERING.md -> "Traps").
+    var tokens: wgsl.Tokens = .{ .text = @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") };
+    var looked_at: usize = 0;
+    while (true) {
+        const token = tokens.next();
+        if (token.kind == .end) break;
+        if (!token.is("fn")) continue;
+        const name = tokens.next().text;
+        try testing.expect(tokens.next().is("("));
+        _ = tokens.skipPast("(", ")");
+        // The first word of what it hands back: a structure's has a capital.
+        var structure = false;
+        while (true) {
+            const head = tokens.next();
+            if (head.kind == .end) return error.FunctionWithoutABody;
+            if (head.is("{")) break;
+            if (head.kind == .word and std.ascii.isUpper(head.text[0])) structure = true;
+        }
+        var body: wgsl.Tokens = .{ .text = tokens.skipPast("{", "}") };
+        var ways: usize = 0;
+        while (true) {
+            const word = body.next();
+            if (word.kind == .end) break;
+            if (word.is("return")) ways += 1;
+        }
+        const of_the_sun = std.mem.startsWith(u8, name, "sun_") or std.mem.eql(u8, name, "tent_axis");
+        if (!structure or !of_the_sun) continue;
+        looked_at += 1;
+        errdefer std.debug.print("{s} hands back a structure in {d} places\n", .{ name, ways });
+        try testing.expectEqual(1, ways);
+    }
+    try testing.expect(looked_at >= 8);
+}
