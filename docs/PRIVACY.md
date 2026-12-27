@@ -347,7 +347,8 @@ a project made before that, zigame tells the project's own repository (`.git/inf
   developer-only `zig build agent-probe`, never installed, listening on `127.0.0.1:0`),
   `blender/bridge.zig` (the loopback CLIENT of zigame's own Blender add-on, with its token),
   `net/udp.zig`, `net/transport.zig` and `net/live.zig` (a multiplayer match's UDP socket,
-  opened only by `zigame net host` / `join`), and test code on loopback alone — the
+  opened only by `zigame net host` / `join`), `util/listen_address.zig` (names the address such a
+  socket takes, opens none), and test code on loopback alone — the
   `*_tests.zig` stand-ins (`blender/bridge_tests.zig`'s add-on, the MCP and HTTP-fetcher
   tests' servers and clients) and `editor/gate16/agent.zig` (the scripted model that POSTs to
   the editor's own MCP server).

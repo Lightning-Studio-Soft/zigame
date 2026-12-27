@@ -27,6 +27,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const transport_mod = @import("transport.zig");
+const listen_address = @import("../util/listen_address.zig");
 const ws_frame = @import("ws_frame.zig");
 const handshake = @import("ws_handshake.zig");
 
@@ -162,9 +163,11 @@ pub const Ws = struct {
         self.allocator.destroy(self);
     }
 
-    /// **Host**: listen on `at` (port 0 for any free one) for joiners.
+    /// **Host**: listen on `at` (port 0 for any free one) for joiners. A test
+    /// build listens on the loopback only (`listen_address.zig`).
     pub fn listen(allocator: Allocator, at: IpAddress) OpenError!*Ws {
         if (comptime !available) return error.Unavailable;
+        if (listen_address.refusesInTest(at)) return error.BindFailed;
         const self = try create(allocator, .host, at);
         errdefer self.free();
         self.listener = at.listen(self.io, .{ .reuse_address = true }) catch |err| {

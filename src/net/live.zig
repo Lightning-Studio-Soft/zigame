@@ -34,6 +34,7 @@ const components = @import("../components/mod.zig");
 const server_mod = @import("server.zig");
 const bot_mod = @import("bot.zig");
 const input_frame_mod = @import("input_frame.zig");
+const listen_address = @import("../util/listen_address.zig");
 
 const log = @import("../util/log.zig").scoped(.net);
 
@@ -272,7 +273,7 @@ pub const Live = struct {
     /// `options.ws_port` on a WebSocket port too: both kinds of joiner come
     /// into the one match through a `transport.Mux`.
     pub fn hostUdp(allocator: Allocator, io: std.Io, session: *Session, port: u16, options: Options) CreateError!*Live {
-        const self = try hostOn(allocator, io, session, .{ .ip4 = .unspecified(port) }, options);
+        const self = try hostOn(allocator, io, session, listen_address.forMatch(port, builtin.is_test), options);
         const at = self.udp.?.localAddress();
         if (self.wsAddress()) |ws_at| {
             log.info("net: hosting on {f} and ws://{f} ({s}, {d} players)", .{ at, ws_at, self.modelText(), options.expected_players });
@@ -356,7 +357,7 @@ pub const Live = struct {
     pub fn joinUdp(allocator: Allocator, io: std.Io, session: *Session, host_text: []const u8, options: Options) CreateError!*Live {
         if (ws_handshake.isWebSocketUrl(host_text)) return joinWs(allocator, io, session, host_text, options);
         const address = try resolveAddress(io, host_text);
-        const socket = udp_mod.Udp.bind(allocator, .{ .ip4 = .unspecified(0) }) catch |err| switch (err) {
+        const socket = udp_mod.Udp.bind(allocator, listen_address.forMatch(0, builtin.is_test)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Unavailable => return error.Unavailable,
             else => return error.BindFailed,
@@ -1014,5 +1015,6 @@ test {
     _ = @import("turned_away_tests.zig");
     _ = @import("live_tests.zig");
     _ = @import("ws_live_tests.zig");
+    _ = @import("loopback_tests.zig");
     _ = @import("action_net_tests.zig");
 }
