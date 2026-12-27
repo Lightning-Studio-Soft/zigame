@@ -3622,4 +3622,7 @@ other (docs/TESTING.md → "Two kinds of test: the engine's and a game's").
   block in place when the memory beside it happens to be free, so on it the count differs from
   run to run and such a test fails now and then. `steady_memory_tests.zig` scans `src/` for one
   that counts on another.
+- A test listens on the loopback only. In a test build a match binds `127.0.0.1`, and a listener that
+  asks for more is refused and fails the test (`src/util/listen_address.zig`): Windows asks the person
+  about each new program that listens to the network, and every build of the tests is one.
 

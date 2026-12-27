@@ -31,6 +31,24 @@ test "a port another server already listens on is busy: the second start says Ad
     }
 }
 
+test "a server a test starts on every interface is refused, and told why" {
+    const listen_address = @import("../util/listen_address.zig");
+    const log = @import("../util/log.zig");
+    listen_address.test_expects_refusal = true;
+    defer listen_address.test_expects_refusal = false;
+    const stub = try stub_ops.StubOps.create(testing.allocator, io);
+    defer stub.destroy();
+    for ([_][]const u8{ "0.0.0.0", "::" }) |every_interface| {
+        errdefer std.debug.print("asked for {s}\n", .{every_interface});
+        if (Server.start(testing.allocator, .{ .host = every_interface, .port = 0, .io = io }, stub.ops())) |server| {
+            server.stop();
+            return error.ListensToTheNetwork;
+        } else |err| try testing.expectEqual(error.InvalidHost, err);
+        var words: [512]u8 = undefined;
+        try testing.expect(std.mem.startsWith(u8, log.last.take(&words), "a test may listen on the loopback only"));
+    }
+}
+
 test "the port a stopped server let go of can be taken again" {
     const stub = try stub_ops.StubOps.create(testing.allocator, io);
     defer stub.destroy();
