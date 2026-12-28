@@ -630,6 +630,40 @@ test "Fur stencil paints hair that was cut to nothing, also far from the origin"
     }
 }
 
+test "Fur stencil grid agrees with a look at every face, and a point looks at few of them" {
+    var dice = std.Random.DefaultPrng.init(11);
+    const random = dice.random();
+    const radius = 0.3;
+    // Small faces in no order, as many as a fine model has; and faces that all lie over one another.
+    for ([_]usize{ 20000, 700 }, [_]f32{ 0.02, 0.8 }, [_]f32{ 0, 0.45 }, [_]usize{ 40, 700 }) |count, size, away, most| {
+        var stamp: stroke.StampFaces = .{};
+        defer stamp.deinit(alloc);
+        for (0..count) |_| {
+            var face: [3]m.Vec = undefined;
+            const middle = vec((random.float(f32) * 2 - 1) * radius, (random.float(f32) * 2 - 1) * radius, away + random.float(f32));
+            for (&face) |*corner| corner.* = middle + vec((random.float(f32) - 0.5) * size, (random.float(f32) - 0.5) * size, (random.float(f32) - 0.5) * size);
+            try stamp.faces.append(alloc, face);
+        }
+        try stamp.sort(alloc, radius);
+        // However they lie, the lists stay within a few megabytes.
+        try expect(stamp.order.len <= 32 * count);
+        for (stamp.cells[0 .. stamp.cells.len - 1], stamp.cells[1..]) |cell, next| try expect(next.first - cell.first <= most);
+        var hidden: usize = 0;
+        for (0..2000) |_| {
+            const point = vec((random.float(f32) * 2 - 1) * radius, (random.float(f32) * 2 - 1) * radius, random.float(f32) * 0.6);
+            const every = for (stamp.faces.items) |face| {
+                if (stroke.inFront(face, point)) break true;
+            } else false;
+            try equal(every, stamp.hide(point));
+            hidden += @intFromBool(every);
+        }
+        try expect(hidden > 400 and hidden < 1600);
+    }
+    // No face at all hides nothing.
+    const none: stroke.StampFaces = .{};
+    try expect(!none.hide(vec(0, 0, 1)));
+}
+
 test "Fur short hair stands up and long hair does not, a blade still leaves it at the plane, and grown hair lies down again" {
     var ball = try Ball.init();
     defer ball.deinit();

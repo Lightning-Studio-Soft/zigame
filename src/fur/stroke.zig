@@ -170,37 +170,117 @@ const Blocker = struct {
 
     fn covers(self: Blocker, point: Vec) bool {
         const ia, const ib, const ic = self.part.ids(self.tri);
-        const first = self.part.projected[ia] - point;
-        const second = self.part.projected[ib] - point;
-        const third = self.part.projected[ic] - point;
-        if (@min(first[2], second[2], third[2]) >= 0) return false;
-        const weights = surface.intersection(first, second, third) orelse return false;
-        return blend(first, second, third, weights)[2] < 0;
+        return inFront(.{ self.part.projected[ia], self.part.projected[ib], self.part.projected[ic] }, point);
     }
 };
 
-// A stencil can show two hairs in the same cell on opposite sides of an
-// edge. Keep the faces that might cover each cell, then test the exact
-// point. One bit per face in the rows and columns of its bounding box.
-const StampFaces = struct {
-    const capacity = @bitSizeOf(u64);
-    rows: [Depth.size]u64 = @splat(0),
-    columns: [Depth.size]u64 = @splat(0),
-    faces: [capacity]Blocker = undefined,
-    count: usize = 0,
+/// Whether a face, seen along the stroke, lies before `point`.
+pub fn inFront(face: [3]Vec, point: Vec) bool {
+    const first = face[0] - point;
+    const second = face[1] - point;
+    const third = face[2] - point;
+    if (@min(first[2], second[2], third[2]) >= 0) return false;
+    const weights = surface.intersection(first, second, third) orelse return false;
+    return blend(first, second, third, weights)[2] < 0;
+}
 
-    fn add(self: *StampFaces, blocker: Blocker, low: Vec, high: Vec) void {
-        const last = Depth.size - 1;
-        const left = maps.bound(low[0], last) orelse return;
-        const right = maps.bound(high[0], last) orelse return;
-        const top = maps.bound(low[1], last) orelse return;
-        const bottom = maps.bound(high[1], last) orelse return;
-        if (left > right or top > bottom) return;
-        const bit = @as(u64, 1) << @intCast(self.count);
-        self.faces[self.count] = blocker;
-        self.count += 1;
-        for (self.columns[left .. right + 1]) |*column| column.* |= bit;
-        for (self.rows[top .. bottom + 1]) |*row| row.* |= bit;
+// Two hairs of a stencil can stand on either side of an edge, so each point is held
+// against the faces themselves. A grid over the stencil, as fine as those are many,
+// knows which of them reach into a cell, and how near the nearest comes: most hair
+// that shows stands before all of them.
+pub const StampFaces = struct {
+    /// The most cells along one side, and how often a face may be listed on average.
+    const most_side = 512;
+    const most_lists = 32;
+    /// A face this near to a cell is in it too: a point beside an edge may round over it.
+    const slack = 0.001;
+
+    /// Its faces are the ones in `order` from `first` to the next cell's.
+    const Cell = struct { first: u32 = 0, nearest: f32 = std.math.inf(f32) };
+
+    faces: std.ArrayList([3]Vec) = .empty,
+    cells: []Cell = &.{},
+    order: []u32 = &.{},
+    side: u32 = 0,
+    factor: f32 = 0,
+
+    pub fn deinit(self: *StampFaces, alloc: std.mem.Allocator) void {
+        self.faces.deinit(alloc);
+        alloc.free(self.cells);
+        alloc.free(self.order);
+    }
+
+    /// Lay the grid over a stencil of `radius`, once all its faces are known.
+    pub fn sort(self: *StampFaces, alloc: std.mem.Allocator, radius: f32) !void {
+        const faces = self.faces.items;
+        if (faces.len == 0) return;
+        self.side = @intFromFloat(@min(most_side, @ceil(@sqrt(2 * float(faces.len)))));
+        // Large faces that lie over one another would fill every cell of a fine grid.
+        const total = while (true) : (self.side = self.side / 2 + self.side % 2) {
+            self.factor = float(self.side) * 0.5 / radius;
+            var sum: usize = 0;
+            for (faces) |face| {
+                const box = self.cover(face);
+                sum += (box.right - box.left) * (box.bottom - box.top);
+            }
+            if (sum <= most_lists * faces.len or self.side == 1) break sum;
+        };
+        // One cell more ends the last list.
+        self.cells = try alloc.alloc(Cell, @as(usize, self.side) * self.side + 1);
+        @memset(self.cells, .{});
+        self.order = try alloc.alloc(u32, total);
+        for (faces) |face| {
+            const box = self.cover(face);
+            const nearest = @min(face[0][2], face[1][2], face[2][2]);
+            for (box.top..box.bottom) |row| for (self.cells[row * self.side ..][box.left..box.right]) |*cell| {
+                cell.first += 1;
+                cell.nearest = @min(cell.nearest, nearest);
+            };
+        }
+        // From how many each has to where its list ends. Filled from there, it is where it begins.
+        var end: u32 = 0;
+        for (self.cells) |*cell| {
+            end += cell.first;
+            cell.first = end;
+        }
+        var index = faces.len;
+        while (index > 0) {
+            index -= 1;
+            const box = self.cover(faces[index]);
+            for (box.top..box.bottom) |row| for (self.cells[row * self.side ..][box.left..box.right]) |*cell| {
+                cell.first -= 1;
+                self.order[cell.first] = @intCast(index);
+            };
+        }
+    }
+
+    fn place(self: *const StampFaces, point: Vec) Vec {
+        return scale(point, self.factor) + math.vec2(float(self.side) * 0.5, float(self.side) * 0.5);
+    }
+
+    /// The cells a face reaches into, up to but without `right` and `bottom`.
+    fn cover(self: *const StampFaces, face: [3]Vec) struct { left: usize, right: usize, top: usize, bottom: usize } {
+        const low = self.place(@min(face[0], face[1], face[2])) - @as(Vec, @splat(slack));
+        const high = self.place(@max(face[0], face[1], face[2])) + @as(Vec, @splat(slack));
+        const last = self.side - 1;
+        const left = maps.bound(low[0], last) orelse return .{ .left = 0, .right = 0, .top = 0, .bottom = 0 };
+        const top = maps.bound(low[1], last) orelse return .{ .left = 0, .right = 0, .top = 0, .bottom = 0 };
+        const right = maps.bound(high[0], last) orelse return .{ .left = 0, .right = 0, .top = 0, .bottom = 0 };
+        const bottom = maps.bound(high[1], last) orelse return .{ .left = 0, .right = 0, .top = 0, .bottom = 0 };
+        return .{ .left = left, .right = @as(usize, right) + 1, .top = top, .bottom = @as(usize, bottom) + 1 };
+    }
+
+    /// Whether any face lies before `point`.
+    pub fn hide(self: *const StampFaces, point: Vec) bool {
+        const xy = self.place(point);
+        // A point that no number holds is nowhere, so nothing is painted there.
+        const column = maps.bound(xy[0], self.side -| 1) orelse return true;
+        const row = maps.bound(xy[1], self.side -| 1) orelse return true;
+        if (self.side == 0) return false;
+        const cells = self.cells[row * self.side + column ..][0..2];
+        if (point[2] <= cells[0].nearest) return false;
+        for (self.order[cells[0].first..cells[1].first]) |index| if (inFront(self.faces.items[index], point)) return true;
+        return false;
     }
 };
 
@@ -214,34 +294,16 @@ const Stroke = struct {
     result: Result = .{},
     depth: Depth,
     view: surface.Ray,
-    stamp_faces: std.ArrayList(StampFaces) = .empty,
+    stamp_faces: StampFaces = .{},
     /// How far behind a face a point still counts as on it (`hidden`).
     margin: f32,
     patch: ?*edits.Patch = null,
     last_blocker: ?Blocker = null,
 
-    fn addFace(self: *Stroke, blocker: Blocker, low: Vec, high: Vec) !void {
-        const groups = &self.stamp_faces;
-        if (groups.items.len == 0 or groups.items[groups.items.len - 1].count == StampFaces.capacity)
-            try groups.append(self.world.allocator, .{});
-        groups.items[groups.items.len - 1].add(blocker, self.depth.cell(low), self.depth.cell(high));
-    }
-
     fn hidden(self: *const Stroke, point: Vec) bool {
-        const xy = self.depth.cell(point);
-        // A point that no number holds is nowhere, so nothing is painted there.
-        const column = maps.bound(xy[0], Depth.size - 1) orelse return true;
-        const row = maps.bound(xy[1], Depth.size - 1) orelse return true;
         // A hair cut to nothing ends on the very face it grows from, and rounding
         // puts that end on either side of it.
-        const near = point - math.vec3(0, 0, self.margin);
-        for (self.stamp_faces.items) |*group| {
-            var candidates = group.rows[row] & group.columns[column];
-            while (candidates != 0) : (candidates &= candidates - 1) {
-                if (group.faces[@ctz(candidates)].covers(near)) return true;
-            }
-        }
-        return false;
+        return self.stamp_faces.hide(point - math.vec3(0, 0, self.margin));
     }
 
     // A tip can dip behind the skin while the bend still shows. Try the
@@ -583,7 +645,7 @@ pub fn apply(world: *World, entity: u32, animal: *Animal, hit: Hit, options: Opt
             if ((second[0] - first[0]) * (third[1] - first[1]) < (third[0] - first[0]) * (second[1] - first[1])) continue;
             if (kind == .stamp) {
                 if (low[0] <= opt.radius and high[0] >= -opt.radius and low[1] <= opt.radius and high[1] >= -opt.radius) {
-                    try stroke.addFace(.{ .part = part, .tri = tri }, low, high);
+                    try stroke.stamp_faces.faces.append(world.allocator, .{ first, second, third });
                 }
             } else stroke.depth.fill(first, second, third, low, high);
             // A guard may need any front face for an exact depth query,
@@ -597,6 +659,7 @@ pub fn apply(world: *World, entity: u32, animal: *Animal, hit: Hit, options: Opt
             part.candidate_count += 1;
         }
     }
+    try stroke.stamp_faces.sort(world.allocator, opt.radius);
     animal.maps.stroke +%= 1;
     if (animal.maps.stroke == 0) {
         @memset(animal.maps.stamp, 0);
