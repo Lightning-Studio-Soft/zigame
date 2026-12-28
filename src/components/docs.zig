@@ -46,7 +46,11 @@ pub fn writeComponentTable(writer: *std.Io.Writer, metas: []const ComponentMeta)
         for (meta.rows) |*table| {
             if (!first) try writer.writeAll("<br>");
             first = false;
-            try writer.print("`{s}` up to {d} {s} rows", .{ table.name, table.capacity, table.row_name });
+            if (table.numbers) {
+                try writer.print("`{s}` up to {d} numbers", .{ table.name, table.capacity });
+            } else {
+                try writer.print("`{s}` up to {d} {s} rows", .{ table.name, table.capacity, table.row_name });
+            }
             if (table.tooltip.len != 0) {
                 try writer.writeAll(" — ");
                 try writeCellText(writer, table.tooltip);

@@ -137,6 +137,10 @@ pub fn writeRowsSchema(jws: *Stringify, table: *const RowsDescriptor) Stringify.
     try jws.objectField("maxItems");
     try jws.write(table.capacity);
     try jws.objectField("items");
+    if (table.numbers) {
+        try writeFieldSchema(jws, &table.fields[0], table.default_row);
+        return jws.endObject();
+    }
     try jws.beginObject();
     try jws.objectField("title");
     try jws.write(table.row_name);

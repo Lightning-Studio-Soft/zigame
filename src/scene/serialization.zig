@@ -347,6 +347,10 @@ fn writeRowsAs(jws: *Stringify, table: *const RowsDescriptor, ptr: [*]const u8, 
     try jws.beginArray();
     for (0..field_access.rowCount(ptr, table)) |index| {
         const row = field_access.rowPtr(ptr, table, index);
+        if (table.numbers) {
+            try writeField(jws, &table.fields[0], row);
+            continue;
+        }
         try jws.beginObject();
         for (table.fields) |*descriptor| {
             if (fields.leavesOut(descriptor.omit_default) and table.default_row.len == table.stride and
@@ -796,6 +800,15 @@ fn applyRows(
         return error.InvalidValue;
     }
     for (items, 0..) |item, index| {
+        if (table.numbers) {
+            const row = if (dry_run) ptr else field_access.rowPtrMut(ptr, table, index);
+            const descriptor = &table.fields[0];
+            applyField(meta, descriptor, row, item, diag, dry_run) catch |err| {
+                nameRow(diag, meta.name, table.name, index + diag.first_row, descriptor.name);
+                return err;
+            };
+            continue;
+        }
         const row_object = switch (item) {
             .object => |row_object| row_object,
             else => {

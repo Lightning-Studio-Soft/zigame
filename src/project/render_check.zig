@@ -152,6 +152,9 @@ pub fn check(
         const post = world.getComponent(entity, components.PostProcess) orelse continue;
         const label = labelOf(world, entity, &label_buffer);
         try checkLut(allocator, collector, project, rel, label, post.getLut());
+        try checkShader(allocator, collector, project, rel, label, post.getShader(), "PostProcess");
+        try checkPicture(collector, project, rel, label, "PostProcess.shader_texture1", post.shader_texture1[0..post.shader_texture1_len]);
+        try checkPicture(collector, project, rel, label, "PostProcess.shader_texture2", post.shader_texture2[0..post.shader_texture2_len]);
     }
     const has_lights_2d = world.entitiesWith(components.Light2D).len > 0;
     for (world.entitiesWith(components.SpriteLighting)) |entity| {
@@ -182,24 +185,31 @@ pub fn checkMaterial(
     material: *const components.MaterialComponent,
 ) error{OutOfMemory}!void {
     try checkPicture(collector, project, rel, label, "Material.ramp_texture", material.getRampTexture());
-    const path = material.getShader();
+    try checkShader(allocator, collector, project, rel, label, material.getShader(), "Material");
+}
+
+fn checkShader(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, rel: []const u8, label: []const u8, path: []const u8, comptime owner: []const u8) error{OutOfMemory}!void {
+    const screen = comptime std.mem.eql(u8, owner, "PostProcess");
     if (path.len == 0) return;
     if (asset_path.escapesProject(path)) {
-        return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" leaves the project (..)", .{ label, path });
+        return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\" leaves the project (..)", .{ label, path });
     }
     if (asset_path.kindOf(path) != .shader) {
-        return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" is not a .wgsl under assets/shaders/", .{ label, path });
+        return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\" is not a .wgsl under assets/shaders/", .{ label, path });
     }
     if (!project.exists(path)) {
-        return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" does not exist", .{ label, path });
+        return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\" does not exist", .{ label, path });
     }
-    if (!try collector.isFirstLook(path)) return;
+    // The same file can be named by both components. Check both contracts.
+    var key: [asset_path.max_path_len + "screen:".len]u8 = undefined;
+    const role = if (screen) std.fmt.bufPrint(&key, "screen:{s}", .{path}) catch return else path;
+    if (!try collector.isFirstLook(role)) return;
     const source = project.readFile(allocator, path, shader_check.max_bytes + 1) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
+        else => return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
     };
     defer allocator.free(source);
-    if (shader_check.check(source)) |finding| {
+    if (if (screen) shader_check.checkScreen(source) else shader_check.check(source)) |finding| {
         const line: ?u32 = if (finding.line == 0) null else @intCast(finding.line);
         return collector.add(.err, path, line, "{f}", .{finding});
     }

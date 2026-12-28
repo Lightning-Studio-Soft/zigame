@@ -123,6 +123,59 @@ fn stripComment(line: []const u8) []const u8 {
     return line[0..at];
 }
 
+/// The project's screen shader has one entry in the engine's fragment stage.
+/// Read tokens so spaces, line breaks and nested comments cannot hide a binding.
+pub fn checkScreen(file: []const u8) ?Finding {
+    const source = wgsl.withoutByteOrderMark(file);
+    if (source.len > max_bytes) return .{ .line = 1, .message = "the shader is larger than 256 KiB" };
+    const signature = "write fn screen(in: Screen) -> vec3<f32>";
+    var tokens: wgsl.Tokens = .{ .text = source };
+    var found = false;
+    var depth: usize = 0;
+    while (true) {
+        const token = tokens.next();
+        if (token.kind == .end) break;
+        if (token.is("@")) {
+            const attribute = tokens.peek();
+            if (attribute.is("group") or attribute.is("binding"))
+                return .{ .line = wgsl.lineAt(source, token.at), .message = "the engine binds the screen textures and uniforms" };
+            if (attribute.is("vertex") or attribute.is("fragment") or attribute.is("compute"))
+                return .{ .line = wgsl.lineAt(source, token.at), .message = "a screen shader has no entry points of its own: " ++ signature };
+        }
+        if (depth == 0 and token.is("fn") and tokens.peek().is("screen")) {
+            if (found or !screenSignature(tokens))
+                return .{ .line = wgsl.lineAt(source, token.at), .message = signature ++ " once" };
+            found = true;
+        }
+        if (token.is("{")) depth += 1;
+        if (token.is("}")) {
+            if (depth == 0) return .{ .line = wgsl.lineAt(source, token.at), .message = "a closing brace with nothing open" };
+            depth -= 1;
+        }
+    }
+    if (depth != 0) return .{ .line = wgsl.lineAt(source, source.len), .message = "unbalanced braces: the file ends inside a block" };
+    var declared: wgsl.Declarations = .{ .tokens = .{ .text = source } };
+    while (declared.next()) |each| {
+        for ([_][]const u8{ "Screen", "scene", "env", "screen_color", "screen_distance", "screen_normal", "shader_texture1", "shader_texture2", "shader_sampler" }) |name| {
+            if (std.mem.eql(u8, each.name, name))
+                return .{ .line = wgsl.lineAt(source, each.at), .word = each.name, .message = "is a name of the engine's: choose another" };
+        }
+    }
+    if (!found) return .{ .line = 1, .message = "no screen function: " ++ signature };
+    return null;
+}
+
+fn screenSignature(start: wgsl.Tokens) bool {
+    var tokens = start;
+    _ = tokens.next();
+    if (!tokens.next().is("(") or tokens.next().kind != .word or !tokens.next().is(":") or !tokens.next().is("Screen")) return false;
+    if (tokens.peek().is(",")) _ = tokens.next();
+    if (!tokens.next().is(")") or !tokens.next().is("-") or !tokens.next().is(">")) return false;
+    const result = tokens.next();
+    if (!result.is("vec3f") and !(result.is("vec3") and tokens.next().is("<") and tokens.next().is("f32") and tokens.next().is(">"))) return false;
+    return tokens.next().is("{");
+}
+
 test {
     _ = @import("shader_check_tests.zig");
 }

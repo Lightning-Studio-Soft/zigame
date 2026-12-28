@@ -564,6 +564,8 @@ pub const WorldRenderer = struct {
     /// `PostPipeline.ensureSize`, the first frame some camera's `PostProcess`
     /// is actually active — a scene that never uses it allocates none of them.
     post: post_pipeline_mod.PostPipeline,
+    /// The project shaders that see the whole picture, loaded on demand.
+    screen_shaders: @import("screen_shader.zig").Cache = .{},
     /// The screen-space effects between the scene and the composite (SSAO;
     /// docs/RENDERING.md → "Screen-space effects"), made the first frame one
     /// is asked for — a renderer that never uses them compiles none of it.
@@ -1119,6 +1121,7 @@ pub const WorldRenderer = struct {
     }
 
     pub fn dropCustomPipelines(self: *WorldRenderer) void {
+        self.screen_shaders.deinit(self.allocator);
         var entries = self.custom_pipelines.valueIterator();
         while (entries.next()) |entry| {
             entry.*.deinit(self.allocator);
@@ -1169,6 +1172,7 @@ pub const WorldRenderer = struct {
         // itself: a changed file is recompiled or reloaded on the next frame.
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = asset_path.normalize(&buffer, path) orelse return;
+        self.screen_shaders.invalidate(self.allocator, key);
         if (self.custom_pipelines.fetchRemove(key)) |removed| {
             self.forgetKept();
             removed.value.deinit(self.allocator);
@@ -2014,7 +2018,19 @@ pub const WorldRenderer = struct {
             }
             // The active camera's LUT, when it names one that reads.
             const lut = if (params.lut_strength > 0) self.lutFor(activeLutPath(world)) else null;
-            self.post.renderFrom(target.view, params, target.width, target.height, source, lut);
+            // The whole picture, after TAA and resizing. The display stage reads
+            // the composite before grain and FXAA. A refused shader changes nothing.
+            var display: ?@import("screen_shader.zig").Pass = null;
+            if (world_camera.activeScreen(world)) |look| {
+                const lens = scene_camera.projectionMatrix(aspect);
+                if (self.screen_shaders.prepare(self, look, zm.inverse(env_uniforms.skyProjection(view, lens)), params)) |pass| {
+                    switch (look.shader_stage) {
+                        .before_tonemap => source = pass.linear(source),
+                        .after_tonemap => display = pass,
+                    }
+                }
+            }
+            self.post.renderFrom(target.view, params, target.width, target.height, source, lut, display);
         }
 
         // The editor's gizmo overlay, last: it draws into the FINAL,
@@ -2466,6 +2482,7 @@ test {
     _ = @import("hierarchy_render_tests.zig");
     _ = @import("winding_render_tests.zig");
     _ = @import("post_render_tests.zig");
+    _ = @import("screen_shader_render_tests.zig");
     _ = @import("overlay_pipeline.zig");
     // The debug draw on a real device: at the collider, not the mesh; 2D;
     // contacts; nothing asked is byte for byte; the cost.

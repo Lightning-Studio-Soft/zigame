@@ -82,3 +82,29 @@ test "unbalanced braces are a finding; a comment is not code" {
     // A `@group` inside a comment is fine; so is `fn   surface (` with spaces.
     try testing.expect(shader_check.check("// @group(0) is what the engine binds\nfn   surface (in: Surface) -> vec4<f32> { return vec4<f32>(1.0); }\n") == null);
 }
+
+test "screen shader contract checks the actual function, ignoring nested comments and spacing" {
+    const good = "fn screen (pixel: Screen) -> vec3<f32> { return pixel.color; }";
+    try testing.expect(shader_check.checkScreen("/* @binding(0) /* } */ */\n" ++ good) == null);
+    try testing.expect(shader_check.checkScreen("fn\nscreen(x: Screen,) -> vec3f { return x.color; }") == null);
+    for ([_][]const u8{
+        "@group (1) var mine: sampler;",
+        "@ /* space */ binding(2) var mine: sampler;",
+        "@vertex fn other() {}",
+        "@fragment fn other() {}",
+        "@compute fn other() {}",
+        "const screen_color = 1.0;",
+        "struct Screen { bad: i32 }",
+        "fn screen(in: Screen) -> vec4<f32> { return vec4f(0); }",
+        "fn screen() -> vec3f { return vec3f(0); }",
+        good,
+        "}",
+    }) |extra| {
+        const file = try std.mem.concat(testing.allocator, u8, &.{ good, "\n\n", extra });
+        defer testing.allocator.free(file);
+        const finding = shader_check.checkScreen(file) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(3, finding.line);
+    }
+    try testing.expect(shader_check.checkScreen("// " ++ good) != null);
+    try testing.expect(shader_check.checkScreen(toon_fixtures.stripes_wgsl) != null);
+}

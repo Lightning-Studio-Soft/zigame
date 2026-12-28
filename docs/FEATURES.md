@@ -332,7 +332,7 @@ Up to 64 lamps and spots throw a shadow at once, the ones that matter most in th
 
 Bloom, colour grading, dark corners, film grain, smooth edges and more, for the whole game or for one camera. [Read more](RENDERING.md#post-processing)
 
-- **Where:** Settings → Rendering has them for the whole game. A camera can have its own.
+- **Where:** Settings → Rendering has them for the whole game. Give a camera its own PostProcess or write a WGSL screen shader in PostProcess.shader.
 - **Say:** “Give the night scenes a soft glow and colder colours.”
 
 ### Explosions, fire, smoke and magic
