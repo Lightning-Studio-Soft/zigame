@@ -262,7 +262,9 @@ test "Fur Persist, world rewind and in-memory copies retain exact tiles. Bad dat
     const before = try save.write(alloc, &ball.world, &registry, .{});
     defer alloc.free(before);
     try expect(std.mem.indexOf(u8, before, "\"fur\"") == null);
-    _ = try ball.apply(hit, .{ .tool = .dirt });
+    var ink = [_]u8{ 0, 0, 0, 128 };
+    const stamp = stroke.Options{ .tool = .dirt, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } };
+    try expect((try ball.apply(hit, stamp)).changed > 0);
     const digest = ball.digest();
     const text = try save.write(alloc, &ball.world, &registry, .{});
     defer alloc.free(text);
@@ -280,6 +282,9 @@ test "Fur Persist, world rewind and in-memory copies retain exact tiles. Bad dat
     try equal(digest, ball.digest());
     _ = try save.read(alloc, &ball.world, &registry, before);
     try equal(0, ball.world.fur_edits.by_entity.count());
+    _ = try ball.apply(hit, stamp);
+    try equal(digest, ball.digest());
+    _ = try ball.apply(hit, .{ .tool = .wet });
     _ = try save.read(alloc, &ball.world, &registry, text);
     try equal(digest, ball.digest());
     ball.world.destroyEntity(ball.id);
@@ -517,9 +522,8 @@ test "Fur guard on a steep surface does not mistake the same face for a blocker"
     try equal(0, (try ball.apply(hit, opt)).changed);
 }
 
-test "Fur guard resolves a bare occluder's edge between nearby roots in the same depth cell" {
-    var ball = try Ball.init();
-    defer ball.deinit();
+// A plane facing the ray, partly hidden by another plane with its left edge at `edge`.
+fn coveredPlane(ball: *Ball, edge: f32, height: f32) !*surface.Animal {
     var mesh: c.MeshRenderer = .{};
     mesh.setMesh("plane");
     try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
@@ -528,26 +532,75 @@ test "Fur guard resolves a bare occluder's edge between nearby roots in the same
         .scale = vec(0.1, 0.1, 0.1),
     });
     const live = try ball.animal();
-    const hit = try ball.point();
+    const mem = live.arena.allocator();
+    const pair = try mem.alloc(surface.Part, 2);
+    @memset(pair, live.parts[0]);
+    const cover = &pair[1];
+    cover.coated = false;
+    cover.roots = try mem.alloc(m.Vec, 4);
+    cover.projected = try mem.alloc(m.Vec, 4);
+    cover.candidates = try mem.alloc(u32, 2);
+    for (cover.roots, pair[0].roots) |*root, base| root.* = base + vec(0.5 + edge, 0, height);
+    cover.world_min = vec(edge, -0.5, height - 0.001);
+    cover.world_max = vec(1 + edge, 0.5, height + 0.001);
+    live.parts = pair;
+    return live;
+}
+
+test "Fur guard resolves a bare occluder's edge between nearby roots in the same depth cell" {
+    var ball = try Ball.init();
+    defer ball.deinit();
     // The near plane covers x >= 2 mm. The first two texel centres
     // are at 0.98 and 2.93 mm. The depth cell samples at 3.53 mm.
-    var pair = [2]surface.Part{ live.parts[0], live.parts[0] };
-    var roots: [4]m.Vec = undefined;
-    var projected: [4]m.Vec = undefined;
-    var candidates: [2]u32 = undefined;
-    for (&roots, pair[0].roots) |*root, base| root.* = base + vec(0.502, 0, 0.05);
-    pair[1].coated = false;
-    pair[1].roots = &roots;
-    pair[1].projected = &projected;
-    pair[1].candidates = &candidates;
-    pair[1].world_min = vec(0.002, -0.5, 0.049);
-    pair[1].world_max = vec(1.002, 0.5, 0.051);
-    live.parts = &pair;
+    const live = try coveredPlane(&ball, 0.002, 0.05);
+    const hit = try ball.point();
     const result = try ball.apply(hit, .{ .tool = .cut, .radius = 0.12, .guard = 0.014 });
     try expect(result.changed > 0);
     const middle = live.maps.width * 256 + 256;
     try equal(45, live.maps.pixels[0][middle][3]);
     try equal(255, live.maps.pixels[0][middle + 1][3]);
+}
+
+test "Fur stencil reaches tips beyond a covering edge and leaves hidden neighbours alone" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try coveredPlane(&ball, 0.002, 0.12);
+    const part = &live.parts[0];
+    // The tips lean left by 16 texels. Both roots are under the cover,
+    // but their tips land on opposite sides of its edge.
+    for (part.roots, 0..) |_, index| {
+        _ = part.hair(index, live);
+        part.curves[index].tip = vec(-0.03125 / 0.08, 0, 1);
+    }
+    const hit = try ball.point();
+    const exposed = live.maps.width * 256 + 256 + 16;
+    var ink = [_]u8{ 0, 0, 0, 255 };
+    // A 144 mm stamp puts both tips in the same 4 mm cell.
+    const stamp = stroke.Options{ .tool = .dye, .radius = 0.072, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } };
+    try expect((try ball.apply(hit, stamp)).changed > 0);
+    try equal(0, live.maps.pixels[1][exposed][0]);
+    try equal(255, live.maps.pixels[1][exposed + 1][0]);
+}
+
+test "Fur stencil reaches a visible bend between a covered root and tip" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try coveredPlane(&ball, 0.002, 0.12);
+    const hit = try ball.point();
+    const part = &live.parts[0];
+    // The middle bows left by 16 texels. At the next root to the right
+    // even the widest part of the bend is behind the bare surface.
+    for (part.roots, 0..) |_, index| {
+        _ = part.hair(index, live);
+        part.curves[index].half = vec(-0.03125 / 0.08, 0, 0.5);
+        part.curves[index].tip = vec(0, 0, 1);
+    }
+    const exposed = live.maps.width * 256 + 256 + 16;
+    var ink = [_]u8{ 0, 0, 0, 255 };
+    const stamp = stroke.Options{ .tool = .dye, .radius = 0.072, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } };
+    _ = try ball.apply(hit, stamp);
+    try equal(0, live.maps.pixels[1][exposed][0]);
+    try equal(255, live.maps.pixels[1][exposed + 1][0]);
 }
 
 test "Fur short hair stands up and long hair does not, a blade still leaves it at the plane, and grown hair lies down again" {
@@ -710,4 +763,123 @@ test "Fur cut with a fade leave a slope, and a second pass takes nothing more" {
     const digest = ball.digest();
     try equal(0, (try ball.apply(hit, opt)).changed);
     try equal(digest, ball.digest());
+}
+
+test "Fur wetness and dirt follow bent tips and scale both signs of strength by stencil alpha alone" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.1, 0.1, 0.1),
+    });
+    try ball.world.setComponent(ball.id, c.Fur, .{ .length = 0.08, .gravity = 1, .clump = 0, .curl = 0 });
+    const live = try ball.animal();
+    const hit = try ball.point();
+    // The tips hang 58 mm below their roots, more than a whole stamp.
+    try expect(hit.root[1] - hit.point[1] > 0.05);
+    var ink = [_]u8{ 0, 0, 0, 128, 255, 255, 255, 0 };
+    var opt = stroke.Options{ .tool = .dye, .radius = 0.0234, .stencil = .{ .width = 2, .height = 1, .rgba = &ink }, .strength = 0.5 };
+    const dyed = try ball.apply(hit, opt);
+    try expect(dyed.changed > 100);
+    for ([_]stroke.Tool{ .wet, .dirt }, 0..) |tool, channel| {
+        opt.tool = tool;
+        opt.strength = 0.5;
+        try equal(dyed.changed, (try ball.apply(hit, opt)).changed);
+        for (live.maps.pixels[1], live.maps.pixels[2]) |color, state| {
+            try equal(@as(u8, if (color[0] == 191) 64 else 0), state[channel]);
+            try equal(0, state[1 - channel]);
+        }
+        opt.strength = -0.25;
+        try equal(dyed.changed, (try ball.apply(hit, opt)).changed);
+        for (live.maps.pixels[1], live.maps.pixels[2]) |color, state| {
+            try equal(@as(u8, if (color[0] == 191) 32 else 0), state[channel]);
+        }
+        try equal(dyed.changed, (try ball.apply(hit, opt)).changed);
+    }
+}
+
+fn runStampScript(script: []const u8) !void {
+    const support = @import("../scripting/test_support.zig");
+    var library = Library.init(alloc);
+    defer library.deinit();
+    var harness: support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    library.setRoot(harness.root());
+    harness.runtime.animation_library = &library;
+    try harness.tmp.dir.createDirPath(std.testing.io, "assets");
+    const red = [4]u8{ 255, 0, 0, 255 };
+    const clear = [4]u8{ 0, 0, 0, 0 };
+    for ([_][]const u8{ "assets/right.png", "assets/top.png" }, [_][4][4]u8{
+        .{ clear, red, clear, red }, .{ red, red, clear, clear },
+    }) |path, pixels| {
+        const png = try @import("../image/png.zig").encodeRgba(alloc, 2, 2, std.mem.sliceAsBytes(&pixels));
+        defer alloc.free(png);
+        try harness.write(path, png);
+    }
+    try harness.write("scripts/stamp.lua", script);
+    const id = try harness.spawnScript("Coat", "scripts/stamp.lua");
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try harness.world.setComponent(id, c.MeshRenderer, mesh);
+    try harness.world.setComponent(id, c.Fur, .{ .gravity = 0, .clump = 0, .curl = 0 });
+    try harness.world.setComponent(id, c.Transform, .{});
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+}
+
+test "Fur dye, wetness and dirt match a quarter turn of the stencil through Lua" {
+    try runStampScript(
+        \\function on_update(self)
+        \\  local f = zigame.fur
+        \\  local h = assert(f.raycast(self,{0,0,2},{0,0,-1}))
+        \\  for _,tool in ipairs({f.dye,f.wet,f.dirt}) do
+        \\    local function stamp(file, turn)
+        \\      f.restore(self,"")
+        \\      assert(tool(self,h,{stencil="assets/"..file..".png",radius=0.12,turn=turn})>0)
+        \\      return f.snapshot(self)
+        \\    end
+        \\    local plain = stamp("right")
+        \\    local turned = stamp("right",math.pi/2)
+        \\    assert(plain ~= turned and turned == stamp("top"))
+        \\    assert(plain == stamp("top",-math.pi/2))
+        \\    assert(not pcall(stamp,"right",math.huge))
+        \\    assert(f.restore(self,turned) and f.snapshot(self) == turned)
+        \\    f.restore(self,"")
+        \\    assert(tool(self,h,{radius=0.1,color={0,0,0}})>0)
+        \\    local round = f.snapshot(self)
+        \\    f.restore(self,"")
+        \\    tool(self,h,{radius=0.1,color={0,0,0},turn=math.pi/2})
+        \\    assert(f.snapshot(self)==round)
+        \\  end
+        \\end
+    );
+}
+
+test "Fur depth limits separate tips of the same region along the ray from the hit" {
+    try runStampScript(
+        \\function on_update(self)
+        \\  local f = zigame.fur
+        \\  local h = assert(f.raycast(self,{0,0,2},{0,0,-1}))
+        \\  for _,tool in ipairs({f.dye,f.wet,f.dirt}) do
+        \\    local function stamp(near,far)
+        \\      f.restore(self,"")
+        \\      return tool(self,h,{stencil="assets/top.png",radius=0.12,region=0,depth_near=near,depth_far=far})
+        \\    end
+        \\    local all = stamp()
+        \\    local front, back = stamp(nil,0.008), stamp(0.008)
+        \\    assert(front > 0 and front < all and back > 0 and back < all)
+        \\    assert(stamp(-0.03,-0.01) == 0 and f.snapshot(self) == "")
+        \\    assert(not pcall(stamp,0.04,0.01))
+        \\    assert(not pcall(stamp,0,math.huge))
+        \\  end
+        \\  assert(f.wet(self,h,{depth_far=0.04}) == 0)
+        \\  assert(f.dye(self,h,{color={0,0,0},depth_far=0.04}) > 0)
+        \\  h.point.z = h.point.z - 0.02
+        \\  assert(f.dirt(self,h,{stencil="assets/top.png",depth_near=-0.03,depth_far=-0.01}) > 0)
+        \\end
+    );
 }
