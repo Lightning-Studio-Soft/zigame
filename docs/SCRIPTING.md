@@ -1492,7 +1492,7 @@ time and number such as `2026-01-05_104203-001.png`. Scripts cannot choose a
 path or overwrite a file. Tests, replays, agent runs and headless games use
 `.zigame/test-out/photos/` inside their project and never open a folder.
 They finish the write before the next step. Without a renderer the event
-reports an error. A step repeated in rollback never takes the picture or
+reports an error. In a browser game it always does: photos work on a desktop. A step repeated in rollback never takes the picture or
 opens the folder again.
 
 ## Grooming fur

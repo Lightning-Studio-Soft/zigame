@@ -47,6 +47,8 @@ pub const State = struct {
     limits: Limits = .{},
     /// The starting point for play tests that load the same snapshot again.
     armed: Limits = .{},
+    /// A browser game has one thread and no folder to write to.
+    works: bool = !builtin.single_threaded,
 
     /// The writer can outlive a scene. Give its frame back to it instead
     /// of waiting for a slow disk or notifying the next scene.
@@ -123,7 +125,7 @@ pub fn request(ctx: *anyopaque, options: ?lua.Request) ?[]const u8 {
         shot.width * shot.height > max_area) return "Photo too large or empty (up to 4096 pixels per side and 9437184 pixels total)";
     limits.taken = true;
     if (shot.save) limits.save = 60;
-    if (!builtin.single_threaded and !session.resimulating) state.pending = shot;
+    if (!session.resimulating) state.pending = shot;
     return null;
 }
 
@@ -157,8 +159,16 @@ fn openFolder(window: Desktop, path: []u8) void {
 /// Finish the previous write or take this tick's picture. Scratch hosts
 /// run to completion for a deterministic event on the very next step.
 pub fn finishFrame(session: *Session) void {
-    if (builtin.single_threaded or session.resimulating) return;
+    if (session.resimulating) return;
     const state = &session.photos;
+    if (!state.works) {
+        // The request was accepted, so the script waits for an answer.
+        const shot = state.pending orelse return;
+        state.pending = null;
+        if (session.scripts) |scripts| lua.deliver(scripts, shot, "", "", "Photos are unavailable in a browser game");
+        return;
+    }
+    if (builtin.single_threaded) return;
     if (state.worker) |job| {
         if (job.done.load(.acquire)) finish(session, job);
     }

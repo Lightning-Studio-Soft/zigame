@@ -168,6 +168,35 @@ test "player photo: a missing renderer and a blocked folder both reach the liste
     try testing.expect(session.photos.album.images[0] != null);
 }
 
+test "player photo: where no photo can be taken every accepted request still gets its answer" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    try scene.write("scripts/browser.lua",
+        \\function on_start(self)
+        \\  zigame.on("photo_ready", function() error("there is no picture") end)
+        \\  zigame.on("photo", function(p)
+        \\    assert(not p.file and not p.texture and #p.error > 0)
+        \\    self.state.count = self.state.count + 1
+        \\    self:set_position(self.state.count,0)
+        \\  end)
+        \\  self.state.count = 0
+        \\  assert(zigame.photo.take({width=64,height=64}))
+        \\end
+    );
+    const actor = try scene.spawn("Photographer",
+        \\{"Transform":{},"Script":{"path":"scripts/browser.lua"}}
+    );
+    const session = scene.session;
+    session.photos.works = false;
+    try session.ops().step(2);
+    try noErrors(session);
+    try testing.expectEqual(1, session.world.getComponent(actor, components.Transform).?.position[0]);
+    try testing.expect(photos.request(session, .{ .width = 64, .height = 64, .save = false }) == null);
+    try session.ops().step(3);
+    try noErrors(session);
+    try testing.expectEqual(2, session.world.getComponent(actor, components.Transform).?.position[0]);
+}
+
 test "player photo: a game window writes off the tick, opens only its folder and never does either on replay" {
     var scene = try Scene.init();
     defer scene.deinit();
