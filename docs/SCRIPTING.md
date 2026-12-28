@@ -1540,7 +1540,7 @@ RGBA picture along the ray onto the hair ends. The square is centred on
 it about its centre (positive counterclockwise, default 0). Alpha multiplies
 `strength` across the whole square, including its corners. RGB pictures are
 opaque. Only dye uses the picture's colour. For example, a half-opaque pixel
-with `strength = -0.4` removes 0.2 of the water or dirt.
+with `strength = -0.4` removes 0.2 of the water or dirt. A `stencil` that isn't a path is an error.
 
 A stamp tests visibility along the bent hair. It can reach a hair that
 leans out from under another surface, even when the root or tip is hidden.

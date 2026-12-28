@@ -1026,6 +1026,10 @@ test "Fur refuses a stencil that is no picture and numbers that are none, and th
         \\    for _,file in ipairs({"cut","none","words","huge","missing","../../secret","con/../../up"}) do
         \\      assert(not stamp({stencil="assets/"..file..".png"}), file)
         \\    end
+        \\    for kind,value in pairs({number=7,table={},boolean=false,["function"]=print,longer=("a"):rep(300)}) do
+        \\      local ok, why = stamp({stencil=value})
+        \\      assert(not ok and why:find("stencil") and why:find(kind), why)
+        \\    end
         \\    for _,name in ipairs({"turn","depth_near","depth_far","strength","radius"}) do
         \\      for _,value in ipairs({0/0,math.huge,-math.huge}) do
         \\        assert(not stamp({stencil="assets/line.png",[name]=value}), name)

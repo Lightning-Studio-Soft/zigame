@@ -117,6 +117,19 @@ fn regions(lua: *Lua) ?stroke.Regions {
     return mask;
 }
 
+/// The path of the picture a stroke is made with. Null for the round brush.
+fn picture(lua: *Lua, buffer: []u8) ?[]const u8 {
+    if (lua.typeOf(3) != .table) return null;
+    defer lua.pop(1);
+    const kind = lua.getField(3, "stencil");
+    if (kind == .nil) return null;
+    if (kind != .string) raise(lua, "zigame.fur: stencil must be the path of a picture, not a {s}", .{@tagName(kind)});
+    const text = lua.toString(-1) catch unreachable;
+    if (text.len > buffer.len) raise(lua, "zigame.fur: the path in stencil is longer than {d} letters", .{buffer.len});
+    @memcpy(buffer[0..text.len], text);
+    return buffer[0..text.len];
+}
+
 fn Apply(comptime tool: stroke.Tool) type {
     return struct {
         fn call(lua: *Lua) i32 {
@@ -153,7 +166,7 @@ fn Apply(comptime tool: stroke.Tool) type {
                 raise(lua, "zigame.fur: check radius, guard, fade and normal", .{});
             var path: [256]u8 = undefined;
             const paints = tool == .dye or tool == .dirt or tool == .wet;
-            const stencil = if (paints and lua.typeOf(3) == .table) bindings.tableString(lua, 3, "stencil", &path) else null;
+            const stencil = if (paints) picture(lua, &path) else null;
             if (stencil != null) options.turn = option(lua, "turn", 0);
             const animal = get(lua, owner, entity);
             const taken = owner.world.fur_edits.takes("zigame.fur." ++ @tagName(tool));
