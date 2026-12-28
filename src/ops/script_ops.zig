@@ -176,6 +176,7 @@ pub fn animationHooks(self: *Session) animation.Hooks {
         .raycast = if (self.physics != null) .{ .ctx = self, .cast = animationRaycast } else null,
         .on_finished = .{ .ctx = self, .call = noteAnimationFinished },
         .on_event = .{ .ctx = self, .call = noteAnimationEvent },
+        .placed_elsewhere = self.placed_elsewhere,
     };
 }
 

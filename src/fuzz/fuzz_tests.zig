@@ -140,16 +140,20 @@ fn corpusWith(settings: Settings, comptime name: []const u8) !void {
 fn replayFile(target: *const fuzz.Target, dir: std.Io.Dir, path: []const u8) !void {
     const bytes = try dir.readFileAlloc(std.testing.io, path, allocator, .limited(64 * 1024 * 1024));
     defer allocator.free(bytes);
-    const measured = fuzz.runMeasured(target, allocator, bytes, limits());
-    if (measured.verdict.failed()) {
-        fuzz.report(.{ .target = target.name, .guided = true }, measured.verdict, bytes);
-        return error.FuzzFindings;
+    // Either run may have found it, each with what it does.
+    const both = [_]fuzz.Target{ target.*, target.forGuided() };
+    for (both[0..if (target.run_guided == null) 1 else 2]) |*as_run| {
+        const measured = fuzz.runMeasured(as_run, allocator, bytes, limits());
+        if (measured.verdict.failed()) {
+            fuzz.report(.{ .target = target.name, .guided = true }, measured.verdict, bytes);
+            return error.FuzzFindings;
+        }
+        const outcome = switch (measured.verdict) {
+            .refused => |err| @errorName(err),
+            else => "accepted",
+        };
+        std.debug.print("fuzz: {s}: {s} ({d} bytes) is not a finding: {s} in {d} ms\n", .{ target.name, path, bytes.len, outcome, measured.elapsed_ms });
     }
-    const outcome = switch (measured.verdict) {
-        .refused => |err| @errorName(err),
-        else => "accepted",
-    };
-    std.debug.print("fuzz: {s}: {s} ({d} bytes) is not a finding: {s} in {d} ms\n", .{ target.name, path, bytes.len, outcome, measured.elapsed_ms });
 }
 
 /// The coverage-guided test body for one target.
@@ -252,6 +256,40 @@ test "fuzz: every target takes an input as long as the coverage-guided fuzzer ma
         fuzz.report(.{ .target = target.name, .guided = true }, verdict, input);
     }
     try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
+// ─── What the coverage-guided run plays ────────────────────────────────────
+
+fn navLevelSeed(name: []const u8) ![]const u8 {
+    for (corpus.seedsOf("nav_level")) |seed| {
+        if (std.mem.eql(u8, seed.name, name)) return seed.bytes;
+    }
+    return error.UnknownSeed;
+}
+
+test "fuzz: nav_level gives the coverage-guided run a tenth of a large level's ground" {
+    quietLogs();
+    const nav_level = targets.nav_level;
+    // A level with more tiles than are built, played on three threads as well.
+    const wide = try navLevelSeed("numbers-nobody-means.bin");
+    const ordinary = try nav_level.playAt(&nav_level.ordinary, allocator, wide);
+    const guided = try nav_level.playAt(&nav_level.guided, allocator, wide);
+    // Counted, not timed: the most pieces that such a play can be made of.
+    try std.testing.expect(guided.tiles > 0);
+    try std.testing.expect(10 * guided.tiles * nav_level.guided.pieces <= ordinary.tiles * nav_level.ordinary.pieces);
+}
+
+test "fuzz: nav_level gives the coverage-guided run all the ground of a level like a game's" {
+    quietLogs();
+    const nav_level = targets.nav_level;
+    var roomy = nav_level.guided;
+    roomy.pieces = nav_level.ordinary.pieces;
+    for ([_][]const u8{ "two-rooms-a-door-and-a-ladder.bin", "crates-on-the-move.bin", "triangles-and-a-plank.bin" }) |name| {
+        const level = try navLevelSeed(name);
+        const guided = try nav_level.playAt(&nav_level.guided, allocator, level);
+        try std.testing.expect(guided.visits > 0);
+        try std.testing.expectEqual((try nav_level.playAt(&roomy, allocator, level)).digest, guided.digest);
+    }
 }
 
 // ─── The harness catches what it claims to ─────────────────────────────────
@@ -364,6 +402,18 @@ test "fuzz harness: ZIGAME_FUZZ_INPUT runs one file again, and a finding in it f
     const target = fuzz.Target{ .name = "greedy", .format = .binary, .run = greedy, .budget = .{ .base = 1024, .per_input_byte = 0 } };
     try replayFile(&target, tmp.dir, "small.bin");
     try std.testing.expectError(error.FuzzFindings, replayFile(&target, tmp.dir, "finding.bin"));
+}
+
+test "fuzz harness: what only the coverage-guided run does with an input is run there, and by ZIGAME_FUZZ_INPUT" {
+    const target = fuzz.Target{ .name = "guided", .format = .binary, .run = greedy, .run_guided = broken };
+    const input = [_]u8{ 4, 0, 0, 0, 16, 0, 0, 0 };
+    try std.testing.expectEqual(fuzz.Verdict.accepted, fuzz.runOne(&target, allocator, input[4..], limits()));
+    var smith: std.testing.Smith = .{ .in = &input };
+    try std.testing.expectError(error.FuzzFinding, fuzz.smithOne(.{ .target = &target, .limits = limits(), .parent = allocator }, &smith));
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "small.bin", .data = input[4..] });
+    try std.testing.expectError(error.FuzzFindings, replayFile(&target, tmp.dir, "small.bin"));
 }
 
 test "fuzz harness: a corpus run with a finding fails" {

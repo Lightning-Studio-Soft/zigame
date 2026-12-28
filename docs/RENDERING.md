@@ -795,6 +795,18 @@ mean of two runs:
 | `own_shaders` | 52.3 s | 18.0 s |
 | `swarmfall` | 36.6 s | 7.1 s |
 
+**A sun's shadow as wide as the sun makes it costs a longer start there** ("The sun meets what throws
+the shadow", below): the lit shader holds more, and a hard sun's holds it too. How long a window with
+one box on a ground takes to its first picture, on two of GitHub's Windows machines with Windows'
+software card, a debug build, before that shadow and with it in turn:
+
+| | before | now | later by |
+| --- | --- | --- | --- |
+| first machine, a hard sun | 12.3 s | 14.2 s | 1.9 s |
+| first machine, a soft sun | 15.1 s | 17.9 s | 2.8 s |
+| second machine, a hard sun | 10.1 s | 11.3 s | 1.1 s |
+| second machine, a soft sun | 12.2 s | 13.8 s | 1.5 s |
+
 The price is a halt when something with a new look comes in the first seconds: the frame waits for
 its pipelines, which were all there before. On that card it is 5 to 10 s for a scene with four new
 looks three seconds into the game, and 2 to 7 s for the first 3D model on a screen; both come up
@@ -4338,19 +4350,77 @@ deep shade, and asks it from another place:
   texels alone say: a line in the joint of two walls, a line at the foot of one.
 - **A face with `FaceShading`** says itself where it is in shadow, so the sun's map keeps 1.0's margin on it: what is
   closer before it than that, such as the head's own front, throws none.
-- **A soft sun's** reads follow the surface: one towards the light's foot is asked for no nearer to the light than the surface
-  lies there. The search's reads lie closer together towards the middle: spread evenly over the widest shadow anything
-  could throw they step over what is thin, a wire or a chair's leg, and its shadow comes out as a row of dots. Where they
-  find nothing all the same the narrowest filter answers, not "lit". An edge no wider than the tent is read as a hard sun's is,
-  with the whole tent and the second look, and has no noise. The blocks of the map answer as before, only where every read would
-  say the same. Against the mean of 64 hard suns over the same disc, a yard with a fence, a tree and a wire and three maps is
-  half as far off as 1.0's way at every width.
-- **For a sun wider than 0.7 degrees take 3 maps at `high`** (`shadow_cascades`, `shadow_quality`), or the sun can shine through thin
-  walls as in 1.0: everywhere else such a sun keeps 1.0's way whole (`SunSettings.sunMeets`). A texel of one map over 40 m is as
-  wide as a pipe, and a wide filter that begins right before a wall drew grain in every pipe's shadow, with three maps
-  at `medium` and `low` too. A search that reads often enough to have none costs a room 2 ms and more. At `high` with three maps
-  a sun 4 degrees wide has no more grain than in 1.0 to the eye, one of 10 degrees has. A game that moves the width across 0.7
-  in such maps, or the quality under a wide sun, sees its shadows jump once. The lamps' shadows meet what throws them all the same.
+- **A soft sun's edge is as wide as the sun makes it, for each thing by itself** (`sun_meets_soft`). 32 rays go from the point to the
+  sun's disc (`sun_meets_rays`), and each is followed from far off to near: what throws an edge so wide is passed so far to the side,
+  so there the map is read, at half the height each time. Nothing chooses a width for the point, as PCSS does ("Soft shadows"): a
+  search at a few places finds one thing more at one point than at the next, so that width jumps, and where the shadow of a beam high
+  up crossed a low one's it drew boxes and shards. A read towards the light's foot is asked for no nearer to the light than the surface
+  lies there. What throws an edge no wider than two texels to either side is read as under a hard sun, with the whole tent and the
+  second look: that has no noise, and a wire keeps its shadow. The blocks of the map answer as before, only where every read would say
+  the same, and end a ray where they know the rest. What stands no farther than 5 cm before the surface, or throws no wide
+  edge, they leave to the reads. Against the mean of 64 hard suns over the same disc, a yard with a
+  fence, a tree and a wire, three maps and `high` is off by 2.5 levels at half a degree and at one, and by 2.7 at three; with one width
+  for all it was off by 3.2, 3.8 and 5.1.
+- **Four pixels follow the 32 rays together** (`sun_see`). The price of such a shadow is the number of its rays, so each pixel of a quad
+  follows every fourth one and hears from the other three (`dpdxFine`, `dpdyFine`) how many of theirs come past and what they saw. That
+  costs less than the filter it replaced. Each pixel's eight fill the disc by themselves, and all four together do. The grain of a wide
+  edge is two pixels wide, and one for the pixel's own rays, which count 2.25 times: if all four had the same light, TAA and the render
+  scale's `temporal` upscaler would flicker. It happens at the top of the fragment stage, where every pixel comes by, before anything
+  else is asked of the surface; the lights only read what it found. **Only pixels that ask the same map share** (`asked`): across a split
+  between two of the sun's maps, and past the end of the last one, the neighbour's answer is another map's or none, and full light mixed
+  in draws a line one pixel high through every wide edge there. Even maps have the loop's one turn and odd ones the other, so a map in
+  both pixels meets itself. A pixel past the edge of its triangle takes part as well, in a wall
+  or outside a room. So full light and none are never shared, and whether a point is shut in, what stands close before it and what the
+  hard sun's reads say each pixel finds out for itself. A decal, a contact shadow and a game's own shader that asks for another place
+  have no quad, and follow every second ray by themselves. On Mesa's software renderer, which reads no texture for a pixel past the edge
+  (`Adapter.readsForDrawnPixelsOnly`), each pixel follows all 32. **A new fragment stage that shades with the lights calls `sun_see`, or
+  no sun throws a shadow in it.** Under a hard sun each pixel finds its own answer there, before a hole in its picture is cut out.
+- **What stands close keeps its shadow in the shadow of what is far.** The map holds only what is nearest to the light, so under the edge
+  of a roof it doesn't show the pipe on the wall. That goes on there as it does beside the roof's edge. Every ray that comes past the far
+  thing says what it last saw of the surface, and the point looks for itself up and down along the world's upright as the map has it
+  (`sun_meets_out`), for a post, a pipe and a wall stand that way: straight out it would meet the post beside it, and take on a shadow
+  that isn't its own. Each of these places counts the more the nearer it is. An upright way that ends in the dark counts a lot, one that
+  ends in the light less, and nothing if the other way finds no end. Where one ends in the dark and the other in the light the light
+  counts more than the dark. But it counts for nothing if what stands in the dark comes down to the ground before it: that is the ground
+  beyond a wall's foot. So under a bar high above, a wall's shadow stays whole down to its foot, and a post's goes on. And a pipe's shadow
+  runs on into the roof's. What comes down to the surface goes on no farther than that, or a post would draw a line on the ground before
+  its foot. Where one of those two ways ends in the dark, or one of two across them, and none in the light, the point is dark whatever the
+  rays saw: a room built onto a tower stays dark under a steep sun that comes past both, and so does the corner of one behind a post. A
+  way that ends at another surface, a board's ground beside the board or the roof's own edge across a wall, says nothing. The side of a
+  box, seen below the rim of the top the point lies on, looks like a wall before the point. It may be one, so it helps to close a room, but
+  it says nothing of the light on that top: a person's head under a grid of bars had black scratches from it, the more the wider the sun. A strip
+  of light no wider than a texel is in one drawing of the map and not in the next one, so such a strip counts less than open ground, but more than
+  the dark on the point's other side: the ground between the shades of a beam and a board doesn't go dark and light as the sun moves. What
+  no map can tell: a sun that shines exactly along a wall flush with the tower's side still comes in along the foot of that wall, as in
+  1.0. A single map can miss the shadow of a rail or the rim of a ball completely hidden under a bar.
+- **A shadow under a roof.** The sun's map only sees the first surface. Where a ray passes the edge of a roof it
+  can still hit a pipe hidden behind that roof. For a soft sun at `medium` or `high` with `sunMeets`, a second
+  view of the nearby casters occupies one extra 1024² depth page (4 MiB) after the spots. No spot loses a page.
+  Below about 3° elevation the page stays allocated but undrawn, even through the horizon, so the lamps keep
+  their maps at sunset and sunrise. A hard sun, a sun without shadows, `low` and 1.0 projects use no extra page.
+  Four 512² tiles cover different heights. Each projects along the sun onto an 8 m square on a horizontal
+  plane (15.625 mm per texel). The grid stays fixed on that plane as the sun turns, so a short post casts
+  a shadow that moves with the height of the post even far from the world origin.
+  The receiver's world height picks a band centred on the nearest multiple of 5 m. Clipping away everything
+  more than 3.5 m above that centre can reveal the pipe even under several roofs. Changing the camera height
+  moves the windows along the view direction while the cut for a given receiver stays at the same height.
+  The four tiles share a render pass with ordinary shadow draws, including cutouts. Each tile tracks its own
+  changes so a stationary light and camera can reuse the page or redraw only where an object moved.
+  A crowd tests its casters against the four tiles together. A unit can cast here well beyond the first cascade.
+  Where some rays came through a distant shadow, `sun_under` compares depth at the surface and a short distance
+  toward the sun. The difference can only add shadow. An empty texel may have had a roof clipped away.
+  The page covers a fraction of the light estimated from the rays, even if very few got past the beam.
+  Counting a partly covered texel as another ray would turn the gaps between thin posts dark.
+  Both maps must see a narrow edge before this second view can darken it. Otherwise the rays already softened
+  the shadow and the extra comparison would make a thin rod's shadow too dark.
+  The estimate fades out at the sides, at the height limits and as the sun approaches the horizon. Where the extra map
+  still sees a distant caster or has no coverage, `sun_meets_beside` estimates the hidden part from visible
+  depths along and across the projected vertical. A caster hidden in both maps can still lose its shadow.
+- **For a sun wider than 3 degrees take 3 maps at `high`** (`shadow_cascades`, `shadow_quality`), and for one wider than 1.4 any
+  quality but `low`, or the sun can shine through thin walls as in 1.0: everywhere else such a sun keeps 1.0's way
+  (`SunSettings.sunMeets`), but for an edge half as wide ("Soft shadows"). A filter that wide reaches round a wall that a coarse map
+  draws a few texels thick. A game that moves the width across that line, or the quality under a wide sun, sees its shadows jump
+  once. The lamps' shadows meet what throws them all the same.
 
 **How thick a wall makes a dark room:** 10 cm in a new project, which starts with one cascade over 40 m at `high`; `medium` and
 `low` take 30 cm there. With three cascades, near the camera, it is 5 cm at `high` and 10 cm at the others. Behind a thinner
@@ -4382,7 +4452,16 @@ is the one it shades with. For the lamps the air and the effects take the bias i
 
 **A game's own shader may ask for the sun at another place** than the one it draws, as water does for its bed. The
 drawn pixel's normal says nothing there, so `sun_normal_at` takes the one that is handed in with the place, and
-1.0's bias where that is zero. Only a game's own shader is built with this question (`SUN_ASKS_ELSEWHERE`).
+1.0's bias where that is zero. Only a game's own shader is built with this question (`SUN_ASKS_ELSEWHERE`), and only if its text
+may ask it (`gpu/sun_asks.zig`, "Custom materials").
+
+**A shader ends with who asks in it** (`gpu/sun_asks.zig`): `own`, where every pixel asks once, at the top, for itself and for no
+other place (lit surfaces, layers, ground, crowds), `sides`, where a hard sun is asked about light by light, for a leaf may ask from
+its other side (most of a game's own shaders), `alone` (decals, contact shadows), or `elsewhere`. Only the last two hold the rays a
+second time (`shaders/sun_alone.wgsl`). No pixel ever came by that copy in the others, nor by a second one of the hard edge's reads,
+but Direct3D 12's FXC took its time for them: 1.8 times as long for a lit pipeline as with the filter that a soft sun had before, and
+up to three times for a custom one. With each once it is 1.2 to 1.4 times, and 1.15. `lit_ahead_tests.zig` and `sun_asks_tests.zig`
+count the copies. What the light asks late in the shader costs more than the same at the top.
 
 `sun_meets_render_tests.zig` holds closed rooms dark, surfaces alone without a stripe, the foot of a lit wall without teeth,
 shadows to the foot of a post, slats, bars and a pipe on its wall without a row of dots, and a wide sun in coarse maps to 1.0's picture.
@@ -4406,11 +4485,13 @@ light as without it, under the sun and under a lamp.
 `Light.shadow_softness` gives a sun or a spot a size, and its shadow becomes
 **contact-hardening** (PCSS): sharp where it touches its caster, softer the further the
 light travels past it. For a sun it is the disc's angular diameter in degrees (the real sun
-is 0.5): `SunSettings.penumbraPerMetre` = 2·tan(d/2) metres of penumbra per metre of travel,
-uploaded as `ShadowData.sun_penumbra`. For a spot it is the light's radius in metres, carried
-in `GpuLight.param_w` into `spot_params[i].x`. 0 — every existing light — keeps the fixed
-3×3 tent (a hard single-cascade sun keeps its bias in metres, `sample_cascade`'s `single`).
-Point lights ignore it.
+is 0.5): `SunSettings.penumbraPerMetre` = tan(d/2), so many metres to either side of the edge per
+metre of travel, uploaded as `ShadowData.sun_penumbra`. ⚠ 1.0 took the whole penumbra, 2·tan(d/2),
+for one side, so its edges are twice as wide as the sun makes them. A project from then keeps
+that until its `shadows_meet_casters` is on (docs/PROJECT_FORMAT.md → "Behaviour"). For a spot it
+is the light's radius in metres, carried in `GpuLight.param_w` into `spot_params[i].x`. 0 — every
+existing light — keeps the fixed 3×3 tent (a hard single-cascade sun keeps its bias in metres,
+`sample_cascade`'s `single`). Point lights ignore it.
 
 `pbr.wgsl`'s `sun_pcss` / `spot_pcss`, per fragment: a **blocker search** of 16 Vogel-disk
 `textureLoad`s over the widest penumbra anything between the light and the receiver could
@@ -4423,11 +4504,11 @@ world point (a hash of the position), so few taps read as fine grain rather than
 is stable from frame to frame.
 
 Measured (`gpu/pcss_render_tests.zig`, a 0.6 m pole 4 m tall seen from above, 85 px/m): a
-hard sun's shadow edge is **2.0 px** at the foot and **2.0 px** at the tip; with
-`shadow_softness = 3` it is **5.3 px** at the foot and **28.0 px** at the tip. A spot 12 m up
-the same ray: **4.0 / 5.0 px** hard, **4.3 / 13.7 px** with a 0.3 m radius. The foot is a
-little wider than the hard shadow's because the blocker search averages in some of the pole
-above the contact — PCSS's usual overestimate.
+hard sun's shadow edge is **1.0 px** at the foot and at the tip; with `shadow_softness = 3` it is
+**2.0 px** at the foot and **14.7 px** at the tip (2.0, 2.0, 5.0 and 28.3 in a project from 1.0).
+Behind a post and the edge of a roof, under suns 0.5 to 10 degrees wide, the edge is 0.94 to 1.04
+times as wide as the sun's disc makes it by calculation. A spot 12 m up the same ray:
+**4.0 / 5.0 px** hard, **4.3 / 13.7 px** with a 0.3 m radius.
 
 **Only an edge reads the map.** Nearly every pixel's 48 reads are answered alike: in a room all of them
 hit the roof, on open ground none hits anything. The sun's map is therefore known in **blocks** of 8x8
@@ -4448,6 +4529,8 @@ within 2, 10, 18, 34 and 66 texels of it. `sun_known` in `pbr.wgsl` asks them fi
 
 At 1920x1080, four to six pixels of a hundred make all 48 reads in a field of cubes under a sun 0.6 to 3
 degrees wide, and seven in a furnished room.
+Where a shadow meets what throws it, such a pixel follows eight rays instead ("The sun meets what throws the shadow"): each reads the map at
+up to six heights, two on average in a forest, and ends where something catches it or the blocks know the rest.
 
 The answer is the one the reads would give, to the bit: the search calls `depth < compare` a blocker and
 the sampler calls everything else lit, the reaches count the texel a read beside a texel's middle takes
@@ -5833,9 +5916,16 @@ once and unconditionally: it samples the maps, and Direct3D 12 can refuse it ins
 `direct_light(in)` (every light's radiance × N·L × its shadow) and `ambient_light(in)` — and so is
 everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). It may
 ask for the shadow of a place far from what it draws, so in a scene that has one no caster is left out
-of a map for throwing its shadow where nobody looks ("Culling"). The
-engine's module is concatenated AHEAD of the file (the scene bindings, the lights, `pbr.wgsl`, the
-`Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
+of a map for throwing its shadow where nobody looks ("Culling").
+
+**Hand the lights `in.world_position` as it stands** and leave a `Surface`'s place alone, unless the shader is about another
+place, as water is about its bed. On a Windows PC without a Vulkan driver a shader that asks how much sun comes to another place takes
+twice as long to build (48 s instead of 24 s on one build machine). `sun_asks.mayAskElsewhere` reads that from the file: a place of its
+own handed to `light_shadow` or `sample_sun_shadow` (a `let p = in.world_position;` counts as one), one set in a copy of `in`,
+a `Surface` made from nothing, or a pointer. It is the same picture either way.
+
+The engine's module is concatenated AHEAD of the file (the scene bindings, the lights, `pbr.wgsl`,
+the `Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
 `fs_custom_hdr`: linear), so the file may declare helpers and constants but not bindings
 (`@group`), entry points (`@vertex`/`@fragment`/`@compute`) or the engine's names; `shader_check`
 finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`, once
@@ -6329,7 +6419,10 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   `discard` per path. It refuses `shade_maps` (so `pbr_lighting`) and `shade_toon` inside a
   `switch`, and a `switch` that calls functions with a `switch` of their own ("no storage type for
   block output"): an `if` in its place compiles. And each call that goes over the lights costs
-  it time: a custom shader with six took 50 s. `gpu/d3d12_fxc_pipelines_tests.zig` builds every
+  it time: a custom shader with six took 50 s. It puts a function in at every place that calls it, also where no pixel
+  can ever come by, an `if` on a constant included, and drops that only afterwards: what a shader never does must not
+  stand in its text, and what it does four times is one call in a loop. `sun_asks_tests.zig` counts the soft sun's rays.
+  `gpu/d3d12_fxc_pipelines_tests.zig` builds every
   lit, layered and custom variant, the passes a frame builds on first use, everything an effect is
   drawn with (`effects_ahead.Needs`, kind by kind), one frame with an outline, a crowd and GPU
   particles, each view of what a picture costs over one of everything there is to draw, and a few
@@ -6337,8 +6430,11 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   only; WARP will do).
 - ⚠ **FXC can also get a shader wrong without a word.** `tent_axis` returned its structure from two places, and once the
   edge of a shadow was read twice, everything a soft sun shone on was black or random on Direct3D 12, and right everywhere
-  else. One way out mended it, and its pipelines compile sooner. Only a picture tells: after a change to how the sun's map is
-  read run `sun_meets_render_tests` on Windows; WARP will do.
+  else. One way out mended it, and its pipelines compile sooner. It came back when `sun_meets_look`, `sun_meets_soft`
+  and `sun_cascades` did the same: a landscape under a soft sun was black in the open and partly lit in a closed room, and a game's own
+  shader that asks for another place than it draws never ended. What such a function gives then depends on what was drawn before, so
+  a picture drawn first can be right. Many other functions do it and are right. `sun_asks_tests.zig` holds the sun's to one way out.
+  Only a picture tells: after a change to how the sun's map is read run `sun_meets_render_tests` on Windows; WARP will do.
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

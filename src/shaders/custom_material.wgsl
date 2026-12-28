@@ -50,6 +50,7 @@ struct Surface {
 /// uniform control flow (the same rule `shade` follows).
 fn zg_surface(in: VertexOut) -> Surface {
     sun_normal_see(in.world_normal, in.world_position);
+    sun_see(in.world_normal, in.world_position, in.clip_position.xy, SHADOW_TENT_PBR, in.receive_shadows > 0.5);
     let maps = read_maps(in);
     var s: Surface;
     s.world_position = in.world_position;

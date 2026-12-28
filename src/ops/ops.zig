@@ -1095,6 +1095,10 @@ pub const Session = struct {
     /// was made in (`net/state_sync_client.zig`). Set for one tick at a time;
     /// null otherwise.
     after_physics: ?AfterPhysics = null,
+    /// Asked by the animation: what the snapshots of a match put in its place
+    /// does not go on by its clip as well (`net/state_sync_client.zig`). Set for
+    /// one tick at a time; null otherwise.
+    placed_elsewhere: ?animation.PlacedElsewhere = null,
 
     pub const InputSource = enum { local, network };
 
@@ -1863,6 +1867,7 @@ pub const Session = struct {
     pub const freeSnapshotSummaries = harness_ops.freeSnapshotSummaries;
     pub const freeReplaySummaries = harness_ops.freeReplaySummaries;
     pub const stateDigest = harness_ops.stateDigest;
+    pub const contentDigest = harness_ops.contentDigest;
     pub const findEntityByName = harness_ops.findEntityByName;
     pub const recordEvent = harness_ops.recordEvent;
     pub const snapshot_dir = harness_ops.snapshot_dir;

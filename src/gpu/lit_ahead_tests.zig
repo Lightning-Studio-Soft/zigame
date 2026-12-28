@@ -18,6 +18,7 @@ const meanwhile = @import("meanwhile.zig");
 const measured_frame = @import("measured_frame.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
+const sun_asks_tests = @import("sun_asks_tests.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
@@ -91,6 +92,17 @@ test "what is made behind the frames: what the scene may show next, then what th
         lit.put(variant, made);
     }
     try expectEqual(48, count);
+}
+
+test "a lit shader holds a soft sun's rays and a hard edge's reads once, which is most of what Direct3D 12's old compiler takes its time for" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    for ([_][]const u8{ forward.main_shader_src, forward.skin_main_shader_src }) |text| {
+        for ([_][]const u8{ "fs_main", "fs_main_hdr" }) |entry| try expectEqual(sun_asks_tests.Copies{ .rays = 1, .hard = 1 }, try sun_asks_tests.copiesIn(arena_state.allocator(), text, entry));
+    }
+    for (surface_pipeline.module_src) |text| {
+        for ([_][]const u8{ "fs_surface", "fs_surface_hdr" }) |entry| try expectEqual(sun_asks_tests.Copies{ .rays = 1, .hard = 1 }, try sun_asks_tests.copiesIn(arena_state.allocator(), text, entry));
+    }
 }
 
 test "a pipeline for one kind of sun stands in for the other, and for nothing else" {

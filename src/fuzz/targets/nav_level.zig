@@ -36,14 +36,34 @@ const building = 3;
 /// As many records of a level as are read.
 const most_things = 48;
 
+/// How a level is played: on how much ground, and on how many threads.
+pub const Size = struct {
+    /// The most pieces a tile is made of.
+    pieces: u32,
+    /// Tiles built in the first tick.
+    at_first: usize,
+    /// Whether every fourth level is played again on three threads.
+    on_threads: bool,
+};
+
+/// More tiles at first than there is memory for side by side.
+pub const ordinary: Size = .{ .pieces = 150_000, .at_first = 4, .on_threads = true };
+
+/// For the coverage-guided run, in whose instrumented binary a dense level took
+/// longer than an input may. All threads count in the same counters there and
+/// hold each other up, so three take longer than one alone: what threads do is
+/// for corpus mode to try.
+pub const guided: Size = .{ .pieces = 40_000, .at_first = 2, .on_threads = false };
+
 /// The records `Reading` reads: a kind (`Thing`), then its numbers.
 pub const target = Target{
     .name = "nav_level",
     .format = .binary,
     .run = run,
+    .run_guided = runGuided,
     // The tiles in work at one time are made of as many pieces as two may have
     // (`Grounds.shareOf`), and that is what holds their memory down, not the
-    // numbers of the level. Two of `most_pieces` take 134 MiB, and what the
+    // numbers of the level. Two of `ordinary.pieces` take 134 MiB, and what the
     // threads keep for the next ones and the level about 12. Three do not fit.
     .budget = .{ .base = 160 << 20, .per_input_byte = 4096 },
     .share = 8,
@@ -177,11 +197,10 @@ const Level = struct {
     agent_count: usize = 0,
     first: Entity = world_mod.null_entity,
 
-    fn init(allocator: Allocator) Level {
+    fn init(allocator: Allocator, size: *const Size) Level {
         var navigation: system.Navigation = .init(allocator, allocator);
-        // More tiles at first than there is memory for side by side.
-        navigation.pace = .{ .at_first = 4, .a_tick = 1, .asked = 1 };
-        navigation.grounds.most_pieces = 150_000;
+        navigation.pace = .{ .at_first = size.at_first, .a_tick = 1, .asked = 1 };
+        navigation.grounds.most_pieces = size.pieces;
         return .{ .world = .init(allocator), .bus = .init(allocator), .navigation = navigation };
     }
 
@@ -371,22 +390,43 @@ fn isFinite(position: math.Vec) bool {
     return std.math.isFinite(position[0]) and std.math.isFinite(position[1]) and std.math.isFinite(position[2]);
 }
 
-fn playOn(allocator: Allocator, registry: *const registry_mod.ComponentRegistry, input: []const u8, threads: u32) !u64 {
+/// What playing a level came to.
+pub const Played = struct {
+    digest: u64,
+    /// Tiles of ground that were built.
+    tiles: u64,
+    /// Polygons its agents looked at for their ways.
+    visits: u64,
+};
+
+fn playOn(allocator: Allocator, registry: *const registry_mod.ComponentRegistry, input: []const u8, size: *const Size, threads: u32) !Played {
     var pool = try jobs.Pool.init(allocator, blocking_io.io(), threads);
     defer pool.deinit();
-    var level: Level = .init(allocator);
+    var level: Level = .init(allocator, size);
     defer level.deinit();
     try level.fill(input);
-    return level.play(registry, &pool);
+    const digest = try level.play(registry, &pool);
+    return .{ .digest = digest, .tiles = level.navigation.grounds.built, .visits = level.navigation.agents.visits };
 }
 
 fn run(parent: Allocator, input: []const u8) anyerror!void {
+    _ = try playAt(&ordinary, parent, input);
+}
+
+fn runGuided(parent: Allocator, input: []const u8) anyerror!void {
+    _ = try playAt(&guided, parent, input);
+}
+
+/// The level `input` describes, on one thread and then, if `size` says so, on
+/// three.
+pub fn playAt(size: *const Size, parent: Allocator, input: []const u8) anyerror!Played {
     var locked: Locked = .{ .parent = parent };
     const allocator = locked.allocator();
     var registry = try common.builtinRegistry(allocator);
     defer registry.deinit();
-    const alone = try playOn(allocator, &registry, input, 1);
-    if (input.len % 4 != 0) return;
-    const together = try playOn(allocator, &registry, input, 3);
-    if (alone != together) return common.oracle("nav_level: three threads went another way than one", std.mem.asBytes(&alone), std.mem.asBytes(&together));
+    const alone = try playOn(allocator, &registry, input, size, 1);
+    if (!size.on_threads or input.len % 4 != 0) return alone;
+    const together = try playOn(allocator, &registry, input, size, 3);
+    if (alone.digest != together.digest) return common.oracle("nav_level: three threads went another way than one", std.mem.asBytes(&alone.digest), std.mem.asBytes(&together.digest));
+    return .{ .digest = alone.digest, .tiles = alone.tiles + together.tiles, .visits = alone.visits + together.visits };
 }

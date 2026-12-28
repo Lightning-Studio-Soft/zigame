@@ -117,7 +117,8 @@ turns either on.
 ### The state digest
 
 `get_state` and `t.digest()` return one 64-bit number that stands for the whole world:
-every entity's id, name and parent, and every field of every registered component.
+every entity's id, name and parent, and every field of every registered component
+but the draw-only ones.
 
 - **Order-independent over entities and components**: the per-entity hashes are combined
   with wrapping addition, so store order — an implementation detail — never moves it.
@@ -129,6 +130,13 @@ every entity's id, name and parent, and every field of every registered componen
   the padding between an `f32` and a 16-byte `math.Vec` (which is `undefined` in a struct
   literal, i.e. stack garbage) never reaches the hash. A byte-wise digest reports "changed"
   on two identical worlds.
+- **A draw-only field is not state.** One marked `.presentation = true` changes the picture
+  and nothing the simulation reads (a crowd's followers, how much of the wind a rule of
+  `TerrainScatter` sways with), so the digest leaves it out, in a component and in the rows of
+  its tables alike; a table with no other field is left out whole. Where the simulation
+  reads how many rows a table has, one of its fields has to stay state.
+  `src/surface/surface_tests.zig` fails when a row field 1.0.0 had, whose digests counted it,
+  is marked so.
 - **A field newer than a release is state only once it is used.** A field or row table added
   to a component a release already had names that release's successor in its descriptor
   (`.since = "1.1.0"`), and the digest leaves it out while it holds its default or has no
@@ -3220,6 +3228,11 @@ design system's dependencies: the fuzz step is core tier. The step builds with L
 the self-hosted x86_64 backend emits no coverage points and the run ends in `corrupted coverage
 file: pcs_len was zero`. Coverage-guided mode mutates bytes near the seeds; the structure-aware
 edits are corpus mode's, which is why both run.
+
+A target may do less with an input there (`Target.run_guided`), and `ZIGAME_FUZZ_INPUT` runs a file
+both ways. `nav_level` does: it plays a level on one thread, with two tiles at first and 40,000 pieces a
+tile instead of 150,000. The threads of an instrumented binary all count in the same counters and hold
+each other up: three take longer than one, and a dense level went past the 10 s an input may take.
 
 A finding ends the run. Zig keeps the input in `.zig-cache/f/crash` (a little-endian u32
 length, then the bytes the target was given), and a hang is named by the watchdog, as in corpus

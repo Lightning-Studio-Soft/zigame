@@ -808,7 +808,8 @@ zig-out/bin/zigame rollback <dir> <id>|--latest (--delete|--keep-aside) (--save-
                                                # REFUSES (exit 2) without the flags it asks for — the second run is the confirmation
 zig-out/bin/zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]  # named versions (tags v/<slug>)
 zig-out/bin/zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]
-zig-out/bin/zigame aside [dir] list [--json] | restore <id> [--json] | delete <id> [--json]                 # files a rollback kept instead of deleting, what Discard threw away and what no
+zig-out/bin/zigame aside [dir] list [--json] | restore <id> [--json] | delete <id> [--json]
+                                               # files a rollback kept instead of deleting, what Discard threw away and what no
                                                # checkpoint held, and what each set takes; a set stays until you restore or
                                                # delete it (docs/HISTORY.md → "What is in no checkpoint")
 ```

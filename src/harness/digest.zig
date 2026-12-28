@@ -3,7 +3,8 @@
 //!
 //! The digest hashes **every entity and every registered component field** of a
 //! `World` — but a draw-only one (`FieldDescriptor.presentation`: a crowd's
-//! followers, its impostor distance), which changes the picture and no state —
+//! followers, its impostor distance; in a row as in the component itself, and a
+//! table of nothing else is left out whole), which changes the picture and no state —
 //! and it is **order-independent**: the per-entity hashes are combined
 //! with wrapping addition, so a world whose entities were created in a different
 //! order (a replay that spawned the same things through a different code path,
@@ -128,6 +129,10 @@ fn componentHash(meta: *const ComponentMeta, ptr: [*]const u8, reading: Reading)
     }
     for (meta.rows) |*table| {
         if (table.since.len != 0 and field_access.rowCount(ptr, table) == 0) continue;
+        const has_state = for (table.fields) |*descriptor| {
+            if (!descriptor.presentation) break true;
+        } else false;
+        if (!has_state and reading == .state) continue;
         hasher.update(table.name);
         // Eight bytes on every target: a `usize` is four on wasm32, and the
         // browser build hashed an identical world to another number.
@@ -136,6 +141,7 @@ fn componentHash(meta: *const ComponentMeta, ptr: [*]const u8, reading: Reading)
         for (0..@as(usize, @intCast(count))) |index| {
             const row = field_access.rowPtr(ptr, table, index);
             for (table.fields) |*descriptor| {
+                if (descriptor.presentation and reading == .state) continue;
                 if (descriptor.since.len != 0 and table.default_row.len == table.stride and
                     field_access.atDefault(descriptor, row, table.default_row.ptr)) continue;
                 hashField(&hasher, descriptor, row);

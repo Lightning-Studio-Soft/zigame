@@ -235,3 +235,51 @@ test "a field or table newer than a release leaves the digest alone while it is 
     new.row_count = 1;
     try std.testing.expect(digest.componentDigest(&new_meta, std.mem.asBytes(&new)) != before);
 }
+
+test "a draw-only field of a row is no state either: the wind that sways what grows leaves the digest alone, what of it is solid does not" {
+    var fixture = try Fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.world.createEntityWithId(3);
+    try fixture.world.setName(3, "Hills");
+    var grown: components.TerrainScatter = .{};
+    _ = grown.add(.{ .density = 0.5, .seed = 7 });
+    try fixture.world.setComponent(3, components.TerrainScatter, grown);
+    // Pinned as it was while the wind was still counted: at its default it was
+    // left out by `.since`. The browser build runs this test too.
+    const pinned: u64 = 0x0a0ce79f28915154;
+    try std.testing.expectEqual(pinned, fixture.digest());
+    const drawn = digest.entityLook(&fixture.world, &fixture.registry, 3);
+
+    const rule = &fixture.world.getComponentMut(3, components.TerrainScatter).?.rules[0];
+    rule.weather_wind = 0.25;
+    try std.testing.expectEqual(pinned, fixture.digest());
+    // The picture's own hash tells it.
+    try std.testing.expect(digest.entityLook(&fixture.world, &fixture.registry, 3) != drawn);
+    // A field of the same row that stops a body is state.
+    rule.solid = .trunk;
+    try std.testing.expect(fixture.digest() != pinned);
+}
+
+test "a table of draw-only fields alone is no state, its rows uncounted; one state field makes its rows count" {
+    const component_meta = @import("../ecs/component_meta.zig");
+    const Row = struct { shine: f32 = 1, weight: f32 = 1 };
+    const Holder = struct {
+        rows: [4]Row = @splat(.{}),
+        row_count: u8 = 0,
+    };
+    const shine: component_meta.FieldDescriptor = .{ .name = "shine", .field_type = .float, .presentation = true };
+    const drawn = component_meta.describeWithRows(Holder, .{ .name = "Holder" }, &.{}, &.{.{
+        .name = "rows",
+        .count_field = "row_count",
+        .fields = &.{shine},
+    }});
+    const mixed = component_meta.describeWithRows(Holder, .{ .name = "Holder" }, &.{}, &.{.{
+        .name = "rows",
+        .count_field = "row_count",
+        .fields = &.{ shine, .{ .name = "weight", .field_type = .float } },
+    }});
+    const none: Holder = .{};
+    const one: Holder = .{ .row_count = 1 };
+    try std.testing.expectEqual(digest.componentDigest(&drawn, std.mem.asBytes(&none)), digest.componentDigest(&drawn, std.mem.asBytes(&one)));
+    try std.testing.expect(digest.componentDigest(&mixed, std.mem.asBytes(&none)) != digest.componentDigest(&mixed, std.mem.asBytes(&one)));
+}

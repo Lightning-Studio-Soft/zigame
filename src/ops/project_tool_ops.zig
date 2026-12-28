@@ -202,13 +202,13 @@ pub fn call(session: *Session, allocator: Allocator, request: api.CallProjectToo
     const playing = session.play_state != .stopped;
     var snapshot: ?world_changes.Snapshot = if (playing) try world_changes.Snapshot.take(session.allocator, &session.world, &session.registry) else null;
     defer if (snapshot) |*taken| taken.deinit();
-    const before = session.stateDigest();
+    const before = session.contentDigest();
     const outcome = try session.project_tools.call(scripts, registration, &arguments, scratch);
     switch (outcome) {
         .ok => |text| result.value_json = text,
         .failed => |text| result.err = text,
     }
-    result.changed = session.stateDigest() != before;
+    result.changed = session.contentDigest() != before;
     log.info("project tool {s}: {s}{s}", .{ registration.name, if (result.err.len > 0) "failed" else "answered", if (result.changed) ", changed the world" else "" });
     if (!result.changed) return result;
     if (snapshot) |*taken| {

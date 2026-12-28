@@ -163,7 +163,7 @@ const box_vertices: u32 = 36;
 const box_src = @embedFile("../shaders/decal_box.wgsl");
 const plain_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ box_src ++ @embedFile("../shaders/decals.wgsl");
 /// The main pass's own lights, shadows and ambient.
-const lit_src = forward.main_shader_src ++ box_src ++ @embedFile("../shaders/decals_lit.wgsl");
+const lit_src = forward.alone_shader_src ++ box_src ++ @embedFile("../shaders/decals_lit.wgsl");
 
 /// All that one of them is made from (`gpu/pipeline_builder.zig`).
 pub const Recipe = struct {
@@ -417,7 +417,7 @@ fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUPipelineLayout, colo
         .fragment = &.{
             .module = shader,
             .entryPoint = .{ .data = entry.ptr, .length = entry.len },
-            // The tint is a switch of the lit one's alone.
+            // The others are switches of the lit one's alone.
             .constantCount = if (variant.lit) constants.len else 1,
             .constants = &constants,
             .targetCount = 1,

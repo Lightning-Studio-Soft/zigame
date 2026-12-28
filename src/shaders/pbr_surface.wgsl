@@ -682,12 +682,21 @@ fn shade_surface(in: VertexOut) -> Shaded {
     if ((LIT_HOLES || SURFACE_CUT) && seen.gone) {
         discard;
     }
+    let receives_shadows = in.receive_shadows > 0.5;
+    let under = seen.landing.depth * (1.0 - seen.landing.height);
+    // The sun's shadow is looked up where its ray passes the mesh, as below.
+    var sunlit = in.world_position;
+    if (SURFACE_DEPTH && under > 0.0) {
+        let toward = -sun_meets_away();
+        let facing = dot(seen.mesh_normal, toward);
+        sunlit = seen.landing.over + (toward - seen.mesh_normal * facing) * (under / max(facing, LEAST_RISE));
+    }
+    sun_see(in.world_normal, sunlit, in.clip_position.xy, SHADOW_TENT_PBR, receives_shadows && in.unlit <= 0.5);
     let fog = fog_factor(in.world_position);
     if (in.unlit > 0.5) {
         return Shaded(seen.albedo + seen.emissive, seen.alpha, true, fog);
     }
     let view_dir = normalize(scene.camera_pos - in.world_position);
-    let receives_shadows = in.receive_shadows > 0.5;
     let f0 = mix(vec3<f32>(0.04), seen.albedo, seen.metallic);
     var color: vec3<f32>;
     if (env_active()) {
@@ -696,7 +705,6 @@ fn shade_surface(in: VertexOut) -> Shaded {
         color = seen.albedo * scene.ambient * seen.occlusion;
     }
 
-    let under = seen.landing.depth * (1.0 - seen.landing.height);
     let height_shadow = surfaces[u32(in.style + 0.5)].depth.y;
     let cluster = cluster_offsets[get_cluster_index(in.clip_position)];
     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {

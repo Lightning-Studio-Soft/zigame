@@ -1551,6 +1551,8 @@ pub const WorldRenderer = struct {
         if (try self.chooseShadowMaps(arena, &frame, data.gpu_lights[0..data.light_count], camera.position(), if (environment) |value| value.shadow_lights else 0)) {
             self.pipeline.uploadShadowData(&frame);
             self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
+        } else if (frame.under != null) {
+            self.pipeline.uploadShadowData(&frame);
         }
         world_visibility.reachForCustom(self, world);
         world_downfall.reach(self, world);

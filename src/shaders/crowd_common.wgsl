@@ -37,9 +37,11 @@ const SECTION_CARD_LOCAL: u32 = 11u;
 const SECTION_LOD: u32 = 12u;
 const SECTION_LOD_CASCADE: u32 = 13u;
 const SECTION_LOD_LOCAL: u32 = 17u;
+// Separate counts for mesh, card and mid-distance casters on the sun's page.
+const SECTION_UNDER: u32 = 18u;
 // The args slot past the lists, read by no draw: word 1 counts the instances
 // the camera's frustum kept and the occluders hid.
-const OCCLUDED_SLOT: u32 = 18u;
+const OCCLUDED_SLOT: u32 = 21u;
 
 // What a unit's animation shows (`Placed.state`), decided once a frame by the
 // cull pass: walking or idling by its speed, attacking what it stands in
@@ -76,6 +78,10 @@ struct CrowdParams {
     planes: array<vec4<f32>, 6>,
     // Up to four sun cascades, six planes each.
     cascade_planes: array<vec4<f32>, 24>,
+    // The four tiles share three projection axes. Each offset vector
+    // holds one coordinate of all four translations.
+    under_axes: array<vec4<f32>, 3>,
+    under_offsets: array<vec4<f32>, 3>,
     // Up to sixteen point/spot reaches (xyz centre, w radius): every point
     // light with a cube map and every spot with a map this frame.
     spheres: array<vec4<f32>, 16>,

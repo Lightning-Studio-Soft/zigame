@@ -39,7 +39,8 @@ const most_lamps = constants.MAX_SHADOW_CASTING_LIGHTS;
 const most_spots = constants.MAX_SPOT_SHADOWS;
 const lamps_from = most_suns;
 const spots_from = lamps_from + most_lamps * 6;
-const map_count = spots_from + most_spots;
+const under_map = spots_from + most_spots;
+const map_count = under_map + 4;
 /// Boxes of moving casters a map looks at one by one; of more, neighbours are
 /// taken together.
 const most_boxes = 256;
@@ -228,6 +229,16 @@ fn hasLamps(self: *const WorldRenderer, lights: []const GpuLight) bool {
 pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.ShadowFrameData, lights: []const GpuLight, camera: math.Vec, wanted_lamps: u32) !bool {
     const maps = &self.shadow_maps;
     maps.triangles_by_mesh = null;
+    // Choose before any probe or material binds the array. A live mirror
+    // that reuses the lamps must not replace the texture containing them.
+    if (!self.capturing) {
+        frame.under = frame.underProjection(camera, self.pipeline.sun_shadow_size);
+        if (self.pipeline.setSunUnder(frame.needsUnder(self.pipeline.sun_shadow_size))) {
+            for (maps.maps[spots_from..]) |*map| map.forget();
+            if (maps.atlas) |atlas| atlas.forget();
+            if (maps.atlas_aside) |atlas| atlas.forget();
+        }
+    }
     // The window goes on from where its own sun's maps lie and how large its own lamps' are, and a
     // film or what is measured from its own; any other picture is of its moment alone. All of them draw
     // into the same textures: whoever has them next draws every map again, and no mirror takes
@@ -282,6 +293,8 @@ pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.S
     }
     maps.choosing = true;
     if (frame.has_directional) chooseCascades(maps, frame, self.pipeline.sun_shadow_size, @min(frame.cascade_count, self.pipeline.sun_shadow_layers), self.pipeline.sun_map_read);
+    // Use the kept light direction even on a frame that defers its turn.
+    if (frame.under != null) frame.under = frame.underProjection(camera, self.pipeline.sun_shadow_size);
     if (wanted_lamps > 0 and self.light_entities.len == lights.len) {
         // By what the viewer sees, so a scale that changes draws no map again.
         const scale = 0.5 * self.view_up * @as(f32, @floatFromInt(self.frame_size.detailHeight()));
@@ -317,7 +330,7 @@ pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.S
         for (maps.maps[spots_from..]) |*map| map.forget();
     }
     keepSlots(shadow.LocalShadowData, frame.local_shadows[0..frame.local_shadow_count], maps.maps[lamps_from..spots_from], 6);
-    keepSlots(shadow.SpotShadowData, frame.spot_shadows[0..frame.spot_shadow_count], maps.maps[spots_from..], 1);
+    keepSlots(shadow.SpotShadowData, frame.spot_shadows[0..frame.spot_shadow_count], maps.maps[spots_from..under_map], 1);
     return true;
 }
 
@@ -424,7 +437,10 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
     work.movers = try listMovers(self, arena);
     const moving = try movingBoxes(self, arena, work.movers);
 
-    if (frame.spot_shadow_count > 0) self.pipeline.ensureSpotShadowMaps();
+    if (frame.spot_shadow_count > 0 and self.pipeline.ensureSpotShadowPages(most_spots)) {
+        for (maps.maps[spots_from..]) |*map| map.forget();
+    }
+    if (frame.under) |*under| try planUnder(self, arena, &work, moving, under);
     if (frame.has_directional) for (0..@min(frame.cascade_count, self.pipeline.sun_shadow_layers)) |index| {
         const sun = &maps.suns[index].?;
         try planMap(self, arena, &work, moving, &.{
@@ -741,6 +757,55 @@ fn contactPass(self: *WorldRenderer) *shadow_contact.ContactPass {
 /// over the one in `contactPicture`.
 pub fn drawContactShadows(self: *WorldRenderer, target: wgpu.WGPUTextureView, view: *const shadow_contact.ContactPass.View, width: u32, height: u32, hdr: bool) void {
     contactPass(self).render(self.pipeline.scene_bind_group, target, self.pipeline.depth_view, view, width, height, hdr);
+}
+
+/// The four tiles have different clipping volumes and independent dirty
+/// rectangles, but share one render pass and never need a backup texture.
+fn planUnder(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, moving: ?[]const culling.Box, under: *const shadow.ShadowFrameData.Under) !void {
+    const side = constants.SPOT_SHADOW_SIZE / 2;
+    const window = Rect.square(side);
+    const maps = &self.shadow_maps;
+    const changes = &self.kept.table.throwers.changes;
+    const first = work.pieces.items.len;
+    var clear = true;
+    for (under.matrices, 0..) |matrix, tile| {
+        const map = &maps.maps[under_map + tile];
+        maps.planned.set(under_map + tile);
+        const plan = map.plan(&.{
+            .view_proj = matrix,
+            .side = side,
+            .window = window,
+            .mark = changes.count,
+            .changes = changes.since(map.since()),
+            .movers = moversIn(moving, matrix, side, window),
+            .triangles = 0,
+            .worth_a_back = 0,
+            .room = false,
+        });
+        clear = clear and plan.front.count == 1 and plan.front.rects[0].holds(window);
+        for ([_]*const Region{ &plan.front, &plan.movers }, 0..) |region, layer| {
+            for (region.slice()) |rect| try work.pieces.append(arena, .{
+                .matrix = matrix,
+                .rect = rect,
+                .side = side,
+                .at = .{ @intCast((tile % 2) * side), @intCast((tile / 2) * side) },
+                .fill = if (layer == 0) .far else .nothing,
+                .layer = if (layer == 0) .still else .moving,
+            });
+        }
+    }
+    const count = work.pieces.items.len - first;
+    if (count == 0) return;
+    if (clear) for (work.pieces.items[first..]) |*piece| {
+        piece.fill = .nothing;
+    };
+    const view = try self.shadowLayer(self.pipeline.spot_shadow_texture, self.pipeline.spot_shadow_layers);
+    try work.passes.append(arena, .{
+        .target = .{ .view = view, .name = "sun_under", .whose = .sun, .list = forward.under_list },
+        .clear = clear,
+        .first = @intCast(first),
+        .count = @intCast(count),
+    });
 }
 
 fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, moving: ?[]const culling.Box, wanted: *const Wanted) !void {

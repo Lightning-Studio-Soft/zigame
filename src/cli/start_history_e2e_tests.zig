@@ -47,6 +47,17 @@ const Terminal = struct {
         try testing.expectEqual(std.process.Child.Term{ .exited = code }, result.term);
         return std.mem.concat(self.arena, u8, &.{ result.stdout, result.stderr });
     }
+
+    /// What `zigame aside` answers with `--json`, among the lines of the log.
+    fn asideJson(self: *const Terminal, comptime Answer: type, words: []const []const u8) !Answer {
+        const said = try self.saysOf("aside", try std.mem.concat(self.arena, []const u8, &.{ words, &.{"--json"} }), 0);
+        errdefer std.debug.print("{s}\n", .{said});
+        var lines = std.mem.tokenizeAny(u8, said, "\r\n");
+        while (lines.next()) |line| {
+            if (line[0] == '[' or line[0] == '{') return std.json.parseFromSliceLeaky(Answer, self.arena, line, .{ .ignore_unknown_fields = true });
+        }
+        return error.NoJson;
+    }
 };
 
 test "start-history gives a project without a history its first checkpoint, and says what it did" {
@@ -130,6 +141,44 @@ test "an undo and a rollback say what of a person's they kept, and the command t
     try expectHas(try terminal.saysOf("aside", &.{ "delete", id }, 0), "deleted 1 file(s), 86 B, that were kept aside as ");
     try expectHas(try terminal.saysOf("aside", &.{"list"}, 0), "0 set(s) kept aside");
     _ = try terminal.saysOf("aside", &.{ "delete", id }, 1);
+}
+
+test "aside answers in JSON for each of its three actions, as its line in --help says" {
+    if (comptime zigame_exe == null) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const terminal: Terminal = try .open(arena, tmp.dir);
+    _ = try terminal.says("start-history", 0);
+    const list = "game/list.txt";
+    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = "of the history\n" });
+    _ = try terminal.saysOf("checkpoint", &.{"a list"}, 0);
+
+    const Set = struct { id: []const u8, bytes: u64, file_count: usize };
+    try testing.expectEqual(@as(usize, 0), (try terminal.asideJson([]Set, &.{"list"})).len);
+    const mine = "for this person alone\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = mine });
+    _ = try terminal.saysOf("rollback", &.{ "HEAD", "--discard" }, 0);
+    const discarded = try terminal.asideJson([]Set, &.{"list"});
+    try testing.expectEqual(@as(usize, 1), discarded.len);
+    try testing.expectEqual(@as(usize, 1), discarded[0].file_count);
+    try testing.expectEqual(@as(u64, mine.len), discarded[0].bytes);
+
+    const restored = try terminal.asideJson(struct { restored: []const []const u8 }, &.{ "restore", discarded[0].id });
+    try testing.expectEqual(@as(usize, 1), restored.restored.len);
+    try testing.expectEqualStrings("list.txt", restored.restored[0]);
+    try testing.expectEqualStrings(mine, try tmp.dir.readFileAlloc(io, list, arena, .limited(100)));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = list, .data = "another one\n" });
+    _ = try terminal.saysOf("rollback", &.{ "HEAD", "--discard" }, 0);
+    const sets = try terminal.asideJson([]Set, &.{"list"});
+    const last = sets[sets.len - 1].id;
+    const deleted = try terminal.asideJson(struct { deleted: []const u8, files: usize }, &.{ "delete", last });
+    try testing.expectEqualStrings(last, deleted.deleted);
+    try testing.expectEqual(@as(usize, 1), deleted.files);
+    try testing.expectEqual(sets.len - 1, (try terminal.asideJson([]Set, &.{"list"})).len);
 }
 
 test "an undo that stops at a new file names it, and says what to do" {
