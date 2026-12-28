@@ -135,6 +135,93 @@ test "a red box over a glossy floor reads red in the floor" {
     for (colorAt(before, front, face), colorAt(after, front, face)) |was, now| try std.testing.expectApproxEqAbs(was, now, 0.0);
 }
 
+test "custom_mirror: a red box reflects until the pixel opts out or the shader loses mirror" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "assets/shaders");
+    const path = "assets/shaders/floor.wgsl";
+    const plain =
+        \\const sky = vec3f(0.03, 0.08, 0.25);
+        \\fn surface(s: Surface) -> vec4f { return vec4f(sky, 1); }
+        \\
+    ;
+    const shiny = plain ++
+        \\fn mirror(s: Surface) -> Mirror {
+        \\    return Mirror(s.normal, 0.08, vec3f(0.9), sky);
+        \\}
+    ;
+    const dry = plain ++
+        \\fn mirror(s: Surface) -> Mirror { return Mirror(s.normal, 0.0, vec3f(1), sky); }
+    ;
+    var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(root[0..try tmp.dir.realPath(std.testing.io, &root)]);
+    // The material's own roughness would exclude the floor. Only mirror decides.
+    var world = try floorWorld(.{ .ssr = 1 }, 0.95);
+    defer world.deinit();
+    const floor = world.entitiesWith(components.MaterialComponent)[0];
+    const material = world.getComponentMut(floor, components.MaterialComponent).?;
+    material.setShader(path);
+    material.double_sided = true;
+    try addBox(&world, box_at);
+    const image = mirrored(math.vec3(0, 0.7, 0.5));
+    const open = math.vec3(1.5, 0, 0.6);
+    var base: [3]f64 = undefined;
+    var side: [3]f64 = undefined;
+    const Case = enum { original, wet, removed, dry_pixel, too_rough };
+    for ([_]Case{ .original, .wet, .removed, .dry_pixel, .too_rough }) |case| {
+        const source: []const u8 = switch (case) {
+            .original, .removed => plain,
+            .wet, .too_rough => shiny,
+            .dry_pixel => dry,
+        };
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = source });
+        renderer.invalidateAsset(path);
+        if (case == .too_rough) try setPost(&world, .{ .ssr = 1, .ssr_max_roughness = 0.05 });
+        const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, front.camera(), width, height, 0, null);
+        defer allocator.free(pixels);
+        try std.testing.expectEqual(0, renderer.custom_failures);
+        const center = colorAt(pixels, front, image);
+        const clear = colorAt(pixels, front, open);
+        std.debug.print("custom mirror {t}: box image {any}, open floor {any}\n", .{ case, rounded(center), rounded(clear) });
+        if (case == .original) {
+            try std.testing.expect(renderer.reflections == null);
+            try std.testing.expect(redness(center) < 0);
+            base = center;
+            side = clear;
+        } else if (case == .wet) {
+            try std.testing.expect(redness(center) > 80);
+        } else {
+            try std.testing.expect(apart(base, center) <= 1);
+        }
+        try std.testing.expect(apart(side, clear) <= 1);
+    }
+
+    // The same shader over both kinds of flat terrain.
+    try setPost(&world, .{ .ssr = 1 });
+    world.removeComponent(floor, components.MeshRenderer);
+    const height_map = @import("../terrain/height_map.zig");
+    const samples = try allocator.alloc(u16, 33 * 33);
+    @memset(samples, 0);
+    var map = try height_map.HeightMap.init(allocator, 33, samples);
+    defer map.deinit();
+    for ([_]bool{ false, true }) |mapped| {
+        var terrain = components.Terrain{ .size = 16, .height = 0, .cast_shadows = false };
+        if (mapped) {
+            terrain.height = 1;
+            terrain.setHeightmap("flat.r16");
+            try world.setComponent(floor, height_map.Handle, .{ .map = &map, .id = 1 });
+        }
+        try world.setComponent(floor, components.Terrain, terrain);
+        const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, front.camera(), width, height, 0, null);
+        defer allocator.free(pixels);
+        try std.testing.expect(redness(colorAt(pixels, front, image)) > 80);
+        try std.testing.expect(apart(side, colorAt(pixels, front, open)) <= 1);
+    }
+}
+
 /// The active camera's `PostProcess`, for a world already built.
 fn setPost(world: *World, post: components.PostProcess) !void {
     const eye = components.camera_mod.activeEntity(world) orelse return error.NoCamera;

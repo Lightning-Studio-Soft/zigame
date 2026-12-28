@@ -1165,7 +1165,8 @@ pub const all = [_]Recipe{
         \\`specular_size`, `ramp_texture`); `Outline` inks a mesh; `FaceShading` shades a toon head by an
         \\SDF map. `PostProcess` `edges`, `lut`, `pixelate`, `posterize`, `halftone`, `crt`, `god_rays`,
         \\`speed_lines`, `impact_frames`; `HitFlash` is the hit. `Material.shader` names a WGSL
-        \\`fn surface(in: Surface) -> vec4<f32>` (`.zigame/docs/RENDERING.md` -> "Custom materials").
+        \\`fn surface(in: Surface) -> vec4<f32>`. To reflect the screen, add `fn mirror(in: Surface) -> Mirror`
+        \\and enable `PostProcess.ssr` (`.zigame/docs/RENDERING.md` -> "Custom materials").
         \\For the whole picture, put a WGSL file on the camera in `PostProcess.shader`. Write
         \\`fn screen(in: Screen) -> vec3<f32>`. It sees the image after TAA and before grain, FXAA
         \\and the UI. Use `screen_distance(uv)` for lines that fade with distance (see "Screen shaders").

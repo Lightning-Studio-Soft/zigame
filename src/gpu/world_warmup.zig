@@ -447,7 +447,10 @@ const Walk = struct {
         // With no memory for them the frame makes them.
         const makings: []custom_ahead.Making = custom_ahead.begin(renderer, self.arena, self.shaders.items, kinds) catch &.{};
         lit_ahead.makeWith(&renderer.pipeline, &self.shown, makings);
-        custom_ahead.end(renderer, makings);
+        const mirrors = custom_ahead.end(renderer, makings);
+        // The only glossy thing in view may have a shader of its own.
+        if (mirrors and self.pictures.mirrors > 0 and renderer.reflections == null)
+            renderer.reflections = .init(renderer.device, renderer.queue);
     }
 
     /// Note the plain pipeline of such a mesh and its twin, for when it starts

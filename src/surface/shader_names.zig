@@ -35,7 +35,7 @@ const vertex_stage = [_][]const u8{"VertexIn"};
 /// (`compare.zig`: a new one that must be given breaks). With two of one type
 /// changed about, it compiles and lights with the wrong numbers, so the
 /// structure's own line says their order.
-const made_by_shaders = [_][]const u8{"GpuLight"};
+const made_by_shaders = [_][]const u8{ "GpuLight", "Mirror" };
 
 pub const Error = Allocator.Error || Writer.Error;
 
@@ -45,6 +45,8 @@ pub fn write(arena: Allocator, writer: *Writer) Error!void {
         custom_module.custom_prefix ++ custom_module.custom_suffix,
         custom_module.custom_skin_prefix ++ custom_module.custom_suffix,
     });
+    // Only opt-in modules have this constructor. Keep its argument order too.
+    try writeOf(arena, writer, &.{custom_module.mirror_source});
 }
 
 /// The lines of what every one of `modules` declares.

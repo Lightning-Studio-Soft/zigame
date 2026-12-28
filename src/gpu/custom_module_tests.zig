@@ -8,6 +8,43 @@ const wgsl = @import("wgsl.zig");
 
 const testing = std.testing;
 
+const simple_surface = "fn surface(s: Surface) -> vec4f { return vec4f(s.base_color, 1.0); }\n";
+
+test "custom module: only a mirror returning the engine's Mirror adds a reflection entry" {
+    const source = simple_surface ++
+        \\fn fs_custom_mirror() -> f32 { return 0.1; }
+        \\fn mirror(/* pixel */ pixel: Surface,
+        \\) -> Mirror { return Mirror(pixel.normal, fs_custom_mirror(), vec3f(1), vec3f(0)); }
+    ;
+    try testing.expect(shader_check.check(source) == null);
+    for ([_]bool{ false, true }) |skinned| {
+        const text = try custom_module.compose(testing.allocator, source, skinned);
+        defer testing.allocator.free(text);
+        try testing.expectEqual(1, std.mem.count(u8, text, "struct Mirror {"));
+        try testing.expectEqual(1, std.mem.count(u8, text, "fn fs_custom_mirror(in:"));
+        try testing.expect(std.mem.indexOf(u8, text, "fn zg1_fs_custom_mirror()") != null);
+        try testing.expect(std.mem.indexOf(u8, text, "let m = mirror(s);") != null);
+    }
+}
+
+test "custom module: no mirror or a file's own mirror helper keeps the old module byte for byte" {
+    for ([_][]const u8{
+        simple_surface,
+        simple_surface ++ "// fn mirror(s: Surface) -> Mirror {}",
+        simple_surface ++ "fn mirror(v: vec3f) -> vec3f { return -v; }",
+        simple_surface ++ "fn mirror(s: Surface) -> f32 { return s.roughness; }",
+        simple_surface ++ "struct Mirror { x: f32 }; fn mirror(s: Surface) -> Mirror { return Mirror(s.time); }",
+        simple_surface ++ "fn mirror(s: Surface) -> Mirror { return s.time; } alias Mirror = f32;",
+    }) |source| {
+        try testing.expect(shader_check.check(source) == null);
+        const text = try custom_module.compose(testing.allocator, source, false);
+        defer testing.allocator.free(text);
+        const old = try custom_module.composeWith(testing.allocator, .of(false), source);
+        defer testing.allocator.free(old);
+        try testing.expectEqualStrings(old, text);
+    }
+}
+
 /// An engine that has gained `air_density`, `Haze` and `LIT_HAZE`, and calls
 /// WGSL's `step`.
 pub const engine: custom_module.Engine = .{

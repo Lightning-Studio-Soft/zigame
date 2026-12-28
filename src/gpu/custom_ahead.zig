@@ -9,7 +9,6 @@
 //! draw that names it, which says what is wrong with it
 //! (`WorldRenderer.customFor`).
 const std = @import("std");
-const wgpu = @import("wgpu");
 const forward = @import("forward_pipeline.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const world_materials = @import("world_materials.zig");
@@ -31,23 +30,21 @@ pub const Making = struct {
     double_sided: bool = false,
     /// `[hdr]`.
     kinds: [2]bool,
-    module: wgpu.WGPUShaderModule,
+    shader: forward.CustomModule,
     answer: *forward.ShaderAnswer,
-    made: [2]wgpu.WGPURenderPipeline = @splat(null),
+    made: forward.CustomPipelines = undefined,
 
     /// Whether threads have a scope each for what goes wrong, or share one, what
     /// one of them did wrong is in some answer: `end` hears them all.
     pub fn make(self: *Making) void {
         forward.ShaderAnswer.push(self.owner.device);
-        for (&self.made, self.kinds, [_]bool{ false, true }) |*made, wanted, hdr| {
-            if (wanted) made.* = self.owner.createCustomKind(self.module, self.skinned, self.double_sided, hdr);
-        }
+        self.made = self.owner.createCustomKinds(self.shader, self.skinned, self.double_sided, self.kinds);
         self.answer.pop(self.owner.device, null);
     }
 
     fn drop(self: *Making) void {
-        for (self.made) |made| if (made != null) pipeline_share.releaseRenderPipeline(made);
-        pipeline_share.releaseShaderModule(self.module);
+        self.made.deinit();
+        pipeline_share.releaseShaderModule(self.shader.module);
     }
 };
 
@@ -63,40 +60,42 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
         if (shader_check.check(source) != null) continue;
         const answer = forward.ShaderAnswer.create(renderer.allocator) catch continue;
         forward.ShaderAnswer.push(renderer.device);
-        const module = renderer.pipeline.createCustomModule(arena, source, ask.skinned) catch null;
+        const shader = renderer.pipeline.createCustomModule(arena, source, ask.skinned) catch null;
         answer.pop(renderer.device, null);
-        if (module == null or !answer.isIn() or answer.problem() != null) {
+        if (shader == null or shader.?.module == null or !answer.isIn() or answer.problem() != null) {
             answer.release();
-            if (module != null) pipeline_share.releaseShaderModule(module);
+            if (shader) |made| if (made.module != null) pipeline_share.releaseShaderModule(made.module);
             continue;
         }
-        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .skinned = ask.skinned, .double_sided = ask.double_sided, .kinds = kinds, .module = module, .answer = answer });
+        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .skinned = ask.skinned, .double_sided = ask.double_sided, .kinds = kinds, .shader = shader.?, .answer = answer });
     }
     return makings.items;
 }
 
 /// All of `makings` are made: draw with them, or, when the compiler refused any,
 /// with none, since only the draw that asks for one alone learns which it was.
-pub fn end(renderer: *WorldRenderer, makings: []Making) void {
+/// True if a warmed shader can mirror the screen.
+pub fn end(renderer: *WorldRenderer, makings: []Making) bool {
     const refused = for (makings) |making| {
         if (!making.answer.isIn() or making.answer.problem() != null) break true;
     } else false;
+    var mirrors = false;
     for (makings) |*making| {
         making.answer.release();
         if (refused) {
             making.drop();
             continue;
         }
-        const is_whole = making.made[0] != null and making.made[1] != null;
+        if (making.made.mirror != null) mirrors = true;
+        if (making.made.kinds[0] != null and making.made.kinds[1] != null) {
+            pipeline_share.releaseShaderModule(making.shader.module);
+        } else {
+            making.made.rest = .{ .module = making.shader.module, .allocator = renderer.allocator, .instance = renderer.instance };
+        }
         making.entry.variant(making.skinned, making.double_sided).* = .{
-            .pipelines = .{
-                .kinds = making.made,
-                .skinned = making.skinned,
-                .double_sided = making.double_sided,
-                .rest = if (is_whole) null else .{ .module = making.module, .allocator = renderer.allocator, .instance = renderer.instance },
-            },
+            .pipelines = making.made,
             .asked = null,
         };
-        if (is_whole) pipeline_share.releaseShaderModule(making.module);
     }
+    return mirrors;
 }

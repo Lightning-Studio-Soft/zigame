@@ -117,6 +117,17 @@ test "shader names: a field more breaks a structure that a shader makes itself, 
     try expectBreaks("shader Surface.uv its type went from vec2<f32> to vec4<f32>\n", "uv: vec2<f32>", "uv: vec4<f32>");
 }
 
+test "shader names: the optional Mirror constructor keeps its field order" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try shader_names.write(arena, &out.writer);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "shader Mirror\tkind=struct\tfields=(normal, roughness, weight, replaced)\n") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "shader Mirror.weight\ttype=vec3<f32>\trequired=true\n") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "shader fs_custom_mirror") == null);
+}
+
 test "shader names: every name 1.0.0 had, and only that, is one a file may not take" {
     var each = std.mem.tokenizeScalar(u8, releases.first_shader_names, '\n');
     var names: usize = 0;

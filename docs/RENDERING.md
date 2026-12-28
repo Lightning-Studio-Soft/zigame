@@ -5639,7 +5639,7 @@ opaque + sky ─▶ outlines ─▶ [reflections: solid] ─▶ decals ─▶ tr
 One run is, in order (`gpu/post_reflections.zig`, `shaders/reflections.wgsl`):
 
 1. **The glossy surfaces** (`gpu/post_reflection_surface.zig`,
-   `shaders/reflection_surface.wgsl`): normal, roughness and depth; the sky's or the probe's
+   `shaders/reflection_surface.wgsl`, `shaders/custom_mirror.wgsl` and `shaders/reflection_output.wgsl`): normal, roughness and depth; the sky's or the probe's
    reflection as the main pass added it; and the Fresnel weight. It shares the main pass's
    bindings, so normal maps, roughness maps, skinning, terrain and water's waves all count.
 2. **A pyramid of nearest depths** from the depth buffer, six levels, once a frame.
@@ -5738,8 +5738,9 @@ a ball and whatever is off screen fall to the probe or the sky, so a room wants 
 `ReflectionProbe` as well. One mirror ray and one bounce: a mirror in a mirror shows the
 sky's or the probe's reflection. Glass and water show in no other surface's reflection (the
 solid run is before them), and neither do sprites and particles; where glossy panes overlap,
-the nearest one reflects. A custom material and a
-GPU-driven crowd are mirrored but do not mirror. Nothing knows how deep a thing really is, so
+the nearest one reflects. A custom material can mirror the screen by defining
+`fn mirror(in: Surface) -> Mirror` (see “Custom materials”). Without that function it
+can still appear in other reflections, as can a GPU-driven crowd. Nothing knows how deep a thing really is, so
 a thin one can look drawn out in a mirror beside it (lower `ssr_thickness`). No specular
 occlusion was added: `ssao` already darkens every light, the sky's reflection with it, and a
 version of its own would need the lights kept apart. Tracing at half resolution is the
@@ -6145,13 +6146,13 @@ is white. A shader takes precedence over `TerrainMaterials` for drawing.
 
 A project may carry **WGSL material shaders as assets**, `assets/shaders/<name>.wgsl`, named
 by `Material.shader` (inline or in a material file: `"shader": "assets/shaders/x.wgsl"`). The
-contract (`shaders/custom_material.wgsl`, `project/shader_check.zig`): the file defines ONE function,
+file must define this function (`shaders/custom_material.wgsl`, `project/shader_check.zig`)
 
 ```wgsl
 fn surface(in: Surface) -> vec4<f32>
 ```
 
-and returns linear radiance and alpha. `Surface` carries `world_position`, `normal`, `view_dir`,
+It returns linear radiance and alpha. `Surface` carries `world_position`, `normal`, `view_dir`,
 `uv`, the vertex `color` (`COLOR_0`, white without one), `base_color` (with its map) and
 `base_factor` (without), `alpha`, `metallic`, `roughness`, `emissive` and `emissive_factor`,
 `occlusion` (baked shading from an ORM picture, 1 without one), `time`,
@@ -6165,6 +6166,42 @@ everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment
 ask for the shadow of a place far from what it draws, so in a scene that has one no caster is left out
 of a map for throwing its shadow where nobody looks ("Culling").
 
+**To mirror the screen**, turn up `PostProcess.ssr` and add the optional `mirror` function
+beside `surface`. Here a wet floor reflects a blue sky where the ray finds nothing.
+
+```wgsl
+const sky = vec3f(0.08, 0.16, 0.32);
+const shine = vec3f(0.6);
+
+fn surface(s: Surface) -> vec4f {
+    return vec4f(0.1 * s.base_color + sky * shine, 1.0);
+}
+
+fn mirror(s: Surface) -> Mirror {
+    return Mirror(s.normal, 0.08, shine, sky * shine);
+}
+```
+
+The engine supplies `Mirror`. Give it these four fields in order.
+
+| Field | Type | What to give |
+| --- | --- | --- |
+| `normal` | `vec3f` | Unit shading normal in world space, including any ripples |
+| `roughness` | `f32` | Zero or less skips this pixel. Positive values blur and fade out at `ssr_max_roughness`, regardless of the material's own roughness |
+| `weight` | `vec3f` | Multiplier per colour channel for reflected light, from 0 to 1 |
+| `replaced` | `vec3f` | The reflected light already included in `surface`, with its weight applied. Use `vec3f(0)` if there is none |
+
+The reflection pass calls `mirror` with the same inputs as `surface`. Share any cutout
+test between the two functions so both discard the same pixels. The engine applies the
+camera fade, weather, fog and air. A hit changes the linear colour by
+`found * (screen * weight - replaced)`, where `found` includes the screen reflection's
+strength and fades. A miss leaves the colour alone. See “Screen-space reflections”.
+
+This works on ordinary, skinned, double-sided and instanced meshes, including
+`ModelScatter` and both kinds of `Terrain`. A file without this signature adds no
+reflection code or pipeline. An unrelated helper called `mirror` or a file's own
+definition of `Mirror` keeps its original meaning.
+
 **Hand the lights `in.world_position` as it stands** and leave a `Surface`'s place alone, unless the shader is about another
 place, as water is about its bed. On a Windows PC without a Vulkan driver a shader that asks how much sun comes to another place takes
 twice as long to build (48 s instead of 24 s on one build machine). `sun_asks.mayAskElsewhere` reads that from the file: a place of its
@@ -6172,8 +6209,9 @@ own handed to `light_shadow` or `sample_sun_shadow` (a `let p = in.world_positio
 a `Surface` made from nothing, or a pointer. It is the same picture either way.
 
 The engine's module is concatenated AHEAD of the file (the scene bindings, the lights, `pbr.wgsl`,
-the `Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
-`fs_custom_hdr`: linear), so the file may declare helpers and constants but not bindings
+the `Surface` builder) and the fragment entry points AFTER it (`fs_custom` for LDR,
+`fs_custom_hdr` for linear HDR and optionally `fs_custom_mirror` for reflections).
+The file may declare helpers and constants but not bindings
 (`@group`), entry points (`@vertex`/`@fragment`/`@compute`) or the engine's names; `shader_check`
 finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`, once
 however many materials use the file. A byte order mark that an editor wrote at the start of a file
@@ -6187,7 +6225,8 @@ of the two something else (`gpu/custom_module.zig`), on the same line.
 `WorldRenderer.customFor` reads the file through the asset cache (`readText`), runs the contract
 check, and compiles the module under an error scope
 (`ForwardPipeline.buildCustomPipelines`, whose `ShaderAnswer` holds what the compiler says of it)
-into an LDR and an HDR pipeline — unskinned with the vertex colours
+into an LDR and an HDR pipeline, plus the reflection pipeline when requested. All use the
+same vertex stage, unskinned with the vertex colours
 as slot 2 (`custom_vs.wgsl`, location 14), skinned through `standard_skin_vs.wgsl` with white
 colours (the attribute slots are full). The pipelines are cached by path, skinning and sidedness and dropped by
 `invalidateAsset` (the watcher's asset change), so an edited shader shows on the next frame. **A

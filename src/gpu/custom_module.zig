@@ -1,6 +1,6 @@
 //! **The module a custom material is compiled as** (docs/RENDERING.md ->
 //! "Custom materials"): the engine's shaders, the project's file after them,
-//! and the entry points that call its `surface`.
+//! and the entry points that call its `surface` and optional `mirror`.
 //!
 //! **What a file may call its own never shrinks.** WGSL has one namespace, so a
 //! function we add to `pbr.wgsl` would collide with a project's own of that
@@ -28,23 +28,36 @@ pub const custom_skin_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @
 pub const custom_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.sides;
 /// And where it may (`sun_asks.mayAskElsewhere`).
 pub const custom_asking_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.elsewhere;
+/// The public result type and the fragment entry that consumes it.
+pub const mirror_source = @embedFile("../shaders/custom_mirror.wgsl");
+const mirror_suffix = @embedFile("../shaders/reflection_output.wgsl") ++ mirror_source;
 
 /// The engine's part of a module, on both sides of the file.
 pub const Engine = struct {
     before: []const u8,
     after: []const u8,
     entry: []const u8 = shader_check.entry_point,
+    mirrors: bool = false,
 
     pub fn of(skinned: bool) Engine {
         return .{ .before = if (skinned) custom_skin_prefix else custom_prefix, .after = custom_suffix };
+    }
+
+    /// Keep the prefix fixed so a compiler's line still maps to the file.
+    pub fn material(file: []const u8, skinned: bool) Engine {
+        var engine: Engine = .of(skinned);
+        const asks = sun_asks.mayAskElsewhere(file);
+        engine.mirrors = shader_check.hasMirror(file);
+        if (engine.mirrors) {
+            engine.after = if (asks) custom_asking_suffix ++ mirror_suffix else custom_suffix ++ mirror_suffix;
+        } else if (asks) engine.after = custom_asking_suffix;
+        return engine;
     }
 };
 
 /// The text the compiler gets for a project's `file`. Caller frees.
 pub fn compose(allocator: Allocator, file: []const u8, skinned: bool) error{OutOfMemory}![]u8 {
-    var engine: Engine = .of(skinned);
-    if (sun_asks.mayAskElsewhere(file)) engine.after = custom_asking_suffix;
-    return composeWith(allocator, engine, file);
+    return composeWith(allocator, .material(file, skinned), file);
 }
 
 pub fn composeWith(allocator: Allocator, engine: Engine, file: []const u8) error{OutOfMemory}![]u8 {
@@ -100,6 +113,7 @@ fn clashes(arena: Allocator, engine: Engine, source: []const u8) error{OutOfMemo
     while (declared.next()) |own| try names.put(arena, own.name, .nobody);
     // The one the engine's part calls.
     _ = names.swapRemove(engine.entry);
+    if (engine.mirrors) _ = names.swapRemove("mirror");
 
     for ([_][]const u8{ engine.before, engine.after }) |text| {
         var engines: wgsl.Declarations = .{ .tokens = .{ .text = text } };
@@ -157,7 +171,7 @@ pub const Told = struct {
 /// and the names of that file. The compiler sees the engine's part too, and
 /// some of the names as `compose` changed them. The words are `arena`'s.
 pub fn tell(arena: Allocator, file: []const u8, skinned: bool, message: []const u8) error{OutOfMemory}!Told {
-    return tellWith(arena, file, .of(skinned), message);
+    return tellWith(arena, file, .material(file, skinned), message);
 }
 
 /// Translate an error from either kind of project shader.
