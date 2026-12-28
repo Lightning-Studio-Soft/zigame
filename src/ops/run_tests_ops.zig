@@ -201,7 +201,7 @@ fn hostCollectEvents(ctx: *anyopaque, filter: events_mod.Filter, out: []events_m
 }
 
 /// A test is about to look at a picture: start the GPU a host held back.
-fn startRenderer(self: *Session) void {
+pub fn startRenderer(self: *Session) void {
     const late = self.play_tests.late_renderer orelse return;
     self.play_tests.late_renderer = null;
     if (self.renderer != null) return;

@@ -80,6 +80,8 @@ pub fn open(comptime what: []const u8, self: *Session) api.Error!*Session {
     // The progress a game starts from, never the player's file as it is now —
     // the run being replayed may have changed it.
     _ = gameflow_ops.beginScratch(runner);
+    runner.setRenderer(self.renderer);
+    runner.photos.camera = self.photos.camera;
     return runner;
 }
 

@@ -1,0 +1,299 @@
+//! Player photos through a game script, with a real camera and GPU.
+const std = @import("std");
+const testing = std.testing;
+const Scene = @import("measured_scene_fixture.zig").Scene;
+const components = @import("../components/mod.zig");
+const photos = @import("../ops/photo_ops.zig");
+const png = @import("../image/png.zig");
+const album = @import("../runtime/photo_album.zig");
+const Session = @import("../ops/ops.zig").Session;
+const headless = @import("headless.zig");
+const surface = @import("surface_format.zig");
+
+fn noErrors(session: *Session) !void {
+    for (session.script_errors.items) |failure| std.debug.print("{s}\n", .{failure.message});
+    try testing.expectEqual(0, session.script_errors.items.len);
+}
+
+test "player photo: Lua receives the PNG name and texture at window size" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    session.ui_width = 256;
+    session.ui_height = 144;
+    try scene.write("scripts/photo.lua",
+        \\function on_start(self)
+        \\  zigame.on("photo_ready", function(p)
+        \\    assert(not p.file)
+        \\    self.state.preview = p.texture
+        \\  end)
+        \\  zigame.on("photo", function(p)
+        \\    assert(p.texture == self.state.preview)
+        \\    assert(p.file:match("%.png$") and not p.error)
+        \\    assert(p.width == 256 and p.height == 144)
+        \\    self:set("MeshRenderer", {material=p.texture})
+        \\    self:set_position(7, 0)
+        \\  end)
+        \\  assert(not zigame.photo.take({path="elsewhere.png"}))
+        \\  assert(not zigame.photo.take({width=1}))
+        \\  assert(not zigame.photo.take({width=0,height=1}))
+        \\  assert(not zigame.photo.take({width=1.5,height=1}))
+        \\  assert(not zigame.photo.take({width=4097,height=1}))
+        \\  assert(not zigame.photo.take({screens="false"}))
+        \\  assert(zigame.photo.take())
+        \\  assert(not zigame.photo.take())
+        \\  assert(not zigame.photo.open_folder())
+        \\end
+    );
+    const ball = try scene.spawn("Ball",
+        \\{"Transform":{},"MeshRenderer":{"mesh":"sphere"},"Fur":{},"Script":{"path":"scripts/photo.lua"}}
+    );
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(2);
+    try noErrors(session);
+    try testing.expectEqual(7, session.world.getComponent(ball, components.Transform).?.position[0]);
+    const texture = session.world.getComponent(ball, components.MeshRenderer).?.getMaterial();
+    try testing.expectEqualStrings(album.names[0], texture);
+    const image = session.photos.album.images[0].?;
+    const cache = &scene.renderer.world.assets;
+    cache.showPhotos(&session.photos.album);
+    try testing.expectEqual(256, cache.materialTexture(texture, .color).?.width);
+    try testing.expectEqual(256, scene.renderer.world.materialChoice(texture).texture.?.width);
+    try testing.expectEqual(144, cache.texture(texture).?.height);
+    try testing.expect(photos.request(session, .{}) != null);
+    // Check the actual PNG against the image the game sees.
+    var folder = try scene.tmp.dir.openDir(testing.io, "measured/.zigame/test-out/photos", .{ .iterate = true });
+    defer folder.close(testing.io);
+    var files = folder.iterate();
+    const entry = (try files.next(testing.io)).?;
+    const bytes = try folder.readFileAlloc(testing.io, entry.name, testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    var decoded = try png.decode(testing.allocator, bytes);
+    defer decoded.deinit(testing.allocator);
+    try testing.expectEqualSlices(u8, image.pixels, decoded.rgba);
+    try testing.expect(try files.next(testing.io) == null);
+    try session.ops().setPlayState(.stopped);
+    cache.showPhotos(&session.photos.album);
+    try testing.expect(cache.texture(album.names[0]) == null);
+    // A UHD frame fits the budget. Larger requests never reach the GPU.
+    try testing.expect(photos.request(session, .{ .width = 4096, .height = 4096 }) != null);
+    try testing.expect(photos.request(session, .{ .width = 3840, .height = 2160 }) == null);
+    try testing.expectEqual(3840, session.photos.pending.?.width);
+    try testing.expectEqual(2160, session.photos.pending.?.height);
+}
+
+test "player photo: a square frame settles the coat, keeps the post effect and draws UI and pointer only by request" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    const camera = session.findEntityByName("Camera").?;
+    try session.ops().setComponent(.{ .entity = camera, .component = "Transform", .fields_json =
+        \\{"position":[0,0,1.6],"rotation":[0,0,0,1]}
+    });
+    try session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json =
+        \\{"saturation":0,"bloom":0}
+    });
+    _ = try scene.spawn("Coat",
+        \\{"Transform":{},"MeshRenderer":{"mesh":"sphere","material":"#d24e0a"},"Fur":{"quality":"full","layers":16,"length":0.12,"root_tint":[0.08,0.02,0.01,1],"tip_tint":[1,0.48,0.1,1]}}
+    );
+    _ = try scene.spawn("Letters",
+        \\{"Label":{"text":"PHOTO","anchor":"center","color":[1,0,0,1]}}
+    );
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(1);
+    const game_time = session.elapsed;
+    const viewport = session.ui_width;
+    const digest = session.stateDigest();
+    const renderer = &scene.renderer.world;
+    const before = renderer.view_frame;
+    try testing.expect(photos.request(session, .{ .width = 256, .height = 256 }) == null);
+    photos.finishFrame(session);
+    const clean = session.photos.album.images[0].?;
+    try testing.expectEqual(256, clean.width);
+    try testing.expectEqual(clean.width, clean.height);
+    try testing.expectEqual(before, renderer.view_frame);
+    try testing.expect(!renderer.past_of_readbacks and !renderer.sampling_photo);
+    try testing.expectEqual(32, renderer.fur_sample);
+    try testing.expectEqual(31, renderer.past_aside.temporal.?.now.age);
+    try testing.expectEqual(game_time, session.elapsed);
+    try testing.expectEqual(viewport, session.ui_width);
+    try testing.expectEqual(digest, session.stateDigest());
+    session.photos.last_shot = null;
+    try testing.expect(photos.request(session, .{ .width = 256, .height = 256, .screens = true, .pointer = true }) == null);
+    photos.finishFrame(session);
+    const with_ui = session.photos.album.images[1].?;
+    try testing.expect(!std.mem.eql(u8, clean.pixels[0..4], with_ui.pixels[0..4]));
+    var letters: usize = 0;
+    for (0..256 * 256) |pixel| {
+        const color = clean.pixels[pixel * 4 ..][0..4];
+        try testing.expect(@abs(@as(i16, color[0]) - color[1]) < 4);
+        const shown = with_ui.pixels[pixel * 4 ..][0..4];
+        if (shown[0] > shown[1] +| 12) letters += 1;
+    }
+    try testing.expect(letters > 0);
+}
+
+test "player photo: a missing renderer and a blocked folder both reach the listener" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    try scene.write("scripts/missing.lua",
+        \\function on_start(self)
+        \\  zigame.on("photo", function(p)
+        \\    assert(not p.file and not p.texture and #p.error > 0)
+        \\    self:set_position(self.state.count + 1,0)
+        \\    self.state.count = self.state.count + 1
+        \\  end)
+        \\  self.state.count = 0
+        \\  assert(zigame.photo.take({width=64,height=64}))
+        \\end
+    );
+    const actor = try scene.spawn("Photographer",
+        \\{"Transform":{},"Script":{"path":"scripts/missing.lua"}}
+    );
+    const session = scene.session;
+    session.setRenderer(null);
+    try session.ops().step(2);
+    try noErrors(session);
+    try testing.expectEqual(1, session.world.getComponent(actor, components.Transform).?.position[0]);
+    session.setRenderer(scene.renderer.renderer());
+    try scene.write(".zigame/test-out/photos", "occupied");
+    try session.ops().step(60);
+    try testing.expect(photos.request(session, .{ .width = 64, .height = 64 }) == null);
+    try session.ops().step(2);
+    try noErrors(session);
+    try testing.expectEqual(2, session.world.getComponent(actor, components.Transform).?.position[0]);
+    // The disk failed. The player still has the preview.
+    try testing.expect(session.photos.album.images[0] != null);
+}
+
+test "player photo: a game window writes off the tick, opens only its folder and never does either on replay" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    const plan = surface.choose(&.{surface.rgba8_unorm}, &surface.world_direct);
+    const device = scene.device;
+    var graphics = @import("../runtime/standalone.zig").Graphics.init(testing.allocator, device.device, device.queue, plan, scene.root, &session.world, .{});
+    defer graphics.deinit();
+    const Recorder = struct {
+        var root: []const u8 = "";
+        var opens: usize = 0;
+
+        fn pictures() ?[]const u8 {
+            return root;
+        }
+        fn reveal(path: []const u8) bool {
+            if (!std.mem.eql(u8, std.fs.path.basename(path), "Measured")) return false;
+            if (!std.mem.eql(u8, std.fs.path.dirname(path).?, root)) return false;
+            opens += 1;
+            return true;
+        }
+    };
+    Recorder.root = scene.root;
+    Recorder.opens = 0;
+    defer Recorder.root = "";
+    session.interactive_play = true;
+    session.photos.desktop = .{ .pictures = Recorder.pictures, .reveal = Recorder.reveal };
+    session.photos.camera = graphics.photoCamera(device.instance);
+    try session.ops().setPlayState(.playing);
+    try testing.expect(photos.request(session, null) == null);
+    try testing.expect(photos.request(session, null) != null);
+    try testing.expectEqual(1, Recorder.opens);
+    try testing.expect(photos.request(session, .{ .width = 128, .height = 96 }) == null);
+    photos.finishFrame(session);
+    try testing.expect(session.photos.worker != null);
+    try testing.expect(photos.request(session, .{}) != null);
+    for (0..5000) |_| {
+        photos.finishFrame(session);
+        if (session.photos.worker == null) break;
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+    }
+    try testing.expect(session.photos.album.images[0] != null);
+    try expectOnePhoto(&scene, "measured/Measured");
+    session.players.watched = true;
+    session.photos.last_open = null;
+    session.photos.last_shot = null;
+    try testing.expect(photos.request(session, null) != null);
+    try testing.expect(photos.request(session, .{ .width = 96, .height = 96 }) == null);
+    photos.finishFrame(session);
+    try testing.expect(session.photos.worker == null);
+    try expectOnePhoto(&scene, "measured/.zigame/test-out/photos");
+    try expectOnePhoto(&scene, "measured/Measured");
+    try testing.expectEqual(1, Recorder.opens);
+    // A scene switch cannot leak a completion to the next listener.
+    session.players.watched = false;
+    session.photos.last_live_shot = null;
+    try testing.expect(photos.request(session, .{ .width = 128, .height = 96 }) == null);
+    photos.finishFrame(session);
+    session.photos.reset();
+    try testing.expect(session.photos.worker != null);
+    try testing.expect(session.photos.album.images[0] == null);
+    try testing.expect(session.photos.album.images[1] == null);
+}
+
+fn expectOnePhoto(scene: *Scene, path: []const u8) !void {
+    var folder = try scene.tmp.dir.openDir(testing.io, path, .{ .iterate = true });
+    defer folder.close(testing.io);
+    var files = folder.iterate();
+    const file = (try files.next(testing.io)) orelse return error.PhotoMissing;
+    try testing.expect(std.mem.endsWith(u8, file.name, ".png"));
+    try testing.expect(try files.next(testing.io) == null);
+}
+
+test "player photo: one that is only shown writes no file, and two of them need no pause" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    try scene.write("scripts/pair.lua",
+        \\function on_start(self)
+        \\  zigame.on("photo", function() error("nothing was saved") end)
+        \\  zigame.on("photo_ready", function(p)
+        \\    local x = self:get("Transform").position.x + 1
+        \\    assert(p.texture == ("@photo/%d.png"):format(x - 1) and p.width == 64 and not p.file)
+        \\    self:set_position(x, 0)
+        \\    if x == 1 then assert(zigame.photo.take({width=64,height=64,save=false})) end
+        \\  end)
+        \\  assert(not zigame.photo.take({save="no"}))
+        \\  assert(zigame.photo.take({width=64,height=64,save=false}))
+        \\end
+    );
+    const actor = try scene.spawn("Pair",
+        \\{"Transform":{},"Script":{"path":"scripts/pair.lua"}}
+    );
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(4);
+    try noErrors(session);
+    try testing.expectEqual(2, session.world.getComponent(actor, components.Transform).?.position[0]);
+    try testing.expectError(error.FileNotFound, scene.tmp.dir.access(testing.io, "measured/.zigame/test-out/photos", .{}));
+    // One that is saved needs no pause after them either.
+    try testing.expect(photos.request(session, .{ .width = 64, .height = 64 }) == null);
+}
+
+test "player photo: two Image widgets show different frames with no file read, a third replaces the older one" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const cache = &scene.renderer.world.assets;
+    const pictures = &scene.session.photos.album;
+    const overlay = scene.renderer.overlay orelse return error.NoOverlay;
+    overlay.photos = cache;
+    defer overlay.photos = null;
+    const left = pictures.keep(.{ .width = 1, .height = 1, .pixels = try std.heap.page_allocator.dupe(u8, &.{ 255, 128, 0, 255 }) });
+    const right = pictures.keep(.{ .width = 1, .height = 1, .pixels = try std.heap.page_allocator.dupe(u8, &.{ 0, 0, 255, 255 }) });
+    cache.showPhotos(pictures);
+    const nodes = [_]@import("../ui/layout.zig").Node{
+        .{ .kind = .image, .rect = .{ .x = 0, .y = 0, .w = 64, .h = 64 }, .color = .{ 1, 1, 1, 1 }, .texture = left, .fit = .stretch },
+        .{ .kind = .image, .rect = .{ .x = 64, .y = 0, .w = 64, .h = 64 }, .color = .{ 1, 1, 1, 1 }, .texture = right, .fit = .stretch },
+    };
+    const device = scene.device;
+    var target = try @import("world_renderer.zig").ColorTarget.create(device.device, 128, 64);
+    defer target.deinit();
+    for (0..2) |_| overlay.drawScreens(&nodes, target.view, 128, 64);
+    const pixels = try headless.readback(testing.allocator, device.instance, device.device, device.queue, &target);
+    defer testing.allocator.free(pixels);
+    try testing.expect(pixels[(32 * 128 + 32) * 4] > 220 and pixels[(32 * 128 + 32) * 4 + 2] < 10);
+    try testing.expectEqual(128, pixels[(32 * 128 + 32) * 4 + 1]);
+    try testing.expect(pixels[(32 * 128 + 96) * 4] < 10 and pixels[(32 * 128 + 96) * 4 + 2] > 220);
+    try testing.expectEqual(0, overlay.image_reads);
+    try testing.expectEqualStrings(left, pictures.keep(.{ .width = 1, .height = 1, .pixels = try std.heap.page_allocator.dupe(u8, &.{ 0, 255, 0, 255 }) }));
+    cache.showPhotos(pictures);
+    try testing.expectEqual(255, pictures.images[1].?.pixels[2]);
+}

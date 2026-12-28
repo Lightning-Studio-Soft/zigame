@@ -546,6 +546,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     pushReadOnlyProxy(lua);
     lua.setField(-2, "fur");
 
+    lua.newTable();
+    @import("photo_bindings.zig").install(lua);
+    pushReadOnlyProxy(lua);
+    lua.setField(-2, "photo");
+
     // Tilemap cell queries and runtime edits (docs/RENDERING.md).
     lua.newTable();
     setFn(lua, "get", luaTilemapGet);

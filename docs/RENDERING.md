@@ -6146,6 +6146,13 @@ writes the frame's draws once more.
 
 ## Capture
 
+For a player taking a picture, see [Photo mode](SCRIPTING.md#photo-mode).
+`zigame.photo.take()` renders the game camera into a separate full-size target.
+It starts a fresh history, takes 32 samples at the same game time and reads
+back only the last one. That settles fine moving samples such as fur without
+advancing animation or using the window's old framing. Drawing and readback
+take place on the render thread. A worker compresses and writes the PNG.
+
 `capture` (`ops/capture_ops.zig`; `zigame capture`, the `capture` MCP tool, `/capture`) is the photo
 mode and the marketing capture. A **still** renders one frame of the session — the game camera, the
 editor's view or a saved camera view — at any size up to 8192 on a side (3840×2160 by default)

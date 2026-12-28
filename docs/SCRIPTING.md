@@ -1436,6 +1436,55 @@ function on_start(self)
 end
 ```
 
+## Photo mode
+
+Save a picture from the game camera in a desktop game, including an exported
+one. The camera and pose stay at the end of this tick for 32 samples. The
+renderer applies the scene's post effects and smooths fine detail such as fur
+at the requested resolution. No game time passes between samples.
+
+| Call | Result |
+| --- | --- |
+| `zigame.photo.take([options])` | Save a picture at window size, or set both `width` and `height` in pixels. The picture excludes screens, labels and the pointer by default. Set `screens = true` to include the UI or `pointer = true` to draw an arrow at the game's mouse position. `save = false` writes no file: the game only shows the picture. |
+| `zigame.photo.open_folder()` | Open the game's folder in the system file manager. Only available in an interactive desktop game. |
+
+Both return `true` on acceptance or `false, reason` immediately on refusal.
+Allow a second between saved photos and two seconds between folder opens. One photo
+can be in progress. A side can be 1 to 4096 pixels, up to 9,437,184 pixels
+in all. A square or 3840 by 2160 works. A larger image takes longer to draw.
+PNG compression and writing run in the background while the game plays.
+To put two pictures on one screen, take both with `save = false`, show them
+in two Images and save that screen with `screens = true`.
+
+```lua
+function on_start(self)
+  zigame.on("photo", function(p)
+    if p.error then print(p.error) return end
+    print(p.file, p.width, p.height)
+    self:set("MeshRenderer", {material = p.texture})
+  end)
+end
+function on_update(self)
+  if zigame.input.pressed("fire") then zigame.photo.take({width=1080, height=1080}) end
+end
+```
+
+The `photo_ready` event gives `texture`, `width` and `height` as soon as
+the preview is available, even while the PNG is being written.
+With `save = false` it is the only event, unless the picture fails.
+The `photo` event gives the file name once the PNG is closed, or `error` if
+the camera or disk failed. Use `texture` as an Image's `texture` or a material's
+colour map. The last two pictures stay available during play, so two can be
+compared. A third reuses the first texture. Keep these handles out of saves.
+
+Files go in the system Pictures folder under the game name, with a UTC date,
+time and number such as `2026-01-05_104203-001.png`. Scripts cannot choose a
+path or overwrite a file. Tests, replays, agent runs and headless games use
+`.zigame/test-out/photos/` inside their project and never open a folder.
+They finish the write before the next step. Without a renderer the event
+reports an error. Treat completion as presentation only, since a player's
+disk speed and file names vary.
+
 ## Grooming fur
 
 Add a `Fur` to a `MeshRenderer` with non-overlapping, padded UV islands.
