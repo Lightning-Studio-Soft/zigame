@@ -218,12 +218,7 @@ pub const StampFaces = struct {
         // Large faces that lie over one another would fill every cell of a fine grid.
         const total = while (true) : (self.side = self.side / 2 + self.side % 2) {
             self.factor = float(self.side) * 0.5 / radius;
-            var sum: usize = 0;
-            for (faces) |face| {
-                const box = self.cover(face);
-                sum += (box.right - box.left) * (box.bottom - box.top);
-            }
-            if (sum <= most_lists * faces.len or self.side == 1) break sum;
+            if (self.listed()) |sum| break sum;
         };
         // One cell more ends the last list.
         self.cells = try alloc.alloc(Cell, @as(usize, self.side) * self.side + 1);
@@ -252,6 +247,21 @@ pub const StampFaces = struct {
                 self.order[cell.first] = @intCast(index);
             };
         }
+    }
+
+    /// How long all lists are together, or null where they are too long for a grid this fine.
+    /// It counts in 32 bits on every machine, as a browser does: one face more than fits adds
+    /// `most_side` times `most_side` at most, and with that it ends.
+    fn listed(self: *const StampFaces) ?u32 {
+        const faces = self.faces.items;
+        const most: u32 = @intCast(@min(most_lists * @as(u64, faces.len), std.math.maxInt(u32) - most_side * most_side));
+        var sum: u32 = 0;
+        for (faces) |face| {
+            const box = self.cover(face);
+            sum += @intCast((box.right - box.left) * (box.bottom - box.top));
+            if (sum > most) return null;
+        }
+        return sum;
     }
 
     fn place(self: *const StampFaces, point: Vec) Vec {

@@ -664,6 +664,18 @@ test "Fur stencil grid agrees with a look at every face, and a point looks at fe
     try expect(!none.hide(vec(0, 0, 1)));
 }
 
+test "Fur stencil grid stays small where every face of a large mesh lies over the whole picture" {
+    var stamp: stroke.StampFaces = .{};
+    defer stamp.deinit(alloc);
+    // On its finest grid their lists would have 2^35 entries, which is nothing at all in the 32 bits a browser counts in.
+    const count = 1 << 17;
+    try stamp.faces.appendNTimes(alloc, .{ vec(-9, -9, 0), vec(9, -9, 0), vec(0, 9, 0) }, count);
+    try stamp.sort(alloc, 0.3);
+    try equal(@as(u32, 4), stamp.side);
+    try equal(count * 16, stamp.order.len);
+    try expect(stamp.hide(vec(0.1, -0.2, 0.1)) and !stamp.hide(vec(0.1, -0.2, -0.1)));
+}
+
 test "Fur short hair stands up and long hair does not, a blade still leaves it at the plane, and grown hair lies down again" {
     var ball = try Ball.init();
     defer ball.deinit();
