@@ -17,6 +17,7 @@ const engine_store = @import("../package/engine_store.zig");
 const engine_job = @import("../package/engine_store_job.zig");
 const engine_start = @import("../package/engine_store_start.zig");
 const engine_keep = @import("../package/engine_store_keep.zig");
+const shell_word = @import("../util/shell_word.zig");
 const version = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
@@ -149,7 +150,7 @@ pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void 
         switch (row.state) {
             .running => try out.writeAll("this zigame"),
             .kept => try out.print("on this machine, {d} MB{s}", .{ megabytes(row.bytes), if (row.in_project) ", kept with the project" else "" }),
-            .not_here => try out.print("not here (zigame engine fetch {s}: {d} MB)", .{ row.version, megabytes(row.bytes) }),
+            .not_here => try out.print("not here (zigame engine fetch {f}: {d} MB)", .{ shell_word.of(row.version), megabytes(row.bytes) }),
             .no_build => try out.writeAll("has no program for this computer"),
         }
         try out.writeByte('\n');
@@ -226,15 +227,15 @@ pub const Needed = union(enum) {
 pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, wanted: []const u8) Allocator.Error!Needed {
     return switch (try store.locate(arena, project_root, wanted)) {
         .ready => |engine| .{ .ready = engine },
-        .missing => |release| .{ .away = try std.fmt.allocPrint(arena, "zigame {s}{s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB)", .{
-            release.version, try inPlaceOf(arena, wanted, release.version), release.version, megabytes(if (release.entry) |entry| entry.size else 0),
+        .missing => |release| .{ .away = try std.fmt.allocPrint(arena, "zigame {s}{s} is not on this computer: `zigame engine fetch {f}` gets it ({d} MB)", .{
+            release.version, try inPlaceOf(arena, wanted, release.version), shell_word.of(release.version), megabytes(if (release.entry) |entry| entry.size else 0),
         }) },
-        .damaged => |found| .{ .away = try std.fmt.allocPrint(arena, "the copy of zigame {s}{s} on this computer is not the one released: `zigame engine fetch {s}` replaces it", .{
-            found.release.version, try inPlaceOf(arena, wanted, found.release.version), found.release.version,
+        .damaged => |found| .{ .away = try std.fmt.allocPrint(arena, "the copy of zigame {s}{s} on this computer is not the one released: `zigame engine fetch {f}` replaces it", .{
+            found.release.version, try inPlaceOf(arena, wanted, found.release.version), shell_word.of(found.release.version),
         }) },
         .no_build => .{ .away = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{wanted}) },
         // Its list may be older than the release: a fetch reads it anew.
-        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows (`zigame engine fetch {s}` looks for it in the list of releases)", .{ wanted, wanted }) },
+        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows (`zigame engine fetch {f}` looks for it in the list of releases)", .{ wanted, shell_word.ofProject(wanted, "<version>") }) },
     };
 }
 

@@ -7,6 +7,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Stringify = std.json.Stringify;
 const Context = tools.Context;
@@ -283,7 +284,7 @@ fn approvalRefusal(ctx: Context, tool: api.ProjectTool, arguments_json: []const 
     if (ctx.grants) |grants| {
         if (grants.take(ctx.io, tool.name, tool.digest)) return null;
     }
-    const handler = ctx.approve orelse return try std.fmt.allocPrint(ctx.arena, "the project tool \"{s}\" needs the person's approval, and this host has no one to ask (open the project in the editor, or run it yourself: zigame tool . {s})", .{ tool.name, tool.name });
+    const handler = ctx.approve orelse return try std.fmt.allocPrint(ctx.arena, "the project tool \"{s}\" needs the person's approval, and this host has no one to ask (open the project in the editor, or run it yourself: zigame tool . {f})", .{ tool.name, shell_word.ofProject(tool.name, "<tool>") });
     const prompt_name = try std.fmt.allocPrint(ctx.arena, "mcp__zigame__{s}{s}", .{ api.project_tool_prefix, tool.name });
     const key_tool = try std.fmt.allocPrint(ctx.arena, "{s}{s}", .{ api.project_tool_prefix, tool.name });
     const reply = try handler.call(handler.ctx, ctx.arena, .{

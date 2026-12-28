@@ -189,7 +189,7 @@ pub fn handOver(hand: HandOver, dir: []const u8, typed: []const []const u8, say:
         .missing => |missing| {
             try say.print("zigame: this project runs on zigame {s}, which is not on this computer\n", .{missing.release.version});
             if (try engine_start.standInNote(hand.arena, missing.named, missing.release.version)) |text| try say.print("  {s}\n", .{text});
-            try say.print("  get it ({d} MB):  zigame engine fetch {s}\n", .{ megabytes(missing.bytes()), missing.release.version });
+            try say.print("  get it ({d} MB):  zigame engine fetch {f}\n", .{ megabytes(missing.bytes()), shell_word.of(missing.release.version) });
             try sayThisTime(hand, say);
             if (missing.patch) |patch| try say.print("  zigame {s} fixes {s}: to use it, set \"engine\" to \"{s}\" in project.json\n", .{ patch.version, missing.release.version, patch.version });
             return 1;
@@ -197,7 +197,7 @@ pub fn handOver(hand: HandOver, dir: []const u8, typed: []const []const u8, say:
         .damaged => |damaged| {
             try say.print("zigame: this project runs on zigame {s}, and the copy on this computer is not the one that was released, so it was not started\n  {s}\n", .{ damaged.release.version, damaged.path });
             if (try engine_start.standInNote(hand.arena, damaged.named, damaged.release.version)) |text| try say.print("  {s}\n", .{text});
-            if (damaged.release.entry) |entry| try say.print("  get it again ({d} MB):  zigame engine fetch {s}\n", .{ megabytes(entry.size), damaged.release.version });
+            if (damaged.release.entry) |entry| try say.print("  get it again ({d} MB):  zigame engine fetch {f}\n", .{ megabytes(entry.size), shell_word.of(damaged.release.version) });
             try sayThisTime(hand, say);
             return 1;
         },

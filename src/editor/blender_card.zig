@@ -35,6 +35,7 @@ const layout = @import("layout.zig");
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.editor);
+const shell_word = @import("../util/shell_word.zig");
 
 /// The Install / Enable add-on button.
 pub const install_tag = "blender-card-install";
@@ -101,7 +102,7 @@ pub fn setupCommand(io: std.Io, fake: bool, project_root: []const u8, exe_buffer
     argv_buffer[1] = "blender";
     argv_buffer[2] = project_root;
     argv_buffer[3] = "setup";
-    const display = std.fmt.bufPrint(display_buffer, "zigame blender {s} setup", .{project_root}) catch "zigame blender <dir> setup";
+    const display = std.fmt.bufPrint(display_buffer, "zigame blender {f} setup", .{shell_word.ofProject(project_root, "<dir>")}) catch "zigame blender <dir> setup";
     return .{ .argv = argv_buffer[0..4], .display = display };
 }
 
