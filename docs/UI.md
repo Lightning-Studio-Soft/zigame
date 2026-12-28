@@ -511,7 +511,7 @@ Four widgets hold a value the player sets: a settings page, a character's hair, 
 | `difficulty` | a variable of the game |
 | `Player/Health.current` | a field of a component in the game |
 | `setting.volume.music`, `setting.fullscreen`, `setting.still`, `setting.language` | one of the player's options ("Options"): heard at once, kept when the knob is let go |
-| `setting.render_scale`, `setting.frame_rate` | two more: from 0, the smallest the game allows, to 1, the largest; and the rate itself, 0 for none |
+| `setting.render_scale`, `setting.frame_rate` | The scale slider normally runs from the smallest size to the largest. With automatic quality and a frame rate, 0.9 is the largest and 1 restores Auto. The rate is in frames per second, 0 for none. |
 | `item.on` | a value of the list's row the widget stands in |
 | `screen.page` | a name every widget and line of this screen knows; it goes when the screen goes |
 | nothing | the widget's own; radio buttons in one panel share it |
@@ -1493,7 +1493,7 @@ One of the player's options in a row: the `label` on the left and the value on t
 | `volume.<bus>` — `volume.master`, `volume.music`, `volume.sfx`, `volume.ui`, `volume.voice` or a bus `project.json` adds | a bar and `80%`: the player's share of the mix the project makes (100% is the project's own) | left and right on the focused row move it by `step`; a click on the bar sets it where the pointer is |
 | `fullscreen` | `On` / `Off` | accept, left, right or a click flips it |
 | `frame_rate` | `60` / `Off`: the frame rate the scene is drawn small enough to hold (docs/RENDERING.md → "Holding a frame rate"); the project's own until the player chooses | left and right go to the next lower or higher of Off, 30, 60, 90, 120 and 144; accept or a click goes on to the next, from the last to Off |
-| `render_scale` | a bar and `70%`: how large the scene is drawn against the screen, between `rendering.resolution`'s `min_scale` and `max_scale` (0.5 to 1 without them); the project's own `scale` until the player chooses | like a volume |
+| `render_scale` | A bar and a percentage between `rendering.resolution`'s `min_scale` and `max_scale` (0.5 to 1 by default). With `quality: "auto"` and a rate to hold, the last stop reads `Auto`. The other stops fix both size and detail (docs/RENDERING.md → "Choosing picture quality"). | like a volume |
 
 ⚠ Left and right on a focused setting change it INSTEAD of walking the focus:
 `gameflow_ops.settingInput` takes `ui_left` / `ui_right` before the focus walk sees them. The

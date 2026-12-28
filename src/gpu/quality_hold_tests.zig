@@ -1,0 +1,107 @@
+const std = @import("std");
+const QualityHold = @import("quality_hold.zig").QualityHold;
+const ScaleHold = @import("scale_hold.zig").ScaleHold;
+const expect = std.testing.expect;
+const equal = std.testing.expectEqual;
+
+const full_hd = QualityHold.Request{
+    .world = 1,
+    .width = 1920,
+    .height = 1080,
+    .scale = .{ .frame_rate = 60, .least = 0.33, .most = 1, .start = 1 },
+};
+
+fn frames(trial: *QualityHold, hold: *ScaleHold, ms: f32, count: usize) void {
+    for (0..count) |_| trial.heardOf(hold, ms, hold.number);
+}
+
+test "picture quality: fast frames keep the authored lighting through spikes, invalid and stale timings" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    for ([_]f32{ 0, -1, std.math.nan(f32), std.math.inf(f32) }) |bad| frames(&trial, &hold, bad, 12);
+    for (0..12) |_| trial.heardOf(&hold, 300, hold.number -% 1);
+    try equal(0, trial.count);
+    frames(&trial, &hold, 900, 2);
+    frames(&trial, &hold, 5, 7);
+    try expect(trial.fixed);
+    try equal(.standard, trial.level);
+    try equal(1, hold.scale);
+}
+
+test "picture quality: measure each cheaper picture anew and never alternate at the boundary" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    const first = hold.number;
+    frames(&trial, &hold, 16.5, 9);
+    try equal(.balanced, trial.level);
+    for (0..10) |_| trial.heardOf(&hold, 100, first);
+    try equal(0, trial.count);
+    frames(&trial, &hold, 9.5, 9);
+    try expect(trial.fixed);
+    try equal(1, hold.scale);
+    for (0..30) |_| {
+        frames(&trial, &hold, 18, 30);
+        frames(&trial, &hold, 5, 120);
+        try equal(.balanced, trial.level);
+    }
+}
+
+test "picture quality: entering a close view freezes both trials and size, even with replies in flight" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    frames(&trial, &hold, 20, 8);
+    const first = hold.number;
+    trial.begin(&hold, full_hd, false);
+    frames(&trial, &hold, 90, 120);
+    try equal(.standard, trial.level);
+    try equal(1, hold.scale);
+    trial.begin(&hold, full_hd, true);
+    trial.heardOf(&hold, 20, first);
+    try equal(.standard, trial.level);
+    frames(&trial, &hold, 20, 10);
+    try equal(.low, trial.level);
+    frames(&trial, &hold, 17, 12);
+    try expect(hold.scale < 1);
+    trial.begin(&hold, full_hd, false);
+    const at_table = hold.scale;
+    frames(&trial, &hold, 100, 120);
+    frames(&trial, &hold, 1, 180);
+    var resized = full_hd;
+    resized.width *= 2;
+    trial.begin(&hold, resized, false);
+    try equal(at_table, hold.scale);
+    try equal(.low, trial.level);
+    trial.begin(&hold, resized, true);
+    try equal(.standard, trial.level);
+    try equal(1, hold.scale);
+}
+
+test "picture quality: a very slow device goes straight to the smallest picture and thirty, then measures a new window afresh" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    frames(&trial, &hold, 210, 3);
+    try equal(.minimum, trial.level);
+    try equal(full_hd.scale.least, hold.scale);
+    try equal(30, hold.asked.frame_rate);
+    const old = hold.number;
+    var next = full_hd;
+    next.width = 1280;
+    next.height = 720;
+    trial.begin(&hold, next, true);
+    try expect(hold.number != old);
+    try equal(.standard, trial.level);
+    try equal(60, hold.asked.frame_rate);
+    frames(&trial, &hold, 34, 27);
+    try equal(.minimum, trial.level);
+    next.world += 1;
+    next.scale.frame_rate = 24;
+    next.scale.least = 0.5;
+    trial.begin(&hold, next, true);
+    frames(&trial, &hold, 300, 3);
+    try equal(24, hold.asked.frame_rate);
+    try equal(0.5, hold.scale);
+}

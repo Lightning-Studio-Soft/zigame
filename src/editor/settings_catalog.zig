@@ -231,6 +231,8 @@ pub const Setting = enum {
     scene_size,
     upscaler,
     held_frame_rate,
+    picture_quality,
+    quality_when,
     least_scene_size,
     most_scene_size,
     sharpness,
@@ -324,6 +326,8 @@ pub const Control = union(enum) {
     choices: []const Choice,
     /// A number to type.
     number: Number,
+    /// An optional variable name.
+    variable,
 };
 
 pub const Choice = struct {
@@ -424,6 +428,23 @@ const table: std.EnumArray(Setting, Info) = .init(.{
             .{ .value = "60", .label = "60" },
             .{ .value = "120", .label = "120" },
         } },
+    } },
+    .picture_quality = .{ .page = .rendering, .name = "Picture quality", .help = "Project keeps the scene's settings. With a frame rate to hold, Auto times the picture and adjusts shadows and fur. The other choices fix the detail.", .also = "dynamic performance shadows fur", .key = .{
+        .block = .rendering,
+        .path = "resolution.quality",
+        .control = .{ .choices = &.{
+            .{ .value = "project", .label = "Project" },
+            .{ .value = "auto", .label = "Auto" },
+            .{ .value = "standard", .label = "Standard" },
+            .{ .value = "balanced", .label = "Balanced" },
+            .{ .value = "low", .label = "Low" },
+            .{ .value = "minimum", .label = "Minimum" },
+        } },
+    } },
+    .quality_when = .{ .page = .rendering, .name = "When Auto may adjust", .help = "Name a game variable. While it is off or missing, Auto holds the detail and size. Leave blank to allow changes at any time.", .also = "variable title menu quality", .key = .{
+        .block = .rendering,
+        .path = "resolution.quality_when",
+        .control = .variable,
     } },
     .least_scene_size = .{ .page = .rendering, .name = "Smallest size a player may choose (%)", .help = "On the game's own options screen. Holding a frame rate goes no lower either, unless the size above is lower.", .also = "resolution render scale minimum least", .key = .{
         .block = .rendering,

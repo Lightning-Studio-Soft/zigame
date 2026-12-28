@@ -645,6 +645,37 @@ test "the player's render scale: a press moves it within the project's limits, t
     try expectEqual(@as(f32, 0.8), gameflow_ops.renderScale(game.session));
 }
 
+test "picture quality: the slider saves a fixed scale and detail, with Auto beyond fixed 100 percent" {
+    const game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    try session.ops().setRenderingSettings(
+        \\{"resolution":{"quality":"auto","quality_when":"menu","min_scale":0.33,"frame_rate":60}}
+    );
+    try expectEqualStrings("Auto", game.binding("setting.render_scale"));
+    try expectEqual(@as(?f64, 1), gameflow_ops.bindingNumber(session, "setting.render_scale"));
+    const Quality = @import("../project/rendering_settings.zig").Resolution.Quality;
+    for ([_]f32{ 0.9, 0.8, 0.4, 0 }, [_]Quality{ .standard, .balanced, .low, .minimum }) |along, level| {
+        try expect(gameflow_ops.moveRenderScale(session, along));
+        const chosen = gameflow_ops.renderingSettings(session).resolution.?;
+        try expectEqual(level, chosen.quality);
+        try expectEqual(@as(f32, 0), chosen.frame_rate);
+        try expectEqual(chosen.min_scale, chosen.max_scale);
+        try std.testing.expectApproxEqAbs(@as(f64, along), gameflow_ops.bindingNumber(session, "setting.render_scale").?, 0.0001);
+        if (along == 0.9) try expectEqualStrings("100%", game.binding("setting.render_scale"));
+    }
+    gameflow_ops.writeMoved(session);
+    const file = game.progressFile() orelse return error.TestUnexpectedResult;
+    defer allocator.free(file);
+    try expect(std.mem.indexOf(u8, file, "\"render_scale\": 0.33") != null);
+    try expect(gameflow_ops.moveRenderScale(session, 1));
+    gameflow_ops.writeMoved(session);
+    try expect(gameflow_ops.progressOf(session).render_scale == null);
+    try expectEqualStrings("Auto", game.binding("setting.render_scale"));
+    try expectEqual(@as(f32, 60), gameflow_ops.frameRate(session));
+    try expectEqualStrings("menu", gameflow_ops.renderingSettings(session).resolution.?.quality_when);
+}
+
 test "a player who turns the render scale or the frame rate off again has the picture the project draws" {
     const game = try Game.open();
     defer game.close();

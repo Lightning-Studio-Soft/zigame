@@ -1180,7 +1180,12 @@ fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, 
         for (box.min, box.max) |lo, hi| radius_sq += (hi - lo) * (hi - lo) * 0.25;
         break :blk self.fur_view.allowed(.{ middle[0], middle[1], middle[2] }, @sqrt(radius_sq), 1, 1);
     } else 0;
-    const plan = coat.sampling(metre, @import("adapter_class.zig").isOwnCard());
+    const medium = switch (self.picture_quality) {
+        .project, .auto => @import("adapter_class.zig").isOwnCard(),
+        .standard, .balanced => true,
+        .low, .minimum => false,
+    };
+    const plan = coat.sampling(metre, medium);
     const count = plan.layers;
     const first: u32 = @intCast(self.instances.items.len);
     // One indexed call. Submit the tips first so that covered fragments

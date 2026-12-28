@@ -707,14 +707,21 @@ pub fn renderingSettings(session: *Session) rendering_settings.Settings {
     const progress = progressOf(session);
     if (progress.render_scale == null and progress.frame_rate == null) return settings;
     var resolution = settings.resolution orelse rendering_settings.Resolution{};
+    if (progress.frame_rate) |rate| resolution.frame_rate = rate;
     if (progress.render_scale) |chosen| {
         const limits = resolution.limits();
         resolution.scale = std.math.clamp(chosen, limits[0], limits[1]);
         // A rate is held below what they chose, never above.
         resolution.max_scale = resolution.scale;
         resolution.min_scale = @min(resolution.min_scale, resolution.scale);
+        if (resolution.quality == .auto and resolution.frame_rate > 0) {
+            // The player's percentage is a fixed picture, even on a device
+            // that previously measured too slow for it.
+            resolution.min_scale = resolution.scale;
+            resolution.frame_rate = 0;
+            resolution.quality = if (resolution.scale >= 1) .standard else if (resolution.scale >= 0.8) .balanced else if (resolution.scale >= 0.5) .low else .minimum;
+        }
     }
-    if (progress.frame_rate) |rate| resolution.frame_rate = rate;
     // Every pixel and no rate to hold, in a game that asks for neither: what
     // they chose is the game as it is.
     if (settings.resolution == null and resolution.scale == 1 and resolution.frame_rate == 0) return settings;
@@ -726,6 +733,20 @@ pub fn renderingSettings(session: *Session) rendering_settings.Settings {
 fn renderScaleLimits(session: *Session) [2]f32 {
     const settings = session.project.manifest().rendering orelse rendering_settings.Settings{};
     return (settings.resolution orelse rendering_settings.Resolution{}).limits();
+}
+
+// In an adaptive game the last stop on a ten-step slider is Auto. Keep the
+// full manual range, including a fixed 100%, on the rest of the slider.
+const manual_end: f32 = 0.9;
+
+fn adaptivePicture(session: *Session) bool {
+    const settings = session.project.manifest().rendering orelse return false;
+    const resolution = settings.resolution orelse return false;
+    return resolution.quality == .auto and (progressOf(session).frame_rate orelse resolution.frame_rate) > 0;
+}
+
+fn automaticPicture(session: *Session) bool {
+    return adaptivePicture(session) and progressOf(session).render_scale == null;
 }
 
 /// The render scale the player has: their own, else the project's.
@@ -748,7 +769,15 @@ pub fn setRenderScale(session: *Session, scale: f32) void {
 pub fn moveRenderScale(session: *Session, along: f32) bool {
     if (!std.math.isFinite(along)) return false;
     const limits = renderScaleLimits(session);
-    progressOf(session).render_scale = limits[0] + std.math.clamp(along, 0, 1) * (limits[1] - limits[0]);
+    const adaptive = adaptivePicture(session);
+    const end: f32 = if (adaptive) manual_end else 1;
+    const fraction = std.math.clamp(along / end, 0, 1);
+    progressOf(session).render_scale = if (adaptive and along >= 0.999)
+        null
+    else if (adaptive and fraction >= 0.999)
+        limits[1]
+    else
+        limits[0] + fraction * (limits[1] - limits[0]);
     session.gameflow.has_moved = true;
     return true;
 }
@@ -797,7 +826,7 @@ pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const 
         return switch (kind) {
             .fullscreen => if (fullscreen(session)) "On" else "Off",
             .volume => |bus| percent(buffer, volumeShare(session, bus)),
-            .render_scale => percent(buffer, renderScale(session)),
+            .render_scale => if (automaticPicture(session)) "Auto" else percent(buffer, renderScale(session)),
             .frame_rate => if (frameRate(session) > 0) std.fmt.bufPrint(buffer, "{d}", .{frameRate(session)}) catch "" else "Off",
         };
     }
@@ -858,8 +887,10 @@ pub fn bindingNumber(session: *Session, name: []const u8) ?f64 {
         .fullscreen => if (fullscreen(session)) 1 else 0,
         .volume => |bus| volumeShare(session, bus),
         .render_scale => along: {
+            if (automaticPicture(session)) break :along 1;
             const limits = renderScaleLimits(session);
-            break :along if (limits[1] > limits[0]) (renderScale(session) - limits[0]) / (limits[1] - limits[0]) else 1;
+            const share: f32 = if (limits[1] > limits[0]) (renderScale(session) - limits[0]) / (limits[1] - limits[0]) else 1;
+            break :along if (adaptivePicture(session)) share * manual_end else share;
         },
         .frame_rate => frameRate(session),
     };
@@ -964,6 +995,12 @@ pub fn settingInput(session: *Session, instance: *ui.Instance, nodes: []const ui
             if (!setVolume(session, bus, share)) log.warn("setting {s}: the project has no bus \"{s}\"", .{ widget.getSetting(), bus });
         },
         .render_scale => {
+            if (adaptivePicture(session)) {
+                const now: f32 = @floatCast(bindingNumber(session, "setting.render_scale").?);
+                _ = moveRenderScale(session, ui.setting_rows.changed(adjust.change, now, widget.step, 0, 1));
+                writeMoved(session);
+                return;
+            }
             const limits = renderScaleLimits(session);
             setRenderScale(session, ui.setting_rows.changed(adjust.change, renderScale(session), widget.step, limits[0], limits[1]));
         },

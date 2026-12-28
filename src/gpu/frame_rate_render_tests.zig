@@ -87,6 +87,46 @@ const Window = struct {
     }
 };
 
+test "picture quality: only the menu measures, manual overrides it and Auto remembers the choice" {
+    const variables = @import("../components/variables.zig");
+    var window = try Window.open(true);
+    defer window.close();
+    const renderer = &window.renderer;
+    const world = &window.yard.world;
+    const rate = &renderer.frame_rate;
+    var settings = holding(60);
+    settings.resolution.?.quality = .auto;
+    settings.resolution.?.quality_when = "menu";
+    _ = try window.draw(settings);
+    try std.testing.expect(rate.quality.frozen);
+    try std.testing.expect(renderer.frame_clock.timers == null);
+    const game = try world.createEntity();
+    var vars: components.Variables = .{};
+    vars.declare("menu").?.number = 1;
+    try world.setComponent(game, components.Variables, vars);
+    for (0..40) |_| {
+        _ = try window.draw(settings);
+        renderer.frame_clock.finish();
+        if (rate.quality.fixed) break;
+    }
+    if (renderer.frame_clock.cannot) return error.SkipZigTest;
+    try std.testing.expect(rate.quality.fixed);
+    try std.testing.expect(rate.heard >= 3);
+    const choice = rate.quality.level;
+    const scale = rate.hold.scale;
+    _ = variables.setNumber(world, "menu", 0);
+    _ = try window.draw(settings);
+    try std.testing.expect(rate.quality.frozen);
+    try std.testing.expectEqual(choice, renderer.picture_quality);
+    _ = try window.draw(.{ .resolution = .{ .quality = .low, .scale = 0.6 } });
+    try std.testing.expectEqual(.low, renderer.picture_quality);
+    _ = try window.draw(settings);
+    try std.testing.expectEqual(choice, renderer.picture_quality);
+    try std.testing.expectEqual(scale, rate.hold.scale);
+    try std.testing.expect(rate.quality.fixed);
+    try std.testing.expect(rate.quality.frozen);
+}
+
 test "frame rate: a window draws smaller while the GPU is late and larger when it has time, and no step is seen" {
     var window = try Window.open(true);
     defer window.close();

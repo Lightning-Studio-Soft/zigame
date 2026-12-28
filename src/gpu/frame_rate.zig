@@ -8,6 +8,9 @@
 //! project says, the same on every machine.
 const passes = @import("passes.zig");
 const ScaleHold = @import("scale_hold.zig").ScaleHold;
+const QualityHold = @import("quality_hold.zig").QualityHold;
+const World = @import("../ecs/world.zig").World;
+const variables = @import("../components/variables.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
@@ -20,34 +23,61 @@ pub const FrameRate = struct {
     /// shows is not worth a smaller picture.
     screen: f32 = 0,
     hold: ScaleHold = .{},
+    quality: QualityHold = .{},
     /// The newest of the GPU's answers the scale has heard of.
     heard: u64 = 0,
     /// Whether this frame's passes are timed for the scale alone, not by a host
     /// that shows the times.
     timing: bool = false,
 
-    /// What this frame is drawn with: `asked`, or the same at another scale.
-    pub fn begin(self: *FrameRate, renderer: *WorldRenderer, asked: rendering_settings.Settings) rendering_settings.Settings {
+    /// What this frame is drawn with. Readbacks and probe faces never advance
+    /// the window's trials or consume its delayed replies.
+    pub fn begin(self: *FrameRate, renderer: *WorldRenderer, world: *const World, width: u32, height: u32, asked: rendering_settings.Settings) rendering_settings.Settings {
         if (!self.on or renderer.readback or renderer.capturing) return asked;
         const resolution = asked.resolution orelse return asked;
         if (resolution.frame_rate <= 0) {
+            // A player can try a manual setting in the pause menu, then go
+            // back to Auto in a view where it must keep its earlier choice.
+            if (resolution.quality != .project and self.quality.request != null) {
+                self.quality.freeze(&self.hold, true);
+                return asked;
+            }
             self.hold = .{ .number = self.hold.number };
+            self.quality = .{};
             return asked;
         }
-        if (renderer.frame_clock.worked(&self.heard)) |answer| self.hold.heardOf(answer.milliseconds, answer.mark);
         const limits = resolution.limits();
         var held = asked;
-        held.resolution.?.scale = self.hold.begin(.{
+        const scale = ScaleHold.Asked{
             .frame_rate = if (self.screen > 0) @min(resolution.frame_rate, self.screen) else resolution.frame_rate,
             .least = limits[0],
             .most = limits[1],
             .start = resolution.scale,
-        });
+        };
+        const answer = renderer.frame_clock.worked(&self.heard);
+        if (resolution.quality == .auto) {
+            const gate = resolution.quality_when;
+            const allowed = gate.len == 0 or (variables.getNumber(world, gate) orelse 0) != 0;
+            self.quality.begin(&self.hold, .{ .world = world.write_revision >> 40, .width = width, .height = height, .scale = scale }, allowed);
+            if (answer) |reply| self.quality.heardOf(&self.hold, reply.milliseconds, reply.mark);
+            if (!renderer.frame_clock.cannot) held.resolution.?.quality = self.quality.level;
+            held.resolution.?.scale = self.hold.scale;
+            if (!allowed) return held;
+        } else {
+            if (self.quality.request != null) {
+                self.quality = .{};
+                self.hold = .{ .number = self.hold.number };
+            }
+            if (answer) |reply| self.hold.heardOf(reply.milliseconds, reply.mark);
+            held.resolution.?.scale = self.hold.begin(scale);
+        }
         if (!passes.isTiming()) {
             renderer.frame_clock.beginTimes(renderer.allocator, renderer.device, renderer.queue);
             self.timing = true;
         }
-        renderer.frame_clock.mark(self.hold.number);
+        // Streaming can leave a cheap empty stage on screen for many frames.
+        const loading = resolution.quality == .auto and renderer.assets.isBringing();
+        renderer.frame_clock.mark(if (loading) 0 else self.hold.number);
         return held;
     }
 

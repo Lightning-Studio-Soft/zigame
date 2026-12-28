@@ -20,12 +20,12 @@ test "settings_table: every row that is a key has its line here, and every butto
         const values: []const catalog.Choice = switch (key.control) {
             .choices => |choices| choices,
             .toggle => &.{ .{ .value = "true", .label = "" }, .{ .value = "false", .label = "" } },
-            // Any number stands for the others.
-            .number => &.{.{ .value = "", .label = "" }},
+            // One typed value stands for the others.
+            .number, .variable => &.{.{ .value = "", .label = "" }},
         };
         for (values) |value| {
             const there = for (cases) |case| {
-                if (case.setting == setting and (key.control == .number or std.mem.eql(u8, case.value, value.value))) break true;
+                if (case.setting == setting and (key.control == .number or key.control == .variable or std.mem.eql(u8, case.value, value.value))) break true;
             } else false;
             if (there) continue;
             std.debug.print("{t} \"{s}\" has no line in `cases` (settings_key_cases.zig): what is its tool told for it?\n", .{ setting, value.value });

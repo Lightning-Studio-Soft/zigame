@@ -7,7 +7,7 @@ const capacity = @import("material.zig").texture_path_capacity;
 const Field = meta_mod.FieldDescriptor;
 
 /// Full keeps the authored samples evenly spaced for comparison.
-/// Auto follows the same hardware distinction as air quality.
+/// Auto follows the window's measured quality when requested, else the adapter.
 pub const Quality = enum(u8) { auto, low, medium, high, full };
 
 /// One continuous sample budget shared by the colour and motion passes.
@@ -112,7 +112,7 @@ pub const fields = [_]Field{
     .{ .name = "part", .display_name = "Part", .field_type = .string, .len_field = "part_len", .presentation = true, .tooltip = "Node to coat, like the name after # in a model path. Leave empty to coat the whole model." },
     .{ .name = "length", .display_name = "Length", .field_type = .float, .min = 0, .max = 10, .speed = 0.001, .presentation = true, .tooltip = "Longest hair in metres. Zero leaves bare skin." },
     .{ .name = "layers", .display_name = "Layers", .field_type = .int, .min = 8, .max = 96, .presentation = true, .tooltip = "Shells from skin to tip. More fill gaps in long hair at a cost." },
-    .{ .name = "quality", .display_name = "Quality", .field_type = .enum_field, .presentation = true, .tooltip = "Maximum layers: low 12, medium 24, high 32. Auto uses medium on discrete cards and low elsewhere. Full uses all authored layers at every distance." },
+    .{ .name = "quality", .display_name = "Quality", .field_type = .enum_field, .presentation = true, .tooltip = "Maximum layers: low 12, medium 24, high 32. Auto follows picture quality when enabled, otherwise medium on discrete cards and low elsewhere. Full uses all authored layers at every distance." },
     .{ .name = "density", .display_name = "Density", .field_type = .float, .min = 0, .max = 8192, .presentation = true, .tooltip = "Hair cells across one UV tile. Zero leaves bare skin." },
     amount("root_thickness", "Root Thickness", "Diameter at the root as a fraction of the hair spacing."),
     amount("tip_thickness", "Tip Thickness", "Diameter at the tip as a fraction of the hair spacing."),
@@ -126,7 +126,7 @@ pub const fields = [_]Field{
     .{ .name = "shape_map", .display_name = "Shape Map", .field_type = .string, .len_field = "shape_map_len", .presentation = true, .tooltip = "RGBA PNG under assets/. RGB is rest-space lean (0.5 upright), alpha is length. Empty gives full upright fur." },
     .{ .name = "color_map", .display_name = "Color Map", .field_type = .string, .len_field = "color_map_len", .presentation = true, .tooltip = "Matching RGB or RGBA PNG under assets/. sRGB dye, opaque alpha. Empty gives white under the tints." },
     .{ .name = "state_map", .display_name = "State Map", .field_type = .string, .len_field = "state_map_len", .presentation = true, .tooltip = "Matching linear RGBA PNG under assets/. Red is wetness and green is dirt. Empty gives clean dry fur." },
-    .{ .name = "region_map", .display_name = "Region Map", .field_type = .string, .len_field = "region_map_len", .presentation = true, .tooltip = "Matching 8-bit greyscale PNG under assets/. Each value selects a grooming region. Zero is unassigned." },
+    .{ .name = "region_map", .display_name = "Region Map", .field_type = .string, .len_field = "region_map_len", .presentation = true, .tooltip = "Matching 8-bit greyscale PNG under assets/. Each value selects a part of the coat. Zero is unassigned." },
 };
 
 /// A presentation-only mesh treatment.

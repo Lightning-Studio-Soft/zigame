@@ -120,11 +120,37 @@ pub const Resolution = struct {
     /// from `scale` on (`gpu/scale_hold.zig`); 0 leaves the scale alone. A
     /// picture somebody asks for is always drawn at `scale`.
     frame_rate: f32 = 0,
+    /// With a frame rate, auto times the scene before settling on a picture.
+    /// Project preserves the authored settings and the adapter's fur default.
+    quality: Quality = .project,
+    /// Optional number or flag. While zero or missing, keep the last choice
+    /// and scale. For example, a game can allow changes only on its title.
+    quality_when: []const u8 = "",
     /// How the picture is made the size of the screen.
     upscaler: Upscaler = .temporal,
     /// How much of the sharpness an average over time loses is given back, 0
     /// to 1; `temporal` only.
     sharpness: f32 = 0.5,
+
+    /// Explicit levels also let the bench draw what the window selected.
+    pub const Quality = enum {
+        project,
+        auto,
+        standard,
+        balanced,
+        low,
+        minimum,
+
+        /// The sun uses its fixed filter at these levels.
+        pub fn hardSun(self: Quality) bool {
+            return self == .balanced or self == .low or self == .minimum;
+        }
+
+        /// Auto coats have a twelve-layer ceiling here. Explicit coats stay put.
+        pub fn economical(self: Quality) bool {
+            return self == .low or self == .minimum;
+        }
+    };
 
     pub const Upscaler = enum {
         /// From this frame and the ones before it: more detail than was drawn,
@@ -147,6 +173,7 @@ pub const Resolution = struct {
         for ([_]f32{ self.scale, self.min_scale, self.max_scale }) |scale| try range(scale, least_scale, most_scale);
         if (self.min_scale > self.max_scale) return error.InvalidRenderingSettings;
         if (self.frame_rate != 0) try range(self.frame_rate, least_rate, most_rate);
+        if (self.quality_when.len > @import("../components/variables.zig").max_name_len) return error.InvalidRenderingSettings;
         try range(self.sharpness, 0, 1);
     }
 

@@ -162,7 +162,7 @@ const Bench = struct {
         const info = setting.info();
         switch (info.key.?.control) {
             .choices => try self.press(try std.fmt.bufPrint(&buffer, "{t}.{t}.{s}", .{ info.page, setting, value })),
-            .number => try self.enter(try std.fmt.bufPrint(&buffer, "{t}.{t}", .{ info.page, setting }), value),
+            .number, .variable => try self.enter(try std.fmt.bufPrint(&buffer, "{t}.{t}", .{ info.page, setting }), value),
             .toggle => try self.press(try std.fmt.bufPrint(&buffer, "{t}.{t}", .{ info.page, setting })),
         }
     }
@@ -387,6 +387,7 @@ test "settings_keys: a number the file cannot have says which row and why, and n
         // The largest is what the file has, and only the two together are wrong.
         .{ .setting = .least_scene_size, .value = "120", .says = "Smallest size a player may choose (%): the largest is 100." },
         .{ .setting = .sharpness, .value = "101", .says = "Sharpness (%): use 0 to 100." },
+        .{ .setting = .quality_when, .value = "a_variable_name_too_long", .says = "When Auto may adjust: use a name of at most 23 bytes." },
         .{ .setting = .texture_budget, .value = "", .says = "Texture memory (MB): enter a whole number." },
         .{ .setting = .texture_budget, .value = "1.5", .says = "Texture memory (MB): enter a whole number." },
         .{ .setting = .texture_budget, .value = "lots", .says = "Texture memory (MB): enter a whole number." },
@@ -429,7 +430,7 @@ fn controlsOf(arena: Allocator, page: Page) ![]const []const u8 {
         const key = info.key orelse continue;
         switch (key.control) {
             .choices => |choices| for (choices) |choice| try tags.append(arena, try std.fmt.allocPrint(arena, "{t}.{t}.{s}", .{ page, setting, choice.value })),
-            .number, .toggle => try tags.append(arena, try std.fmt.allocPrint(arena, "{t}.{t}", .{ page, setting })),
+            .number, .variable, .toggle => try tags.append(arena, try std.fmt.allocPrint(arena, "{t}.{t}", .{ page, setting })),
         }
     }
     // What stands under them.
@@ -483,7 +484,7 @@ test "settings_keys: every value is on the page in the smallest window, and a ch
                 const key = info.key orelse continue;
                 const values: []const catalog.Choice = switch (key.control) {
                     .choices => |choices| choices,
-                    .number => &.{ .{ .value = "77", .label = "" }, .{ .value = "", .label = "" } },
+                    .number, .variable => &.{ .{ .value = "77", .label = "" }, .{ .value = "", .label = "" } },
                     // Every press is the other one.
                     .toggle => &.{ .{ .value = "", .label = "" }, .{ .value = "", .label = "" } },
                 };
