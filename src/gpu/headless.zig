@@ -26,6 +26,7 @@ const pipeline_share = @import("pipeline_share.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
 const adapter_class = @import("adapter_class.zig");
+const driver_waits = @import("driver_waits.zig");
 const log = @import("../util/log.zig").scoped(.headless);
 const gpu_errors = @import("gpu_errors.zig");
 const effects_bake = @import("effects_bake.zig");
@@ -40,6 +41,8 @@ pub const DeviceError = error{
     FailedToGetDevice,
     /// `ZIGAME_ADAPTER` names no kind of adapter this build knows.
     UnknownAdapterChoice,
+    /// `ZIGAME_CARD` says neither `own` nor `shared` (`adapter_class.Taken`).
+    UnknownCard,
 };
 
 /// **Which adapter a headless device takes**: `ZIGAME_ADAPTER` (docs/TESTING.md
@@ -92,6 +95,11 @@ fn adapterEnv() ?[]const u8 {
     return std.mem.sliceTo(env, 0);
 }
 
+fn cardEnv() ?[]const u8 {
+    const env = std.c.getenv("ZIGAME_CARD") orelse return null;
+    return std.mem.sliceTo(env, 0);
+}
+
 /// A wgpu instance/adapter/device/queue with no surface.
 pub const HeadlessDevice = struct {
     instance: wgpu.WGPUInstance,
@@ -110,6 +118,8 @@ pub const HeadlessDevice = struct {
     /// software adapter when no hardware one answers.
     pub fn init() DeviceError!HeadlessDevice {
         const choice = AdapterChoice.parse(adapterEnv()) orelse return error.UnknownAdapterChoice;
+        _ = adapter_class.take(adapter_class.Taken.parse(cardEnv()) orelse return error.UnknownCard);
+        driver_waits.ask();
         const instance_desc = wgpu.WGPUInstanceDescriptor{
             .nextInChain = null,
             .requiredFeatureCount = 0,
@@ -334,10 +344,14 @@ var shared_device_error: ?DeviceError = null;
 pub fn sharedDevice() !*HeadlessDevice {
     if (shared_device) |*device| return device;
     const asked = adapterEnv();
-    if (shared_device_error) |err| return if (asked != null) err else error.SkipZigTest;
+    if (shared_device_error) |err| return if (asked != null or err == error.UnknownCard) err else error.SkipZigTest;
     pinSdlVideo();
     shared_device = HeadlessDevice.init() catch |err| {
         shared_device_error = err;
+        if (err == error.UnknownCard) {
+            std.debug.print("ZIGAME_CARD={s} is neither own nor shared: no test draws\n", .{cardEnv().?});
+            return err;
+        }
         if (asked) |name| {
             std.debug.print("no headless adapter for ZIGAME_ADAPTER={s} ({s}): every GPU test fails\n", .{ name, @errorName(err) });
             return err;
