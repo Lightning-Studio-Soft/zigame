@@ -228,6 +228,9 @@ pub const World = struct {
     /// `glass_lets_light_in` there: whether what has a `transmission` throws no
     /// shadow, or a solid one.
     glass_lets_light_in: bool = true,
+    /// `thin_boxes_are_solid` there: whether a box collider under 10 cm thick is
+    /// a body in 3D, or nothing.
+    thin_boxes_are_solid: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.

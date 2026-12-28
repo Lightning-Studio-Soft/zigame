@@ -96,7 +96,7 @@ rotation.
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `shape` | `box` \| `sphere` \| `capsule` \| `plane` \| `mesh` \| `convex` | `box` | which fields below are read |
-| `size` | vec3, m | `[0.5, 0.5, 0.5]` | **box only**: half-extents, so the default is a 1 m cube |
+| `size` | vec3, m | `[0.5, 0.5, 0.5]` | **box only**: half-extents, so the default is a 1 m cube. What stands still or is moved by the game can be as thin as you like, down to 2 mm: a door, a shelf, a sign. Make a box that physics moves about 4 cm thick or more: bodies rest up to 2 cm deep in each other, so a thinner one can sink into the floor out of sight. Small fast things need `ccd` to be stopped by a thin box. (A 3D game of 1.0 keeps thin boxes without a body until `thin_boxes_are_solid` is on, docs/PROJECT_FORMAT.md → "Behaviour") |
 | `radius` | float, m | `0.5` | **sphere and capsule** |
 | `height` | float, m | `2` | **capsule only**: total height, tip to tip |
 | `offset` | vec3, m | `[0, 0, 0]` | shape centre relative to the entity's position |

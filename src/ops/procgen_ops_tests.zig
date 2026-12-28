@@ -853,6 +853,26 @@ test "behaviour overlaps_find_all: an overlap in a full place finds who came las
     }
 }
 
+test "behaviour thin_boxes_are_solid: a ball lies on a thin shelf, and in a game of 1.0.0 falls through it until that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"thin_boxes_are_solid\":true}" },
+    }, [_]bool{ true, false, true }) |whose, solid| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        try whose.tell(fixture.session);
+        _ = try ops.spawn(.{ .name = "Shelf", .components_json = "{\"Transform\":{\"position\":[0,50,0]},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[1,0.02,1]}}" });
+        const ball = try ops.spawn(.{ .name = "Ball", .components_json = "{\"Transform\":{\"position\":[0,50.5,0]},\"RigidBody\":{\"restitution\":0},\"Collider\":{\"shape\":\"sphere\",\"radius\":0.2}}" });
+        try ops.setPlayState(.playing);
+        try ops.step(90);
+        const height = fixture.session.world.getComponent(ball, components.Transform).?.position[1];
+        errdefer std.debug.print("\nthe ball is at {d} m, the shelf at 50\n", .{height});
+        if (solid) try std.testing.expectApproxEqAbs(@as(f32, 50.22), height, 0.03) else try expect(height < 45);
+    }
+}
+
 test "behaviour saves_follow_origin: a game of 1.0.0 comes back as far off as its origin has moved, as it did, and where it was saved once that is on" {
     for ([_]Whose{
         .{},

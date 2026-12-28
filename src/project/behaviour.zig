@@ -219,6 +219,13 @@ pub const table = [_]Change{
         .now = "clear glass, a surface with more than half of transmission, throws no shadow: the sun and the lamps shine through it",
         .before = "a surface with transmission throws a solid shadow, as a wall does",
     },
+    .{
+        .name = "thin_boxes_are_solid",
+        .title = "Thin doors, shelves and table tops are solid",
+        .since = "1.1.0",
+        .now = "in 3D a box Collider thinner than 10 cm is a body like any other, and so are thin tiles",
+        .before = "in 3D a box Collider whose size is under 0.05 in any direction, so thinner than 10 cm, has no body and everything goes through it; a Tilemap with cells or a solid_depth thinner than that has none at all",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -247,6 +254,7 @@ pub const Set = struct {
     sounds_end_once: bool = true,
     shadows_meet_casters: bool = true,
     glass_lets_light_in: bool = true,
+    thin_boxes_are_solid: bool = true,
 };
 
 comptime {
