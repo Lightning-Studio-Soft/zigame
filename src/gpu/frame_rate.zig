@@ -82,6 +82,20 @@ pub const FrameRate = struct {
         return held;
     }
 
+    /// The level the next frame with these settings is drawn at, as far as anybody knows
+    /// before it: what is made ahead is made for that one.
+    pub fn levelOf(self: *const FrameRate, asked: rendering_settings.Settings) rendering_settings.Resolution.Quality {
+        const resolution = asked.resolution orelse return .project;
+        return if (resolution.quality == .auto and self.on and self.quality.request != null) self.quality.level else resolution.quality;
+    }
+
+    /// Another light is being made beside this frame (`light_behind.zig`). The frame has
+    /// the light from before and pays for both, so Auto doesn't judge its level by it.
+    pub fn leaveOut(self: *const FrameRate, renderer: *WorldRenderer) void {
+        if (!self.on or renderer.readback or renderer.capturing or self.quality.request == null) return;
+        renderer.frame_clock.mark(0);
+    }
+
     /// The frame `begin` was asked about is drawn. A reflection probe's faces,
     /// drawn on the way, are a part of it.
     pub fn end(self: *FrameRate, renderer: *WorldRenderer) void {

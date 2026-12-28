@@ -1535,7 +1535,8 @@ pub const WorldRenderer = struct {
         self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         try self.prepareOcclusion(world, view_proj, camera.position());
         var environment_uniforms = env_uniforms.disabled;
-        try bounced_light.begin(self, if (environment) |component| component.bounced_light else .off);
+        try bounced_light.begin(self, if (environment) |component| quality.bounces(component.bounced_light) else .off);
+        if (self.bounced.behind.coming != null) self.frame_rate.leaveOut(self);
         // Traced paths have that light by themselves, but not what a reflection probe shows.
         const shades = self.bounced.used != null and (self.capturing or self.path_traced == null);
         if (environment) |component| {

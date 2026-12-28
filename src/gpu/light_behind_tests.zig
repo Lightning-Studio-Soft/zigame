@@ -16,6 +16,7 @@ const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const Quality = components.EnvironmentBouncedLight;
+const Level = @import("../project/rendering_settings.zig").Resolution.Quality;
 const Shot = first_use.Shot;
 const Window = first_use.Window;
 
@@ -515,4 +516,71 @@ test "light_behind: while a window goes over to more light a picture beside its 
     const early = try room.asWindow();
     defer early.deinit();
     try expect(farthest(low, early) <= 1);
+}
+
+test "light_behind: a level of picture quality caps it, and what is made before the first picture is made for that level" {
+    {
+        var room: Room = undefined;
+        try room.init(.high);
+        defer room.deinit();
+        for ([_]Level{ .standard, .low, .balanced }, [_]Quality{ .high, .low, .medium }) |level, light| {
+            room.window.settings = .{ .resolution = .{ .quality = level } };
+            for (0..4 * enough) |_| {
+                try room.window.frame();
+                if (room.behind().shown == light) break;
+                light_behind.finish(&room.window.slab.renderer);
+            }
+            try expectEqual(light, room.behind().shown);
+            try expectEqual(light, room.window.slab.renderer.bounced.used.?.quality);
+        }
+        // Where a scene has none, no level brings any.
+        room.turn(.off);
+        for ([_]Level{ .standard, .balanced, .low, .minimum }) |level| {
+            room.window.settings = .{ .resolution = .{ .quality = level } };
+            for (0..4) |_| try room.window.frame();
+            try expectEqual(Quality.off, room.behind().shown);
+            try expect(room.behind().coming == null and room.window.slab.renderer.bounced.used == null);
+        }
+    }
+    // Auto chose Low on the title. The next scene comes while it may not choose again.
+    var room: Room = undefined;
+    try room.init(.high);
+    defer room.deinit();
+    const renderer = &room.window.slab.renderer;
+    room.behind().patience = null;
+    room.window.settings = .{ .resolution = .{ .quality = .auto, .quality_when = "menu", .frame_rate = 60 } };
+    renderer.frame_rate.on = true;
+    renderer.frame_rate.quality = .{ .level = .low, .fixed = true, .request = .{ .world = 0, .width = 1, .height = 1, .scale = .{ .frame_rate = 60, .least = 1, .most = 1, .start = 1 } } };
+    try room.window.frame();
+    if (renderer.frame_clock.cannot) return;
+    try expectEqual(Quality.low, room.behind().shown);
+    try expect(room.behind().coming == null);
+}
+
+test "light_behind: Auto judges no level by the frames before the light is there" {
+    var room: Room = undefined;
+    try room.init(.medium);
+    defer room.deinit();
+    const renderer = &room.window.slab.renderer;
+    try room.window.settle();
+    try first_use.hold(&renderer.pipeline.builder);
+    room.window.settings = .{ .resolution = .{ .quality = .auto, .frame_rate = 60 } };
+    renderer.frame_rate.on = true;
+    const trial = &renderer.frame_rate.quality;
+    room.turn(.high);
+    for (0..12) |_| {
+        try room.window.frame();
+        renderer.frame_clock.finish();
+        if (renderer.frame_clock.cannot) return error.SkipZigTest;
+        try expect(room.behind().shown != .high);
+        try expect(trial.count == 0 and !trial.fixed and trial.level == .standard);
+    }
+    light_behind.finish(renderer);
+    for (0..2 * enough) |_| {
+        try room.window.frame();
+        renderer.frame_clock.finish();
+        if (trial.count > 0 or trial.fixed) break;
+    }
+    try expect(trial.count > 0 or trial.fixed);
+    try expectEqual(Quality.high, room.behind().shown);
 }

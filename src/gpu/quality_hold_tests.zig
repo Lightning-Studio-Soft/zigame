@@ -185,3 +185,18 @@ test "picture quality: a very slow device goes straight to the smallest picture 
     try equal(24, hold.asked.frame_rate);
     try equal(0.5, hold.scale);
 }
+
+test "picture quality: a level caps the light that bounces and never turns it off" {
+    const Quality = @import("../project/rendering_settings.zig").Resolution.Quality;
+    const Light = @import("../components/mod.zig").EnvironmentBouncedLight;
+    for (std.enums.values(Quality)) |level| {
+        const most: Light = switch (level) {
+            .project, .auto, .standard => .high,
+            .balanced => .medium,
+            .low, .minimum => .low,
+        };
+        for (std.enums.values(Light)) |asked| {
+            try equal(if (@backingInt(asked) > @backingInt(most)) most else asked, level.bounces(asked));
+        }
+    }
+}
