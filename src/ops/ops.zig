@@ -524,7 +524,9 @@ pub const Session = struct {
     /// which goes on from the one before it, or a photo, which is drawn with every
     /// pixel whatever the project's render scale (docs/RENDERING.md → "Render
     /// scale").
-    picture: enum { moment, film, photo } = .moment,
+    picture: enum { moment, film, photo, player } = .moment,
+    /// The player's own camera request and two most recent photos.
+    photos: @import("photo_ops.zig").State = .{},
     /// **The view of what the picture costs that the editor's preview shows**
     /// (docs/RENDERING.md → "Views of what a picture costs"). For as long as
     /// somebody looks: no file has it, and closing the performance panel ends
@@ -1325,6 +1327,7 @@ pub const Session = struct {
             // Every `zigame.emit` becomes a trace row, so "the door opened but
             // nothing happened" is answerable without adding a print.
             scripts.emit_hook = .{ .ctx = self, .call = noteScriptEvent };
+            scripts.photo_hook = .{ .ctx = self, .request = @import("photo_ops.zig").request };
             // …and `zigame.save.*` reaches the same ops the CLI, the MCP tools
             // and a `SaveTrigger` take (docs/PROJECT_FORMAT.md -> "Saves").
             scripts.save_hook = .{
@@ -1486,6 +1489,7 @@ pub const Session = struct {
     /// and the session itself.
     pub fn deinit(self: *Session) void {
         const allocator = self.allocator;
+        self.photos.deinit();
         self.keepEditTrail();
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
@@ -2660,6 +2664,7 @@ test {
     _ = @import("bundled_font_ops.zig");
     // Phase 22: the capture op's refusals (its renders are a GPU test).
     _ = @import("capture_ops.zig");
+    _ = @import("../runtime/photo_file.zig");
     // `play_look`: the same digests as the calls one by one, `until`, a failure in the middle.
     _ = @import("play_look_ops.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet, and a

@@ -492,6 +492,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         pad_ops.settle(self);
     }
     self.frame += 1;
+    self.photos.limits.advance();
     self.event_log.nextFrame();
     self.timings.entities = @intCast(@min(self.world.entityCount(), std.math.maxInt(u32)));
     self.timings.addAllocations(self.counting.count - allocations_before);
@@ -501,6 +502,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // record (`harness_ops.resetHarness`): the new world is drawn as it is.
     if (self.frame % Session.nan_scan_interval == 0) scanForNonFinite(self);
     if (self.present_smoothly) self.motion.endStep(&self.world);
+    @import("photo_ops.zig").finishFrame(self);
     const tick_ns = frame_clock.lap();
     // Taken before `endFrame` folds the frame's slices away.
     var sample = perf_ops.sampleFrame(self, self.frame - 1, tick_ns);

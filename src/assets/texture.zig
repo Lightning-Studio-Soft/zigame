@@ -185,6 +185,46 @@ fn formatOf(space: ColorSpace, coding: mip_chain.Coding) wgpu.WGPUTextureFormat 
     };
 }
 
+/// A player photo is one upload, sampled two ways. Materials work in
+/// linear light. A screen draws the display bytes exactly as saved.
+pub const Photo = struct {
+    material: Texture,
+    view: wgpu.WGPUTextureView,
+    width: u32,
+    height: u32,
+
+    pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, frame: @import("../runtime/photo_album.zig").Image) Photo {
+        var desc = arrayDescriptor(frame.width, frame.height, 1, 1, .srgb, .rgba8);
+        const formats = [_]wgpu.WGPUTextureFormat{wgpu.WGPUTextureFormat_RGBA8Unorm};
+        desc.viewFormatCount = formats.len;
+        desc.viewFormats = &formats;
+        const texture = wgpu.wgpuDeviceCreateTexture(device, &desc);
+        writeLevel(queue, texture, 0, frame.width, frame.height, frame.pixels, .rgba8);
+        const view = wgpu.wgpuTextureCreateView(texture, &.{
+            .nextInChain = null,
+            .label = .{ .data = "photo", .length = 5 },
+            .format = formats[0],
+            .dimension = wgpu.WGPUTextureViewDimension_2D,
+            .baseMipLevel = 0,
+            .mipLevelCount = 1,
+            .baseArrayLayer = 0,
+            .arrayLayerCount = 1,
+            .aspect = wgpu.WGPUTextureAspect_All,
+        });
+        return .{
+            .material = .{ .texture = texture, .view = wgpu.wgpuTextureCreateView(texture, null), .width = frame.width, .height = frame.height, .space = .srgb },
+            .view = view,
+            .width = frame.width,
+            .height = frame.height,
+        };
+    }
+
+    pub fn deinit(self: *Photo) void {
+        wgpu.wgpuTextureViewRelease(self.view);
+        self.material.deinit();
+    }
+};
+
 /// A view of every layer as an array, which the default view of a one-layer
 /// texture is not.
 fn arrayView(texture: wgpu.WGPUTexture, space: ColorSpace, coding: mip_chain.Coding, levels: u32, layers: u32) wgpu.WGPUTextureView {
@@ -202,7 +242,12 @@ fn arrayView(texture: wgpu.WGPUTexture, space: ColorSpace, coding: mip_chain.Cod
 }
 
 fn createArray(device: wgpu.WGPUDevice, width: u32, height: u32, layers: u32, levels: u32, space: ColorSpace, coding: mip_chain.Coding) wgpu.WGPUTexture {
-    const desc = wgpu.WGPUTextureDescriptor{
+    const desc = arrayDescriptor(width, height, layers, levels, space, coding);
+    return wgpu.wgpuDeviceCreateTexture(device, &desc);
+}
+
+fn arrayDescriptor(width: u32, height: u32, layers: u32, levels: u32, space: ColorSpace, coding: mip_chain.Coding) wgpu.WGPUTextureDescriptor {
+    return .{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "material_map", .length = 12 },
         // A streamed one's levels are copied to the texture that follows it.
@@ -215,7 +260,6 @@ fn createArray(device: wgpu.WGPUDevice, width: u32, height: u32, layers: u32, le
         .viewFormatCount = 0,
         .viewFormats = null,
     };
-    return wgpu.wgpuDeviceCreateTexture(device, &desc);
 }
 
 fn writeLevel(queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture, level: u32, width: u32, height: u32, bytes: []const u8, coding: mip_chain.Coding) void {

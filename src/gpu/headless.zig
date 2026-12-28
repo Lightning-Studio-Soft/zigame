@@ -594,11 +594,19 @@ pub fn renderSessionToPixels(
     height: u32,
     overlay: ?*hud_dvui.HudOverlay,
 ) RenderError![]u8 {
-    const settings: @import("../project/rendering_settings.zig").Settings = session.project.manifest().rendering orelse .{};
+    var settings: @import("../project/rendering_settings.zig").Settings = session.project.manifest().rendering orelse .{};
+    renderer.assets.showPhotos(&session.photos.album);
+    const player = session.picture == .player;
+    const screens = !player or session.photos.pending.?.screens;
+    if (player) {
+        // Rebuild the full-sized image, regardless of dynamic resolution
+        // or how much history the window had when the shutter was pressed.
+        settings.resolution = .{ .sharpness = if (settings.resolution) |chosen| chosen.sharpness else 0.5 };
+    }
     const was_film = renderer.film;
-    renderer.film = session.picture == .film;
+    renderer.film = session.picture == .film or player;
     defer renderer.film = was_film;
-    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, if (session.picture == .photo) settings.forPhoto() else settings);
+    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, if (screens) overlay else null, session, if (session.picture == .photo) settings.forPhoto() else settings);
 }
 
 fn renderWithScreens(
@@ -634,10 +642,38 @@ fn renderWithScreens(
     const was_readback = renderer.readback;
     renderer.readback = true;
     defer renderer.readback = was_readback;
-    renderer.renderWithSettings(world, camera, &target, time, settings) catch |err| {
-        log.err("render failed: {s}", .{@errorName(err)});
-        return error.RenderFailed;
+    const history = @import("frame_past.zig");
+    const photo = session != null and session.?.picture == .player;
+    if (photo) {
+        _ = history.choose(renderer, true);
+        history.startAfresh(renderer);
+        renderer.sampling_photo = true;
+    }
+    defer if (photo) {
+        renderer.sampling_photo = false;
+        _ = history.choose(renderer, false);
     };
+    // Keep the scene clock and camera still. Jitter and fur advance with
+    // view_frame. Only the last sample needs an overlay and a GPU readback.
+    const samples: usize = if (photo) 32 else 1;
+    const budget = if (photo) @import("../ops/photo_ops.zig").sampleBudgetMs(session.?) else null;
+    const start = if (budget != null) std.Io.Timestamp.now(session.?.io, .awake).toMilliseconds() else 0;
+    for (1..samples + 1) |count| {
+        renderer.renderWithSettings(world, camera, &target, time, settings) catch |err| {
+            log.err("render failed: {s}", .{@errorName(err)});
+            return error.RenderFailed;
+        };
+        // Every pass has already resolved the whole image, with its own
+        // history weight. Measure completed GPU work, not submission time.
+        // After eight, start another pair only if it is likely to fit.
+        if (budget) |ms| {
+            if (count < 8 or count == samples or count % 2 != 0) continue;
+            _ = wgpu.wgpuDevicePoll(renderer.device, 1, null);
+            const elapsed = std.Io.Timestamp.now(session.?.io, .awake).toMilliseconds() - start;
+            const done: i64 = @intCast(count);
+            if (elapsed * (done + 2) >= @as(i64, ms) * done) break;
+        }
+    }
     if (view) |*shot| {
         const seen = try shot.read(allocator, instance, world, camera, &target, time, settings);
         if (session.?.render_view_seen) |out| out.* = seen;
@@ -870,6 +906,7 @@ pub const SessionRenderer = struct {
 
 test {
     _ = @import("headless_tests.zig");
+    _ = @import("player_photo_tests.zig");
     // What `camera = editor` shows without an editor (a 2D project included).
     _ = @import("headless_editor_camera_tests.zig");
     // `bench --render`'s offscreen frame (docs/TESTING.md -> "Targets").

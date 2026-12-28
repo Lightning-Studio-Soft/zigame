@@ -95,6 +95,7 @@ fn freeScriptError(allocator: Allocator, item: scripting.ScriptError) void {
 /// forget the failures; the next Play starts from the scene again.
 pub fn stopScripts(self: *Session) void {
     if (self.scripts) |scripts| scripts.stopAll();
+    self.photos.reset();
     clearScriptErrors(self);
     // The behaviour bus goes with them: an event emitted by the world that
     // is being replaced must never be delivered into the next one.

@@ -60,6 +60,7 @@ const wgpu = @import("wgpu");
 const picture = @import("../image/picture.zig");
 const gltf = @import("gltf.zig");
 const asset_path = @import("asset_path.zig");
+const album = @import("../runtime/photo_album.zig");
 const tripo_preview = @import("tripo_preview.zig");
 const texture_mod = @import("texture.zig");
 const culling = @import("../gpu/culling.zig");
@@ -329,6 +330,9 @@ test "keyOf: a Tripo job's model is read where it is; a climbing, absolute or si
 }
 
 pub const AssetCache = struct {
+    photo_ids: [album.names.len]usize = @splat(0),
+    photos: [album.names.len]?texture_mod.Photo = @splat(null),
+
     allocator: Allocator,
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
@@ -433,6 +437,20 @@ pub const AssetCache = struct {
 
     pub fn init(allocator: Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, material: texture_mod.MaterialContext) AssetCache {
         return .{ .allocator = allocator, .device = device, .queue = queue, .material = material };
+    }
+
+    /// Upload a player's newest picture once. A different session using
+    /// this renderer sees only its own album, even on the same project.
+    pub fn showPhotos(self: *AssetCache, pictures: *const album.Album) void {
+        for (pictures.images, 0..) |image, slot| {
+            const id = if (image) |frame| frame.id else 0;
+            if (self.photo_ids[slot] == id) continue;
+            self.generation +%= 1;
+            self.dropMaterialGroups();
+            if (self.photos[slot]) |*texture_held| texture_held.deinit();
+            self.photos[slot] = if (image) |frame| texture_mod.Photo.init(self.device, self.queue, frame) else null;
+            self.photo_ids[slot] = id;
+        }
     }
 
     pub fn deinit(self: *AssetCache) void {
@@ -901,6 +919,7 @@ pub const AssetCache = struct {
     /// they hold the views the textures own. Background loads in flight are
     /// abandoned: their results are thrown away when they come back.
     pub fn clear(self: *AssetCache) void {
+        self.showPhotos(&.{});
         self.generation +%= 1;
         self.stopCooker();
         for (std.enums.values(Kind)) |kind| self.abandonAll(kind);
@@ -1218,6 +1237,9 @@ pub const AssetCache = struct {
     /// load finished now (synchronous) or the entry it replaces (background,
     /// null for a first load); or a new load — inline, or queued.
     fn lookup(self: *AssetCache, comptime T: type, comptime kind: Kind, name: []const u8) ?*const T {
+        if (T == Texture) if (album.index(name)) |slot| {
+            return if (self.photos[slot]) |*photo| &photo.material else null;
+        };
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = keyOf(&buffer, name) orelse return null;
         const map = self.mapFor(kind);

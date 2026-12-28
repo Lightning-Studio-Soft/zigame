@@ -224,6 +224,13 @@ pub fn sessionOptions(options: Options) Session.OpenOptions {
 /// Play an already-open session (its default scene is expected to be loaded).
 pub fn runSession(session: *Session, options: Options) !Summary {
     const window = try windowOptions(session.project.manifest(), options);
+    // A headless game only needs a GPU if a script asks for a photo.
+    if (comptime !windowless) if (options.headless and session.renderer == null) {
+        var camera = HeadlessCamera{ .host = session };
+        camera.attach();
+        defer camera.deinit();
+        return runHeadless(session, options, window);
+    };
     if (options.headless) return runHeadless(session, options, window);
     if (comptime windowless) return @as(Error, error.WindowCreate);
     return runWindowed(session, options, window);
@@ -236,6 +243,30 @@ pub fn runSession(session: *Session, options: Options) !Summary {
 /// a window anyway, it answers `error.WindowCreate`, as a machine with no
 /// display does.
 const windowless = @hasDecl(@import("root"), "zigame_windowless") and @import("root").zigame_windowless;
+
+/// A GPU opened only if a script takes a picture in a headless run,
+/// including a test or the second session that plays a recording.
+pub const HeadlessCamera = struct {
+    host: *Session,
+    renderer: ?@import("../gpu/headless.zig").SessionRenderer = null,
+
+    /// The host outlives the sessions that borrow this camera.
+    pub fn attach(self: *HeadlessCamera) void {
+        self.host.photos.camera = .{ .ctx = self, .draw = draw };
+    }
+
+    /// Release the camera before the host's allocator.
+    pub fn deinit(self: *HeadlessCamera) void {
+        self.host.photos.camera = null;
+        if (self.renderer) |*renderer| renderer.deinit();
+    }
+
+    fn draw(ctx: *anyopaque, allocator: std.mem.Allocator, session: *Session, width: u32, height: u32) ![]u8 {
+        const self: *HeadlessCamera = @ptrCast(@alignCast(ctx));
+        if (self.renderer == null) self.renderer = try @import("../gpu/headless.zig").SessionRenderer.init(self.host.allocator, self.host.project.root);
+        return self.renderer.?.renderer().renderSession(allocator, session, .game, width, height);
+    }
+};
 
 pub fn windowOptions(manifest: *const @import("../project/manifest.zig").Manifest, options: Options) !@import("../project/manifest.zig").Window {
     var window = manifest.window orelse @import("../project/manifest.zig").Window{};
@@ -393,6 +424,12 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     defer Halted.unfollow();
     var graphics = Graphics.init(options.allocator, gpu.device, gpu.queue, gpu.plan, session.project.root, &session.world, session.project.manifest().rendering orelse .{});
     defer graphics.deinit();
+    session.photos.camera = graphics.photoCamera(gpu.instance);
+    session.photos.desktop = @import("../platform/photo_desktop.zig").desktop;
+    defer {
+        session.photos.camera = null;
+        session.photos.desktop = null;
+    }
     defer if (endsLater(session, &graphics.renderer.pipeline.builder)) window.hide();
     if (has_models) lit_ahead.expectModels(&graphics.renderer.pipeline);
     graphics.renderer.setAssetLoading(window_asset_loading);
@@ -756,6 +793,19 @@ fn hudMsPerFrame(summary: Summary) f64 {
 /// `runWindowed` builds one per window; the frame tests build theirs the same
 /// way (`standalone_surface_tests.zig`).
 pub const Graphics = struct {
+    /// Lend the game's device for player photos, including in packaged games.
+    pub fn photoCamera(self: *Graphics, instance: wgpu.WGPUInstance) @import("../ops/photo_ops.zig").Camera {
+        self.renderer.setInstance(instance);
+        return .{ .ctx = self, .draw = drawPhoto };
+    }
+
+    fn drawPhoto(ctx: *anyopaque, allocator: std.mem.Allocator, session: *Session, width: u32, height: u32) ![]u8 {
+        const self: *Graphics = @ptrCast(@alignCast(ctx));
+        self.renderer.chunk_source = &session.procgen.registry;
+        var camera = world_renderer.gameCamera(&session.world);
+        return @import("../gpu/headless.zig").renderSessionToPixels(allocator, &self.renderer, self.renderer.instance.?, session, camera.camera(), width, height, self.overlay);
+    }
+
     renderer: world_renderer.WorldRenderer,
     presenter: surface_present.Presenter,
     /// HUD text and the screens; null on a host that could not give dvui
@@ -858,6 +908,7 @@ pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_render
     var camera = world_renderer.gameCameraAt(&session.world, presentation);
     // The procedural worlds stream in `session.pump` around the game camera.
     graphics.renderer.chunk_source = &session.procgen.registry;
+    graphics.renderer.assets.showPhotos(&session.photos.album);
     graphics.renderer.presentation = presentation;
     defer graphics.renderer.presentation = null;
     const settings = gameflow_ops.renderingSettings(session);

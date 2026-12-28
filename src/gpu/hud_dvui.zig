@@ -92,6 +92,8 @@ pub const HudOverlay = struct {
     /// Where a screen's `Image` files are read from (the project root); empty
     /// until a host sets it, in which case an `Image` draws as its tint.
     asset_root: []const u8 = "",
+    /// Same GPU views as a material, borrowed for one screen draw.
+    photos: ?*@import("../assets/cache.zig").AssetCache = null,
     /// Each `Image` file's bytes, read once and kept at ONE address while the
     /// file is unchanged on disk. dvui caches an
     /// `imageFile` texture by the bytes' POINTER: read fresh every frame (and
@@ -411,6 +413,10 @@ pub const HudOverlay = struct {
     /// A 3D model's picture as dvui paints it, until this frame is submitted.
     fn modelTexture(self: *HudOverlay, picture: u32) ?dvui.Texture {
         const target = self.models.at(picture) orelse return null;
+        return self.borrow(picture, target);
+    }
+
+    fn borrow(self: *HudOverlay, picture: u32, target: anytype) ?dvui.Texture {
         for (self.lent.items) |lent| if (lent.picture == picture) return lent.texture;
         self.lent.ensureUnusedCapacity(self.allocator, 1) catch return null;
         const texture = self.renderer.textureWrap(target.view, target.width, target.height, .linear) catch return null;
@@ -1425,6 +1431,11 @@ const Picture = struct { texture: dvui.Texture, wide: f32, tall: f32 };
 /// The picture in a file of the project, null when there is none to read. dvui caches its
 /// texture by the address of what was read (`heldImage` keeps it stable).
 fn pictureOf(self: *HudOverlay, name: []const u8) ?Picture {
+    if (@import("../runtime/photo_album.zig").index(name)) |slot| {
+        const photo = (self.photos orelse return null).photos[slot] orelse return null;
+        const texture = self.borrow(std.math.maxInt(u32) - @as(u32, @intCast(slot)), photo) orelse return null;
+        return .{ .texture = texture, .wide = @floatFromInt(photo.width), .tall = @floatFromInt(photo.height) };
+    }
     const path = (imagePath(self.allocator, self.asset_root, name) catch null) orelse return null;
     defer self.allocator.free(path);
     const held = heldImage(self, path) orelse return null;

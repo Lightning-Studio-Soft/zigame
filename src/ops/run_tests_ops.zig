@@ -103,6 +103,7 @@ fn hostReset(ctx: *anyopaque) anyerror!void {
         var diag = serialization.Diag{};
         try serialization.worldFromJsonDiag(self.allocator, &fresh, &self.registry, json, &diag);
         scene_file_ops.adoptWorld(self, fresh);
+        self.photos.limits = self.photos.armed;
     } else if (self.scene_path != null) {
         try self.reloadScene();
     }
@@ -122,6 +123,7 @@ fn hostBeginFile(ctx: *anyopaque) anyerror!void {
     const armed: ?[]u8 = if (start.play_start_override) |json| try self.allocator.dupe(u8, json) else null;
     if (self.play_start_override) |json| self.allocator.free(json);
     self.play_start_override = armed;
+    self.photos.armed = start.armed_photos;
     try self.ops().setPlayState(.stopped);
     if (!same_scene) try self.ops().loadScene(path);
 }
@@ -201,7 +203,7 @@ fn hostCollectEvents(ctx: *anyopaque, filter: events_mod.Filter, out: []events_m
 }
 
 /// A test is about to look at a picture: start the GPU a host held back.
-fn startRenderer(self: *Session) void {
+pub fn startRenderer(self: *Session) void {
     const late = self.play_tests.late_renderer orelse return;
     self.play_tests.late_renderer = null;
     if (self.renderer != null) return;
@@ -319,6 +321,7 @@ pub const KeptWorld = struct {
     prefabs: prefab_mod.Library,
     play_changes: play_changes_mod.PlayEditLog,
     play_start_override: ?[]u8,
+    armed_photos: @import("photo_ops.zig").Limits,
 
     fn take(session: *Session) api.Error!KeptWorld {
         const allocator = session.allocator;
@@ -340,6 +343,7 @@ pub const KeptWorld = struct {
             .prefabs = prefabs,
             .play_changes = session.play_changes,
             .play_start_override = play_start_override,
+            .armed_photos = session.photos.armed,
         };
     }
 
@@ -370,6 +374,7 @@ pub const KeptWorld = struct {
             session.play_changes = self.play_changes;
             if (session.play_start_override) |armed| allocator.free(armed);
             session.play_start_override = self.play_start_override;
+            session.photos.armed = self.armed_photos;
             self.play_start_override = null;
         } else {
             self.prefabs.deinit();

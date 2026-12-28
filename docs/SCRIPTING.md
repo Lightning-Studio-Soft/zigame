@@ -1436,6 +1436,65 @@ function on_start(self)
 end
 ```
 
+## Photo mode
+
+Save a picture from the game camera in a desktop game, including an exported
+one. The camera and pose stay at the end of this tick for 8 to 32 samples. The
+renderer applies the scene's post effects and smooths fine detail such as fur
+at the requested resolution. No game time passes between samples.
+
+| Call | Result |
+| --- | --- |
+| `zigame.photo.take([options])` | Save a picture at window size, scaled down to fit the limits below, or set both `width` and `height` in pixels. The picture excludes screens, labels and the pointer by default. Set `screens = true` to include the UI or `pointer = true` to draw an arrow at the game's mouse position. With `save = false` the game only shows the picture. |
+| `zigame.photo.open_folder()` | Ask to open the game's folder in the system file manager. Only an interactive desktop game opens it. |
+
+Both return `true` on acceptance or `false, reason` immediately on refusal.
+One photo can be requested per step. Allow 60 steps between requests to save
+and 120 between folder requests. A preview alone needs no extra wait.
+The answer depends on those steps and the arguments alone, including in a
+replay or rollback. Acceptance does not guarantee a file or an open folder.
+Explicit sizes must be 1 to 4096 pixels per side, up to 9,437,184 pixels
+in all. A square or 3840 by 2160 works. Larger images take longer to draw.
+PNG compression and writing run in the background while the game plays.
+To put two pictures on one screen, take both with `save = false`, show them
+in two Images and save that screen with `screens = true`.
+
+Use `photo_ready` and `photo` only to change what is shown. Their timing,
+file names and errors can differ between runs. Keep both events out of
+gameplay, saved state and world components such as `MeshRenderer.material`.
+Here a shown screen has an Image named Preview and a Text named Status.
+
+```lua
+function on_start(self)
+  zigame.on("photo_ready", function(p)
+    zigame.ui.set_image("Preview", p.texture)
+  end)
+  zigame.on("photo", function(p)
+    zigame.ui.set_text("Status", p.error or p.file)
+  end)
+end
+function on_update(self)
+  if zigame.input.pressed("fire") then zigame.photo.take({width=1080, height=1080}) end
+end
+```
+
+The `photo_ready` event gives `texture`, `width` and `height` as soon as
+the preview is available, even while the PNG is being written.
+With `save = false` it is the only event, unless the picture fails.
+The `photo` event gives the file name once the PNG is closed, or `error` if
+the camera or disk failed or the previous file was still being written.
+The last two pictures stay available during play. A third reuses the first
+texture. If a preview was replaced while its file was being written, the
+file event omits `texture`.
+
+Files go in the system Pictures folder under the game name, with a UTC date,
+time and number such as `2026-01-05_104203-001.png`. Scripts cannot choose a
+path or overwrite a file. Tests, replays, agent runs and headless games use
+`.zigame/test-out/photos/` inside their project and never open a folder.
+They finish the write before the next step. Without a renderer the event
+reports an error. In a browser game it always does: photos work on a desktop. A step repeated in rollback never takes the picture or
+opens the folder again.
+
 ## Grooming fur
 
 Add a `Fur` to a `MeshRenderer` with non-overlapping, padded UV islands.

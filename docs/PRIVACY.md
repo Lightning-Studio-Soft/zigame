@@ -32,6 +32,22 @@ checked again after a change.
   sandbox has no `os`, `io` or `package` library (`scripting/bindings.zig`), so a script cannot
   either, except a match's socket through `zigame.net.host` / `join` in that same case.
 
+## Pictures a game can save
+
+In a trusted desktop game, a script can call `zigame.photo.take()` to save a
+PNG in the player's **Pictures** folder, under the game's name. It captures
+the game camera and, if requested, the game's own screens and pointer.
+It cannot see other windows. The script can also call
+`zigame.photo.open_folder()` to open that folder in the system file manager.
+The game cannot choose a path or overwrite a file. The engine sends no
+photos over the network. If Pictures is synced, the player's sync service
+may copy them elsewhere.
+
+Tests, replays, agent runs and headless games use the project's
+`.zigame/test-out/photos/` and never open a folder. A step repeated during
+rollback does neither. See [Photo mode](SCRIPTING.md#photo-mode) and
+`ops/photo_ops.zig`.
+
 ## What listens
 
 **The MCP server binds `127.0.0.1` only** (`mcp/server.zig`: `host = "127.0.0.1"`; neither

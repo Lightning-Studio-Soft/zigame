@@ -472,6 +472,9 @@ test "how_to: a family lists its functions, a field answers itself, and the same
     const cases = [_]struct { ask: []const u8, says: []const []const u8 }{
         .{ .ask = "zigame.ui", .says = &.{ "zigame.ui.show", "zigame.ui.hide", "zigame.ui.set_focus" } },
         .{ .ask = "zigame.ui.", .says = &.{"zigame.ui.show"} },
+        .{ .ask = "photo mode", .says = &.{"zigame.photo.take"} },
+        .{ .ask = "save a picture", .says = &.{"zigame.photo.take"} },
+        .{ .ask = "zigame.photo", .says = &.{ "zigame.photo.take", "zigame.photo.open_folder" } },
         .{ .ask = "t.", .says = &.{ "t.press", "t.expect" } },
         .{ .ask = "t", .says = &.{"t.press"} },
         .{ .ask = "self", .says = &.{"self:get"} },

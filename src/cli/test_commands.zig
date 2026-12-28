@@ -91,6 +91,9 @@ pub fn runCheck(init: std.process.Init, invocation: Invocation, out: *Writer) !u
 /// Run the project's `tests/` as part of `check`, printing only the failures.
 /// Null when the project has no tests directory (every project, at first).
 fn runCheckTests(init: std.process.Init, session: *Session, out: *Writer) !?api.TestRunResult {
+    var camera = @import("../runtime/standalone.zig").HeadlessCamera{ .host = session };
+    camera.attach();
+    defer camera.deinit();
     const arena = init.arena.allocator();
     if (session.scene_path == null) session.loadDefaultScene() catch return null;
     session.play_tests.allowHelpers(init.io);

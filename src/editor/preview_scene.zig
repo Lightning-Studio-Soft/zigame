@@ -476,6 +476,7 @@ pub const PreviewScene = struct {
         // the screens over it would be in the way.
         self.renderer.views.shown = self.session.debug_view;
         defer self.renderer.views.shown = .none;
+        self.renderer.assets.showPhotos(&self.session.photos.album);
         try self.renderer.renderWithSettings(&self.session.world, camera, &target, self.session.shownElapsed(presentation), self.session.project.manifest().rendering orelse .{});
         if (self.session.debug_view == .none) self.drawHud(target.view, target.width, target.height);
     }
@@ -533,7 +534,7 @@ pub const PreviewScene = struct {
     fn renderShot(self: *PreviewScene, allocator: std.mem.Allocator, session: *Session, camera: Camera, width: u32, height: u32) anyerror![]u8 {
         const saved = debug_overlay.swapOverlay(&self.renderer, self.debug.prepare(session, session.render_debug_draw, camera, width, height, 1));
         defer _ = debug_overlay.swapOverlay(&self.renderer, saved);
-        return headless.renderSessionToPixels(allocator, &self.renderer, self.instance, session, camera, width, height, if (self.show_hud) self.overlay else null);
+        return headless.renderSessionToPixels(allocator, &self.renderer, self.instance, session, camera, width, height, if (self.show_hud or session.picture == .player) self.overlay else null);
     }
 
     fn invalidateForSession(ctx: *anyopaque, path: []const u8) void {
