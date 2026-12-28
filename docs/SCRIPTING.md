@@ -1499,7 +1499,7 @@ path or overwrite a file. Tests, replays, agent runs and headless games use
 `.zigame/test-out/photos/` inside their project and never open a folder.
 They finish the write before the next step. Without a renderer the event
 reports an error. In a browser game it always does: photos work on a desktop. A step repeated in rollback never takes the picture or
-opens the folder again.
+opens the folder again. It gives the same events again.
 
 ## Changing fur while a game runs
 

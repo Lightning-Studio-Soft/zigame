@@ -38,6 +38,19 @@ pub const Limits = struct {
     }
 };
 
+/// What a script was told of a photo, and after which step. A match that goes
+/// back takes the event out of the queue again, or what the script made of
+/// it. The step then runs again without a picture and tells it again.
+const Answer = struct {
+    frame: u64,
+    shot: lua.Request,
+    texture: []const u8,
+    failure: ?[]const u8,
+    has_file: bool,
+    name: photo_file.Name = undefined,
+    len: usize = 0,
+};
+
 pub const State = struct {
     desktop: ?Desktop = null,
     camera: ?Camera = null,
@@ -49,6 +62,10 @@ pub const State = struct {
     armed: Limits = .{},
     /// A browser game has one thread and no folder to write to.
     works: bool = !builtin.single_threaded,
+    /// The last answers. A step gives three at most, and no match goes back
+    /// further than `rollback.max_rollback` steps.
+    told: [32]?Answer = @splat(null),
+    told_next: usize = 0,
 
     /// The writer can outlive a scene. Give its frame back to it instead
     /// of waiting for a slow disk or notifying the next scene.
@@ -60,6 +77,7 @@ pub const State = struct {
         self.album.deinit();
         self.pending = null;
         self.limits = .{};
+        self.told = @splat(null);
     }
 
     // A preview may replace an image whose bytes are still being read.
@@ -156,16 +174,39 @@ fn openFolder(window: Desktop, path: []u8) void {
     if (!window.reveal(io, path)) log.warn("Could not open the photo folder", .{});
 }
 
+fn answer(session: *Session, shot: lua.Request, file: ?[]const u8, texture: []const u8, failure: ?[]const u8) void {
+    const scripts = session.scripts orelse return;
+    const state = &session.photos;
+    var kept = Answer{ .frame = session.frame, .shot = shot, .texture = texture, .failure = failure, .has_file = file != null };
+    if (file) |name| {
+        kept.len = name.len;
+        @memcpy(kept.name[0..name.len], name);
+    }
+    state.told[state.told_next] = kept;
+    state.told_next = (state.told_next + 1) % state.told.len;
+    lua.deliver(scripts, shot, file, texture, failure);
+}
+
+fn answerAgain(session: *Session) void {
+    const scripts = session.scripts orelse return;
+    const state = &session.photos;
+    for (0..state.told.len) |past| {
+        const kept = &(state.told[(state.told_next + past) % state.told.len] orelse continue);
+        if (kept.frame != session.frame) continue;
+        lua.deliver(scripts, kept.shot, if (kept.has_file) kept.name[0..kept.len] else null, kept.texture, kept.failure);
+    }
+}
+
 /// Finish the previous write or take this tick's picture. Scratch hosts
 /// run to completion for a deterministic event on the very next step.
 pub fn finishFrame(session: *Session) void {
-    if (session.resimulating) return;
+    if (session.resimulating) return answerAgain(session);
     const state = &session.photos;
     if (!state.works) {
         // The request was accepted, so the script waits for an answer.
         const shot = state.pending orelse return;
         state.pending = null;
-        if (session.scripts) |scripts| lua.deliver(scripts, shot, "", "", "Photos are unavailable in a browser game");
+        answer(session, shot, "", "", "Photos are unavailable in a browser game");
         return;
     }
     if (builtin.single_threaded) return;
@@ -174,9 +215,7 @@ pub fn finishFrame(session: *Session) void {
     }
     const shot = state.pending orelse return;
     defer state.pending = null;
-    capture(session, shot) catch |err| {
-        if (session.scripts) |scripts| lua.deliver(scripts, shot, "", "", photo_file.reason(err));
-    };
+    capture(session, shot) catch |err| answer(session, shot, "", "", photo_file.reason(err));
 }
 
 fn capture(session: *Session, shot: lua.Request) !void {
@@ -213,7 +252,7 @@ fn capture(session: *Session, shot: lua.Request) !void {
     }
     job.slot = state.album.next;
     const texture = state.album.keep(.{ .pixels = pixels, .width = shot.width, .height = shot.height });
-    if (session.scripts) |scripts| lua.deliver(scripts, shot, null, texture, null);
+    answer(session, shot, null, texture, null);
     if (!shot.save) {
         job.destroy(); // The album has the pixels.
     } else if (host != null) {
@@ -230,10 +269,9 @@ fn finish(session: *Session, job: *Write) void {
     defer job.destroy();
     if (session.photos.worker == job) session.photos.worker = null;
     if (!job.notify) return;
-    const scripts = session.scripts orelse return;
-    if (job.failure) |why| return lua.deliver(scripts, job.shot, "", "", why);
+    if (job.failure) |why| return answer(session, job.shot, "", "", why);
     const texture = if (job.slot) |slot| album.names[slot] else "";
-    lua.deliver(scripts, job.shot, job.name[0..job.len], texture, null);
+    answer(session, job.shot, job.name[0..job.len], texture, null);
 }
 
 const Write = struct {
