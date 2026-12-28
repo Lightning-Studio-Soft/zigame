@@ -242,21 +242,25 @@ pub fn runSession(session: *Session, options: Options) !Summary {
 /// does not even have them (docs/NETWORKING.md -> "The container"). Asked for
 /// a window anyway, it answers `error.WindowCreate`, as a machine with no
 /// display does.
-const windowless = @hasDecl(@import("root"), "zigame_windowless") and @import("root").zigame_windowless;
+pub const windowless = @hasDecl(@import("root"), "zigame_windowless") and @import("root").zigame_windowless;
 
 /// A GPU opened only if a script takes a picture in a headless run,
-/// including a test or the second session that plays a recording.
+/// including a test or the second session that plays a recording. In a binary
+/// with no graphics code there is none to open: this attaches nothing, and a
+/// script that takes a photo is told so (`photo_file.reason`).
 pub const HeadlessCamera = struct {
     host: *Session,
-    renderer: ?@import("../gpu/headless.zig").SessionRenderer = null,
+    renderer: if (windowless) void else ?@import("../gpu/headless.zig").SessionRenderer = if (windowless) {} else null,
 
     /// The host outlives the sessions that borrow this camera.
     pub fn attach(self: *HeadlessCamera) void {
+        if (comptime windowless) return;
         self.host.photos.camera = .{ .ctx = self, .draw = draw };
     }
 
     /// Release the camera before the host's allocator.
     pub fn deinit(self: *HeadlessCamera) void {
+        if (comptime windowless) return;
         self.host.photos.camera = null;
         if (self.renderer) |*renderer| renderer.deinit();
     }

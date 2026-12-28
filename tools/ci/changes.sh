@@ -10,7 +10,8 @@
 # (tools/ci/modes.sh).
 #   full    the change can reach any test: every other check too
 #   near    the test files nearest the change that fit in a few minutes (tools/ci/plan.sh)
-#   binary  zigame's compile and its play tests, and the compile checks for macOS and Windows
+#   binary  zigame's compile and its play tests, the server program's compile, and the compile checks
+#           for macOS and Windows
 #   docs    the changelog's check and the docs site
 #   tools   `zig build test:tools`
 #   rest    `zig build test:rest`: the tools' tests, perf-check's and the server's
@@ -32,6 +33,7 @@ rules='
 ^tools/zig(\.cmd|_bump\.sh|_sums\.txt)?$              full
 ^tools/web/                                           web
 ^tools/perf_check/                                    rest
+^tools/server/[^/]+\.zig$                            tools binary
 ^tools/                                               tools
 ^src/([^/]+/)?CLAUDE\.md$                             tools
 ^src/                                                 near binary docs web

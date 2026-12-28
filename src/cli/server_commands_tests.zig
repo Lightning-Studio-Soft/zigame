@@ -36,6 +36,13 @@ test "server build: a host or join with a window, and every other command, is re
     try testing.expectEqual(Decision.refused, try decided(&.{ "mcp", "game" }));
 }
 
+test "server build: a check whose play tests want pictures says that there are none" {
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try testing.expectEqual(null, @import("test_commands.zig").sayNoPictures(&writer));
+    try testing.expect(std.mem.startsWith(u8, writer.buffered(), "note: this program has no graphics"));
+}
+
 test "server build: its help is zigame's own lines for its commands, and none other" {
     var buffer: [16 * 1024]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);

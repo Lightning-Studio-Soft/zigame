@@ -99,6 +99,8 @@ pub fn reason(err: anyerror) []const u8 {
         error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => "Cannot write to the photo folder",
         error.FileNotFound, error.NotDir => "The Pictures folder is missing",
         error.UnsafePhotoFolder, error.SymLinkLoop => "The photo folder is a link or a file",
+        error.NoRenderer => "There is nothing here to take the photo with",
+        error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice => "There is no graphics card to take the photo with",
         else => @errorName(err),
     };
 }
