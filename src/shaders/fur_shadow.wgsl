@@ -2,7 +2,7 @@
 // fills holes between bent locks. Full retains detailed strand shadows.
 struct FurLight { view_proj: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> scene: FurLight;
-fn fur_level(v: FurIn, cut: f32) -> f32 {
+fn fur_level(v: FurIn, low: f32, reach: f32) -> f32 {
     if (v.controls.z == 0.0) { return 0.92 - f32(v.layer)*0.145; }
     return 0.55 - f32(v.layer)*0.27;
 }

@@ -17,7 +17,7 @@ const unit = surface.unit;
 const zero = math.vec3_zero;
 const Pixel = edits.Pixel;
 const Hit = surface.Hit;
-const Pet = surface.Pet;
+const Animal = surface.Animal;
 const Part = surface.Part;
 
 pub const Tool = enum { cut, brush, dye, wet, dirt, grow };
@@ -29,7 +29,7 @@ pub const Options = struct {
     radius: f32 = 0.04,
     strength: f32 = 1,
     guard: f32 = 0.005,
-    /// Clippers only: how far past `radius` the hair rises from the guard back to
+    /// A cut with a guard only: how far past `radius` the hair rises from the guard back to
     /// its own length. Zero leaves a step.
     fade: f32 = 0,
     amount: ?f32 = null,
@@ -167,7 +167,7 @@ const Blocker = struct {
 const Stroke = struct {
     world: *World,
     entity: u32,
-    pet: *Pet,
+    animal: *Animal,
     hit: Hit,
     options: Options,
     cutter: blade.Blade,
@@ -180,7 +180,7 @@ const Stroke = struct {
     fn occluded(self: *Stroke, point: Vec) bool {
         const limit = point - math.vec3(0, 0, 1.6 / self.depth.factor);
         if (self.last_blocker) |blocker| if (blocker.covers(limit)) return true;
-        for (self.pet.parts) |*part| {
+        for (self.animal.parts) |*part| {
             for (part.candidates[0..part.candidate_count]) |tri| {
                 const blocker = Blocker{ .part = part, .tri = tri };
                 if (blocker.covers(limit)) {
@@ -193,20 +193,20 @@ const Stroke = struct {
     }
 
     fn change(self: *Stroke, map: usize, x: u32, y: u32, value: Pixel) !bool {
-        const pixels = self.pet.maps.pixels[map];
-        if (std.meta.eql(pixels[y * self.pet.maps.width + x], value)) return false;
+        const pixels = self.animal.maps.pixels[map];
+        if (std.meta.eql(pixels[y * self.animal.maps.width + x], value)) return false;
         if (self.patch == null) {
             const store = &self.world.fur_edits;
             const alloc = self.world.allocator;
-            const pet = self.pet;
-            const patch = store.get(self.entity, pet.key) orelse blk: {
-                var fresh = try edits.Patch.init(alloc, pet.maps.width, pet.maps.height, pet.key);
+            const animal = self.animal;
+            const patch = store.get(self.entity, animal.key) orelse blk: {
+                var fresh = try edits.Patch.init(alloc, animal.maps.width, animal.maps.height, animal.key);
                 errdefer fresh.deinit(alloc);
                 break :blk try store.put(alloc, self.entity, fresh);
             };
             patch.revision +%= 1;
-            pet.generation = patch.generation;
-            pet.revision = patch.revision;
+            animal.generation = patch.generation;
+            animal.revision = patch.revision;
             self.patch = patch;
         }
         try self.patch.?.write(self.world.allocator, pixels, map, x, y, value);
@@ -219,10 +219,10 @@ const Stroke = struct {
         const second = part.roots[ib];
         const third = part.roots[ic];
         const opt = &self.options;
-        const pet = self.pet;
-        const ca = part.hair(ia, pet);
-        const cb = part.hair(ib, pet);
-        const cc = part.hair(ic, pet);
+        const animal = self.animal;
+        const ca = part.hair(ia, animal);
+        const cb = part.hair(ib, animal);
+        const cc = part.hair(ic, animal);
         if (dot(ca.normal + cb.normal + cc.normal, self.hit.normal) < 0) return;
         if (kind == .blade or kind == .tips) {
             const width = opt.radius * (if (opt.stencil != null) @as(f32, 1.42) else 1);
@@ -230,7 +230,7 @@ const Stroke = struct {
             var low: Vec = @splat(std.math.inf(f32));
             var high: Vec = @splat(-std.math.inf(f32));
             inline for (.{ first, second, third }, .{ ca, cb, cc }, .{ ia, ib, ic }) |root, hair, id| {
-                const magnitude = if (kind == .blade) part.bound[id] * pet.coat.length else hair.reach;
+                const magnitude = if (kind == .blade) part.bound[id] * animal.coat.length else hair.reach;
                 const end = root + scale(hair.tip, magnitude);
                 if (kind == .tips) {
                     const projected = self.view.project(end);
@@ -258,13 +258,13 @@ const Stroke = struct {
                     inline for (.{ first, second, third }, .{ ca, cb, cc }, .{ ia, ib, ic }) |root, hair, id| {
                         const base = dot(root - center, projected);
                         const direction = @min(0, dot(hair.tip, projected), dot(scale(hair.half, 2) - scale(hair.tip, 0.5), projected));
-                        nearest = @min(nearest, base + direction * part.bound[id] * pet.coat.length);
+                        nearest = @min(nearest, base + direction * part.bound[id] * animal.coat.length);
                     }
                     if (nearest > width + 0.002) return;
                 }
             }
         }
-        const extent = math.vec2(float(pet.maps.width), float(pet.maps.height));
+        const extent = math.vec2(float(animal.maps.width), float(animal.maps.height));
         const origin = part.uv(ia) * extent;
         const edge1 = part.uv(ib) * extent - origin;
         const edge2 = part.uv(ic) * extent - origin;
@@ -278,16 +278,16 @@ const Stroke = struct {
         const pad = scale(@abs(dx) + @abs(dy), 1.001);
         const low = origin + @min(zero, edge1, edge2);
         const high = origin + @max(zero, edge1, edge2);
-        const left = bound(low[0] - 0.5, pet.maps.width);
-        const right = bound(high[0] + 1.5, pet.maps.width);
-        const top = bound(low[1] - 0.5, pet.maps.height);
-        const bottom = bound(high[1] + 1.5, pet.maps.height);
+        const left = bound(low[0] - 0.5, animal.maps.width);
+        const right = bound(high[0] + 1.5, animal.maps.width);
+        const top = bound(low[1] - 0.5, animal.maps.height);
+        const bottom = bound(high[1] + 1.5, animal.maps.height);
         // UV coverage never changes with the pose. Remember the row
         // ends, not a second copy of every texel's weights. Inside a row
         // each of the three linear half-space tests clips one interval.
-        if (part.spans[tri] == null and bottom - top <= pet.remaining_rows) {
-            const rows = try pet.arena.allocator().alloc(surface.Span, bottom - top);
-            pet.remaining_rows -= rows.len;
+        if (part.spans[tri] == null and bottom - top <= animal.remaining_rows) {
+            const rows = try animal.arena.allocator().alloc(surface.Span, bottom - top);
+            animal.remaining_rows -= rows.len;
             for (rows, top..) |*span, row| {
                 const start = math.vec3(1, 0, 0) + scale(dy, float(row) + 0.5 - origin[1]);
                 var begin = left;
@@ -299,7 +299,7 @@ const Stroke = struct {
             part.spans[tri] = rows;
         }
         const spans = part.spans[tri];
-        const factor = pet.coat.length / 255;
+        const factor = animal.coat.length / 255;
         const guarded = @ceil(opt.guard / factor - 0.0001);
         const combs = if (opt.tool == .brush) [3]Vec{ ca.comb(opt.direction), cb.comb(opt.direction), cc.comb(opt.direction) } else undefined;
         for (top..bottom) |row| {
@@ -309,15 +309,15 @@ const Stroke = struct {
             for (begin..end) |col| {
                 const weights = start + scale(dx, float(col) + 0.5 - origin[0]);
                 if (spans == null and @reduce(.Or, weights < -pad)) continue;
-                const idx = row * pet.maps.width + col;
-                if (pet.maps.stamp[idx] == pet.maps.stroke) continue;
+                const idx = row * animal.maps.width + col;
+                if (animal.maps.stamp[idx] == animal.maps.stroke) continue;
                 if (opt.regions) |*mask| {
-                    const region = if (pet.maps.regions) |labels| labels[idx] else 0;
+                    const region = if (animal.maps.regions) |labels| labels[idx] else 0;
                     if (!mask.isSet(region)) continue;
                 }
-                const authored = pet.maps.original[idx];
+                const authored = animal.maps.original[idx];
                 if (authored == 0) continue;
-                var shape = pet.maps.pixels[0][idx];
+                var shape = animal.maps.pixels[0][idx];
                 if ((kind == .guard or kind == .blade) and float(shape[3]) <= guarded) continue;
                 const root = blend(first, second, third, weights);
                 const endpoint = blend(ca.tip, cb.tip, cc.tip, weights);
@@ -363,7 +363,7 @@ const Stroke = struct {
                             // pass takes nothing more. Its cube is flat at the
                             // guard and steep where long hair begins.
                             const out = (surface.norm(offset) - opt.radius) / opt.fade;
-                            const most = opt.guard + (pet.coat.length - opt.guard) * out * out * out;
+                            const most = opt.guard + (animal.coat.length - opt.guard) * out * out * out;
                             target = @intFromFloat(@min(255, @max(guarded, @ceil(most / factor - 0.0001))));
                             keep = float(target) / float(authored);
                         }
@@ -371,7 +371,7 @@ const Stroke = struct {
                     // The padded edge of the neighbour can name the same
                     // texel. Its first crossing owns it even on a repeat
                     // where the stored length is already exactly right.
-                    if (target < authored) pet.maps.stamp[idx] = pet.maps.stroke;
+                    if (target < authored) animal.maps.stamp[idx] = animal.maps.stroke;
                     if (target >= shape[3]) continue;
                     const taken = float(shape[3] - target) * factor;
                     relean(&shape, now, float(target) * factor);
@@ -379,7 +379,7 @@ const Stroke = struct {
                     changed = try self.change(0, x, y, shape);
                     const result = &self.result;
                     result.removed += taken;
-                    result.color += scale(maps.unpack(pet.maps.pixels[1][idx]), taken);
+                    result.color += scale(maps.unpack(animal.maps.pixels[1][idx]), taken);
                     // Deterministic reservoir. Spread samples over the stroke.
                     const slot = if (result.changed < 6) result.changed else (result.changed *% 2654435761) % (result.changed + 1);
                     if (slot < 6) result.samples[slot] = hair.at(keep);
@@ -398,7 +398,7 @@ const Stroke = struct {
                             strength = opt.strength * ink[3];
                         }
                         if (strength == 0) continue;
-                        const color = mixRgb(pet.maps.pixels[1][idx], dye, strength);
+                        const color = mixRgb(animal.maps.pixels[1][idx], dye, strength);
                         changed = try self.change(1, x, y, color);
                     } else {
                         if (strength == 0) continue;
@@ -411,7 +411,7 @@ const Stroke = struct {
                                 changed = try self.change(0, x, y, shape);
                             },
                             .brush, .wet, .dirt => {
-                                var state = pet.maps.pixels[2][idx];
+                                var state = animal.maps.pixels[2][idx];
                                 const channel: usize = if (opt.tool == .wet) 0 else if (opt.tool == .dirt) 1 else 2;
                                 if (opt.tool == .brush) {
                                     const way = unit(blend(combs[0], combs[1], combs[2], weights));
@@ -427,27 +427,27 @@ const Stroke = struct {
                     }
                 }
                 if (changed) self.result.changed += 1;
-                pet.maps.stamp[idx] = pet.maps.stroke;
+                animal.maps.stamp[idx] = animal.maps.stroke;
             }
         }
     }
 };
 
-pub fn apply(world: *World, entity: u32, pet: *Pet, hit: Hit, options: Options) !Result {
+pub fn apply(world: *World, entity: u32, animal: *Animal, hit: Hit, options: Options) !Result {
     var opt = options;
     if (opt.depth) |depth| opt.radius = depth;
-    if (opt.tool == .cut and opt.guard >= pet.coat.length) return .{};
+    if (opt.tool == .cut and opt.guard >= animal.coat.length) return .{};
     const kind = opt.footprint();
     const normal = opt.normal orelse hit.normal;
     const center = opt.center orelse hit.root + scale(normal, opt.guard);
     const reach_extra = if (opt.end) |end| surface.norm(end - center) else 0;
     if (kind != .guard or opt.amount != null) opt.fade = 0;
     const footprint = opt.radius * (if (opt.stencil != null) @as(f32, 1.42) else 1) + reach_extra + opt.fade;
-    const total = footprint + if (kind == .blade or kind == .tips) pet.coat.length * 1.35 else 0;
+    const total = footprint + if (kind == .blade or kind == .tips) animal.coat.length * 1.35 else 0;
     const view = surface.Ray.init(if (kind == .blade) center else if (opt.tool == .dye) hit.point else hit.root, hit.ray.direction);
-    var stroke = Stroke{ .world = world, .entity = entity, .pet = pet, .hit = hit, .options = opt, .view = view, .cutter = .{ .center = center, .axis = normal, .radius = opt.radius, .guard = opt.guard, .end = opt.end, .depth = opt.depth }, .depth = .{ .factor = (Depth.size * 0.5 - 1) / total, .grid = @splat(std.math.inf(f32)) } };
+    var stroke = Stroke{ .world = world, .entity = entity, .animal = animal, .hit = hit, .options = opt, .view = view, .cutter = .{ .center = center, .axis = normal, .radius = opt.radius, .guard = opt.guard, .end = opt.end, .depth = opt.depth }, .depth = .{ .factor = (Depth.size * 0.5 - 1) / total, .grid = @splat(std.math.inf(f32)) } };
     // Limit the depth pass to the footprint and account for bare parts too.
-    for (pet.parts) |*part| {
+    for (animal.parts) |*part| {
         part.candidate_count = 0;
         if (!part.inView(view, total)) continue;
         part.project(view);
@@ -466,19 +466,19 @@ pub fn apply(world: *World, entity: u32, pet: *Pet, hit: Hit, options: Options) 
             // including bare skin and folds in front of the footprint.
             if (kind != .guard and (!part.coated or high[2] < -total)) continue;
             if (kind == .blade or kind == .tips) {
-                const reach = footprint + @max(part.bound[ia], part.bound[ib], part.bound[ic]) * pet.coat.length * 1.4;
+                const reach = footprint + @max(part.bound[ia], part.bound[ib], part.bound[ic]) * animal.coat.length * 1.4;
                 if (low[0] > reach or high[0] < -reach or low[1] > reach or high[1] < -reach or low[2] > reach or high[2] < -reach) continue;
             }
             part.candidates[part.candidate_count] = @intCast(tri);
             part.candidate_count += 1;
         }
     }
-    pet.maps.stroke +%= 1;
-    if (pet.maps.stroke == 0) {
-        @memset(pet.maps.stamp, 0);
-        pet.maps.stroke = 1;
+    animal.maps.stroke +%= 1;
+    if (animal.maps.stroke == 0) {
+        @memset(animal.maps.stamp, 0);
+        animal.maps.stroke = 1;
     }
-    for (pet.parts) |*part| {
+    for (animal.parts) |*part| {
         if (!part.coated) continue;
         switch (kind) {
             inline else => |mode| for (part.candidates[0..part.candidate_count]) |tri| {
@@ -487,8 +487,11 @@ pub fn apply(world: *World, entity: u32, pet: *Pet, hit: Hit, options: Options) 
         }
     }
     if (stroke.result.changed > 0 and (opt.tool == .cut or opt.tool == .brush or opt.tool == .grow)) {
-        pet.shape_version +%= 1;
-        for (pet.parts) |*part| @memset(part.valid, false);
+        animal.shape_version +%= 1;
+        for (animal.parts) |*part| @memset(part.valid, false);
+    } else if (stroke.result.changed > 0 and (opt.tool == .wet or opt.tool == .dirt)) {
+        // Water and mud press the hair down, so the next ray meets it elsewhere.
+        for (animal.parts) |*part| @memset(part.valid, false);
     }
     if (stroke.result.removed > 0) stroke.result.color = scale(stroke.result.color, 1 / stroke.result.removed);
     return stroke.result;

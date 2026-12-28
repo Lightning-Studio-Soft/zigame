@@ -71,7 +71,7 @@ pub const Fur = struct {
         return .{ .budget = budget, .layers = Sampling.count(budget, self.length), .shadows = if (choice == .low) 1 else 2 };
     }
 
-    /// A clean shave is exactly the bare mesh.
+    /// Hair cut to nothing leaves exactly the bare mesh.
     pub fn active(self: *const Fur) bool {
         return self.enabled and self.length > 0 and self.density > 0;
     }
@@ -91,7 +91,7 @@ pub const Fur = struct {
         return self.state_map[0..self.state_map_len];
     }
 
-    /// Read-only labels for grooming strokes, independent of saved edits.
+    /// Read-only labels for strokes, independent of saved edits.
     pub fn regionMap(self: *const Fur) []const u8 {
         return self.region_map[0..self.region_map_len];
     }

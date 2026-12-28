@@ -53,12 +53,12 @@ asks for each one, never takes a used file, and never one Undo could not bring b
 Check the exported skin before showing it. From the project folder run
 
 ```sh
-zigame check-creature . assets/pet.glb --questions
+zigame check-creature . assets/fox.glb --questions
 zigame check-creature . --entity 7 --json
 ```
 
-In the chat use `/check_creature assets/pet.glb`. An agent calls
-`check_creature` with `{"entity":7,"detail":true}` or `{"model":"assets/pet.glb"}`.
+In the chat use `/check_creature assets/fox.glb`. An agent calls
+`check_creature` with `{"entity":7,"detail":true}` or `{"model":"assets/fox.glb"}`.
 The first reads the entity's **Fur**, including the maps, part and length.
 The second reads the model and its optional declarations. Without a coat the
 report says the fur tests were skipped. Mesh and weight tests still run.
@@ -75,7 +75,7 @@ The short agent reply gives a sample. Ask for `detail` for the report or
 
 ### Declare a place on purpose
 
-Put `pet.glb.creature.json` beside `pet.glb`. Even `{}` opts the file into
+Put `fox.glb.creature.json` beside `fox.glb`. Even `{}` opts the file into
 `zigame check`. A model without that file is left alone. The schema is
 `.zigame/schema/creature.schema.json` or `get_schema` with
 `{"component":"creature","full":true}`. This example names a pair of soles.

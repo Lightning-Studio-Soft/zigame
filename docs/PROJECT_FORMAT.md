@@ -2943,7 +2943,7 @@ every save), the platformer its player.
 A saved entity with edited `Fur` carries an optional `fur` string beside
 `components`. It holds compressed, base64-encoded tiles for the mesh and
 map paths on that entity. The usual `Persist.key` matching applies. A save
-without tiles restores the authored pictures. See [Grooming fur](SCRIPTING.md#grooming-fur).
+without tiles restores the authored pictures. See [Changing fur](SCRIPTING.md#changing-fur-while-a-game-runs).
 
 ## Sample saves
 

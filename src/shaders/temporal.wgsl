@@ -826,7 +826,7 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if (coat) {
         may += 0.12;
     }
-    // How much a coat rests: a pet that breathes does, one that turns does not. Of
+    // How much a coat rests: an animal that breathes does, one that turns does not. Of
     // eight frames of hairs drawn by chance a grain is left, at the edge above all, so
     // at rest it takes four times as many, and a read between two pixels costs it
     // next to none of them.

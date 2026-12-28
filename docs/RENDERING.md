@@ -7053,17 +7053,17 @@ or setting length or density to zero skips it.
 Where light bounces (`bounced_light`), a hair has the light that arrives at the skin it grows from
 (`fur_around` in `fur_light.wgsl`), so an animal in a dark room has none of the sky's. What bounces off the
 animal does so off its skin: rays meet the body and no hair. Without it the coat has the sky's light
-everywhere, as before.
+everywhere, as before. The water on a soaked lock mirrors the same light.
 
 Each picture draws the hair by chance, and smoothing over time (`taa`, or the `temporal`
-upscaler) makes strands of it. While a pet turns, `coat_past` of `temporal.wgsl` and
+upscaler) makes strands of it. While an animal turns, `coat_past` of `temporal.wgsl` and
 `post_effects.wgsl` compares sixteen places of the coat around a pixel, before and now: there the
 chance evens out, so what is left is a wrong colour. The past is moved by it, or forgotten where
 it shows something else. A coat keeps its own colours in a fast turn.
 
 Eight frames of hairs drawn by chance leave a grain, most of all at the edge. So the
 `temporal` upscaler takes up to 32 of a coat that rests: one that moves less than 0.4 pixels a
-frame, as a pet that breathes does, and less and less of them up to 2 pixels. There the patch also
+frame, as an animal that breathes does, and less and less of them up to 2 pixels. There the patch also
 has to be off by far more than chance before it moves the past, and a read between two pixels costs
 next to no samples. A dye, a cut or a turn still shows at once. Plain `taa` takes the same share of
 every frame, so its coats keep more grain: give a game with fur a `rendering.resolution` block.
@@ -7074,7 +7074,7 @@ the coat moves, and the next frame gets the pixel as it was. ⚠ Smoothing the w
 costs a fifth of its detail, and a longer past leaves trails.
 
 A game's options screen can set `quality` on each coat. For example,
-`pet:set("Fur", { quality = "medium" })` changes the next picture without
+`fox:set("Fur", { quality = "medium" })` changes the next picture without
 changing the authored layer count, the maps or the simulation.
 
 | Quality | Close view of long hair | Sun and lamp shadows |
@@ -7104,14 +7104,15 @@ the coat. The temporal upscaler can also borrow the previous frame's motion
 for one missed neighbourhood near a slow edge. A passing tool still uses
 its own motion and the usual limits on old colour.
 
-For pointed locks try `"clump":0.74`. Long hair gathers and tapers towards
-the tips. Fur of a few millimetres has no locks: its hairs lie in fine strokes along the comb,
+A dry coat is one coat: its hairs draw together on their way to the tips, with fine wisps and pale
+underfur between the points. From a `clump` of 0.8 up to 1 the locks part down to the skin and end in
+points, as in a shaggy or a wet animal. Fur of a few millimetres has no locks: its hairs lie in fine strokes along the comb,
 some longer, paler or turned aside. Below 2 mm it is a smooth down. To see where a cut
 or bare spot starts, [check the creature](ASSETS.md#check-a-creature).
 
-Give `part` a model node name, as in `"Fur": {"part":"Pup"}`, to cover just
+Give `part` a model node name, as in `"Fur": {"part":"Body"}`, to cover just
 that node. The other nodes keep their skin and animation. This uses the same
-names as the fragment of `assets/pet.glb#Pup`. Leave `part` empty to coat
+names as the fragment of `assets/fox.glb#Body`. Leave `part` empty to coat
 the whole mesh. A missing node leaves the model bare and produces a warning.
 
 Each picture is optional. Use non-interlaced RGBA8 PNG files under `assets/`,
@@ -7127,7 +7128,12 @@ The linear tints multiply the dye and may exceed 1.
 | `shape_map` | RGB = 0.5 + 0.5 * lean in model rest space. A = fraction of `length`. | upright, full length |
 | `color_map` | sRGB dye, multiplied by the linear root and tip tints. Leave alpha at 1. | white |
 | `state_map` | R = wetness, G = dirt, B = brushed smooth: 0 hangs in locks, 1 has none. A reserved. | clean, dry, in locks |
-| `region_map` | Read-only grooming labels, one byte per root. Zero is unassigned. | all roots have label 0 |
+| `region_map` | Read-only labels of the parts of a coat, one byte per root. Zero is unassigned. | all roots have label 0 |
+
+Wet hair lies on the skin, hangs down, sticks together in dark, shiny locks and heeds no breeze:
+a soaked animal is a thin one until it is dried. All its fluff is gone at a wetness of 0.6. Mud does half of that and hides the coat's own colour
+under its brown. The tools of `zigame.fur` meet the hair where it lies. A flat blade (a cut with
+`center` or `normal`) passes over a wet coat, so dry it first. A plain cut leaves its guard on wet hair too. ⚠ `fur_heavy` in `fur.wgsl` and `Maps.heavy` are the same rule twice.
 
 A neutral grey (127 or 128 per channel) grows along the normal. Paint the lean
 towards a direction on the surface. Its magnitude goes from zero (upright) to
@@ -7157,7 +7163,7 @@ settings at scale 1 to track motion from the skin and the wind.
 
 ### Cutting, brushing and dyeing at run time
 
-[The Lua grooming tools](SCRIPTING.md#grooming-fur) work on the animation
+[The Lua tools](SCRIPTING.md#changing-fur-while-a-game-runs) work on the animation
 pose at the simulation tick. A ray tests the outer envelope and samples
 towards the skin at sharp length changes. The calculation uses the same
 joint weights, incident edge taps, gravity, wind, lean and curl at half
@@ -7170,7 +7176,7 @@ A stroke projects the skin along the incoming direction for depth and facing
 checks, then visits nearby triangles in UV space. Give islands a border of
 at least two texels. Paint the same region label on both sides of a seam,
 including the padding. The ray takes the nearest label at the root UV.
-Only the grooming tools load this map. It stays out of the GPU textures
+Only those tools load this map. It stays out of the GPU textures
 and saved tiles. Wetness, dirt and smoothness are independent of dye.
 The renderer uploads changed 16 by 16 tiles. A missing one-pixel map grows
 to its working size at first use. Each renderer remembers its own revision.

@@ -1,6 +1,6 @@
 // The renderer supplies clustered direct light, the sky, shadows and air.
 // The strand functions return linear radiance for both output paths.
-fn fur_level(v: FurIn, cut: f32) -> f32 { return fur_height(v, cut); }
+fn fur_level(v: FurIn, low: f32, reach: f32) -> f32 { return fur_height(v, low, reach); }
 
 // The light from all around at a hair that faces `hair`: the sky's, or with light that bounces what arrives at the skin it grows from.
 // The picture of that light shows the body and no hair.

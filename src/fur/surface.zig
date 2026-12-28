@@ -90,7 +90,7 @@ pub const Curve = struct {
 
 /// Same lean encoding, cofactor normal, gravity, wind and strand_wave as
 /// shell_vertex. Keep the two evaluations together when changing the shader.
-pub fn curve(coat: *const Fur, matrix: Mat, pos: Vec, rest: Vec, shape: Vec, seconds: f32) Curve {
+pub fn curve(coat: *const Fur, matrix: Mat, pos: Vec, rest: Vec, shape: Vec, heavy: f32, seconds: f32) Curve {
     const cofactor = [3]Vec{ cross(matrix[1], matrix[2]), cross(matrix[2], matrix[0]), cross(matrix[0], matrix[1]) };
     const parity: f32 = if (dot(matrix[0], cofactor[0]) < 0) -1 else 1;
     const normal = scale(unit(blend(cofactor[0], cofactor[1], cofactor[2], rest)), parity);
@@ -100,17 +100,19 @@ pub fn curve(coat: *const Fur, matrix: Mat, pos: Vec, rest: Vec, shape: Vec, sec
     const target = scale(rest, @cos(angle)) + scale(unit(tangent(lean, rest)), @sin(angle));
     const wind = xyz(coat.wind);
     const breeze = if (dot(wind, wind) == 0) zero else scale(wind, 0.78 + 0.22 * @sin(2.7 * seconds + dot(pos, vec3(4, 2, 3))));
-    const force = breeze - vec3(0, coat.gravity, 0);
+    const force = scale(breeze, 1 - 0.8 * heavy) - vec3(0, coat.gravity + 2.2 * heavy, 0);
     const bend = scale(vec3(dot(cofactor[0], force), dot(cofactor[1], force), dot(cofactor[2], force)), parity);
     const pull = scale(unit(tangent(bend, rest)), norm(tangent(force, normal)));
     const phase = scale(vec3(pos[1], pos[2], pos[0]), 34) + scale(vec3(pos[2], pos[0], pos[1]), 13);
     var result = Curve{ .normal = normal, .rest = rest, .inverse = .{ scale(cofactor[0], parity), scale(cofactor[1], parity), scale(cofactor[2], parity) }, .reach = shape[3] * coat.length, .half = undefined, .tip = undefined };
+    const longer = std.math.clamp((result.reach - 0.010) / 0.030, 0, 1);
+    const flat = math.lerpf(0.55, 0.76, longer * longer * (3 - 2 * longer));
     inline for (.{ 0.5, 1.0 }) |level| {
         const lock = @sin(phase + @as(Vec, @splat(coat.curl * level * 5)));
         const wave = scale(tangent(lock, rest), 0.1 * (coat.clump + coat.curl));
         const turn = target - rest + pull + wave;
-        const along = scale(unit(basis(matrix, turn)), norm(turn));
-        const offset = scale(normal + scale(along, 0.72 * level), level);
+        const along = scale(unit(basis(matrix, turn)), @min(norm(turn), math.lerpf(8, 1.3, heavy)));
+        const offset = scale(scale(normal, 1 - flat * heavy) + scale(along, 0.72 * level), level);
         if (level == 1) result.tip = offset else result.half = offset;
     }
     return result;
@@ -221,28 +223,28 @@ pub const Part = struct {
         const vertex = self.mesh.vertices[idx];
         return math.vec2(vertex.u, vertex.v);
     }
-    pub fn hair(self: *Part, idx: usize, pet: *const Pet) *const Curve {
+    pub fn hair(self: *Part, idx: usize, animal: *const Animal) *const Curve {
         if (!self.valid[idx]) {
             const vertex = self.mesh.vertices[idx];
-            if (self.sampled_at[idx] != pet.shape_version) {
-                var shape = pet.maps.sample(self.uv(idx));
+            if (self.sampled_at[idx] != animal.shape_version) {
+                var shape = animal.maps.sample(self.uv(idx));
                 for (self.taps[idx]) |packed_uv| {
                     const coord = scale(math.vec2(float(packed_uv & 65535), float(packed_uv >> 16)), 1.0 / 65535.0);
-                    shape[3] = @max(shape[3], pet.maps.sample(coord)[3]);
+                    shape[3] = @max(shape[3], animal.maps.sample(coord)[3]);
                 }
                 self.sampled[idx] = shape;
-                self.sampled_at[idx] = pet.shape_version;
+                self.sampled_at[idx] = animal.shape_version;
             }
-            self.curves[idx] = curve(&pet.coat, self.matrix(idx), vec3(vertex.px, vertex.py, vertex.pz), vec3(vertex.nx, vertex.ny, vertex.nz), self.sampled[idx], pet.seconds);
+            self.curves[idx] = curve(&animal.coat, self.matrix(idx), vec3(vertex.px, vertex.py, vertex.pz), vec3(vertex.nx, vertex.ny, vertex.nz), self.sampled[idx], animal.maps.heavy(self.uv(idx)), animal.seconds);
             self.valid[idx] = true;
         }
         return &self.curves[idx];
     }
 };
 
-/// One pet's prepared surface. All geometry references are from the
+/// One animal's prepared surface. All geometry references are from the
 /// animation library, validated again before use across a hot reload.
-pub const Pet = struct {
+pub const Animal = struct {
     arena: std.heap.ArenaAllocator,
     frame: std.heap.ArenaAllocator,
     parts: []Part,
@@ -260,7 +262,7 @@ pub const Pet = struct {
     last_world: Mat = undefined,
     last_pose: u64 = 0,
 
-    fn init(alloc: Allocator, library: *animation.Library, mesh: []const u8, coat: *const Fur, model: ?*const gltf.Model, key: u64, patch: ?*const edits.Patch) !Pet {
+    fn init(alloc: Allocator, library: *animation.Library, mesh: []const u8, coat: *const Fur, model: ?*const gltf.Model, key: u64, patch: ?*const edits.Patch) !Animal {
         var arena = std.heap.ArenaAllocator.init(alloc);
         errdefer arena.deinit();
         const mem = arena.allocator();
@@ -298,11 +300,11 @@ pub const Pet = struct {
         if (patch) |saved| saved.apply(maps.pixels);
         return .{ .arena = arena, .frame = std.heap.ArenaAllocator.init(alloc), .model = model, .parts = parts.items, .maps = maps, .key = key, .coat = coat.*, .generation = if (patch) |saved| saved.generation else 0, .revision = if (patch) |saved| saved.revision else 0 };
     }
-    pub fn deinit(self: *Pet) void {
+    pub fn deinit(self: *Animal) void {
         self.arena.deinit();
         self.frame.deinit();
     }
-    pub fn pose(self: *Pet, world: *const World, entity: u32, library: *animation.Library, seconds: f32, coat: *const Fur) !void {
+    pub fn pose(self: *Animal, world: *const World, entity: u32, library: *animation.Library, seconds: f32, coat: *const Fur) !void {
         const placement = world_matrices.worldOf(world, entity);
         if (self.last_tick == library.ticks and self.last_pose == world.write_revision and std.meta.eql(self.last_world, placement) and self.seconds == seconds) return;
         _ = self.frame.reset(.retain_capacity);
@@ -326,7 +328,7 @@ pub const Pet = struct {
         self.coat = coat.*;
     }
 
-    pub fn raycast(self: *Pet, ray: Ray, limit: f32) ?Hit {
+    pub fn raycast(self: *Animal, ray: Ray, limit: f32) ?Hit {
         var closest = limit;
         var result: ?Hit = null;
         // Project once. Broad phase rejects triangles beyond the maximum
@@ -418,14 +420,14 @@ pub inline fn intersection(first: Vec, second: Vec, third: Vec) ?Vec {
 
 pub const Cache = struct {
     asset_revision: u64 = 0,
-    pets: std.AutoHashMapUnmanaged(u32, Pet) = .empty,
+    animals: std.AutoHashMapUnmanaged(u32, Animal) = .empty,
     pub fn deinit(self: *Cache, alloc: Allocator) void {
-        var it = self.pets.valueIterator();
-        while (it.next()) |pet| pet.deinit();
-        self.pets.deinit(alloc);
+        var it = self.animals.valueIterator();
+        while (it.next()) |animal| animal.deinit();
+        self.animals.deinit(alloc);
         self.* = .{};
     }
-    pub fn get(self: *Cache, alloc: Allocator, world: *World, library: *animation.Library, entity: u32, seconds: f32) !*Pet {
+    pub fn get(self: *Cache, alloc: Allocator, world: *World, library: *animation.Library, entity: u32, seconds: f32) !*Animal {
         if (library.asset_revision != self.asset_revision) {
             self.deinit(alloc);
             self.asset_revision = library.asset_revision;
@@ -437,18 +439,18 @@ pub const Cache = struct {
         const model = if (Primitive.fromName(mesh) != null) null else if (library.get(mesh)) |entry| &entry.model else return error.NoMesh;
         const key = edits.source(mesh, coat);
         const patch = world.fur_edits.get(entity, key);
-        if (self.pets.getPtr(entity)) |pet| {
-            if (pet.key == key and pet.model == model and std.mem.eql(u8, pet.coat.regionMap(), coat.regionMap()) and pet.generation == (if (patch) |saved| saved.generation else 0) and pet.revision == (if (patch) |saved| saved.revision else 0)) {
-                try pet.pose(world, entity, library, seconds, coat);
-                return pet;
+        if (self.animals.getPtr(entity)) |animal| {
+            if (animal.key == key and animal.model == model and std.mem.eql(u8, animal.coat.regionMap(), coat.regionMap()) and animal.generation == (if (patch) |saved| saved.generation else 0) and animal.revision == (if (patch) |saved| saved.revision else 0)) {
+                try animal.pose(world, entity, library, seconds, coat);
+                return animal;
             }
-            pet.deinit();
-            _ = self.pets.remove(entity);
+            animal.deinit();
+            _ = self.animals.remove(entity);
         }
-        var fresh = try Pet.init(alloc, library, mesh, coat, model, key, patch);
+        var fresh = try Animal.init(alloc, library, mesh, coat, model, key, patch);
         errdefer fresh.deinit();
         try fresh.pose(world, entity, library, seconds, coat);
-        try self.pets.put(alloc, entity, fresh);
-        return self.pets.getPtr(entity).?;
+        try self.animals.put(alloc, entity, fresh);
+        return self.animals.getPtr(entity).?;
     }
 };

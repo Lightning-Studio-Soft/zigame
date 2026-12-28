@@ -2,6 +2,7 @@
 const std = @import("std");
 const edits = @import("edits.zig");
 const Fur = @import("../components/fur.zig").Fur;
+const math = @import("../math/vec.zig");
 const png = @import("../image/png.zig");
 const fur_map = @import("../assets/fur_map.zig");
 const asset_path = @import("../assets/asset_path.zig");
@@ -53,7 +54,7 @@ pub const Maps = struct {
     regions: ?[]const u8 = null,
     stroke: u8 = 0,
 
-    /// All allocations belong to the pet arena.
+    /// All allocations belong to the animal arena.
     pub fn init(alloc: Allocator, root: []const u8, coat: *const Fur, patch: ?*const edits.Patch) !Maps {
         var size: ?[2]u32 = null;
         var pixels: [3][]Pixel = @splat(&.{});
@@ -110,6 +111,21 @@ pub const Maps = struct {
     }
 
     pub fn sample(self: *const Maps, uv: Vec) Vec {
+        return self.bilinear(0, uv);
+    }
+
+    /// How much of its fluff the hair there has lost: `fur_heavy` in shaders/fur.wgsl.
+    pub fn heavy(self: *const Maps, uv: Vec) f32 {
+        const there = self.state(uv);
+        return @max(math.smoothstep(0, 0.6, there[0]), 0.45 * there[1]);
+    }
+
+    /// Wetness, dirt and smoothness of the hair rooted there.
+    pub fn state(self: *const Maps, uv: Vec) Vec {
+        return self.bilinear(2, uv);
+    }
+
+    fn bilinear(self: *const Maps, map: usize, uv: Vec) Vec {
         const sx = uv[0] * float(self.width) - 0.5;
         const sy = uv[1] * float(self.height) - 0.5;
         const left = @floor(sx);
@@ -120,7 +136,7 @@ pub const Maps = struct {
         const y1 = wrap(top + 1, self.height) * self.width;
         const dx: Vec = @splat(sx - left);
         const dy: Vec = @splat(sy - top);
-        const pixels = self.pixels[0];
+        const pixels = self.pixels[map];
         const first = unpack(pixels[y0 + x0]);
         const second = unpack(pixels[y1 + x0]);
         const upper = first + (unpack(pixels[y0 + x1]) - first) * dx;

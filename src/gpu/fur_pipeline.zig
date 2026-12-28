@@ -23,7 +23,7 @@ pub const Pipelines = struct {
     /// By whether light bounces (`ForwardPipeline.probes`), the mesh and the pass. A shadow is the same in both.
     variants: [2][2][4]wgpu.WGPURenderPipeline = @splat(@splat(@splat(null))),
 
-    /// Shared only by coat passes. The shape map is read in both stages.
+    /// Shared only by coat passes. The shape and state maps are read in both stages.
     pub fn layout(self: *Pipelines, device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
         if (self.map_layout == null) {
             const both = wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment;
@@ -31,7 +31,7 @@ pub const Pipelines = struct {
             const entries = [_]wgpu.WGPUBindGroupLayoutEntry{
                 forward.bindGroupLayoutEntry(8, both, .{ .texture = tex }),
                 forward.bindGroupLayoutEntry(9, wgpu.WGPUShaderStage_Fragment, .{ .texture = tex }),
-                forward.bindGroupLayoutEntry(10, wgpu.WGPUShaderStage_Fragment, .{ .texture = tex }),
+                forward.bindGroupLayoutEntry(10, both, .{ .texture = tex }),
                 forward.bindGroupLayoutEntry(11, both, .{ .sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Filtering } }),
             };
             self.map_layout = share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("fur"), .entryCount = entries.len, .entries = &entries });
