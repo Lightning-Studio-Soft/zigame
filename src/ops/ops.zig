@@ -2163,6 +2163,7 @@ pub const Session = struct {
         .animationStates = animation_states_ops.opAnimationStates,
         .animationGraph = animation_graph_ops.opAnimationGraph,
         .limbStats = limb_ik_ops.opLimbStats,
+        .checkCreature = @import("creature_ops.zig").opCheckCreature,
         .navReport = nav_report_ops.opNavReport,
         .navRoute = nav_report_ops.opNavRoute,
         .makeBody = body_ops.opMakeBody,
@@ -2542,6 +2543,7 @@ pub const Session = struct {
         if (component) |name| {
             // The asset sidecar is a hand-written file with a schema, so it
             // answers here under its own name (docs/ASSETS.md).
+            if (std.mem.eql(u8, name, "creature")) return allocator.dupe(u8, @import("../creature/places.zig").schema);
             if (std.mem.eql(u8, name, import_settings.schema_name)) return allocator.dupe(u8, import_settings.schema_json);
             const meta = self.registry.getMetaByName(name) orelse return fail("schema: unknown component", name, error.InvalidComponent);
             return schema_mod.componentSchema(allocator, meta);

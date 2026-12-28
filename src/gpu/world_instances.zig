@@ -221,6 +221,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.layer_lookup.clearRetainingCapacity();
     self.sees_through = false;
     self.outline_draws.clearRetainingCapacity();
+    self.fur_draws.clearRetainingCapacity();
+    self.fur_cache.begin(world, self.assets.generation);
     const stores = Stores.of(world);
     self.surfaces.begin(world);
     self.decal_marks.clear();
@@ -258,6 +260,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
         try self.chooseAmongPending(arena);
         try self.flushOpaque(arena);
     }
+    // After the skin and other opaque occluders, before glass.
+    try self.draws.appendSlice(self.allocator, self.fur_draws.items);
     self.opaque_count = self.draws.items.len;
     // Refresh the GPU memory sum `frameStats` reports (a compare when the
     // asset cache has not changed).
@@ -278,6 +282,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
 /// scene without a `Lod`, an `Outline` or a `HitFlash` never looks for one.
 pub const Stores = struct {
     lod: ?*ErasedStore,
+    fur: ?*ErasedStore,
     outline: ?*ErasedStore,
     face: ?*ErasedStore,
     flash: ?*ErasedStore,
@@ -298,6 +303,7 @@ pub const Stores = struct {
     pub fn of(world: *const World) Stores {
         return .{
             .lod = world.getStore(components.typeId(components.Lod)),
+            .fur = world.getStore(components.typeId(components.Fur)),
             .outline = world.getStore(components.typeId(components.Outline)),
             .face = world.getStore(components.typeId(components.FaceShading)),
             .flash = world.getStore(components.typeId(components.HitFlash)),
@@ -346,6 +352,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
         self.materialFileFor(renderer.getMaterial());
     // The stylized look of this entity (docs/RENDERING.md → "Toon
     // shading" and after): each null when the scene never asked.
+    const fur = Stores.get(components.Fur, stores.fur, entity);
     const outline = Stores.get(components.Outline, stores.outline, entity);
     const face = Stores.get(components.FaceShading, stores.face, entity);
     const flash = Stores.get(components.HitFlash, stores.flash, entity);
@@ -393,14 +400,19 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
 
     // As wide on the screen wherever it stands.
     const line_width = if (outline) |line| line.effectiveWidth() else 0;
+    const requested = if (fur != null and fur.?.active()) fur else null;
 
     if (Primitive.fromName(mesh_name)) |primitive| {
+        const coat = if (requested != null and requested.?.part_len == 0) requested else null;
+        if (requested != null and coat == null) warnFurPart(self, entity, mesh_name, requested.?.partName());
         const mesh = try self.meshBuffer(primitive);
         var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
         if (glow != 1) material.params.emissive *= math.splat(glow);
         self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
         const bounds = self.mesh_bounds[@backingInt(primitive)];
-        const visibility = try self.pushDrawWithin(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, bounds, self.withLine(bounds, model, line_width));
+        const padded = withFur(self.withLine(bounds, model, line_width), model, coat);
+        const visibility = try self.pushDrawWithin(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, bounds, padded);
+        if (visibility != .culled) if (coat) |active| try pushFur(self, arena, world, entity, mesh, model, previous_model, active, null, 0, flags, .{ .primitive = primitive, .box = padded, .casts = renderer.cast_shadows, .visibility = visibility });
         if (visibility == .drawn) {
             entity_triangles += meshTriangles(mesh.*);
             if (outline) |line| try self.pushOutline(mesh, model, previous_model, line, null, 0, fade);
@@ -420,6 +432,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             return;
         };
         var matched = false;
+        var coated = false;
         // One of the looks the file offers, by name.
         const variant: ?u32 = if (renderer.variant_len > 0) asset.model.findVariant(renderer.getVariant()) else null;
         if (variant == null and renderer.variant_len > 0 and !self.warned_unknown_variant) {
@@ -470,6 +483,8 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             if (ref.fragment) |fragment| {
                 if (!std.mem.eql(u8, primitive.name, fragment)) continue;
             }
+            const coat = if (requested != null and (requested.?.part_len == 0 or std.mem.eql(u8, primitive.name, requested.?.partName()))) requested else null;
+            coated = coated or coat != null;
             const weights = if (primitive.morph == null) &.{} else try animation.morph.weightsUnder(arena, &asset.model, if (plan) |*whole| &whole.base else null, if (plan) |whole| whole.layers else &.{}, primitive, worn);
             const morphs = weights.len > 0;
             // Its shape is made anew every frame, and dropped after it.
@@ -496,7 +511,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 const poses = animated and world_skinning.canPose(&asset.model, primitive.skin.?);
                 bounds = self.withLine(animation.pose_reach.boxOf(&asset.model, primitive, box, if (poses) &plan.? else null, ik, weights), placed, line_width);
                 const casts = renderer.cast_shadows and !material.isTranslucent() and !material.params.unlit;
-                if (recorder == null and self.isUnseen(bounds, placed, casts)) {
+                if (recorder == null and self.isUnseen(withFur(bounds, placed, coat), placed, casts)) {
                     // Its detail level is chosen all the same: it has none to
                     // fade from when it is seen again. And its textures keep the
                     // levels it would need where it stands.
@@ -533,13 +548,15 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             const parts = try self.partsOf(entity, primitive_index, buffer, if (detailed) box else null, placed, fade);
             for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
                 const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade, .receiver = receiver };
-                const visibility = try self.pushDrawWithin(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, box, bounds);
+                const visibility = try self.pushDrawWithin(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, box, withFur(bounds, placed, coat));
+                if (visibility != .culled) if (coat) |active| try pushFur(self, arena, world, entity, part, placed, placed_previous, active, skin_vertex_buffer, skinned_offset orelse 0, part_flags, .{ .mesh = primitive.mesh, .box = withFur(bounds, placed, coat), .casts = renderer.cast_shadows and parts.casts(part_index), .visibility = visibility });
                 if (visibility == .drawn) {
                     entity_triangles += meshTriangles(part.*);
                     if (outline) |line| try self.pushOutline(part, placed, placed_previous, line, skin_vertex_buffer, skinned_offset orelse 0, part_fade);
                 }
             }
         }
+        if (matched and requested != null and !coated) warnFurPart(self, entity, mesh_name, requested.?.partName());
         if (!matched and !self.warned_unknown_mesh) {
             log.warn("entity {d}: {s} has no node named '{s}'", .{ entity, ref.path, ref.fragment orelse "" });
             self.warned_unknown_mesh = true;
@@ -1131,4 +1148,80 @@ pub fn pushDrawWithin(
 
 test {
     _ = @import("draw_order_tests.zig");
+}
+
+fn warnFurPart(self: *WorldRenderer, entity: Entity, mesh: []const u8, part: []const u8) void {
+    if (self.warned_unknown_fur_part) return;
+    self.warned_unknown_fur_part = true;
+    log.warn("entity {d}: {s} has no node matching Fur.part '{s}', showing bare skin", .{ entity, mesh, part });
+}
+
+fn withFur(bounds: ?culling.Box, model: Mat, coat: ?*const components.Fur) ?culling.Box {
+    const active = coat orelse return bounds;
+    return world_skinning.growWorld(bounds orelse return null, model, active.length * (1.25 + active.gravity + math.length3(active.wind)[0]));
+}
+
+const FurPart = struct {
+    primitive: ?Primitive = null,
+    mesh: ?@import("../scene/mesh/mesh.zig").Mesh = null,
+    box: ?culling.Box,
+    casts: bool,
+    visibility: culling.Visibility,
+};
+
+fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, entity: Entity, mesh: *const forward.MeshBuffer, model: Mat, previous: Mat, coat: *const components.Fur, skin: ?wgpu.WGPUBuffer, joint: u32, flags: InstanceData.Flags, part: FurPart) !void {
+    const normals = mesh.outline_normal_buffer orelse return;
+    const maps = try self.fur_cache.pictures(self, world, entity, coat) orelse return;
+    const edges = try self.fur_cache.neighbours(self, arena, normals, part.primitive, part.mesh);
+    const bounds = if (part.box) |local| culling.transformBox(local, model) else null;
+    const metre = if (bounds) |box| blk: {
+        const middle = box.center();
+        var radius_sq: f32 = 0;
+        for (box.min, box.max) |lo, hi| radius_sq += (hi - lo) * (hi - lo) * 0.25;
+        break :blk self.fur_view.allowed(.{ middle[0], middle[1], middle[2] }, @sqrt(radius_sq), 1, 1);
+    } else 0;
+    const plan = coat.sampling(metre, @import("adapter_class.zig").isOwnCard());
+    const count = plan.layers;
+    const first: u32 = @intCast(self.instances.items.len);
+    // One indexed call. Submit the tips first so that covered fragments
+    // nearer the skin fail the depth test before shading.
+    var instance = InstanceData.fromMatrix(model, .{});
+    instance.normal_c0 = .{ coat.length, coat.density, coat.root_thickness, coat.tip_thickness };
+    instance.normal_c1 = .{ coat.clump, coat.curl, coat.gravity, coat.shine };
+    instance.normal_c2 = .{ coat.wind[0], coat.wind[1], coat.wind[2], self.frame_time };
+    instance.material = coat.root_tint;
+    instance.material[3] = self.fur_sample;
+    instance.emissive = coat.tip_tint;
+    instance.emissive[3] = @floatFromInt(std.math.clamp(coat.layers, 8, 96));
+    instance.flags = .{ @floatFromInt(@intFromBool(flags.receive_shadows)), flags.fade, plan.budget, 0 };
+    const sample = self.fur_sample * 0.618034;
+    const phase = sample - @floor(sample);
+    for (0..count) |layer| {
+        const index: f32 = @floatFromInt(layer);
+        instance.flags[3] = if (plan.budget > 0) index + phase else (@as(f32, @floatFromInt(count)) - index - phase) / @as(f32, @floatFromInt(count));
+        try self.instances.append(self.allocator, instance);
+        if (self.velocity_frame) try self.instance_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(previous));
+    }
+    try self.fur_draws.append(self.allocator, .{
+        .fur = true,
+        .fur_shadow_layers = plan.shadows,
+        .cast_shadows = part.casts,
+        .shadow_only = part.visibility == .shadow_only,
+        .shadow_box = bounds,
+        .material_bind_group = maps,
+        // The optional colour slot carries four UV taps for this pipeline.
+        .color_buffer = edges,
+        .vertex_buffer = mesh.vertex_buffer,
+        .vertex_count = mesh.vertex_count,
+        .index_buffer = mesh.index_buffer,
+        .index_count = mesh.index_count,
+        .instance_buffer = self.instance_buffer,
+        .instance_offset = first,
+        .instance_count = count,
+        .skin_vertex_buffer = skin,
+        .joint_offset = joint,
+        .outline_normal_buffer = normals,
+        .previous_vertex_buffer = mesh.previous_vertex_buffer,
+        .previous_joint_offset = if (skin != null) self.motion.pose_before else null,
+    });
 }

@@ -83,7 +83,7 @@ pub const LayerChange = struct {
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) LayerChange {
         const layout = screen_pass.createLayout(device, "layer_change", &.{ .uniform, .texture, .depth, .texture, .texture, .exact_texture, .sampler, .texture, .texture });
-        const source = @embedFile("../shaders/layer_change.wgsl");
+        const source = @embedFile("../shaders/fur_velocity_tag.wgsl") ++ @embedFile("../shaders/layer_change.wgsl");
         return .{
             .device = device,
             .queue = queue,

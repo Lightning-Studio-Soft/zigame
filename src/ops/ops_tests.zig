@@ -22,6 +22,50 @@ const newline = "\n";
 const expectError = std.testing.expectError;
 const expectEqualDeep = std.testing.expectEqualDeep;
 
+test "creature inspection uses the live Fur maps and check only inspects declared models" {
+    const allocator = std.testing.allocator;
+    var fixture = try Fixture.init(.{ .template = "empty" });
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const writer = @import("../assets/glb_writer.zig");
+    const glb = try writer.encode(allocator, &.{
+        .nodes = &.{.{ .name = "Skin", .mesh = 0 }},
+        .roots = &.{0},
+        .meshes = &.{.{ .primitives = &.{.{ .positions = &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } }, .indices = &.{ 0, 1, 2 } }} }},
+    });
+    defer allocator.free(glb);
+    try writeProjectFile(&fixture, "assets/skin.glb", glb);
+    const before = try ops.check(allocator);
+    defer Session.freeCheckResult(allocator, before);
+    try expect(before.ok);
+    const id = try ops.spawn(.{ .name = "Animal", .components_json =
+        \\{"Transform":{},"MeshRenderer":{"mesh":"assets/skin.glb"},"Fur":{"shape_map":"assets/short.png"}}
+    });
+    try expectError(error.InvalidField, ops.checkCreature(allocator, .{ .entity = id }));
+    const image = try png.encodeRgba(allocator, 1, 1, &.{ 128, 128, 128, 255 });
+    defer allocator.free(image);
+    try writeProjectFile(&fixture, "assets/short.png", image);
+    const seen = try ops.checkCreature(allocator, .{ .entity = id });
+    defer seen.deinit();
+    try expectEqualStrings("skipped (no usable UVs)", seen.report.fur);
+    try expectEqualStrings("Skin", seen.report.part);
+    try expect(seen.report.failed > 0);
+    try expectError(error.InvalidField, ops.checkCreature(allocator, .{ .model = "../bad.glb" }));
+    try expectError(error.InvalidField, ops.checkCreature(allocator, .{ .entity = id, .out = "assets" }));
+    const path = "assets/skin.glb.creature.json";
+    try writeProjectFile(&fixture, path, "{\"oops\":true}");
+    const bad = try ops.check(allocator);
+    defer Session.freeCheckResult(allocator, bad);
+    try expect(!bad.ok);
+    try writeProjectFile(&fixture, path, "{}");
+    const after = try ops.check(allocator);
+    defer Session.freeCheckResult(allocator, after);
+    for (after.diagnostics) |diagnostic| {
+        if (std.mem.eql(u8, diagnostic.path orelse "", path) and std.mem.indexOf(u8, diagnostic.message, "holes") != null) return;
+    }
+    return error.MissedOpenRim;
+}
+
 test "project metadata check reports an icon that changed after settings were saved" {
     const allocator = std.testing.allocator;
     var fixture = try Fixture.init(.{ .template = "empty" });

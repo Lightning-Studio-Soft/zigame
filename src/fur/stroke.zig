@@ -1,0 +1,483 @@
+//! Rasterise only nearby UV triangles. The footprint, facing and occlusion
+//! are all measured in the posed world. Duplicate UV islands therefore
+//! receive the same stroke, with an extra texel around their boundaries.
+const std = @import("std");
+const math = @import("../math/vec.zig");
+const edits = @import("edits.zig");
+const maps = @import("maps.zig");
+const blade = @import("blade.zig");
+const surface = @import("surface.zig");
+const World = @import("../ecs/world.zig").World;
+const Vec = math.Vec;
+const float = maps.float;
+const dot = surface.dot;
+const scale = surface.scale;
+const blend = surface.blend;
+const unit = surface.unit;
+const zero = math.vec3_zero;
+const Pixel = edits.Pixel;
+const Hit = surface.Hit;
+const Pet = surface.Pet;
+const Part = surface.Part;
+
+pub const Tool = enum { cut, brush, dye, wet, dirt, grow };
+/// Root labels allowed to change. No filter and an empty set are distinct.
+pub const Regions = std.StaticBitSet(256);
+pub const Options = struct {
+    regions: ?Regions = null,
+    tool: Tool,
+    radius: f32 = 0.04,
+    strength: f32 = 1,
+    guard: f32 = 0.005,
+    amount: ?f32 = null,
+    direction: Vec = math.vec3_down,
+    color: Vec = math.vec3_one,
+    center: ?Vec = null,
+    normal: ?Vec = null,
+    end: ?Vec = null,
+    /// With `end`: a straight blade that stands this deep in the coat.
+    depth: ?f32 = null,
+    stencil: ?@import("../image/png.zig").Image = null,
+
+    // A plain guard rides on the skin. Giving the blade an explicit pose
+    // instead asks for a cut through the hair in world space.
+    fn footprint(self: *const Options) Footprint {
+        return switch (self.tool) {
+            .cut => if (self.center == null and self.normal == null and self.end == null) .guard else .blade,
+            .dye => .tips,
+            else => .roots,
+        };
+    }
+};
+pub const Result = struct {
+    changed: u32 = 0,
+    removed: f32 = 0,
+    color: Vec = zero,
+    samples: [6]Vec = undefined,
+    count: usize = 0,
+};
+
+/// Short hair stands up, long hair falls over by its own weight. How much a hair
+/// of this many metres leans, as a share of what it does from four centimetres on.
+pub fn leaning(length: f32) f32 {
+    return 0.25 + 0.75 * std.math.pow(f32, @min(length / 0.04, 1), 0.8);
+}
+
+/// The way a hair leans once its length goes from so many metres to so many.
+fn relean(shape: *Pixel, before: f32, after: f32) void {
+    const by = leaning(after) / leaning(before);
+    for (shape[0..3]) |*part| part.* = @intFromFloat(@round(std.math.clamp(127.5 + (float(part.*) - 127.5) * by, 0, 255)));
+}
+
+/// How high above its root a hair ends that leans this far, as a share of its
+/// length: the curve of `surface.zig` without wind and weight.
+fn rise(angle: f32) f32 {
+    return 0.28 + 0.72 * @cos(angle);
+}
+
+/// The share of its length at which a hair, standing up as it is cut, ends at the
+/// height where the one that still leans would end at `keep`. `now` is its length
+/// in metres and `original` the one it grew to.
+fn settle(shape: Pixel, now: f32, original: f32, keep: f32) f32 {
+    const lean = scale(maps.unpack(shape), 2) - math.vec3_one;
+    const angle = @min(@sqrt(dot(lean, lean)), 1) * std.math.pi / 2.0;
+    var share = keep;
+    for (0..4) |_| share = keep * rise(angle) / rise(angle * leaning(share * original) / leaning(now));
+    return share;
+}
+
+// Blend all three lanes together. As in the scalar stroke, divide by
+// 255 before mixing and round only after clamping. Preserve length/alpha.
+fn mixRgb(pixel: Pixel, target: Vec, strength: f32) Pixel {
+    const full: Vec = @splat(255);
+    const start = @as(Vec, @floatFromInt(@as(@Vector(4, u8), pixel))) / full;
+    const mixed = surface.mix(start, target, strength);
+    const bytes: @Vector(4, u8) = @intFromFloat(@round(@min(@max(mixed, zero), @as(Vec, @splat(1))) * full));
+    return .{ bytes[0], bytes[1], bytes[2], pixel[3] };
+}
+
+// Orthographic depth of the skin along the stroke. Shadows on the far
+// side of a fold are rejected even when both surfaces face the brush.
+const Depth = struct {
+    const size = 36;
+    grid: [size * size]f32,
+    factor: f32,
+    fn cell(self: *const Depth, point: Vec) Vec {
+        return scale(point, self.factor) + math.vec2(size / 2, size / 2);
+    }
+    fn visible(self: *const Depth, point: Vec) bool {
+        const xy = self.cell(point);
+        if (xy[0] < 0 or xy[1] < 0 or xy[0] >= size or xy[1] >= size) return false;
+        const col: usize = @intFromFloat(xy[0]);
+        const row: usize = @intFromFloat(xy[1]);
+        return point[2] <= self.grid[row * size + col] + 1.6 / self.factor;
+    }
+    fn fill(self: *Depth, first: Vec, second: Vec, third: Vec, min: Vec, max: Vec) void {
+        const low = self.cell(min);
+        const high = self.cell(max);
+        // A cell matters only at its centre. Most distant triangles do
+        // not cover even one cell, including at the edge of the brush.
+        const left = bound(low[0] + 0.49999, size);
+        const right = bound(high[0] + 0.50001, size);
+        if (left == right) return;
+        const top = bound(low[1] + 0.49999, size);
+        const bottom = bound(high[1] + 0.50001, size);
+        if (top == bottom) return;
+        const one = self.cell(first);
+        const two = self.cell(second);
+        const three = self.cell(third);
+        for (top..bottom) |row| for (left..right) |col| {
+            const point = math.vec2(float(col) + 0.5, float(row) + 0.5);
+            const weights = surface.intersection(one - point, two - point, three - point) orelse continue;
+            const idx = row * size + col;
+            self.grid[idx] = @min(self.grid[idx], blend(first, second, third, weights)[2]);
+        };
+    }
+};
+fn bound(value: f32, limit: u32) u32 {
+    return @intFromFloat(@max(0, @min(float(limit), value)));
+}
+
+// Keep the footprint choice outside the hot loop. Only a posed blade
+// needs a curve intersection, and only dye projects the bent tips.
+const Footprint = enum { guard, blade, tips, roots };
+
+// A depth cell represents its centre. On steep skin or at the edge
+// of a fold that can be in front of a perfectly visible root. Confirm
+// a rejection at the root itself, with the same front faces and bias.
+// Neighbouring hidden roots usually have the same blocker.
+const Blocker = struct {
+    part: *const Part,
+    tri: usize,
+
+    fn covers(self: Blocker, point: Vec) bool {
+        const ia, const ib, const ic = self.part.ids(self.tri);
+        const first = self.part.projected[ia] - point;
+        const second = self.part.projected[ib] - point;
+        const third = self.part.projected[ic] - point;
+        if (@min(first[2], second[2], third[2]) >= 0) return false;
+        const weights = surface.intersection(first, second, third) orelse return false;
+        return blend(first, second, third, weights)[2] < 0;
+    }
+};
+
+const Stroke = struct {
+    world: *World,
+    entity: u32,
+    pet: *Pet,
+    hit: Hit,
+    options: Options,
+    cutter: blade.Blade,
+    result: Result = .{},
+    depth: Depth,
+    view: surface.Ray,
+    patch: ?*edits.Patch = null,
+    last_blocker: ?Blocker = null,
+
+    fn occluded(self: *Stroke, point: Vec) bool {
+        const limit = point - math.vec3(0, 0, 1.6 / self.depth.factor);
+        if (self.last_blocker) |blocker| if (blocker.covers(limit)) return true;
+        for (self.pet.parts) |*part| {
+            for (part.candidates[0..part.candidate_count]) |tri| {
+                const blocker = Blocker{ .part = part, .tri = tri };
+                if (blocker.covers(limit)) {
+                    self.last_blocker = blocker;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    fn change(self: *Stroke, map: usize, x: u32, y: u32, value: Pixel) !bool {
+        const pixels = self.pet.maps.pixels[map];
+        if (std.meta.eql(pixels[y * self.pet.maps.width + x], value)) return false;
+        if (self.patch == null) {
+            const store = &self.world.fur_edits;
+            const alloc = self.world.allocator;
+            const pet = self.pet;
+            const patch = store.get(self.entity, pet.key) orelse blk: {
+                var fresh = try edits.Patch.init(alloc, pet.maps.width, pet.maps.height, pet.key);
+                errdefer fresh.deinit(alloc);
+                break :blk try store.put(alloc, self.entity, fresh);
+            };
+            patch.revision +%= 1;
+            pet.generation = patch.generation;
+            pet.revision = patch.revision;
+            self.patch = patch;
+        }
+        try self.patch.?.write(self.world.allocator, pixels, map, x, y, value);
+        return true;
+    }
+
+    fn raster(self: *Stroke, part: *Part, tri: usize, comptime kind: Footprint) !void {
+        const ia, const ib, const ic = part.ids(tri);
+        const first = part.roots[ia];
+        const second = part.roots[ib];
+        const third = part.roots[ic];
+        const opt = &self.options;
+        const pet = self.pet;
+        const ca = part.hair(ia, pet);
+        const cb = part.hair(ib, pet);
+        const cc = part.hair(ic, pet);
+        if (dot(ca.normal + cb.normal + cc.normal, self.hit.normal) < 0) return;
+        if (kind == .blade or kind == .tips) {
+            const width = opt.radius * (if (opt.stencil != null) @as(f32, 1.42) else 1);
+            const center = self.cutter.center;
+            var low: Vec = @splat(std.math.inf(f32));
+            var high: Vec = @splat(-std.math.inf(f32));
+            inline for (.{ first, second, third }, .{ ca, cb, cc }, .{ ia, ib, ic }) |root, hair, id| {
+                const magnitude = if (kind == .blade) part.bound[id] * pet.coat.length else hair.reach;
+                const end = root + scale(hair.tip, magnitude);
+                if (kind == .tips) {
+                    const projected = self.view.project(end);
+                    low = @min(low, projected);
+                    high = @max(high, projected);
+                } else {
+                    const control = root + scale(scale(hair.half, 2) - scale(hair.tip, 0.5), magnitude);
+                    low = @min(low, root, control, end);
+                    high = @max(high, root, control, end);
+                }
+            }
+            if (kind == .tips) {
+                const slack = width + 0.008;
+                if (low[0] > slack or low[1] > slack or high[0] < -slack or high[1] < -slack) return;
+            } else {
+                const other = opt.end orelse center;
+                const slack: Vec = @splat(width + 0.004);
+                if (@reduce(.Or, low > @max(center, other) + slack) or @reduce(.Or, high < @min(center, other) - slack)) return;
+                if (opt.end == null) {
+                    // Separate the control hull along a radial axis in the
+                    // blade plane before visiting the individual texels.
+                    const radial = surface.tangent(scale(first + second + third, 1.0 / 3.0) - center, self.cutter.axis);
+                    const projected = unit(radial);
+                    var nearest: f32 = std.math.inf(f32);
+                    inline for (.{ first, second, third }, .{ ca, cb, cc }, .{ ia, ib, ic }) |root, hair, id| {
+                        const base = dot(root - center, projected);
+                        const direction = @min(0, dot(hair.tip, projected), dot(scale(hair.half, 2) - scale(hair.tip, 0.5), projected));
+                        nearest = @min(nearest, base + direction * part.bound[id] * pet.coat.length);
+                    }
+                    if (nearest > width + 0.002) return;
+                }
+            }
+        }
+        const extent = math.vec2(float(pet.maps.width), float(pet.maps.height));
+        const origin = part.uv(ia) * extent;
+        const edge1 = part.uv(ib) * extent - origin;
+        const edge2 = part.uv(ic) * extent - origin;
+        const det = edge1[0] * edge2[1] - edge2[0] * edge1[1];
+        if (@abs(det) < 1e-7) return;
+        const dx = scale(math.vec3(edge1[1] - edge2[1], edge2[1], -edge1[1]), 1 / det);
+        const dy = scale(math.vec3(edge2[0] - edge1[0], -edge2[0], edge1[0]), 1 / det);
+        // A hair's length is blended from the four texels around its root. At
+        // the edge of a map piece they lie up to one texel outside it.
+        // One row less and long hair stays in the blend along every seam.
+        const pad = scale(@abs(dx) + @abs(dy), 1.001);
+        const low = origin + @min(zero, edge1, edge2);
+        const high = origin + @max(zero, edge1, edge2);
+        const left = bound(low[0] - 0.5, pet.maps.width);
+        const right = bound(high[0] + 1.5, pet.maps.width);
+        const top = bound(low[1] - 0.5, pet.maps.height);
+        const bottom = bound(high[1] + 1.5, pet.maps.height);
+        // UV coverage never changes with the pose. Remember the row
+        // ends, not a second copy of every texel's weights. Inside a row
+        // each of the three linear half-space tests clips one interval.
+        if (part.spans[tri] == null and bottom - top <= pet.remaining_rows) {
+            const rows = try pet.arena.allocator().alloc(surface.Span, bottom - top);
+            pet.remaining_rows -= rows.len;
+            for (rows, top..) |*span, row| {
+                const start = math.vec3(1, 0, 0) + scale(dy, float(row) + 0.5 - origin[1]);
+                var begin = left;
+                var end = right;
+                while (begin < end and @reduce(.Or, start + scale(dx, float(begin) + 0.5 - origin[0]) < -pad)) begin += 1;
+                while (end > begin and @reduce(.Or, start + scale(dx, float(end - 1) + 0.5 - origin[0]) < -pad)) end -= 1;
+                span.* = .{ .left = @intCast(begin), .right = @intCast(end) };
+            }
+            part.spans[tri] = rows;
+        }
+        const spans = part.spans[tri];
+        const factor = pet.coat.length / 255;
+        const guarded = @ceil(opt.guard / factor - 0.0001);
+        const combs = if (opt.tool == .brush) [3]Vec{ ca.comb(opt.direction), cb.comb(opt.direction), cc.comb(opt.direction) } else undefined;
+        for (top..bottom) |row| {
+            const start = math.vec3(1, 0, 0) + scale(dy, float(row) + 0.5 - origin[1]);
+            const begin = if (spans) |rows| rows[row - top].left else left;
+            const end = if (spans) |rows| rows[row - top].right else right;
+            for (begin..end) |col| {
+                const weights = start + scale(dx, float(col) + 0.5 - origin[0]);
+                if (spans == null and @reduce(.Or, weights < -pad)) continue;
+                const idx = row * pet.maps.width + col;
+                if (pet.maps.stamp[idx] == pet.maps.stroke) continue;
+                if (opt.regions) |*mask| {
+                    const region = if (pet.maps.regions) |labels| labels[idx] else 0;
+                    if (!mask.isSet(region)) continue;
+                }
+                const authored = pet.maps.original[idx];
+                if (authored == 0) continue;
+                var shape = pet.maps.pixels[0][idx];
+                if ((kind == .guard or kind == .blade) and float(shape[3]) <= guarded) continue;
+                const root = blend(first, second, third, weights);
+                const endpoint = blend(ca.tip, cb.tip, cc.tip, weights);
+                const offset = if (kind == .tips)
+                    surface.tangent(root + scale(endpoint, float(shape[3]) * factor) - self.hit.point, self.view.direction)
+                else
+                    root - self.hit.root;
+                const reach = dot(offset, offset) / (opt.radius * opt.radius);
+                if (kind == .guard and dot(offset, offset) > opt.radius * opt.radius) continue;
+                if ((kind == .roots or kind == .tips) and reach >= 1 and opt.stencil == null) continue;
+                const projection = blend(part.projected[ia], part.projected[ib], part.projected[ic], weights);
+                const normal = blend(ca.normal, cb.normal, cc.normal, weights);
+                if (dot(normal, self.view.direction) >= 0 or dot(normal, self.hit.normal) < 0.05) continue;
+                if (!self.depth.visible(projection) and (kind != .guard or self.occluded(projection))) continue;
+                const x: u32 = @intCast(col);
+                const y: u32 = @intCast(row);
+                const original = float(authored) * factor;
+                var changed = false;
+                if (kind == .guard or kind == .blade) {
+                    if (kind == .blade and opt.end == null) {
+                        const height = dot(self.cutter.center - root, self.cutter.axis);
+                        // The shortened tip settles against this plane. A
+                        // strand that already ends below it cannot get shorter.
+                        const along = dot(endpoint, self.cutter.axis);
+                        if (height > 0 and along > 0 and height >= original * along) continue;
+                    }
+                    const hair = blade.Hair{ .root = root, .half = scale(blend(ca.half, cb.half, cc.half, weights), original), .tip = scale(endpoint, original) };
+                    const now = float(shape[3]) * factor;
+                    var keep = if (kind == .guard) opt.guard / original else self.cutter.clip(hair, original);
+                    if (kind == .blade and opt.end == null and keep < 1) keep = @max(opt.guard / original, settle(shape, now, original, keep));
+                    var target: u8 = if (kind == .guard) @intFromFloat(guarded) else @intFromFloat(@min(255, @ceil(keep * float(authored) - 0.0001)));
+                    if (kind == .guard) {
+                        if (opt.amount) |amount| {
+                            // Squared distance gives a smooth centre. Squaring the
+                            // falloff also makes its slope zero at the rim. Round
+                            // down the removal, never the length that remains.
+                            const taper = 1 - reach;
+                            const steps = @floor(amount * taper * taper / factor);
+                            target = @intFromFloat(@max(guarded, float(shape[3]) - steps));
+                            keep = float(target) / float(authored);
+                        }
+                    }
+                    // The padded edge of the neighbour can name the same
+                    // texel. Its first crossing owns it even on a repeat
+                    // where the stored length is already exactly right.
+                    if (target < authored) pet.maps.stamp[idx] = pet.maps.stroke;
+                    if (target >= shape[3]) continue;
+                    const taken = float(shape[3] - target) * factor;
+                    relean(&shape, now, float(target) * factor);
+                    shape[3] = target;
+                    changed = try self.change(0, x, y, shape);
+                    const result = &self.result;
+                    result.removed += taken;
+                    result.color += scale(maps.unpack(pet.maps.pixels[1][idx]), taken);
+                    // Deterministic reservoir. Spread samples over the stroke.
+                    const slot = if (result.changed < 6) result.changed else (result.changed *% 2654435761) % (result.changed + 1);
+                    if (slot < 6) result.samples[slot] = hair.at(keep);
+                    result.count = @min(6, result.changed + 1);
+                } else {
+                    var strength = opt.strength * (1 - math.smoothstep(0.32, 1, reach));
+                    if (kind == .tips) {
+                        var dye = opt.color;
+                        if (opt.stencil) |im| {
+                            const u = 0.5 + dot(offset, self.view.right) / (2 * opt.radius);
+                            const v = 0.5 - dot(offset, self.view.up) / (2 * opt.radius);
+                            if (!(u >= 0 and u < 1 and v >= 0 and v < 1)) continue;
+                            const index = (bound(v * float(im.height), im.height - 1) * im.width + bound(u * float(im.width), im.width - 1)) * 4;
+                            const ink = maps.unpack(im.rgba[index..][0..4].*);
+                            dye *= ink;
+                            strength = opt.strength * ink[3];
+                        }
+                        if (strength == 0) continue;
+                        const color = mixRgb(pet.maps.pixels[1][idx], dye, strength);
+                        changed = try self.change(1, x, y, color);
+                    } else {
+                        if (strength == 0) continue;
+                        switch (opt.tool) {
+                            .cut, .dye => unreachable,
+                            .grow => {
+                                const before = float(shape[3]) * factor;
+                                shape[3] = @intFromFloat(@round(math.lerpf(float(shape[3]), float(authored), strength)));
+                                relean(&shape, before, float(shape[3]) * factor);
+                                changed = try self.change(0, x, y, shape);
+                            },
+                            .brush, .wet, .dirt => {
+                                var state = pet.maps.pixels[2][idx];
+                                const channel: usize = if (opt.tool == .wet) 0 else if (opt.tool == .dirt) 1 else 2;
+                                if (opt.tool == .brush) {
+                                    const way = unit(blend(combs[0], combs[1], combs[2], weights));
+                                    if (dot(way, way) > 0.1) {
+                                        shape = mixRgb(shape, @as(Vec, @splat(0.5)) + scale(way, 0.44), strength);
+                                        changed = try self.change(0, x, y, shape);
+                                    }
+                                }
+                                state[channel] = maps.byte(float(state[channel]) / 255 + strength);
+                                changed = try self.change(2, x, y, state) or changed;
+                            },
+                        }
+                    }
+                }
+                if (changed) self.result.changed += 1;
+                pet.maps.stamp[idx] = pet.maps.stroke;
+            }
+        }
+    }
+};
+
+pub fn apply(world: *World, entity: u32, pet: *Pet, hit: Hit, options: Options) !Result {
+    var opt = options;
+    if (opt.depth) |depth| opt.radius = depth;
+    if (opt.tool == .cut and opt.guard >= pet.coat.length) return .{};
+    const kind = opt.footprint();
+    const normal = opt.normal orelse hit.normal;
+    const center = opt.center orelse hit.root + scale(normal, opt.guard);
+    const reach_extra = if (opt.end) |end| surface.norm(end - center) else 0;
+    const footprint = opt.radius * (if (opt.stencil != null) @as(f32, 1.42) else 1) + reach_extra;
+    const total = footprint + if (kind == .blade or kind == .tips) pet.coat.length * 1.35 else 0;
+    const view = surface.Ray.init(if (kind == .blade) center else if (opt.tool == .dye) hit.point else hit.root, hit.ray.direction);
+    var stroke = Stroke{ .world = world, .entity = entity, .pet = pet, .hit = hit, .options = opt, .view = view, .cutter = .{ .center = center, .axis = normal, .radius = opt.radius, .guard = opt.guard, .end = opt.end, .depth = opt.depth }, .depth = .{ .factor = (Depth.size * 0.5 - 1) / total, .grid = @splat(std.math.inf(f32)) } };
+    // Limit the depth pass to the footprint and account for bare parts too.
+    for (pet.parts) |*part| {
+        part.candidate_count = 0;
+        if (!part.inView(view, total)) continue;
+        part.project(view);
+        if (part.min[0] > total or part.max[0] < -total or part.min[1] > total or part.max[1] < -total or part.min[2] > total) continue;
+        for (0..part.triangleCount()) |tri| {
+            const ia, const ib, const ic = part.ids(tri);
+            const first = part.projected[ia];
+            const second = part.projected[ib];
+            const third = part.projected[ic];
+            const low = @min(first, second, third);
+            const high = @max(first, second, third);
+            if (low[2] > total or low[0] > total or low[1] > total or high[0] < -total or high[1] < -total) continue;
+            if ((second[0] - first[0]) * (third[1] - first[1]) < (third[0] - first[0]) * (second[1] - first[1])) continue;
+            stroke.depth.fill(first, second, third, low, high);
+            // A guard may need any front face for an exact depth query,
+            // including bare skin and folds in front of the footprint.
+            if (kind != .guard and (!part.coated or high[2] < -total)) continue;
+            if (kind == .blade or kind == .tips) {
+                const reach = footprint + @max(part.bound[ia], part.bound[ib], part.bound[ic]) * pet.coat.length * 1.4;
+                if (low[0] > reach or high[0] < -reach or low[1] > reach or high[1] < -reach or low[2] > reach or high[2] < -reach) continue;
+            }
+            part.candidates[part.candidate_count] = @intCast(tri);
+            part.candidate_count += 1;
+        }
+    }
+    pet.maps.stroke +%= 1;
+    if (pet.maps.stroke == 0) {
+        @memset(pet.maps.stamp, 0);
+        pet.maps.stroke = 1;
+    }
+    for (pet.parts) |*part| {
+        if (!part.coated) continue;
+        switch (kind) {
+            inline else => |mode| for (part.candidates[0..part.candidate_count]) |tri| {
+                try stroke.raster(part, tri, mode);
+            },
+        }
+    }
+    if (stroke.result.changed > 0 and (opt.tool == .cut or opt.tool == .brush or opt.tool == .grow)) {
+        pet.shape_version +%= 1;
+        for (pet.parts) |*part| @memset(part.valid, false);
+    }
+    if (stroke.result.removed > 0) stroke.result.color = scale(stroke.result.color, 1 / stroke.result.removed);
+    return stroke.result;
+}

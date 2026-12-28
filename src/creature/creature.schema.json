@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Creature check in rest-space metres",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "part": {
+      "type": "string"
+    },
+    "shape": {
+      "type": "string",
+      "pattern": "^(?:assets/.*\\.[pP][nN][gG])?$"
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^(?:assets/.*\\.[pP][nN][gG])?$"
+    },
+    "long": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 10
+    },
+    "bare": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "at": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          },
+          "reach": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          },
+          "both": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "name",
+          "at",
+          "reach"
+        ]
+      }
+    },
+    "drawing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "eye height / head width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "distance between eyes / head width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "eyes above the chin / head height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "head height / whole height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "nose width / head width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hole_mm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 12
+        },
+        "fold_deg": {
+          "type": "number",
+          "minimum": 0,
+          "default": 165,
+          "maximum": 180
+        },
+        "long_edge_x": {
+          "type": "number",
+          "minimum": 0,
+          "default": 8
+        },
+        "uv_overlap_pct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.5
+        },
+        "uv_thin_x": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.6
+        },
+        "weight_off": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.02
+        },
+        "crease_deg": {
+          "type": "number",
+          "minimum": 0,
+          "default": 50,
+          "maximum": 180
+        },
+        "crease_mm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 12
+        },
+        "bald_mm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0
+        },
+        "bald_cm2": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.3
+        },
+        "jump": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0
+        },
+        "jump_cm2": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0
+        },
+        "part_deg": {
+          "type": "number",
+          "minimum": 0,
+          "default": 110,
+          "maximum": 180
+        },
+        "part_cm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 4.0
+        },
+        "seam_mm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 6.0
+        },
+        "seam_deg": {
+          "type": "number",
+          "minimum": 0,
+          "default": 40,
+          "maximum": 180
+        },
+        "seam_color": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.1
+        },
+        "into_skin_pct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0
+        },
+        "eye_hair_pct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0
+        },
+        "shape_off_pct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 25
+        }
+      }
+    }
+  }
+}

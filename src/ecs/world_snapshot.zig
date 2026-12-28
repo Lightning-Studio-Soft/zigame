@@ -84,6 +84,20 @@ pub const WorldSnapshot = struct {
             for (entities) |entity| try writer.int(u32, entity);
             try writer.bytes(store.dense_data.items[0 .. entities.len * store.elem_size]);
         }
+        // Optional tail keeps snapshots of unpainted worlds byte-identical.
+        if (world.fur_edits.by_entity.count() > 0) {
+            const codec = @import("../fur/codec.zig");
+            var it = world.entityIterator();
+            while (it.next()) |entity| {
+                const key = codec.layout(world, entity) orelse continue;
+                const patch = world.fur_edits.get(entity, key) orelse continue;
+                const bytes = try codec.snapshot(allocator, patch);
+                defer allocator.free(bytes);
+                try writer.int(u32, entity);
+                try writer.int(u32, @intCast(bytes.len));
+                try writer.bytes(bytes);
+            }
+        }
         const births = try allocator.alloc(u64, world.entityCount());
         errdefer allocator.free(births);
         var alive = world.entityIterator();
@@ -171,7 +185,15 @@ pub const WorldSnapshot = struct {
             const store = try reader.store(world);
             try store.target.setAll(store.members, store.data);
         }
-        if (reader.pos != self.bytes.len) return error.Malformed;
+        const codec = @import("../fur/codec.zig");
+        while (reader.pos < self.bytes.len) {
+            const entity = try reader.int(u32);
+            const key = codec.layout(world, entity) orelse return error.Malformed;
+            const bytes = try reader.take(try reader.int(u32));
+            var patch = try codec.parse(world.allocator, bytes, key);
+            errdefer patch.deinit(world.allocator);
+            _ = try world.fur_edits.put(world.allocator, entity, patch);
+        }
     }
 
     /// Have whoever is back on an id that was handed out since the capture count

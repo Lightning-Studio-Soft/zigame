@@ -49,6 +49,8 @@ pub const Library = struct {
     /// Moves on with every tick of the animation: what was read off a pose
     /// holds until then.
     ticks: u32 = 0,
+    /// A cached surface must never borrow a freed model, even at a reused address.
+    asset_revision: u64 = 0,
 
     pub fn init(allocator: Allocator) Library {
         return .{ .allocator = allocator, .scratch = std.heap.ArenaAllocator.init(allocator) };
@@ -73,6 +75,7 @@ pub const Library = struct {
 
     /// Forget every model and every failure.
     pub fn clear(self: *Library) void {
+        self.asset_revision +%= 1;
         var entries = self.entries.iterator();
         while (entries.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
@@ -90,6 +93,7 @@ pub const Library = struct {
 
     /// A file under `assets/` changed on disk: load it afresh next time.
     pub fn invalidate(self: *Library, path: []const u8) void {
+        self.asset_revision +%= 1;
         self.forget(path);
         self.machines.invalidate(self.allocator, path);
         self.forgetBorrowers(path);

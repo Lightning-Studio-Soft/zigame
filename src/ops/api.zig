@@ -380,6 +380,10 @@ pub const AnimationGraphRequest = api_systems.AnimationGraphRequest;
 pub const AnimationGraphResult = api_systems.AnimationGraphResult;
 pub const LimbStat = api_systems.LimbStat;
 pub const LimbStats = api_systems.LimbStats;
+// Creature checks (docs/ASSETS.md)
+const creature = @import("api/creature.zig");
+pub const CreatureRequest = creature.Request;
+pub const CreatureResult = creature.Result;
 // Navigation (docs/NAVIGATION.md → "Seeing it"): api/nav.zig
 pub const NavReportRequest = api_nav.NavReportRequest;
 pub const NavMapRequest = api_nav.NavMapRequest;
@@ -1298,6 +1302,8 @@ pub const Ops = struct {
         animationGraph: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult,
         /// Every `LimbIk` limb and what the last tick measured (caller frees).
         limbStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!LimbStats,
+        /// The model's skin and coat in the rest pose.
+        checkCreature: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: CreatureRequest) Error!CreatureResult = creature.unsupported,
         /// The walkable ground and how its agents do; the way between two places (each `deinit`s).
         navReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavReportRequest) Error!NavReport = api_nav.navReportUnsupported,
         navRoute: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute = api_nav.navRouteUnsupported,
@@ -2253,6 +2259,11 @@ pub const Ops = struct {
     /// Every `LimbIk` limb: its goal, reach, contact drift and palm angle (docs/RENDERING.md).
     pub fn limbStats(self: Ops, allocator: std.mem.Allocator) Error!LimbStats {
         return self.vtable.limbStats(self.ctx, allocator);
+    }
+
+    /// Measure a creature and draw the findings. Call deinit on the result.
+    pub fn checkCreature(self: Ops, allocator: std.mem.Allocator, request: CreatureRequest) Error!CreatureResult {
+        return self.vtable.checkCreature(self.ctx, allocator, request);
     }
 
     /// What of the level can be walked on, and how its agents do

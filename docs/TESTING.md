@@ -3443,7 +3443,10 @@ time as `core-test-times-macos-<job>`, as the GPU jobs do.
 **The GPU tier on a software GPU.** The runners have no graphics card, so the GPU tests run on a
 software one: Mesa's lavapipe
 (Vulkan) on Linux, installed by the job as `mesa-vulkan-drivers`, and WARP (Direct3D 12), which
-Windows has, on Windows. `ZIGAME_ADAPTER=software` makes every headless device take wgpu's
+Windows has, on Windows. For a headless benchmark on a hybrid machine,
+`ZIGAME_ADAPTER=low-power` asks for the energy-saving GPU without a software fallback.
+This is a preference. Check the adapter name in the log before comparing cards.
+`ZIGAME_ADAPTER=software` makes every headless device take wgpu's
 fallback adapter (the CPU kind) even on a machine that has a GPU beside it, and turns "no
 adapter" from a skip into a failure of every GPU test, so a runner whose driver did not install
 fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`).

@@ -186,6 +186,11 @@ pub fn withLine(self: *const WorldRenderer, bounds: ?culling.Box, model: math.Ma
     for (0..3) |axis| far += @max(placed.min[axis] * away[axis], placed.max[axis] * away[axis]);
     const height: f32 = @floatFromInt(@max(self.pipeline.height, 1));
     const world = 2 * @max(far, 0) / self.view_up * (width / 1080 + 1 / height);
+    return growWorld(box, model, world);
+}
+
+/// Pad a local culling box by a distance measured after the model transform.
+pub fn growWorld(box: culling.Box, model: math.Mat, world: f32) ?culling.Box {
     // The least that a length along the mesh's three axes together adds to its
     // box along any of the world's.
     var least = std.math.inf(f32);

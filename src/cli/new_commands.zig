@@ -73,6 +73,7 @@ pub const table = [_]New{
     .{ .command = "input lost_controller", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "input rumble", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "limbs", .since = "1.1.0" },
+    .{ .command = "check-creature", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "nav", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "net simulate", .flag = "--shots", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "net told", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

@@ -26,6 +26,10 @@ test "surface: a component, a tool, a command, a script's names and project.json
     try expectLine(text, "flag scene move --absolute");
     try expectLine(text, "flag scene move --space\tvalues=world|local");
     try expectLine(text, "command editor");
+    try expectLine(text, "flag check-creature --entity");
+    try expectLine(text, "flag check-creature --questions");
+    try expectLine(text, "flag aside restore --json");
+    try expectLine(text, "flag aside delete --json");
     try expectLine(text, "lua zigame.world.find\ttype=function");
     try expectLine(text, "lua entity:set_position\ttype=function");
     try expectLine(text, "lua handle:cancel\ttype=function");

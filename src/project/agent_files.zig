@@ -560,6 +560,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\  `remove_file` deletes one nothing uses.
         \\- `assets/<file>.import.json`: that file's import settings, only the keys that differ
         \\  (`.zigame/schema/import-settings.schema.json`); `check` validates them.
+        \\- `check_creature` shows a model's skin and coat faults in red. A `<model>.creature.json`
+        \\  beside it declares intentional bare places and adds it to `check` (docs/ASSETS.md).
         \\- `assets/materials/<name>.json`: a `Material` in a file, worn by naming it in
         \\  `MeshRenderer.material`. `project.json` `fonts` names a TTF/OTF for `Label.font`.
         \\

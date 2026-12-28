@@ -317,6 +317,7 @@ pub const assets = struct {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 test {
+    _ = @import("creature/check.zig");
     const std = @import("std");
     std.testing.refAllDecls(@This());
     // `refAllDecls` is not recursive: a file reached only through one of the
@@ -548,6 +549,7 @@ test {
     _ = @import("gpu/wgsl.zig");
     // The engine's own shaders: a line one graphics driver is known to lose.
     _ = @import("gpu/shader_write_scan_tests.zig");
+    _ = @import("gpu/shader_files.zig");
     _ = @import("ops/environment_ops.zig");
     // The art styles as data (docs/RENDERING.md -> "Art styles"): the
     // catalogue, the rules for what takes a surface and a line, the swatch.
@@ -800,6 +802,7 @@ test {
     _ = @import("project/ui_validate_values.zig");
     _ = @import("project/story_files.zig");
     _ = @import("project/story_players.zig");
+    _ = @import("fur/paint_tests.zig");
     _ = @import("scene/mesh/mesh.zig");
     _ = @import("scripting/ui_bindings.zig");
     _ = @import("scripting/quest_bindings.zig");

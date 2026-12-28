@@ -91,6 +91,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .body,
         .animation,
         .limbs,
+        .check_creature,
         .nav,
         .ragdolls,
         .sfx,

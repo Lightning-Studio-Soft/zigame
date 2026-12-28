@@ -64,6 +64,7 @@ const log = @import("../util/log.zig").scoped(.save);
 /// step (what a save does not say keeps its default); one whose meaning
 /// changed does.
 pub const version: u32 = formats.released(.save);
+const fur_codec = @import("../fur/codec.zig");
 
 /// Longest slot name. It is a file name, so it stays short and boring.
 pub const max_slot_len: usize = 48;
@@ -302,6 +303,14 @@ fn writeDocument(
         try jws.write(world.getParent(entity));
         try jws.objectField("components");
         try serialization.writeComponents(jws, world, registry, entity);
+        if (world.fur_edits.by_entity.getPtr(entity)) |patch| {
+            if (fur_codec.layout(world, entity) == patch.key) {
+                const text = fur_codec.encode(world.allocator, patch) catch return error.WriteFailed;
+                defer world.allocator.free(text);
+                try jws.objectField("fur");
+                try jws.write(text);
+            }
+        }
         try jws.endObject();
     }
     try jws.endArray();
@@ -616,6 +625,7 @@ pub fn readBy(
     var parent_links: std.ArrayList(ParentLink) = .empty;
     defer parent_links.deinit(allocator);
 
+    var fur_budget: usize = 256 * 1024 * 1024;
     for (entities) |entity_value| {
         const entity_object = switch (entity_value) {
             .object => |entity_object| entity_object,
@@ -677,6 +687,15 @@ pub fn readBy(
 
         applied.restored += 1;
         try applyComponents(world, registry, live_id, entity_object, saved_id, options.lost);
+        if (entity_object.get("fur")) |encoded| {
+            if (encoded != .string) return error.Malformed;
+            const key = fur_codec.layout(world, live_id) orelse return error.Malformed;
+            var patch = fur_codec.decode(world.allocator, encoded.string, key, &fur_budget) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed;
+            _ = world.fur_edits.put(world.allocator, live_id, patch) catch {
+                patch.deinit(world.allocator);
+                return error.OutOfMemory;
+            };
+        } else world.fur_edits.remove(world.allocator, live_id);
         // Every row's entity ends the load as an active `Persist` carrying
         // the row's `key`: that is what the row was matched by, and what the
         // writer writes the row from. A file whose `Persist` says another

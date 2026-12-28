@@ -25,6 +25,7 @@ const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const meanwhile = @import("meanwhile.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const shader_files = @import("shader_files.zig");
 
 /// The kinds of object the share keeps.
 pub const Kind = enum(u8) { shader_module, bind_group_layout, pipeline_layout, render_pipeline, compute_pipeline };
@@ -200,6 +201,19 @@ fn find(device: *anyopaque) ?*Device {
 
 /// `wgpuDeviceCreateShaderModule`, kept per device by its source.
 pub fn shaderModule(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) wgpu.WGPUShaderModule {
+    if (comptime shader_files.on) {
+        const chain = descriptor.nextInChain;
+        if (chain != null and chain.*.sType == wgpu.WGPUSType_ShaderSourceWGSL) {
+            var wgsl = @as(*const wgpu.WGPUShaderSourceWGSL, @ptrCast(@alignCast(chain))).*;
+            if (shader_files.current(wgsl.code.data[0..wgsl.code.length])) |text| {
+                defer shader_files.free(text);
+                wgsl.code = .{ .data = text.ptr, .length = text.len };
+                var edited = descriptor.*;
+                edited.nextInChain = @ptrCast(&wgsl);
+                return obtain(.shader_module, device, &edited);
+            }
+        }
+    }
     return obtain(.shader_module, device, descriptor);
 }
 

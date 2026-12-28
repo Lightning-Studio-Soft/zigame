@@ -347,7 +347,7 @@ fn fx_motion(pixel: vec2<i32>) -> vec2<f32> {
         // 1.0's say in .a where a mesh wrote.
         let wrote = stored.a > 0.5;
         if (select(wrote, moved_itself, FOLLOWS_ALL)) {
-            return stored.xy;
+            return select(stored.xy, read_motion(stored.xy), FOLLOWS_ALL);
         }
     }
     let depth = textureLoad(fx_depth, under, 0);
@@ -477,6 +477,33 @@ fn taa_expand(color: vec3<f32>) -> vec3<f32> {
     return color / max(1.0 - max(color.r, max(color.g, color.b)), 1e-4);
 }
 
+/// `coat_past` of `temporal.wgsl`, for the plain smoothing: the past of a pixel of
+/// fur, moved by what the patch around it was off by. .w is the least share the
+/// new picture must have: all of it where the patch showed something else.
+fn coat_past(history: vec3<f32>, pixel: vec2<i32>, previous_uv: vec2<f32>) -> vec4<f32> {
+    var now = vec3<f32>(0.0);
+    var squares = vec3<f32>(0.0);
+    var was = vec3<f32>(0.0);
+    var low = vec3<f32>(1e9);
+    var high = vec3<f32>(-1e9);
+    var way = vec2<f32>(1.0, 0.0);
+    for (var i: i32 = 0; i < 16; i = i + 1) {
+        let look = round(1.2 * sqrt(f32(i) + 0.5) * way);
+        way = vec2<f32>(-0.73737 * way.x - 0.67549 * way.y, 0.67549 * way.x - 0.73737 * way.y);
+        let one = taa_compress(textureLoad(fx_source, fx_clamp_pixel(pixel + vec2<i32>(look)), 0).rgb);
+        now += one;
+        squares += one * one;
+        low = min(low, one);
+        high = max(high, one);
+        was += taa_compress(textureSampleLevel(fx_aux, fx_sampler, previous_uv + look * fx.texel.xy, 0.0).rgb);
+    }
+    now /= 16.0;
+    let wrong = was / 16.0 - now;
+    let beyond = max(abs(wrong) - 0.7 * sqrt(max(squares / 16.0 - now * now, vec3<f32>(0.0)) / 16.0), vec3<f32>(0.0));
+    let moved = clamp(history - sign(wrong) * max(beyond - 0.004, vec3<f32>(0.0)), low, high);
+    return vec4<f32>(moved, smoothstep(0.08, 0.24, max(beyond.r, max(beyond.g, beyond.b))));
+}
+
 /// The history reprojected to this pixel along its motion (taken at the
 /// nearest-depth pixel of the 3x3, so an edge moves with the object in front),
 /// clamped to the colour range of this frame's 3x3 neighbourhood (what the
@@ -519,12 +546,21 @@ fn fs_taa(in: FxVsOut) -> @location(0) vec4<f32> {
             return current;
         }
     }
-    let history = clamp(taa_compress(textureSampleLevel(fx_aux, fx_sampler, previous_uv, 0.0).rgb), low, high);
+    // A missed shell sample is another observation of the same fringe.
+    // Keep following the front hair, unless something is in front of it.
+    let fur = FOLLOWS_ALL && fx.flags.y > 0.5 && is_fur(textureLoad(fx_exact, fx_under(nearest), 0).xy);
+    let slack = select(vec3<f32>(0.0), vec3<f32>(0.12), fur);
+    var history = clamp(taa_compress(textureSampleLevel(fx_aux, fx_sampler, previous_uv, 0.0).rgb), low - slack, high + slack);
     var share = fx.motion.y;
+    if (fur) {
+        let right = coat_past(history, pixel, previous_uv);
+        history = right.xyz;
+        share = max(share, right.w);
+    }
     if (FOLLOWS_ALL && fx.flags.w > 0.5) {
         share = max(share, min(textureSampleLevel(fx_layers, fx_sampler, uv, 0.0).g, 1.0));
     }
-    if (FOLLOWS_ALL && fx.flags.y > 0.5 && textureLoad(fx_exact, fx_under(nearest), 0).x < OWN_MOTION_BELOW) {
+    if (!fur && FOLLOWS_ALL && fx.flags.y > 0.5 && textureLoad(fx_exact, fx_under(nearest), 0).x < OWN_MOTION_BELOW) {
         // Behind the edge of what moves by itself the past is that of what was
         // beside it before: a pale rim around a leg that crosses the ground's own
         // shadow. A little of it is enough to smooth the edge. A sprite leaves no

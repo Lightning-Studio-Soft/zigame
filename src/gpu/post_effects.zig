@@ -235,7 +235,7 @@ pub const PostEffects = struct {
     generation: u32 = 0,
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) PostEffects {
-        const shader = createShaderModule(device, "post_effects", @embedFile("../shaders/post_effects.wgsl"));
+        const shader = createShaderModule(device, "post_effects", @embedFile("../shaders/fur_velocity_tag.wgsl") ++ @embedFile("../shaders/post_effects.wgsl"));
         defer pipeline_share.releaseShaderModule(shader);
         const layout = createLayout(device);
         return .{
@@ -588,7 +588,7 @@ const MovingPasses = struct {
     taa: wgpu.WGPURenderPipeline,
 
     fn create(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, follows_all: bool) MovingPasses {
-        const shader = createShaderModule(device, "post_effects", @embedFile("../shaders/post_effects.wgsl"));
+        const shader = createShaderModule(device, "post_effects", @embedFile("../shaders/fur_velocity_tag.wgsl") ++ @embedFile("../shaders/post_effects.wgsl"));
         defer pipeline_share.releaseShaderModule(shader);
         const constants = [_]wgpu.WGPUConstantEntry{forward_pipeline.constantEntry("FOLLOWS_ALL", follows_all)};
         return .{

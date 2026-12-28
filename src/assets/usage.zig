@@ -229,14 +229,14 @@ fn lineOf(arena: Allocator, places: []const Place) error{OutOfMemory}![]const u8
 
 /// Whether `file` only says something about `path` and goes where it goes: its
 /// import settings, the recipe it was made from, where a `.blend` exports to, the
-/// body, the kept poses and the borrowed clips of a skinned model.
+/// body, creature checks, kept poses and borrowed clips of a skinned model.
 pub fn describes(file: []const u8, path: []const u8) bool {
     return std.ascii.eqlIgnoreCase(describedBy(file) orelse return false, path);
 }
 
 /// The file that `file` says something about, whether there is one or not.
 fn describedBy(file: []const u8) ?[]const u8 {
-    for ([_][]const u8{ import_settings.suffix, sound_recipe.suffix, art.sidecar_suffix }) |suffix| {
+    for ([_][]const u8{ import_settings.suffix, sound_recipe.suffix, art.sidecar_suffix, @import("../creature/places.zig").suffix }) |suffix| {
         if (file.len > suffix.len and std.mem.endsWith(u8, file, suffix)) return file[0 .. file.len - suffix.len];
     }
     return skeleton_body.modelOf(file) orelse pose_file.modelOf(file) orelse clip_file.modelOf(file);

@@ -792,6 +792,12 @@ test "fuzz: quest, corpus mode" {
 test "fuzz: quest, coverage-guided" {
     try coverageGuided("quest");
 }
+test "fuzz: creature, corpus mode" {
+    try corpusMode("creature");
+}
+test "fuzz: creature, coverage-guided" {
+    try coverageGuided("creature");
+}
 test "fuzz: skeleton_body, corpus mode" {
     try corpusMode("skeleton_body");
 }

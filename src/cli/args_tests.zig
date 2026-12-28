@@ -1098,6 +1098,7 @@ test "aside lists, restores and deletes" {
     try expectEqual(args.Command.aside, here.command);
     try expectEqual(args.AsideAction.list, here.aside_action.?);
     try expect(here.dir == null);
+    try expect((try parse(&.{ "aside", "list", "--json" })).json);
 
     const restored = try parse(&.{ "aside", "games/demo", "restore", "ffa9c72" });
     try expectEqual(args.AsideAction.restore, restored.aside_action.?);
@@ -1595,6 +1596,17 @@ test "animation states parses the project, the entity, --frames and --json" {
     try expectError(error.MissingArgument, parse(&.{ "animation", "demo", "states" }));
     try expectError(error.UnknownAnimationAction, parse(&.{ "animation", "demo", "clips", "3" }));
     try expectError(error.TooManyArguments, parse(&.{ "animation", "demo", "states", "3", "4" }));
+}
+
+test "check-creature accepts a model or an entity and asks for review questions" {
+    const by_file = try parse(&.{ "check-creature", ".", "assets/fox.glb", "--questions", "--json" });
+    try expectEqual(args.Command.check_creature, by_file.command);
+    try expect(by_file.questions and by_file.json);
+    try expectEqualStrings("assets/fox.glb", by_file.rest()[0]);
+    const by_entity = try parse(&.{ "check-creature", ".", "--entity", "7" });
+    try expectEqual(7, by_entity.entity.?);
+    try expectError(error.MissingArgument, parse(&.{ "check-creature", "." }));
+    try expectError(error.TooManyArguments, parse(&.{ "check-creature", ".", "assets/fox.glb", "--entity", "7" }));
 }
 
 test "nav parses report and route, and only metres that make sense" {

@@ -398,7 +398,7 @@ fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores
     const table = &self.kept.table;
     if (table.surfaces.places.count() > 0 and !std.meta.eql(from.origin, now.origin)) return false;
     if (from.world != now.world) {
-        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph, components.BlendShapes, shown_shapes.ShownShapes, components.NightLight }) |T| {
+        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.Fur, components.FaceShading, components.Morph, components.BlendShapes, shown_shapes.ShownShapes, components.NightLight }) |T| {
             var changes = world.changesSince(T, from.world);
             switch (changes) {
                 .none => {},
@@ -532,6 +532,7 @@ fn makeRows(self: *WorldRenderer, recorder: *Recorder, world: *const World, stor
 /// An outline is a second draw of a pass of its own, and a face is shaded by
 /// where its head looks: collected every frame.
 fn changesByItself(stores: *const Stores, entity: Entity) bool {
+    if (Stores.get(components.Fur, stores.fur, entity)) |coat| if (coat.active()) return true;
     if (Stores.get(components.Outline, stores.outline, entity)) |outline| if (outline.effectiveWidth() > 0) return true;
     if (Stores.get(components.FaceShading, stores.face, entity)) |face| if (face.active()) return true;
     return false;

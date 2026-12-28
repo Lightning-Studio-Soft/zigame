@@ -157,6 +157,10 @@ pub const DrawCommand = struct {
     /// Alpha-blended: drawn with the depth write off, after every opaque draw.
     /// The caller is responsible for the back-to-front order.
     translucent: bool = false,
+    /// An instanced coat. Its colour slot holds UV edge samples.
+    fur: bool = false,
+    /// Depth samples for an instanced coat.
+    fur_shadow_layers: u8 = 0,
     /// Draw back faces too (`Material.double_sided`).
     double_sided: bool = false,
     /// An instance of this draw has a toon or face-shaded material, so it
@@ -640,6 +644,7 @@ pub const ForwardPipeline = struct {
     new_scene: bool = false,
     wet: bool = false,
     rain_map: ?RainMap = null,
+    fur: @import("fur_pipeline.zig").Pipelines = .{},
     /// The outline pass's pipelines (docs/RENDERING.md → "Outlines"),
     /// `[skinned][hdr]`, each built the first frame an outline of that kind is
     /// drawn (`ensureOutlinePipeline`).
@@ -1909,6 +1914,10 @@ pub const ForwardPipeline = struct {
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, scene_group, 0, null);
             bound_scene.* = scene_group;
         }
+        if (draw.fur) {
+            current.* = self.fur.encode(self, pass, &draw, if (hdr) .hdr else .ldr);
+            return;
+        }
         if (draw.indirect) |indirect| return self.encodeIndirectDraw(pass, draw, indirect, hdr, current);
         const skinned = draw.skin_vertex_buffer != null;
         // It exists by now: `renderWithSky` and `renderTranslucent` build what
@@ -2270,6 +2279,10 @@ pub const ForwardPipeline = struct {
     /// names the casters of a GPU-driven draw, `current` the pipeline that is set.
     pub fn encodeShadowDraw(self: *const ForwardPipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand, indirect_list: u32, current: *wgpu.WGPURenderPipeline) void {
         if (!draw.cast_shadows) return;
+        if (draw.fur) {
+            current.* = self.fur.encode(self, pass, draw, .shadow);
+            return;
+        }
         if (draw.indirect) |indirect| {
             // A GPU-driven draw: its own depth-only pipeline (group 0 is
             // the same light layout, so the bind group above stays), the
@@ -2353,6 +2366,7 @@ pub const ForwardPipeline = struct {
         pipeline_share.releaseRenderPipeline(self.skin_shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.sky_pipeline);
         if (self.sky_pipeline_hdr) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        self.fur.deinit();
         for (self.outline_pipelines) |variants| {
             for (variants) |pipeline| if (pipeline) |built| pipeline_share.releaseRenderPipeline(built);
         }
@@ -3787,7 +3801,7 @@ const BindingType = union(enum) {
     sampler: wgpu.WGPUSamplerBindingLayout,
 };
 
-fn bindGroupLayoutEntry(binding: u32, visibility: u32, binding_type: BindingType) wgpu.WGPUBindGroupLayoutEntry {
+pub fn bindGroupLayoutEntry(binding: u32, visibility: u32, binding_type: BindingType) wgpu.WGPUBindGroupLayoutEntry {
     // Unused parts must be all-zero (`*_BindingNotUsed`); `*_Undefined` is 1 and
     // makes wgpu treat the entry as a buffer AND a texture AND a sampler binding.
     var entry = wgpu.WGPUBindGroupLayoutEntry{
@@ -3827,7 +3841,7 @@ const BindGroupEntryValue = union(enum) {
     sampler: wgpu.WGPUSampler,
 };
 
-fn bindGroupEntry(binding: u32, value: BindGroupEntryValue) wgpu.WGPUBindGroupEntry {
+pub fn bindGroupEntry(binding: u32, value: BindGroupEntryValue) wgpu.WGPUBindGroupEntry {
     var entry = wgpu.WGPUBindGroupEntry{
         .nextInChain = null,
         .binding = binding,

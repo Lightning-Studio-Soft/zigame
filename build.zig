@@ -128,6 +128,11 @@ pub fn build(b: *std.Build) void {
     const native_build = b.addOptions();
     native_build.addOption([]const u8, "zig_exe", b.graph.zig_exe);
 
+    const shader_files = b.option(bool, "shader-files", "Work on the engine's shaders: zigame uses the files of the folder ZIGAME_SHADERS names wherever they differ from the ones built in, so an edit needs no new build (docs/RENDERING.md -> \"Shaders from disk\"). Not for a release") orelse false;
+    if (shader_files and released) std.debug.panic("-Dshader-files is for working on the engine: a release has the shaders it was built with", .{});
+    const shader_build = b.addOptions();
+    shader_build.addOption([]const []const u8, "names", if (shader_files) shaderNames(b) else &.{});
+
     const core_deps = CoreDeps{
         .zmath = zmath.module("root"),
         .zlua = zlua.module("zlua"),
@@ -150,6 +155,7 @@ pub fn build(b: *std.Build) void {
         .museum_paths = museum_paths,
         .native_guard = b.path("src/native/guard.c"),
         .native_build = native_build,
+        .shader_build = shader_build,
     };
 
     // ─── Core module (no prebuilt C deps; Lua from source) ──────────────────
@@ -925,6 +931,9 @@ const CoreDeps = struct {
     native_guard: std.Build.LazyPath,
     /// `native_build.zig_exe`: the compiler running this build (D30 (3)).
     native_build: *std.Build.Step.Options,
+    /// `shader_build.names`: the shader files `src/gpu/shader_files.zig` can
+    /// read from disk; none without `-Dshader-files`.
+    shader_build: *std.Build.Step.Options,
 
     fn addTo(self: CoreDeps, mod: *std.Build.Module) void {
         mod.addImport("zmath", self.zmath);
@@ -947,6 +956,7 @@ const CoreDeps = struct {
         mod.addAnonymousImport("museum", .{ .root_source_file = self.museum });
         mod.addOptions("museum_paths", self.museum_paths);
         mod.addOptions("native_build", self.native_build);
+        mod.addOptions("shader_build", self.shader_build);
         const wasm = if (mod.resolved_target) |resolved| resolved.result.cpu.arch.isWasm() else false;
         if (!wasm) mod.linkLibrary(nativeGuardLibrary(mod, self.native_guard));
     }
@@ -1811,6 +1821,25 @@ fn perfCheck(
     tests_mod.addOptions("repo_paths", repo_paths);
     const tests = b.addTest(.{ .name = "perf_check_tests", .root_module = tests_mod, .filters = filters });
     test_step.dependOn(&b.addRunArtifact(tests).step);
+}
+
+/// Every file of `src/shaders`, by name. Listed anew each time: `docsBundle` has configure run always.
+fn shaderNames(b: *std.Build) []const []const u8 {
+    const io = b.graph.io;
+    var names: std.ArrayList([]const u8) = .empty;
+    var dir = b.root.openDir(io, "src/shaders", .{ .iterate = true }) catch |err| std.debug.panic("cannot list src/shaders ({t})", .{err});
+    defer dir.close(io);
+    var entries = dir.iterate();
+    while (entries.next(io) catch |err| std.debug.panic("cannot list src/shaders ({t})", .{err})) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".wgsl")) continue;
+        names.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+            return std.mem.order(u8, left, right) == .lt;
+        }
+    }.lessThan);
+    return names.items;
 }
 
 /// **The Markdown the docs site renders, embedded**: README.md, AGENTS.md,

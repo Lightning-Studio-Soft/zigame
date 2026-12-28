@@ -109,7 +109,8 @@ fn callOn(session: *ops_mod.Session, root: []const u8, scratch: std.mem.Allocato
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, document.written(), .{});
     const content = parsed.object.get("content").?.array.items;
     // A failed chunk's words come first; the answer is the last block.
-    const text = content[content.len - 1].object.get("text").?.string;
+    const last = content[content.len - 1].object;
+    const text = (last.get("text") orelse content[0].object.get("text").?).string;
     return .{ .text = text, .failed = parsed.object.get("isError") != null };
 }
 
@@ -847,6 +848,25 @@ test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every
     try expectEqual(@as(i64, 4), integer(one, "matched"));
     const feet = try fixture.json((try fixture.call("limb_stats", "{\"filter\":\"foot\"}")).text);
     try expectEqual(@as(i64, 80), integer(feet, "matched"));
+}
+
+test "check_creature includes the marks, keeps a short answer and supplies every declared place on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    try project.writeFile("assets/skin.glb", try manyFaces(fixture.arena(), 1, 1));
+    try project.writeFile("assets/skin.glb.creature.json",
+        \\{"bare":[{"name":"chin","at":[0,0,0],"reach":[0.1,0.1,0.1]}]}
+    );
+    const lean = try fixture.call("check_creature", "{\"model\":\"assets/skin.glb\"}");
+    try expect(!lean.failed and contains(lean.text, "holes"));
+    try holdsBudget("check_creature", lean.text, answer_budget.ceiling);
+    try expect(project.exists(".zigame/creature/marks.png"));
+    const full = try fixture.call("check_creature", "{\"model\":\"assets/skin.glb\",\"detail\":true}");
+    const document = try fixture.json(full.text);
+    try expectEqual(1, rows(document, "excused").len);
+    try expect(rows(document, "questions").len > 10);
+    try expect(contains(full.text, "skipped (no fur)"));
 }
 
 test "nav_report answers 120 agents who are cut off as a page and a count, and one of them in full" {

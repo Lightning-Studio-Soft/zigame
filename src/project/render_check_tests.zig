@@ -239,3 +239,43 @@ test "a ground mask that is missing, growth on a material slot the terrain has n
         try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "rule 2") == null);
     }
 }
+
+test "Fur reports missing, unsafe and differently sized maps by field" {
+    const diagnostics = try checkScene(
+        \\{"id":1,"name":"Coat","components":{"MeshRenderer":{"mesh":"sphere"},"Fur":{"shape_map":"assets/missing.png","color_map":"assets/../bad.png","region_map":"assets/absent.png"}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "cannot read Fur.shape_map assets/missing.png"));
+    try std.testing.expect(mentions(diagnostics, .err, "Fur.color_map needs a PNG under assets/"));
+    try std.testing.expect(mentions(diagnostics, .err, "cannot read Fur.region_map assets/absent.png"));
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    const png = @import("../image/png.zig");
+    const small = try png.encodeRgba(allocator, 1, 1, &.{ 1, 2, 3, 4 });
+    defer allocator.free(small);
+    const large = try png.encodeRgba(allocator, 2, 1, &.{ 1, 2, 3, 4, 5, 6, 7, 8 });
+    defer allocator.free(large);
+    try project.writeFile("assets/shape.png", small);
+    try project.writeFile("assets/dye.png", large);
+    const labels = try png.encodeRgba(allocator, 2, 1, &.{ 1, 1, 1, 255, 255, 255, 255, 255 });
+    defer allocator.free(labels);
+    try project.writeFile("assets/labels.png", labels);
+    const model = try @import("../assets/fixtures.zig").twoNodeGltf(allocator);
+    defer allocator.free(model);
+    try project.writeFile("assets/animal.gltf", model);
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene":1,"entities":[{"id":1,"name":"Coat","components":{"MeshRenderer":{"mesh":"assets/animal.gltf"},"Fur":{"part":"MissingEar","shape_map":"assets/shape.png","color_map":"assets/dye.png","region_map":"assets/labels.png","tip_tint":[1.3,1.28,1.26,1]}}}]}
+    );
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    const mismatch = try validate.validateProject(allocator, &project, &registry);
+    defer validate.freeDiagnostics(allocator, mismatch);
+    try std.testing.expect(mentions(mismatch, .err, "Fur.region_map (2x1) must match"));
+    try std.testing.expect(mentions(mismatch, .err, "Fur.part"));
+    try std.testing.expect(mentions(mismatch, .err, "has no node named \"MissingEar\""));
+    try std.testing.expect(mentions(mismatch, .err, "Fur.color_map (2x1) must match Fur.shape_map (1x1)"));
+}

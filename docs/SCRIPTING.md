@@ -241,6 +241,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | Component | Fields |
 | --- | --- |
 | `Transform` | `position` (vec3), `rotation` (vec4 quaternion, identity is `{0,0,0,1}`), `scale` (vec3) |
+| `Fur` | `enabled`, `part` (model node or empty), `length` (metres), `layers` (8 to 96), `quality` (`auto`, `low`, `medium`, `high`, `full`), `density`, `root_thickness`, `tip_thickness`, `clump`, `curl`, `gravity`, `wind` (vec3), `root_tint`, `tip_tint` (linear colours), `shine`, `shape_map`, `color_map`, `state_map`, `region_map` (PNG paths). See [Fur](RENDERING.md#fur). |
 | `MeshRenderer` | `mesh`, `material` (strings), `visible`, `cast_shadows`, `receive_shadows` (bools) |
 | `Camera` | `mode` (`"perspective"`/`"orthographic"`), `fov`, `ortho_size`, `near`, `far`, `priority` (int), `active` |
 | `Light` | `kind` (`"directional"`/`"point"`/`"spot"`), `color`, `intensity`, `range`, `inner_cone`, `outer_cone`, `cast_shadows` |
@@ -1434,6 +1435,66 @@ function on_start(self)
   end)
 end
 ```
+
+## Grooming fur
+
+Add a `Fur` to a `MeshRenderer` with non-overlapping, padded UV islands.
+See [Fur](RENDERING.md#fur) for the pictures and the scale. Here is a clipper
+for `on_update(self, dt)` on the animal. Right and left buttons are
+`Mouse2` and `Mouse1`. Distances, including the guard, are **metres**.
+
+```lua
+local p = zigame.input.mouse_pos()
+local ray = zigame.camera.screen_to_ray(p.x, p.y)
+local h = ray and zigame.fur.raycast(self, ray.origin, ray.direction)
+if h and zigame.input.down("Mouse1") then
+  zigame.fur.cut(self, h, {radius = 0.04, guard = 0.006}) end
+```
+
+| Call | Result |
+| --- | --- |
+| `zigame.fur.prepare(entity)` | Load the maps and mesh now. Returns width and height. Optional, useful during scene setup. Omitted pictures match the others, or 512 by 512 when all four are absent. |
+| `zigame.fur.raycast(entity, origin, direction [, max_distance])` | Nearest coat or exposed skin in the current pose, or nil. Gives world `point`, `normal`, `distance`, the skin `root`, `uv.x`, `uv.y`, `region` (0 to 255, zero without a map), the `length` of the hair there in metres and the ray. Pass the whole result as `hit` below. Other parts of this mesh can block the ray. Check scenery separately. |
+| `zigame.fur.cut(entity, hit [, options])` | Clippers follow the skin and leave `guard` metres of hair (default 0.005). On a plain cut, `amount` trims up to that many metres per stroke, tapering from the centre to zero at `radius` and stopping at `guard`. Supply `center` or `normal` to cut with a flat circular blade. Supply `center` and `finish` for a capsule between two world points. Add `depth` and it is a straight blade, as of scissors: it stands on that line, `depth` metres into the coat against `normal`, and every hair that crosses it ends at it, `guard` being the least that stays. Returns `changed` texels, `removed` summed metres over those texels, length-weighted sRGB `color` and up to six world `points` for tufts. |
+| `zigame.fur.brush(entity, hit, options)` | Turn the comb toward world `direction` along the skin and smooth the locks. |
+| `zigame.fur.dye(entity, hit, options)` | Paint at projected hair ends. Set `color = {1, 0.2, 0.5}` (sRGB, 0 to 1). Optional `stencil = "assets/stamp.png"` projects an RGB or RGBA picture along the ray. Alpha controls coverage and the colour multiplies the picture. |
+| `zigame.fur.wet(entity, hit [, options])` | Add wetness. Negative strength dries. |
+| `zigame.fur.dirt(entity, hit [, options])` | Add dirt. Negative strength washes. |
+| `zigame.fur.grow(entity, hit [, options])` | Grow towards the original length at each root. |
+| `zigame.fur.snapshot(entity)` | Copy the edits into a binary Lua string for undo. The empty string is the original coat. Keep it in a local variable outside the update function. |
+| `zigame.fur.restore(entity, snapshot)` | Restore a copy on a matching mesh and map set. Returns true. |
+
+Each stroke takes a fresh hit and an options table. `radius` defaults to 0.04.
+Except for the blade, strokes have soft edges, take `strength` (0 to 1,
+default 1) and return the number of changed texels. A cut can only shorten
+hair. A plain clip leaves the same length at each visible root within
+`radius` of the hit root, rounded up to the next step of `Fur.length / 255`.
+An explicitly positioned blade checks where it crosses each bent hair.
+Its default centre is the hit root raised by the guard along the normal.
+The guard sets a minimum length. Overlap strokes for a continuous path.
+Short hair stands up: under four centimetres it leans less the shorter it is cut, so a short
+coat is plush and does not lie flat like the long one. `grow` lays it down again.
+
+All six tools take an optional `region`. Pass a number or a list of numbers
+from the read-only `Fur.region_map`. The label belongs to the root even when
+the tip hangs over another part. Zero selects unassigned roots. An empty
+list changes nothing. Omit the option to reach every part in range.
+To keep the whole drag on one part, remember the **first** hit's label.
+
+```lua
+-- On contact, keep the region in the script's state.
+if zigame.input.pressed("Mouse1") then self.state.part = h and h.region end
+if h and zigame.input.down("Mouse1") and self.state.part then
+  zigame.fur.cut(self, h, {region = self.state.part, guard = 0.014})
+end
+-- A tool can also cover more than one part.
+-- zigame.fur.dye(self, h, {region = {40, 80}, color = {1, 0.5, 0.4}})
+```
+
+For a named save put `Persist` with a unique `key` on the pet. Use
+`zigame.save.write("salon")` and `zigame.save.read("salon")` as usual.
+Edits travel with that pet and do not overwrite the source PNGs. Keep the
+mesh and map layout stable across saves. The normal save size limit applies.
 
 ## Cloth
 

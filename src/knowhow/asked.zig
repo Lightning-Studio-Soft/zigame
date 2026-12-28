@@ -30,6 +30,9 @@ fn ask(comptime asks: []const u8, comptime row: []const u8) Asked {
 
 /// The questions.
 pub const all = [_]Asked{
+    ask("is my creature ready", "creature"),
+    ask("check a model", "creature"),
+    ask("find bald spots", "creature"),
     // Asked of a released zigame before it could answer any of them.
     ask("what can this engine do", overview),
     .{ .asks = "how do I get 3D models", .rows = &.{ "blender", "tripo", "kits" } },
@@ -146,6 +149,9 @@ pub const all = [_]Asked{
     ask("how do I put a poster on a wall", "decals"),
     ask("bullet holes", "decals"),
     ask("put a number on my car", "decals"),
+    ask("can I put fur on an animal", "fur"),
+    ask("soft plush hair on my pet", "fur"),
+    ask("cut and dye fur on a moving pet", "fur"),
     ask("make it look old and rusty", "wear"),
     ask("wet streets after the rain", "wear"),
     ask("snow on the roofs", "wear"),

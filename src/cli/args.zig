@@ -157,6 +157,8 @@ pub const Command = enum {
     /// `zigame limbs <dir> [--seconds N] [--json]` — every `LimbIk` limb with
     /// its reach, contact drift and palm angle (`limb_stats` op).
     limbs,
+    /// Inspect the skin and coat of one model or entity.
+    check_creature,
     /// `zigame nav <dir> report | route <from> <to>` — what of the level can be
     /// walked on and how its agents do, and the way between two places
     /// (`nav_report` and `nav_route` ops, docs/NAVIGATION.md → "Seeing it").
@@ -917,6 +919,8 @@ pub const Invocation = struct {
 
     /// `test --filter X`: only cases whose name or file contains this.
     filter: ?[]const u8 = null,
+    /// Include the fresh reviewer's questions.
+    questions: bool = false,
     /// `--json`: machine-readable output (CI, an agent parsing the result).
     json: bool = false,
     /// `test --junit <path>`: also write a JUnit XML report there.
@@ -1386,6 +1390,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
             invocation.new_update_key = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--questions") and std.mem.eql(u8, command, "check-creature")) {
+            invocation.questions = true;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--json")) {
             invocation.json = true;
             continue;
@@ -1660,6 +1668,13 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         .schema => {
             if (found.len < 2) return error.MissingArgument;
             if (found.len > 3) return error.TooManyArguments;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+        },
+        .check_creature => {
+            const expected: usize = if (invocation.entity == null) 3 else 2;
+            if (found.len < expected) return error.MissingArgument;
+            if (found.len > expected) return error.TooManyArguments;
             invocation.dir = found[1];
             invocation.rest_start = 2;
         },
@@ -2542,6 +2557,8 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "play-look")) return .play_look;
     if (std.mem.eql(u8, name, "agent-model")) return .agent_model;
     if (std.mem.eql(u8, name, "agent_model")) return null;
+    if (std.mem.eql(u8, name, "check-creature")) return .check_creature;
+    if (std.mem.eql(u8, name, "check_creature")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
     if (std.mem.eql(u8, name, "start-history")) return .start_history;
@@ -3107,6 +3124,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
     .{ .syntax = "zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]", .tool = "animation_graph" },
     .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
+    .{ .syntax = "zigame check-creature <dir> (<model> | --entity <id>) [--out .zigame/<folder>] [--questions] [--json]", .tool = "check_creature" },
     .{ .syntax = "zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]", .tool = "nav_report" },
     .{ .syntax = "zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]", .tool = "nav_route" },
     .{ .syntax = "zigame ragdolls <dir> [--seconds N] [--json]", .tool = "ragdoll_stats" },

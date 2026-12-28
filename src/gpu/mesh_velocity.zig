@@ -190,7 +190,7 @@ pub const MeshVelocity = struct {
             // A GPU-driven crowd has no instances in the instance buffer, and
             // no history (docs/SCALE.md → "Drawing"): the effects take its
             // pixels' motion from the depth buffer, the camera's alone.
-            if (draw.translucent or draw.skin_vertex_buffer != null or draw.shadow_only or draw.indirect != null) continue;
+            if (draw.fur or draw.translucent or draw.skin_vertex_buffer != null or draw.shadow_only or draw.indirect != null) continue;
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(gpu_types.InstanceData), @as(u64, draw.instance_count) * @sizeOf(gpu_types.InstanceData));
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.previous_buffer orelse self.previous.?, @as(u64, draw.instance_offset) * @sizeOf(PreviousModel), @as(u64, draw.instance_count) * @sizeOf(PreviousModel));

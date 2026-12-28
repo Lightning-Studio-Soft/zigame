@@ -133,6 +133,7 @@ struct Before {
     alive: bool,
     // Whether something else was on it.
     turned: bool,
+    fur: bool,
 };
 
 /// Whether a sprite shows another part of its picture here than it did (`as_kept` of
@@ -148,7 +149,8 @@ fn before_of(pixel: vec2<i32>, depth: f32, still: Before) -> Before {
         let stored = textureLoad(t_velocity, pixel, 0).xy;
         if (stored.x < OWN_MOTION_BELOW) {
             var before: Before;
-            before.motion = stored;
+            before.fur = is_fur(stored);
+            before.motion = read_motion(stored);
             before.away = metres(depth);
             // A tile that lies over something that moves says where it was too, and
             // that is where the camera took it from.
@@ -205,7 +207,9 @@ struct Held {
 };
 
 fn note_at(at: vec2<i32>) -> vec4<f32> {
-    return textureLoad(t_notes, clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(t_notes)) - 1), 0);
+    let note = textureLoad(t_notes, clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(t_notes)) - 1), 0);
+    // Negative holds store a fur motion, never a wire's colour or depth.
+    return select(note, vec4<f32>(0.0), note.a < 0.0);
 }
 
 /// What the last frame held around a place of it (`there`, in uv). Of several things
@@ -243,7 +247,7 @@ fn held_nearer(at: vec2<f32>, by: f32, behind: f32, a_pixel: f32, found: vec2<f3
     let aways = textureGather(1, t_notes, t_sampler, at);
     let further = (1.0 / max(abs(aways), vec4<f32>(1.0e-3)) - behind) / a_pixel;
     let held = select(vec4<f32>(0.0), textureGather(3, t_notes, t_sampler, at), abs(further - by) < vec4<f32>(1.25));
-    let most = max(max(held.x, held.y), max(held.z, held.w));
+    let most = max(0.0, max(max(held.x, held.y), max(held.z, held.w)));
     let one = select(select(select(aways.w, aways.z, held.z == most), aways.y, held.y == most), aways.x, held.x == most);
     return select(found, vec2<f32>(most, one), most > found.x);
 }
@@ -286,7 +290,8 @@ fn unrest_of(mean: f32, spread: f32, known: vec4<f32>) -> vec4<f32> {
 struct Followed {
     // .xy how far what is here moved, in uv; .z 1 where the past does not show
     // it; .w how much brighter the past may be than what is around, for a thin
-    // thing no sample fell on (less than 0: darker).
+    // thing no sample fell on (less than 0: darker). A negative .z marks
+    // a fur sample with its history intact.
     @location(0) follow: vec4<f32>,
     // For the next frame: .r the farthest surface around, in metres, less than 0
     // where something that moves by itself was in front of it or right beside;
@@ -294,10 +299,20 @@ struct Followed {
     // brighter than what is behind it, .a how far it is held (1 when a sample
     // fell on it, a half when none did for `keep.x` frames), and .b how much
     // brighter or darker it is than what is behind it, times .a.
+    // Fur uses .gb for motion and .a for minus its distance instead.
     @location(1) kept: vec4<f32>,
     // `unrest_of`, for this frame's gathering and the next frame.
     @location(2) unrest: vec4<f32>,
 };
+
+// If all nine samples missed, a nearby strand distinguishes a hole
+// from a coat that left the picture. Only look this far after a miss.
+fn still_near_fur(pixel: vec2<i32>) -> bool {
+    return is_fur(textureLoad(t_velocity, drawn_pixel(pixel + vec2<i32>(-2, 0)), 0).xy)
+        || is_fur(textureLoad(t_velocity, drawn_pixel(pixel + vec2<i32>(2, 0)), 0).xy)
+        || is_fur(textureLoad(t_velocity, drawn_pixel(pixel + vec2<i32>(0, -2)), 0).xy)
+        || is_fur(textureLoad(t_velocity, drawn_pixel(pixel + vec2<i32>(0, 2)), 0).xy);
+}
 
 /// Where each drawn pixel was, and what it needs to know of its past.
 ///
@@ -349,7 +364,7 @@ fn fs_follow(@builtin(position) position: vec4<f32>) -> Followed {
     found = nearer(found, -1.0, 1.0, depth_sw);
     found = nearer(found, 0.0, 1.0, depth_s);
     found = nearer(found, 1.0, 1.0, depth_se);
-    var nearest = drawn_pixel(pixel + vec2<i32>(found.xy));
+    let nearest = drawn_pixel(pixel + vec2<i32>(found.xy));
     var nearest_depth = found.z;
     let farthest_depth = max(max(max(depth_n, depth_s), max(depth_w, depth_e)), max(max(max(depth_nw, depth_ne), max(depth_sw, depth_se)), depth));
     // What the surface's own slope takes it further from one pixel to the next:
@@ -358,19 +373,25 @@ fn fs_follow(@builtin(position) position: vec4<f32>) -> Followed {
     let slope_x = min(abs(metres(depth_e) - here), abs(metres(depth_w) - here));
     let slope_y = min(abs(metres(depth_s) - here), abs(metres(depth_n) - here));
     let slack = max(here * 0.03 + slope_x + slope_y, 1.0e-4);
-    if (here - metres(nearest_depth) < slack) {
-        nearest = pixel;
-        nearest_depth = depth;
-    }
     let still = before_at(middle_of(pixel), depth);
-    let own = before_of(pixel, depth, still);
+    var own = before_of(pixel, depth, still);
     var front = own;
+    // Test the front of the nine before slope rejection. A hole through
+    // the coat can have hair on BOTH sides, making the slope enormous.
     if (nearest.x != pixel.x || nearest.y != pixel.y) {
         front = before_of(nearest, nearest_depth, before_at(middle_of(nearest), nearest_depth));
     }
+    if (here - metres(nearest_depth) < slack && (!front.fur || own.fur)) {
+        front = own;
+        nearest_depth = depth;
+    }
+    let coat = front.fur && (own.fur || (!own.alive && !own.turned));
+    if (coat) {
+        own = front;
+    }
     // Something passes here: it is in front of what stands still, or a pixel
     // from it.
-    let passes = front.alive && length((front.motion - still.motion) * t.size.xy) > 0.5;
+    let passes = !coat && front.alive && length((front.motion - still.motion) * t.size.xy) > 0.5;
 
     let c = brightness(drawn_at(pixel));
     let n = brightness(drawn_at(pixel + vec2<i32>(0, -1)));
@@ -410,6 +431,9 @@ fn fs_follow(@builtin(position) position: vec4<f32>) -> Followed {
     out.unrest = vec4<f32>(vec3<f32>(mean), 0.0);
     out.follow = vec4<f32>(front.motion, 1.0, 0.0);
     out.kept = vec4<f32>(metres(farthest_depth) * select(1.0, -1.0, passes), select(here, -here, bright), select(brightest - c, c - darkest, bright) * thin, thin);
+    if (coat) {
+        out.kept = vec4<f32>(out.kept.r, front.motion, -nearest_away);
+    }
     let middle = (vec2<f32>(pixel) + 0.5) / t.size.xy;
     var there = middle - front.motion;
     if (t.flags.x < 0.5 || any(there < vec2<f32>(0.0)) || any(there > vec2<f32>(1.0))) {
@@ -419,7 +443,25 @@ fn fs_follow(@builtin(position) position: vec4<f32>) -> Followed {
     // Seen before? The surface of this very pixel, against what was there.
     let past_size = vec2<f32>(textureDimensions(t_notes));
     let past_pixel = clamp(vec2<i32>((middle - own.motion) * past_size), vec2<i32>(0), vec2<i32>(past_size) - 1);
-    let was_farthest = textureLoad(t_notes, past_pixel, 0).r;
+    let previous = textureLoad(t_notes, past_pixel, 0);
+    let was_farthest = previous.r;
+    if (coat) {
+        // Coverage varies even on a solid coat. Keep its colour unless a
+        // different mover (e.g. a tool) or a closer surface covered it.
+        if (previous.a < 0.0 || (was_farthest >= 0.0 && own.away <= was_farthest + slack)) {
+            out.follow.z = -1.0;
+        }
+        return out;
+    }
+    // A whole neighbourhood may miss a wispy edge once. Borrow its
+    // last motion for just that frame. Never promote the borrowed note
+    // to a fresh hit or drag it behind a fast silhouette.
+    if (previous.a < 0.0 && !own.turned && !own.alive && !front.alive && t.flags.y > 0.5
+        && nearest_away >= -previous.a * 0.97 && length((previous.gb - still.motion) * t.size.xy) <= 1.5
+        && still_near_fur(pixel)) {
+        out.follow = vec4<f32>(previous.gb, -1.0, 0.0);
+        return out;
+    }
     var hidden = clamp((own.away - abs(was_farthest) - slack) / slack, 0.0, 1.0);
     if (front.alive) {
         // A little of what was beside it smooths the edge.
@@ -520,6 +562,8 @@ fn past_color(at: vec2<f32>) -> vec4<f32> {
 struct Past {
     // Its alpha is how many samples are in it.
     color: vec4<f32>,
+    // The share of them this read leaves.
+    crisp: f32,
     // The mean of the twelve pixels around.
     around: vec3<f32>,
     // How bright the brightest of them is (`top_of`).
@@ -561,7 +605,8 @@ fn past_at(at: vec2<f32>) -> Past {
     // more it moves by parts of a pixel.
     let part = 4.0 * f * (1.0 - f);
     var past: Past;
-    past.color = vec4<f32>(max(sum / (weight + dot(weights, vec4<f32>(1.0))), vec3<f32>(0.0)), middle.a * (1.0 - 0.2 * min(part.x + part.y, 1.0)));
+    past.color = vec4<f32>(max(sum / (weight + dot(weights, vec4<f32>(1.0))), vec3<f32>(0.0)), middle.a);
+    past.crisp = 1.0 - 0.2 * min(part.x + part.y, 1.0);
     past.around = middle.rgb / 3.0 + (above + left + right + below) / 6.0;
     past.top = max(max(top_of(middle.rgb), max(top_of(above), top_of(left))), max(top_of(right), top_of(below)));
     let here = luma(middle.rgb);
@@ -644,6 +689,90 @@ fn max_of(three: vec3<f32>) -> f32 {
     return max(three.x, max(three.y, three.z));
 }
 
+// Fur is drawn hair by hair and by chance, so the nine around a pixel cannot say
+// whether its past is another hair or the wrong colour: light that moved on, an
+// ear that was there. The mean of a wider patch can, for there the chance evens
+// out.
+struct Coat {
+    now: vec3<f32>,
+    now_squares: vec3<f32>,
+    was: vec3<f32>,
+    was_squares: vec3<f32>,
+    low: vec3<f32>,
+    high: vec3<f32>,
+    seen: f32,
+};
+
+/// One place of the patch, now and before.
+fn coat_look(coat: ptr<function, Coat>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>, look: vec2<i32>) {
+    let at = base + look;
+    // Only fur is compared with fur, or the wall behind has a say at the edge.
+    if (textureLoad(t_notes, drawn_pixel(at), 0).z >= 0.0) {
+        return;
+    }
+    let one = to_ycocg(drawn_at(at));
+    (*coat).now += one;
+    (*coat).now_squares += one * one;
+    (*coat).low = min((*coat).low, one);
+    (*coat).high = max((*coat).high, one);
+    let old = to_ycocg(past_color(before + vec2<f32>(look) * finer).rgb);
+    (*coat).was += old;
+    (*coat).was_squares += old * old;
+    (*coat).seen += 1.0;
+}
+
+/// The past of a pixel of fur, moved by what its patch was off by, and in .w how
+/// much of it still counts: nothing where the patch showed something else. `before`
+/// is where the sample of `base` was: half a pixel beside it, every edge between
+/// light and dark is off on every frame, to the same side.
+fn coat_past(color: vec3<f32>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>, rests: f32) -> vec4<f32> {
+    var coat: Coat;
+    coat.low = vec3<f32>(1.0e9);
+    coat.high = vec3<f32>(-1.0e9);
+    // Sixteen places on a spiral, each turned from the last by the golden angle, so
+    // that no two lie on one line. Written out: no loop is left to a driver here.
+    coat_look(&coat, base, before, finer, vec2<i32>(1, 0));
+    coat_look(&coat, base, before, finer, vec2<i32>(-1, 1));
+    coat_look(&coat, base, before, finer, vec2<i32>(0, -2));
+    coat_look(&coat, base, before, finer, vec2<i32>(1, 2));
+    coat_look(&coat, base, before, finer, vec2<i32>(-3, 0));
+    coat_look(&coat, base, before, finer, vec2<i32>(2, -2));
+    coat_look(&coat, base, before, finer, vec2<i32>(-1, 3));
+    coat_look(&coat, base, before, finer, vec2<i32>(-2, -3));
+    coat_look(&coat, base, before, finer, vec2<i32>(3, 1));
+    coat_look(&coat, base, before, finer, vec2<i32>(-3, 1));
+    coat_look(&coat, base, before, finer, vec2<i32>(2, -4));
+    coat_look(&coat, base, before, finer, vec2<i32>(1, 4));
+    coat_look(&coat, base, before, finer, vec2<i32>(-4, -2));
+    coat_look(&coat, base, before, finer, vec2<i32>(4, -1));
+    coat_look(&coat, base, before, finer, vec2<i32>(-3, 4));
+    coat_look(&coat, base, before, finer, vec2<i32>(-1, -5));
+    if (coat.seen < 4.0) {
+        return vec4<f32>(color, 1.0);
+    }
+    let now = coat.now / coat.seen;
+    let was = coat.was / coat.seen;
+    let wrong = was - now;
+    let far = abs(wrong);
+    // How far the mean of so few hairs is off by chance alone. A coat that moves gives
+    // way at once.
+    let now_varies = max(coat.now_squares / coat.seen - now * now, vec3<f32>(0.0)) / coat.seen;
+    let at_once = max(far - 0.7 * sqrt(now_varies), vec3<f32>(0.0));
+    // One that rests has time to be sure: moved by chance on every frame, its hairs
+    // never came to rest. But what is far beyond chance it takes whole, or a dye would
+    // take the 32 frames of its past to show. Near the edge the wall shines through once
+    // in many frames. The others see an even coat, so the past has a say in how
+    // uneven it is.
+    let was_varies = max(coat.was_squares / coat.seen - was * was, vec3<f32>(0.0)) / coat.seen;
+    let when_sure = far * smoothstep(vec3<f32>(2.5), vec3<f32>(5.0), far / (sqrt(now_varies + was_varies) + 1.0e-5));
+    let beyond = mix(at_once, when_sure, rests);
+    // A pixel moved by sixteen hairs is as good as a few of its own frames, not as 32:
+    // believed for that long, their chance stood in the coat as dark dots.
+    let taken = rests * max_of(when_sure / (far + 1.0e-5));
+    let moved = clamp(color - sign(wrong) * max(beyond - 0.004, vec3<f32>(0.0)), coat.low, coat.high);
+    return vec4<f32>(moved, (1.0 - smoothstep(0.08, 0.24, max_of(beyond))) * (1.0 - 0.75 * taken));
+}
+
 /// This frame's samples added to the picture so far.
 ///
 /// The past is clipped to what this frame says can be there: no further from
@@ -683,9 +812,19 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let holds = textureGather(3, t_notes, t_sampler, uv);
     var may = vec2<f32>(max(-min(min(holds.x, holds.y), min(holds.z, holds.w)), 0.0), max(max(max(holds.x, holds.y), max(holds.z, holds.w)), 0.0));
     let swings = textureSampleLevel(t_unrest, t_sampler, uv, 0.0).a;
+    let coat = cell.z < 0.0;
     may += 2.0 * swings + t.keep.z;
+    if (coat) {
+        may += 0.12;
+    }
+    // How much a coat rests: a pet that breathes does, one that turns does not. Of
+    // eight frames of hairs drawn by chance a grain is left, at the edge above all, so
+    // at rest it takes four times as many, and a read between two pixels costs it
+    // next to none of them.
+    let rests = select(0.0, 1.0 - smoothstep(0.4, 2.0, length(motion)), coat);
+    let crisp = mix(past.crisp, 1.0, 0.85 * rests);
     // What swings takes twice as many samples to come to rest.
-    var count = min(past.color.a * (1.0 - cell.z), t.keep.y * (1.0 + min(4.0 * swings, 1.0)));
+    var count = min(past.color.a * crisp * (1.0 - max(cell.z, 0.0)), t.keep.y * (1.0 + min(4.0 * swings, 1.0)) * (1.0 + 3.0 * rests));
     var unchanged: f32 = 1.0;
     if (t.flags.z > 0.5) {
         // A little of it is the frame's own jitter.
@@ -715,10 +854,17 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let darker = min(may.x, level);
     let more = select(darker * (2.0 * level - darker), may.y * (2.0 * level + may.y), color.x > mean.x);
     let unlike_mean = sqrt(max(squares_of(nine, column, row) - mean * mean, vec3<f32>(0.0)));
+    if (coat && count > 0.0) {
+        // What moves fast is kept for less long: its past is a little blurred.
+        count *= 1.0 - 0.3 * smoothstep(1.0, 6.0, length(motion));
+        let right = coat_past(color, base, before - part * finer, finer, rests);
+        color = right.xyz;
+        count *= right.w;
+    }
     let off = to_ycocg(past.around) - mean;
-    let off_by = max(max_of(abs(off) / (unlike_mean + 0.7 * more + 1.0e-4)), 1.0);
+    let off_by = max(max_of(abs(off) / (select(1.0, 2.5, coat) * unlike_mean + 0.7 * more + 1.0e-4)), 1.0);
     color = color - off * (1.0 - 1.0 / off_by);
-    let out_by = max(max_of(abs(color - mean) / (2.0 * unlike_mean + more + 1.0e-4)), 1.0);
+    let out_by = max(max_of(abs(color - mean) / (select(2.0, 4.0, coat) * unlike_mean + more + 1.0e-4)), 1.0);
     count = count / (off_by * out_by);
 
     // The kernel is as wide as a drawn pixel where nothing is left of the past,

@@ -447,6 +447,8 @@ zig-out/bin/zigame asset <dir> borrow assets/x.glb [assets/y.glb] [--clips '{"Wa
                                                # what comes out wrong, null in them takes a correction back, --remove gives clips
                                                # back. Writes <x>.clips.json and prints how each clip came over; with x alone it only
                                                # reads — the borrow_clips op / `/borrow_clips` (docs/RENDERING.md → "Clips from another model")
+zig-out/bin/zigame check-creature <dir> (<model> | --entity <id>) [--out .zigame/<folder>] [--questions] [--json]
+                                               # check a skin and its coat, write marks.png and report.json, exit 1 on a fault (ASSETS.md)
 zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--clip NAME] [--frames N] [--size WxH] [--body] [--out .zigame/<folder>] [--json]
                                                # the ENGINE's own views of one model file (render_asset): PNGs and a
                                                # labelled sheet under .zigame/captures/views/<name>/, framed to its

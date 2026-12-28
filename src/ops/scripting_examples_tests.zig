@@ -84,7 +84,7 @@ const caller =
 const main_scene =
     \\{"zigame_scene": 1, "entities": [
     \\  {"id": 0, "name": "Example", "parent": null, "components": {
-    \\    "Transform": {}, "MeshRenderer": {"mesh": "assets/puppet.glb"}, "Light": {}, "Sprite": {"texture": "assets/walk.png", "frames": [4, 1]}, "Label": {"text": "-"},
+    \\    "Transform": {}, "MeshRenderer": {"mesh": "assets/puppet.glb"}, "Fur": {}, "Light": {}, "Sprite": {"texture": "assets/walk.png", "frames": [4, 1]}, "Label": {"text": "-"},
     \\    "Animator": {"clip": "Stand"}, "BlendTree": {"x": 0, "motions": [{"clip": "Stand", "x": 0}, {"clip": "Walk", "x": 1}]},
     \\    "AnimationLayers": {"layers": [{"name": "Arms", "clip": "", "bones": "Spine", "loop": false}]},
     \\    "AnimationStates": {"machine": "assets/animations/hero.states.json"},

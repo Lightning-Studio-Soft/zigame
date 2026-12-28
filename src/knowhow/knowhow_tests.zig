@@ -15,6 +15,8 @@ const testing = std.testing;
 const Mined = struct { ask: []const u8, hits: []const []const u8 };
 
 pub const mined = [_]Mined{
+    .{ .ask = "hair grooming tool", .hits = &.{ "Fur on an animal", "zigame.fur.dye", "Fur" } },
+    .{ .ask = "zigame.fur.cut", .hits = &.{"zigame.fur.cut"} },
     .{ .ask = "make a door open when the player is near", .hits = &.{"Door"} },
     .{ .ask = "play a sound from a script", .hits = &.{"zigame.audio.play"} },
     .{ .ask = "show a screen from a script", .hits = &.{"zigame.ui.show"} },
@@ -285,6 +287,7 @@ test "how_to: who asks for a colour finds Material first" {
         errdefer std.debug.print("asked \"{s}\"\n", .{ask});
         try testing.expectEqualStrings("Material", (try found.top(ask))[0].entry.name());
     }
+    try testing.expectEqualStrings("Fur", (try found.top("tint the tips of the fur"))[0].entry.name());
 }
 
 test "how_to: a sunset, light shafts and fog in a valley name the air and the full sky" {
@@ -337,7 +340,6 @@ test "how_to: answers stay under the ceiling" {
 const absent = [_]struct { ask: []const u8, word: []const u8 }{
     .{ .ask = "webcam face tracking", .word = "webcam" },
     .{ .ask = "gps position of the player", .word = "gps" },
-    .{ .ask = "hair grooming tool", .word = "grooming" },
     .{ .ask = "connect two phones over bluetooth", .word = "bluetooth" },
 };
 

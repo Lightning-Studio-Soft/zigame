@@ -74,6 +74,7 @@ pub const scripts_dir = "scripts";
 /// Accumulates diagnostics; every string is owned by `allocator`.
 const Collector = struct {
     allocator: std.mem.Allocator,
+    creatures: ?*@import("creature_check.zig").Pending = null,
     list: std.ArrayList(Diagnostic) = .empty,
     /// The project's collision layers, read once from `project.json`, so a
     /// `Collider.layer` naming one that was never declared is caught here
@@ -257,11 +258,17 @@ pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, regis
     var loaded_by_scripts = script_scenes.ScriptScenes.init(allocator, project);
     defer loaded_by_scripts.deinit();
     collector.script_scenes = &loaded_by_scripts;
+    var creature_arena = std.heap.ArenaAllocator.init(allocator);
+    defer creature_arena.deinit();
+    var creatures = try @import("creature_check.zig").Pending.scan(creature_arena.allocator(), project);
+    collector.creatures = &creatures;
     try checkScenes(allocator, &collector, project, registry);
     collector.script_scenes = null;
     collector.stories = null;
     try stories.checkUnused(&collector);
     try checkPrefabs(allocator, &collector, project, registry);
+    try creatures.finish(project, &collector);
+    collector.creatures = null;
     try effects_check.checkFiles(allocator, &collector, project, null);
     try net.finish(&collector);
     collector.net = null;
@@ -1778,6 +1785,7 @@ fn checkReferences(allocator: std.mem.Allocator, collector: *Collector, project:
             if (mesh.len == 0) {
                 try collector.add(.warn, rel, null, "{s}: MeshRenderer has no mesh", .{label});
             } else if (!components.mesh_renderer_mod.isPrimitiveMesh(mesh)) {
+                if (collector.creatures) |pending| if (world.getComponent(entity, components.Fur)) |fur| try pending.worn(project, collector, mesh, fur);
                 try checkMeshAsset(allocator, collector, project, rel, label, mesh, renderer.getVariant());
             }
             const material = renderer.getMaterial();

@@ -226,6 +226,9 @@ pub const folders = [_]Folder{
         seed("packed_file", "repro-deb-one-long-line.deb"),
         seed("packed_file", "repro-zip-name-of-65535-bytes.zip"),
     } },
+    .{ .target = "creature", .seeds = &.{
+        seed("creature", "skin.json"),
+    } },
     .{ .target = "credits", .seeds = &.{
         seed("credits", "empty.json"),
         seed("credits", "kit-and-fox.json"),
@@ -333,15 +336,18 @@ pub const folders = [_]Folder{
         seed("crowd_state", "repro-unit-3e38-metres-out.bin"),
         seed("crowd_state", "two-crowds.bin"),
     } },
-    .{ .target = "nav_level", .seeds = &.{
-        seed("nav_level", "crates-on-the-move.bin"),
-        seed("nav_level", "numbers-nobody-means.bin"),
-        seed("nav_level", "repro-many-floors-in-every-tile.bin"),
-        // The same level: a length that four divides is played on three threads too.
-        seed("nav_level", "repro-many-floors-on-three-threads.bin"),
-        seed("nav_level", "triangles-and-a-plank.bin"),
-        seed("nav_level", "two-rooms-a-door-and-a-ladder.bin"),
-    } },
+    .{
+        .target = "nav_level",
+        .seeds = &.{
+            seed("nav_level", "crates-on-the-move.bin"),
+            seed("nav_level", "numbers-nobody-means.bin"),
+            seed("nav_level", "repro-many-floors-in-every-tile.bin"),
+            // The same level: a length that four divides is played on three threads too.
+            seed("nav_level", "repro-many-floors-on-three-threads.bin"),
+            seed("nav_level", "triangles-and-a-plank.bin"),
+            seed("nav_level", "two-rooms-a-door-and-a-ladder.bin"),
+        },
+    },
     .{ .target = "engine_release", .seeds = &.{
         seed("engine_release", "kept-state.json"),
         seed("engine_release", "foreign-page.json"),

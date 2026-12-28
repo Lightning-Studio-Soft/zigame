@@ -257,6 +257,7 @@ pub const Mailbox = struct {
         animation_states: struct { allocator: Allocator, request: api.AnimationStatesRequest, result: api.Error!api.AnimationStatesReport = undefined },
         animation_graph: struct { allocator: Allocator, request: api.AnimationGraphRequest, result: api.Error!api.AnimationGraphResult = undefined },
         limb_stats: struct { allocator: Allocator, result: api.Error!api.LimbStats = undefined },
+        check_creature: struct { allocator: Allocator, request: api.CreatureRequest, result: api.Error!api.CreatureResult = undefined },
         nav_report: struct { allocator: Allocator, request: api.NavReportRequest, result: api.Error!api.NavReport = undefined },
         nav_route: struct { allocator: Allocator, request: api.NavRouteRequest, result: api.Error!api.NavRoute = undefined },
         ragdoll_stats: struct { allocator: Allocator, result: api.Error!api.RagdollStats = undefined },
@@ -689,6 +690,7 @@ pub const Mailbox = struct {
             .animation_states => |*call| call.result = self.direct.animationStates(call.allocator, call.request),
             .animation_graph => |*call| call.result = self.direct.animationGraph(call.allocator, call.request),
             .limb_stats => |*call| call.result = self.direct.limbStats(call.allocator),
+            .check_creature => |*call| call.result = self.direct.checkCreature(call.allocator, call.request),
             .nav_report => |*call| call.result = self.direct.navReport(call.allocator, call.request),
             .nav_route => |*call| call.result = self.direct.navRoute(call.allocator, call.request),
             .ragdoll_stats => |*call| call.result = self.direct.ragdollStats(call.allocator),
@@ -934,6 +936,7 @@ pub const Mailbox = struct {
         .animationStates = proxyAnimationStates,
         .animationGraph = proxyAnimationGraph,
         .limbStats = proxyLimbStats,
+        .checkCreature = proxyCheckCreature,
         .navReport = proxyNavReport,
         .navRoute = proxyNavRoute,
         .ragdollStats = proxyRagdollStats,
@@ -2154,6 +2157,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .limb_stats = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.limb_stats.result;
+    }
+
+    fn proxyCheckCreature(ctx: *anyopaque, allocator: Allocator, asked: api.CreatureRequest) api.Error!api.CreatureResult {
+        var request = Request{ .call = .{ .check_creature = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.check_creature.result;
     }
 
     fn proxyNavReport(ctx: *anyopaque, allocator: Allocator, asked: api.NavReportRequest) api.Error!api.NavReport {
