@@ -9,6 +9,7 @@ const engine_store = @import("../package/engine_store.zig");
 const engine_keep = @import("../package/engine_store_keep.zig");
 const engine_start = @import("../package/engine_store_start.zig");
 const engine_versions_ops = @import("../ops/engine_versions_ops.zig");
+const shell_word = @import("../util/shell_word.zig");
 const version = @import("../version.zig");
 
 const Invocation = args_mod.Invocation;
@@ -82,7 +83,7 @@ pub fn runWith(arena: std.mem.Allocator, store: *const Store, fetcher: update.Fe
                 return exit_ok;
             }
             switch (done.outcome) {
-                .not_here, .damaged, .unknown_version => try out.print("  zigame engine fetch {s}\n", .{done.version}),
+                .not_here, .damaged, .unknown_version => try out.print("  zigame engine fetch {f}\n", .{shell_word.ofProject(done.version, "<version>")}),
                 else => {},
             }
             return exit_failure;

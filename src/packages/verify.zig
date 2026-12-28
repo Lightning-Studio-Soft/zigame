@@ -12,6 +12,7 @@ const content_hash = @import("content_hash.zig");
 const package_json = @import("package_json.zig");
 const entries = @import("entries.zig");
 const install = @import("install.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -135,7 +136,7 @@ fn inspectOne(scratch: Allocator, io: std.Io, root: []const u8, name: []const u8
     const folder = try std.fs.path.join(scratch, &.{ root, install.folder, name });
     Dir.cwd().access(io, folder, .{}) catch {
         package.state = .missing;
-        package.problem = try std.fmt.allocPrint(scratch, "packages/{s}/ is not there: `zigame packages update {s}` fetches it again", .{ name, name });
+        package.problem = try std.fmt.allocPrint(scratch, "packages/{s}/ is not there: `zigame packages update {f}` fetches it again", .{ name, shell_word.ofProject(name, "<package>") });
         return package;
     };
     // What it offers, whatever state it is in (the drawer lists them).
@@ -184,7 +185,7 @@ fn inspectOne(scratch: Allocator, io: std.Io, root: []const u8, name: []const u8
     };
     if (package.state == .ok and !std.mem.eql(u8, recorded.hash, &hash)) {
         package.state = .modified;
-        package.problem = try std.fmt.allocPrint(scratch, "packages/{s}/ does not match the hash project.json records ({s}, the files are {s}): its files were changed. A package's files are not edited — tune it through its Script fields, copy a script into scripts/ to make it yours, or put it back with `zigame packages update {s}`", .{ name, recorded.hash, &hash, name });
+        package.problem = try std.fmt.allocPrint(scratch, "packages/{s}/ does not match the hash project.json records ({s}, the files are {s}): its files were changed. A package's files are not edited — tune it through its Script fields, copy a script into scripts/ to make it yours, or put it back with `zigame packages update {f}`", .{ name, recorded.hash, &hash, shell_word.ofProject(name, "<package>") });
     }
     return package;
 }

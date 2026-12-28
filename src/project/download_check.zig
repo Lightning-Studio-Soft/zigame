@@ -15,6 +15,7 @@ const std = @import("std");
 const asset_import = @import("../assets/import.zig");
 const usage = @import("../assets/usage.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const shell_word = @import("../util/shell_word.zig");
 const words = @import("../harness/memory_report_words.zig");
 const carried_files = @import("carried_files.zig");
 const mentions = @import("mentions.zig");
@@ -132,10 +133,10 @@ fn takeOut(arena: Allocator, files: []const File) Text {
         if (files.len == 1) return print(arena, "Nothing in the project names {s}: take it out.", .{path});
         return print(arena, "Nothing in the project names {d} of its assets, {f} together, the largest {s}: take them out.", .{ files.len, words.size(bytesOf(files)), try largestOf(arena, files) });
     }
-    const mark: []const u8 = if (std.mem.indexOfScalar(u8, path, ' ') != null) "\"" else "";
-    if (files.len == 1) return print(arena, "Nothing in the project names {s}: `zigame asset <dir> rm {s}{s}{s}` takes it out.", .{ path, mark, path, mark });
-    return print(arena, "Nothing in the project names {d} of its assets, {f} together, the largest {s}: `zigame asset <dir> rm {s}{s}{s}` takes out the first.", .{
-        files.len, words.size(bytesOf(files)), try largestOf(arena, files), mark, path, mark,
+    const word = shell_word.ofProject(path, "<file>");
+    if (files.len == 1) return print(arena, "Nothing in the project names {s}: `zigame asset <dir> rm {f}` takes it out.", .{ path, word });
+    return print(arena, "Nothing in the project names {d} of its assets, {f} together, the largest {s}: `zigame asset <dir> rm {f}` takes out the first.", .{
+        files.len, words.size(bytesOf(files)), try largestOf(arena, files), word,
     });
 }
 

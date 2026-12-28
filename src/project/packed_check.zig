@@ -6,6 +6,7 @@ const at_import = @import("../assets/compressed/at_import.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const folder_walk = @import("../util/folder_walk.zig");
+const shell_word = @import("../util/shell_word.zig");
 const Project = @import("project.zig").Project;
 
 const Allocator = std.mem.Allocator;
@@ -48,8 +49,7 @@ pub fn checkProject(allocator: Allocator, project: *const Project, collector: an
         if (!held.any()) continue;
         const named = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ asset_path.assets_dir, path });
         defer allocator.free(named);
-        const quote = if (std.mem.indexOfScalar(u8, named, ' ') != null) "\"" else "";
-        try collector.add(.warn, named, null, "it holds {f}, which a game doesn't read; `zigame asset <dir> add {s}{s}{s}` converts it where it is", .{ held, quote, named, quote });
+        try collector.add(.warn, named, null, "it holds {f}, which a game doesn't read; `zigame asset <dir> add {f}` converts it where it is", .{ held, shell_word.ofProject(named, "<file>") });
     }
 }
 

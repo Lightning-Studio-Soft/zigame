@@ -16,6 +16,7 @@ const layer_check = @import("layer_check.zig");
 const body_plan = @import("../physics/body_plan.zig");
 const body_words = @import("../physics/body_words.zig");
 const skeleton_body = @import("../physics/skeleton_body.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 const Project = project_mod.Project;
@@ -56,7 +57,7 @@ fn checkFile(allocator: Allocator, project: *const Project, collector: anytype, 
     const model = (try loaded.get(allocator, project, model_path)) orelse
         return collector.add(.warn, path, null, "{s} does not read, so its body was not looked at", .{model_path});
     if (model.skins.len == 0) return collector.add(.err, path, null, "{s} has no skeleton, so there are no bones for these parts to move", .{model_path});
-    if (body.list().len == 0) return collector.add(.err, path, null, "the body has no parts: write it again with zigame body <dir> make {s}", .{model_path});
+    if (body.list().len == 0) return collector.add(.err, path, null, "the body has no parts: write it again with zigame body <dir> make {f}", .{shell_word.ofProject(model_path, "<model>")});
 
     const settings = import_settings.read(allocator, project, model_path).modelImport();
     const rest = try body_plan.restOf(allocator, model, settings.rootMatrix());

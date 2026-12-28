@@ -63,6 +63,10 @@ Each one cost a bug; the doc in brackets has the story and the detail.
   `gltf.externalPath`, once), never a bare `std.fs.path.join(root, field)`
   [docs/ASSETS.md → "External files: the model's own folder, and nothing else"]. A new reader
   of project files gets a fuzz target [docs/TESTING.md → "Fuzzing"].
+- ⚠ **A suggested command has a project's text as one word.** An agent runs what a message, a check or a
+  card tells it to. A name, a path or a version out of a project's files is printed with `{f}` and
+  `shell_word.ofProject(text, "<name>")`, and what the person gave zigame with `shell_word.of`
+  (`util/shell_word_tests.zig` scans for a bare one).
 - ⚠ **A scene file is read and written through the prefab passes** (`scene/prefab.zig`
   expands every instance on read and collapses it on write; `scene_ops.readScene` /
   `saveLoaded`), never `serialization` directly, or an instance neither expands nor collapses

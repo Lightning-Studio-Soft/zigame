@@ -205,6 +205,9 @@ test "a divergence card is built from the replay op's own numbers" {
     try expect(std.mem.indexOf(u8, detail_text, "the recording says 9a3c1f0e77b21d04") != null);
     try expect(std.mem.indexOf(u8, detail_text, "different project bytes") != null);
     try expect(std.mem.indexOf(u8, detail_text, "--replay replays/x.replay") != null);
+    detail = .fixed(&detail_buffer);
+    try cards.writeReplayDetail(&detail, "replays/one & two.replay", diverged);
+    try expect(std.mem.endsWith(u8, detail.buffered(), "--replay \"replays/one & two.replay\" --digest"));
 
     var prompt_buffer: [1024]u8 = undefined;
     var prompt = std.Io.Writer.fixed(&prompt_buffer);

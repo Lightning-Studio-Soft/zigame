@@ -14,6 +14,7 @@ const color_vision = @import("../runtime/color_vision.zig");
 const control_rows = @import("../runtime/control_rows.zig");
 const json_depth = @import("../util/json_depth.zig");
 const letters = @import("../util/letters.zig");
+const shell_word = @import("../util/shell_word.zig");
 const manifest_mod = @import("manifest.zig");
 const scene_files = @import("scene_files.zig");
 
@@ -308,12 +309,12 @@ const Reader = struct {
         var without: std.ArrayList([]const u8) = .empty;
         for (self.voices.items) |clip| if (book.find(clip) == null) try without.append(self.arena, clip);
         if (without.items.len == 0) return;
-        try found.add(subtitles.file_name, "{d} recording{s} on the voice bus {s} no words for somebody who does not hear: {s} (the subtitles tool, or `zigame subtitles . set {s} \"…\" speaker=…`)", .{
+        try found.add(subtitles.file_name, "{d} recording{s} on the voice bus {s} no words for somebody who does not hear: {s} (the subtitles tool, or `zigame subtitles . set {f} \"…\" speaker=…`)", .{
             without.items.len,
             if (without.items.len == 1) "" else "s",
             if (without.items.len == 1) "has" else "have",
             try listed(self.arena, without.items),
-            letters.whole(without.items[0], 160),
+            shell_word.ofProject(letters.whole(without.items[0], 160), "<recording>"),
         });
     }
 };

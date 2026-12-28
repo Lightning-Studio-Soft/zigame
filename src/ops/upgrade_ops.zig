@@ -340,7 +340,7 @@ fn start(session: *Session, host: *Host, arena: Allocator, folder: []const u8, w
         new_program = host.own_program orelse ownProgram(arena, session.io) orelse return refused("this zigame could not find its own program");
     } else switch (try store.locate(arena, session.project.root, to)) {
         .ready => |engine| new_program = engine.path,
-        else => return refused(try std.fmt.allocPrint(arena, "zigame {s} is not on this computer: `zigame engine fetch {s}` gets it", .{ to, to })),
+        else => return refused(try std.fmt.allocPrint(arena, "zigame {s} is not on this computer: `zigame engine fetch {f}` gets it", .{ to, shell_word.of(to) })),
     }
     var known: std.ArrayList([]const u8) = .empty;
     for (try store.releases(arena)) |release| try known.append(arena, release.version);

@@ -23,6 +23,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const bench = @import("../harness/bench.zig");
 const perf = @import("../harness/perf.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -416,7 +417,7 @@ pub fn writeReplayDetail(writer: *std.Io.Writer, path: []const u8, result: api.R
     if (result.skipped_inputs > 0) {
         try writer.print("note: {d} recorded input row(s) name something this build does not have\n", .{result.skipped_inputs});
     }
-    try writer.print("reproduce with: zigame run . --replay {s} --digest", .{path});
+    try writer.print("reproduce with: zigame run . --replay {f} --digest", .{shell_word.ofProject(path, "<replay>")});
 }
 
 /// What "Fix it" sends for a divergence: the frame, the file and the two
