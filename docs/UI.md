@@ -1492,8 +1492,8 @@ One of the player's options in a row: the `label` on the left and the value on t
 | --- | --- | --- |
 | `volume.<bus>` — `volume.master`, `volume.music`, `volume.sfx`, `volume.ui`, `volume.voice` or a bus `project.json` adds | a bar and `80%`: the player's share of the mix the project makes (100% is the project's own) | left and right on the focused row move it by `step`; a click on the bar sets it where the pointer is |
 | `fullscreen` | `On` / `Off` | accept, left, right or a click flips it |
-| `frame_rate` | `60` / `Off`: the frame rate the scene is drawn small enough to hold (docs/RENDERING.md → "Holding a frame rate"); the project's own until the player chooses | left and right go to the next lower or higher of Off, 30, 60, 90, 120 and 144; accept or a click goes on to the next, from the last to Off |
-| `render_scale` | A bar and a percentage between `rendering.resolution`'s `min_scale` and `max_scale` (0.5 to 1 by default). With `quality: "auto"` and a rate to hold, the last stop reads `Auto`. The other stops fix both size and detail (docs/RENDERING.md → "Choosing picture quality"). | like a volume |
+| `frame_rate` | The player's target rate or `Off`, initially the project's choice. A fixed size suspends Auto and the row still shows the rate it will resume at (docs/RENDERING.md → "Holding a frame rate"). | left and right go to the next lower or higher of Off, 30, 60, 90, 120 and 144; accept or a click goes on to the next, from the last to Off |
+| `render_scale` | A bar and a percentage between `rendering.resolution`'s `min_scale` and `max_scale` (0.5 to 1 by default). With `quality: "auto"` and a rate to hold, the last stop reads `Auto`. The other stops fix both size and detail (docs/RENDERING.md → "Choosing picture quality"). | Like a volume. Right from the largest fixed size selects Auto, and left from Auto returns to that size, whatever the step. |
 
 ⚠ Left and right on a focused setting change it INSTEAD of walking the focus:
 `gameflow_ops.settingInput` takes `ui_left` / `ui_right` before the focus walk sees them. The

@@ -556,6 +556,28 @@ test "streamed textures: bringing them in is timed for itself, and costs nothing
     yard.renderer.work = .{};
 }
 
+test "picture quality: Auto measures a full scene even when the texture budget keeps the stream busy" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+    yard.streamIn(1);
+    allocator.free(try yard.shot());
+    yard.renderer.setAssetLoading(.background);
+    yard.settings.resolution = .{ .quality = .auto, .frame_rate = 60 };
+    yard.renderer.frame_rate.on = true;
+    for (0..40) |_| {
+        try std.testing.expect(yard.renderer.assets.isBringing());
+        try std.testing.expectEqual(0, yard.renderer.assets.pendingCount());
+        try yard.frame(&target);
+        yard.renderer.frame_clock.finish();
+        if (yard.renderer.frame_clock.cannot) return error.SkipZigTest;
+        if (yard.renderer.frame_rate.quality.fixed) break;
+    }
+    try std.testing.expect(yard.renderer.frame_rate.quality.fixed);
+}
+
 test "streamed textures: a frame says whether the budget has room for what the draws ask for" {
     var yard = try Yard.init();
     defer yard.deinit();

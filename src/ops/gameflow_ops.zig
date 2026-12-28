@@ -739,10 +739,11 @@ fn renderScaleLimits(session: *Session) [2]f32 {
 // full manual range, including a fixed 100%, on the rest of the slider.
 const manual_end: f32 = 0.9;
 
-fn adaptivePicture(session: *Session) bool {
+/// Whether the scale slider has an Auto stop beyond its fixed range.
+pub fn adaptivePicture(session: *Session) bool {
     const settings = session.project.manifest().rendering orelse return false;
     const resolution = settings.resolution orelse return false;
-    return resolution.quality == .auto and (progressOf(session).frame_rate orelse resolution.frame_rate) > 0;
+    return resolution.quality == .auto and frameRate(session) > 0;
 }
 
 fn automaticPicture(session: *Session) bool {
@@ -763,6 +764,20 @@ pub fn setRenderScale(session: *Session, scale: f32) void {
     writeProgress(session);
 }
 
+/// A key or pad moves between neighbouring stops. Nothing between the
+/// largest fixed size and Auto has a position the binding can read back.
+pub fn pictureStep(session: *Session, now: f32, step: f32, direction: i8) f32 {
+    if (now > manual_end) return if (direction < 0) manual_end else 1;
+    if (now == manual_end and direction > 0) return 1;
+    // Even in a very narrow range, a step must change the stored scale
+    // after rounding to the nearest stop and back to a float.
+    const limits = renderScaleLimits(session);
+    if (limits[0] == limits[1]) return manual_end;
+    const smallest = 2 * std.math.floatEps(f32) * limits[1] / (limits[1] - limits[0]);
+    const by = if (step > 0) @max(step, smallest) else 0.1;
+    return ui.setting_rows.changed(.{ .step = direction }, now, by, 0, manual_end);
+}
+
 /// The same by how far it is from the least to the most, 0 … 1, as `bindingNumber` reads it:
 /// what a slider bound to it gives. Seen at once, and written when the player has let go
 /// (`writeMoved`).
@@ -774,7 +789,7 @@ pub fn moveRenderScale(session: *Session, along: f32) bool {
     const fraction = std.math.clamp(along / end, 0, 1);
     progressOf(session).render_scale = if (adaptive and along >= 0.999)
         null
-    else if (adaptive and fraction >= 0.999)
+    else if (adaptive and fraction >= 1)
         limits[1]
     else
         limits[0] + fraction * (limits[1] - limits[0]);
@@ -782,10 +797,11 @@ pub fn moveRenderScale(session: *Session, along: f32) bool {
     return true;
 }
 
-/// The frame rate the scene's scale is held for: the player's own choice, else
-/// the project's. 0 is none.
+/// The target the player chose, else the project's. A fixed size suspends
+/// Auto in the renderer but leaves the player's target in the options.
 pub fn frameRate(session: *Session) f32 {
-    const settings = renderingSettings(session);
+    if (progressOf(session).frame_rate) |chosen| return chosen;
+    const settings = session.project.manifest().rendering orelse return 0;
     return if (settings.resolution) |resolution| resolution.frame_rate else 0;
 }
 
@@ -997,7 +1013,11 @@ pub fn settingInput(session: *Session, instance: *ui.Instance, nodes: []const ui
         .render_scale => {
             if (adaptivePicture(session)) {
                 const now: f32 = @floatCast(bindingNumber(session, "setting.render_scale").?);
-                _ = moveRenderScale(session, ui.setting_rows.changed(adjust.change, now, widget.step, 0, 1));
+                const next = switch (adjust.change) {
+                    .step => |direction| pictureStep(session, now, widget.step, direction),
+                    else => ui.setting_rows.changed(adjust.change, now, widget.step, 0, 1),
+                };
+                _ = moveRenderScale(session, next);
                 writeMoved(session);
                 return;
             }

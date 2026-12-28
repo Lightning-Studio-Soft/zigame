@@ -75,8 +75,9 @@ pub const FrameRate = struct {
             renderer.frame_clock.beginTimes(renderer.allocator, renderer.device, renderer.queue);
             self.timing = true;
         }
-        // Streaming can leave a cheap empty stage on screen for many frames.
-        const loading = resolution.quality == .auto and renderer.assets.isBringing();
+        // Missing files can leave an empty stage. Once present, textures
+        // can keep streaming detail for the entire life of a scene.
+        const loading = resolution.quality == .auto and renderer.assets.pendingCount() != 0;
         renderer.frame_clock.mark(if (loading) 0 else self.hold.number);
         return held;
     }

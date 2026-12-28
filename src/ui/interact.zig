@@ -989,7 +989,15 @@ const Hands = struct {
             self.say(.submit, spotOf(node));
             return true;
         }
-        const number = self.instance.world.getComponent(node.entity, components.Slider).?.stepped(node.value, step);
+        const slider = self.instance.world.getComponent(node.entity, components.Slider).?;
+        const number = next: {
+            if (self.input.writer) |writer| {
+                if (writer.slider_step) |move| {
+                    if (move(writer.ctx, slider, node.value, step)) |value| break :next value;
+                }
+            }
+            break :next slider.stepped(node.value, step);
+        };
         if (number == node.value) return true;
         self.change(spotOf(node), .{ .number = number });
         self.say(.submit, spotOf(node));

@@ -19,7 +19,16 @@ const Value = ui.data.Value;
 
 /// Who writes for the screens of this session.
 pub fn writerOf(self: *Session) ui.values.Writer {
-    return .{ .ctx = self, .call = write };
+    return .{ .ctx = self, .call = write, .slider_step = sliderStep };
+}
+
+fn sliderStep(ctx: *anyopaque, slider: *const components.Slider, now: f64, direction: i8) ?f64 {
+    if (!std.mem.eql(u8, slider.getBind(), "setting.render_scale")) return null;
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    if (!gameflow_ops.adaptivePicture(session)) return null;
+    // As in Slider.stepped, a continuous slider moves a twentieth per press.
+    const step = if (slider.step == 0) 0.05 else @abs(slider.step);
+    return gameflow_ops.pictureStep(session, @floatCast(now), step, direction);
 }
 
 fn write(ctx: *anyopaque, screen: *const World, change: *const ui.values.Change) bool {

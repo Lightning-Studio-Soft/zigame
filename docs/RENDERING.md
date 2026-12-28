@@ -5562,20 +5562,31 @@ Set **When Auto may adjust** to a variable that is on there and off during play.
 | Minimum | Low with the sun's map capped at 1024, the cheapest shadow filter and no SSAO, FXAA or bloom. The camera's TAA runs at scene size when enabled. For a smaller HDR scene the final colour pass enlarges it. The interface stays at screen size. |
 
 The window starts at Standard. At each level `gpu/quality_hold.zig` takes the median of nine GPU
-times, ignoring loads and late answers from other levels. Above 82% of the GPU budget it tries the next
-level so a closer view has room. At Low the existing scale controller takes over unless the cost is
-more than twice the budget. Three initial frames over six times the budget take a very slow device
-straight to Minimum. There it starts at the smallest allowed size and aims for at most 30 frames a second.
+times. It skips frames with files still loading and late answers from other levels. Once the files
+are in, frames count even while finer texture detail streams in. Above 82% of the GPU budget it tries
+the next level so a closer view has room. At Low the scale controller takes over unless the cost is
+more than twice the budget. If just five of the nine frames exceed the limit, Auto takes two more
+times and uses the median of all eleven. Three initial frames over six times the budget take a very
+slow device straight to Minimum. There it starts at the smallest allowed size and aims for at most
+30 frames a second.
 
-Once a level fits, only the scale can change. A new world, window size, target or scale limits start
-fresh measurements. Closing the gate defers even a resize until it opens again. Allow time on a
-representative view before closing it. A missing variable leaves the first view at the starting settings.
+Give Auto time to measure a representative view before turning off `menu`. While it is off or
+missing, every scene you load keeps the chosen level and scale. Resizing the window keeps the same
+percentage of the new size. If the game starts with the gate closed, it uses Standard and the
+project's starting scale.
+
+When the gate opens in a new scene, including a freshly loaded title, Auto starts again at Standard
+and the project's starting scale. A different window size, target rate or scale limits also start a
+new measurement. Reopening the gate in the same unchanged view resumes the earlier trial. Once a
+level fits, only the scale can change until the next measurement.
+
 The measurements stay with the window. Captures, tests, browsers and devices without timers keep
 the project's scale and usual coat selection for Auto. The window logs its selected level and both
 sizes every five seconds. A fixed level works in `zigame bench` and captures.
 
 With Auto and a frame rate the rightmost stop of a `setting.render_scale` slider restores Auto.
-The rest fixes both size and level. A ten-step slider reaches the maximum at the stop just before Auto.
+The other stops fix both size and level. Right from the largest fixed size selects Auto. Left from
+Auto returns to the largest fixed size. The frame rate row keeps showing the target Auto will use.
 At 100% or more the level is Standard, at 80% Balanced, at 50% Low, and below 50% Minimum.
 The game saves the player's percentage. A coat with its own explicit quality keeps it at every level.
 

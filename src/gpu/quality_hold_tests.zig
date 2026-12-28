@@ -66,15 +66,66 @@ test "picture quality: entering a close view freezes both trials and size, even 
     frames(&trial, &hold, 17, 12);
     try expect(hold.scale < 1);
     trial.begin(&hold, full_hd, false);
-    const at_table = hold.scale;
+    const when_closed = hold.scale;
     frames(&trial, &hold, 100, 120);
     frames(&trial, &hold, 1, 180);
     var resized = full_hd;
     resized.width *= 2;
     trial.begin(&hold, resized, false);
-    try equal(at_table, hold.scale);
+    try equal(when_closed, hold.scale);
     try equal(.low, trial.level);
     trial.begin(&hold, resized, true);
+    try equal(.standard, trial.level);
+    try equal(1, hold.scale);
+}
+
+test "picture quality: the title's choice holds through scene loads and a resize until the next open scene" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    frames(&trial, &hold, 24, 60);
+    const level = trial.level;
+    const scale = hold.scale;
+    const mark = hold.number;
+    try equal(.low, level);
+    try expect(scale < 1);
+
+    var scene = full_hd;
+    for (2..5) |world| {
+        scene.world = world;
+        trial.begin(&hold, scene, false);
+        try equal(level, trial.level);
+        try equal(scale, hold.scale);
+        scene.width += 80;
+        trial.begin(&hold, scene, false);
+        frames(&trial, &hold, 200, 60);
+        try equal(level, trial.level);
+        try equal(scale, hold.scale);
+    }
+
+    // Load the title again at its original size. Only the world differs.
+    scene = full_hd;
+    scene.world = 5;
+    trial.begin(&hold, scene, true);
+    try equal(.standard, trial.level);
+    try equal(full_hd.scale.start, hold.scale);
+    trial.heardOf(&hold, 200, mark);
+    try equal(0, trial.count);
+    frames(&trial, &hold, 5, 9);
+    try expect(trial.fixed);
+    try equal(.standard, trial.level);
+}
+
+test "picture quality: five slow startup frames followed by a fast view keep Standard" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    frames(&trial, &hold, 30, 5);
+    frames(&trial, &hold, 5, 4);
+    try expect(!trial.fixed);
+    try equal(.standard, trial.level);
+    frames(&trial, &hold, 5, 2);
+    try expect(trial.fixed);
     try equal(.standard, trial.level);
     try equal(1, hold.scale);
 }
