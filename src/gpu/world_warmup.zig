@@ -83,6 +83,8 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     var walk = Walk{ .renderer = self, .prefabs = prefabs, .arena = self.frame_arena.allocator(), .pictures = .of(world, settings) };
     // With no memory left the frames ask.
     walk.gather(world) catch {};
+    // First, so that they are made beside all else.
+    for (walk.worlds.items) |one| self.screen_shaders.warm(self, one, false);
     // What another scene might have been drawn with next is not this one's.
     if (!seen) self.pipeline.ahead.expected = .empty;
     walk.go();
@@ -98,6 +100,7 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     walk.makeShown();
     if (self.pipeline.sparing) builder.finishNeeded() else builder.finish();
     if (blocks) if (self.air.?.air.coming) |coming| coming.finish();
+    self.screen_shaders.warm(self, world, true);
 }
 
 /// What the things of a scene are drawn into.

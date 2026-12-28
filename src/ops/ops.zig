@@ -232,6 +232,9 @@ pub const Renderer = struct {
         render: *const fn (ctx: *anyopaque, allocator: Allocator, world: *const World, camera: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8,
         /// Optional session-aware route: screenshots include shown UI worlds.
         renderSession: ?*const fn (ctx: *anyopaque, allocator: Allocator, session: *Session, camera: api.CameraChoice, width: u32, height: u32) anyerror![]u8 = null,
+        /// Whether a picture of `world` would wait just now, for a shader that is still being made: for whoever can take
+        /// it a little later. Null for backends that never wait.
+        isMaking: ?*const fn (ctx: *anyopaque, world: *const World) bool = null,
         /// Drop the cached import of a project-relative asset path so the next
         /// render reloads it (hot reload); null for backends without a cache.
         invalidateAsset: ?*const fn (ctx: *anyopaque, path: []const u8) void = null,

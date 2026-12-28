@@ -168,7 +168,7 @@ test "every component with rows takes back what get answers of it, byte for byte
         for (meta.rows) |*table| {
             errdefer std.debug.print("of {s}.{s}\n", .{ meta.name, table.name });
             const add = try std.fmt.allocPrint(allocator, "zigame.world.find('Door'):add('{s}', {{ {s} = {{ {s} }} }})", .{
-                meta.name, table.name, if (table.capacity > 1) "{}, {}" else "{}",
+                meta.name, table.name, if (table.numbers) "1.5, 2" else if (table.capacity > 1) "{}, {}" else "{}",
             });
             defer allocator.free(add);
             try fixture.expectRuns(add);
@@ -198,4 +198,29 @@ test "a game's own script writes rows too" {
     try fixture.harness.attach(fixture.door, "scripts/rows.lua");
     fixture.harness.runtime.update(1.0 / 60.0);
     try expectEqual(@as(f64, 3), fixture.get(components.Variables).get("lives").?.number);
+}
+
+test "screen shader values are sixteen numbers a script can change every frame" {
+    var fixture: Fixture = undefined;
+    try fixture.start();
+    defer fixture.deinit();
+    try fixture.harness.world.setComponent(fixture.door, components.PostProcess, .{});
+    try fixture.harness.write("scripts/look.lua",
+        \\function on_update(self, dt)
+        \\  local values = self:get("PostProcess").shader_values
+        \\  local next = (values[1] or 0) + 0.25
+        \\  for i = 1,16 do values[i] = next * i end
+        \\  self:set("PostProcess", {shader_values = values})
+        \\end
+    );
+    try fixture.harness.attach(fixture.door, "scripts/look.lua");
+    for (1..4) |frame| {
+        fixture.harness.runtime.update(1.0 / 60.0);
+        const look = fixture.get(components.PostProcess);
+        try expectEqual(16, look.shader_value_count);
+        try expectEqual(@as(f32, @floatFromInt(frame * 4)), look.shader_values[15].value);
+    }
+    try fixture.expectRuns("zigame.world.find('Door'):set('PostProcess', { shader_values = { 0.1 } })");
+    try expectEqual(1, fixture.get(components.PostProcess).shader_value_count);
+    try expectEqual(0, fixture.get(components.PostProcess).shader_values[15].value);
 }

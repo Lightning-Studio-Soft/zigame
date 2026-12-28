@@ -209,6 +209,8 @@ pub const RowsDescriptor = struct {
     /// The bytes of a default-initialised row, exactly `stride` long (filled),
     /// so a new row can be added without knowing the type.
     default_row: []const u8 = &.{},
+    /// A single float per row, written as a flat list in JSON and Lua.
+    numbers: bool = false,
     /// A table added to a component after 1.0.0: a file leaves it out while it
     /// has no rows (`FieldDescriptor.omit_default`, for a whole table).
     omit_default: bool = false,
@@ -460,6 +462,8 @@ fn resolveRows(comptime T: type, comptime spec: RowsDescriptor) RowsDescriptor {
         else => @compileError(where ++ ": a row table must be a [N]Row array"),
     };
     const Row = array_info.child;
+    if (spec.numbers and (spec.fields.len != 1 or spec.fields[0].field_type != .float))
+        @compileError(where ++ ": a number list needs one float per row");
     if (@typeInfo(Row) != .@"struct") @compileError(where ++ ": a row must be a struct");
     if (!@hasField(T, spec.count_field)) {
         @compileError(where ++ ": count_field '" ++ spec.count_field ++ "' does not exist");

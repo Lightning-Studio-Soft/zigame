@@ -356,6 +356,13 @@ pub fn styleBound(world: *const World) u32 {
     return count;
 }
 
+/// The shader belongs to the same camera as the LUT, including a film's borrowed look.
+pub fn activeScreen(world: *const World) ?*const components.PostProcess {
+    const entity = lookOf(world, activeCameraEntity(world)) orelse return null;
+    const post = world.getComponent(entity, components.PostProcess) orelse return null;
+    return if (post.enabled and post.shader_len != 0) post else null;
+}
+
 /// The active camera's `PostProcess.lut`, or "" (docs/RENDERING.md →
 /// "Stylized post"): the project fallback names no LUT.
 pub fn activeLutPath(world: *const World) []const u8 {

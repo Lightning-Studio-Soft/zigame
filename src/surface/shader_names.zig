@@ -39,12 +39,19 @@ const made_by_shaders = [_][]const u8{"GpuLight"};
 
 pub const Error = Allocator.Error || Writer.Error;
 
+/// What the docs give a camera's screen shader (docs/RENDERING.md -> "Screen
+/// shaders") besides the scene's names, which a material has too. The other
+/// names of `custom_screen.wgsl` are how the engine makes these.
+const of_a_screen = [_][]const u8{ "Screen", "screen_color", "screen_distance", "screen_normal", "shader_texture1", "shader_texture2", "shader_sampler" };
+
 /// This engine's lines.
 pub fn write(arena: Allocator, writer: *Writer) Error!void {
     try writeOf(arena, writer, &.{
         custom_module.custom_prefix ++ custom_module.custom_suffix,
         custom_module.custom_skin_prefix ++ custom_module.custom_suffix,
     });
+    var declared: wgsl.Declarations = .{ .tokens = .{ .text = @embedFile("../shaders/custom_screen.wgsl") } };
+    while (declared.next()) |each| if (isOneOf(&of_a_screen, each.name)) try writeLines(writer, each);
 }
 
 /// The lines of what every one of `modules` declares.

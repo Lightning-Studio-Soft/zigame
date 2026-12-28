@@ -125,7 +125,14 @@ pub fn step(self: *Session) void {
         state.seen = self.history_changed;
         noticeHead(self);
     }
-    if (state.waiting.items.len > 0) takeNext(self);
+    if (state.waiting.items.len > 0 and !isMaking(self)) takeNext(self);
+}
+
+/// The renderer is at a shader still: the picture is taken in a later frame, and this one waits for nothing.
+fn isMaking(self: *Session) bool {
+    const renderer = self.renderer orelse return false;
+    const ask = renderer.vtable.isMaking orelse return false;
+    return ask(renderer.ctx, &self.world);
 }
 
 /// Whether this session takes pictures at all.

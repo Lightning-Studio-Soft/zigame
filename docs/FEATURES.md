@@ -335,6 +335,13 @@ Bloom, colour grading, dark corners, film grain, smooth edges and more, for the 
 - **Where:** Settings → Rendering has them for the whole game. A camera can have its own.
 - **Say:** “Give the night scenes a soft glow and colder colours.”
 
+### An effect of your own over the whole picture
+
+Ink lines, mist, old film or anything else a short shader can draw over the finished picture. A script can change its numbers in every frame. *New in 1.1.* [Read more](RENDERING.md#screen-shaders)
+
+- **Where:** Select the camera and name a WGSL file of your project in its Post Process, under Shader. Or ask for the look you want.
+- **Say:** “Draw dark ink lines around everything, and let them fade out in the distance.”
+
 ### Explosions, fire, smoke and magic
 
 Blasts, flames, smoke, spells, portals, hits, falling leaves and snow. Each is one file with its flames, its light, its sound and its shake. Forty are ready, and a sentence makes another. *New in 1.1.* [Read more](EFFECTS.md#making-one)
@@ -815,7 +822,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; and 21 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; and 22 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

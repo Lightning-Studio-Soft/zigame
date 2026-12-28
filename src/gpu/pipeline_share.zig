@@ -301,6 +301,10 @@ var pipelines_made: std.atomic.Value(usize) = .init(0);
 /// may be made beside the frames: that knows which frame waited for it.
 pub threadlocal var ordered = false;
 
+/// What this thread makes just now is its caller's alone: `disable` doesn't wait for it, and no other thread. For a
+/// file that may hold a compiler for ever (`screen_shader.zig`).
+pub threadlocal var alone = false;
+
 pub fn pipelinesMade() usize {
     return pipelines_made.load(.monotonic);
 }
@@ -361,7 +365,7 @@ fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) 
         }
     };
     var work: Work = .{ .device = device, .descriptor = descriptor };
-    if (!isPipeline(kind) or ordered) {
+    if (!isPipeline(kind) or ordered or alone) {
         work.run();
         return work.made;
     }
@@ -412,6 +416,7 @@ pub fn popScope(device: wgpu.WGPUDevice, callback: wgpu.WGPUPopErrorScopeCallbac
 
 fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
     const device_handle = device orelse return createRaw(kind, device, descriptor);
+    if (isPipeline(kind) and alone) return createRaw(kind, device, descriptor);
     lock();
     var entry = find(device_handle) orelse {
         // Nothing is kept for it, so its threads need not wait for each other.
@@ -526,6 +531,14 @@ fn isSound(comptime kind: Kind, device: wgpu.WGPUDevice, instance: wgpu.WGPUInst
     const clean = popClean(device, instance);
     if (layout != null) wgpu.wgpuBindGroupLayoutRelease(layout);
     return clean;
+}
+
+/// Whether wgpu made the pipeline of a thread that is `alone`.
+pub fn isWhole(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance, pipeline: wgpu.WGPURenderPipeline) bool {
+    if (pipeline == null) return false;
+    lock();
+    defer unlock();
+    return isSound(.render_pipeline, device, instance, pipeline);
 }
 
 fn keep(kind: Kind, entry: *Device, key: []const u8, handle: *anyopaque) error{OutOfMemory}!*Object {

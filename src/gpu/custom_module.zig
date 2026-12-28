@@ -33,6 +33,7 @@ pub const custom_asking_suffix = @embedFile("../shaders/custom_material.wgsl") +
 pub const Engine = struct {
     before: []const u8,
     after: []const u8,
+    entry: []const u8 = shader_check.entry_point,
 
     pub fn of(skinned: bool) Engine {
         return .{ .before = if (skinned) custom_skin_prefix else custom_prefix, .after = custom_suffix };
@@ -98,7 +99,7 @@ fn clashes(arena: Allocator, engine: Engine, source: []const u8) error{OutOfMemo
     var declared: wgsl.Declarations = .{ .tokens = .{ .text = source } };
     while (declared.next()) |own| try names.put(arena, own.name, .nobody);
     // The one the engine's part calls.
-    _ = names.swapRemove(shader_check.entry_point);
+    _ = names.swapRemove(engine.entry);
 
     for ([_][]const u8{ engine.before, engine.after }) |text| {
         var engines: wgsl.Declarations = .{ .tokens = .{ .text = text } };
@@ -156,9 +157,13 @@ pub const Told = struct {
 /// and the names of that file. The compiler sees the engine's part too, and
 /// some of the names as `compose` changed them. The words are `arena`'s.
 pub fn tell(arena: Allocator, file: []const u8, skinned: bool, message: []const u8) error{OutOfMemory}!Told {
-    const engine: Engine = .of(skinned);
+    return tellWith(arena, file, .of(skinned), message);
+}
+
+/// Translate an error from either kind of project shader.
+pub fn tellWith(arena: Allocator, file: []const u8, engine: Engine, message: []const u8) error{OutOfMemory}!Told {
     const source = wgsl.withoutByteOrderMark(file);
-    var line = errorLine(message, skinned);
+    var line = lineIn(message, engine.before);
     if (line) |found| {
         // `surface` with another result than the engine's part expects.
         if (found > wgsl.lineAt(source, source.len)) line = null;
@@ -210,8 +215,12 @@ fn whatIsWrong(arena: Allocator, message: []const u8) error{OutOfMemory}![]const
 /// `<line>:<column>` counts in the composed module (naga writes `wgsl:1788:7`
 /// or `custom_material:1788:7`, a browser `:1788:7`).
 pub fn errorLine(message: []const u8, skinned: bool) ?usize {
+    return lineIn(message, Engine.of(skinned).before);
+}
+
+fn lineIn(message: []const u8, prefix: []const u8) ?usize {
     const module_line = placeIn(message) orelse return null;
-    const before = std.mem.count(u8, Engine.of(skinned).before, "\n");
+    const before = std.mem.count(u8, prefix, "\n");
     if (module_line <= before) return null;
     return module_line - before;
 }

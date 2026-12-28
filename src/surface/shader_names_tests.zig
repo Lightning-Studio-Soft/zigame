@@ -117,6 +117,30 @@ test "shader names: a field more breaks a structure that a shader makes itself, 
     try expectBreaks("shader Surface.uv its type went from vec2<f32> to vec4<f32>\n", "uv: vec2<f32>", "uv: vec4<f32>");
 }
 
+test "shader names: what a screen shader is given, and nothing of how the engine makes it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try shader_names.write(arena, &out.writer);
+    for ([_][]const u8{
+        "shader Screen\tkind=struct\n",
+        "shader Screen.world_position\ttype=vec3<f32>\n",
+        "shader Screen.values\ttype=array<f32,16>\n",
+        "shader screen_color\tkind=fn\tparameters=(vec2<f32>)\tresult=vec3<f32>\n",
+        "shader screen_distance\tkind=fn\tparameters=(vec2<f32>)\tresult=f32\n",
+        "shader screen_normal\tkind=fn\tparameters=(vec2<f32>)\tresult=vec3<f32>\n",
+        "shader shader_texture1\tkind=var\ttype=texture_2d<f32>\n",
+        "shader shader_texture2\tkind=var\ttype=texture_2d<f32>\n",
+        "shader shader_sampler\tkind=var\ttype=sampler\n",
+    }) |line| {
+        errdefer std.debug.print("missing: {s}", .{line});
+        try testing.expectEqual(1, std.mem.count(u8, out.written(), line));
+    }
+    try testing.expect(std.mem.indexOf(u8, out.written(), "screen_data") == null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "fs_screen") == null);
+}
+
 test "shader names: every name 1.0.0 had, and only that, is one a file may not take" {
     var each = std.mem.tokenizeScalar(u8, releases.first_shader_names, '\n');
     var names: usize = 0;

@@ -1305,6 +1305,11 @@ fn pushComponentTable(self: *ScriptRuntime, lua: *Lua, meta: *const ComponentMet
         lua.createTable(@intCast(count), 0);
         for (0..count) |index| {
             const row = field_access.rowPtr(ptr, table, index);
+            if (table.numbers) {
+                pushFieldValue(self, lua, &table.fields[0], row);
+                lua.setIndexRaw(-2, @intCast(index + 1));
+                continue;
+            }
             lua.createTable(0, @intCast(table.fields.len));
             for (table.fields) |*descriptor| {
                 _ = lua.pushString(descriptor.name);
