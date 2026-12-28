@@ -5081,7 +5081,13 @@ neighbour on each axis (so a silhouette does not bend the normal of what is behi
 then takes 16 samples on a Fibonacci spiral over the hemisphere, denser and shorter near
 the normal, turned per pixel by interleaved gradient noise. A sample counts where the
 surface there is in front of it by more than 2.5 cm, faded out when that surface is
-further than the radius (a wall far behind an edge hides nothing). The open fraction goes to
+further than the radius (a wall far behind an edge hides nothing). It fades out where the radius is
+under four pixels of the half-size picture, and is gone under two: at 1080p, with a field of view of
+60° and a radius of 0.5 m, from 58 to 117 m. An orthographic camera's distance changes nothing, only
+how much it shows. It also fades out where one step of the depth buffer comes near the 2.5 cm. That is
+the near plane's doing, whatever the far one: with the default 0.1 m from 70 to 145 m, with 0.5 m from
+about 200 to 300 m, so a larger radius or picture shows no further. Beyond, the samples read the steps, and hills
+kilometres away had specks and lines (27,177 of 307,200 values changed, now 0). The open fraction goes to
 the power `2.5 · ssao`. It is worked out for one of every four pixels. The samples land all
 over a circle of the picture, and the pass is limited by what it reads (the same loop in fewer
 instructions was no faster), so `fs_distances` first writes a quarter of the depth buffer as
