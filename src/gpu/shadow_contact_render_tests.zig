@@ -103,6 +103,19 @@ fn changed(before: []const u8, after: []const u8, by: i32) [2]usize {
     return .{ darker, brighter };
 }
 
+test "picture quality: contact rays read whole groups and keep scalar tap positions" {
+    const shader = @embedFile("../shaders/shadow_contact.wgsl");
+    // A partial last group would sample beyond the light's reach. Computing
+    // positions as a vector instead changed pixels in close views.
+    const prefix = "const CONTACT_STEPS: u32 = ";
+    const start = (std.mem.indexOf(u8, shader, prefix) orelse return error.MissingStepCount) + prefix.len;
+    const end = std.mem.indexOfScalarPos(u8, shader, start, 'u') orelse return error.MissingStepCount;
+    const steps = try std.fmt.parseInt(u32, shader[start..end], 10);
+    try expect(steps > 0 and steps % 4 == 0);
+    try expect(std.mem.indexOf(u8, shader, "i < CONTACT_STEPS; i = i + 4u") != null);
+    try expect(std.mem.indexOf(u8, shader, "contact_along(i + 3u)") != null);
+}
+
 test "contact shadows: something too thin for a shadow map darkens the floor beside it" {
     for ([_]components.LightKind{ .directional, .point }) |kind| {
         const table = try Table.create();

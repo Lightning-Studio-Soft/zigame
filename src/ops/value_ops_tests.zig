@@ -289,6 +289,62 @@ test "ops.value: a slider says how large the scene is drawn, and a drop-down the
     try expectEqual(@as(f32, 30), gameflow_ops.frameRate(kit.session));
 }
 
+test "picture quality: a pad crosses between fixed maximum and Auto on a bound slider" {
+    var kit = try Kit.init(&(files ++ [_]kit_mod.File{.{ .path = "ui/picture.json", .text =
+        \\{"zigame_scene":1,"entities":[
+        \\{"id":0,"name":"Picture","components":{"Screen":{"layer":"window"}}},
+        \\{"id":1,"name":"Scale","parent":0,"components":{"Slider":{"bind":"setting.render_scale","step":0.02}}}]}
+    }}));
+    defer kit.deinit();
+    try kit.session.ops().setRenderingSettings(
+        \\{"resolution":{"quality":"auto","min_scale":0.33,"frame_rate":60}}
+    );
+    try kit.show("picture");
+    try kit.step(2);
+    const progress = gameflow_ops.progressOf(kit.session);
+    try pad(&kit, "dpleft");
+    try expectEqual(@as(?f32, 1), progress.render_scale);
+    try pad(&kit, "dpright");
+    try expectEqual(null, progress.render_scale);
+}
+
+test "picture quality: with Auto on, keys keep to a slider's own ends and follow its knob when it is reversed" {
+    var kit = try Kit.init(&(files ++ [_]kit_mod.File{
+        .{ .path = "ui/upper.json", .text =
+        \\{"zigame_scene":1,"entities":[
+        \\{"id":0,"name":"Upper","components":{"Screen":{"layer":"window"}}},
+        \\{"id":1,"name":"Scale","parent":0,"components":{"Slider":{"bind":"setting.render_scale","min":0.5,"max":1,"step":0.1}}}]}
+        },
+        .{ .path = "ui/turned.json", .text =
+        \\{"zigame_scene":1,"entities":[
+        \\{"id":0,"name":"Turned","components":{"Screen":{"layer":"window"}}},
+        \\{"id":1,"name":"Scale","parent":0,"components":{"Slider":{"bind":"setting.render_scale","min":1,"max":0}}}]}
+        },
+    }));
+    defer kit.deinit();
+    try kit.session.ops().setRenderingSettings(
+        \\{"resolution":{"quality":"auto","min_scale":0.33,"frame_rate":60}}
+    );
+    const progress = gameflow_ops.progressOf(kit.session);
+    try kit.show("upper");
+    try kit.step(2);
+    for (0..9) |_| try pad(&kit, "dpleft");
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), gameflow_ops.bindingNumber(kit.session, "setting.render_scale").?, 1e-4);
+    for (0..9) |_| try pad(&kit, "dpright");
+    try expectEqual(null, progress.render_scale);
+    try kit.session.ops().hideScreen(.{ .name = "upper" });
+
+    // Its knob stands at the left for Auto, so right is less.
+    try kit.show("turned");
+    try kit.step(2);
+    try pad(&kit, "dpright");
+    try expectEqual(@as(?f32, 1), progress.render_scale);
+    try pad(&kit, "dpright");
+    try expect(progress.render_scale.? < 1);
+    for (0..3) |_| try pad(&kit, "dpleft");
+    try expectEqual(null, progress.render_scale);
+}
+
 test "ops.value: a widget bound to a name that is not there stays as it was and the log says why, once" {
     var kit = try Kit.init(&files ++ [_]kit_mod.File{.{ .path = "ui/wrong.json", .text =
         \\{"zigame_scene":1,"entities":[{"id":0,"name":"Wrong","components":{"Screen":{}}},

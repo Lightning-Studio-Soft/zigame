@@ -645,6 +645,91 @@ test "the player's render scale: a press moves it within the project's limits, t
     try expectEqual(@as(f32, 0.8), gameflow_ops.renderScale(game.session));
 }
 
+test "picture quality: the slider saves a fixed scale and detail, with Auto beyond fixed 100 percent" {
+    const game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    try session.ops().setRenderingSettings(
+        \\{"resolution":{"quality":"auto","quality_when":"menu","min_scale":0.33,"frame_rate":60}}
+    );
+    try expectEqualStrings("Auto", game.binding("setting.render_scale"));
+    try expectEqual(@as(?f64, 1), gameflow_ops.bindingNumber(session, "setting.render_scale"));
+    const Quality = @import("../project/rendering_settings.zig").Resolution.Quality;
+    for ([_]f32{ 0.9, 0.8, 0.4, 0 }, [_]Quality{ .standard, .balanced, .low, .minimum }) |along, level| {
+        try expect(gameflow_ops.moveRenderScale(session, along));
+        const chosen = gameflow_ops.renderingSettings(session).resolution.?;
+        try expectEqual(level, chosen.quality);
+        try expectEqual(@as(f32, 0), chosen.frame_rate);
+        try expectEqual(chosen.min_scale, chosen.max_scale);
+        try std.testing.expectApproxEqAbs(@as(f64, along), gameflow_ops.bindingNumber(session, "setting.render_scale").?, 0.0001);
+        if (along == 0.9) try expectEqualStrings("100%", game.binding("setting.render_scale"));
+    }
+    gameflow_ops.writeMoved(session);
+    const file = game.progressFile() orelse return error.TestUnexpectedResult;
+    defer allocator.free(file);
+    try expect(std.mem.indexOf(u8, file, "\"render_scale\": 0.33") != null);
+    try expect(gameflow_ops.moveRenderScale(session, 1));
+    gameflow_ops.writeMoved(session);
+    try expect(gameflow_ops.progressOf(session).render_scale == null);
+    try expectEqualStrings("Auto", game.binding("setting.render_scale"));
+    try expectEqual(@as(f32, 60), gameflow_ops.frameRate(session));
+    try expectEqualStrings("menu", gameflow_ops.renderingSettings(session).resolution.?.quality_when);
+}
+
+test "picture quality: a fixed scale suspends timing but keeps the chosen rate on the row and for Auto" {
+    const game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    try session.ops().setRenderingSettings(
+        \\{"resolution":{"quality":"auto","min_scale":0.33,"frame_rate":60}}
+    );
+    try expect(gameflow_ops.moveRenderScale(session, 0.5));
+    gameflow_ops.setFrameRate(session, 30);
+    try expectEqualStrings("30", game.binding("setting.frame_rate"));
+    try expectEqual(@as(?f64, 30), gameflow_ops.bindingNumber(session, "setting.frame_rate"));
+    try expectEqual(0, gameflow_ops.renderingSettings(session).resolution.?.frame_rate);
+    try expect(gameflow_ops.moveRenderScale(session, 1));
+    try expectEqual(30, gameflow_ops.renderingSettings(session).resolution.?.frame_rate);
+}
+
+test "picture quality: the render scale row reaches Auto with fine and uneven steps and leaves it in one press" {
+    const game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    try session.ops().setRenderingSettings(
+        \\{"resolution":{"quality":"auto","min_scale":0.33,"frame_rate":60}}
+    );
+    try session.showScreenNamed("options", false);
+    game.frames(1);
+    const options = screenInstance(game, "options");
+    options.focus = options.world.getComponent(3, components.Setting).?.value;
+    for ([_]f32{ 0.1, 0.05, 0.02, 0.01, 0.07, 0.17, 1 }, [_]f32{ 0.5, 0.5, 0.5, 0, 0.37, 0.9, 0.2 }) |step, start| {
+        options.world.getComponentMut(3, components.Setting).?.step = step;
+        try expect(gameflow_ops.moveRenderScale(session, start));
+        for (0..100) |_| {
+            try session.ops().injectInput(.{ .kind = .action, .name = "ui_right" });
+            game.frames(2);
+            if (gameflow_ops.progressOf(session).render_scale == null) break;
+        }
+        try expectEqualStrings("Auto", game.binding("setting.render_scale"));
+        try session.ops().injectInput(.{ .kind = .action, .name = "ui_left" });
+        game.frames(2);
+        try expectEqualStrings("100%", game.binding("setting.render_scale"));
+    }
+
+    // The smallest and largest sizes can be adjacent floats.
+    try session.ops().setRenderingSettings(
+        \\{"resolution":{"min_scale":0.99999994}}
+    );
+    options.world.getComponentMut(3, components.Setting).?.step = 0.01;
+    try expect(gameflow_ops.moveRenderScale(session, 0));
+    for (0..2) |_| {
+        try session.ops().injectInput(.{ .kind = .action, .name = "ui_right" });
+        game.frames(2);
+    }
+    try expectEqualStrings("Auto", game.binding("setting.render_scale"));
+}
+
 test "a player who turns the render scale or the frame rate off again has the picture the project draws" {
     const game = try Game.open();
     defer game.close();

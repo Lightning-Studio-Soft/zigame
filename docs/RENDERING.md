@@ -4340,6 +4340,10 @@ none, and where a pixel is half as wide as the reach nothing is drawn. Fog and t
 surface. Places are counted from the camera and not from zero (`Rays` in `environment/air.zig`), so the shadows
 are the same kilometres out.
 
+The shader issues four independent depth reads together. It computes the distances one at a time
+to preserve rounding at pixel edges, skips groups that stay on the same side and checks crossings
+in order. A hit in the first half of the ray is already fully dark, so it needs no closer search.
+
 Such a shadow is as dark as the one of a shadow map it goes over into. Without a `PostProcess` the picture is
 tone mapped as it is drawn, so there the light is worked out of the colour, lessened and tone mapped again.
 That reads the picture: its opaque part is drawn into a texture of its own first, 4 bytes a pixel, which is
@@ -5287,6 +5291,8 @@ again at 100 % with nothing else set.
 | `scale` | 1 | the drawn picture's side against the screen's, 0.33 to 2; above 1 every pixel of the screen is the average of several (four at 2) |
 | `min_scale`, `max_scale` | 0.5, 1 | what a player's own choice stays between; `scale` itself is always allowed |
 | `frame_rate` | 0 | frames a second a window holds by changing the scale between those two; 0 leaves it alone ("Holding a frame rate" below) |
+| `quality` | `project` | `project` keeps the scene's settings. With a frame rate, `auto` measures how long the GPU takes and chooses a level. Use `standard`, `balanced`, `low` or `minimum` to set one directly. |
+| `quality_when` | empty | Optional game variable name, up to 23 bytes. While the flag or number is off or missing, Auto holds both the level and the scale. |
 | `upscaler` | `temporal` | `temporal` rebuilds the picture from the frames before it, and is the better anti-aliasing at a `scale` of 1; `spatial` enlarges each frame alone, and at 1 leaves it as it is |
 | `sharpness` | 0.5 | how much of the sharpness an average over time loses is given back, 0 to 1 |
 
@@ -5526,6 +5532,64 @@ Every five seconds the game's window logs what it holds, after its pacing line (
 check, a test and `zigame bench` draw at `scale` on every machine. A device that cannot time its passes
 and a browser stay at `scale` too. `gpu/scale_hold_tests.zig` holds it against a GPU made of two
 numbers, `gpu/frame_rate_render_tests.zig` on a device.
+
+### Choosing picture quality
+
+In **Settings → Rendering → More**, choose **Picture quality → Auto** and a frame rate to hold.
+For a game that opens on its most important character, let the window measure on the title screen.
+Set **When Auto may adjust** to a variable that is on there and off during play. The same settings in
+`project.json` look like this.
+
+```json
+{
+  "rendering": {
+    "resolution": {
+      "scale": 1,
+      "min_scale": 0.33,
+      "frame_rate": 60,
+      "quality": "auto",
+      "quality_when": "menu"
+    }
+  }
+}
+```
+
+| Level | What the window draws |
+| --- | --- |
+| Standard | The scene's lights and effects. An automatic coat uses medium detail, up to 24 layers. |
+| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. |
+| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. |
+| Minimum | Low with the sun's map capped at 1024, the cheapest shadow filter and no SSAO, FXAA or bloom. The camera's TAA runs at scene size when enabled. For a smaller HDR scene the final colour pass enlarges it. The interface stays at screen size. |
+
+The window starts at Standard. At each level `gpu/quality_hold.zig` takes the median of nine GPU
+times. It skips frames with files still loading and late answers from other levels. Once the files
+are in, frames count even while finer texture detail streams in. Above 82% of the GPU budget it tries
+the next level so a closer view has room. At Low the scale controller takes over unless the cost is
+more than twice the budget. If just five of the nine frames exceed the limit, Auto takes two more
+times and uses the median of all eleven. Three initial frames over six times the budget take a very
+slow device straight to Minimum. There it starts at the smallest allowed size and aims for at most
+30 frames a second.
+
+Give Auto time to measure a representative view before turning off `menu`. While it is off or
+missing, every scene you load keeps the chosen level and scale, also when the scene's file has `menu`
+on and its script turns it off a moment later. Resizing the window keeps the same
+percentage of the new size. If the game starts with the gate closed, it uses Standard and the
+project's starting scale.
+
+When the gate opens in a new scene, including a freshly loaded title, Auto starts again at Standard
+and the project's starting scale. A different window size, target rate or scale limits also start a
+new measurement. Reopening the gate in the same unchanged view resumes the earlier trial. Once a
+level fits, only the scale can change until the next measurement.
+
+The measurements stay with the window. Captures, tests, browsers and devices without timers keep
+the project's scale and usual coat selection for Auto. The window logs its selected level and both
+sizes every five seconds. A fixed level works in `zigame bench` and captures.
+
+With Auto and a frame rate the rightmost stop of a `setting.render_scale` slider restores Auto.
+The other stops fix both size and level. Right from the largest fixed size selects Auto. Left from
+Auto returns to the largest fixed size. The frame rate row keeps showing the target Auto will use.
+At 100% or more the level is Standard, at 80% Balanced, at 50% Low, and below 50% Minimum.
+The game saves the player's percentage. A coat with its own explicit quality keeps it at every level.
 
 ## Screen-space reflections
 
@@ -5769,7 +5833,7 @@ changing the authored layer count, the maps or the simulation.
 
 | Quality | Close view of long hair | Sun and lamp shadows |
 | --- | --- | --- |
-| `auto` | Medium on a discrete GPU, low elsewhere | As selected |
+| `auto` | Follows the selected picture level above. With the default `project`, medium on a discrete GPU and low elsewhere. | As selected |
 | `low` | Up to 12 | One layer |
 | `medium` | Up to 24 | Two layers |
 | `high` (default) | Up to 32 | Two layers |

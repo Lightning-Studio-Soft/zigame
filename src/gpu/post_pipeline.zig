@@ -554,7 +554,8 @@ pub const PostPipeline = struct {
     /// `render`, with bloom and the composite reading `source` instead of the
     /// HDR intermediate — the output of the screen-space effects
     /// (`gpu/post_effects.zig`) or of the upscaler, `width` by `height` and of
-    /// the same format — and grading through
+    /// the same format, or smaller when the composite itself enlarges it at
+    /// minimum quality — and grading through
     /// `lut` when the frame has one (docs/RENDERING.md → "Stylized post"). For
     /// any other view than `hdrView()`, or with a LUT, the bind groups that
     /// read them are made for this frame and released after the submit.

@@ -419,7 +419,11 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     for (var i: u32 = 0u; i < blocker_taps; i = i + 1u) {
         let tap = uv + vogel_disk(i, blocker_taps, phi) * search_uv;
         let coords = clamp(vec2<i32>(tap * map_size), vec2<i32>(0), vec2<i32>(i32(map_size) - 1));
-        let depth = textureLoad(sun_shadow_map, (coords + corner) % i32(map_size), layer, 0);
+        // Both the corner and the tap lie in this layer. Their sum
+        // can wrap only once, even for a map whose side is not a power of two.
+        let wrapped = coords + corner;
+        let side = i32(map_size);
+        let depth = textureLoad(sun_shadow_map, select(wrapped, wrapped - side, wrapped >= vec2<i32>(side)), layer, 0);
         if (depth < compare_depth) {
             if (LIT_SOFT_SUN && known == SUN_DARK_IF_BLOCKED) {
                 return 0.0;

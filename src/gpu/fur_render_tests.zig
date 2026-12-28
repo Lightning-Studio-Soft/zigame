@@ -577,3 +577,51 @@ fn leavesTheWall(rest: usize) !void {
         try std.testing.expectEqual(0, trails);
     }
 }
+
+test "picture quality: only auto coats follow a cheaper light and a photo never inherits the window's choice" {
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    film.painter.film = false;
+    film.painter.frame_rate.on = true;
+    const sun = try film.world.createEntity();
+    try film.world.setComponent(sun, components.Transform, .{});
+    try film.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2, .cast_shadows = true, .shadow_softness = 1.5 });
+    try film.world.setComponent(sun, components.Environment, .{ .contact_shadows = 0.06 });
+    const lens = try film.world.createEntity();
+    try film.world.setComponent(lens, components.CameraComponent, .{ .active = true });
+    try film.world.setComponent(lens, components.Transform, .{});
+    try film.world.setComponent(lens, components.PostProcess, .{ .enabled = true, .taa = true, .ssao = 0.6, .fxaa = true });
+    film.world.getComponentMut(film.ball, components.Fur).?.quality = .auto;
+    var camera = renderer.EntityCamera.lookingAt(math.vec3(0, 0, 3), math.vec3_zero);
+    camera.mode = .orthographic;
+    camera.ortho_size = 0.25;
+    const Level = @import("../project/rendering_settings.zig").Resolution.Quality;
+    const levels = [_]Level{ .project, .standard, .balanced, .low, .minimum, .auto };
+    var original: ?[]u8 = null;
+    defer if (original) |pixels| allocator.free(pixels);
+    for (levels) |level| {
+        const pixels = try headless.renderToPixelsWithSettings(allocator, &film.painter, film.device.instance, &film.world, camera.camera(), side, side, 0, null, .{
+            .resolution = .{ .quality = level, .frame_rate = 60, .scale = if (level == .minimum) 0.5 else 1 },
+        });
+        defer allocator.free(pixels);
+        const coat = film.painter.fur_draws.items[0];
+        try std.testing.expectEqual(if (level.hardSun()) @as(f32, 0) else 1.5, film.painter.frame_sun.softness);
+        if (level == .project) original = try allocator.dupe(u8, pixels);
+        if (level == .auto) try reference.expectExact(film.device.repeats, original.?, pixels);
+        if (level == .standard or level == .balanced) try std.testing.expect(coat.instance_count > 12);
+        if (level.economical()) {
+            try std.testing.expect(coat.instance_count <= 12);
+            try std.testing.expectEqual(1, coat.fur_shadow_layers);
+        }
+        if (level == .minimum) {
+            try std.testing.expectEqual(1024, film.painter.pipeline.sun_shadow_size);
+            try std.testing.expectEqual(side / 2, film.painter.pipeline.width);
+        }
+    }
+    try std.testing.expect(film.painter.frame_rate.quality.request == null);
+    film.world.getComponentMut(film.ball, components.Fur).?.quality = .full;
+    const explicit = try headless.renderToPixelsWithSettings(allocator, &film.painter, film.device.instance, &film.world, camera.camera(), side, side, 0, null, .{ .resolution = .{ .quality = .low } });
+    defer allocator.free(explicit);
+    try std.testing.expectEqual(24, film.painter.fur_draws.items[0].instance_count);
+    try std.testing.expectEqual(6, film.painter.fur_draws.items[0].fur_shadow_layers);
+}

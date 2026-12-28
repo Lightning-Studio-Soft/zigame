@@ -546,6 +546,7 @@ zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/siz
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
 zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, cloud_quality and weather_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale");
+                                               # {"resolution":{"quality":"auto","quality_when":"menu","frame_rate":60}} lets the window choose a level while the menu variable is on
                                                # textures: how much graphics memory textures may take, e.g.
                                                # '{"textures": {"budget_mb": 4096}}' (docs/ASSETS.md -> "Streamed textures")
 zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what

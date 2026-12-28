@@ -22,11 +22,11 @@ const Upscaler = model.Resolution.Upscaler;
 /// Opens the rows that only a few people look for.
 pub const more_tag = "rendering.more";
 
-const Keys = settings_keys.Keys(.rendering, &.{ .scene_size, .upscaler, .held_frame_rate, .least_scene_size, .most_scene_size, .sharpness, .air_quality, .cloud_quality, .weather_quality, .texture_budget, .texture_streaming });
+const Keys = settings_keys.Keys(.rendering, &.{ .scene_size, .upscaler, .held_frame_rate, .picture_quality, .quality_when, .least_scene_size, .most_scene_size, .sharpness, .air_quality, .cloud_quality, .weather_quality, .texture_budget, .texture_streaming });
 /// The rows behind "More".
-const behind_more = [_]Setting{ .least_scene_size, .most_scene_size, .sharpness };
+const behind_more = [_]Setting{ .least_scene_size, .most_scene_size, .sharpness, .picture_quality, .quality_when };
 /// What `resolution` can say besides how a smaller scene fills the window.
-const sizing = [_]Setting{ .scene_size, .held_frame_rate, .least_scene_size, .most_scene_size, .sharpness };
+const sizing = [_]Setting{ .scene_size, .held_frame_rate } ++ behind_more;
 
 const Number = struct { field: []const u8, label: []const u8, minimum: f32, maximum: f32, channel: ?usize = null };
 const numbers = [_]Number{

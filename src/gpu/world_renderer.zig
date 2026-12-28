@@ -777,6 +777,8 @@ pub const WorldRenderer = struct {
     /// The `time` this frame renders at (the scene clock the water rolls with).
     frame_time: f32 = 0,
     fur_sample: f32 = 0,
+    /// Quality for this draw only. A probe or readback has its own settings.
+    picture_quality: rendering_settings.Resolution.Quality = .project,
     fur_view: @import("detail_choice.zig").View = .{},
     /// What whoever looks at this frame's world has asked of its picture.
     viewer: Viewer = .{},
@@ -1292,8 +1294,10 @@ pub const WorldRenderer = struct {
         const zone = trace.zone(@src(), "render");
         defer zone.end();
         // A window that holds a frame rate chooses this frame's scale itself.
-        const settings = self.frame_rate.begin(self, asked);
+        var settings = self.frame_rate.begin(self, world, target.width, target.height, asked);
         defer self.frame_rate.end(self);
+        const quality: rendering_settings.Resolution.Quality = if (settings.resolution) |resolution| resolution.quality else .project;
+        if (quality == .minimum) settings.resolution.?.upscaler = .spatial;
         // **A project without a `rendering.resolution` block is drawn as 1.0
         // drew it, to the byte**: one line of frames for the window and the
         // pictures asked for, and motion vectors for whole meshes alone
@@ -1324,6 +1328,7 @@ pub const WorldRenderer = struct {
             lit_ahead.end(&self.pipeline, self.pipeline.watched, self.assets.root);
             self.pipeline.new_scene = false;
         };
+        self.picture_quality = quality;
         // The scene and its effects are drawn at `size.width` by `height`, the
         // rest at the target's own size (docs/RENDERING.md → "Render scale").
         const size: FrameSize = if (self.capturing) .native(target.width, target.height) else .of(settings.resolution, target.width, target.height);
@@ -1383,6 +1388,13 @@ pub const WorldRenderer = struct {
         // motion vectors, the screen-space effects — keeps the true camera.
         // A picture rebuilt over time moves it too, and needs no TAA.
         var early_post = activePostParamsWithSettings(world, time, settings);
+        if (quality == .minimum) {
+            if (early_post) |*post| {
+                post.ssao = 0;
+                post.fxaa = false;
+                post.bloom = 0;
+            }
+        }
         if (alone and early_post != null) early_post.?.taa = false;
         self.pipeline.picture_hdr = early_post != null and !self.capturing;
         const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback and !self.sampling_photo, .size = size, .view = camera.viewMatrix() }) else 0;
@@ -1394,7 +1406,10 @@ pub const WorldRenderer = struct {
         // onto the whole picture, when that is another one than the scene is drawn
         // in (docs/RENDERING.md → "Small particles"), unless something is done to
         // all the scene that it would be left out of.
-        const onto_whole = follows_all and !self.capturing and
+        // At minimum the final composite's filtered read does the enlargement.
+        // All effects, including small particles, stay on the drawn picture.
+        const direct = quality == .minimum and early_post != null and size.width < size.shown_width;
+        const onto_whole = follows_all and !self.capturing and !direct and
             (early_post == null or !(early_post.?.depth_of_field > 0 or early_post.?.painterly > 0));
         const leaves_small = onto_whole and (rebuilds or size.width < size.shown_width);
         // A drop is as wide as a pixel that is shown: averaged out of a larger
@@ -1414,6 +1429,7 @@ pub const WorldRenderer = struct {
         self.builder.reset();
         _ = self.builder.setCamera(scene_camera);
         try self.collectLights(arena, world);
+        if (quality.hardSun()) self.frame_sun.softness = 0;
         // Which effects this camera sees, and the lights they throw.
         const finding_effects = self.work.begin(world_effects.WorldEffects.anyIn(world));
         try self.effect_draw.begin(self, arena, world, camera, scene_camera);
@@ -1443,7 +1459,8 @@ pub const WorldRenderer = struct {
         world_downfall.choose(self, world, environment != null, settings);
         self.pipeline.soft_sun = self.frame_sun.penumbraPerMetre() > 0;
         // One layer per cascade the sun asks for (docs/RENDERING.md → "Cascades").
-        self.pipeline.ensureSunShadowMap(world_lighting.sunMapSize(world), self.frame_sun.sanitized().cascades);
+        const map_size = world_lighting.sunMapSize(world);
+        self.pipeline.ensureSunShadowMap(if (quality == .minimum) @min(map_size, components.environment_mod.ShadowQuality.low.mapSize()) else map_size, self.frame_sun.sanitized().cascades);
         var frame = shadow.buildShadowFrameWith(
             data.gpu_lights[0..data.light_count],
             camera_view,
@@ -1470,6 +1487,7 @@ pub const WorldRenderer = struct {
             if (self.atmosphere_frame) |*sky_frame| if (full_sky == null) {
                 lit_as = litAsGradient(component, sky_frame);
             };
+            if (quality == .minimum) lit_as.shadow_quality = .low;
             const value = &lit_as;
             // The HDRI loads the way every asset does: in the background on
             // the editor's preview and `zigame run`'s window, resolved before
@@ -1755,7 +1773,7 @@ pub const WorldRenderer = struct {
         } else null);
         // What touches what, in the opaque picture alone (docs/RENDERING.md →
         // "Contact shadows"). Off, no pass.
-        const contact_reach = if (environment != null and !self.capturing) shadow_contact.reachOf(environment.?.contact_shadows) else 0;
+        const contact_reach = if (environment != null and !self.capturing and !quality.economical()) shadow_contact.reachOf(environment.?.contact_shadows) else 0;
         const contact = contact_reach > 0 and self.opaque_count > 0;
         const contact_reads = contact and !hdr;
         if (!contact_reads and !self.capturing) if (self.contact_pass) |*pass| pass.letGo();
@@ -1998,7 +2016,7 @@ pub const WorldRenderer = struct {
                 if (self.effects == null) self.effects = post_effects_mod.PostEffects.init(self.device, self.queue);
                 source = self.effects.?.run(effects);
             }
-            if (apart) {
+            if (apart and !direct) {
                 sizing.inputs.picture = source;
                 source = self.lightSized(&sizing);
             }

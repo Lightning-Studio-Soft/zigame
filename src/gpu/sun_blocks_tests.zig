@@ -104,6 +104,18 @@ test "the clusters' numbers end where a bind group may begin" {
     try std.testing.expectEqual(@as(u32, 0), constants.TOTAL_CLUSTERS * 8 % 256);
 }
 
+test "picture quality: the sun's blocker tap wraps at most once, including the last corner" {
+    const pbr = @embedFile("../shaders/pbr.wgsl");
+    try std.testing.expect(std.mem.indexOf(u8, pbr, "select(wrapped, wrapped - side, wrapped >= vec2<i32>(side))") != null);
+    for ([_]u32{ 1, 27, 1024, 2048, 4096 }) |side| {
+        // All possible sums of a clamped tap and a corner in [0, side).
+        for (0..2 * side - 1) |sum| {
+            const wrapped = if (sum >= side) sum - side else sum;
+            try std.testing.expectEqual(sum % side, wrapped);
+        }
+    }
+}
+
 test "the lit shader picks the levels by the reaches they have" {
     const pbr = @embedFile("../shaders/pbr.wgsl");
     for ([_][]const u8{ pbr, @embedFile("../shaders/sun_meets.wgsl") }, [_][]const u8{ "reach", "far" }) |shader, name| {

@@ -122,6 +122,13 @@ fn contact_state(way: ContactWay, along: f32) -> u32 {
     return select(CONTACT_PAST, CONTACT_BEHIND, behind < way.far);
 }
 
+// Keep each step scalar. Computing all four distances as a vector
+// can round a tap onto the next pixel at the edge of a shadow.
+fn contact_along(i: u32) -> f32 {
+    let even = (f32(i) + 0.5) / f32(CONTACT_STEPS);
+    return even * (0.2 + 0.8 * even);
+}
+
 /// How much something on the way from `start`, counted from the camera, along
 /// `towards` hides: 1 close by, 0 at the end of the reach. `width` is a pixel's
 /// on the surface.
@@ -143,39 +150,55 @@ fn contact_hidden(start: vec3<f32>, towards: vec3<f32>, width: f32) -> f32 {
     var before = 0.0;
     var state = CONTACT_BEFORE;
     var searches = CONTACT_SEARCHES;
-    for (var i: u32 = 0u; i < CONTACT_STEPS; i = i + 1u) {
-        let even = (f32(i) + 0.5) / f32(CONTACT_STEPS);
-        // Closer together where it starts: a small thing's shadow is short.
-        let along = even * (0.2 + 0.8 * even);
-        let now = contact_state(way, along);
-        if (now == CONTACT_OUTSIDE) {
-            return 0.0;
+    // Issue 4 independent depth reads together. If none crosses an edge,
+    // carry on. Otherwise follow those same steps in order and refine as before.
+    for (var i: u32 = 0u; i < CONTACT_STEPS; i = i + 4u) {
+        let steps = vec4<f32>(
+            contact_along(i), contact_along(i + 1u),
+            contact_along(i + 2u), contact_along(i + 3u));
+        let states = vec4<u32>(
+            contact_state(way, steps.x), contact_state(way, steps.y),
+            contact_state(way, steps.z), contact_state(way, steps.w));
+        if (all(states == vec4<u32>(state))) {
+            before = steps.w;
+            continue;
         }
-        var hit = now == CONTACT_BEHIND;
-        var found = along;
-        if (now != state && searches > 0u) {
-            searches = searches - 1u;
-            var low = before;
-            var high = along;
-            for (var look: u32 = 0u; look < CONTACT_LOOKS; look = look + 1u) {
-                let middle = (low + high) * 0.5;
-                let there = contact_state(way, middle);
-                if (there == CONTACT_BEHIND) {
-                    hit = true;
-                    found = middle;
-                    high = middle;
-                } else if (there == now) {
-                    high = middle;
-                } else {
-                    low = middle;
+        for (var j = 0u; j < 4u; j++) {
+            let along = steps[j];
+            let now = states[j];
+            if (now == CONTACT_OUTSIDE) {
+                return 0.0;
+            }
+            // All hits this close are solid. The search only moves them closer.
+            if (now == CONTACT_BEHIND && along <= 0.5) {
+                return 1.0;
+            }
+            var hit = now == CONTACT_BEHIND;
+            var found = along;
+            if (now != state && searches > 0u) {
+                searches = searches - 1u;
+                var low = before;
+                var high = along;
+                for (var look: u32 = 0u; look < CONTACT_LOOKS; look = look + 1u) {
+                    let middle = (low + high) * 0.5;
+                    let there = contact_state(way, middle);
+                    if (there == CONTACT_BEHIND) {
+                        hit = true;
+                        found = middle;
+                        high = middle;
+                    } else if (there == now) {
+                        high = middle;
+                    } else {
+                        low = middle;
+                    }
                 }
             }
+            if (hit) {
+                return 1.0 - smoothstep(0.5, 1.0, found);
+            }
+            before = along;
+            state = now;
         }
-        if (hit) {
-            return 1.0 - smoothstep(0.5, 1.0, found);
-        }
-        before = along;
-        state = now;
     }
     return 0.0;
 }

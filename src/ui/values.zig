@@ -257,6 +257,8 @@ pub const Change = struct {
 pub const Writer = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, screen: *const World, change: *const Change) bool,
+    /// Some bindings have an extra stop outside the slider's regular steps.
+    slider_step: ?*const fn (ctx: *anyopaque, slider: *const components.Slider, now: f64, direction: i8) ?f64 = null,
 };
 
 test {

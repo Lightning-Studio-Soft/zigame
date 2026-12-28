@@ -196,10 +196,11 @@ pub fn KeysIn(comptime block: Block, comptime settings: []const Setting, comptim
                     return true;
                 },
                 .choices => |choices| return self.choose(line, setting, choices, shown),
-                .number => |range| {
+                .number, .variable => {
                     const typed = &self.draft[comptime indexOf(setting)];
                     const before = typed.*;
-                    _ = rows.fieldCell(@src(), field_ids + @backingInt(setting), tag, typed, .{ .width = rows.number_width, .placeholder = range.empty });
+                    const placeholder = if (key.control == .number) key.control.number.empty else "Always";
+                    _ = rows.fieldCell(@src(), field_ids + @backingInt(setting), tag, typed, .{ .width = rows.number_width, .placeholder = placeholder });
                     return !std.mem.eql(u8, textAt(&before), textAt(typed));
                 },
             }
@@ -317,6 +318,11 @@ pub fn KeysIn(comptime block: Block, comptime settings: []const Setting, comptim
             const key = comptime infoOf(setting).key.?;
             switch (key.control) {
                 .toggle, .choices => return copied(typed),
+                .variable => {
+                    const limit = @import("../components/variables.zig").max_name_len;
+                    if (typed.len > limit) return self.refuse(setting, "use a name of at most {d} bytes.", .{limit});
+                    return copied(typed);
+                },
                 .number => |range| {
                     if (typed.len == 0 and range.empty.len > 0) return copied("");
                     const Value = Leaf(Model(block), key.path);
@@ -410,6 +416,7 @@ fn check(comptime block: Block, comptime setting: Setting, comptime info: Info) 
     const kind = @typeInfo(Value);
     switch (key.control) {
         .toggle => if (Value != bool) @compileError(name ++ " has a switch, and " ++ key.path ++ " is not true or false"),
+        .variable => if (Value != []const u8) @compileError(name ++ " needs a variable name"),
         .number => if (kind != .float and kind != .int) @compileError(name ++ " takes a number, and " ++ key.path ++ " is none"),
         .choices => |choices| if (kind == .@"enum") {
             for (choices) |choice| {
@@ -501,6 +508,7 @@ fn printed(comptime key: Key, value: anytype) Text {
     const written = switch (@typeInfo(@TypeOf(value))) {
         .bool => return copied(if (value) "true" else "false"),
         .@"enum" => return copied(@tagName(value)),
+        .pointer => return copied(value),
         // A share's own digits are the file's: 0.67 is 0.67000002 as an f64.
         .float => if (key.percent) std.fmt.bufPrint(room, "{d}", .{shownShare(key, value)}) else std.fmt.bufPrint(room, "{d}", .{value}),
         .int => std.fmt.bufPrint(room, "{d}", .{value}),
@@ -552,7 +560,7 @@ fn jsonOf(comptime Container: type, comptime key: Key, arena: Allocator, text: [
     const Value = Leaf(Container, key.path);
     switch (@typeInfo(Value)) {
         .bool => return .{ .bool = std.mem.eql(u8, text, "true") },
-        .@"enum" => return .{ .string = try arena.dupe(u8, text) },
+        .@"enum", .pointer => return .{ .string = try arena.dupe(u8, text) },
         else => |kind| {
             const number = fileNumber(key, std.fmt.parseFloat(f64, text) catch return .null);
             // In the digits the model keeps: 0.6666667, not 0.6666666865348816.

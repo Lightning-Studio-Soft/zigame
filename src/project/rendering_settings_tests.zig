@@ -180,6 +180,29 @@ test "weather_quality is saved like the others, and only by a name it knows" {
     } else |_| {}
 }
 
+test "picture quality: the choice and gate survive a save, and old files leave both alone" {
+    const settings = @import("rendering_settings.zig");
+    const old = settings.Resolution{};
+    try std.testing.expectEqual(.project, old.quality);
+    try std.testing.expectEqualStrings("", old.quality_when);
+    const patch = try settings.manifestPatch(allocator,
+        \\{"resolution":{"quality":"auto","frame_rate":60,"quality_when":"menu"}}
+    );
+    defer allocator.free(patch);
+    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
+    defer allocator.free(document);
+    const parsed = try manifest.parse(allocator, document);
+    defer parsed.deinit();
+    const encoded = try manifest.encode(allocator, parsed.value);
+    defer allocator.free(encoded);
+    const reopened = try manifest.parse(allocator, encoded);
+    defer reopened.deinit();
+    const resolution = reopened.value.rendering.?.resolution.?;
+    try std.testing.expectEqual(.auto, resolution.quality);
+    try std.testing.expectEqualStrings("menu", resolution.quality_when);
+    try std.testing.expectEqual(@as(f32, 60), resolution.frame_rate);
+}
+
 test "rendering_settings: a render scale is a block of its own, in range, and null when nobody asked" {
     const settings_mod = @import("rendering_settings.zig");
     const plain = try manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"post_process\":{}}}");
@@ -211,7 +234,7 @@ test "rendering_settings: a render scale is a block of its own, in range, and nu
     const spatial = try manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"resolution\":{\"upscaler\":\"spatial\",\"sharpness\":0}}}");
     defer spatial.deinit();
     try std.testing.expectEqual(settings_mod.Resolution.Upscaler.spatial, spatial.value.rendering.?.resolution.?.upscaler);
-    for ([_][]const u8{ "\"upscaler\":\"best\"", "\"sharpness\":1.1", "\"sharpness\":-0.1" }) |field| {
+    for ([_][]const u8{ "\"upscaler\":\"best\"", "\"sharpness\":1.1", "\"sharpness\":-0.1", "\"quality\":\"best\"", "\"quality_when\":\"an_impossibly_long_variable_name\"" }) |field| {
         const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",\"rendering\":{{\"resolution\":{{{s}}}}}}}", .{field});
         defer allocator.free(json);
         if (manifest.parse(allocator, json)) |unexpected| {

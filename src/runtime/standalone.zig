@@ -723,8 +723,15 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         session.endHostFrame(frame_ns, render_ns);
         if (now - last_report >= pacing_report_seconds) {
             log.info("{f}", .{pacing_window.summary()});
-            const hold = &graphics.renderer.frame_rate.hold;
-            if (hold.usual()) |milliseconds| log.info("holding {d:.0} frames a second: drawn at {d:.2} of the screen's side, {d:.1} ms of GPU work a frame of the {d:.1} it may take", .{ hold.asked.frame_rate, hold.scale, milliseconds, hold.budget() });
+            const rate = &graphics.renderer.frame_rate;
+            const hold = &rate.hold;
+            if (rate.quality.request != null) {
+                const scene = &graphics.renderer.pipeline;
+                log.info("picture quality {t}, scene {d} x {d} on {d} x {d}", .{ graphics.renderer.picture_quality, scene.width, scene.height, gpu.width, gpu.height });
+            }
+            if (!rate.quality.frozen) {
+                if (hold.usual()) |milliseconds| log.info("holding {d:.0} frames a second: drawn at {d:.2} of the screen's side, {d:.1} ms of GPU work a frame of the {d:.1} it may take", .{ hold.asked.frame_rate, hold.scale, milliseconds, hold.budget() });
+            }
             // The window may be on another screen by now.
             if (settings.vsync) graphics.renderer.frame_rate.screen = window.refreshRate();
             pacing_window.reset();
