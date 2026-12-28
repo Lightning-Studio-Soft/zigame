@@ -378,7 +378,7 @@ pub const TestRunResult = struct {
     pub fn writeNotLookedAt(self: TestRunResult, before: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         const count = self.notLookedAt();
         if (count == 0) return;
-        try writer.print("{s}{d} test{s} a picture that nobody looked at: run `zigame test` on a machine with a graphics card", .{ before, count, if (count == 1) " asks about" else "s ask about" });
+        try writer.print("{s}{d} test{s} a picture that nobody looked at: run `zigame test` where there is a graphics card", .{ before, count, if (count == 1) " asks about" else "s ask about" });
     }
 };
 

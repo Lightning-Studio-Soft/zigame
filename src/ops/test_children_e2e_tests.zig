@@ -333,7 +333,7 @@ const impossible_picture =
     \\end)
 ;
 
-const nobody_looked = "1 test asks about a picture that nobody looked at: run `zigame test` on a machine with a graphics card";
+const nobody_looked = "1 test asks about a picture that nobody looked at: run `zigame test` where there is a graphics card";
 
 // `zigame check` had nothing to draw with, and said "1 passed" of a test whose picture nobody had looked at.
 test "with no graphics card a test that asks about a picture is skipped in every process, and the last line says so" {
@@ -364,6 +364,37 @@ test "with no graphics card a test that asks about a picture is skipped in every
     try testing.expectEqual(1, helped.skipped);
     try testing.expectEqual(.skipped, helped.cases[0].outcome);
     try testing.expect(std.mem.find(u8, helped.cases[0].message, "nobody looked at the picture") != null);
+}
+
+fn noCard(_: *anyopaque) ?ops_mod.Renderer {
+    return null;
+}
+
+// Where nothing can draw at all there is no golden either: with the software card CI has, this fails when a helper isn't told.
+test "a helper of `zigame check` makes no golden either" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const dir = fixture.tmp.dir;
+    try dir.createDirPath(io, "game/goldens");
+    for ([_][]const u8{ "one", "two", "three" }) |name| {
+        var path: [64]u8 = undefined;
+        var play: [160]u8 = undefined;
+        try dir.writeFile(io, .{
+            .sub_path = try std.fmt.bufPrint(&path, "game/goldens/{s}.lua", .{name}),
+            .data = try std.fmt.bufPrint(&play, "test(\"{s}\", function(t) t.load(\"scenes/main.json\") t.step(600) t.expect_golden(\"{s}\") end)", .{ name, name }),
+        });
+    }
+    fixture.allow();
+    const session = fixture.session;
+    // The helpers look for a card of their own, for this session might have one.
+    session.play_tests.late_renderer = .{ .ctx = session, .start = noCard };
+    const before = test_children.started_count.load(.monotonic);
+    const result = try session.ops().runTests(allocator, .{ .dir = "goldens", .make_golden = false });
+    defer Session.freeTestRunResult(allocator, result);
+    try testing.expect(test_children.started_count.load(.monotonic) > before);
+    try testing.expectError(error.FileNotFound, dir.access(io, "game/tests/golden", .{}));
+    try testing.expectEqual([3]u32{ 0, 0, 3 }, [3]u32{ result.passed, result.failed, result.skipped });
 }
 
 test "`zigame check` looks at a picture as `zigame test` does, and makes no golden" {

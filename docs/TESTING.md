@@ -492,9 +492,12 @@ fail — a failure report without the image is a failure report nobody can act o
 Its other questions still count, so it fails when its logic is wrong. Skipped alone leaves the exit
 code at 0. The last line of `zigame test` and `zigame check` says how many such tests there were, the
 skipped test's own line says why, and `not_looked_at` has the number in `--json` and in `run_tests`'
-answer. `t.screenshot` takes no picture there, but asks nothing about one, so its test can pass. Both
-commands open the GPU when a test first asks for a picture, so a suite that looks at none never waits
-for one.
+answer. A question outside every test counts too: its file is then listed as skipped, by its name.
+`t.screenshot` takes no picture there, but asks nothing about one, so its test can pass. Both commands
+open the GPU when a test first asks for a picture, so a suite that looks at none never waits for one.
+
+**In a project that can't be written to** `zigame check` still looks at the pictures. It keeps none of
+them, and says so in its log. `zigame test` fails a `t.screenshot` there, for that is asked for the file.
 
 ### Running them
 

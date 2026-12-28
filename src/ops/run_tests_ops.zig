@@ -217,7 +217,12 @@ fn hostScreenshot(ctx: *anyopaque, name: []const u8) anyerror!void {
     if (self.renderer == null) return error.NotSupported;
     const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ golden_mod.output_dir, name });
     defer self.allocator.free(path);
-    return self.ops().screenshot(.{ .path = path });
+    self.ops().screenshot(.{ .path = path }) catch |err| {
+        // A check wants to know whether the game is right, not to have the file, and may look at a project it can't write to.
+        // The op has logged why there is none.
+        if (err == error.IoFailed and !self.play_tests.make_golden) return;
+        return err;
+    };
 }
 
 fn hostProbe(ctx: *anyopaque, rect: golden_mod.Rect) anyerror!golden_mod.Stats {
@@ -258,7 +263,11 @@ fn hostGoldenCompare(ctx: *anyopaque, name: []const u8, tolerance: f64, update: 
 
     const actual_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ golden_mod.output_dir, name });
     defer self.allocator.free(actual_path);
-    try writePng(self, actual_path, width, height, pixels);
+    // The comparison needs no file, and a project that can't be written to can still be looked at.
+    writePng(self, actual_path, width, height, pixels) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => log.warn("what the test saw is not kept: {s}: {t}", .{ actual_path, err }),
+    };
 
     const golden_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ golden_mod.golden_dir, name });
     defer self.allocator.free(golden_path);

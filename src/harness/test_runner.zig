@@ -513,6 +513,11 @@ fn runFile(
         try appendLoadFailure(allocator, &cases, result, label, "test file failed to load", text);
         return;
     };
+    // A picture asked about outside every test belongs to none of them: the file itself says that nobody looked.
+    if (runner.unseen) |text| {
+        runner.unseen = null;
+        try appendForFile(allocator, &cases, result, label, .skipped, text);
+    }
 
     host.vtable.beginFile(host.ctx) catch |err| {
         try appendLoadFailure(allocator, &cases, result, label, "the starting scene did not load", @errorName(err));
@@ -548,15 +553,31 @@ fn appendLoadFailure(
     detail: []const u8,
 ) Error!void {
     const message = std.fmt.allocPrint(allocator, "{s}: {s}", .{ what, firstLine(detail) }) catch return error.OutOfMemory;
-    const case = CaseResult{
-        .name = allocator.dupe(u8, label) catch return error.OutOfMemory,
-        .file = allocator.dupe(u8, label) catch return error.OutOfMemory,
-        .outcome = .failed,
-        .message = message,
-        .events_json = allocator.dupe(u8, "[]") catch return error.OutOfMemory,
-    };
-    cases.append(allocator, case) catch return error.OutOfMemory;
-    result.failed += 1;
+    try appendForFile(allocator, cases, result, label, .failed, message);
+}
+
+/// What there is to say about a file and none of its tests, as a case with the file's name. `message` is the case's from here on.
+fn appendForFile(
+    allocator: Allocator,
+    cases: *std.ArrayList(CaseResult),
+    result: *FileResult,
+    label: []const u8,
+    outcome: Outcome,
+    message: []u8,
+) Error!void {
+    errdefer allocator.free(message);
+    const name = try allocator.dupe(u8, label);
+    errdefer allocator.free(name);
+    const file = try allocator.dupe(u8, label);
+    errdefer allocator.free(file);
+    const events = try allocator.dupe(u8, "[]");
+    errdefer allocator.free(events);
+    try cases.append(allocator, .{ .name = name, .file = file, .outcome = outcome, .message = message, .events_json = events });
+    switch (outcome) {
+        .passed => result.passed += 1,
+        .failed => result.failed += 1,
+        .skipped => result.skipped += 1,
+    }
 }
 
 fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
@@ -1222,10 +1243,10 @@ fn luaExpectEvent(lua: *Lua) i32 {
     fail(runner, lua, "no \"{s}\" event happened (now frame {d})", .{ kind_text, now });
 }
 
-/// `t.screenshot(name)` — evidence, not an assertion: a host with no GPU (the
-/// command line's `zigame check`) skips it like the pixel and golden checks,
-/// rather than failing a test whose logic passed (run 4 of the dogfood game
-/// switched its tour pictures off to keep `check` green).
+/// `t.screenshot(name)` — evidence, not an assertion: where nothing draws (no
+/// graphics card, or `--no-pictures`) there is no picture, and a test whose logic
+/// passed still passes (run 4 of the dogfood game switched its tour pictures off to
+/// keep `check` green).
 fn luaScreenshot(lua: *Lua) i32 {
     const runner = FileRunner.fromState(lua);
     const name = lua.checkString(1);

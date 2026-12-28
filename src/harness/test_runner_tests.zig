@@ -470,6 +470,24 @@ test "an error raised by the test body itself is caught and reported" {
     try testing.expect(result.cases[0].message.len > 0);
 }
 
+test "a picture asked about outside every test leaves its file skipped, whatever its tests say" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    harness.engine.has_renderer = false;
+    try harness.write("loose.lua",
+        \\t.expect_pixels({}, { luma_min = 0.999, luma_max = 0.001 })
+        \\test("plain", function(t) t.step(1) end)
+    );
+    const result = try harness.run(.{});
+    defer runner.freeResult(testing.allocator, result);
+    try testing.expectEqual(2, result.cases.len);
+    try testing.expectEqualStrings("loose.lua", result.cases[0].name);
+    try testing.expectEqual(.skipped, result.cases[0].outcome);
+    try testing.expectEqualStrings("t.expect_pixels: nobody looked at the picture, for nothing draws here (no graphics card, or --no-pictures)", result.cases[0].message);
+    try testing.expectEqual(.passed, result.cases[1].outcome);
+    try testing.expectEqual([3]u32{ 1, 0, 1 }, [3]u32{ result.passed, result.failed, result.skipped });
+}
+
 test "a test whose picture nobody looked at is skipped, never passed, and its other questions still count" {
     var harness = try Harness.init();
     defer harness.deinit();
