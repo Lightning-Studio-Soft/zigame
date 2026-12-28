@@ -562,6 +562,8 @@ fn past_color(at: vec2<f32>) -> vec4<f32> {
 struct Past {
     // Its alpha is how many samples are in it.
     color: vec4<f32>,
+    // The share of them this read leaves.
+    crisp: f32,
     // The mean of the twelve pixels around.
     around: vec3<f32>,
     // How bright the brightest of them is (`top_of`).
@@ -603,7 +605,8 @@ fn past_at(at: vec2<f32>) -> Past {
     // more it moves by parts of a pixel.
     let part = 4.0 * f * (1.0 - f);
     var past: Past;
-    past.color = vec4<f32>(max(sum / (weight + dot(weights, vec4<f32>(1.0))), vec3<f32>(0.0)), middle.a * (1.0 - 0.2 * min(part.x + part.y, 1.0)));
+    past.color = vec4<f32>(max(sum / (weight + dot(weights, vec4<f32>(1.0))), vec3<f32>(0.0)), middle.a);
+    past.crisp = 1.0 - 0.2 * min(part.x + part.y, 1.0);
     past.around = middle.rgb / 3.0 + (above + left + right + below) / 6.0;
     past.top = max(max(top_of(middle.rgb), max(top_of(above), top_of(left))), max(top_of(right), top_of(below)));
     let here = luma(middle.rgb);
@@ -686,6 +689,90 @@ fn max_of(three: vec3<f32>) -> f32 {
     return max(three.x, max(three.y, three.z));
 }
 
+// Fur is drawn hair by hair and by chance, so the nine around a pixel cannot say
+// whether its past is another hair or the wrong colour: light that moved on, an
+// ear that was there. The mean of a wider patch can, for there the chance evens
+// out.
+struct Coat {
+    now: vec3<f32>,
+    now_squares: vec3<f32>,
+    was: vec3<f32>,
+    was_squares: vec3<f32>,
+    low: vec3<f32>,
+    high: vec3<f32>,
+    seen: f32,
+};
+
+/// One place of the patch, now and before.
+fn coat_look(coat: ptr<function, Coat>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>, look: vec2<i32>) {
+    let at = base + look;
+    // Only fur is compared with fur, or the wall behind has a say at the edge.
+    if (textureLoad(t_notes, drawn_pixel(at), 0).z >= 0.0) {
+        return;
+    }
+    let one = to_ycocg(drawn_at(at));
+    (*coat).now += one;
+    (*coat).now_squares += one * one;
+    (*coat).low = min((*coat).low, one);
+    (*coat).high = max((*coat).high, one);
+    let old = to_ycocg(past_color(before + vec2<f32>(look) * finer).rgb);
+    (*coat).was += old;
+    (*coat).was_squares += old * old;
+    (*coat).seen += 1.0;
+}
+
+/// The past of a pixel of fur, moved by what its patch was off by, and in .w how
+/// much of it still counts: nothing where the patch showed something else. `before`
+/// is where the sample of `base` was: half a pixel beside it, every edge between
+/// light and dark is off on every frame, to the same side.
+fn coat_past(color: vec3<f32>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>, rests: f32) -> vec4<f32> {
+    var coat: Coat;
+    coat.low = vec3<f32>(1.0e9);
+    coat.high = vec3<f32>(-1.0e9);
+    // Sixteen places on a spiral, each turned from the last by the golden angle, so
+    // that no two lie on one line. Written out: no loop is left to a driver here.
+    coat_look(&coat, base, before, finer, vec2<i32>(1, 0));
+    coat_look(&coat, base, before, finer, vec2<i32>(-1, 1));
+    coat_look(&coat, base, before, finer, vec2<i32>(0, -2));
+    coat_look(&coat, base, before, finer, vec2<i32>(1, 2));
+    coat_look(&coat, base, before, finer, vec2<i32>(-3, 0));
+    coat_look(&coat, base, before, finer, vec2<i32>(2, -2));
+    coat_look(&coat, base, before, finer, vec2<i32>(-1, 3));
+    coat_look(&coat, base, before, finer, vec2<i32>(-2, -3));
+    coat_look(&coat, base, before, finer, vec2<i32>(3, 1));
+    coat_look(&coat, base, before, finer, vec2<i32>(-3, 1));
+    coat_look(&coat, base, before, finer, vec2<i32>(2, -4));
+    coat_look(&coat, base, before, finer, vec2<i32>(1, 4));
+    coat_look(&coat, base, before, finer, vec2<i32>(-4, -2));
+    coat_look(&coat, base, before, finer, vec2<i32>(4, -1));
+    coat_look(&coat, base, before, finer, vec2<i32>(-3, 4));
+    coat_look(&coat, base, before, finer, vec2<i32>(-1, -5));
+    if (coat.seen < 4.0) {
+        return vec4<f32>(color, 1.0);
+    }
+    let now = coat.now / coat.seen;
+    let was = coat.was / coat.seen;
+    let wrong = was - now;
+    let far = abs(wrong);
+    // How far the mean of so few hairs is off by chance alone. A coat that moves gives
+    // way at once.
+    let now_varies = max(coat.now_squares / coat.seen - now * now, vec3<f32>(0.0)) / coat.seen;
+    let at_once = max(far - 0.7 * sqrt(now_varies), vec3<f32>(0.0));
+    // One that rests has time to be sure: moved by chance on every frame, its hairs
+    // never came to rest. But what is far beyond chance it takes whole, or a dye would
+    // take the 32 frames of its past to show. Near the edge the wall shines through once
+    // in many frames. The others see an even coat, so the past has a say in how
+    // uneven it is.
+    let was_varies = max(coat.was_squares / coat.seen - was * was, vec3<f32>(0.0)) / coat.seen;
+    let when_sure = far * smoothstep(vec3<f32>(2.5), vec3<f32>(5.0), far / (sqrt(now_varies + was_varies) + 1.0e-5));
+    let beyond = mix(at_once, when_sure, rests);
+    // A pixel moved by sixteen hairs is as good as a few of its own frames, not as 32:
+    // believed for that long, their chance stood in the coat as dark dots.
+    let taken = rests * max_of(when_sure / (far + 1.0e-5));
+    let moved = clamp(color - sign(wrong) * max(beyond - 0.004, vec3<f32>(0.0)), coat.low, coat.high);
+    return vec4<f32>(moved, (1.0 - smoothstep(0.08, 0.24, max_of(beyond))) * (1.0 - 0.75 * taken));
+}
+
 /// This frame's samples added to the picture so far.
 ///
 /// The past is clipped to what this frame says can be there: no further from
@@ -704,52 +791,6 @@ fn max_of(three: vec3<f32>) -> f32 {
 /// has one or two samples at any time, and a line or an edge that comes down the
 /// screen was a row of dots for the same reason. Along it every sample is the same,
 /// so along it the Gaussian stays wide until there are three.
-// Fur is drawn hair by hair and by chance, so the nine around a pixel cannot say
-// whether its past is another hair or the wrong colour: light that moved on, an
-// ear that was there. The mean of a wider patch can, for there the chance evens
-// out. COAT_LOOKS places on a spiral, COAT_REACH pixels to the first turn.
-const COAT_LOOKS: i32 = 16;
-const COAT_REACH: f32 = 1.2;
-
-/// The past of a pixel of fur, moved by what its patch was off by, and in .w how
-/// much of it still counts: nothing where the patch showed something else.
-fn coat_past(color: vec3<f32>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>) -> vec4<f32> {
-    var now = vec3<f32>(0.0);
-    var squares = vec3<f32>(0.0);
-    var was = vec3<f32>(0.0);
-    var low = vec3<f32>(1.0e9);
-    var high = vec3<f32>(-1.0e9);
-    var seen: f32 = 0.0;
-    var way = vec2<f32>(1.0, 0.0);
-    for (var i: i32 = 0; i < COAT_LOOKS; i++) {
-        let look = COAT_REACH * sqrt(f32(i) + 0.5) * way;
-        // The golden angle: no two looks lie on one line.
-        way = vec2<f32>(-0.73737 * way.x - 0.67549 * way.y, 0.67549 * way.x - 0.73737 * way.y);
-        let at = base + vec2<i32>(round(look));
-        // Only fur is compared with fur, or the wall behind has a say at the edge.
-        if (textureLoad(t_notes, drawn_pixel(at), 0).z >= 0.0) {
-            continue;
-        }
-        let one = to_ycocg(drawn_at(at));
-        now += one;
-        squares += one * one;
-        low = min(low, one);
-        high = max(high, one);
-        was += to_ycocg(past_color(before + look * finer).rgb);
-        seen += 1.0;
-    }
-    if (seen < 4.0) {
-        return vec4<f32>(color, 1.0);
-    }
-    now /= seen;
-    let wrong = was / seen - now;
-    // How far the mean of so few hairs is off by chance alone.
-    let chance = 0.7 * sqrt(max(squares / seen - now * now, vec3<f32>(0.0)) / seen);
-    let beyond = max(abs(wrong) - chance, vec3<f32>(0.0));
-    let moved = clamp(color - sign(wrong) * max(beyond - 0.004, vec3<f32>(0.0)), low, high);
-    return vec4<f32>(moved, 1.0 - smoothstep(0.08, 0.24, max_of(beyond)));
-}
-
 @fragment
 fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = position.xy / t.size.zw;
@@ -776,8 +817,14 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if (coat) {
         may += 0.12;
     }
+    // How much a coat rests: a pet that breathes does, one that turns does not. Of
+    // eight frames of hairs drawn by chance a grain is left, at the edge above all, so
+    // at rest it takes four times as many, and a read between two pixels costs it
+    // next to none of them.
+    let rests = select(0.0, 1.0 - smoothstep(0.4, 2.0, length(motion)), coat);
+    let crisp = mix(past.crisp, 1.0, 0.85 * rests);
     // What swings takes twice as many samples to come to rest.
-    var count = min(past.color.a * (1.0 - max(cell.z, 0.0)), t.keep.y * (1.0 + min(4.0 * swings, 1.0)));
+    var count = min(past.color.a * crisp * (1.0 - max(cell.z, 0.0)), t.keep.y * (1.0 + min(4.0 * swings, 1.0)) * (1.0 + 3.0 * rests));
     var unchanged: f32 = 1.0;
     if (t.flags.z > 0.5) {
         // A little of it is the frame's own jitter.
@@ -810,7 +857,7 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if (coat && count > 0.0) {
         // What moves fast is kept for less long: its past is a little blurred.
         count *= 1.0 - 0.3 * smoothstep(1.0, 6.0, length(motion));
-        let right = coat_past(color, base, before, finer);
+        let right = coat_past(color, base, before - part * finer, finer, rests);
         color = right.xyz;
         count *= right.w;
     }

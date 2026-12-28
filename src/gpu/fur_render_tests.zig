@@ -262,10 +262,14 @@ const CoatFilm = struct {
     // Orthographic, 160 pixels per metre. Translate the ball by whole
     // pixels so that a pixel of the coat lines up exactly across the film.
     fn draw(self: *CoatFilm, offset: i32) ![]u8 {
+        return self.drawAt(@floatFromInt(offset));
+    }
+
+    fn drawAt(self: *CoatFilm, offset: f32) ![]u8 {
         var camera = renderer.EntityCamera.lookingAt(math.vec3(0, 0, 3), math.vec3_zero);
         camera.mode = .orthographic;
         camera.ortho_size = 1;
-        const shift = @as(f32, @floatFromInt(offset)) / 160;
+        const shift = offset / 160;
         self.world.getComponentMut(self.ball, components.Transform).?.position = math.vec3(2 * shift, -shift, 0);
         self.tick += 1;
         const time = @as(f32, @floatFromInt(self.tick)) / 60;
@@ -325,6 +329,96 @@ fn movingEdge(taa: bool) !void {
     try std.testing.expect(outside < 20);
 }
 
+test "Fur temporal comes to rest on a pet that holds still or only breathes" {
+    // Every frame draws the hairs by chance. What is left of the chance is
+    // how far a pixel jumps between two frames that show the same place.
+    for ([_]struct { what: []const u8, step: f32, most: f32, far: f32 }{
+        .{ .what = "still", .step = 0, .most = 1.6, .far = 4.5 },
+        .{ .what = "breathing", .step = 0.125, .most = 4.5, .far = 14 },
+    }) |case| {
+        var film = try CoatFilm.init();
+        defer film.deinit();
+        // At 0.125 the ball moves a quarter of a pixel across and an eighth down.
+        const apart: usize = if (case.step == 0) 1 else 8;
+        for (0..48) |tick| allocator.free(try film.drawAt(case.step * @as(f32, @floatFromInt(tick))));
+        const start: i32 = @intFromFloat(case.step * 48);
+        var before = try film.draw(start);
+        defer allocator.free(before);
+        const wall = before[0];
+        var jumped: f64 = 0;
+        var far: usize = 0;
+        var fur: usize = 0;
+        for (1..4 * apart + 1) |tick| {
+            const pixels = try film.drawAt(@as(f32, @floatFromInt(start)) + case.step * @as(f32, @floatFromInt(tick)));
+            if (tick % apart != 0) {
+                allocator.free(pixels);
+                continue;
+            }
+            defer {
+                allocator.free(before);
+                before = pixels;
+            }
+            const down: usize = if (case.step == 0) 0 else 1;
+            for (0..side - 1) |y| for (0..side - 2) |x| {
+                const old = before[4 * (y * side + x)];
+                const new = pixels[4 * ((y + down) * side + x + 2 * down)];
+                if (old == wall and new == wall) continue;
+                const jump = @abs(@as(i32, old) - new);
+                jumped += @floatFromInt(jump);
+                far += @intFromBool(jump > 8);
+                fur += 1;
+            };
+        }
+        const mean = jumped / @as(f64, @floatFromInt(fur));
+        const share = 100 * @as(f64, @floatFromInt(far)) / @as(f64, @floatFromInt(fur));
+        if (@import("render_test_support.zig").printMode()) std.debug.print("Fur temporal {s}: {d:.2} mean jump, {d:.2} % over 8, of {d} pixels\n", .{ case.what, mean, share, fur });
+        try std.testing.expect(fur > 4 * 20000);
+        try std.testing.expect(mean < case.most);
+        try std.testing.expect(share < case.far);
+    }
+}
+
+test "Fur temporal shows a dye at once and without spots on a coat that has rested" {
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    const fur = film.world.getComponentMut(film.ball, components.Fur).?;
+    var all_spots: f32 = 0;
+    for ([_]f32{ 0.30, 0.12, 0.20 }, 0..) |tint, turn| {
+        fur.root_tint = math.vec3(tint, tint, tint);
+        fur.tip_tint = fur.root_tint;
+        var early: f32 = 0;
+        var settled: f32 = 0;
+        // Every pixel of the middle, a little later and in the long run.
+        const width = 80;
+        var later: [width * width]f32 = undefined;
+        var truth: [width * width]f32 = @splat(0);
+        for (0..88) |tick| {
+            const pixels = try film.draw(0);
+            defer allocator.free(pixels);
+            settled = meanOfBall(pixels, 0);
+            if (tick == 3) early = settled;
+            for (&later, &truth, 0..) |*soon, *mean, index| {
+                const value: f32 = @floatFromInt(pixels[4 * (((side - width) / 2 + index / width) * side + (side - width) / 2 + index % width)]);
+                if (tick == 14) soon.* = value;
+                if (tick >= 56) mean.* += value / 32;
+            }
+        }
+        // Spots are what is off from the long run by another amount than the
+        // pixels around, so the mean of all is taken away.
+        var off: f32 = 0;
+        for (later, truth) |soon, mean| off += (soon - mean) / (width * width);
+        var spots: f32 = 0;
+        for (later, truth) |soon, mean| spots += (soon - mean - off) * (soon - mean - off) / (width * width);
+        spots = @sqrt(spots);
+        if (@import("render_test_support.zig").printMode()) std.debug.print("Fur temporal dye {d}: {d:.1} after four frames, {d:.1} settled, spots {d:.2}\n", .{ tint, early, settled, spots });
+        if (turn > 0) {
+            try std.testing.expectApproxEqAbs(settled, early, 3);
+            all_spots += spots;
+        }
+    }
+    try std.testing.expect(all_spots < 8.5);
+}
+
 test "Fur temporal follows a coat that changes colour while it moves" {
     try movingColour(false);
 }
@@ -380,9 +474,18 @@ fn movingColour(taa: bool) !void {
 }
 
 test "Fur temporal edge leaves the wall clear when the ball stops and leaves" {
+    try leavesTheWall(0);
+}
+
+test "Fur temporal edge leaves the wall clear when the ball leaves after a long rest" {
+    try leavesTheWall(48);
+}
+
+fn leavesTheWall(rest: usize) !void {
     var film = try CoatFilm.init();
     defer film.deinit();
     for (0..12) |tick| allocator.free(try film.draw(@as(i32, @intCast(tick)) * 2 - 22));
+    for (0..rest) |_| allocator.free(try film.draw(0));
     for ([_]i32{ 0, 0, 400, 400 }) |offset| {
         const pixels = try film.draw(offset);
         defer allocator.free(pixels);

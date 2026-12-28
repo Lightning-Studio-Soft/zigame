@@ -5575,6 +5575,13 @@ upscaler) makes strands of it. While a pet turns, `coat_past` of `temporal.wgsl`
 chance evens out, so what is left is a wrong colour. The past is moved by it, or forgotten where
 it shows something else. A coat keeps its own colours in a fast turn.
 
+Eight frames of hairs drawn by chance leave a grain, most of all at the edge. So the
+`temporal` upscaler takes up to 32 of a coat that rests: one that moves less than 0.4 pixels a
+frame, as a pet that breathes does, and less and less of them up to 2 pixels. There the patch also
+has to be off by far more than chance before it moves the past, and a read between two pixels costs
+next to no samples. A dye, a cut or a turn still shows at once. Plain `taa` takes the same share of
+every frame, so its coats keep more grain: give a game with fur a `rendering.resolution` block.
+
 A game's options screen can set `quality` on each coat. For example,
 `pet:set("Fur", { quality = "medium" })` changes the next picture without
 changing the authored layer count, the maps or the simulation.
