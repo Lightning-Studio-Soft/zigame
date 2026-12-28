@@ -9,6 +9,7 @@
 665266159365	editor.settings_pages_tests
 457662705339	editor.settings_keys_tests
 420416234433	net.rollback_nav_ground_tests
+411000000000	gpu.air_shafts_render_tests
 409563804209	editor.agent_card_tests
 401893334540	gpu.kept_draws_render_tests
 386755438966	gpu.joined_parts_render_tests
@@ -76,6 +77,7 @@
 66098086704	editor.gate12_tests
 65841653757	fighting.gate24_tests
 65044060185	net.nav_net_tests
+65000000000	gpu.air_seen_render_tests
 64995523209	mcp.lean_answers_tests
 63714763047	editor.chat_scroll_tests
 63712230552	gpu.effects_strips_tests
@@ -503,6 +505,7 @@
 5118064395	project.ui_validate_lists_tests
 5101145997	editor.lane_views_edit_ui_tests
 5094899539	editor.pane_test_harness_scan_tests
+5000000000	gpu.air_reads_render_tests
 4999174631	editor.agent_session_turn_tests
 4995917615	project.net_script_check_tests
 4995067507	project.texture_check_tests

@@ -332,11 +332,20 @@ fn castingSunFollows(world: *const World, entities: []const Entity) bool {
 
 /// What the sun that `collectLights` takes the shadow of asks for, before there is a frame.
 pub fn castingSun(world: *const World) shadow.SunSettings {
+    return if (firstCastingSun(world)) |light| sunSettings(world, light) else .{ .meets = world.shadows_meet_casters };
+}
+
+/// Whether a sun has a map, before there is a frame. A scene without a light gets one that does.
+pub fn sunCasts(world: *const World) bool {
+    return world.entitiesWith(components.LightComponent).len == 0 or firstCastingSun(world) != null;
+}
+
+fn firstCastingSun(world: *const World) ?*const components.LightComponent {
     for (world.entitiesWith(components.LightComponent)) |entity| {
         const light = world.getComponent(entity, components.LightComponent) orelse continue;
-        if (light.kind == .directional and light.cast_shadows) return sunSettings(world, light);
+        if (light.kind == .directional and light.cast_shadows) return light;
     }
-    return .{ .meets = world.shadows_meet_casters };
+    return null;
 }
 
 /// How many texels a side the sun's maps have. Without an `Environment` they are as large as at `high`.

@@ -251,13 +251,14 @@ pub const DepthPyramid = struct {
     /// then every level. Answers the group a test binds: the pyramid's, or
     /// `noneGroup` with nothing to hide behind.
     pub fn record(self: *DepthPyramid, encoder: wgpu.WGPUCommandEncoder, input: Input) wgpu.WGPUBindGroup {
-        self.occluders = @intCast(input.places.len);
-        if (self.occluders == 0 or input.width == 0 or input.height == 0) return self.noneGroup();
+        if (input.places.len == 0 or input.width == 0 or input.height == 0) {
+            self.occluders = 0;
+            return self.noneGroup();
+        }
+        // 1. The occluders' depth, into the forward pipeline's depth texture.
+        self.recordDepth(encoder, input);
         self.ensurePipelines();
         self.ensureSize(input);
-        self.ensurePlaces(input.places);
-        // 1. The occluders' depth, into the forward pipeline's depth texture.
-        self.drawOccluders(encoder, &input, input.view_proj, input.depth_view, 0);
         if (input.beside) |*beside| self.drawOccluders(encoder, &input, beside.view_proj, beside.depth_view, 1);
 
         // 2. The levels: one dispatch each, the farthest of every 2×2.
@@ -275,6 +276,14 @@ pub const DepthPyramid = struct {
         const params = self.shape.params(input.view_proj);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.params_buffer.?, 0, &params, @sizeOf(Params));
         return self.test_group.?;
+    }
+
+    /// That depth alone, for a frame that tests nothing against it: its fog asks (`air_seen.zig`).
+    pub fn recordDepth(self: *DepthPyramid, encoder: wgpu.WGPUCommandEncoder, input: Input) void {
+        self.occluders = @intCast(input.places.len);
+        self.ensureOccluders();
+        self.ensurePlaces(input.places);
+        self.drawOccluders(encoder, &input, input.view_proj, input.depth_view, 0);
     }
 
     /// The occluders' depth through `view_proj`, the frame's `look`th.
@@ -402,8 +411,8 @@ pub const DepthPyramid = struct {
         }
     }
 
-    /// Make its pipelines, if no frame that hides something has yet.
-    pub fn ensurePipelines(self: *DepthPyramid) void {
+    /// What the occluders' depth is drawn through, if no frame has made it yet.
+    fn ensureOccluders(self: *DepthPyramid) void {
         if (self.occluder_layout == null) {
             const entries = [_]wgpu.WGPUBindGroupLayoutEntry{bufferLayout(0, wgpu.WGPUShaderStage_Vertex, wgpu.WGPUBufferBindingType_Uniform, true)};
             self.occluder_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("depth_occluders"), .entryCount = entries.len, .entries = &entries });
@@ -415,6 +424,11 @@ pub const DepthPyramid = struct {
             self.occluder_pipelines[0] = createOccluderPipeline(self.device, module, self.occluder_layout.?, .back);
             self.occluder_pipelines[1] = createOccluderPipeline(self.device, module, self.occluder_layout.?, .none);
         }
+    }
+
+    /// Make its pipelines, if no frame that hides something has yet.
+    pub fn ensurePipelines(self: *DepthPyramid) void {
+        self.ensureOccluders();
         if (self.build_layout == null) {
             var depth_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
             depth_entry.binding = 0;

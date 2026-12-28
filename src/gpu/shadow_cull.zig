@@ -164,6 +164,11 @@ pub const Work = struct {
     rows: ?*const Growing = null,
     /// What of each layer of the sun's map is drawn, in the texels of the light's plane.
     sun: [constants.MAX_SUN_CASCADES]shadow_keep.Region = @splat(.none),
+    /// For the fog's blocks, one by one: where in it something changed since the window's frame before, or null, all
+    /// of it may be another. That is less than `sun` where a mirror drew over it in between.
+    sun_other: [constants.MAX_SUN_CASCADES]?[]const shadow_keep.Rect = @splat(null),
+    /// And where something moves.
+    sun_moving: [constants.MAX_SUN_CASCADES][]const shadow_keep.Rect = @splat(&.{}),
 
     pub const Mover = struct {
         draw: DrawCommand,

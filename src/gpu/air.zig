@@ -18,10 +18,12 @@
 //! **An error turns the air off**, once and with a line in the log; the scene
 //! draws on without it.
 const std = @import("std");
+const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
+const Builder = @import("pipeline_builder.zig").Builder;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const world_matrices_mod = @import("../scene/world_matrices.zig");
 const numbers = @import("../environment/air.zig");
@@ -31,6 +33,9 @@ const pipeline_share = @import("pipeline_share.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
 const adapter_class = @import("adapter_class.zig");
+const air_behind = @import("air_behind.zig");
+const air_seen = @import("air_seen.zig");
+const air_blocks = @import("air_blocks.zig");
 const air_moves = @import("air_moves.zig");
 const GpuLight = @import("../scene/light/light.zig").GpuLight;
 const log = @import("../util/log.zig").scoped(.render);
@@ -71,11 +76,17 @@ const Params = extern struct {
     /// How many volumes there are, the light from all around, how many of
     /// `moves` there are, and the share of the older frame kept behind them.
     others: [4]f32,
+    /// `Air.map_points`, `AirBlocks.across`, and `Frame.depth` where this frame has drawn what hides the most: 0 and 0 else.
+    sun_map: [4]f32,
+    /// Where the sun's blocks lie.
+    sheet: air_blocks.Sheet,
+    /// Written by `heard`, after all the others.
     moves: [air_moves.most]air_moves.GpuMove,
 };
 
 comptime {
-    std.debug.assert(@offsetOf(Params, "moves") == 256 and @sizeOf(Params) == 256 + air_moves.most * 48);
+    std.debug.assert(@offsetOf(Params, "sun_map") == 256 and @offsetOf(Params, "sheet") == 272 and @offsetOf(Params, "moves") == 1104);
+    std.debug.assert(@sizeOf(Params) == 1104 + air_moves.most * 48);
 }
 
 /// Whose history a frame goes on with.
@@ -110,9 +121,17 @@ pub const Frame = struct {
     forward: [3]f32,
     view_proj: Mat,
     near: f32,
+    /// What the picture's depth is at a view depth: the first and the second divided by it, or times it for a camera
+    /// that draws a thing as large far away as near by.
+    depth: [2]f32,
     sun: numbers.Sun,
     /// The mean light from all around.
     sky_light: [3]f32,
+    /// Texels along the sun's map and how many layers it has; 0 without a sun
+    /// that casts shadows.
+    sun_map: [2]u32,
+    /// Whose workers make what a frame of a live window goes on without for now; null: the picture waits for all of it.
+    behind: ?*Builder = null,
 };
 
 /// What a frame with air binds and packs.
@@ -129,8 +148,11 @@ const Cells = struct {
     texture: wgpu.WGPUTexture = null,
     view: wgpu.WGPUTextureView = null,
 
+    /// Only a test looks into the passes' own cells.
+    const read_back = if (builtin.is_test) wgpu.WGPUTextureUsage_CopySrc else 0;
+
     fn make(device: wgpu.WGPUDevice, name: []const u8, width: u32, height: u32, depth: u32) Cells {
-        return makeWith(device, name, width, height, depth, wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_CopyDst);
+        return makeWith(device, name, width, height, depth, wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_CopyDst | read_back);
     }
 
     fn makeWith(device: wgpu.WGPUDevice, name: []const u8, width: u32, height: u32, depth: u32, usage: wgpu.WGPUTextureUsage) Cells {
@@ -184,18 +206,23 @@ const View = struct {
     size: [2]u32 = .{ 0, 0 },
     /// Frames in a row that the camera has not moved.
     rested: u32 = 0,
+    /// `Frame.depth` in a frame whose fog spares the cells nobody sees.
+    depth: ?[2]f32 = null,
     shape: Shape,
     /// The fog's own, none of it in a view of the full sky alone.
     light: Cells = .{},
     kept: [2]Cells = .{ .{}, .{} },
     params: wgpu.WGPUBuffer = null,
     volumes: wgpu.WGPUBuffer = null,
+    seen: ?air_seen.Seen = null,
     atlas: Cells,
     /// The atlas as the full sky's passes write it.
     sky_group: wgpu.WGPUBindGroup = null,
     scene_group: wgpu.WGPUBindGroup = null,
     scene_generation: u64 = 0,
     light_group: wgpu.WGPUBindGroup = null,
+    /// Of which `AirBlocks.generation` it is.
+    light_blocks: u32 = 0,
     params_group: wgpu.WGPUBindGroup = null,
     /// Group 2 of the second pass, reading `kept[i]` and writing the other.
     sum_groups: [2]wgpu.WGPUBindGroup = .{ null, null },
@@ -208,6 +235,7 @@ const View = struct {
     eye: [3]f32 = .{ 0, 0, 0 },
     forward: [3]f32 = .{ 0, 0, 1 },
     view_proj: Mat = math.identity(),
+    rays: numbers.Rays = undefined,
     reach: f32 = 0,
 
     fn free(self: *View) void {
@@ -216,6 +244,7 @@ const View = struct {
         }
         self.light.free();
         for (&self.kept) |*cells| cells.free();
+        if (self.seen) |*seen| seen.free();
         self.atlas.free();
         if (self.params != null) wgpu.wgpuBufferRelease(self.params);
         if (self.volumes != null) wgpu.wgpuBufferRelease(self.volumes);
@@ -228,17 +257,17 @@ const Pipelines = struct {
     light_layout: wgpu.WGPUBindGroupLayout,
     params_layout: wgpu.WGPUBindGroupLayout,
     sum_layout: wgpu.WGPUBindGroupLayout,
-    light: wgpu.WGPUComputePipeline,
+    /// The first pass, whose cells ask the sun's map point by point, and the one whose cells ask its blocks: each
+    /// made when a frame is first drawn through it.
+    lights: [2]wgpu.WGPUComputePipeline = .{ null, null },
+    /// What tells the second of those which cells nobody sees.
+    seen: ?air_seen.Passes = null,
     sum: wgpu.WGPUComputePipeline,
     sampler: wgpu.WGPUSampler,
+    between_blocks: wgpu.WGPUSampler,
 
-    fn init(device: wgpu.WGPUDevice) Pipelines {
-        const scene_layout = sceneLayout(device, "air_scene_bgl");
-        const light_layout = groupLayout(device, "air_light_bgl", &.{
-            bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
-            bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
-            storageEntry(2, wgpu.WGPUTextureViewDimension_3D),
-        });
+    fn init(device: wgpu.WGPUDevice, sum_shader: []const u8) Pipelines {
+        const scene_layout, const light_layout = lightLayouts(device);
         const params_layout = groupLayout(device, "air_params_bgl", &.{bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform)});
         const float = wgpu.WGPUTextureSampleType_Float;
         const sum_layout = groupLayout(device, "air_sum_bgl", &.{
@@ -248,8 +277,7 @@ const Pipelines = struct {
             storageEntry(3, wgpu.WGPUTextureViewDimension_3D),
             storageEntry(4, wgpu.WGPUTextureViewDimension_2D),
         });
-        const light = computePipeline(device, "air_light", light_source, "cs_light", &.{ scene_layout, light_layout });
-        const sum = computePipeline(device, "air_sum", sum_source, "cs_sum", &.{ scene_layout, params_layout, sum_layout });
+        const sum = computePipeline(device, "air_sum", sum_shader, "cs_sum", &.{ scene_layout, params_layout, sum_layout });
         var sampler = std.mem.zeroes(wgpu.WGPUSamplerDescriptor);
         sampler.label = label("air_cells");
         sampler.addressModeU = wgpu.WGPUAddressMode_ClampToEdge;
@@ -265,15 +293,23 @@ const Pipelines = struct {
             .light_layout = light_layout,
             .params_layout = params_layout,
             .sum_layout = sum_layout,
-            .light = light,
             .sum = sum,
             .sampler = wgpu.wgpuDeviceCreateSampler(device, &sampler),
+            .between_blocks = air_blocks.nearest(device),
         };
+    }
+
+    fn lightOf(self: *Pipelines, device: wgpu.WGPUDevice, by_blocks: bool, shader: []const u8) wgpu.WGPUComputePipeline {
+        const light = &self.lights[@intFromBool(by_blocks)];
+        if (light.* == null) light.* = lightPipeline(device, .{ self.scene_layout, self.light_layout }, if (by_blocks) shader else point_source);
+        return light.*;
     }
 
     fn deinit(self: *Pipelines) void {
         wgpu.wgpuSamplerRelease(self.sampler);
-        pipeline_share.releaseComputePipeline(self.light);
+        wgpu.wgpuSamplerRelease(self.between_blocks);
+        for (self.lights) |light| if (light != null) pipeline_share.releaseComputePipeline(light);
+        if (self.seen) |*seen| seen.deinit();
         pipeline_share.releaseComputePipeline(self.sum);
         for ([_]wgpu.WGPUBindGroupLayout{ self.scene_layout, self.light_layout, self.params_layout, self.sum_layout }) |layout| {
             pipeline_share.releaseBindGroupLayout(layout);
@@ -377,15 +413,38 @@ const SkyPasses = struct {
 };
 
 const scene_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl");
-pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl");
-const sum_source = light_source ++ @embedFile("../shaders/air_sum.wgsl");
+pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl") ++ air_blocks.sheet_source ++ @embedFile("../shaders/air_sun.wgsl");
+/// The same without the blocks' part, for a map that isn't cut into any.
+pub const point_source = scene_source ++ @embedFile("../shaders/air.wgsl") ++ @embedFile("../shaders/air_sun_points.wgsl");
+pub const sum_source = light_source ++ @embedFile("../shaders/air_sum.wgsl");
 const sky_source = scene_source ++ @embedFile("../shaders/sky_tables.wgsl");
+
+/// The layouts of the first pass, one group each.
+pub fn lightLayouts(device: wgpu.WGPUDevice) [2]wgpu.WGPUBindGroupLayout {
+    return .{ sceneLayout(device, "air_scene_bgl"), groupLayout(device, "air_light_bgl", &.{
+        bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
+        bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
+        storageEntry(2, wgpu.WGPUTextureViewDimension_3D),
+        textureEntry(3, wgpu.WGPUTextureSampleType_Uint, wgpu.WGPUTextureViewDimension_2D),
+        samplerEntry(4, wgpu.WGPUSamplerBindingType_NonFiltering),
+        textureEntry(5, wgpu.WGPUTextureSampleType_UnfilterableFloat, wgpu.WGPUTextureViewDimension_2D),
+    }) };
+}
+
+/// The first pass by `shader`, `light_source` or `point_source`, on whatever thread.
+pub fn lightPipeline(device: wgpu.WGPUDevice, layouts: [2]wgpu.WGPUBindGroupLayout, shader: []const u8) wgpu.WGPUComputePipeline {
+    return computePipeline(device, "air_light", shader, "cs_light", &layouts);
+}
 
 pub const Air = struct {
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     pipelines: ?Pipelines = null,
     sky: ?SkyPasses = null,
+    /// The sun's map as the fog's cells ask it.
+    blocks: air_blocks.AirBlocks,
+    /// The two passes it takes to ask them, while workers make them.
+    coming: ?*air_behind.Coming = null,
     views: [max_views + 2]?View = @splat(null),
     /// The view `begin` readied, until `record` has drawn its air.
     begun: ?usize = null,
@@ -395,6 +454,14 @@ pub const Air = struct {
     grid_asked: ?numbers.Grid = null,
     /// Whether a picture keeps a history it never reads (a test compares the two).
     pictures_keep: bool = false,
+    /// Points of the sun's map every cell asks, one by one, in place of its
+    /// blocks; 0 for none. Many say what is right (a test compares the two).
+    map_points: u32 = 0,
+    /// Cells that nobody sees take one point of the sun's map (a test compares the two).
+    spares: bool = true,
+    /// What the cells ask the sun's blocks by, and what adds them up; a test hands ones that count.
+    light_shader: []const u8 = light_source,
+    sum_shader: []const u8 = sum_source,
     /// Something failed: no more air from this renderer.
     broken: bool = false,
     /// Frames begun with a history and without, ever: what a test reads.
@@ -402,11 +469,14 @@ pub const Air = struct {
     fresh: u32 = 0,
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) Air {
-        return .{ .device = device, .queue = queue };
+        return .{ .device = device, .queue = queue, .blocks = .init(device, queue) };
     }
 
+    /// ⚠ After the end of the workers that `coming` was lent to.
     pub fn deinit(self: *Air) void {
         self.release();
+        if (self.coming) |coming| coming.destroy();
+        self.coming = null;
     }
 
     /// The scene has no air (any more): give everything back.
@@ -420,6 +490,59 @@ pub const Air = struct {
         self.pipelines = null;
         if (self.sky) |*sky| sky.deinit();
         self.sky = null;
+        self.blocks.release();
+        // What a worker has in hand is there for the next fog.
+        const coming = self.coming orelse return;
+        if (!coming.isThere()) return;
+        coming.destroy();
+        self.coming = null;
+    }
+
+    /// Have the two passes made that a cell asks the sun's blocks through, by the workers of `builder`.
+    pub fn orderBlocks(self: *Air, builder: *Builder) void {
+        if (self.coming == null and !self.hasBlockPasses()) self.coming = .order(builder, self.device, self.blocks.shader);
+    }
+
+    fn hasBlockPasses(self: *const Air) bool {
+        return self.blocks.made != null and self.pipelines != null and self.pipelines.?.lights[1] != null and self.pipelines.?.seen != null;
+    }
+
+    /// Whether this frame's cells may ask the sun's blocks. A live window's frame goes on without them until the
+    /// workers of `behind` have made both passes; any other waits for these, or makes them itself.
+    fn mayAskBlocks(self: *Air, behind: ?*Builder) bool {
+        if (!self.hasBlockPasses()) if (behind) |builder| {
+            // The first frame with fog makes what it draws it through, and has the processors to itself for that.
+            if (self.coming == null and self.pipelines.?.lights[0] == null) return false;
+            self.orderBlocks(builder);
+        };
+        const coming = self.coming orelse return true;
+        if (behind == null) coming.finish();
+        if (!coming.isThere()) return false;
+        // Where something went wrong meanwhile the frame makes them once more and sees for itself whether the card
+        // refuses them (`begin`): it may have been another's error.
+        if (coming.doubted.load(.acquire) and !self.hasBlockPasses()) return true;
+        if (!self.hasBlockPasses()) {
+            const light = &self.pipelines.?.lights[1];
+            if (light.* != null) pipeline_share.releaseComputePipeline(light.*);
+            light.* = coming.light;
+            coming.light = null;
+            const seen = &self.pipelines.?.seen;
+            if (seen.*) |*own| own.deinit();
+            seen.* = coming.seen;
+            coming.seen = null;
+            if (self.blocks.made == null) {
+                self.blocks.take(coming.blocks.?);
+                coming.blocks = null;
+            }
+        }
+        coming.destroy();
+        self.coming = null;
+        return true;
+    }
+
+    /// Whether a cell asks for all of itself, of the sun's blocks or of many points, or for each of its points.
+    fn asksByCell(self: *const Air) bool {
+        return self.blocks.across > 0 or self.map_points > 0;
     }
 
     /// Whether anything of the air is on the GPU.
@@ -431,20 +554,22 @@ pub const Air = struct {
     /// What is on the card for the fog, and what for the full sky; the atlas
     /// is the fog's where there is any (`held_memory.zig`).
     pub const Held = struct {
-        fog: [max_views + 2][4]wgpu.WGPUTexture = @splat(@splat(null)),
+        fog: [max_views + 2][6]wgpu.WGPUTexture = @splat(@splat(null)),
         numbers: [max_views + 2][2]wgpu.WGPUBuffer = @splat(@splat(null)),
+        blocks: wgpu.WGPUTexture = null,
+        block_tiles: wgpu.WGPUBuffer = null,
         sky: [max_views + 3]wgpu.WGPUTexture = @splat(null),
     };
 
     pub fn held(self: *const Air) Held {
-        var all: Held = .{};
+        var all: Held = .{ .blocks = self.blocks.texture, .block_tiles = if (self.blocks.made) |*made| made.tiles else null };
         if (self.sky) |*sky| all.sky[self.views.len] = sky.tables.texture;
         for (&self.views, 0..) |*slot, index| {
             const view = if (slot.*) |*view| view else continue;
             if (view.shape.grid == null) {
                 all.sky[index] = view.atlas.texture;
             } else {
-                all.fog[index] = .{ view.light.texture, view.kept[0].texture, view.kept[1].texture, view.atlas.texture };
+                all.fog[index] = .{ view.light.texture, view.kept[0].texture, view.kept[1].texture, view.atlas.texture } ++ view.seen.?.textures();
                 all.numbers[index] = .{ view.params, view.volumes };
             }
         }
@@ -460,10 +585,18 @@ pub const Air = struct {
         self.frame += 1;
         const shape = Shape{ .grid = if (frame.fog) self.grid_asked orelse frame.quality.grid(!adapter_class.isOwnCard()) else null, .sky = frame.sky != null };
         const errors = gpu_errors.count();
-        if (frame.fog and self.pipelines == null) self.pipelines = .init(self.device);
+        if (frame.fog and self.pipelines == null) self.pipelines = .init(self.device, self.sum_shader);
+        if (shape.grid) |grid| {
+            const side = if (air_blocks.wide(frame.size)) 0 else frame.sun_map[0];
+            const by_blocks = air_blocks.acrossOf(side, grid.height) > 0 and self.mayAskBlocks(frame.behind);
+            self.blocks.resize(if (by_blocks) side else 0, frame.sun_map[1], grid.height);
+            _ = self.pipelines.?.lightOf(self.device, self.asksByCell(), self.light_shader);
+            if (by_blocks and self.pipelines.?.seen == null) self.pipelines.?.seen = .init(self.device);
+        }
         if (frame.sky != null and self.sky == null) self.sky = .init(self.device);
         self.dropUnasked(&frame);
         const index = self.viewFor(frame.view, shape);
+        if (self.views[index]) |*view| self.bindBlocks(view);
         self.dropSky();
         const refused = self.views[index] == null or (frame.sky != null and self.sky.?.tables.view == null);
         if (refused or gpu_errors.count() != errors) {
@@ -493,9 +626,12 @@ pub const Air = struct {
 
         view.rested = if (known and rests(view, &frame)) @min(view.rested + 1, longest_rest) else 0;
         const spread = numbers.jitter(view.frames);
+        const rays = numbers.Rays.of(frame.view_proj, frame.eye, frame.forward);
+        view.depth = if (self.spares and self.blocks.across > 0 and self.map_points == 0) frame.depth else null;
+        view.rays = rays;
         const drift = numbers.windOffset(&medium, frame.time, numbers.carriedIn(frame.world));
         const params = Params{
-            .rays = .of(frame.view_proj, frame.eye, frame.forward),
+            .rays = rays,
             .previous_view_proj = math.matToColMajor(if (known) view.view_proj else frame.view_proj),
             .cells = .{ grid.width, grid.height, grid.slices, if (alone) @max(grid.fresh_samples, numbers.picture_samples) else grid.fresh_samples },
             .jitter = .{ spread[0], spread[1], spread[2], if (known) numbers.keptShare(view.rested) else 0 },
@@ -504,6 +640,8 @@ pub const Air = struct {
             .previous_eye = .{ view.eye[0], view.eye[1], view.eye[2], medium.light },
             .previous_forward = .{ view.forward[0], view.forward[1], view.forward[2], view.reach },
             .others = .{ @floatFromInt(volume_count), medium.ambient, 0, numbers.keptShare(0) },
+            .sun_map = .{ @floatFromInt(self.map_points), @floatFromInt(self.blocks.across), 0, 0 },
+            .sheet = .{},
             .moves = undefined,
         };
         wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @offsetOf(Params, "moves"));
@@ -522,6 +660,11 @@ pub const Air = struct {
             .lookup = numbers.lookup(&medium, grid, frame.forward, frame.sun, frame.sky_light),
             .sky_row = sky_row,
         };
+    }
+
+    /// Whether this frame's fog asks what hides the most of the picture (`world_hiding.zig`): the cells behind that are spared.
+    pub fn asksForHiders(self: *const Air) bool {
+        return self.views[self.begun orelse return false].?.depth != null;
     }
 
     /// What moved among the casters is known, once the frame's shadow maps are
@@ -543,6 +686,24 @@ pub const Air = struct {
         wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "others") + 2 * @sizeOf(f32), &told, @sizeOf(f32));
     }
 
+    /// The fog's first pass reads this frame's blocks. ⚠ In `begin`, which draws
+    /// the scene without air when the card refuses a part of it: refused in
+    /// `record`, the frame is dropped, and so is every one after it.
+    fn bindBlocks(self: *Air, view: *View) void {
+        if (view.shape.grid == null or (view.light_group != null and view.light_blocks == self.blocks.generation)) return;
+        const pipelines = &self.pipelines.?;
+        if (view.light_group != null) wgpu.wgpuBindGroupRelease(view.light_group);
+        view.light_group = group(self.device, "air_light_bg", pipelines.light_layout, &.{
+            bufferBinding(0, view.params, @sizeOf(Params)),
+            bufferBinding(1, view.volumes, numbers.max_volumes * @sizeOf(numbers.GpuVolume)),
+            viewBinding(2, view.light.view),
+            viewBinding(3, self.blocks.view),
+            samplerBinding(4, pipelines.between_blocks),
+            viewBinding(5, view.seen.?.around.view),
+        });
+        view.light_blocks = self.blocks.generation;
+    }
+
     /// The two passes, into `encoder`: after the shadow passes, before the
     /// first pass that looks the air up.
     pub fn record(self: *Air, encoder: wgpu.WGPUCommandEncoder, scene: *const forward.ForwardPipeline) void {
@@ -557,10 +718,19 @@ pub const Air = struct {
             view.scene_group = sceneGroup(self.device, pipelines.scene_layout, scene);
             view.scene_generation = scene.scene_group_generation;
         }
+        if (self.blocks.record(encoder, scene.csm_view, view.frames == 0, &view.rays, view.reach)) |sheet| {
+            wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "sheet"), &sheet, @sizeOf(air_blocks.Sheet));
+        }
         const reads = view.frames % 2;
+        // Only behind what this frame has drawn of them (`ForwardPipeline.depth_begun`): with nothing to hide, or after
+        // an error, every cell asks for all of itself.
+        if (view.depth) |*depth| if (scene.depth_begun) {
+            view.seen.?.look(encoder, &pipelines.seen.?, pipelines.between_blocks, scene.depth_view, scene.depth_generation, .{ grid.width, grid.height });
+            wgpu.wgpuQueueWriteBuffer(self.queue, view.params, @offsetOf(Params, "sun_map") + 2 * @sizeOf(f32), depth, @sizeOf([2]f32));
+        };
         {
             const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("air_light"), .timestampWrites = null });
-            wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.light);
+            wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.lightOf(self.device, self.asksByCell(), self.light_shader));
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, view.scene_group, 0, null);
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, view.light_group, 0, null);
             wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, groups(grid.width, 4), groups(grid.height, 4), groups(grid.slices, 4));
@@ -589,6 +759,7 @@ pub const Air = struct {
     /// does, so nothing is given back only to be made again for the next one.
     fn dropUnasked(self: *Air, frame: *const Frame) void {
         const no_fog = !frame.fog and frame.view != .capture;
+        if (no_fog) self.blocks.release();
         for (&self.views) |*slot| {
             const view = if (slot.*) |*one| one else continue;
             if (view.world_identity != frame.world_identity) continue;
@@ -733,7 +904,7 @@ fn makeView(air: *const Air, name: ViewName, shape: Shape, generation: u32) ?Vie
     if (shape.sky) view.sky_group = group(device, "sky_atlas_bg", air.sky.?.out_layout, &.{viewBinding(0, view.atlas.view)});
     const grid = shape.grid orelse return view;
     const pipelines = &air.pipelines.?;
-    view.light = .make(device, "air_light", grid.width, grid.height, grid.slices);
+    view.light = .makeWith(device, "air_light", grid.width, grid.height, grid.slices, wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_StorageBinding | Cells.read_back);
     // A picture has no frame before it and none after: `seen_before` never
     // reads its history, and what is written past the edge of a texture is
     // dropped. Two cells stand in for it (one deep would not be 3D).
@@ -742,15 +913,11 @@ fn makeView(air: *const Air, name: ViewName, shape: Shape, generation: u32) ?Vie
     view.kept = .{ .make(device, "air_kept_a", kept[0], kept[1], kept[2]), .make(device, "air_kept_b", kept[0], kept[1], kept[2]) };
     view.params = createBuffer(device, "air_params", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(Params));
     view.volumes = createBuffer(device, "air_volumes", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, numbers.max_volumes * @sizeOf(numbers.GpuVolume));
-    if (view.light.view == null or view.kept[0].view == null or view.kept[1].view == null or view.params == null or view.volumes == null) {
+    view.seen = .make(device, .{ grid.width, grid.height });
+    if (view.light.view == null or view.kept[0].view == null or view.kept[1].view == null or view.params == null or view.volumes == null or !view.seen.?.isMade()) {
         view.free();
         return null;
     }
-    view.light_group = group(device, "air_light_bg", pipelines.light_layout, &.{
-        bufferBinding(0, view.params, @sizeOf(Params)),
-        bufferBinding(1, view.volumes, numbers.max_volumes * @sizeOf(numbers.GpuVolume)),
-        viewBinding(2, view.light.view),
-    });
     view.params_group = group(device, "air_params_bg", pipelines.params_layout, &.{bufferBinding(0, view.params, @sizeOf(Params))});
     for (0..2) |reads| view.sum_groups[reads] = group(device, "air_sum_bg", pipelines.sum_layout, &.{
         viewBinding(0, view.light.view),
@@ -890,6 +1057,12 @@ pub fn label(text: []const u8) wgpu.WGPUStringView {
 
 test {
     _ = adapter_class;
+    _ = air_seen;
     _ = air_moves;
+    _ = @import("air_asked_tests.zig");
+    _ = @import("air_block_turns_tests.zig");
+    _ = @import("air_reads_render_tests.zig");
     _ = @import("air_render_tests.zig");
+    _ = @import("air_shafts_render_tests.zig");
+    _ = @import("air_seen_render_tests.zig");
 }

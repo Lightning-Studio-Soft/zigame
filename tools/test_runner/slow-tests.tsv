@@ -3,6 +3,7 @@
 # nanoseconds, a tab, a file's name (or one test's). Remake it from a run with
 # -Dtest-times=<dir>, keeping every file of a tenth of a second or more:
 #   grep -hv '^#' <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn
+292464694813	gpu.air_shafts_render_tests
 280435627500	gpu.gate22_tests
 254000000000	gpu.d3d12_fxc_pipelines_tests
 213298742800	blender.made_art_tests
@@ -51,6 +52,7 @@
 37600000000	ops.nav_physics_tests
 36326002800	editor.settings_buses_tests
 35000000000	ops.museum_tests
+35000000000	gpu.air_seen_render_tests
 34803050100	ops.examples_tests
 34178610800	editor.welcome_tests
 33341694540	ops.fair_hits_tests
@@ -466,6 +468,7 @@
 2500000000	nav.mesh_tests
 2500000000	gpu.effects_panes_tests
 2500000000	gpu.effects_screen_tests
+2500000000	gpu.air_reads_render_tests
 2493944700	project.agent_guide_tests
 2491329800	editor.edit_trail_tests
 2454959000	ops.project_tool_ops_tests
