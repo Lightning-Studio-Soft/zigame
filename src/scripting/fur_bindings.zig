@@ -126,7 +126,7 @@ fn Apply(comptime tool: stroke.Tool) type {
             const root = required(lua, "root");
             const ray = surface.Ray.init(vector(lua, 2, "origin") orelse point, direction);
             const hit = surface.Hit{ .point = point, .root = root, .normal = normal, .ray = ray, .uv = math.vec3_zero, .distance = surface.norm(point - ray.origin) };
-            var options = stroke.Options{ .tool = tool, .regions = regions(lua), .radius = option(lua, "radius", 0.04), .guard = option(lua, "guard", 0.005), .strength = std.math.clamp(option(lua, "strength", 1), if (tool == .wet or tool == .dirt) @as(f32, -1) else 0, 1), .center = vector(lua, 3, "center"), .end = vector(lua, 3, "finish"), .color = vector(lua, 3, "color") orelse math.vec3_one, .direction = vector(lua, 3, "direction") orelse math.vec3_down };
+            var options = stroke.Options{ .tool = tool, .regions = regions(lua), .radius = option(lua, "radius", 0.04), .guard = option(lua, "guard", 0.005), .fade = option(lua, "fade", 0), .strength = std.math.clamp(option(lua, "strength", 1), if (tool == .wet or tool == .dirt) @as(f32, -1) else 0, 1), .center = vector(lua, 3, "center"), .end = vector(lua, 3, "finish"), .color = vector(lua, 3, "color") orelse math.vec3_one, .direction = vector(lua, 3, "direction") orelse math.vec3_down };
             if (vector(lua, 3, "normal")) |axis| options.normal = surface.unit(axis);
             if (tool == .cut and lua.typeOf(3) == .table) {
                 defer lua.pop(1);
@@ -143,8 +143,8 @@ fn Apply(comptime tool: stroke.Tool) type {
                     options.depth = @floatCast(depth);
                 }
             }
-            if (options.radius < 0.00001 or options.radius > 1000 or options.guard < 0 or surface.norm(direction) < 1e-6 or surface.norm(options.normal orelse normal) < 0.5)
-                raise(lua, "zigame.fur: check radius, guard and normal", .{});
+            if (options.radius < 0.00001 or options.radius > 1000 or options.guard < 0 or options.fade < 0 or options.fade > 1000 or surface.norm(direction) < 1e-6 or surface.norm(options.normal orelse normal) < 0.5)
+                raise(lua, "zigame.fur: check radius, guard, fade and normal", .{});
             var path: [256]u8 = undefined;
             const stencil = if (tool == .dye and lua.typeOf(3) == .table) bindings.tableString(lua, 3, "stencil", &path) else null;
             const pet = get(lua, owner, entity);

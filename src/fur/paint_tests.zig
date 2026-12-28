@@ -557,3 +557,36 @@ test "Fur soft trim tapers to the rim and repeated strokes stop at the guard" {
     try equal(45, shape[middle][3]);
     for (shape) |pixel| try expect(pixel[3] >= 45);
 }
+
+test "Fur clippers with a fade leave a slope, and a second pass takes nothing more" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.1, 0.1, 0.1),
+    });
+    const live = try ball.pet();
+    const hit = try ball.point();
+    const middle = (live.maps.width + 1) * (live.maps.width / 2);
+    const shape = live.maps.pixels[0];
+    const opt = stroke.Options{ .tool = .cut, .radius = 0.0625, .guard = 0.014, .fade = 0.0625 };
+    try expect((try ball.apply(hit, opt)).changed > 100);
+    // 512 texels across a metre: 32 to the rim of the head, 64 to the end of
+    // the slope.
+    for (0..32) |step| try equal(45, shape[middle + step][3]);
+    var before: u8 = 45;
+    for (32..64) |step| {
+        try expect(shape[middle + step][3] >= before);
+        before = shape[middle + step][3];
+    }
+    // Half way up: 14 mm and an eighth of the 66 that are left.
+    try std.testing.expectApproxEqAbs(@as(f32, 71), @import("maps.zig").float(shape[middle + 48][3]), 3);
+    try expect(before > 230);
+    try equal(255, shape[middle + 65][3]);
+    const digest = ball.digest();
+    try equal(0, (try ball.apply(hit, opt)).changed);
+    try equal(digest, ball.digest());
+}

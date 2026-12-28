@@ -291,7 +291,8 @@ struct Followed {
     // .xy how far what is here moved, in uv; .z 1 where the past does not show
     // it; .w how much brighter the past may be than what is around, for a thin
     // thing no sample fell on (less than 0: darker). A negative .z marks
-    // a fur sample with its history intact.
+    // a fur sample with its history intact. -2 where the nine depths also
+    // see through the coat, -1 elsewhere.
     @location(0) follow: vec4<f32>,
     // For the next frame: .r the farthest surface around, in metres, less than 0
     // where something that moves by itself was in front of it or right beside;
@@ -449,7 +450,7 @@ fn fs_follow(@builtin(position) position: vec4<f32>) -> Followed {
         // Coverage varies even on a solid coat. Keep its colour unless a
         // different mover (e.g. a tool) or a closer surface covered it.
         if (previous.a < 0.0 || (was_farthest >= 0.0 && own.away <= was_farthest + slack)) {
-            out.follow.z = -1.0;
+            out.follow.z = select(-1.0, -2.0, metres(farthest_depth) > nearest_away * 1.10);
         }
         return out;
     }
@@ -605,7 +606,9 @@ fn past_at(at: vec2<f32>) -> Past {
     // more it moves by parts of a pixel.
     let part = 4.0 * f * (1.0 - f);
     var past: Past;
-    past.color = vec4<f32>(max(sum / (weight + dot(weights, vec4<f32>(1.0))), vec3<f32>(0.0)), middle.a);
+    // The moving rim marks its count negative for fs_sharpen. Between
+    // opposite signs the read straddles the rim and so counts for less.
+    past.color = vec4<f32>(max(sum / (weight + dot(weights, vec4<f32>(1.0))), vec3<f32>(0.0)), abs(middle.a));
     past.crisp = 1.0 - 0.2 * min(part.x + part.y, 1.0);
     past.around = middle.rgb / 3.0 + (above + left + right + below) / 6.0;
     past.top = max(max(top_of(middle.rgb), max(top_of(above), top_of(left))), max(top_of(right), top_of(below)));
@@ -725,7 +728,7 @@ fn coat_look(coat: ptr<function, Coat>, base: vec2<i32>, before: vec2<f32>, fine
 /// much of it still counts: nothing where the patch showed something else. `before`
 /// is where the sample of `base` was: half a pixel beside it, every edge between
 /// light and dark is off on every frame, to the same side.
-fn coat_past(color: vec3<f32>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>, rests: f32) -> vec4<f32> {
+fn coat_past(color: vec3<f32>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f32>, rests: f32, travel: f32) -> vec4<f32> {
     var coat: Coat;
     coat.low = vec3<f32>(1.0e9);
     coat.high = vec3<f32>(-1.0e9);
@@ -769,7 +772,13 @@ fn coat_past(color: vec3<f32>, base: vec2<i32>, before: vec2<f32>, finer: vec2<f
     // A pixel moved by sixteen hairs is as good as a few of its own frames, not as 32:
     // believed for that long, their chance stood in the coat as dark dots.
     let taken = rests * max_of(when_sure / (far + 1.0e-5));
-    let moved = clamp(color - sign(wrong) * max(beyond - 0.004, vec3<f32>(0.0)), coat.low, coat.high);
+    // Give the locks back some contrast where the old patch, after
+    // averaging, still has much of this frame's variation. Limit the
+    // detail to one standard deviation and leave a resting coat alone.
+    let contrast = mix(0.2, 0.38, smoothstep(0.12, 0.45, was_varies.x / (now_varies.x + 1.0e-6)));
+    let spread = sqrt(was_varies * coat.seen);
+    let detail = clamp(color - was, -spread, spread);
+    let moved = clamp(color + travel * contrast * detail - sign(wrong) * max(beyond - 0.004, vec3<f32>(0.0)), coat.low, coat.high);
     return vec4<f32>(moved, (1.0 - smoothstep(0.08, 0.24, max_of(beyond))) * (1.0 - 0.75 * taken));
 }
 
@@ -854,10 +863,11 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let darker = min(may.x, level);
     let more = select(darker * (2.0 * level - darker), may.y * (2.0 * level + may.y), color.x > mean.x);
     let unlike_mean = sqrt(max(squares_of(nine, column, row) - mean * mean, vec3<f32>(0.0)));
+    let travel = select(0.0, smoothstep(1.5, 6.0, length(motion)), coat);
     if (coat && count > 0.0) {
         // What moves fast is kept for less long: its past is a little blurred.
         count *= 1.0 - 0.3 * smoothstep(1.0, 6.0, length(motion));
-        let right = coat_past(color, base, before - part * finer, finer, rests);
+        let right = coat_past(color, base, before - part * finer, finer, rests, travel);
         color = right.xyz;
         count *= right.w;
     }
@@ -879,7 +889,11 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let near_across = exp(-2.29 * narrow.x * across * across);
     let near_down = exp(-2.29 * narrow.y * down * down);
     let near = sum_of_three(near_across) * sum_of_three(near_down);
-    let fresh = sum_of(nine, near_across, near_down) / near;
+    // A fast turn gives each pixel very few samples. Share the nine
+    // already here, with the wider, jitter-centred weights used above.
+    let rim = cell.z < -1.5 && rests < 0.5;
+    let close = sum_of(nine, near_across, near_down) / near;
+    let fresh = mix(close, mean, select(0.65 * travel, 1.0, rim));
     let news = near * (2.29 / 3.14159265) * sqrt(narrow.x * narrow.y) / (finer.x * finer.y);
     // Where a spark or a sprite changed, that share of what the past is worth
     // goes, however many samples are in it.
@@ -896,13 +910,18 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // an edge beside it and would take that on every frame, on top of the last one's.
     let brightest = select(top_of_nine(samples), max(top_of_nine(samples), past.top), more > 0.0);
     shown *= min(brightest / max(top_of(shown), 1.0e-6), 1.0);
-    return vec4<f32>(unbounded(shown), count + news);
+    return vec4<f32>(unbounded(shown), select(count + news, -(count + news), rim));
 }
 
 // --- The end ----------------------------------------------------------------
 
-fn shown_at(at: vec2<i32>) -> vec3<f32> {
-    return bounded(textureLoad(t_picture, clamp(at, vec2<i32>(0), vec2<i32>(t.size.zw) - 1), 0).rgb);
+fn shown_at(at: vec2<i32>) -> vec4<f32> {
+    let pixel = textureLoad(t_picture, clamp(at, vec2<i32>(0), vec2<i32>(t.size.zw) - 1), 0);
+    return vec4<f32>(bounded(pixel.rgb), pixel.a);
+}
+
+fn shown_between(at: vec2<f32>) -> vec3<f32> {
+    return bounded(textureSampleLevel(t_picture, t_sampler, at / t.size.zw, 0.0).rgb);
 }
 
 /// The average of many samples is a little soft. Each pixel is moved away from
@@ -919,8 +938,20 @@ fn fs_sharpen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
     let s = shown_at(pixel + vec2<i32>(0, 1));
     let w = shown_at(pixel + vec2<i32>(-1, 0));
     let e = shown_at(pixel + vec2<i32>(1, 0));
-    let low = min(min(min(n, s), min(w, e)), c);
-    let high = max(max(max(n, s), max(w, e)), c);
-    let sharper = c + (c - (n + s + w + e) * 0.25) * t.frame.w * min(here.a * 0.5, 1.0);
+    let around = n.rgb + s.rgb + w.rgb + e.rgb;
+    // One gap can put the wall on a dark hair or the hair on the wall.
+    // Resolve the moving rim and its immediate neighbours only on the
+    // way to the screen. The next frame still gets the unfiltered coat.
+    if (min(here.a, min(min(n.a, s.a), min(w.a, e.a))) < 0.0) {
+        let nw = shown_between(position.xy + vec2<f32>(-1.4, -1.4));
+        let ne = shown_between(position.xy + vec2<f32>(1.4, -1.4));
+        let sw = shown_between(position.xy + vec2<f32>(-1.4, 1.4));
+        let se = shown_between(position.xy + vec2<f32>(1.4, 1.4));
+        let rim = (nw + ne + sw + se + 0.5 * around + c) * (1.0 / 7.0);
+        return vec4<f32>(unbounded(rim), 1.0);
+    }
+    let low = min(min(min(n.rgb, s.rgb), min(w.rgb, e.rgb)), c);
+    let high = max(max(max(n.rgb, s.rgb), max(w.rgb, e.rgb)), c);
+    let sharper = c + (c - around * 0.25) * t.frame.w * min(here.a * 0.5, 1.0);
     return vec4<f32>(unbounded(clamp(sharper, low, high)), 1.0);
 }
