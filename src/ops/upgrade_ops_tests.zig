@@ -152,7 +152,7 @@ pub const Bench = struct {
     root: []u8 = &.{},
     folder: []u8 = &.{},
 
-    pub fn init(self: *Bench, options: struct { old_engine_here: bool = true, git: bool = false }) !void {
+    pub fn init(self: *Bench, options: struct { old_engine_here: bool = true, git: bool = false, engine: []const u8 = "\"1.0.0\"" }) !void {
         try self.fixture.init();
         errdefer self.fixture.deinit();
         if (options.old_engine_here) _ = try self.fixture.fetch("1.0.0");
@@ -161,7 +161,7 @@ pub const Bench = struct {
         {
             var project = try ops_mod.Project.createWithOptions(allocator, self.root, "empty", "Old", .{ .git = options.git });
             defer project.deinit();
-            try project.setManifestKey(allocator, "engine", "\"1.0.0\"");
+            try project.setManifestKey(allocator, "engine", options.engine);
         }
         self.session = try ops_mod.Session.open(allocator, io, self.root);
         self.session.engine_versions_host = .{ .store = self.fixture.store(), .ours = "1.2.0" };
@@ -601,6 +601,32 @@ test "upgrade project: with the project's engine not on this computer nothing is
     try expectSays(answer, "fails on 1.2.0: the player stays on the ground");
     try expectEqual(0, bench.fixture.net.asked.items.len);
     try expectEqual(1, bench.fake.calls.items.len);
+}
+
+test "upgrade project: whatever a project calls its engine, the command that is suggested for it has one word there" {
+    // As they stand in project.json.
+    for ([_][2][]const u8{
+        .{ "\"0.9.0\"", "`zigame engine fetch 0.9.0`" },
+        .{ "\"1.0.0; echo met\"", "`zigame engine fetch \\\"1.0.0; echo met\\\"`" },
+        .{ "\"1.0.0`; echo met; `\"", "`zigame engine fetch <version>`" },
+        .{ "\"$(echo met)\"", "`zigame engine fetch <version>`" },
+        .{ "\"1.0.0\\\" & echo met & \\\"\"", "`zigame engine fetch <version>`" },
+    }) |case| {
+        errdefer std.debug.print("with \"engine\": {s}\n", .{case[0]});
+        var bench: Bench = .{};
+        try bench.init(.{ .old_engine_here = false, .engine = case[0] });
+        defer bench.deinit();
+        const answer = try bench.tryAndWait(.{});
+        defer allocator.free(answer);
+        errdefer std.debug.print("answered: {s}\n", .{answer});
+        var from: usize = 0;
+        var said: usize = 0;
+        while (std.mem.indexOfPos(u8, answer, from, "`zigame engine fetch ")) |at| : (from = at + 1) {
+            said += 1;
+            try expect(std.mem.startsWith(u8, answer[at..], case[1]));
+        }
+        try expect(said > 0);
+    }
 }
 
 test "upgrade project: where another version runs the project's own, the report names that one as missing, and says why" {

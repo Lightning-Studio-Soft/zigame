@@ -47,6 +47,7 @@ const SpokenNames = @import("spoken_names.zig").SpokenNames;
 const language_rules = @import("ui_validate_languages.zig");
 const Languages = @import("../ui/languages.zig").Languages;
 const words = @import("../ui/words.zig");
+const shell_word = @import("../util/shell_word.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 
 pub const Project = project_mod.Project;
@@ -597,7 +598,7 @@ fn checkFont(
     }
     if (project.manifest().fontPath(name) != null) return;
     if (bundled_fonts.find(name) != null) {
-        try add(allocator, list, .warn, path, "{s} names font \"{s}\", which zigame bundles; the project has no copy yet, so it draws in sans until set_theme names it or `zigame theme <dir> fonts add {s}` copies it in", .{ who, name, name });
+        try add(allocator, list, .warn, path, "{s} names font \"{s}\", which zigame bundles; the project has no copy yet, so it draws in sans until set_theme names it or `zigame theme <dir> fonts add {f}` copies it in", .{ who, name, shell_word.of(name) });
     } else if (bundled_fonts.findLoose(name)) |font| {
         try add(allocator, list, .warn, path, "{s} names font \"{s}\", which nothing has, so it draws in sans; did you mean \"{s}\" (zigame bundles it; names are exact)?", .{ who, name, font.name });
     } else {

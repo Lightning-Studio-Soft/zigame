@@ -33,6 +33,7 @@ const project_mod = @import("../project/project.zig");
 const formats = @import("../project/formats.zig");
 const asset_path = @import("asset_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -615,7 +616,7 @@ pub fn checkProject(allocator: Allocator, project: *const project_mod.Project, c
             continue;
         }
         const license = entry.licenseInfo() orelse {
-            try collector.add(.warn, file_name, null, "{s} has no licence recorded (set one with `zigame asset <dir> credit {s} --license …`)", .{ entry.path, entry.path });
+            try collector.add(.warn, file_name, null, "{s} has no licence recorded (set one with `zigame asset <dir> credit {f} --license …`)", .{ entry.path, shell_word.ofProject(entry.path, "<file>") });
             continue;
         };
         if (entry.lacksAttribution()) {

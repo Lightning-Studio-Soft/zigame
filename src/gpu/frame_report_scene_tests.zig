@@ -17,6 +17,7 @@ const harness = @import("../harness/harness.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const png = @import("../image/png.zig");
 const bindings = @import("../ui/bindings.zig");
+const frame_trial = @import("../ops/frame_trial.zig");
 const Scene = @import("measured_scene_fixture.zig").Scene;
 
 const testing = std.testing;
@@ -141,15 +142,35 @@ test "a real run names a texture nobody shrank first" {
     defer allocator.free(picture);
     try scene.write("assets/noise.png", picture);
     try scene.write("assets/noise.png.import.json", "{\"mipmaps\": false, \"compress\": false}\n");
-    // In all four of its slots, and tiled so often that no two pixels read
-    // the same part of it: a good card reads anything else quickly.
-    const floor = try scene.spawn("Floor", "{\"Transform\":{\"scale\":[200,200,200]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/noise.png\",\"normal_texture\":\"assets/noise.png\",\"metallic_roughness_texture\":\"assets/noise.png\",\"emissive_texture\":\"assets/noise.png\",\"uv_scale\":[512,512]}}");
+    // Nothing but that is dear about the floor.
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    // In all four of its slots, and tiled so often that no two pixels read the same part of it, and in
+    // patches, for which each pixel reads three parts: a good card reads anything else quickly.
+    const floor = try scene.spawn("Floor", "{\"Transform\":{\"scale\":[200,200,200]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/noise.png\",\"normal_texture\":\"assets/noise.png\",\"metallic_roughness_texture\":\"assets/noise.png\",\"emissive_texture\":\"assets/noise.png\",\"uv_scale\":[512,512],\"tiling\":\"scattered\"}}");
     const answer = try ask(&scene, 6, 3840, 2160);
     defer answer.deinit();
+    // The floor with its pictures and without, timed here as well: a card whose cache holds all of the
+    // texture may read it so quickly that the floor is dear for itself, and then the report has to say that.
+    var timed = [_]frame_trial.Suspect{ .{ .kind = .model, .members = &.{floor} }, .{ .kind = .texture, .members = &.{floor} } };
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    try frame_trial.measure(arena_state.allocator(), &.{ .session = scene.session, .renderer = scene.renderer.renderer(), .width = 3840, .height = 2160 }, &timed);
+    const share = timed[1].ms / timed[0].ms;
+    std.debug.print("  the texture is {d:.2} of the floor's {d:.2} ms\n", .{ timed[1].ms, timed[0].ms });
+    // Whatever the card, its pictures are seen to cost something.
+    try testing.expect(share > 0.02);
     const dearest = try dearestOnTheCard(&answer.report);
-    try testing.expectEqual(harness.frame_report.Kind.texture, dearest.kind);
-    try testing.expectEqualStrings("assets/noise.png", dearest.name);
     try testing.expectEqual(@as(?u32, floor), dearest.entity);
+    // The report blames the texture from a half on, and else all of the material or the floor. Near a half
+    // two timings may fall to either side.
+    switch (dearest.kind) {
+        .texture => {
+            try testing.expectEqualStrings("assets/noise.png", dearest.name);
+            try testing.expect(share > 0.4);
+        },
+        .material, .mesh => try testing.expect(share < 0.6),
+        else => return error.NothingOfTheFloor,
+    }
 }
 
 test "a real run tells an effect by its file, and none of its passes by itself" {

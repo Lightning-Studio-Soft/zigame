@@ -19,6 +19,7 @@ const io = testing.io;
 
 test {
     _ = @import("shard_tests.zig");
+    _ = @import("environment_tests.zig");
 }
 
 /// What the fixture holds: twelve tests in three files, one failing, and one

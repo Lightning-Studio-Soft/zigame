@@ -8,6 +8,7 @@ const std = @import("std");
 const engine_version = @import("src/version.zig");
 // Which shards a `-Dtest-part` runs: the same split the test runner reads.
 const test_shard = @import("tools/test_runner/shard.zig");
+const test_environment = @import("tools/test_runner/environment.zig");
 comptime {
     const manifest_version = @import("build.zig.zon").version;
     if (!std.mem.eql(u8, manifest_version, engine_version.engine)) @compileError(
@@ -390,7 +391,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = web_exe.getEmittedBin(),
         });
         const check_tests = b.addTest(.{ .root_module = check_mod });
-        const run_check = b.addRunArtifact(check_tests);
+        const run_check = testRun(b, check_tests);
         // Always run: a cached run prints nothing, and the size of the artefact is
         // half of what this step is for. It costs ~20 ms; the compile stays cached.
         run_check.has_side_effects = true;
@@ -631,7 +632,7 @@ pub fn build(b: *std.Build) void {
         graph_repo.addOptionPath("build_zig", b.path("build.zig"));
         graph_tests_mod.addOptions("graph_repo", graph_repo);
         const graph_tests = b.addTest(.{ .name = "graph_tests", .root_module = graph_tests_mod, .filters = test_filters });
-        const run_graph_tests = b.addRunArtifact(graph_tests);
+        const run_graph_tests = testRun(b, graph_tests);
         // It reads the tree, which no cached result can vouch for.
         run_graph_tests.has_side_effects = true;
         test_step.dependOn(&run_graph_tests.step);
@@ -657,7 +658,7 @@ pub fn build(b: *std.Build) void {
     // `--fuzz` on Linux stopped at "corrupted coverage file: pcs_len was zero".
     {
         const fuzz_tests = b.addTest(.{ .name = "fuzz", .root_module = test_mod, .filters = &.{"fuzz."}, .use_llvm = true });
-        const run_fuzz = b.addRunArtifact(fuzz_tests);
+        const run_fuzz = testRun(b, fuzz_tests);
         run_fuzz.has_side_effects = true;
         const fuzz_step = b.step("fuzz", "Fuzz every parser of a stranger's file: corpus mode, or coverage-guided with --fuzz (Linux)");
         fuzz_step.dependOn(&run_fuzz.step);
@@ -762,14 +763,20 @@ fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
 ///   -Dtest-part=i/n  only shards i, i + n, ...: one of n machines (CI's GPU jobs)
 ///   -Dtest-times=dir every test's time, a file per shard, to remake the weights
 ///   -Dtest-weights=f the weights to deal by (default tools/test_runner/slow-tests.tsv)
+///   -Dtest-card=own  take the graphics card for one of its own, or for a `shared` one (`ZIGAME_CARD`)
 ///   -Dtest-seconds=n start no test after n seconds, the first -Dtest-filter's first
 const Sharding = struct {
+    /// What a graphics card can be taken for. Any other word stops the build: many tests that draw are skipped where
+    /// there is no device, so a misspelt one they met themselves could pass for green.
+    const Card = enum { own, shared };
+
     b: *std.Build,
     jobs: u32,
     only: ?u32,
     part: test_shard.Shard,
     times_dir: ?[]const u8,
     weights: []const u8,
+    card: ?Card,
     seconds: ?u32,
     /// The `-Dtest-filter` words, one a line, when `seconds` is given: the order
     /// the tests are dealt and run in.
@@ -785,6 +792,7 @@ const Sharding = struct {
         const only = b.option(u32, "test-shard", "Run only this shard (1 to -Dtest-jobs) of each big test binary: what a failing shard's name says");
         const times_dir = b.option([]const u8, "test-times", "Write every test's time to this folder, a file per shard, to remake tools/test_runner/slow-tests.tsv");
         const weights = b.option([]const u8, "test-weights", "Deal the big test binaries' shards by this weights file, relative to the build root (default: tools/test_runner/slow-tests.tsv, a GPU machine's; CI's lavapipe jobs pass tools/test_runner/slow-tests-lavapipe.tsv)") orelse "tools/test_runner/slow-tests.tsv";
+        const card = b.option(Card, "test-card", "Take the graphics card for one of its own (own) or for one inside the processor (shared), whatever it is: what `auto` asks (ZIGAME_CARD, docs/TESTING.md -> \"CI\")");
         const part_text = b.option([]const u8, "test-part", "Run only part i of n (i/n) of each big test binary's shards: shards i, i + n, i + 2n, ... of -Dtest-jobs, so n machines share them");
         const seconds = b.option(u32, "test-seconds", "Start no test once a process has run its tests this long, and run them in the order of the -Dtest-filter words; each one left counts as skipped (what CI checks a pull request with: docs/TESTING.md -> \"CI\")");
         if (jobs == 0) std.debug.panic("-Dtest-jobs=0: a test binary needs at least one process", .{});
@@ -800,7 +808,7 @@ const Sharding = struct {
             b.addWriteFiles().add("first.txt", std.mem.join(b.allocator, "\n", test_filters) catch @panic("OOM"))
         else
             null;
-        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights, .seconds = seconds, .first = first };
+        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights, .card = card, .seconds = seconds, .first = first };
     }
 
     fn testRunner(sharding: Sharding) std.Build.Step.Compile.TestRunner {
@@ -815,7 +823,7 @@ const Sharding = struct {
         while (number <= sharding.jobs) : (number += 1) {
             if (sharding.only) |only| if (only != number) continue;
             if (!test_shard.inPart(sharding.part, number)) continue;
-            const run = b.addRunArtifact(tests);
+            const run = testRun(b, tests);
             if (sharding.jobs > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ number, sharding.jobs }));
             // A file argument: an edit to the weights re-runs the shards.
             run.addFileArg2(b.path(sharding.weights), .{ .prefix = "--weights=" });
@@ -825,6 +833,11 @@ const Sharding = struct {
             _ = run.addOutputDirectoryArg2("world", .{ .prefix = "--world=" });
             if (sharding.times_dir) |dir| {
                 run.addArg(b.fmt("--times={s}{c}{s}-{d}-of-{d}.tsv", .{ dir, std.fs.path.sep, label, number, sharding.jobs }));
+                run.has_side_effects = true;
+            }
+            if (sharding.card) |card| {
+                run.setEnvironmentVariable("ZIGAME_CARD", @tagName(card));
+                // Never the result kept from a run that took the card for what it is.
                 run.has_side_effects = true;
             }
             if (sharding.seconds) |seconds| {
@@ -841,6 +854,24 @@ const Sharding = struct {
         }
     }
 };
+
+/// A run of `tests`. Its result is kept for the environment it saw (`test_environment`): one on another
+/// backend is another run. A file says so and no variable of the run's own, which would freeze all of
+/// the environment (docs/TESTING.md).
+fn testRun(b: *std.Build, tests: *std.Build.Step.Compile) *std.Build.Step.Run {
+    const run = b.addRunArtifact(tests);
+    const seen = environment_seen orelse made: {
+        // What a configuration that is kept had read would be the first shell's for ever.
+        b.graph.poisonCache();
+        const text = test_environment.text(b.allocator, &b.graph.environ_map) catch @panic("OOM");
+        environment_seen = b.addWriteFiles().add("test-environment.txt", text);
+        break :made environment_seen.?;
+    };
+    run.addFileInput(seen);
+    return run;
+}
+
+var environment_seen: ?std.Build.LazyPath = null;
 
 /// The test runner's own tests (`tools/test_runner/`): the split, and a small
 /// binary built with the runner, run in shards both ways a test binary runs.
@@ -860,10 +891,11 @@ fn testRunnerTests(
     });
     const paths = b.addOptions();
     paths.addOptionPath("fixture_exe", fixture.getEmittedBin());
+    paths.addOptionPath("build_zig", b.path("build.zig"));
     const tests_mod = b.createModule(.{ .root_source_file = b.path("tools/test_runner/runner_tests.zig"), .target = target, .optimize = optimize });
     tests_mod.addOptions("runner_paths", paths);
     const tests = b.addTest(.{ .name = "test_runner_tests", .root_module = tests_mod, .filters = test_filters });
-    const run = b.addRunArtifact(tests);
+    const run = testRun(b, tests);
     test_step.dependOn(&run.step);
     if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run.step);
 }
@@ -1208,7 +1240,7 @@ fn luaPatchTests(b: *std.Build, test_filters: []const []const u8, test_step: *st
         .root_module = b.createModule(.{ .root_source_file = b.path("vendor/lua/apply_patch.zig"), .target = b.graph.host }),
         .filters = test_filters,
     });
-    const run = b.addRunArtifact(tests);
+    const run = testRun(b, tests);
     test_step.dependOn(&run.step);
     if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run.step);
 }
@@ -1644,7 +1676,7 @@ fn releaseTools(
     changelog_tests_mod.addAnonymousImport("changelog_md", .{ .root_source_file = b.path("CHANGELOG.md") });
     changelog_tests_mod.addAnonymousImport("version_source", .{ .root_source_file = b.path("src/version.zig") });
     const changelog_tests = b.addTest(.{ .name = "changelog_tests", .root_module = changelog_tests_mod, .filters = filters });
-    const run_changelog_tests = b.addRunArtifact(changelog_tests);
+    const run_changelog_tests = testRun(b, changelog_tests);
     test_step.dependOn(&run_changelog_tests.step);
     // Just the release tools' tests, in seconds (they are in `test` too).
     const tools_test_step = b.step("test:tools", "Run the release tools' tests only (changelog, docs site)");
@@ -1673,7 +1705,7 @@ fn releaseTools(
     repo_paths.addOptionPath("agents_md", b.path("AGENTS.md"));
     docs_tests_mod.addOptions("repo_paths", repo_paths);
     const docs_tests = b.addTest(.{ .name = "docs_site_tests", .root_module = docs_tests_mod, .filters = filters });
-    const run_docs_tests = b.addRunArtifact(docs_tests);
+    const run_docs_tests = testRun(b, docs_tests);
     test_step.dependOn(&run_docs_tests.step);
     tools_test_step.dependOn(&run_docs_tests.step);
 }
@@ -1734,13 +1766,13 @@ fn serverBuild(
     // too build with no GPU module at all. Only they: the engine's own tests,
     // reached through `serve`, already run in the other test binaries.
     const server_tests = b.addTest(.{ .name = "server_tests", .root_module = server_mod, .filters = &.{"server build: "} });
-    test_step.dependOn(&b.addRunArtifact(server_tests).step);
+    test_step.dependOn(&testRun(b, server_tests).step);
     const check_tests = b.addTest(.{
         .name = "server_link_check_tests",
         .root_module = b.createModule(.{ .root_source_file = b.path("tools/server/link_check_tests.zig"), .target = target, .optimize = optimize }),
         .filters = filters,
     });
-    const run_check_tests = b.addRunArtifact(check_tests);
+    const run_check_tests = testRun(b, check_tests);
     test_step.dependOn(&run_check_tests.step);
     if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run_check_tests.step);
 }
@@ -1820,7 +1852,7 @@ fn perfCheck(
     repo_paths.addOptionPath("build_zig", b.path("build.zig"));
     tests_mod.addOptions("repo_paths", repo_paths);
     const tests = b.addTest(.{ .name = "perf_check_tests", .root_module = tests_mod, .filters = filters });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(&testRun(b, tests).step);
 }
 
 /// Every file of `src/shaders`, by name. Listed anew each time: `docsBundle` has configure run always.

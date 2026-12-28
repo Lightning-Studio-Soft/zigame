@@ -327,7 +327,7 @@ pub fn writeWays(out: *Writer, provider: Provider) Writer.Error!void {
 fn writeForm(self: *Run, provider: Provider, way: *const ways.Way, form: ways.How.Form) !void {
     const out = self.out;
     try out.print("{s} is an account of its own, beside the one you have. Type this, with your own values:\n  zigame agent-setup {f} add --name {f}", .{ way.name, shell_word.of(setup_report.word(provider)), shell_word.of(way.name) });
-    for (form.variables) |variable| if (variable.secret) try out.print(" --secret {s}", .{variable.name}) else try out.print(" --variable {s}={s}", .{ variable.name, variable.value });
+    for (form.variables) |variable| if (variable.secret) try out.print(" --secret {f}", .{shell_word.of(variable.name)}) else try out.print(" --variable {f}={f}", .{ shell_word.of(variable.name), shell_word.of(variable.value) });
     if (form.arguments.len > 0) try out.print(" --arguments {f}", .{shell_word.of(try account_mod.joinArguments(self.arena, form.arguments))});
     try out.writeAll("\n");
     if (form.besides.len > 0) try out.print("{s}\n", .{form.besides});

@@ -88,6 +88,7 @@ const web = @import("../package/web.zig");
 const native_compiler = @import("../native/compiler.zig");
 const child_run = @import("../util/child_run.zig");
 const log = @import("../util/log.zig").scoped(.publish);
+const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -540,7 +541,7 @@ fn resolveLauncher(session: *Session, scratch: Allocator, target: Target, how: R
             .missing => if (host.fetch_runtimes or host.runtime_fetcher != null)
                 .{ .note = try std.fmt.allocPrint(scratch, "downloads the pinned {s} runtime first ({s}, sha256-checked)", .{ system, size }) }
             else
-                .{ .reason = try std.fmt.allocPrint(scratch, "the pinned {s} runtime is not downloaded (`zigame runtimes fetch {s}`)", .{ system, wanted.key() }) },
+                .{ .reason = try std.fmt.allocPrint(scratch, "the pinned {s} runtime is not downloaded (`zigame runtimes fetch {f}`)", .{ system, shell_word.of(wanted.key()) }) },
             .host, .not_pinned => .{ .reason = try std.fmt.allocPrint(scratch, "no {s} runtime is published for this engine yet (D26)", .{system}) },
         },
         .fetch => {
