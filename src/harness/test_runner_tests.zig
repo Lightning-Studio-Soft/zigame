@@ -470,22 +470,39 @@ test "an error raised by the test body itself is caught and reported" {
     try testing.expect(result.cases[0].message.len > 0);
 }
 
-test "screenshot, pixel and golden assertions skip on a host with no renderer" {
+test "a test whose picture nobody looked at is skipped, never passed, and its other questions still count" {
     var harness = try Harness.init();
     defer harness.deinit();
     harness.engine.has_renderer = false;
     try harness.write("visual.lua",
-        \\test("it looks right", function(t)
+        \\test("a picture that can never be right", function(t)
         \\  t.step(1)
-        \\  t.screenshot("tour_01")
-        \\  t.expect_pixels({ x = 0, y = 0, w = 8, h = 8 }, { luma_min = 0.9 })
-        \\  t.expect_golden("frame")
+        \\  t.expect_pixels({ x = 0, y = 0, w = 8, h = 8 }, { luma_min = 0.999, luma_max = 0.001 })
+        \\  t.expect(true, "logic")
         \\end)
+        \\test("a golden", function(t) t.expect_golden("frame") end)
+        \\test("wrong after its picture", function(t) t.expect_pixels({}, {}) t.expect(false, "the logic is wrong") end)
+        \\test("wrong before its picture", function(t) t.expect(false, "so is this") t.expect_golden("frame") end)
+        \\test("no question about a picture", function(t) t.step(1) t.screenshot("tour_01") end)
+        \\test("no picture at all", function(t) t.step(1) end)
     );
     const result = try harness.run(.{});
     defer runner.freeResult(testing.allocator, result);
     // No GPU is not a failure: CI still runs the logic half of every test.
-    try testing.expectEqual(@as(u32, 1), result.passed);
+    const cases = [_]struct { runner.Outcome, []const u8 }{
+        .{ .skipped, "t.expect_pixels: nobody looked at the picture, for nothing draws here (no graphics card, or --no-pictures)" },
+        .{ .skipped, "t.expect_golden(\"frame\"): nobody looked at the picture, for nothing draws here (no graphics card, or --no-pictures)" },
+        .{ .failed, "the logic is wrong" },
+        .{ .failed, "so is this" },
+        .{ .passed, "" },
+        .{ .passed, "" },
+    };
+    try testing.expectEqual(cases.len, result.cases.len);
+    for (cases, result.cases) |wanted, case| {
+        try testing.expectEqual(wanted[0], case.outcome);
+        try testing.expectEqualStrings(wanted[1], case.message);
+    }
+    try testing.expectEqual([3]u32{ 2, 2, 2 }, [3]u32{ result.passed, result.failed, result.skipped });
 }
 
 test "a pixel range outside what was rendered fails with both numbers" {

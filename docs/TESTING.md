@@ -480,29 +480,33 @@ takes (`gamepad_axis` with a `value`, `gamepad_button` with a name) and what a `
 records — `zigame run --record` writes an axis row when a stick MOVES, not once per frame,
 so a recording of a controller is as small as one of a keyboard.
 
-**Golden images.** The first run of a `t.expect_golden` with no golden **writes** it and
-passes; later runs compare, with the comparison every picture here shares ("Pictures"): the
-tolerance is for a flat colour, an edge may be off by a quarter of its contrast more, and a
-tolerance of 0 asks for every byte. `--update-golden` rewrites them all. What the run actually saw
-is written to `.zigame/test-out/<name>.png` **every time**, pass or fail — a failure report
-without the image is a failure report nobody can act on.
+**Golden images.** The first `zigame test` of a `t.expect_golden` with no golden **writes** it and
+passes (`zigame check` writes none, and skips that test); later runs compare, with the comparison
+every picture here shares ("Pictures"): the tolerance is for a flat colour, an edge may be off by a
+quarter of its contrast more, and a tolerance of 0 asks for every byte. `--update-golden` rewrites
+them all. What the run actually saw is written to `.zigame/test-out/<name>.png` **every time**, pass or
+fail — a failure report without the image is a failure report nobody can act on.
 
-**On a machine with no GPU** (CI's Linux runner), `t.screenshot`, `t.expect_pixels` and
-`t.expect_golden` **skip** rather than fail, so the logic half of every test still runs
-there. `zigame test` says so in one line. It opens the GPU when a test first asks for a
-picture, so a suite that looks at none never waits for one.
+**On a machine with no GPU** (CI's Linux runner) a test that asks about a picture
+(`t.expect_pixels`, `t.expect_golden`) is **skipped, never passed**: nobody looked at the picture.
+Its other questions still count, so it fails when its logic is wrong. Skipped alone leaves the exit
+code at 0. The last line of `zigame test` and `zigame check` says how many such tests there were, the
+skipped test's own line says why, and `not_looked_at` has the number in `--json` and in `run_tests`'
+answer. `t.screenshot` takes no picture there, but asks nothing about one, so its test can pass. Both
+commands open the GPU when a test first asks for a picture, so a suite that looks at none never waits
+for one.
 
 ### Running them
 
 ```bash
-zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit report.xml] [--update-golden] [--no-pictures] [--no-native]
+zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit report.xml] [--update-golden] [--no-new-golden] [--no-pictures] [--no-native]
 ```
 
 `--scene` is the scene each file starts from (the project's start scene without it),
-`--no-pictures` skips what the tests look at (`t.screenshot`, `t.expect_pixels`, `t.expect_golden`)
-as `zigame check` does, and opens the GPU only when a script takes a photo. `--no-native` neither
-builds nor loads the project's native code. Exit 1 on any failure. A failure prints the assertion,
-the frame it failed on, and **the last twenty events before it**:
+`--no-pictures` treats the tests as on a machine with no GPU, and opens it only when a script takes a
+photo. `--no-new-golden` skips a test whose golden is not there yet, as `zigame check` does.
+`--no-native` neither builds nor loads the project's native code. Exit 1 on any failure. A failure
+prints the assertion, the frame it failed on, and **the last twenty events before it**:
 
 ```
   FAIL the player reaches the flag  (play.lua)
@@ -515,8 +519,11 @@ the frame it failed on, and **the last twenty events before it**:
          3  script_event  Player
 ```
 
-`zigame check` runs them too, so the one command the agent is told to run before saying
-"done" notices a broken **game**, not only a broken file.
+`zigame check` runs them too, and looks at the same pictures, so the one command the agent is told
+to run before saying "done" notices a broken **game**, not only a broken file. A project whose tests
+ask about no picture opens no GPU. Pictures take time: seventy tests that each ask about one took 16
+seconds or more in one file, and 5 to 8 spread over ten, for files run side by side. `zigame check
+<dir> --no-pictures` skips them.
 
 ### Files side by side
 

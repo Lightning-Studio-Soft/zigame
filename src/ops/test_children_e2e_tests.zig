@@ -268,3 +268,139 @@ test "with no graphics card a script's photo gets the same words in every proces
     try testing.expectEqualStrings(words, helped.cases[0].message);
     try testing.expect(std.mem.find(u8, checked.stdout, words) != null);
 }
+
+/// A game with one play test, `tests/play.lua`, and what the commands say about it.
+const PictureGame = struct {
+    fixture: Fixture,
+    root: []u8,
+
+    fn init(self: *PictureGame, play: []const u8) !void {
+        try self.fixture.init();
+        errdefer self.fixture.deinit();
+        try self.fixture.tmp.dir.writeFile(io, .{ .sub_path = "game/tests/play.lua", .data = play });
+        self.root = try std.fs.path.join(allocator, &.{ self.fixture.base, "game" });
+    }
+
+    fn deinit(self: *PictureGame) void {
+        allocator.free(self.root);
+        self.fixture.deinit();
+    }
+
+    /// Vulkan alone, and none of its drivers.
+    fn takeCard(self: *PictureGame) !void {
+        for ([_][2][]const u8{
+            .{ "ZIGAME_BACKEND", "vulkan" }, .{ "VK_DRIVER_FILES", "/dev/null" }, .{ "VK_ICD_FILENAMES", "/dev/null" },
+        }) |pair| try self.fixture.environ.put(pair[0], pair[1]);
+    }
+
+    fn run(self: *PictureGame, command: []const u8, more: []const []const u8) !Said {
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(allocator);
+        try argv.appendSlice(allocator, &.{ zigame_exe.?, command, self.root });
+        try argv.appendSlice(allocator, more);
+        return .{ .result = try child_run.run(allocator, io, .{ .argv = argv.items, .environ_map = &self.fixture.environ, .create_no_window = true }) };
+    }
+
+    const Said = struct {
+        result: std.process.RunResult,
+
+        fn deinit(self: Said) void {
+            allocator.free(self.result.stdout);
+            allocator.free(self.result.stderr);
+        }
+
+        fn has(self: Said, words: []const u8) !void {
+            if (std.mem.find(u8, self.result.stdout, words) != null) return;
+            std.debug.print("\"{s}\" is not in what it said:\n{s}{s}\n", .{ words, self.result.stdout, self.result.stderr });
+            return error.TestUnexpectedResult;
+        }
+
+        fn endsWith(self: Said, code: u8, words: []const u8) !void {
+            const text = std.mem.trimEnd(u8, self.result.stdout, "\r\n");
+            const last = text[if (std.mem.findScalarLast(u8, text, '\n')) |end| end + 1 else 0..];
+            if (std.meta.eql(self.result.term, .{ .exited = code }) and std.mem.find(u8, last, words) != null) return;
+            std.debug.print("ended with {any}, not {d} and \"{s}\":\n{s}{s}\n", .{ self.result.term, code, words, self.result.stdout, self.result.stderr });
+            return error.TestUnexpectedResult;
+        }
+    };
+};
+
+const impossible_picture =
+    \\test("a picture that can never be right", function(t)
+    \\  t.load("scenes/main.json")
+    \\  t.step(2)
+    \\  t.expect_pixels({ x = 0, y = 0, w = 16, h = 16 }, { luma_min = 0.999, luma_max = 0.001 })
+    \\end)
+;
+
+const nobody_looked = "1 test asks about a picture that nobody looked at: run `zigame test` on a machine with a graphics card";
+
+// `zigame check` had nothing to draw with, and said "1 passed" of a test whose picture nobody had looked at.
+test "with no graphics card a test that asks about a picture is skipped in every process, and the last line says so" {
+    var game: PictureGame = undefined;
+    try game.init(impossible_picture);
+    defer game.deinit();
+    try game.takeCard();
+
+    const checked = try game.run("check", &.{});
+    defer checked.deinit();
+    try checked.has("tests: 0 passed, 0 failed, 1 skipped");
+    try checked.has("test \"a picture that can never be right\" is skipped: t.expect_pixels: nobody looked at the picture, for nothing draws here (no graphics card, or --no-pictures)");
+    try checked.endsWith(0, "ok: 0 errors, 0 warnings, but " ++ nobody_looked);
+    // An open question is no error, and is not logged as one.
+    try testing.expectEqual(null, std.mem.find(u8, checked.result.stderr, "no renderer in this session"));
+
+    const tested = try game.run("test", &.{});
+    defer tested.deinit();
+    try tested.endsWith(0, "ok: 0 passed, 0 failed, 1 skipped in ");
+    try tested.endsWith(0, ", but " ++ nobody_looked);
+
+    const report = try game.run("test", &.{"--json"});
+    defer report.deinit();
+    try report.has("\"passed\": 0,");
+    try report.has("\"not_looked_at\": 1,");
+    var helped = (try test_children.parseReport(allocator, report.result.stdout)).?;
+    defer helped.deinit(allocator);
+    try testing.expectEqual(1, helped.skipped);
+    try testing.expectEqual(.skipped, helped.cases[0].outcome);
+    try testing.expect(std.mem.find(u8, helped.cases[0].message, "nobody looked at the picture") != null);
+}
+
+test "`zigame check` looks at a picture as `zigame test` does, and makes no golden" {
+    var game: PictureGame = undefined;
+    try game.init(impossible_picture);
+    defer game.deinit();
+    const tested = try game.run("test", &.{});
+    defer tested.deinit();
+    // No card and no software one: the test above has that case.
+    if (std.mem.find(u8, tested.result.stdout, "no graphics card here") != null) return error.SkipZigTest;
+    try tested.endsWith(1, "failed: 0 passed, 1 failed, 0 skipped");
+    const checked = try game.run("check", &.{});
+    defer checked.deinit();
+    try checked.has("tests: 0 passed, 1 failed, 0 skipped");
+    try checked.has("the test asked for");
+    try checked.endsWith(1, "failed: 1 errors, 0 warnings");
+    // Left out by choice it is skipped, and no card is opened.
+    const without = try game.run("check", &.{"--no-pictures"});
+    defer without.deinit();
+    try without.has("tests: 0 passed, 0 failed, 1 skipped");
+    try without.endsWith(0, nobody_looked);
+    try testing.expectEqual(null, std.mem.find(u8, without.result.stderr, opened_card));
+
+    // A golden that is not there yet: a check leaves the project as it is, `zigame test` makes it, and then the check compares.
+    const dir = game.fixture.tmp.dir;
+    try dir.writeFile(io, .{ .sub_path = "game/tests/play.lua", .data = "test(\"it looks as it did\", function(t) t.load(\"scenes/main.json\") t.step(2) t.expect_golden(\"start\") end)" });
+    const first = try game.run("check", &.{});
+    defer first.deinit();
+    try first.has("there is no tests/golden/start.png yet to compare with, and `zigame test` makes it");
+    try first.endsWith(0, nobody_looked);
+    try testing.expectError(error.FileNotFound, dir.access(io, "game/tests/golden/start.png", .{}));
+    const makes = try game.run("test", &.{});
+    defer makes.deinit();
+    try makes.endsWith(0, "ok: 1 passed, 0 failed, 0 skipped");
+    try dir.access(io, "game/tests/golden/start.png", .{});
+    const second = try game.run("check", &.{});
+    defer second.deinit();
+    try second.has("tests: 1 passed, 0 failed, 0 skipped");
+    try second.endsWith(0, "ok: 0 errors, 0 warnings");
+}

@@ -617,6 +617,10 @@ pub fn runTests(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(result.failed);
     try json.objectField("skipped");
     try json.write(result.skipped);
+    if (result.notLookedAt() > 0) {
+        try json.objectField("not_looked_at");
+        try json.write(result.notLookedAt());
+    }
     try json.objectField("duration_ms");
     try json.write(result.duration_ms);
     if (!((try args.optionalBool("detail")) orelse false)) return writeTestFailures(ctx, out, &json, &document, result);
@@ -640,6 +644,9 @@ pub fn runTests(ctx: Context, args: Args, out: *Stringify) CallError!void {
             // The last events before the failure: what the game was doing.
             try json.objectField("events");
             try json.print("{s}", .{case.events_json});
+        } else if (case.message.len > 0) {
+            try json.objectField("message");
+            try json.write(case.message);
         }
         try json.endObject();
     }
@@ -688,11 +695,15 @@ fn writeTestFailures(ctx: Context, out: *Stringify, json: *Stringify, document: 
             try json.write(result.failed - listed);
         }
     }
-    try json.objectField("next");
-    try json.write(if (result.failed > 0)
+    var next: std.Io.Writer.Allocating = .init(ctx.arena);
+    result.writeNotLookedAt("", &next.writer) catch return error.OutOfMemory;
+    if (result.notLookedAt() > 0) next.writer.writeAll("; ") catch return error.OutOfMemory;
+    next.writer.writeAll(if (result.failed > 0)
         "detail: true answers every case and the last 20 events before each failure; filter runs some"
     else
-        "detail: true answers every case");
+        "detail: true answers every case") catch return error.OutOfMemory;
+    try json.objectField("next");
+    try json.write(next.written());
     try json.endObject();
     try writeTextResult(out, document.written());
 }

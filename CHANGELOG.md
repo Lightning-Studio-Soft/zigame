@@ -146,6 +146,7 @@ These have no switch:
 - A single point on a shadow's edge can differ by a texel. A game's own shader that reads `sun_shadow_map` itself keeps the slower way of drawing shadows.
 - Very full piles now stand. Past about four thousand pairs of bodies touching at once, the step used to fail and things fell through the floor.
 - A Zig game or native code that keeps a component pointer from one frame to the next and writes through it changes nothing on screen: ask for the component again each frame.
+- `zigame check` may find tests of yours that fail. 1.0 counted a play test that asks about a picture (`t.expect_pixels`, `t.expect_golden`) as passed without looking at it. Now `check` looks where there is a graphics card, as `zigame test` always did, and where there is none such a test counts as skipped. `zigame check <dir> --no-pictures` leaves the pictures out.
 - Published games with updates: a copy built with 1.0.0 or 1.0.1 plays the first start after an update with its old engine. When the new version uses something that engine does not know, that start says "cannot start: its first scene could not be read", and the next one plays.
 
 ### Fixed
@@ -166,6 +167,7 @@ These have no switch:
 - zigames open at once keep each other's settings, recent projects and trust. <!-- 65f131640 -->
 - The editor and a match's host close at once. On Windows, a program that says too much, an agent that hangs when asked for its version or a Blender export that hangs no longer holds zigame up. <!-- 65f131640 5759bc017 -->
 - On Windows, ending zigame also ends the older zigame it had handed your project to. <!-- fc750114e -->
+- A play test whose picture nobody looked at no longer counts as passed. `zigame check` looks at the pictures itself. Where nothing can draw them the test is skipped, and `check`, `zigame test` and `run_tests` say so.
 - `play_look` counts an event once, and refuses a sheet of pictures over 512 MB, saying which size fits. <!-- 45c59fb10 e78e68e9c -->
 
 #### Games, saves and screens

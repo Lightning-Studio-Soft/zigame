@@ -195,4 +195,8 @@ test "the GPU a host holds back is started by the first test that looks at a pic
     try expectEqual(@as(u32, 1), gpu_starts);
     try expectEqual(@as(usize, 2), result.cases.len);
     try expectEqual(@as(u32, 0), result.failed);
+    // The first takes a picture, and asks nothing about it.
+    try expectEqual(.passed, result.cases[0].outcome);
+    try expectEqual(.skipped, result.cases[1].outcome);
+    try expectEqual(1, result.notLookedAt());
 }

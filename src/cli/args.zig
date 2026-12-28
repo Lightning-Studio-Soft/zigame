@@ -927,9 +927,12 @@ pub const Invocation = struct {
     junit: ?[]const u8 = null,
     /// `test --update-golden`: rewrite golden PNGs instead of comparing.
     update_golden: bool = false,
-    /// `test --no-pictures`: picture assertions are skipped, as `check` skips
-    /// them. A photo that a script takes is taken, as `check` takes it.
+    /// `test` and `check --no-pictures`: nothing draws, so a test that asks about a
+    /// picture is skipped. A photo that a script takes is taken all the same.
     no_pictures: bool = false,
+    /// `test --no-new-golden`: a golden that is not there yet is not made, and
+    /// its test is skipped (what `check` starts its helpers with).
+    no_new_golden: bool = false,
     /// `test --no-native`: neither build nor load the project's native code,
     /// trusted or not (what `ops/test_children.zig` starts its helpers with).
     no_native: bool = false,
@@ -1416,6 +1419,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
         }
         if (std.mem.eql(u8, arg, "--no-pictures")) {
             invocation.no_pictures = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--no-new-golden")) {
+            invocation.no_new_golden = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--no-native")) {
@@ -3052,7 +3059,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame new <dir> [--template empty|sandbox3d|platformer|top_down_2d|platformer_game | --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout] [--name X]", .text = "Create a project from a template, git init and make the first commit. --example makes a copy of one of the finished example games instead (docs/TEMPLATES.md)." },
     .{ .syntax = "zigame run <dir> [--headless] [--seconds N] [--size WxH] [--language <tag>] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]", .text = "Play the default scene in its own window using project.json window settings. --size overrides the saved dimensions for this run. --language plays it in one of its languages whatever the player chose (long: its own lines, longer). WASD and arrow keys reach scripts; Esc opens a configured pause menu, otherwise it quits. The close button quits. --headless ticks with no window until Ctrl+C; --seconds N stops after N simulated seconds. --record writes input to a .replay file, --replay plays one back (headless, in a second session), --replay with --watch plays it in the window in real time and prints the same final digest, --until N stops at frame N, --digest prints each frame's state digest, --trace writes every game event as a JSON line, and --chrome-trace writes every frame split by system as a Chrome trace (open it in ui.perfetto.dev). Every 5 s a window logs its pacing line: frame intervals (p50/p95/p99/max), the steps each frame ran, and how far the motion strayed. An output path is absolute, or relative to the project." },
     .{ .syntax = "zigame build <dir> [--out <path>] [--name X] [--target windows-x86_64|linux-x86_64|macos-aarch64] [--single-file] [--mac-app] [--targz] [--installer] [--deb] [--update <base-url>] [--new-update-key] [--web [--wasm <path>]]", .text = "Package the project into a folder someone can double-click: <out>/<Name>/ (default <dir>/dist/<Name>) holds a copy of this executable, the game/ folder and zigame-launch.json. --target packages for another platform instead: its pinned zigame runtime is downloaded once into the per-user cache, verified by size and sha256, and the bundle goes to <out>/<target>/<Name>/ (`zigame runtimes`). --single-file also writes <out>/<Name>-single/<Name>.exe: the same bundle inside one executable, unpacked next to the user's other games the first time it runs. --mac-app writes <Name>.app + make_dmg.sh, --targz the Linux tarball + AppImage recipe, --installer the Inno Setup script + build-installer.cmd, each from a bundle for ITS platform (another platform's goes to <out>/<target>/ around its pinned runtime) and finished by hdiutil, appimagetool or ISCC when that tool is installed (ZIGAME_ISCC/ZIGAME_HDIUTIL/ZIGAME_APPIMAGETOOL, PATH, its install folder); a missing tool is named with where to get it. --deb writes a Debian package installing under /opt/<package> with a menu entry, from a bundle with a Linux launcher (built on Linux, or with --target linux-x86_64). --update <base-url> also writes <out>/<Name>-update/latest.json (Ed25519-signed; it needs .zigame/update-key.secret and an https:// base URL, and refuses the build without either) naming the single-file exe or, without --single-file, a fresh .tar.gz of the bundle; the launch file gains \"version\" and \"update\" so the built game checks <base-url>/latest.json on its own (docs/PACKAGING.md -> \"Updates\"). --new-update-key writes that secret and prints its public key, without building anything. --web builds for the browser instead (on its own, no other target): <out>/<Name>-web/ holds index.html, the page's scripts, zigame.wasm (the web game module: --wasm <path>, else ZIGAME_WEB_WASM, else web/zigame.wasm beside this zigame's folder, which `zig build web` makes) and game.tar (the project), and <out>/<Name>-web.zip is that folder with index.html at its root, for itch.io's HTML5 upload. A project with native code (src/root.zig) is built only once the folder is trusted (--trust, or the question at the terminal): its library goes into game/.native/ for the bundle's platform, and --web links it into zigame.wasm with the pinned Zig and the engine archive libzigame-web.a beside the module (`zig build web` makes both), else the one this engine pins (downloaded once, size and sha256 checked). Refuses a project that fails `zigame check` (docs/PACKAGING.md, docs/WEB.md -> \"Native code\")." },
-    .{ .syntax = "zigame check <dir>", .tool = "check" },
+    .{ .syntax = "zigame check <dir> [--no-pictures]", .tool = "check" },
     .{ .syntax = "zigame agent-files <dir> [--json]", .tool = "write_agent_files" },
     .{ .syntax = "zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent " ++ agent_names ++ "]", .tool = "set_agent_model" },
     .{ .syntax = "zigame native <dir> [--force] [--json]", .tool = "build_native" },
@@ -3113,7 +3120,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame checkpoint <dir> \"<summary>\" [--picture <png>|game|editor|<bookmark>] [--json]", .tool = "checkpoint" },
     .{ .syntax = "zigame undo <dir>", .text = "Undo one checkpoint: revert the newest agent turn or direct edit that is not already undone (a `git revert`, so history stays linear and nothing is rewritten) and reload the scene. Repeatable down to the project's first checkpoint; a rollback ends the run." },
     .{ .syntax = "zigame redo <dir>", .text = "Put back what `zigame undo` took away, one checkpoint at a time: reverts the newest undo that has not been reapplied and reloads the scene. Refuses once the redo run has ended (nothing was undone, or a new checkpoint after the undos ended it), or when the working tree has uncommitted changes." },
-    .{ .syntax = "zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit <path>] [--update-golden] [--no-pictures] [--no-native]", .tool = "run_tests" },
+    .{ .syntax = "zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit <path>] [--update-golden] [--no-new-golden] [--no-pictures] [--no-native]", .tool = "run_tests" },
     .{ .syntax = "zigame events <dir> [--since N] [--kind K] [--entity N] [--max N] [--json]", .tool = "events" },
     .{ .syntax = "zigame bench <dir> [--scene S] [--frames N] [--render WxH] [--runs N] [--compare] [--write-baseline] [--baseline file.json] [--reason TEXT] [--chrome-trace out.json] [--json]", .tool = "bench" },
     .{ .syntax = "zigame snapshot <dir> <name>", .tool = "snapshot" },

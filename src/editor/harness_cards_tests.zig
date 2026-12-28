@@ -78,6 +78,17 @@ test "a run that passes flips the same card green" {
     try expectEqualStrings("5 passed in 0.8 s (filter: coin)", card.headline);
 }
 
+test "the headline says how many tests asked about a picture that nobody looked at" {
+    var buffer: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    const cases = [_]api.TestCaseResult{
+        .{ .name = "it looks right", .file = "play.lua", .outcome = .skipped, .message = "nobody looked", .frame = 1, .duration_ms = 1, .events_json = "[]" },
+    };
+    // Two more were left out by the filter: they have no case.
+    try cards.writeHeadline(&writer, .{ .passed = 4, .failed = 0, .skipped = 3, .duration_ms = 1200, .cases = &cases }, "");
+    try expectEqualStrings("4 passed · 3 skipped (1 for a picture nobody looked at) in 1.2 s", writer.buffered());
+}
+
 test "a run with no tests says so instead of claiming success" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -213,6 +213,8 @@ pub fn startRenderer(self: *Session) void {
 fn hostScreenshot(ctx: *anyopaque, name: []const u8) anyerror!void {
     const self = from(ctx);
     startRenderer(self);
+    // Asked here: the op would log an error, and this is none.
+    if (self.renderer == null) return error.NotSupported;
     const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ golden_mod.output_dir, name });
     defer self.allocator.free(path);
     return self.ops().screenshot(.{ .path = path });
@@ -221,6 +223,7 @@ fn hostScreenshot(ctx: *anyopaque, name: []const u8) anyerror!void {
 fn hostProbe(ctx: *anyopaque, rect: golden_mod.Rect) anyerror!golden_mod.Stats {
     const self = from(ctx);
     startRenderer(self);
+    if (self.renderer == null) return error.NotSupported;
     const result = try harness_ops.opProbePixels(self, .{
         .x = rect.x,
         .y = rect.y,
@@ -268,6 +271,7 @@ fn hostGoldenCompare(ctx: *anyopaque, name: []const u8, tolerance: f64, update: 
     defer self.allocator.free(absolute);
     const golden_bytes = std.Io.Dir.cwd().readFileAlloc(self.io, absolute, self.allocator, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => {
+            if (!self.play_tests.make_golden) return error.NoGolden;
             // No golden yet: write it and pass, so the first run of a new
             // test records the reference instead of failing on its absence.
             try writePng(self, golden_path, width, height, pixels);
@@ -407,10 +411,12 @@ pub const State = struct {
     late_renderer: ?LateRenderer = null,
     /// Where the run in progress started (`hostBeginFile`).
     start: ?*const KeptWorld = null,
+    /// `TestRunRequest.make_golden` of the run in progress.
+    make_golden: bool = true,
 
     pub const LateRenderer = struct {
         ctx: *anyopaque,
-        /// Null when there is no GPU here: picture assertions are skipped.
+        /// Null when there is no GPU here: a test that asks about a picture is skipped.
         start: *const fn (ctx: *anyopaque) ?ops_mod.Renderer,
     };
 
@@ -456,6 +462,7 @@ fn childrenFor(self: *Session, request: api.TestRunRequest, dir: []const u8) ?te
             // Set once the world is kept: a test's `t.load` frees the session's.
             .scene = null,
             .no_pictures = !hasPictures(self),
+            .make_golden = request.make_golden,
             .environ = self.play_tests.environ,
         },
     };
@@ -509,6 +516,8 @@ pub fn opRunTests(ctx: *anyopaque, allocator: Allocator, request: api.TestRunReq
         defer kept.putBack(self);
         self.play_tests.start = &kept;
         defer self.play_tests.start = null;
+        self.play_tests.make_golden = request.make_golden;
+        defer self.play_tests.make_golden = true;
         break :blk test_runner.run(allocator, self.io, testHost(self), .{
             .dir = absolute,
             .dir_label = relative,
