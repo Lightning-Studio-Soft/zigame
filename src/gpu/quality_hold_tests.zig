@@ -186,6 +186,88 @@ test "picture quality: a very slow device goes straight to the smallest picture 
     try equal(0.5, hold.scale);
 }
 
+test "picture quality: light that is on its way makes no level final, and a gate that shuts meanwhile waits for it" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    const takes = struct {
+        fn of(quality: *const QualityHold, size: *const ScaleHold, light: f32) f32 {
+            const picture: f32 = switch (quality.level) {
+                .standard => 30,
+                .balanced => 27,
+                .low => 20,
+                else => 12,
+            };
+            return picture * size.scale * size.scale + light;
+        }
+    }.of;
+    // Too slow without the light is too slow. Low would do, so the size follows.
+    for (0..60) |_| {
+        trial.lack(&hold, true);
+        frames(&trial, &hold, takes(&trial, &hold, 0), 1);
+    }
+    try equal(.low, trial.level);
+    try expect(!trial.fixed and hold.scale < 0.9);
+    // The title ends. What its choice lacks is measured in the game.
+    for (0..60) |_| {
+        trial.begin(&hold, full_hd, false);
+        trial.lack(&hold, true);
+        frames(&trial, &hold, takes(&trial, &hold, 0), 1);
+    }
+    try expect(!trial.fixed and !trial.frozen);
+    trial.lack(&hold, false);
+    try equal(1, hold.scale);
+    for (0..240) |_| {
+        trial.begin(&hold, full_hd, false);
+        frames(&trial, &hold, takes(&trial, &hold, 5), 1);
+    }
+    try equal(.low, trial.level);
+    try expect(trial.fixed and trial.frozen);
+    try expect(takes(&trial, &hold, 5) < 1000.0 / 60.0);
+    const chosen = hold.scale;
+    for (0..240) |_| {
+        trial.begin(&hold, full_hd, false);
+        frames(&trial, &hold, 90, 1);
+    }
+    try equal(chosen, hold.scale);
+
+    // With the gate shut from the start there is nothing to finish.
+    trial = .{};
+    hold = .{};
+    for (0..60) |_| {
+        trial.begin(&hold, full_hd, false);
+        trial.lack(&hold, true);
+        frames(&trial, &hold, 40, 1);
+    }
+    try expect(trial.frozen and !trial.fixed);
+    try equal(.standard, trial.level);
+    try equal(1, hold.scale);
+}
+
+test "picture quality: a very slow device chosen without the light measures its size with it" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    trial.lack(&hold, true);
+    frames(&trial, &hold, 120, 3);
+    try equal(.minimum, trial.level);
+    // There is time for the largest picture as long as nothing bounces.
+    for (0..30 * 30) |_| {
+        trial.lack(&hold, true);
+        frames(&trial, &hold, 18 * hold.scale * hold.scale, 1);
+    }
+    try equal(1, hold.scale);
+    trial.begin(&hold, full_hd, false);
+    try expect(!trial.frozen);
+    trial.lack(&hold, false);
+    for (0..240) |_| {
+        trial.begin(&hold, full_hd, false);
+        frames(&trial, &hold, 18 * hold.scale * hold.scale + 15, 1);
+    }
+    try expect(trial.frozen and hold.scale < 1);
+    try expect(18 * hold.scale * hold.scale + 15 < 1000.0 / 30.0);
+}
+
 test "picture quality: a level caps the light that bounces and never turns it off" {
     const Quality = @import("../project/rendering_settings.zig").Resolution.Quality;
     const Light = @import("../components/mod.zig").EnvironmentBouncedLight;

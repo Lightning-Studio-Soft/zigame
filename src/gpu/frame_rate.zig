@@ -59,10 +59,12 @@ pub const FrameRate = struct {
             const gate = resolution.quality_when;
             const allowed = gate.len == 0 or (variables.getNumber(world, gate) orelse 0) != 0;
             self.quality.begin(&self.hold, .{ .world = world.write_revision >> 40, .width = width, .height = height, .scale = scale }, allowed);
+            // The light came, or nobody asks for it any more.
+            if (renderer.bounced.behind.coming == null) self.quality.lack(&self.hold, false);
             if (answer) |reply| self.quality.heardOf(&self.hold, reply.milliseconds, reply.mark);
             if (!renderer.frame_clock.cannot) held.resolution.?.quality = self.quality.level;
             held.resolution.?.scale = self.hold.scale;
-            if (!allowed) return held;
+            if (self.quality.frozen) return held;
         } else {
             if (self.quality.request != null) {
                 self.quality = .{};
@@ -89,10 +91,16 @@ pub const FrameRate = struct {
         return if (resolution.quality == .auto and self.on and self.quality.request != null) self.quality.level else resolution.quality;
     }
 
-    /// Another light is being made beside this frame (`light_behind.zig`). The frame has
-    /// the light from before and pays for both, so Auto doesn't judge its level by it.
-    pub fn leaveOut(self: *const FrameRate, renderer: *WorldRenderer) void {
+    /// Light is being made beside this frame (`light_behind.zig`). A frame that has another
+    /// one until then, or pays for the probes' first rounds, says nothing about its level. One
+    /// without any light costs less than the level will: Auto may find it too slow, no more.
+    pub fn leaveOut(self: *FrameRate, renderer: *WorldRenderer) void {
         if (!self.on or renderer.readback or renderer.capturing or self.quality.request == null) return;
+        const behind = &renderer.bounced.behind;
+        const bare = behind.shown == .off;
+        if (bare) self.quality.lack(&self.hold, true);
+        if (bare and behind.coming.?.learned == 0 and !self.quality.frozen and renderer.assets.pendingCount() == 0)
+            return renderer.frame_clock.mark(self.hold.number);
         renderer.frame_clock.mark(0);
     }
 

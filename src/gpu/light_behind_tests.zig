@@ -19,6 +19,7 @@ const Quality = components.EnvironmentBouncedLight;
 const Level = @import("../project/rendering_settings.zig").Resolution.Quality;
 const Shot = first_use.Shot;
 const Window = first_use.Window;
+const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
 /// A frame may change a pixel by so many of 255 while the light comes in.
 const most_step = 10;
@@ -557,12 +558,17 @@ test "light_behind: a level of picture quality caps it, and what is made before 
     try expect(room.behind().coming == null);
 }
 
-test "light_behind: Auto judges no level by the frames before the light is there" {
+test "light_behind: Auto judges no level by frames that have another light" {
     var room: Room = undefined;
     try room.init(.medium);
     defer room.deinit();
     const renderer = &room.window.slab.renderer;
-    try room.window.settle();
+    for (0..4 * enough) |_| {
+        try room.window.frame();
+        if (room.behind().shown == .medium) break;
+        light_behind.finish(renderer);
+    }
+    try expectEqual(Quality.medium, room.behind().shown);
     try first_use.hold(&renderer.pipeline.builder);
     room.window.settings = .{ .resolution = .{ .quality = .auto, .frame_rate = 60 } };
     renderer.frame_rate.on = true;
@@ -572,7 +578,7 @@ test "light_behind: Auto judges no level by the frames before the light is there
         try room.window.frame();
         renderer.frame_clock.finish();
         if (renderer.frame_clock.cannot) return error.SkipZigTest;
-        try expect(room.behind().shown != .high);
+        try expectEqual(Quality.medium, room.behind().shown);
         try expect(trial.count == 0 and !trial.fixed and trial.level == .standard);
     }
     light_behind.finish(renderer);
@@ -583,4 +589,75 @@ test "light_behind: Auto judges no level by the frames before the light is there
     }
     try expect(trial.count > 0 or trial.fixed);
     try expectEqual(Quality.high, room.behind().shown);
+}
+
+/// What a weak card would answer, in milliseconds: the picture at this level and size, the light
+/// on it, and half of one that learns unseen.
+fn weakCard(renderer: *const WorldRenderer) f32 {
+    const bounce = struct {
+        fn of(light: Quality) f32 {
+            return switch (light) {
+                .off => 0,
+                .low => 5,
+                .medium => 10,
+                .high => 20,
+            };
+        }
+    }.of;
+    const rate = &renderer.frame_rate;
+    const behind = &renderer.bounced.behind;
+    const picture: f32 = switch (rate.quality.level) {
+        .project, .auto, .standard => 30,
+        .balanced => 27,
+        .low => 20,
+        .minimum => 12,
+    };
+    const learns = if (behind.coming) |coming| (if (coming.learned > 0) 0.5 * bounce(coming.field.quality) else 0) else 0;
+    return picture * rate.hold.scale * rate.hold.scale + bounce(behind.shown) + learns;
+}
+
+test "light_behind: a first light that takes longer than the title is a part of what Auto chooses" {
+    var room: Room = undefined;
+    try room.init(.high);
+    defer room.deinit();
+    const renderer = &room.window.slab.renderer;
+    const rate = &renderer.frame_rate;
+    room.window.settings = .{ .resolution = .{ .quality = .auto, .frame_rate = 60, .min_scale = 0.5 } };
+    rate.on = true;
+    try first_use.hold(&renderer.pipeline.builder);
+    // One frame on that card. The real answer is thrown away, and this one told in its place.
+    const drawn = struct {
+        fn frame(one: *Room) !f32 {
+            const drawer = &one.window.slab.renderer;
+            try one.window.frame();
+            drawer.frame_clock.finish();
+            if (drawer.frame_clock.cannot) return error.SkipZigTest;
+            const cost = weakCard(drawer);
+            one.window.pace = cost / 1000;
+            const auto = &drawer.frame_rate;
+            if (drawer.frame_clock.worked(&auto.heard)) |reply| auto.quality.heardOf(&auto.hold, cost, reply.mark);
+            return cost;
+        }
+    }.frame;
+    // The title, while the driver makes the light's passes. Too slow without it is too slow.
+    var time: f32 = 0;
+    while (time < 3000) time += try weakFrame(&room);
+    try expectEqual(Quality.off, room.behind().shown);
+    try expectEqual(.low, rate.quality.level);
+    try expect(!rate.quality.fixed);
+    // The game begins, and its gate is shut. The light comes later.
+    room.window.settings.resolution.?.quality_when = "menu";
+    for (0..5) |_| _ = try weakFrame(&room);
+    light_behind.finish(renderer);
+    time = 0;
+    while (time < 10_000 and !rate.quality.frozen) time += try weakFrame(&room);
+    try expect(rate.quality.frozen and rate.quality.fixed);
+    try expectEqual(.low, rate.quality.level);
+    try expectEqual(Quality.low, room.behind().shown);
+    try expect(try weakFrame(&room) < 1000.0 / 60.0);
+    // From here on the game keeps what it has, whatever it draws.
+    const chosen = rate.hold.scale;
+    for (0..60) |_| rate.quality.heardOf(&rate.hold, 90, rate.hold.number);
+    _ = try weakFrame(&room);
+    try expectEqual(chosen, rate.hold.scale);
 }
