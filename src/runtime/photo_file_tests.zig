@@ -27,6 +27,14 @@ test "player photo: the album describes the two pictures side by side" {
     try testing.expectEqual(2, @import("photo_album.zig").names.len);
 }
 
+test "player photo: a computer or a program that cannot draw is named in words, not by an error's name" {
+    for ([_]anyerror{ error.NoRenderer, error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice }) |err| {
+        const words = files.reason(err);
+        try testing.expect(!std.mem.eql(u8, words, @errorName(err)));
+        try testing.expect(std.mem.indexOfScalar(u8, words, ' ') != null);
+    }
+}
+
 test "player photo: only one safe game folder, including accented titles" {
     var buffer: [@import("../package/name.zig").max_len]u8 = undefined;
     try testing.expectEqualStrings("Café & Sea", files.gameFolder(&buffer, "Café & Sea"));

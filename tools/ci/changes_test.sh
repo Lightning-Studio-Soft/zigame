@@ -48,6 +48,12 @@ expect "issue templates, CODEOWNERS and dependabot run nothing" none .github/ISS
 # Code.
 expect "engine code runs the tests near it, the binary, the docs site and the wasm check" "near binary docs web" src/ops/ops.zig
 expect "an engine shader is engine code too" "near binary docs web" src/shaders/pbr.wgsl
+expect "what the server program imports asks for the job that builds it" "near binary docs web" src/server_main.zig src/cli/test_commands.zig src/runtime/standalone.zig src/gpu/headless.zig
+step="$(awk '/^      - / { step = "" } { step = step $0 "\n" } /zig build server / { print step; exit }' .github/workflows/ci.yml)"
+case "$step" in
+    *"if: needs.changes.outputs.binary == 'true'"*) passed=$((passed + 1)) ;;
+    *) echo "FAIL no step of ci.yml builds zigame-server whenever the binary is built"; failed=$((failed + 1)) ;;
+esac
 expect "the runner runs everything" all game/main.zig
 expect "a vendored port runs everything" all vendor/lua/PORTING.md
 expect "a test fixture runs everything" all tests/ui/lint-baseline.json
@@ -68,6 +74,8 @@ expect "this table runs everything" all tools/ci/changes.sh
 # Tools and the browser build.
 expect "a release tool runs the tools tests" "tools" tools/docs_site/site.zig tools/changelog/main.zig
 expect "the graph runs the tools tests" "tools" tools/code_graph/main.zig
+expect "what reads the server program after its build runs that build" "tools binary" tools/server/link_check.zig
+expect "the server's container scripts run the tools tests" "tools" tools/server/build.sh tools/server/Dockerfile
 expect "the perf checker's tests are in the rest of the core step, with the tools'" "rest" tools/perf_check/perf_check.zig
 expect "a browser-build tool runs the wasm check" "web" tools/web/check.mjs
 expect "the web page is compiled into the engine" "web near" web/page.zig web/zigame.js

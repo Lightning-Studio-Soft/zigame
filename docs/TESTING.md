@@ -3346,13 +3346,14 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 
 | A change to | needs |
 | --- | --- |
-| `src/` | the tests nearest it; zigame's build, its play tests and the compile for Windows and macOS; the docs checks; `zig build web-check` |
+| `src/` | the tests nearest it; zigame's build, its play tests, the server program's build and the compile for Windows and macOS; the docs checks; `zig build web-check` |
 | `docs/*.md` | the docs checks, the tools' tests, and the tests that read these docs (the engine embeds them) |
 | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks and the tools' tests |
 | `THIRD_PARTY_NOTICES.md`, `LICENSE` | the tests that read them |
 | `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
+| `tools/server/*.zig` | the tools' tests; the builds and compile checks of a change to `src/` (`link_check.zig` reads the server program) |
 | `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, `tools/ci/defender.ps1`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
 | `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
@@ -3413,7 +3414,8 @@ was in.
 
 **The checks of each system.** `linux checks` builds zigame and runs **`zigame test`** for every
 template and example, the Phase 13 gate and a determinism check that replays the platformer twice and
-diffs the per-frame digests (`tools/ci/harness.sh`). Two compile checks stand in for the systems a
+diffs the per-frame digests (`tools/ci/harness.sh`). It builds `zigame-server` too (`zig build server`),
+which fails when one of its commands reaches graphics code. Two compile checks stand in for the systems a
 pull request does not run on: `zig build check -Dtarget=x86_64-windows-gnu`, zigame's code for
 Windows as far as the compiler's errors go, and `zig build mac-check`, the core tier's tests compiled
 and linked for macOS. At night it adds `zig build test:rest` and the benches (`tools/ci/bench.sh`: the

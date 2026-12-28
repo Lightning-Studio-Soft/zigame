@@ -2665,6 +2665,7 @@ test {
     // Phase 22: the capture op's refusals (its renders are a GPU test).
     _ = @import("capture_ops.zig");
     _ = @import("../runtime/photo_file.zig");
+    _ = @import("photo_ops_tests.zig");
     // `play_look`: the same digests as the calls one by one, `until`, a failure in the middle.
     _ = @import("play_look_ops.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet, and a

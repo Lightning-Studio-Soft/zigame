@@ -15,6 +15,7 @@ const bench_ops = @import("../ops/bench_ops.zig");
 const gpu_times = @import("../ops/gpu_times.zig");
 const budget_readings = @import("../ops/budget_readings.zig");
 const shell_word = @import("../util/shell_word.zig");
+const standalone = @import("../runtime/standalone.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -91,9 +92,10 @@ pub fn runCheck(init: std.process.Init, invocation: Invocation, out: *Writer) !u
 /// Run the project's `tests/` as part of `check`, printing only the failures.
 /// Null when the project has no tests directory (every project, at first).
 fn runCheckTests(init: std.process.Init, session: *Session, out: *Writer) !?api.TestRunResult {
-    var camera = @import("../runtime/standalone.zig").HeadlessCamera{ .host = session };
+    var camera = standalone.HeadlessCamera{ .host = session };
     camera.attach();
     defer camera.deinit();
+    if (comptime standalone.windowless) session.play_tests.late_renderer = .{ .ctx = out, .start = sayNoPictures };
     const arena = init.arena.allocator();
     if (session.scene_path == null) session.loadDefaultScene() catch return null;
     session.play_tests.allowHelpers(init.io);
@@ -111,6 +113,14 @@ fn runCheckTests(init: std.process.Init, session: *Session, out: *Writer) !?api.
         });
     }
     return result;
+}
+
+/// `zigame-server check`, the first time a test or a script wants a picture: that
+/// program has no graphics code, so the tests run without their pictures.
+pub fn sayNoPictures(ctx: *anyopaque) ?Renderer {
+    const out: *Writer = @ptrCast(@alignCast(ctx));
+    out.writeAll("note: this program has no graphics, so it takes no pictures: screenshot, pixel and golden assertions are skipped (the full zigame runs them: `zigame test`)\n") catch {};
+    return null;
 }
 
 /// `zigame test`'s headless renderer, opened when a test first needs it.

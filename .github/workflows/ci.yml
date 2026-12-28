@@ -259,6 +259,13 @@ jobs:
         timeout-minutes: 30
         run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
 
+      # `zigame-server` is the same code without wgpu, SDL3 and dvui (docs/NETWORKING.md -> "The
+      # container"): a command of it that reaches graphics code fails to compile, and only here.
+      - name: Build the server program (no graphics code)
+        if: needs.changes.outputs.binary == 'true'
+        timeout-minutes: 15
+        run: bash tools/ci/retry.sh zig build server ${{ steps.zig.outputs.flags }}
+
       - name: Play tests, the Phase 13 gate and determinism
         if: needs.changes.outputs.binary == 'true'
         timeout-minutes: 25
