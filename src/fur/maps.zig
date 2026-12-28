@@ -25,6 +25,36 @@ pub fn read(alloc: Allocator, root: []const u8, name: []const u8, rgb: bool) !pn
     return fur_map.decode(alloc, bytes, rgb);
 }
 
+/// The pictures strokes are made with. A brush asks for the same one in every
+/// step, so a decoded picture stays until an asset changes or they are too many.
+pub const Stencils = struct {
+    kept: std.StringHashMapUnmanaged(png.Image) = .empty,
+    bytes: usize = 0,
+    const most = 64 * 1024 * 1024;
+
+    pub fn get(self: *Stencils, alloc: Allocator, root: []const u8, name: []const u8) !png.Image {
+        if (self.kept.get(name)) |image| return image;
+        var image = try read(alloc, root, name, true);
+        errdefer image.deinit(alloc);
+        if (self.bytes + image.rgba.len > most) self.deinit(alloc);
+        const key = try alloc.dupe(u8, name);
+        errdefer alloc.free(key);
+        try self.kept.put(alloc, key, image);
+        self.bytes += image.rgba.len;
+        return image;
+    }
+
+    pub fn deinit(self: *Stencils, alloc: Allocator) void {
+        var entries = self.kept.iterator();
+        while (entries.next()) |entry| {
+            alloc.free(entry.key_ptr.*);
+            entry.value_ptr.deinit(alloc);
+        }
+        self.kept.deinit(alloc);
+        self.* = .{};
+    }
+};
+
 // Disk I/O stays on the thread that asks. Workers only decompress their own immutable
 // inputs and never touch the world's allocator.
 const Decode = struct {

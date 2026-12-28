@@ -3,6 +3,7 @@
 //! receive the same stroke, with an extra texel around their boundaries.
 const std = @import("std");
 const math = @import("../math/vec.zig");
+const zm = @import("zmath");
 const edits = @import("edits.zig");
 const maps = @import("maps.zig");
 const blade = @import("blade.zig");
@@ -81,7 +82,7 @@ fn relean(shape: *Pixel, before: f32, after: f32) void {
 /// How high above its root a hair ends that leans this far, as a share of its
 /// length: the curve of `surface.zig` without wind and weight.
 fn rise(angle: f32) f32 {
-    return 0.28 + 0.72 * @cos(angle);
+    return 0.28 + 0.72 * zm.cos(angle);
 }
 
 /// The share of its length at which a hair, standing up as it is cut, ends at the
@@ -214,6 +215,8 @@ const Stroke = struct {
     depth: Depth,
     view: surface.Ray,
     stamp_faces: std.ArrayList(StampFaces) = .empty,
+    /// How far behind a face a point still counts as on it (`hidden`).
+    margin: f32,
     patch: ?*edits.Patch = null,
     last_blocker: ?Blocker = null,
 
@@ -229,10 +232,13 @@ const Stroke = struct {
         // A point that no number holds is nowhere, so nothing is painted there.
         const column = maps.bound(xy[0], Depth.size - 1) orelse return true;
         const row = maps.bound(xy[1], Depth.size - 1) orelse return true;
+        // A hair cut to nothing ends on the very face it grows from, and rounding
+        // puts that end on either side of it.
+        const near = point - math.vec3(0, 0, self.margin);
         for (self.stamp_faces.items) |*group| {
             var candidates = group.rows[row] & group.columns[column];
             while (candidates != 0) : (candidates &= candidates - 1) {
-                if (group.faces[@ctz(candidates)].covers(point)) return true;
+                if (group.faces[@ctz(candidates)].covers(near)) return true;
             }
         }
         return false;
@@ -540,8 +546,8 @@ pub fn apply(world: *World, entity: u32, animal: *Animal, hit: Hit, options: Opt
     if (kind == .stamp) {
         // The picture and its depth grid turn together. Keep the wider
         // search for roots whose bent tips can still enter the picture.
-        const cosine = @cos(opt.turn);
-        const sine = @sin(opt.turn);
+        // The sines lose a huge angle, so what is left after whole turns goes in.
+        const sine, const cosine = zm.sincos(@rem(opt.turn, std.math.tau));
         const right = view.right;
         view.right = scale(right, cosine) + scale(view.up, sine);
         view.up = scale(view.up, cosine) - scale(right, sine);
@@ -556,6 +562,8 @@ pub fn apply(world: *World, entity: u32, animal: *Animal, hit: Hit, options: Opt
         .view = view,
         .cutter = .{ .center = center, .axis = normal, .radius = opt.radius, .guard = opt.guard, .end = opt.end, .depth = opt.depth },
         .depth = .{ .factor = grid_factor, .grid = @splat(std.math.inf(f32)) },
+        // A fiftieth of a cell, and what the world's coordinates round away out there.
+        .margin = 0.02 / grid_factor + 4 * std.math.floatEps(f32) * @reduce(.Max, @abs(hit.point)),
     };
     defer stroke.stamp_faces.deinit(world.allocator);
     // Limit the depth pass to the footprint and account for bare parts too.

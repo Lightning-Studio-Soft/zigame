@@ -175,8 +175,7 @@ fn Apply(comptime tool: stroke.Tool) type {
             return 1;
         }
         fn run(owner: *ScriptRuntime, entity: u32, animal: *surface.Animal, hit_context: surface.Hit, options: *stroke.Options, stencil: ?[]const u8) !stroke.Result {
-            if (stencil) |path| options.stencil = try @import("../fur/maps.zig").read(owner.allocator, owner.animation_library.?.root, path, true);
-            defer if (options.stencil) |*image| image.deinit(owner.allocator);
+            if (stencil) |path| options.stencil = try owner.fur_cache.stencils.get(owner.allocator, owner.animation_library.?.root, path);
             return stroke.apply(owner.world, entity, animal, hit_context, options.*);
         }
     };
