@@ -11,6 +11,7 @@ const zigame_exe: ?[]const u8 = if (@hasDecl(lane_paths, "zigame_exe")) lane_pat
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const test_children = @import("test_children.zig");
+const child_run = @import("../util/child_run.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
@@ -129,4 +130,141 @@ test "a suite played in several processes reports what one process does" {
     defer answer.deinit(session);
     try testing.expectEqual(all + 3, test_children.started_count.load(.monotonic));
     try expectSame(alone, try answer.result);
+}
+
+/// A game whose script takes a photo as it starts, and the play test that waits
+/// for the answer: `tests/photo.lua` fails with the words the script was given.
+/// `tests/plain.lua` plays the same project without one.
+const PhotoGame = struct {
+    fixture: Fixture,
+    root: []u8,
+
+    fn init(self: *PhotoGame) !void {
+        try self.fixture.init();
+        errdefer self.fixture.deinit();
+        const dir = self.fixture.tmp.dir;
+        for ([_][]const u8{ "game/scripts", "game/tests" }) |folder| try dir.createDirPath(io, folder);
+        // The template's own play test.
+        try dir.deleteFile(io, "game/tests/play.lua");
+        for ([_][2][]const u8{
+            .{
+                "game/scripts/photo.lua",
+                \\function on_start(self)
+                \\  zigame.on("photo", function(p) zigame.vars.set("photo", p.error or "taken") end)
+                \\  assert(zigame.photo.take({width=32, height=32}))
+                \\end
+            },
+            .{
+                "game/scenes/photo.json",
+                \\{"zigame_scene":1,"entities":[
+                \\  {"id":0,"name":"Camera","parent":null,"components":{"Transform":{"position":[0,0,5]},"Camera":{}}},
+                \\  {"id":1,"name":"Photographer","parent":null,"components":{"Transform":{},"Script":{"path":"scripts/photo.lua"},
+                \\   "Variables":{"vars":[{"name":"photo","kind":"text","text":"no answer"}]}}}]}
+            },
+            .{
+                "game/tests/photo.lua",
+                \\test("a photo is taken", function(t)
+                \\  t.load("scenes/photo.json")
+                \\  t.step(3)
+                \\  t.expect(t.var("photo") == "taken", t.var("photo"))
+                \\end)
+            },
+        }) |file| try dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+        self.root = try std.fs.path.join(allocator, &.{ self.fixture.base, "game" });
+    }
+
+    fn deinit(self: *PhotoGame) void {
+        allocator.free(self.root);
+        self.fixture.deinit();
+    }
+
+    /// `zigame check`, which plays its one test file itself.
+    fn check(self: *PhotoGame) !std.process.RunResult {
+        return child_run.run(allocator, io, .{
+            .argv = &.{ zigame_exe.?, "check", self.root },
+            .environ_map = &self.fixture.environ,
+            .create_no_window = true,
+        });
+    }
+
+    /// What a helper of that check answers for the same file.
+    fn helper(self: *PhotoGame) !@import("../harness/test_runner.zig").FileResult {
+        const report = try test_children.launchProcess(allocator, io, .{
+            .exe_path = zigame_exe.?,
+            .root = self.root,
+            .dir = "tests",
+            .no_pictures = true,
+            .environ = &self.fixture.environ,
+        }, "photo.lua");
+        defer allocator.free(report);
+        return (try test_children.parseReport(allocator, report)) orelse {
+            std.debug.print("the helper said:\n{s}\n", .{report});
+            return error.NoReport;
+        };
+    }
+};
+
+/// What zigame logs when it opens a graphics card, or the software one.
+const opened_card = "adapter: ";
+
+// `zigame check` lent the scripts a camera and its helpers had none, so a play
+// test that waits for a photo passed or failed by which process took its file.
+test "a script's photo comes out in a helper of `zigame check` as in the check itself, and nothing else opens the card" {
+    var game: PhotoGame = undefined;
+    try game.init();
+    defer game.deinit();
+    const checked = try game.check();
+    defer allocator.free(checked.stdout);
+    defer allocator.free(checked.stderr);
+    errdefer std.debug.print("the check said:\n{s}{s}\n", .{ checked.stdout, checked.stderr });
+    var helped = try game.helper();
+    defer helped.deinit(allocator);
+    try testing.expectEqual(1, helped.cases.len);
+    errdefer std.debug.print("the helper said: {t} {s}\n", .{ helped.cases[0].outcome, helped.cases[0].message });
+    const taken = helped.cases[0].outcome == .passed;
+    const said = if (taken) "tests: 1 passed, 0 failed, 0 skipped" else helped.cases[0].message;
+    try testing.expect(std.mem.find(u8, checked.stdout, said) != null);
+    if (taken) try testing.expect(std.mem.find(u8, checked.stderr, opened_card) != null);
+
+    // Played as a helper plays it, but for its log, which is read here.
+    try game.fixture.tmp.dir.writeFile(io, .{ .sub_path = "game/tests/plain.lua", .data = "test(\"no photo\", function(t) t.load(\"scenes/main.json\") t.step(3) end)" });
+    const plain = try child_run.run(allocator, io, .{
+        .argv = &.{ zigame_exe.?, "test", game.root, "tests/plain.lua", "--no-pictures" },
+        .environ_map = &game.fixture.environ,
+        .create_no_window = true,
+    });
+    defer allocator.free(plain.stdout);
+    defer allocator.free(plain.stderr);
+    errdefer std.debug.print("without a photo:\n{s}{s}\n", .{ plain.stdout, plain.stderr });
+    try testing.expect(std.mem.find(u8, plain.stdout, "ok: 1 passed, 0 failed, 0 skipped") != null);
+    try testing.expectEqual(null, std.mem.find(u8, plain.stderr, opened_card));
+}
+
+test "with no graphics card a script's photo gets the same words in every process" {
+    var game: PhotoGame = undefined;
+    try game.init();
+    defer game.deinit();
+    // Vulkan alone, and none of its drivers.
+    for ([_][2][]const u8{
+        .{ "ZIGAME_BACKEND", "vulkan" }, .{ "VK_DRIVER_FILES", "/dev/null" }, .{ "VK_ICD_FILENAMES", "/dev/null" },
+    }) |pair| try game.fixture.environ.put(pair[0], pair[1]);
+    // A session with neither renderer nor camera: `zigame test` and `zigame mcp` there.
+    const alone = try game.fixture.session.ops().runTests(allocator, .{ .dir = "tests" });
+    defer Session.freeTestRunResult(allocator, alone);
+    try testing.expectEqual(1, alone.cases.len);
+    try testing.expectEqual(1, alone.failed);
+    const words = alone.cases[0].message;
+    errdefer std.debug.print("a session with no renderer said: {s}\n", .{words});
+    try testing.expect(std.mem.find(u8, words, "take the photo") != null);
+
+    var helped = try game.helper();
+    defer helped.deinit(allocator);
+    try testing.expectEqual(1, helped.cases.len);
+    errdefer std.debug.print("the helper said: {t} {s}\n", .{ helped.cases[0].outcome, helped.cases[0].message });
+    const checked = try game.check();
+    defer allocator.free(checked.stdout);
+    defer allocator.free(checked.stderr);
+    errdefer std.debug.print("the check said:\n{s}{s}\n", .{ checked.stdout, checked.stderr });
+    try testing.expectEqualStrings(words, helped.cases[0].message);
+    try testing.expect(std.mem.find(u8, checked.stdout, words) != null);
 }

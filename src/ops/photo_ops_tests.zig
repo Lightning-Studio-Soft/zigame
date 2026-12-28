@@ -27,7 +27,7 @@ test "player photo: where nothing draws, the script is told so in words" {
         \\function on_start(self)
         \\  zigame.on("photo_ready", function() error("there is no picture") end)
         \\  zigame.on("photo", function(p)
-        \\    assert(p.error == "There is nothing here to take the photo with", p.error)
+        \\    assert(p.error:find("There is nothing here to take the photo with", 1, true), p.error)
         \\    self:set_position(7, 0)
         \\  end)
         \\  assert(zigame.photo.take({width=64, height=64}))

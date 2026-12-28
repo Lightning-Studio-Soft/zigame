@@ -160,7 +160,12 @@ pub fn runTests(init: std.process.Init, invocation: Invocation, out: *Writer) !u
     // longer than most suites run.
     var gpu: LateGpu = .{ .allocator = init.gpa, .root = session.project.root, .out = if (invocation.json) null else out };
     defer gpu.deinit();
-    if (!invocation.no_pictures) session.play_tests.late_renderer = .{ .ctx = &gpu, .start = LateGpu.start };
+    // `--no-pictures` is about what the tests look at. A script's photo is part of the
+    // game: `check`, whose helpers are started so, takes it, and its answer may not
+    // depend on which process plays the file.
+    var camera = standalone.HeadlessCamera{ .host = session };
+    defer camera.deinit();
+    if (invocation.no_pictures) camera.attach() else session.play_tests.late_renderer = .{ .ctx = &gpu, .start = LateGpu.start };
 
     const request = api.TestRunRequest{
         .dir = if (invocation.rest().len > 0) invocation.rest()[0] else "tests",

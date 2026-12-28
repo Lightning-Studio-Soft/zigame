@@ -99,8 +99,9 @@ pub fn reason(err: anyerror) []const u8 {
         error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => "Cannot write to the photo folder",
         error.FileNotFound, error.NotDir => "The Pictures folder is missing",
         error.UnsafePhotoFolder, error.SymLinkLoop => "The photo folder is a link or a file",
-        error.NoRenderer => "There is nothing here to take the photo with",
-        error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice => "There is no graphics card to take the photo with",
+        // One sentence for all: which of them a script meets goes by the program that plays
+        // the game, and two processes of one test run have to say the same.
+        error.NoRenderer, error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice => "There is nothing here to take the photo with: no graphics card, or a program that draws nothing",
         else => @errorName(err),
     };
 }

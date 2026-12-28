@@ -55,7 +55,8 @@ pub const Command = struct {
     filter: []const u8 = "",
     /// The scene the run starts from (project-relative); null is the project's own.
     scene: ?[]const u8 = null,
-    /// `zigame check`: no GPU, picture assertions are skipped.
+    /// `zigame check`: picture assertions are skipped. A script's photo is
+    /// taken all the same, as in the check itself.
     no_pictures: bool = false,
     /// What the process sees; null inherits this one's (a test hands in its own).
     environ: ?*const std.process.Environ.Map = null,
