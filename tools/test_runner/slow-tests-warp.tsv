@@ -21,6 +21,7 @@
 611654053400	editor.perf_overlay_idle_tests
 557334920100	gpu.surface_render_tests
 552441893000	editor.closing_question_tests
+520000000000	gpu.air_shafts_render_tests
 495686921700	gpu.shadow_changes_render_tests
 469306697700	gpu.gate22_tests
 416386318900	gpu.wet_ground_render_tests
@@ -50,6 +51,7 @@
 210797363900	gpu.texture_stream_render_tests
 201197924300	editor.gate7_tests
 200064321700	gpu.velocity_render_tests
+200000000000	gpu.air_seen_render_tests
 198998338000	physics.rewind_tests
 189961714900	editor.gate12_tests
 187115284900	gpu.gate25b_tests
@@ -300,6 +302,7 @@
 19050812300	gpu.culling_render_tests
 19038325300	cloth.review_cloth_tests
 19004429500	nav.far_tests
+19000000000	gpu.air_reads_render_tests
 18986179100	net.gate21_tests
 18969042900	editor.blender_jobs_card_tests
 18927073800	gpu.effects_screen_tests

@@ -48,6 +48,17 @@ struct AirParams {
     // .x volumes, .y ambient strength, .z how many of `moves` there are, .w the share
     // the frame before keeps behind them.
     others: vec4<f32>,
+    // .x points of the sun's map a cell asks in place of its blocks (a test's; 0: none),
+    // .y blocks along that map (air_sheet.wgsl; 0: none). .z 0 where nobody knows how far the frame before saw
+    // (air_seen.wgsl), .w how many columns around each count there, and past the point the depth it had of
+    // what is too near for them.
+    sun_map: vec4<f32>,
+    // Of each layer of the sun's map: .xy from a place in it to the one in the sheet of its blocks. A
+    // quarter of them may be of an older map (gpu/air_block_turns.zig): what to add then, across, down and
+    // in depth, each a vector to take times the place from the middle of the layer, and 1.
+    sheet_shift: array<vec4<f32>, 4>,
+    sheet_turned: array<vec4<f32>, 48>,
+    // Last: they are written when the frame's shadow maps are planned.
     moves: array<AirMove, 8>,
 };
 
@@ -181,6 +192,25 @@ fn fog_at(point: vec3<f32>, masks: vec4<u32>) -> vec4<f32> {
     return vec4<f32>(color * (total / max(added, 1e-9)), total);
 }
 
+/// The fog per metre in a cell, all over it: `cell` is `uv` of its middle and the depths it lies between. Of
+/// a mist that ends within a metre the middle of a cell far away tells nothing, and the picture shows the
+/// slices of cells as stripes.
+fn density_in_cell(cell: vec4<f32>) -> f32 {
+    let depth = (cell.z + cell.w) * 0.5;
+    let middle = cell_point(cell.xy, depth).y;
+    let along = abs(cell_point(cell.xy, cell.w).y - cell_point(cell.xy, cell.z).y);
+    let aside = abs(cell_point(cell.xy + vec2<f32>(0.0, 1.0 / f32(air.cells.y)), depth).y - middle)
+        + abs(cell_point(cell.xy + vec2<f32>(1.0 / f32(air.cells.x), 0.0), depth).y - middle);
+    if ((along + aside) * env.air_medium.z < 0.25) {
+        return air_density(middle);
+    }
+    // All along the longer of the two, at three places (Gauss's) of the other.
+    let half = max(along, aside) * 0.5;
+    let out = min(along, aside) * 0.3873;
+    return (air_optical_depth(middle - half, middle + half, 1.0) * 8.0
+        + (air_optical_depth(middle - out - half, middle - out + half, 1.0) + air_optical_depth(middle + out - half, middle + out + half, 1.0)) * 5.0) / 18.0;
+}
+
 // ─── What lights it ─────────────────────────────────────────────────────────
 
 /// The sun at `point`: one comparison in the cascade it falls in.
@@ -296,6 +326,16 @@ fn cluster_of(uv: vec2<f32>, depth: f32) -> u32 {
     return tile.x + tile.y * scene.cluster_x + min(slice, scene.cluster_z - 1u) * scene.cluster_x * scene.cluster_y;
 }
 
+/// Whether nothing but the sun lights the cluster of a point: no lamp.
+fn only_the_sun(uv: vec2<f32>, depth: f32) -> bool {
+    let cluster = cluster_offsets[cluster_of(uv, depth)];
+    var lamps = 0u;
+    for (var i = 0u; i < cluster.count; i = i + 1u) {
+        lamps = lamps + select(1u, 0u, lights[cluster_light_indices[cluster.offset + i]].direction_kind.w < 0.5);
+    }
+    return lamps == 0u;
+}
+
 /// The light from all around at a point in the air. The one place the air asks
 /// for it: the sky's mean today, probes when there are any.
 fn light_around(point: vec3<f32>) -> vec3<f32> {
@@ -324,7 +364,12 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
             let onward = normalize(light.direction_kind.xyz);
             var lit = 1.0;
             if (light.params.z > 0.5) {
-                lit = sun_reaches(point);
+                // The share of the cell, where the sun's map is cut into blocks; else this point of it.
+                if (air.sun_map.x + air.sun_map.y > 0.0 && !sun_unseen) {
+                    lit = sun_here();
+                } else {
+                    lit = sun_reaches(point);
+                }
             }
             lit = lit * env_cloud_shade(point, -onward);
             if (lit > 0.0) {
@@ -411,17 +456,34 @@ fn cs_light(
         atomicLoad(&near_volumes[0]), atomicLoad(&near_volumes[1]),
         atomicLoad(&near_volumes[2]), atomicLoad(&near_volumes[3]));
     var sum = vec4<f32>(0.0);
-    // Two samples where the frame before helps out, more where it cannot. With
-    // one, a cell at a shadow's edge and all around it say "dark" by chance
-    // now and then, and lose what they remember.
     let middle = (vec3<f32>(cell) + 0.5) / cells;
-    let samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, air_slice_depth(middle.z))).w > 0.5);
+    let ahead = air_slice_depth(middle.z);
+    // Where the sun's map is cut into blocks (`air_quality` high):
+    // in plain fog, no volume and no lumps, that only the sun and the sky light, a cell's middle says what
+    // is in all of it, for which share of it the sun reaches the cell knows (`sun_here`). Nothing there is a
+    // matter of chance: it shows what is there now, and the sign of its fog says so (`steadied`).
+    let plain = SUN_BY_CELL && air.sun_map.y > 0.0 && air.sun_map.x < 1.0 && air.color.w <= 0.0 && all(masks == vec4<u32>(0u)) && only_the_sun(middle.xy, ahead);
+    // Nobody sees what lies behind this frame's walls: one point of it says enough. A wall is not shown the light of the
+    // cell it stands in either (`cs_sum`), but for the first.
+    sun_unseen = plain && behind_all(cell.xy, air_slice_depth((f32(cell.z) + select(1.0, 0.0, cell.z == 0u)) / cells.z));
+    // Two samples elsewhere where the frame before helps out, more where it cannot. With
+    // one, a cell at a lamp's shadow's edge and all around it say "dark" by chance
+    // now and then, and lose what they remember.
+    var samples = 1u;
+    if (!plain) {
+        samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, ahead)).w > 0.5);
+    }
     let start = air.jitter.xyz + cell_offset(cell);
+    // Of the first slice only its near part (below).
+    sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z));
     for (var i = 0u; i < samples; i = i + 1u) {
         var place = spread_in_cell(start, i);
         if (samples == 2u) {
             // Across the cell from the first; the next step is the next frame's.
             place = fract(start + f32(i) * 0.5);
+        }
+        if (plain) {
+            place = vec3<f32>(0.5);
         }
         if (cell.z == 0u) {
             // The first slice has none in front to stand in for it at a
@@ -431,11 +493,19 @@ fn cs_light(
         let at = (vec3<f32>(cell) + place) / cells;
         let depth = air_slice_depth(at.z);
         let point = cell_point(at.xy, depth);
-        let fog = fog_at(point, masks);
+        var fog: vec4<f32>;
+        if (plain) {
+            fog = vec4<f32>(air.color.rgb, 1.0) * density_in_cell(sun_cell);
+        } else {
+            fog = fog_at(point, masks);
+        }
         if (fog.w > 1e-7) {
             let blur = 0.5 * (air_slice_depth((f32(cell.z) + 1.0) / cells.z) - air_slice_depth(f32(cell.z) / cells.z));
             sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur), fog.w);
         }
     }
-    textureStore(light_out, cell, min(sum / f32(samples), vec4<f32>(60000.0)));
+    let made = min(sum / f32(samples), vec4<f32>(60000.0));
+    // The sign of its red says that it was spared, and what it shows is a guess (`UNKNOWN` in air_sum.wgsl).
+    let red = select(made.r, -max(made.r, 1e-4), sun_unseen);
+    textureStore(light_out, cell, vec4<f32>(red, made.gb, select(made.w, -made.w, plain)));
 }

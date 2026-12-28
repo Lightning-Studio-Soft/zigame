@@ -19,8 +19,11 @@ const forward = @import("forward_pipeline.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const cluster = @import("cluster.zig");
 const shadow = @import("shadow_system.zig");
+const adapter_class = @import("adapter_class.zig");
 const air_mod = @import("air.zig");
+const air_blocks = @import("air_blocks.zig");
 const world_downfall = @import("world_downfall.zig");
+const world_lighting = @import("world_lighting.zig");
 const world_renderer = @import("world_renderer.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 
@@ -190,8 +193,11 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .forward = ahead[0..3].*,
         .view_proj = input.view_proj,
         .near = planes.near,
+        .depth = depthOf(projection),
         .sun = sunOf(input.lights),
         .sky_light = .{ mean[0] * sky_scale, mean[1] * sky_scale, mean[2] * sky_scale },
+        .sun_map = if (sunCasts(input.lights)) .{ self.pipeline.sun_shadow_size, self.pipeline.sun_shadow_layers } else .{ 0, 0 },
+        .behind = if (self.pipeline.watched and !self.pipeline.builder.alone) &self.pipeline.builder else null,
     }) orelse {
         off(self);
         return null;
@@ -207,6 +213,28 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
     };
 }
 
+/// What `projection` makes of a view depth: the first of these and the second divided by it, or times it where a
+/// thing is drawn as large far away as near by.
+fn depthOf(projection: math.Mat) [2]f32 {
+    const by_depth = projection[2][3];
+    if (by_depth == 0) return .{ projection[3][2], @abs(projection[2][2]) };
+    return .{ projection[2][2] / by_depth, projection[3][2] };
+}
+
+/// Have the workers make what the fog of `world` asks the sun's blocks through, before its first frame and beside
+/// all else that it is drawn through. Whether they do.
+pub fn warm(self: *WorldRenderer, world: *const World, settings: rendering_settings.Settings) bool {
+    const environment = components.environment_mod.active(world) orelse return false;
+    const builder = &self.pipeline.builder;
+    if (!environment.air or builder.alone or !world_lighting.sunCasts(world)) return false;
+    const quality: numbers.Quality = settings.air_quality orelse .auto;
+    const rows = quality.grid(!adapter_class.isOwnCard()).height;
+    if (air_blocks.acrossOf(world_lighting.sunMapSize(world), rows) == 0) return false;
+    if (self.air == null) self.air = .{ .air = .init(self.device, self.queue) };
+    self.air.?.air.orderBlocks(builder);
+    return true;
+}
+
 /// This frame's shadow maps are planned, and with them it is known which
 /// casters moved.
 pub fn plannedShadows(self: *WorldRenderer, lights: []const GpuLight) void {
@@ -214,6 +242,29 @@ pub fn plannedShadows(self: *WorldRenderer, lights: []const GpuLight) void {
     // Time goes on in a frame that kept nothing and so told of no caster, but not with each face of a probe.
     if (!self.capturing and !self.shadow_maps.choosing) moves.next();
     if (self.air) |*state| state.air.heard(moves, lights);
+}
+
+/// The sun's map is drawn in this frame, air or none, as `frame` has it. Not a probe's: its pictures have no
+/// fog, and the window draws all of its own map again after them.
+pub fn drewSun(self: *WorldRenderer, frame: *const shadow.ShadowFrameData) void {
+    if (self.capturing) return;
+    const state = if (self.air) |*held| held else return;
+    if (!frame.has_directional) return;
+    const kept = &self.shadow_maps;
+    const side: i32 = @intCast(self.pipeline.sun_shadow_size);
+    var maps: [air_blocks.most_layers]air_blocks.Map = undefined;
+    const count = @min(frame.cascade_count, self.pipeline.sun_shadow_layers, maps.len);
+    for (maps[0..count], frame.cascades[0..count], 0..) |*map, *cascade, index| {
+        const own = if (kept.work != null) &kept.suns[index].?.anchor else cascade;
+        map.* = .{
+            .view_proj = own.view_proj,
+            .window = if (kept.work != null) kept.windows[index] else .square(@intCast(side)),
+            .center = own.center,
+            .texel = own.texel_world,
+            .depth = own.depth_range,
+        };
+    }
+    if (kept.work) |*work| state.air.blocks.drew(maps[0..count], &frame.cascade_splits, &work.sun_other, &work.sun_moving) else state.air.blocks.drew(maps[0..count], &frame.cascade_splits, &@splat(null), &@splat(&.{}));
 }
 
 /// No air this frame: what it held is given back, and the scene's bind group
@@ -246,6 +297,12 @@ pub fn sunOf(lights: []const GpuLight) numbers.Sun {
         };
     }
     return .{};
+}
+
+/// Whether a sun has a map this frame.
+fn sunCasts(lights: []const GpuLight) bool {
+    for (lights) |light| if (light.dir_w == 0 and shadow.castsShadows(light)) return true;
+    return false;
 }
 
 fn label(text: []const u8) wgpu.WGPUStringView {

@@ -252,7 +252,7 @@ pub const Builder = struct {
     /// Wait for all that is ordered, what is kept back included. What no worker
     /// has begun is made here, the last first: they take the first.
     pub fn finish(self: *Builder) void {
-        self.handOut(self.orders.items.len);
+        self.handOut(std.math.maxInt(usize));
         var left = self.orders.items.len;
         while (left > 0) {
             left -= 1;
@@ -271,10 +271,12 @@ pub const Builder = struct {
         }
     }
 
-    /// How many of the orders that no frame needs the workers have in hand.
+    /// How much the workers have in hand that no frame has asked for: orders,
+    /// and what another lent them (`lend`).
     pub fn inHand(self: *const Builder) usize {
-        var count: usize = 0;
-        for (self.orders.items) |order| count += @intFromBool(order.later and order.handed and !order.done);
+        const workers = self.workers orelse return 0;
+        var count = workers.outstanding();
+        for (self.orders.items) |order| count -= @intFromBool(order.handed and !order.later and !order.done);
         return count;
     }
 

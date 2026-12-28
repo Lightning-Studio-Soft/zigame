@@ -13,6 +13,8 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
+const air_block_turns = @import("air_block_turns.zig");
+const caster_changes = @import("caster_changes.zig");
 const constants = @import("constants.zig");
 const crowd_draw = @import("crowd_draw.zig");
 const culling = @import("culling.zig");
@@ -44,6 +46,10 @@ const map_count = under_map + 4;
 /// Boxes of moving casters a map looks at one by one; of more, neighbours are
 /// taken together.
 const most_boxes = 256;
+comptime {
+    // A layer of the fog's blocks remembers two frames of them.
+    std.debug.assert(2 * most_boxes <= air_block_turns.most_stirred);
+}
 
 /// What a map is a picture of this frame.
 const Wanted = struct {
@@ -94,6 +100,10 @@ pub const Maps = struct {
     back_limit: u64 = std.math.maxInt(u64),
     suns: [most_suns]?shadow_keep.Sun = @splat(null),
     windows: [most_suns]Rect = undefined,
+    /// Of which changes the fog's blocks were told, of each of the sun's maps (`air_blocks.zig`); null: they know of
+    /// no map. A mirror draws over a map and not over the blocks: the window's map is drawn whole again then, and
+    /// what is in it may be the same.
+    told_blocks: [most_suns]?u64 = @splat(null),
     drawer: ?shadow_cull.Drawer = null,
     /// A test's: the same maps, but each drawn whole every frame.
     whole: bool = false,
@@ -140,8 +150,14 @@ pub const Maps = struct {
         self.* = undefined;
     }
 
-    /// No map holds a picture any more.
+    /// No map holds a picture any more, nor may the fog's blocks.
     pub fn forget(self: *Maps) void {
+        self.drawnOver();
+        self.told_blocks = @splat(null);
+    }
+
+    /// No map holds a picture any more.
+    fn drawnOver(self: *Maps) void {
         for (&self.maps) |*map| map.forget();
         self.suns = @splat(null);
         if (self.atlas) |atlas| atlas.forget();
@@ -277,7 +293,7 @@ pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.S
         return true;
     }
     if (!self.keep_shadow_maps or !self.kept.ready or self.capturing or self.kept.table.rows.len > kept_gather.max_instances) {
-        maps.forget();
+        if (self.capturing) maps.drawnOver() else maps.forget();
         // Its pages are drawn over, and the shader must not look there.
         if (maps.atlas_told) self.pipeline.uploadShadowAtlas(null);
         maps.atlas_told = false;
@@ -611,6 +627,15 @@ fn moversIn(moving: ?[]const culling.Box, view_proj: Mat, side: u32, window: Rec
     return movers;
 }
 
+/// Where `lists` of boxes lie in a map, one by one.
+fn placesIn(arena: Allocator, lists: []const []const culling.Box, wanted: *const Wanted) ![]const Rect {
+    var places: std.ArrayList(Rect) = .empty;
+    for (lists) |boxes| for (boxes) |box| {
+        if (shadow_keep.rectOf(box, wanted.view_proj, wanted.side, wanted.window)) |rect| try places.append(arena, rect);
+    };
+    return places.items;
+}
+
 /// The atlas's lights: all of what one needs in one frame, or it waits.
 fn planAtlas(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, moving: ?[]const culling.Box) !void {
     const maps = &self.shadow_maps;
@@ -825,6 +850,13 @@ fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, movi
         .worth_a_back = maps.worth_a_back,
         .room = maps.hasRoom(wanted.map, Back.bytesOf(wanted.side)),
     });
+    if (wanted.sun != null) {
+        const told = &maps.told_blocks[wanted.map];
+        const since: caster_changes.Changes = if (told.*) |mark| changes.since(mark) else .{ .all = true };
+        work.sun_other[wanted.map] = if (since.all) null else try placesIn(arena, &since.boxes, wanted);
+        work.sun_moving[wanted.map] = if (moving) |boxes| try placesIn(arena, &.{boxes}, wanted) else try arena.dupe(Rect, &.{wanted.window});
+        told.* = changes.count;
+    }
     const back = &maps.backs[wanted.map];
     if (!plan.backed) {
         maps.dropBack(wanted.map);

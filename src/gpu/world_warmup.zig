@@ -24,6 +24,7 @@ const surface_pipeline = @import("surface_pipeline.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const prefab = @import("../scene/prefab.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
+const world_air = @import("world_air.zig");
 const world_camera = @import("world_camera.zig");
 const world_downfall = @import("world_downfall.zig");
 const world_instances = @import("world_instances.zig");
@@ -87,6 +88,8 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     walk.go();
     self.warmKept(walk.counted.draws, walk.counted.triangles, walk.pictures.moving);
     self.warmShadowMaps();
+    // Where the driver compiles slowly no picture waits for the fog's blocks: the first frame has them made.
+    const blocks = !self.pipeline.sparing and world_air.warm(self, world, settings);
     if (!wait or seen) {
         self.pipeline.ahead.expected.setUnion(walk.shown);
         return;
@@ -94,6 +97,7 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     if (walk.plain.items.len > 0) self.pipeline.ensureLitTogether(walk.plain.items);
     walk.makeShown();
     if (self.pipeline.sparing) builder.finishNeeded() else builder.finish();
+    if (blocks) if (self.air.?.air.coming) |coming| coming.finish();
 }
 
 /// What the things of a scene are drawn into.

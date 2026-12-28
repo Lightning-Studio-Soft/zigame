@@ -422,19 +422,19 @@ pub const Map = struct {
         };
         return out;
     }
-
-    /// What of `now` was not in `before`.
-    fn addEntered(region: *Region, before: Rect, now: Rect) void {
-        const stays = before.within(now);
-        if (stays.isEmpty()) return region.add(now);
-        for ([_]Rect{
-            .{ .x0 = now.x0, .y0 = now.y0, .x1 = stays.x0, .y1 = now.y1 },
-            .{ .x0 = stays.x1, .y0 = now.y0, .x1 = now.x1, .y1 = now.y1 },
-            .{ .x0 = stays.x0, .y0 = now.y0, .x1 = stays.x1, .y1 = stays.y0 },
-            .{ .x0 = stays.x0, .y0 = stays.y1, .x1 = stays.x1, .y1 = now.y1 },
-        }) |strip| region.add(strip);
-    }
 };
+
+/// What of `now` was not in `before`.
+pub fn addEntered(region: *Region, before: Rect, now: Rect) void {
+    const stays = before.within(now);
+    if (stays.isEmpty()) return region.add(now);
+    for ([_]Rect{
+        .{ .x0 = now.x0, .y0 = now.y0, .x1 = stays.x0, .y1 = now.y1 },
+        .{ .x0 = stays.x1, .y0 = now.y0, .x1 = now.x1, .y1 = now.y1 },
+        .{ .x0 = stays.x0, .y0 = now.y0, .x1 = stays.x1, .y1 = stays.y0 },
+        .{ .x0 = stays.x0, .y0 = stays.y1, .x1 = stays.x1, .y1 = now.y1 },
+    }) |strip| region.add(strip);
+}
 
 test {
     _ = @import("shadow_keep_tests.zig");

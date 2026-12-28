@@ -385,6 +385,14 @@ test "nothing else is begun while a frame makes what it needs, and one worker is
     try expectEqual(0, pipeline.builder.ahead);
     lit_ahead.end(pipeline, true, "");
     try expectEqual(1, pipeline.builder.ahead);
+    // When that one is made the next is given out, though a worker still looks at the project's files.
+    var places = pipeline.ahead.making.iterator(.{});
+    pipeline.builder.waitAhead(@bitCast(@as(u11, @intCast(places.next().?))));
+    lit_ahead.begin(pipeline);
+    try expectEqual(0, pipeline.builder.ahead);
+    try expect(pipeline.ahead.look.?.job.state != .idle);
+    lit_ahead.end(pipeline, true, "");
+    try expectEqual(1, pipeline.builder.ahead);
 }
 
 test "a run that is measured has what its frames expect made between two pictures, and charges none of them with it" {

@@ -1018,7 +1018,8 @@ with everything drawn, byte for byte (`WorldRenderer.hiding.mode = .never` draws
    ones that throw a shadow. The main pass asks the GPU how many are seen; the shadow passes draw all.
 
 **The main pass starts from that depth**, so a pixel behind one of those few is not shaded either.
-It is never drawn for that alone: the draws go near to far already ("Batching"), and in ten example
+It is drawn for one thing more, without the pyramid: fog at `high` spares its cells behind it ("Air that light shines
+through"). It is never drawn for the picture's own pixels alone: the draws go near to far already ("Batching"), and in ten example
 games and scenes starting from a depth saved 0 to 3 % of the shaded pixels and cost 0.025 to 0.076 ms,
 more than they are worth. Drawn a hair behind, it lets the main pass's own draw of the same mesh through,
 and two surfaces at one depth settle as they always did.
@@ -3667,6 +3668,94 @@ from the camera's own rays (`Rays` in `environment/air.zig`), never from a point
 with planes at 0.1 and 60,000 m 32 bits place that a tenth off, another tenth at each turn of the
 camera, and the fog would swim.
 
+**Shafts thinner than a cell** (`gpu/air_blocks.zig`, `shaders/air_blocks.wgsl`, `air_sheet.wgsl`,
+`air_sun.wgsl`), with `air_quality` at `high`. A cell is long, and mostly wider than the gap between two boards.
+A few points of it that say lit or dark miss a thin shaft by chance, every cell in its own way, and the picture
+shows pale smears. So a cell asks how much of it the sun reaches, and it asks blocks of the sun's map: a block
+says which share of its texels lies in front, how deep that is, and how deep what is behind lies. Most cells are
+lit or dark all through, and four blocks wide enough to hold all of one say so at once. The others are cut along
+their length into three to ten steps, more the longer the cell is for its width, and each step mixes four blocks
+about a third as wide as the cell, in both halves of it: a camera that stands in the plane of a gap sees the shaft
+edge-on, and steps through the cells' middles alone would miss it wherever it lies between two of them. The wider the
+blocks, the nearer to the middle they are asked, or light would go into the dark beside a shaft.
+
+Where the blocks can't say enough, a step asks the map itself, four texels each at three or four places of the
+cell. That is where the cell is much smaller than the finest block (the camera stands in a shaft, or one map
+reaches hundreds of metres and its texels are wide), and where a
+block has more behind each other than two depths can tell: leaves, the boards of a wall, the ground.
+Such a block keeps the two depths that leave the light most as it is, and one bit of it says that they are too
+few. Nothing in all this is random, so a window and a screenshot see the same shafts.
+
+**Cells that nobody sees** ask one point of the map and no block (`gpu/air_seen.zig`, `shaders/air_seen.wgsl`): those
+behind the large still things of the picture, in a hall half of all. Only what this very frame draws counts. Before
+anything else of it is drawn, the few meshes that cover the most of its picture have their depth drawn ("What hides
+what"), with the main pass's own matrix and a hair behind where they are. `air_seen` takes the farthest of that depth in
+each column of cells, `air_around` that of the columns beside it as well, whose air a pixel mixes with its own, and a
+cell is spared when it ends farther away than that: a wall is not shown the light of the cell it stands in. **No frame
+before is asked**, so nothing that moves, comes or goes can show a cell that was spared, nor can the camera, however
+fast it goes, and the first frame of a view and a picture by itself spare as many as any other. A new kind of draw needs
+to tell nothing. Nor is what such a cell showed remembered: should a lamp reach it in the next frame, it counts there as
+one nobody has seen (`UNKNOWN` in `air_sum.wgsl`).
+
+What is not among those few hides nothing here: a figure with a skin, a crowd, cloth, what is cut out or clear, small
+things. The cells behind it ask for all of themselves up to the next wall. Where nothing in the picture is worth hiding
+behind, every cell does.
+
+The `air_blocks` pass makes the blocks after the shadow passes, at five sizes, each twice as wide as the one before, and
+only where something in the map changed: most often nowhere, also beside a live mirror, whose own view is drawn over the
+map in every frame but not over the blocks (`Maps.told_blocks`). It makes them in tiles of 16 by 16, and of a crowd just
+those in which one of them stands or stood a frame ago, each once, in one dispatch. While the sun turns the whole map is
+another in every frame, and the pass makes a quarter of it in each (`gpu/air_block_turns.zig`), so no block is older
+than three frames. Of all these it makes only the tiles that lie under the view (`gpu/air_asked.zig`), a quarter of them
+or so: a map holds far more, all that may throw a shadow into it and what the camera sees when it turns. What is left
+out is made in the frame in which the view first reaches it. What moves, a door or somebody who walks, has its blocks
+made at once all the same, and while the sun turns so has what lies between people who walk close together. Every new
+map begins somewhere else in the world, but the sheet of blocks keeps each place where it was, and a cell asks a quarter
+that waits where that quarter's own map had it: a shaft stays at its gap, at most three frames late, and nothing shows
+where two quarters meet. All of them are made at once in a view's first frame, in a picture by itself, and when a
+waiting quarter would lie more than a cell from its place: a sun that is set anew, a camera that jumps.
+
+There are 512 blocks along a layer, and twice as many in the first cascade, where the smallest cells are: 10.5 MB
+with four cascades. They are there only while the scene has `air` at `high` and a sun with a shadow, in a window no
+wider than about 17 to 9: cells of a wider one are wide and low, and a block as wide as it is high misses a shaft in
+half of one. `low` and `medium` have none, because making them costs more than all of a coarser fog. There, and where
+a map can't be cut (less than 256 texels, or more than 16 to a block), a cell asks the map at its two points a frame,
+and light through a gap narrower than a cell stays a pale smear. `auto` shows that too without a graphics card of its
+own. The light pass of such a fog has none of the blocks' part in it (`point_source` in `gpu/air.zig`), so it is
+compiled as fast as if there were none.
+
+**A window doesn't wait for the blocks' two passes** (`gpu/air_behind.zig`), for Direct3D 12's FXC (see "Traps") takes
+two to four seconds of a processor for them. A worker makes them, one after the other, and until both are there the fog
+is drawn as in a very wide window. So it is when fog begins in a running game, on any driver; the worker starts when the
+first frame with fog is drawn, which has what it needs itself to make. A scene that begins with fog has them made
+beside all else before its first picture; where the driver compiles slowly (`Adapter.compilesSlowly`) that picture
+comes without them. A picture that is read back, a test and a measurement wait for them.
+
+What thin shafts cost was measured at 1920 × 1080 on an Apple M5, whose graphics are built into the processor, and on no
+card of its own: milliseconds a frame more than the same fog took before it had them (1.2 to 2.3). The machine was
+not idle, so every round was brought to one clock by a pass that is the same in all, and still single rounds lay up to a
+millisecond apart. These are the middle of ten. The second column is what it would be if every cell asked for all of
+itself.
+
+| | More a frame | With no cell spared |
+|---|---:|---:|
+| A hall with many thin shafts | 0.6 | 1.9 |
+| The hall while the sun turns by 3 degrees a second | 0.8 | 2.0 |
+| The hall with 200 people who walk, and a sun that turns so | 1.2 | 2.6 |
+| A barn beside a live mirror, and a sun that turns so | 0.1 | 0.8 |
+| A camera that runs past a row of pillars at 6 metres a second | 0.1 | 2.2 |
+| Open land, its ground one mesh, and a sun that turns so | 1.8 | 2.8 |
+| Open land of voxels, and a sun that turns so | 1.5 | 2.3 |
+| A crowd that walks all round the camera, and a sun that turns so | 2.2 | 5.1 |
+
+Land and crowds are the dearest, for little there is large and still enough to hide much behind. The depth that is drawn
+first costs 0.07 to 0.14 of this, also where it hides little, and nothing more where the frame draws it for its meshes
+anyway: here that was the crowd all round the camera alone. `low` and `medium` pay none of this, for they have neither
+the blocks nor that depth.
+
+Under a sun that takes ten times as long the blocks of the hall cost half as much, 0.13 ms in place of 0.28, and with
+people in it a little less, for theirs are made anew in every frame.
+
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
 behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
@@ -3675,9 +3764,13 @@ a flat angle still shares cells with what is outside, a line of a few pixels at 
 **Steady without trails.** Each frame looks at two other points of every cell, each cell in an
 order of its own, and keeps what the frames before found at the same place in the world: the
 last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
-cells around it, and those in front, say now: a lamp that goes out leaves nothing behind.
+cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. At `high`, where only
+the sun and the sky light plain fog (no lamp near, no `FogVolume`, no lumps of `air_noise`), nothing is left to
+chance and nothing is kept: a cell knows how much fog is in all of it, also in a mist that ends within a metre,
+and which share of it the sun reaches. Such a cell looks at none of the cells around it and not at the frame before, which
+halves what `air_sum` costs. A shaft of sunlight that moves has no trail there, and a door that opens shows at once.
 
-Behind a mesh that moves (a door, seen from the sun or a lamp) and for a third of a second or two after, it is the
+Everywhere else, behind a mesh that moves (a door, seen from the sun or a lamp) and for a third of a second or two after, it is the
 last ten as well, so the shaft of an opened door is there at once (`gpu/air_moves.zig`). Only the cells between which
 and a light its box stands change. Every cell asks about eight pairs of a mesh and a light at most, those that cover
 the most light: a mesh that has just set out comes before others, and its second light after theirs, so a door keeps its

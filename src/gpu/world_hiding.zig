@@ -108,6 +108,8 @@ pub const Hiding = struct {
     /// A crowd may be tested, and the kept draws may.
     crowds: bool = false,
     draws: bool = false,
+    /// The fog spares its cells behind the occluders (`air_seen.zig`).
+    fog: bool = false,
     /// The kept draws are.
     testing: bool = false,
 
@@ -144,6 +146,7 @@ pub fn beginHiding(self: *WorldRenderer, world: *const World, view_proj: Mat, st
     hiding.steady = null;
     hiding.crowds = false;
     hiding.draws = false;
+    hiding.fog = false;
     hiding.testing = false;
     hiding.occluders = &.{};
     hiding.places = &.{};
@@ -158,7 +161,8 @@ pub fn beginHiding(self: *WorldRenderer, world: *const World, view_proj: Mat, st
         .never => false,
         .auto => hiding.judge.tries(),
     };
-    if (!hiding.crowds and !hiding.draws) return;
+    if (self.air) |*state| hiding.fog = hiding.mode != .never and state.air.asksForHiders();
+    if (!hiding.crowds and !hiding.draws and !hiding.fog) return;
     hiding.view = .{ .view_proj = view_proj, .width = @floatFromInt(width), .height = @floatFromInt(height) };
     if (self.drawsAllMotion() and !std.mem.eql(u8, std.mem.asBytes(&view_proj), std.mem.asBytes(&steady))) hiding.steady = steady;
 }
@@ -292,7 +296,7 @@ pub fn chooseAmongPicks(self: *WorldRenderer, arena: Allocator, ids: []u32, tria
     const crowds = trianglesOfCrowds(self);
     const enough = hiding.mode == .always or triangles >= Judge.least(hiding.pixels);
     const testing = hiding.draws and enough;
-    const wanted = testing or (hiding.crowds and self.crowd_draw.waiting());
+    const wanted = testing or hiding.fog or (hiding.crowds and self.crowd_draw.waiting());
     var choosing = Choosing{ .arena = arena, .view = if (hiding.view) |*view| view else return };
     var asked: std.ArrayList(kept_hide.Asked) = .empty;
     var behind: usize = 0;
@@ -332,10 +336,10 @@ pub fn chooseAmongPicks(self: *WorldRenderer, arena: Allocator, ids: []u32, tria
 }
 
 /// The same for a frame whose opaque draws were all collected anew: only a
-/// crowd is tested then.
+/// crowd is tested then, and the fog's cells.
 pub fn chooseAmongPending(self: *WorldRenderer, arena: Allocator) Allocator.Error!void {
     const hiding = &self.hiding;
-    if (!hiding.crowds or !self.crowd_draw.waiting()) return;
+    if (!hiding.fog and (!hiding.crowds or !self.crowd_draw.waiting())) return;
     var choosing = Choosing{ .arena = arena, .view = if (hiding.view) |*view| view else return };
     for (self.opaque_pending.items) |*item| {
         if (item.draw.holes or !depth_pyramid.isOccluder(&item.draw)) continue;
@@ -369,16 +373,17 @@ pub fn layOutOnGpu(self: *WorldRenderer) !void {
     const crowds = self.crowd_draw.waiting();
     const laid = self.kept.gathering != null;
     const hides = hiding.occluders.len > 0 and (hiding.testing or (crowds and hiding.crowds and self.crowd_cull.enabled));
+    const before_fog = hiding.occluders.len > 0 and hiding.fog;
     self.pipeline.depth_begun = false;
     var behind: ?wgpu.WGPUBindGroup = null;
-    if (laid or grown or hides) {
+    if (laid or grown or hides or before_fog) {
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("lay_out") });
         errdefer {
             wgpu.wgpuCommandEncoderRelease(encoder);
             laidOut(self, false);
         }
-        if (hides) {
-            behind = hiding.pyramid.record(encoder, .{
+        if (hides or before_fog) {
+            const input = depth_pyramid.Input{
                 .view_proj = hiding.view.?.view_proj,
                 .occluders = hiding.occluders,
                 .places = hiding.places,
@@ -387,7 +392,8 @@ pub fn layOutOnGpu(self: *WorldRenderer) !void {
                 .width = self.pipeline.width,
                 .height = self.pipeline.height,
                 .beside = if (hiding.testing) self.lookBeside() else null,
-            });
+            };
+            if (hides) behind = hiding.pyramid.record(encoder, input) else hiding.pyramid.recordDepth(encoder, input);
             self.pipeline.depth_begun = true;
         }
         try self.gatherKept(encoder, if (hiding.testing) .{ .pyramid = behind.?, .runs = hiding.runs, .asked = hiding.asked } else null);

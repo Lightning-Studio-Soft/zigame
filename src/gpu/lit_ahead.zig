@@ -66,6 +66,13 @@ pub const Plan = struct {
         self.* = .{};
     }
 
+    /// How much of what the workers have in hand is the look at the project's files. It is short, so it takes the
+    /// place of nothing that is made ahead.
+    fn looking(self: *const Plan) usize {
+        const look = self.look orelse return 0;
+        return @intFromBool(look.job.state != .idle);
+    }
+
     /// Which of those that are not there is made next, or null: all are.
     pub fn next(self: *const Plan, lit: *const forward.LitPipelines, weathered: forward.Weathering, soft_sun: bool, hdr: bool) ?LitVariant {
         var search = Search{ .plan = self, .lit = lit, .hdr = hdr };
@@ -322,11 +329,11 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     // No threads for a renderer that expects nothing.
     if (!plan.all and plan.expected.count() == 0 and !builder.keepsBack()) return;
     const most = mostAhead(builder.crew());
-    builder.handOut(most);
+    builder.handOut(most + plan.looking());
     if (plan.all and plan.look == null) if (Look.create(builder.allocator.?, root)) |look| {
         if (builder.lend(&look.job)) plan.look = look else look.destroy();
     } else |_| {};
-    while (builder.inHand() < most) {
+    while (builder.inHand() < most + plan.looking()) {
         const variant = plan.next(&owner.lit, owner.weathered, owner.soft_sun, owner.picture_hdr) orelse return;
         if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules[@intFromBool(variant.skinned)] orelse null, .variant = variant })) return;
         plan.making.set(placeOf(variant));
