@@ -957,6 +957,9 @@ back to it rather than to the scene file.
 
 **What a snapshot restores:** every entity with every component — positions, rotations,
 scales, names, parents, script paths, whatever a script wrote into a component.
+If a photo or folder request is still on its cooldown, the snapshot also
+keeps the number of steps left in `photo_wait`. Pictures and disk writes
+stay out of snapshots.
 **What it does not:** state the physics engine owns and no component holds — linear and
 angular **velocity**, a character's vertical velocity, contact and sleep state. A restored
 world starts at rest. Anything a test needs to survive a snapshot has to live in a

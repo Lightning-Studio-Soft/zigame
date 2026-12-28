@@ -3,6 +3,30 @@ const testing = std.testing;
 const files = @import("photo_file.zig");
 const png = @import("../image/png.zig");
 
+test "player photo: a synced folder may have an unknown kind, but a file or link is never opened" {
+    try testing.expect(files.allowsOpen(.directory));
+    try testing.expect(files.allowsOpen(.unknown));
+    try testing.expect(!files.allowsOpen(.sym_link));
+    try testing.expect(!files.allowsOpen(.file));
+}
+
+test "player photo: privacy docs name both ways a game can reach Pictures" {
+    for (@import("docs_bundle").files) |file| {
+        if (!std.mem.eql(u8, file.path, "docs/PRIVACY.md")) continue;
+        for ([_][]const u8{ "Pictures", "zigame.photo.take", "zigame.photo.open_folder", ".zigame/test-out/photos" }) |word| {
+            try testing.expect(std.mem.indexOf(u8, file.bytes, word) != null);
+        }
+        return;
+    }
+    return error.MissingPrivacyDoc;
+}
+
+test "player photo: the album describes the two pictures side by side" {
+    const description = std.mem.sliceTo(@embedFile("photo_album.zig"), '\n');
+    try testing.expect(std.mem.indexOf(u8, description, "two pictures side by side") != null);
+    try testing.expectEqual(2, @import("photo_album.zig").names.len);
+}
+
 test "player photo: only one safe game folder, including accented titles" {
     var buffer: [@import("../package/name.zig").max_len]u8 = undefined;
     try testing.expectEqualStrings("Café & Sea", files.gameFolder(&buffer, "Café & Sea"));

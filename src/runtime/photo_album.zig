@@ -1,4 +1,4 @@
-//! Two in-memory pictures for a before/after view. Their names look like
+//! Keep two pictures side by side in memory. Their names look like
 //! textures to a material or Image, but are never resolved as file paths.
 const std = @import("std");
 

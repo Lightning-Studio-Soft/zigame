@@ -88,6 +88,7 @@ pub const StateSnapshot = struct {
     allocator: Allocator,
     world: WorldSnapshot,
     frame: u64,
+    photo_limits: @import("../ops/photo_ops.zig").Limits,
     elapsed: f32,
     scene_fade: ops_mod.SceneFade,
     /// What a script turns that is no component: how fast the game goes (it can
@@ -157,6 +158,7 @@ pub const StateSnapshot = struct {
             .allocator = allocator,
             .world = try WorldSnapshot.capture(allocator, &session.world),
             .frame = session.frame,
+            .photo_limits = session.photos.limits,
             .elapsed = session.elapsed,
             .scene_fade = session.scene_fade,
             .time_scale = session.time_scale,
@@ -286,6 +288,8 @@ pub const StateSnapshot = struct {
         session.cloths.wentBack(&session.world);
         procgen_ops.originWentBack(session, origin);
         session.frame = self.frame;
+        session.photos.limits = self.photo_limits;
+        session.photos.pending = null;
         session.actions.next = self.next_actions;
         session.cues.wentBackTo(self.cues_played);
         session.elapsed = self.elapsed;

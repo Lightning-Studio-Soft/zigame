@@ -87,8 +87,10 @@ pub fn deliver(runtime: *Runtime, request: Request, file: ?[]const u8, texture: 
             _ = lua.pushString(name);
             lua.setField(-2, "file");
         }
-        _ = lua.pushString(texture);
-        lua.setField(-2, "texture");
+        if (texture.len != 0) {
+            _ = lua.pushString(texture);
+            lua.setField(-2, "texture");
+        }
         lua.pushInteger(request.width);
         lua.setField(-2, "width");
         lua.pushInteger(request.height);

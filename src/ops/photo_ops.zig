@@ -7,12 +7,14 @@ const lua = @import("../scripting/photo_bindings.zig");
 const album = @import("../runtime/photo_album.zig");
 const photo_file = @import("../runtime/photo_file.zig");
 const allocator = std.heap.page_allocator;
+const log = @import("../util/log.zig").scoped(.ops);
 
 /// Desktop-only services. Headless hosts can render, but never supply
 /// Pictures or launch a file manager.
 pub const Desktop = struct {
     pictures: *const fn () ?[]const u8,
-    reveal: *const fn ([]const u8) bool,
+    reveal: *const fn (std.Io, []const u8) bool,
+    sample_budget_ms: u32 = 250,
 };
 
 /// A game window can lend its renderer without installing editor tools.
@@ -21,26 +23,49 @@ pub const Camera = struct {
     draw: *const fn (*anyopaque, std.mem.Allocator, *Session, u32, u32) anyerror![]u8,
 };
 
+/// The only photo state a game can branch on. Count down at the end of
+/// each step, including a step played again, even across a change of level.
+pub const Limits = struct {
+    save: u8 = 0,
+    open: u8 = 0,
+    taken: bool = false,
+
+    /// A single simulation step has passed, even during rollback.
+    pub fn advance(self: *Limits) void {
+        self.save -|= 1;
+        self.open -|= 1;
+        self.taken = false;
+    }
+};
+
 pub const State = struct {
     desktop: ?Desktop = null,
     camera: ?Camera = null,
     pending: ?lua.Request = null,
     album: album.Album = .{},
     worker: ?*Write = null,
-    last_shot: ?i64 = null,
-    last_live_shot: ?i64 = null,
-    last_open: ?i64 = null,
+    limits: Limits = .{},
+    /// The starting point for play tests that load the same snapshot again.
+    armed: Limits = .{},
 
     /// The writer can outlive a scene. Give its frame back to it instead
     /// of waiting for a slow disk or notifying the next scene.
     pub fn reset(self: *State) void {
-        if (self.worker) |job| if (job.slot) |slot| {
-            self.album.images[slot] = null;
-            job.slot = null;
-        };
+        if (self.worker) |job| {
+            job.notify = false;
+            self.releaseSlot(job);
+        }
         self.album.deinit();
         self.pending = null;
-        self.last_shot = null;
+        self.limits = .{};
+    }
+
+    // A preview may replace an image whose bytes are still being read.
+    // Move ownership back to its writer without touching those bytes.
+    fn releaseSlot(self: *State, job: *Write) void {
+        const slot = job.slot orelse return;
+        self.album.images[slot] = null;
+        job.slot = null;
     }
 
     /// Only closing the session waits for a writer.
@@ -57,40 +82,76 @@ fn desktop(session: *Session) ?Desktop {
     return session.photos.desktop;
 }
 
-/// Called from the game script. Deferring the render also prevents any
-/// re-entry into the script while reading the camera and laying out UI.
+/// Only an interactive window can trade extra samples for responsiveness.
+pub fn sampleBudgetMs(session: *Session) ?u32 {
+    return (desktop(session) orelse return null).sample_budget_ms;
+}
+
+const max_side = 4096;
+const max_area = max_side * 2304;
+
+fn fitWindow(shot: *lua.Request, width: u32, height: u32) void {
+    // A minimized window can be empty. Its size must never change the
+    // script's answer. Use wide products even for a host's largest viewport.
+    const wide: f64 = @floatFromInt(@max(width, 1));
+    const high: f64 = @floatFromInt(@max(height, 1));
+    const scale = @min(1, max_side / @max(wide, high), @sqrt(max_area / (wide * high)));
+    shot.width = @max(1, @as(u32, @intFromFloat(wide * scale)));
+    shot.height = @max(1, @as(u32, @intFromFloat(high * scale)));
+}
+
+/// Decide first. No device, file, clock or work in progress has a vote.
+/// Only the original step may cause an effect outside the simulation.
 pub fn request(ctx: *anyopaque, options: ?lua.Request) ?[]const u8 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    if (builtin.single_threaded or session.resimulating) return "Photos are unavailable in this run";
     const state = &session.photos;
-    const host = desktop(session);
-    const now = if (host != null) std.Io.Timestamp.now(session.io, .awake).toMilliseconds() else @as(i64, @intCast(session.frame * 1000 / 60));
+    const limits = &state.limits;
     var shot = options orelse {
-        const window = host orelse return "The photo folder can only open in a game window";
-        if (state.last_open) |last| if (now - last < 2000) return "Wait before opening the folder again";
-        state.last_open = now;
-        const base = window.pictures() orelse return "The Pictures folder is missing";
-        var buffer: [@import("../package/name.zig").max_len]u8 = undefined;
-        const name = photo_file.gameFolder(&buffer, session.project.manifest().name);
-        const location = photo_file.Location{ .base = base, .game = name };
-        var dir = location.open(session.io) catch |err| return photo_file.reason(err);
-        defer dir.close(session.io);
-        const path = std.fs.path.join(allocator, &.{ base, name }) catch return "Out of memory";
-        defer allocator.free(path);
-        return if (window.reveal(path)) null else "Could not open the photo folder";
+        if (limits.open != 0) return "Wait 120 steps between folder requests";
+        limits.open = 120;
+        if (!builtin.single_threaded and !session.resimulating) {
+            if (desktop(session)) |window| showFolder(session, window) catch |err| {
+                log.warn("photo folder: {s}", .{photo_file.reason(err)});
+            };
+        }
+        return null;
     };
-    if (state.pending != null or state.worker != null) return "A photo is already in progress";
-    const last_shot = if (host != null) &state.last_live_shot else &state.last_shot;
-    if (shot.save) if (last_shot.*) |last| if (now - last < 1000) return "Wait a second between photos";
-    if (shot.width == 0) {
-        shot.width = session.ui_width;
-        shot.height = session.ui_height;
-    }
-    if (shot.width == 0 or shot.height == 0 or shot.width > 4096 or shot.height > 4096 or
-        shot.width * shot.height > 4096 * 2304) return "Photo too large or empty (up to 4096 pixels per side and 9437184 pixels total)";
-    if (shot.save) last_shot.* = now;
-    state.pending = shot;
+    if (limits.taken) return "Only one photo per step";
+    if (shot.save and limits.save != 0) return "Wait 60 steps between saved photos";
+    if (shot.width == 0 and shot.height == 0) fitWindow(&shot, session.ui_width, session.ui_height);
+    if (shot.width == 0 or shot.height == 0 or shot.width > max_side or shot.height > max_side or
+        shot.width * shot.height > max_area) return "Photo too large or empty (up to 4096 pixels per side and 9437184 pixels total)";
+    limits.taken = true;
+    if (shot.save) limits.save = 60;
+    if (!builtin.single_threaded and !session.resimulating) state.pending = shot;
     return null;
+}
+
+// Ask SDL for the folder on the main thread. The worker owns the path,
+// including the game name, and can outlive both the scene and the session.
+fn showFolder(session: *Session, window: Desktop) !void {
+    const base = window.pictures() orelse return error.FileNotFound;
+    var buffer: [@import("../package/name.zig").max_len]u8 = undefined;
+    const name = photo_file.gameFolder(&buffer, session.project.manifest().name);
+    const path = try std.fs.path.join(allocator, &.{ base, name });
+    errdefer allocator.free(path);
+    const worker = try std.Thread.spawn(.{}, openFolder, .{ window, path });
+    worker.detach();
+}
+
+fn openFolder(window: Desktop, path: []u8) void {
+    defer allocator.free(path);
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    @import("../util/blocking_io.zig").inheritProcessEnviron(&threaded);
+    const io = threaded.io();
+    const location = photo_file.Location{ .base = std.fs.path.dirname(path) orelse return, .game = std.fs.path.basename(path) };
+    var dir = location.open(io) catch |err| {
+        log.warn("photo folder: {s}", .{photo_file.reason(err)});
+        return;
+    };
+    dir.close(io);
+    if (!window.reveal(io, path)) log.warn("Could not open the photo folder", .{});
 }
 
 /// Finish the previous write or take this tick's picture. Scratch hosts
@@ -100,7 +161,6 @@ pub fn finishFrame(session: *Session) void {
     const state = &session.photos;
     if (state.worker) |job| {
         if (job.done.load(.acquire)) finish(session, job);
-        return;
     }
     const shot = state.pending orelse return;
     defer state.pending = null;
@@ -138,12 +198,16 @@ fn capture(session: *Session, shot: lua.Request) !void {
     if (shot.pointer) if (session.scripts) |scripts| {
         drawPointer(pixels, shot, scripts.input.axis("MouseX"), scripts.input.axis("MouseY"), session.ui_width, session.ui_height);
     };
+    if (state.worker) |writing| {
+        if (writing.slot == state.album.next) state.releaseSlot(writing);
+    }
     job.slot = state.album.next;
     const texture = state.album.keep(.{ .pixels = pixels, .width = shot.width, .height = shot.height });
     if (session.scripts) |scripts| lua.deliver(scripts, shot, null, texture, null);
     if (!shot.save) {
         job.destroy(); // The album has the pixels.
     } else if (host != null) {
+        if (state.worker != null) return error.PreviousPhotoStillSaving;
         job.thread = try std.Thread.spawn(.{}, Write.run, .{job});
         state.worker = job;
     } else {
@@ -154,11 +218,12 @@ fn capture(session: *Session, shot: lua.Request) !void {
 
 fn finish(session: *Session, job: *Write) void {
     defer job.destroy();
-    session.photos.worker = null;
-    const slot = job.slot orelse return;
+    if (session.photos.worker == job) session.photos.worker = null;
+    if (!job.notify) return;
     const scripts = session.scripts orelse return;
     if (job.failure) |why| return lua.deliver(scripts, job.shot, "", "", why);
-    lua.deliver(scripts, job.shot, job.name[0..job.len], album.names[slot], null);
+    const texture = if (job.slot) |slot| album.names[slot] else "";
+    lua.deliver(scripts, job.shot, job.name[0..job.len], texture, null);
 }
 
 const Write = struct {
@@ -168,6 +233,7 @@ const Write = struct {
     pixels: ?[]u8 = null,
     /// Owner-thread only. While set, the album owns the immutable pixels.
     slot: ?usize = null,
+    notify: bool = true,
     seconds: u64,
     name: photo_file.Name = undefined,
     len: usize = 0,

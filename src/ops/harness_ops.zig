@@ -411,6 +411,12 @@ pub fn opSnapshot(ctx: *anyopaque, request: api.SnapshotRequest) api.Error!void 
     json.print("\"{x:0>16}\"", .{stateDigest(self)}) catch return error.OutOfMemory;
     json.objectField("seed") catch return error.OutOfMemory;
     json.write(self.seed) catch return error.OutOfMemory;
+    // Store the remaining steps, since the loaded world starts at frame zero.
+    const limits = self.photos.limits;
+    if (limits.save != 0 or limits.open != 0 or limits.taken) {
+        json.objectField("photo_wait") catch return error.OutOfMemory;
+        json.write(limits) catch return error.OutOfMemory;
+    }
     json.objectField("world") catch return error.OutOfMemory;
     json.print("{s}", .{world_json}) catch return error.OutOfMemory;
     json.endObject() catch return error.OutOfMemory;
@@ -452,6 +458,13 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
         error.NewerFile => newer_file.refused(self.allocator, "load_snapshot", .snapshot, relative, text),
     };
     const object = document.object;
+    const Limits = @import("photo_ops.zig").Limits;
+    const limits: Limits = if (object.get("photo_wait")) |wait|
+        std.json.parseFromValueLeaky(Limits, parsed.arena.allocator(), wait, .{}) catch
+            return fail("load_snapshot: invalid photo wait", relative, error.InvalidJson)
+    else
+        .{};
+    if (limits.save > 60 or limits.open > 120) return fail("load_snapshot: invalid photo wait", relative, error.InvalidJson);
     const world_value = object.get("world") orelse
         return fail("load_snapshot: the snapshot has no \"world\"", relative, error.InvalidJson);
 
@@ -493,6 +506,8 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
     }
     if (self.play_start_override) |old| self.allocator.free(old);
     self.play_start_override = world_json;
+    self.photos.limits = limits;
+    self.photos.armed = limits;
     if (self.snapshot_source) |old| self.allocator.free(old);
     self.snapshot_source = self.allocator.dupe(u8, relative) catch null;
     self.play_state = was_playing;

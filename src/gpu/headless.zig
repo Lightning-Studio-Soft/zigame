@@ -642,11 +642,23 @@ fn renderWithScreens(
     // Keep the scene clock and camera still. Jitter and fur advance with
     // view_frame. Only the last sample needs an overlay and a GPU readback.
     const samples: usize = if (photo) 32 else 1;
-    for (0..samples) |_| {
+    const budget = if (photo) @import("../ops/photo_ops.zig").sampleBudgetMs(session.?) else null;
+    const start = if (budget != null) std.Io.Timestamp.now(session.?.io, .awake).toMilliseconds() else 0;
+    for (1..samples + 1) |count| {
         renderer.renderWithSettings(world, camera, &target, time, settings) catch |err| {
             log.err("render failed: {s}", .{@errorName(err)});
             return error.RenderFailed;
         };
+        // Every pass has already resolved the whole image, with its own
+        // history weight. Measure completed GPU work, not submission time.
+        // After eight, start another pair only if it is likely to fit.
+        if (budget) |ms| {
+            if (count < 8 or count == samples or count % 2 != 0) continue;
+            _ = wgpu.wgpuDevicePoll(renderer.device, 1, null);
+            const elapsed = std.Io.Timestamp.now(session.?.io, .awake).toMilliseconds() - start;
+            const done: i64 = @intCast(count);
+            if (elapsed * (done + 2) >= @as(i64, ms) * done) break;
+        }
     }
     if (view) |*shot| {
         const seen = try shot.read(allocator, instance, world, camera, &target, time, settings);

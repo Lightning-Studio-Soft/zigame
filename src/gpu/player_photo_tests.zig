@@ -9,6 +9,7 @@ const album = @import("../runtime/photo_album.zig");
 const Session = @import("../ops/ops.zig").Session;
 const headless = @import("headless.zig");
 const surface = @import("surface_format.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 fn noErrors(session: *Session) !void {
     for (session.script_errors.items) |failure| std.debug.print("{s}\n", .{failure.message});
@@ -42,6 +43,7 @@ test "player photo: Lua receives the PNG name and texture at window size" {
         \\  assert(not zigame.photo.take({screens="false"}))
         \\  assert(zigame.photo.take())
         \\  assert(not zigame.photo.take())
+        \\  assert(zigame.photo.open_folder())
         \\  assert(not zigame.photo.open_folder())
         \\end
     );
@@ -118,7 +120,7 @@ test "player photo: a square frame settles the coat, keeps the post effect and d
     try testing.expectEqual(game_time, session.elapsed);
     try testing.expectEqual(viewport, session.ui_width);
     try testing.expectEqual(digest, session.stateDigest());
-    session.photos.last_shot = null;
+    session.photos.limits = .{};
     try testing.expect(photos.request(session, .{ .width = 256, .height = 256, .screens = true, .pointer = true }) == null);
     photos.finishFrame(session);
     const with_ui = session.photos.album.images[1].?;
@@ -176,20 +178,21 @@ test "player photo: a game window writes off the tick, opens only its folder and
     defer graphics.deinit();
     const Recorder = struct {
         var root: []const u8 = "";
-        var opens: usize = 0;
+        var opens: std.atomic.Value(usize) = .init(0);
+        var correct: bool = false;
 
         fn pictures() ?[]const u8 {
             return root;
         }
-        fn reveal(path: []const u8) bool {
-            if (!std.mem.eql(u8, std.fs.path.basename(path), "Measured")) return false;
-            if (!std.mem.eql(u8, std.fs.path.dirname(path).?, root)) return false;
-            opens += 1;
-            return true;
+        fn reveal(_: std.Io, path: []const u8) bool {
+            correct = std.mem.eql(u8, std.fs.path.basename(path), "Measured") and
+                std.mem.eql(u8, std.fs.path.dirname(path).?, root);
+            _ = opens.fetchAdd(1, .release);
+            return correct;
         }
     };
     Recorder.root = scene.root;
-    Recorder.opens = 0;
+    Recorder.opens.store(0, .release);
     defer Recorder.root = "";
     session.interactive_play = true;
     session.photos.desktop = .{ .pictures = Recorder.pictures, .reveal = Recorder.reveal };
@@ -197,12 +200,20 @@ test "player photo: a game window writes off the tick, opens only its folder and
     try session.ops().setPlayState(.playing);
     try testing.expect(photos.request(session, null) == null);
     try testing.expect(photos.request(session, null) != null);
-    try testing.expectEqual(1, Recorder.opens);
+    var opening: Patience = .start(testing.io, "the game folder to open");
+    while (Recorder.opens.load(.acquire) == 0) {
+        _ = opening.due();
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+    }
+    try testing.expectEqual(1, Recorder.opens.load(.acquire));
+    try testing.expect(Recorder.correct);
     try testing.expect(photos.request(session, .{ .width = 128, .height = 96 }) == null);
     photos.finishFrame(session);
     try testing.expect(session.photos.worker != null);
     try testing.expect(photos.request(session, .{}) != null);
-    for (0..5000) |_| {
+    var saving: Patience = .start(testing.io, "the photo to be saved");
+    while (session.photos.worker != null) {
+        _ = saving.due();
         photos.finishFrame(session);
         if (session.photos.worker == null) break;
         try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
@@ -210,18 +221,17 @@ test "player photo: a game window writes off the tick, opens only its folder and
     try testing.expect(session.photos.album.images[0] != null);
     try expectOnePhoto(&scene, "measured/Measured");
     session.players.watched = true;
-    session.photos.last_open = null;
-    session.photos.last_shot = null;
-    try testing.expect(photos.request(session, null) != null);
+    session.photos.limits = .{};
+    try testing.expectEqual(null, photos.request(session, null));
     try testing.expect(photos.request(session, .{ .width = 96, .height = 96 }) == null);
     photos.finishFrame(session);
     try testing.expect(session.photos.worker == null);
     try expectOnePhoto(&scene, "measured/.zigame/test-out/photos");
     try expectOnePhoto(&scene, "measured/Measured");
-    try testing.expectEqual(1, Recorder.opens);
+    try testing.expectEqual(1, Recorder.opens.load(.acquire));
     // A scene switch cannot leak a completion to the next listener.
     session.players.watched = false;
-    session.photos.last_live_shot = null;
+    session.photos.limits = .{};
     try testing.expect(photos.request(session, .{ .width = 128, .height = 96 }) == null);
     photos.finishFrame(session);
     session.photos.reset();
@@ -296,4 +306,237 @@ test "player photo: two Image widgets show different frames with no file read, a
     try testing.expectEqualStrings(left, pictures.keep(.{ .width = 1, .height = 1, .pixels = try std.heap.page_allocator.dupe(u8, &.{ 0, 255, 0, 255 }) }));
     cache.showPhotos(pictures);
     try testing.expectEqual(255, pictures.images[1].?.pixels[2]);
+}
+
+const Window = struct {
+    var root: []const u8 = "";
+    var opened: std.atomic.Value(std.Thread.Id) = .init(0);
+
+    fn pictures() ?[]const u8 {
+        return if (root.len == 0) null else root;
+    }
+
+    fn reveal(io: std.Io, _: []const u8) bool {
+        // The stand-in writes a line and waits for its input to end.
+        // With ignored streams it exits straight away and is reaped here.
+        defer opened.store(std.Thread.getCurrentId(), .release);
+        const program = @import("../util/stand_in_testing.zig").path(std.heap.page_allocator, io) catch return false;
+        defer std.heap.page_allocator.free(program);
+        reaped = @import("../platform/photo_desktop.zig").revealWith(io, program, "until_told");
+        return reaped;
+    }
+
+    var reaped: bool = false;
+
+    fn attach(scene: *Scene) void {
+        root = scene.root;
+        reaped = false;
+        opened.store(0, .release);
+        scene.session.interactive_play = true;
+        scene.session.photos.desktop = .{ .pictures = pictures, .reveal = reveal };
+    }
+};
+
+test "player photo: a file manager that waits for the folder to close runs off the game thread" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    Window.attach(&scene);
+    defer Window.root = "";
+    try testing.expectEqual(null, photos.request(scene.session, null));
+    var opening: Patience = .start(testing.io, "the stand-in file manager to exit");
+    while (Window.opened.load(.acquire) == 0) {
+        _ = opening.due();
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+    }
+    const opener = Window.opened.load(.acquire);
+    try testing.expect(opener != 0 and opener != std.Thread.getCurrentId());
+    try testing.expect(Window.reaped);
+}
+
+test "player photo: a photo of the window's own size fits on every screen" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    for ([_][2]u32{ .{ 3840, 2160 }, .{ 3840, 2560 }, .{ 5120, 1440 }, .{ 5120, 2160 }, .{ 5120, 2880 }, .{ 6016, 3384 }, .{ 2880, 5120 }, .{ 5120, 5120 } }) |size| {
+        session.ui_width = size[0];
+        session.ui_height = size[1];
+        session.photos.reset();
+        try testing.expectEqual(null, photos.request(session, .{}));
+        const shot = session.photos.pending.?;
+        try testing.expect(shot.width <= 4096 and shot.height <= 4096 and shot.width * shot.height <= 4096 * 2304);
+        try testing.expect(shot.width == 4096 or shot.height == 4096 or shot.width * shot.height > 9400000 or shot.width == size[0]);
+        try testing.expectApproxEqAbs(@as(f64, @floatFromInt(shot.width * size[1])), @as(f64, @floatFromInt(shot.height * size[0])), @as(f64, @floatFromInt(@max(size[0], size[1]))));
+    }
+}
+
+test "player photo: a step played again gives the same answers without another picture or folder" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    const first = photos.request(session, .{ .width = 64, .height = 64 });
+    session.photos.reset();
+    session.resimulating = true;
+    defer session.resimulating = false;
+    try testing.expectEqual(first == null, photos.request(session, .{ .width = 64, .height = 64 }) == null);
+    try testing.expect(photos.request(session, .{ .save = false }) != null);
+    try testing.expectEqual(null, photos.request(session, null));
+    try testing.expect(photos.request(session, null) != null);
+    try testing.expectEqual(null, session.photos.pending);
+}
+
+test "player photo: rollback restores both waits when play started in the middle" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    try session.ops().step(200);
+    const Snapshot = @import("../net/state_snapshot.zig").StateSnapshot;
+    const before = try Snapshot.capture(testing.allocator, session);
+    defer before.destroy(session);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+    try session.ops().step(1);
+    const after = try Snapshot.capture(testing.allocator, session);
+    defer after.destroy(session);
+    try before.restore(session);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+    try testing.expectEqual(null, photos.request(session, null));
+    try after.restore(session);
+    try testing.expect(photos.request(session, .{}) != null);
+    try testing.expectEqual(null, photos.request(session, null));
+    try session.ops().step(58);
+    try testing.expect(photos.request(session, .{}) != null);
+    try session.ops().step(1);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+    try session.ops().step(60);
+    try testing.expect(photos.request(session, null) != null);
+    try session.ops().step(1);
+    try testing.expectEqual(null, photos.request(session, null));
+}
+
+test "player photo: a slow window and its replay count the same shutter presses" {
+    const harness = @import("../harness/harness.zig");
+    var scene = try Scene.init();
+    defer scene.deinit();
+    Window.attach(&scene);
+    defer Window.root = "";
+    const session = scene.session;
+    const ops = session.ops();
+    try scene.write("scripts/count.lua",
+        \\function on_update(self)
+        \\  if zigame.input.pressed("p") and zigame.photo.take({width=32,height=32}) then
+        \\    self.state.shots = (self.state.shots or 0) + 1
+        \\    self:set_position(self.state.shots, 0)
+        \\  end
+        \\end
+    );
+    const actor = try scene.spawn("Count",
+        \\{"Transform":{},"Script":{"path":"scripts/count.lua"}}
+    );
+    try ops.saveScene("scenes/main.json");
+    var recording = try harness.Replay.init(testing.allocator, .{ .project = "Measured", .scene = "scenes/main.json", .seed = session.seed, .step = Session.fixed_dt });
+    defer recording.deinit();
+    session.setRecorder(&recording);
+    defer session.setRecorder(null);
+    try ops.setPlayState(.playing);
+    for (0..60) |step| {
+        if (step == 5 or step == 50) try ops.injectInput(.{ .kind = .key, .name = "p", .phase = .press, .frames = 1 });
+        try ops.step(1);
+        try std.Io.sleep(testing.io, .fromMilliseconds(25), .awake);
+    }
+    try noErrors(session);
+    try recording.addDigest(session.frame, session.stateDigest());
+    session.setRecorder(null);
+    const text = try recording.toOwnedText(testing.allocator);
+    defer testing.allocator.free(text);
+    try scene.write("replays/photo.replay", text);
+    const again = try ops.replay(testing.allocator, .{ .path = "replays/photo.replay" });
+    defer Session.freeReplayResult(testing.allocator, again);
+    try testing.expectEqual(null, again.diverged_frame);
+    try testing.expectEqual(1, session.world.getComponent(actor, components.Transform).?.position[0]);
+}
+
+test "player photo: the time limit leaves a complete image and never applies to a replay" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    Window.attach(&scene);
+    defer Window.root = "";
+    const session = scene.session;
+    session.photos.desktop.?.sample_budget_ms = 0;
+    _ = try scene.spawn("Ball",
+        \\{"Transform":{},"MeshRenderer":{"mesh":"sphere","material":"orange"}}
+    );
+    try session.ops().step(1);
+    const shot = @import("../scripting/photo_bindings.zig").Request{ .width = 128, .height = 96, .save = false };
+    try testing.expectEqual(null, photos.request(session, shot));
+    photos.finishFrame(session);
+    try testing.expectEqual(8, scene.renderer.world.fur_sample);
+    const short = session.photos.album.images[0].?.pixels;
+    try session.ops().step(1);
+    session.players.watched = true;
+    try testing.expectEqual(null, photos.request(session, shot));
+    photos.finishFrame(session);
+    try testing.expectEqual(32, scene.renderer.world.fur_sample);
+    const full = session.photos.album.images[1].?.pixels;
+    try testing.expectEqual(128 * 96 * 4, short.len);
+    try testing.expectEqual(full.len, short.len);
+    var difference: usize = 0;
+    for (short, full) |actual, reference| difference += @abs(@as(i16, actual) - reference);
+    try testing.expect(difference < 4 * full.len);
+}
+
+test "player photo: a snapshot keeps the steps left and a fresh play starts with none" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    const ops = session.ops();
+    try ops.step(142);
+    try testing.expectEqual(null, photos.request(session, null));
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+    try ops.step(20);
+    try ops.snapshot(.{ .name = "shots" });
+    try ops.step(60);
+    try ops.loadSnapshot("shots");
+    try ops.step(39);
+    try testing.expect(photos.request(session, null) != null);
+    try testing.expect(photos.request(session, .{ .width = 32, .height = 32 }) != null);
+    try ops.step(1);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+    try ops.step(59);
+    try testing.expect(photos.request(session, null) != null);
+    try ops.step(1);
+    try testing.expectEqual(null, photos.request(session, null));
+    try ops.setPlayState(.stopped);
+    try ops.loadScene("scenes/main.json");
+    try ops.step(1);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+}
+
+test "player photo: the wait crosses an in-game level load even when the new scene starts at frame zero" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    try session.ops().step(100);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+    try session.ops().step(20);
+    const request = @import("../components/reactions.zig").SceneRequest.init("scenes/main.json", .replace).?;
+    try testing.expect(@import("../ops/scene_ops.zig").perform(session, &request));
+    try testing.expectEqual(0, session.frame);
+    try session.ops().step(39);
+    try testing.expect(photos.request(session, .{}) != null);
+    try session.ops().step(1);
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32 }));
+}
+
+test "player photo: a writer left by another scene cannot change the next answer" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    Window.attach(&scene);
+    defer Window.root = "";
+    const session = scene.session;
+    try testing.expectEqual(null, photos.request(session, .{ .width = 64, .height = 64 }));
+    photos.finishFrame(session);
+    try testing.expect(session.photos.worker != null);
+    session.photos.reset();
+    try testing.expectEqual(null, photos.request(session, .{ .width = 32, .height = 32, .save = false }));
+    photos.finishFrame(session);
+    try testing.expectEqual(32, session.photos.album.images[0].?.width);
 }

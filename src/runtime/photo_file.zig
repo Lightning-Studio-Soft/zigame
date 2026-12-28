@@ -33,9 +33,16 @@ fn child(parent: Dir, io: std.Io, name: []const u8) !Dir {
         error.PathAlreadyExists => {},
         else => return err,
     };
-    if ((try parent.statFile(io, name, .{ .follow_symlinks = false })).kind != .directory)
+    if (!allowsOpen((try parent.statFile(io, name, .{ .follow_symlinks = false })).kind))
         return error.UnsafePhotoFolder;
     return parent.openDir(io, name, .{ .follow_symlinks = false });
+}
+
+/// Whether to try opening a directory without following links.
+pub fn allowsOpen(kind: std.Io.File.Kind) bool {
+    // A synced Windows folder can carry a reparse tag that is not a
+    // link. openDir still has to confirm it is a directory.
+    return kind == .directory or kind == .unknown;
 }
 
 /// Preserve display names, including accents and spaces. For names that

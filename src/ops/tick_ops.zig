@@ -492,6 +492,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         pad_ops.settle(self);
     }
     self.frame += 1;
+    self.photos.limits.advance();
     self.event_log.nextFrame();
     self.timings.entities = @intCast(@min(self.world.entityCount(), std.math.maxInt(u32)));
     self.timings.addAllocations(self.counting.count - allocations_before);

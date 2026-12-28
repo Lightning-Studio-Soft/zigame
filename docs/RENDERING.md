@@ -6148,8 +6148,11 @@ writes the frame's draws once more.
 
 For a player taking a picture, see [Photo mode](SCRIPTING.md#photo-mode).
 `zigame.photo.take()` renders the game camera into a separate full-size target.
-It starts a fresh history, takes 32 samples at the same game time and reads
-back only the last one. That settles fine moving samples such as fur without
+It starts a fresh history and draws up to 32 samples at the same game time.
+A game window draws at least eight, then checks GPU time in pairs, aiming
+for about 250 ms. The first eight can take longer. Tests, replays and
+headless runs always draw 32. Each pass resolves the whole picture and only
+the final pass is read back. That settles fine moving samples such as fur without
 advancing animation or using the window's old framing. Drawing and readback
 take place on the render thread. A worker compresses and writes the PNG.
 

@@ -414,7 +414,7 @@ Record yourself playing and get a video with the game's sound (MP4 or AVI, not G
 
 The game alone, without the editor around it, in a picture of up to 4K. [Read more](RENDERING.md#capture)
 
-- **Where:** In a game, zigame.photo.take() saves a PNG under Pictures and zigame.photo.open_folder() opens the folder. In the editor F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`.
+- **Where:** In a desktop game, zigame.photo.take() asks to save a PNG under Pictures and zigame.photo.open_folder() asks to open the folder. In the editor F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`.
 - **Say:** “Take three good pictures of the game for its page.”
 
 ### The agent plays the game to check its work
