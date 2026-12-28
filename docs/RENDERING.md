@@ -5688,7 +5688,7 @@ At low counts the fine tips can look thinner, especially in a single still.
 Use `full` to compare a close cut at the authored count.
 
 With a `rendering.resolution` block, temporal smoothing and TAA follow the
-front hair in a 3?3 neighbourhood even when a sample sees the wall through
+front hair in a 3×3 neighbourhood even when a sample sees the wall through
 the coat. The temporal upscaler can also borrow the previous frame's motion
 for one missed neighbourhood near a slow edge. A passing tool still uses
 its own motion and the usual limits on old colour.

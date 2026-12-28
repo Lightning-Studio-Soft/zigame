@@ -8,6 +8,9 @@ fn fur_radiance(s: Shell) -> vec3<f32> {
     let dye = textureSampleLevel(fur_color,fur_sampler,s.uv,0.0).rgb;
     let normal = normalize(s.normal);
     let tangent = normalize(s.tangent);
+    // Every lit surface asks for the sun once, before its lights. A hair that is not there has asked nothing by now.
+    sun_normal_see(s.normal,s.world);
+    sun_see(s.normal,s.world,s.clip.xy,SHADOW_TENT_PBR,s.controls.x>0.5);
     let eye = normalize(scene.camera_pos-s.world);
     var ambient = vec3<f32>(scene.ambient);
     if (env_active()) {

@@ -153,6 +153,43 @@ test "Fur follows a waving skinned arm with both maps and an all-zero length map
     try std.testing.expectEqual(2, painter.fur_draws.items.len);
 }
 
+test "Fur stands in the shadow of what hangs over it, under a hard sun and a soft one" {
+    // A lit surface asks for the sun before its lights do. One that forgets
+    // is lit all over, and the coat of a pet has no dark side.
+    const device = try headless.sharedDevice();
+    for ([_]f32{ 0, 2 }) |softness| for ([_]bool{ true, false }) |meets| {
+        var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer painter.deinit();
+        var world = World.init(allocator);
+        defer world.deinit();
+        world.shadows_meet_casters = meets;
+        const ball = try world.createEntity();
+        try world.setComponent(ball, components.Transform, components.Transform.ident.translate(math.vec3(0, 1, 0)));
+        var mesh: components.MeshRenderer = .{};
+        mesh.setMesh("sphere");
+        try world.setComponent(ball, components.MeshRenderer, mesh);
+        try world.setComponent(ball, components.Fur, .{ .length = 0.05, .gravity = 0 });
+        const sun = try world.createEntity();
+        try world.setComponent(sun, components.Transform, .{ .rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(0, -0.8, -0.6))) });
+        try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.5, .cast_shadows = true, .shadow_softness = softness });
+        const roof = try world.createEntity();
+        mesh.setMesh("cube");
+        try world.setComponent(roof, components.MeshRenderer, mesh);
+        try world.setComponent(roof, components.Transform, .{ .position = math.vec3(0, 2.6, 1.2), .scale = math.vec3(4, 0.1, 4) });
+        var light: [2]u64 = .{ 0, 0 };
+        for (&light, [_]bool{ true, false }) |*sum, casts| {
+            world.getComponentMut(roof, components.MeshRenderer).?.cast_shadows = casts;
+            const pixels = try frame(device, &painter, &world);
+            defer allocator.free(pixels);
+            for (side * 2 / 5..side * 3 / 5) |y| for (side * 2 / 5..side * 3 / 5) |x| {
+                sum.* += pixels[4 * (y * side + x)];
+            };
+        }
+        if (@import("render_test_support.zig").printMode()) std.debug.print("Fur in the shade, softness {d}, meets {}: {d} of {d}\n", .{ softness, meets, light[0], light[1] });
+        try std.testing.expect(light[0] * 4 < light[1] * 3);
+    };
+}
+
 test "Fur pictures are independent for two wearers even at identical paths" {
     const device = try headless.sharedDevice();
     var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
