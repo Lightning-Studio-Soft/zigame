@@ -32,6 +32,16 @@ fn sandboxWorld(allocator: std.mem.Allocator) !World {
     return world;
 }
 
+test "the tests' device asks Mesa for the waits it leaves out, and what somebody set stays" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    _ = try headless.sharedDevice();
+    try std.testing.expect(std.c.getenv("ACO_DEBUG") != null);
+    const driver_waits = @import("driver_waits.zig");
+    driver_waits.setUnlessSet("ZIGAME_TEST_WAITS", "first");
+    driver_waits.setUnlessSet("ZIGAME_TEST_WAITS", "second");
+    try std.testing.expectEqualStrings("first", std.mem.span(std.c.getenv("ZIGAME_TEST_WAITS").?));
+}
+
 test "headless render of a lit cube on a ground reads back a non-uniform image" {
     const device = try headless.sharedDevice();
     const allocator = std.testing.allocator;
