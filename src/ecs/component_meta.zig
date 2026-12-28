@@ -88,6 +88,9 @@ pub const FieldDescriptor = struct {
     min: f64 = -std.math.inf(f64),
     /// Maximum value (for numeric types).
     max: f64 = std.math.inf(f64),
+    /// Enforce min and max per vector lane. Older vector fields used these
+    /// bounds only in the inspector and accept wider values in scenes.
+    bounded_lanes: bool = false,
     /// Drag speed for numeric fields in the inspector.
     speed: f32 = 0.1,
     /// Tooltip shown on hover in the inspector.

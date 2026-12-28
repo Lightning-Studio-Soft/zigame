@@ -110,7 +110,8 @@ const Depth = struct {
     }
     fn visible(self: *const Depth, point: Vec) bool {
         const xy = self.cell(point);
-        if (xy[0] < 0 or xy[1] < 0 or xy[0] >= size or xy[1] >= size) return false;
+        if (!(xy[0] >= 0 and xy[0] < size and xy[1] >= 0 and xy[1] < size)) return false;
+        if (!std.math.isFinite(point[2])) return false;
         const col: usize = @intFromFloat(xy[0]);
         const row: usize = @intFromFloat(xy[1]);
         return point[2] <= self.grid[row * size + col] + 1.6 / self.factor;
@@ -120,12 +121,12 @@ const Depth = struct {
         const high = self.cell(max);
         // A cell matters only at its centre. Most distant triangles do
         // not cover even one cell, including at the edge of the brush.
-        const left = bound(low[0] + 0.49999, size);
-        const right = bound(high[0] + 0.50001, size);
-        if (left == right) return;
-        const top = bound(low[1] + 0.49999, size);
-        const bottom = bound(high[1] + 0.50001, size);
-        if (top == bottom) return;
+        const left = maps.bound(low[0] + 0.49999, size) orelse return;
+        const right = maps.bound(high[0] + 0.50001, size) orelse return;
+        if (left >= right) return;
+        const top = maps.bound(low[1] + 0.49999, size) orelse return;
+        const bottom = maps.bound(high[1] + 0.50001, size) orelse return;
+        if (top >= bottom) return;
         const one = self.cell(first);
         const two = self.cell(second);
         const three = self.cell(third);
@@ -137,9 +138,6 @@ const Depth = struct {
         };
     }
 };
-fn bound(value: f32, limit: u32) u32 {
-    return @intFromFloat(@max(0, @min(float(limit), value)));
-}
 
 // Keep the footprint choice outside the hot loop. Only a posed blade
 // needs a curve intersection, and only dye projects the bent tips.
@@ -269,7 +267,7 @@ const Stroke = struct {
         const edge1 = part.uv(ib) * extent - origin;
         const edge2 = part.uv(ic) * extent - origin;
         const det = edge1[0] * edge2[1] - edge2[0] * edge1[1];
-        if (@abs(det) < 1e-7) return;
+        if (!std.math.isFinite(det) or @abs(det) < 1e-7) return;
         const dx = scale(math.vec3(edge1[1] - edge2[1], edge2[1], -edge1[1]), 1 / det);
         const dy = scale(math.vec3(edge2[0] - edge1[0], -edge2[0], edge1[0]), 1 / det);
         // A hair's length is blended from the four texels around its root. At
@@ -278,10 +276,11 @@ const Stroke = struct {
         const pad = scale(@abs(dx) + @abs(dy), 1.001);
         const low = origin + @min(zero, edge1, edge2);
         const high = origin + @max(zero, edge1, edge2);
-        const left = bound(low[0] - 0.5, animal.maps.width);
-        const right = bound(high[0] + 1.5, animal.maps.width);
-        const top = bound(low[1] - 0.5, animal.maps.height);
-        const bottom = bound(high[1] + 1.5, animal.maps.height);
+        const left = maps.bound(low[0] - 0.5, animal.maps.width) orelse return;
+        const right = maps.bound(high[0] + 1.5, animal.maps.width) orelse return;
+        const top = maps.bound(low[1] - 0.5, animal.maps.height) orelse return;
+        const bottom = maps.bound(high[1] + 1.5, animal.maps.height) orelse return;
+        if (left >= right or top >= bottom) return;
         // UV coverage never changes with the pose. Remember the row
         // ends, not a second copy of every texel's weights. Inside a row
         // each of the three linear half-space tests clips one interval.
@@ -326,6 +325,7 @@ const Stroke = struct {
                 else
                     root - self.hit.root;
                 const reach = dot(offset, offset) / (opt.radius * opt.radius);
+                if (!std.math.isFinite(reach)) continue;
                 if (kind == .guard and dot(offset, offset) > (opt.radius + opt.fade) * (opt.radius + opt.fade)) continue;
                 if ((kind == .roots or kind == .tips) and reach >= 1 and opt.stencil == null) continue;
                 const projection = blend(part.projected[ia], part.projected[ib], part.projected[ic], weights);
@@ -392,7 +392,9 @@ const Stroke = struct {
                             const u = 0.5 + dot(offset, self.view.right) / (2 * opt.radius);
                             const v = 0.5 - dot(offset, self.view.up) / (2 * opt.radius);
                             if (!(u >= 0 and u < 1 and v >= 0 and v < 1)) continue;
-                            const index = (bound(v * float(im.height), im.height - 1) * im.width + bound(u * float(im.width), im.width - 1)) * 4;
+                            const ink_x = maps.bound(u * float(im.width), im.width - 1) orelse continue;
+                            const ink_y = maps.bound(v * float(im.height), im.height - 1) orelse continue;
+                            const index = (ink_y * im.width + ink_x) * 4;
                             const ink = maps.unpack(im.rgba[index..][0..4].*);
                             dye *= ink;
                             strength = opt.strength * ink[3];

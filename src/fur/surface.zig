@@ -392,7 +392,7 @@ pub const Animal = struct {
                     if (@min(va[2], vb[2], vc[2]) >= closest) continue;
                     const weights = intersection(va, vb, vc) orelse continue;
                     const distance = blend(va, vb, vc, weights)[2];
-                    if (distance < 0 or distance >= closest) continue;
+                    if (!(distance >= 0 and distance < closest)) continue;
                     const uv = blend(part.uv(ia), part.uv(ib), part.uv(ic), weights);
                     const length = self.maps.sample(uv)[3] * self.coat.length;
                     if (length < 0.0006 or dot(reach, weights) * level > length + 0.00025) continue;
@@ -414,7 +414,7 @@ pub inline fn intersection(first: Vec, second: Vec, third: Vec) ?Vec {
     const three = first[0] * second[1] - second[0] * first[1];
     if (@min(one, two, three) < 0 and @max(one, two, three) > 0) return null;
     const area = one + two + three;
-    if (@abs(area) < 1e-14) return null;
+    if (!std.math.isFinite(area) or @abs(area) < 1e-14) return null;
     return scale(vec3(one, two, three), 1 / area);
 }
 

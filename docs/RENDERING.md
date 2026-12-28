@@ -7055,6 +7055,12 @@ Where light bounces (`bounced_light`), a hair has the light that arrives at the 
 animal does so off its skin: rays meet the body and no hair. Without it the coat has the sky's light
 everywhere, as before. The water on a soaked lock mirrors the same light.
 
+`wind` is a breeze along the three world axes, in hair lengths. Each value can
+be **−32 to 32**. The dry curve limits the turn to eight, so this leaves room
+for gusts and keeps the squared wind length finite. Scene files, tool edits
+and Lua writes (including `set_many`) reject values outside that range.
+When restoring live state, each axis is held to the nearest limit.
+
 Each picture draws the hair by chance, and smoothing over time (`taa`, or the `temporal`
 upscaler) makes strands of it. While an animal turns, `coat_past` of `temporal.wgsl` and
 `post_effects.wgsl` compares sixteen places of the coat around a pixel, before and now: there the

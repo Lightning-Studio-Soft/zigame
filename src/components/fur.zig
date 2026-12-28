@@ -119,7 +119,9 @@ pub const fields = [_]Field{
     amount("clump", "Clump", "How closely hairs gather into locks."),
     amount("curl", "Curl", "How much locks wave along their length."),
     amount("gravity", "Gravity", "How strongly the tips droop."),
-    .{ .name = "wind", .display_name = "Wind", .field_type = .vec3, .presentation = true, .tooltip = "Breeze in world axes, in hair lengths." },
+    // The dry curve caps the turn at eight. Leave room for gusts while
+    // keeping the squared length and the bounds of a stroke finite.
+    .{ .name = "wind", .display_name = "Wind", .field_type = .vec3, .min = -32, .max = 32, .bounded_lanes = true, .presentation = true, .tooltip = "Breeze in world axes, from -32 to 32 hair lengths on each axis." },
     .{ .name = "root_tint", .display_name = "Root Tint", .field_type = .color, .presentation = true, .tooltip = "Linear colour multiplying the dye near the skin." },
     .{ .name = "tip_tint", .display_name = "Tip Tint", .field_type = .color, .presentation = true, .tooltip = "Linear colour multiplying the dye at the ends." },
     amount("shine", "Shine", "Strength of the glint along each hair."),

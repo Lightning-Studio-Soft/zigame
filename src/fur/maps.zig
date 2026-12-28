@@ -105,8 +105,8 @@ pub const Maps = struct {
     /// Nearest root texel. The end of the UV interval belongs to the last texel.
     pub fn region(self: *const Maps, uv: Vec) u8 {
         const labels = self.regions orelse return 0;
-        const col: u32 = @intFromFloat(std.math.clamp(uv[0] * float(self.width), 0, float(self.width - 1)));
-        const row: u32 = @intFromFloat(std.math.clamp(uv[1] * float(self.height), 0, float(self.height - 1)));
+        const col = bound(uv[0] * float(self.width), self.width - 1) orelse return 0;
+        const row = bound(uv[1] * float(self.height), self.height - 1) orelse return 0;
         return labels[row * self.width + col];
     }
 
@@ -130,10 +130,12 @@ pub const Maps = struct {
         const sy = uv[1] * float(self.height) - 0.5;
         const left = @floor(sx);
         const top = @floor(sy);
-        const x0 = wrap(left, self.width);
-        const x1 = wrap(left + 1, self.width);
-        const y0 = wrap(top, self.height) * self.width;
-        const y1 = wrap(top + 1, self.height) * self.width;
+        // A projection can overflow even when its inputs are finite. Use the
+        // missing map's value instead of blending with an invalid fraction.
+        const x0 = wrap(left, self.width) orelse return unpack(defaults[map]);
+        const x1 = wrap(left + 1, self.width) orelse return unpack(defaults[map]);
+        const y0 = (wrap(top, self.height) orelse return unpack(defaults[map])) * self.width;
+        const y1 = (wrap(top + 1, self.height) orelse return unpack(defaults[map])) * self.width;
         const dx: Vec = @splat(sx - left);
         const dy: Vec = @splat(sy - top);
         const pixels = self.pixels[map];
@@ -144,8 +146,14 @@ pub const Maps = struct {
         return upper + (lower - upper) * dy;
     }
 };
-fn wrap(value: f32, size: u32) u32 {
+fn wrap(value: f32, size: u32) ?u32 {
+    if (!std.math.isFinite(value)) return null;
     return if (value < 0) size - 1 else if (value >= float(size)) 0 else @intFromFloat(value);
+}
+/// An inclusive image or grid bound. A non-finite coordinate has no cell.
+pub fn bound(value: f32, limit: u32) ?u32 {
+    if (!std.math.isFinite(value)) return null;
+    return if (value <= 0) 0 else if (value >= float(limit)) limit else @intFromFloat(value);
 }
 pub fn float(value: anytype) f32 {
     return @floatFromInt(value);

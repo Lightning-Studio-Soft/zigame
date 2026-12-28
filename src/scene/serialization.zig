@@ -1045,8 +1045,8 @@ fn applyField(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, pt
                     diag.set("{s}.{s}[{d}] must be a number", .{ meta.name, descriptor.name, lane });
                     return error.InvalidValue;
                 };
-                if (diag.vectors_in_range) _ = try inRange(meta, descriptor, number, diag);
-                lanes[lane] = @floatCast(number);
+                const held = if (descriptor.bounded_lanes or diag.vectors_in_range) try inRange(meta, descriptor, number, diag) else number;
+                lanes[lane] = @floatCast(held);
                 if (!std.math.isFinite(lanes[lane])) {
                     diag.set("{s}.{s}[{d}] is past what a 32-bit float holds (got {d})", .{ meta.name, descriptor.name, lane, number });
                     return error.InvalidValue;

@@ -57,6 +57,106 @@ const Ball = struct {
         return self.world.fur_edits.by_entity.getPtr(self.id).?.digest();
     }
 };
+
+test "Fur wind outside its range is refused in a scene and a tool edit, and held on restore" {
+    const prefab = @import("../scene/prefab.zig");
+    const serialization = @import("../scene/serialization.zig");
+    const fields =
+        \\{"wind":[1e25,1e25,1e25]}
+    ;
+    const scene =
+        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Ball","parent":null,"components":{
+        \\"Transform":{},"MeshRenderer":{"mesh":"sphere"},"Fur":
+    ++ fields ++ "}}]}";
+    var registry = Registry.init(alloc);
+    defer registry.deinit();
+    try c.registerBuiltins(&registry);
+    var prefabs = prefab.Library.init(alloc, &registry, null);
+    defer prefabs.deinit();
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var diag = prefab.Diag{};
+    try std.testing.expectError(error.InvalidValue, prefab.loadText(&prefabs, &ball.world, scene, &diag, null));
+    try expect(std.mem.indexOf(u8, diag.message(), "Fur.wind") != null);
+
+    const schema = try @import("../schema/schema.zig").componentSchema(alloc, &c.fur_meta);
+    defer alloc.free(schema);
+    var doc = try std.json.parseFromSlice(std.json.Value, alloc, schema, .{});
+    defer doc.deinit();
+    const item = doc.value.object.get("properties").?.object.get("wind").?.object.get("items").?.object;
+    try equal(@as(i64, -32), item.get("minimum").?.integer);
+    try equal(@as(i64, 32), item.get("maximum").?.integer);
+
+    const coat = ball.world.getComponentMut(ball.id, c.Fur).?;
+    try std.testing.expectError(error.InvalidValue, serialization.applyComponentJsonText(alloc, &c.fur_meta, @ptrCast(coat), fields, &diag));
+    try equal(@as(f32, 0), coat.wind[0]);
+    const access = @import("../ecs/field_access.zig");
+    access.writeLanes(@ptrCast(coat), c.fur_meta.field("wind").?, .{ -1e25, 2, 1e25, 0 });
+    try equal(vec(-32, 2, 32), coat.wind);
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, fields, .{});
+    defer parsed.deinit();
+    diag = .{ .hold_range = true };
+    try serialization.applyComponentJsonDiag(&c.fur_meta, @ptrCast(coat), parsed.value, &diag);
+    try equal(vec(32, 32, 32), coat.wind);
+    for (std.enums.values(stroke.Tool)) |tool| {
+        const hit = try ball.point();
+        try expect(std.math.isFinite(hit.distance));
+        _ = try ball.apply(hit, .{ .tool = tool, .radius = 0.1 });
+    }
+}
+
+test "Fur wind limits apply to Lua edits and batches before any lane changes" {
+    const support = @import("../scripting/test_support.zig");
+    var harness: support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/wind.lua",
+        \\function on_update(self)
+        \\  self:set("Fur", {wind={-32,0,32}})
+        \\  for _,bad in ipairs({1e25,-33,0/0,math.huge}) do
+        \\    assert(not pcall(self.set,self,"Fur",{wind={1,bad,2}}))
+        \\    assert(not pcall(self.set,self,"Fur",{wind={z=bad}}))
+        \\    assert(not pcall(zigame.world.set_many,{self},"Fur","wind",{1},{bad}))
+        \\    local wind = self:get("Fur").wind
+        \\    assert(wind.x == -32 and wind.y == 0 and wind.z == 32)
+        \\  end
+        \\  zigame.world.set_many({self},"Fur","wind",nil,{-1})
+        \\end
+    );
+    const id = try harness.spawnScript("Ball", "scripts/wind.lua");
+    try harness.world.setComponent(id, c.Fur, .{});
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+    try equal(vec(-32, -1, 32), harness.world.getComponent(id, c.Fur).?.wind);
+}
+
+test "Fur wind and invalid coordinates cannot turn a missed triangle into a texel" {
+    const maps = @import("maps.zig");
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const grid = &(try ball.animal()).maps;
+    const labels = try alloc.alloc(u8, grid.width * grid.height);
+    defer alloc.free(labels);
+    @memset(labels, 7);
+    grid.regions = labels;
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), std.math.floatMax(f32) }) |bad| {
+        try expect(surface.intersection(vec(bad, 0, 0), vec(0, bad, 0), vec(-1, -1, 0)) == null);
+        for ([_]m.Vec{ vec(bad, 0, 0), vec(0, bad, 0) }) |uv| {
+            try equal(@as(u8, 0), grid.region(uv));
+            try equal(maps.unpack(maps.defaults[0]), grid.sample(uv));
+            try equal(maps.unpack(maps.defaults[2]), grid.state(uv));
+        }
+    }
+    // Even a native caller can bypass the scene reader. Exercise the original
+    // overflow all the way through the ray and every stroke.
+    ball.world.getComponentMut(ball.id, c.Fur).?.wind = vec(1e25, 1e25, 1e25);
+    for (std.enums.values(stroke.Tool)) |tool| {
+        const hit = try ball.point();
+        try expect(std.math.isFinite(hit.distance));
+        _ = try ball.apply(hit, .{ .tool = tool });
+    }
+}
+
 test "Fur ray touches tips, misses beyond range, follows translation rotation and nonuniform scale" {
     var ball = try Ball.init();
     defer ball.deinit();

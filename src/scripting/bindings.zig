@@ -1611,19 +1611,11 @@ fn readVector(
     var lanes = field_access.readLanes(ptr, descriptor);
     const count = descriptor.field_type.lanes();
     for (0..count) |lane| {
-        if (tableNumber(lua, value, axis_keys[lane])) |number| {
-            lanes[lane] = @floatCast(number);
-            continue;
-        }
-        if (descriptor.field_type == .color) {
-            if (tableNumber(lua, value, color_keys[lane])) |number| {
-                lanes[lane] = @floatCast(number);
-                continue;
-            }
-        }
-        if (tableIndexNumber(lua, value, @intCast(lane + 1))) |number| {
-            lanes[lane] = @floatCast(number);
-        }
+        const number = tableNumber(lua, value, axis_keys[lane]) orelse
+            (if (descriptor.field_type == .color) tableNumber(lua, value, color_keys[lane]) else null) orelse
+            tableIndexNumber(lua, value, @intCast(lane + 1)) orelse continue;
+        if (descriptor.bounded_lanes) checkRange(lua, meta, descriptor, number);
+        lanes[lane] = @floatCast(number);
     }
     return lanes;
 }
@@ -2334,7 +2326,9 @@ fn luaWorldSetMany(lua: *Lua) i32 {
                 },
                 else => {
                     if (kind != .number) raise(lua, what ++ ": {s}.{s} {s}[{d}] must be a number (got {s})", .{ meta.name, descriptor.name, batch.laneName(lane), index + 1, lua.typeNameIndex(-1) });
-                    slot.* = @bitCast(lua.toNumber(-1) catch unreachable);
+                    const number = lua.toNumber(-1) catch unreachable;
+                    if (descriptor.bounded_lanes) batchRange(lua, what, meta, descriptor, index + 1, number);
+                    slot.* = @bitCast(number);
                 },
             }
         }

@@ -110,6 +110,13 @@ pub fn readLanes(ptr: [*]const u8, descriptor: *const FieldDescriptor) [4]f32 {
 /// are zeroed so the stored bytes are deterministic.
 pub fn writeLanes(ptr: [*]u8, descriptor: *const FieldDescriptor, value: [4]f32) void {
     var lanes = value;
+    // Direct edits and interpolation may reach here without a reader.
+    if (descriptor.bounded_lanes) {
+        for (lanes[0..descriptor.field_type.lanes()]) |*lane| {
+            if (!std.math.isFinite(lane.*)) return;
+            lane.* = @floatCast(std.math.clamp(@as(f64, lane.*), descriptor.min, descriptor.max));
+        }
+    }
     for (descriptor.field_type.lanes()..4) |lane| lanes[lane] = 0;
     @as(*align(1) [4]f32, @ptrCast(atMut(ptr, descriptor))).* = lanes;
 }
