@@ -419,10 +419,14 @@ pub fn perform(session: *Session, request: *const reactions.SceneRequest) bool {
     const path = request.getPath();
     switch (request.mode) {
         .replace => {
+            // The new scene starts at frame zero, but these are still
+            // consecutive steps of the same game.
+            const photo_limits = session.photos.limits;
             session.ops().loadScene(path) catch |err| {
                 log.err("reaction: cannot load scene \"{s}\" ({s})", .{ path, @errorName(err) });
                 return false;
             };
+            session.photos.limits = photo_limits;
         },
         .additive => {
             _ = loadAdditive(session, path) catch |err| {

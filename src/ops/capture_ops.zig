@@ -212,6 +212,7 @@ pub const Run = struct {
         errdefer runner.deinit();
         runner.event_log.sink = session.event_log.sink;
         runner.picture = .film;
+        runner.setRenderer(session.renderer);
         // As `replay` plays it: from no progress, and none of it kept. A run
         // for its pictures never touches the player's own save.
         _ = gameflow_ops.beginScratch(runner);

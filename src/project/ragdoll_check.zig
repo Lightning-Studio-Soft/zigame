@@ -29,6 +29,7 @@ const body_cache = @import("../physics/body_cache.zig");
 const body_plan = @import("../physics/body_plan.zig");
 const getting_up = @import("../physics/getting_up.zig");
 const layer_check = @import("layer_check.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
@@ -82,10 +83,10 @@ pub fn check(allocator: Allocator, collector: anytype, project: *const project_m
             try collector.add(.warn, rel, null, "{s}: Ragdoll can't fall as it stands here: {s}", .{ label, why });
         }
         if (entry.stiff > 0) {
-            try collector.add(.warn, rel, null, "{s}: Ragdoll falls with {d} limb{s} of {s} stiff: a body has at most {d} parts (zigame body <dir> make {s} saves it, to give others theirs)", .{ label, entry.stiff, if (entry.stiff == 1) "" else "s", path, body_plan.max_parts, path });
+            try collector.add(.warn, rel, null, "{s}: Ragdoll falls with {d} limb{s} of {s} stiff: a body has at most {d} parts (zigame body <dir> make {f} saves it, to give others theirs)", .{ label, entry.stiff, if (entry.stiff == 1) "" else "s", path, body_plan.max_parts, shell_word.ofProject(path, "<model>") });
         }
         if (body.len > 0 and !usable) {
-            try collector.add(.warn, rel, null, "{s}: Ragdoll falls with \"{s}\", which is not there; a body is fitted to {s} instead (zigame body <dir> make {s} saves one)", .{ label, body, path, path });
+            try collector.add(.warn, rel, null, "{s}: Ragdoll falls with \"{s}\", which is not there; a body is fitted to {s} instead (zigame body <dir> make {f} saves one)", .{ label, body, path, shell_word.ofProject(path, "<model>") });
         }
         for (std.enums.values(components.RagdollSide)) |side| {
             const clip = ragdoll.getClip(side);

@@ -906,6 +906,8 @@ pub const WorldRenderer = struct {
     /// it is going, never halfway, and the eased table is left as it was. A
     /// picture never depends on how long ago the camera moved.
     readback: bool = false,
+    /// Successive samples of one still share their instant and their history.
+    sampling_photo: bool = false,
     /// **The assets are another renderer's**, lent for this picture (`model_views.zig`).
     /// That one says how much memory their textures may take, takes what was loaded and
     /// counts the frames by it. A picture over its window waits for none of their levels.
@@ -1395,7 +1397,7 @@ pub const WorldRenderer = struct {
         }
         if (alone and early_post != null) early_post.?.taa = false;
         self.pipeline.picture_hdr = early_post != null and !self.capturing;
-        const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
+        const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback and !self.sampling_photo, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
         // A single readback has no history to smooth a changing sample.
         self.fur_sample = if (jitters and (!self.readback or self.film) and !self.capturing) @floatFromInt(self.view_frame % 1024) else 0;

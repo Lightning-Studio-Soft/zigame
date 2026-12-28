@@ -47,6 +47,8 @@ const Stage = struct {
     target: world_renderer.ColorTarget,
     view: EntityCamera,
     sky: Entity,
+    /// `auto` is `high` on a card of its own and `low` elsewhere: a test of what only one of the two does says which.
+    quality: numbers.Quality = .auto,
     time: f32 = 0,
 
     fn init(described: Environment) !Stage {
@@ -110,7 +112,7 @@ const Stage = struct {
     /// `count` frames of the window, a sixtieth of a second each.
     fn frames(self: *Stage, count: u32) !void {
         for (0..count) |_| {
-            try self.renderer.render(&self.world, self.view.camera(), &self.target, self.time);
+            try self.renderer.renderWithSettings(&self.world, self.view.camera(), &self.target, self.time, .{ .air_quality = self.quality });
             self.time += 1.0 / 60.0;
         }
     }
@@ -153,17 +155,20 @@ const Stage = struct {
         var out: [columns.len]f64 = @splat(0);
         const upright = math.quatFromAxisAngle(math.vec3(0, 1, 0), turn);
         self.world.getComponentMut(what, Transform).?.rotation = upright;
-        try self.frames(260);
+        // At `high` this air keeps nothing from one frame to the next, so there is nothing to wait for.
+        const settles = self.quality != .high;
+        try self.frames(if (settles) 260 else 10);
         var before: ?[]u8 = null;
         defer if (before) |pixels| allocator.free(pixels);
         // The air knows it for a second before it lets go of what moves nowhere.
-        for (0..50) |index| {
+        const count: usize = if (settles) 50 else 19;
+        for (0..count) |index| {
             if (axis) |about| {
                 const by: f32 = if (index % 2 == 0) 0.0005 else 0;
                 self.world.getComponentMut(what, Transform).?.rotation = math.qmul(upright, math.quatFromAxisAngle(math.vec3(about[0], about[1], about[2]), by));
             }
             try self.frames(1);
-            if (index < 41) continue;
+            if (index + 9 < count) continue;
             const now = try self.shown();
             if (before) |pixels| {
                 for (&out, columns) |*sum, between| sum.* += differenceIn(pixels, now, between[0], between[1]) / 8;
@@ -684,12 +689,16 @@ test "a shutter that opens lets its light into the air at once, however long the
     }
 }
 
-test "behind what moves the air is no grainier than for a camera that moves, and beside its shadow as still as ever" {
+/// How much the air changes from frame to frame behind a thin pole and beside its shadow, in 255, while the pole rests and
+/// while it trembles.
+fn airRoundPole(quality: numbers.Quality) !struct { behind: [2]f64, beside: [2]f64 } {
     var behind: [2]f64 = undefined;
     var beside: [2]f64 = undefined;
-    for (&behind, &beside, [_]bool{ false, true }) |*far, *near, moves| {
+    var lit: [2]f64 = undefined;
+    for (&behind, &beside, &lit, [_]bool{ false, true }) |*far, *near, *bright, moves| {
         var stage = try Stage.init(black_air);
         defer stage.deinit();
+        stage.quality = quality;
         try stage.slitRoom();
         stage.settings().air_light = 4;
         // A thin pole that lies askew over the far end of the slit: its shadow is a line, its box all of that end.
@@ -697,11 +706,28 @@ test "behind what moves the air is no grainier than for a camera that moves, and
         const grain = try stage.grain(pole, if (moves) .{ 0, 1, 0 } else null, math.toRadians(10.6), &.{ .{ 106, 117 }, .{ 136, 190 } });
         far.* = grain[0];
         near.* = grain[1];
+        const pixels = try stage.shown();
+        defer allocator.free(pixels);
+        bright.* = brightness(pixels, 128, 40, 14, 30);
     }
-    std.debug.print("air from frame to frame: behind a pole {d:.3} of 255, {d:.3} while it moves; beside it {d:.3} and {d:.3}\n", .{ behind[0], behind[1], beside[0], beside[1] });
-    try std.testing.expect(behind[1] > behind[0] * 1.5);
-    try std.testing.expect(behind[1] < behind[0] * 8);
-    try std.testing.expect(beside[1] < beside[0] * 1.1);
+    std.debug.print("air from frame to frame, {s}: behind a pole {d:.3} of 255, {d:.3} while it moves; beside it {d:.3} and {d:.3}; the shaft {d:.1} and {d:.1}\n", .{ @tagName(quality), behind[0], behind[1], beside[0], beside[1], lit[0], lit[1] });
+    // Light that is missing stands still too.
+    for (lit) |bright| try std.testing.expect(bright > 25);
+    return .{ .behind = behind, .beside = beside };
+}
+
+test "behind what moves the air is no grainier than for a camera that moves, and beside its shadow as still as ever" {
+    const air = try airRoundPole(.low);
+    try std.testing.expect(air.behind[1] > air.behind[0] * 1.5);
+    try std.testing.expect(air.behind[1] < air.behind[0] * 8);
+    try std.testing.expect(air.beside[1] < air.beside[0] * 1.1);
+}
+
+test "at `high` the air under a sun has no grain at all, also behind what moves" {
+    const air = try airRoundPole(.high);
+    for ([_]f64{ air.behind[0], air.beside[0], air.beside[1] }) |grain| try std.testing.expect(grain < 0.005);
+    // The shadow itself goes to and fro there.
+    try std.testing.expect(air.behind[1] < 0.02);
 }
 
 test "a door before a lamp lets its light into the air at once, and what moves behind the lamp changes none of it" {
@@ -799,13 +825,16 @@ test "a crane is let go of as soon in a game that rolls back, or beside a mirror
     }
 }
 
-test "a mill out of sight and the sun of a long day leave the air as still as it was" {
+/// How much the air changes from frame to frame, in 255, with nothing that moves, with a mill out of sight, and with a
+/// sun that turns.
+fn airOfLongDay(quality: numbers.Quality) ![3]f64 {
     const Turning = enum { nothing, mill, sun };
     var stillness: [3]f64 = undefined;
     var pictures: [3][]u8 = undefined;
     for (&stillness, &pictures, [_]Turning{ .nothing, .mill, .sun }) |*still, *last, turning| {
         var stage = try Stage.init(black_air);
         defer stage.deinit();
+        stage.quality = quality;
         try stage.slitRoom();
         stage.settings().air_light = 4;
         const mill = try stage.block(.{ 0, 3, 40 }, .{ 6, 0.4, 0.2 }, "#000000");
@@ -813,7 +842,9 @@ test "a mill out of sight and the sun of a long day leave the air as still as it
         const high = stage.world.getComponent(sun, Transform).?.rotation;
         var before: ?[]u8 = null;
         still.* = 0;
-        for (0..80) |index| {
+        // At `high` there is nothing to wait for (`grain`).
+        const count: usize = if (quality == .high) 17 else 80;
+        for (0..count) |index| {
             const seconds = @as(f32, @floatFromInt(index)) / 60;
             switch (turning) {
                 .nothing => {},
@@ -822,7 +853,7 @@ test "a mill out of sight and the sun of a long day leave the air as still as it
                 .sun => stage.world.getComponentMut(sun, Transform).?.rotation = math.qmul(high, math.quatFromAxisAngle(math.vec3(0, 1, 0), seconds * std.math.tau / 1200)),
             }
             try stage.frames(1);
-            if (index < 71) continue;
+            if (index + 9 < count) continue;
             const now = try stage.shown();
             if (before) |pixels| {
                 still.* += difference(pixels, now) / 8;
@@ -833,9 +864,18 @@ test "a mill out of sight and the sun of a long day leave the air as still as it
         last.* = before.?;
     }
     defer for (pictures) |pixels| allocator.free(pixels);
-    std.debug.print("air from frame to frame: {d:.3} of 255, with a mill {d:.3}, with a sun that turns {d:.3}\n", .{ stillness[0], stillness[1], stillness[2] });
+    std.debug.print("air from frame to frame, {s}: {d:.3} of 255, with a mill {d:.3}, with a sun that turns {d:.3}; brightness {d:.1}\n", .{ @tagName(quality), stillness[0], stillness[1], stillness[2], whole(pictures[0]) });
+    // Light that is missing stands still too.
+    try std.testing.expect(whole(pictures[0]) > 20);
     try reference_picture.expectSame(pictures[0], pictures[1]);
-    try std.testing.expect(stillness[2] < stillness[0] * 1.3);
+    return stillness;
+}
+
+test "a mill out of sight and the sun of a long day leave the air as still as it was" {
+    const low = try airOfLongDay(.low);
+    try std.testing.expect(low[2] < low[0] * 1.3);
+    // At `high` nothing is left to chance, and so little of a turn shows in no frame.
+    for (try airOfLongDay(.high)) |still| try std.testing.expect(still < 0.005);
 }
 
 test "solid, glass, sprite and sky all vanish into the same fog" {

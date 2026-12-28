@@ -24,6 +24,7 @@ const Allocator = std.mem.Allocator;
 const entries = packages.entries;
 const install = packages.install;
 const log = @import("../util/log.zig").scoped(.packages);
+const shell_word = @import("../util/shell_word.zig");
 
 /// `list_packages` (the vtable entry).
 pub fn opList(ctx: *anyopaque, allocator: Allocator) api.Error!api.PackageList {
@@ -299,7 +300,7 @@ pub fn add(session: *Session, allocator: Allocator, request: api.AddPackageReque
 }
 
 fn alreadyAdded(name: []const u8, failure: ?*api.PackageFailure) api.PackageError {
-    return refuse(failure, error.PackageExists, "the project already has the package {s}; update_package (zigame packages update {s}) fetches a newer revision", .{ name, name });
+    return refuse(failure, error.PackageExists, "the project already has the package {s}; update_package (zigame packages update {f}) fetches a newer revision", .{ name, shell_word.ofProject(name, "<package>") });
 }
 
 /// **A `.env` that somebody put into a package's folder** goes with the folder, and

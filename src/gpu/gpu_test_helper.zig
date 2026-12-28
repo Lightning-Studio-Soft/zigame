@@ -27,6 +27,7 @@ pub const GpuTestDevice = struct {
 
     /// Create a headless wgpu device. Returns error if no GPU adapter is available.
     pub fn init() !GpuTestDevice {
+        @import("driver_waits.zig").ask();
         // Create instance
         const instance_desc = wgpu.WGPUInstanceDescriptor{
             .nextInChain = null,

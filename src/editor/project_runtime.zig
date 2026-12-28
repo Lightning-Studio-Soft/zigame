@@ -181,6 +181,7 @@ pub const ProjectRuntime = struct {
         // A person plays the preview: its game may host or join a match,
         // once the project is trusted (`net_ops.gameNetworkRefusal`).
         session.interactive_play = true;
+        session.photos.desktop = @import("../platform/photo_desktop.zig").desktop;
         // …and holds its controllers: a local match begins on the join screen.
         session.local_people = true;
 

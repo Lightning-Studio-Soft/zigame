@@ -9,6 +9,7 @@ const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
 const frame_gate_mod = @import("frame_gate.zig");
 const wayland_frames = @import("../platform/wayland_frames.zig");
+const driver_waits = @import("driver_waits.zig");
 const log = @import("../util/log.zig").scoped(.gpu);
 
 /// What a failed `wgpuSurfaceGetCurrentTexture` status means, in words.
@@ -207,6 +208,7 @@ pub const GpuDevice = struct {
 
     pub fn initWithOptions(window: *platform.Window, options: Options) !GpuDevice {
         const vsync = options.vsync;
+        driver_waits.ask();
         // Create wgpu instance
         const instance_desc = wgpu.WGPUInstanceDescriptor{
             .nextInChain = null,

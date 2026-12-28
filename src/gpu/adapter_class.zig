@@ -46,13 +46,65 @@ pub fn current() Adapter {
     return .{ .type = kind.load(.acquire), .backend = driver.load(.acquire) };
 }
 
+/// **What the card is taken for** where a setting goes by whether it is one of its own: `ZIGAME_CARD`, which a headless
+/// device reads (docs/TESTING.md → "CI"). So a machine whose graphics are built into the processor tests what a card of its
+/// own is given. A driver's faults and how long it compiles go by the adapter there is.
+pub const Taken = enum(u8) {
+    /// Unset: for what it is.
+    itself,
+    /// `own`: for a card of its own.
+    own,
+    /// `shared`: for one inside the processor.
+    shared,
+
+    /// What a value of `ZIGAME_CARD` names; null for one it does not know, which the device refuses.
+    pub fn parse(value: ?[]const u8) ?Taken {
+        const name = value orelse return .itself;
+        if (std.mem.eql(u8, name, "own")) return .own;
+        if (std.mem.eql(u8, name, "shared")) return .shared;
+        return null;
+    }
+};
+
+var taken = std.atomic.Value(Taken).init(.itself);
+
+/// From now on the card counts as this. Returns what it counted as before.
+pub fn take(as: Taken) Taken {
+    return taken.swap(as, .acq_rel);
+}
+
 /// True on a card of its own; false on one inside the processor, on a
 /// processor playing one, in the browser, and while nobody has said.
 pub fn isOwnCard() bool {
-    return current().type == wgpu.WGPUAdapterType_DiscreteGPU;
+    return switch (taken.load(.acquire)) {
+        .itself => current().type == wgpu.WGPUAdapterType_DiscreteGPU,
+        .own => true,
+        .shared => false,
+    };
+}
+
+test "a card is taken for the other kind when a run says so, and a misspelt word is refused" {
+    const before = take(.itself);
+    defer _ = take(before);
+    const real = current();
+    defer note(real);
+    note(.{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = wgpu.WGPUBackendType_Vulkan });
+    try std.testing.expect(!isOwnCard());
+    _ = take(Taken.parse("own").?);
+    try std.testing.expect(isOwnCard());
+    // The driver is still the one there is.
+    try std.testing.expect(current().type == wgpu.WGPUAdapterType_IntegratedGPU);
+    note(.{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = wgpu.WGPUBackendType_Vulkan });
+    _ = take(Taken.parse("shared").?);
+    try std.testing.expect(!isOwnCard());
+    _ = take(Taken.parse(null).?);
+    try std.testing.expect(isOwnCard());
+    for ([_][]const u8{ "", "discrete", "Own" }) |word| try std.testing.expectEqual(null, Taken.parse(word));
 }
 
 test "only a card of its own counts as one" {
+    const said = take(.itself);
+    defer _ = take(said);
     const before = current();
     defer note(before);
     note(.{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = wgpu.WGPUBackendType_D3D12 });

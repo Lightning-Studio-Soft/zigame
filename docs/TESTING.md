@@ -56,6 +56,10 @@ another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way (
 GPU (NoGpuAdapter)", SDL's "No available video device"). On NixOS run the suites inside
 `nix develop`: the GPU tier needs the Vulkan loader and the Wayland/X11 libraries on
 `LD_LIBRARY_PATH`.
+A build keeps the result of tests that passed, and by itself it takes no notice of the environment they saw. So
+`testRun` in `build.zig` has the variables that change a test count for it (`tools/test_runner/environment.zig`:
+every `ZIGAME_*`, the Vulkan driver and its switches, the loader's path, the display): a run on Direct3D 12 or
+with the card hidden is never taken for the one before it on Vulkan.
 A GPU error that no error scope catches no longer aborts the test binary: it fails the test that met
 it (docs/RENDERING.md → "GPU errors"), so a test that counts errors still pushes its own scope
 (`compute.ErrorScope`) and pops it once, whatever happens, or it swallows the next test's errors.
@@ -957,6 +961,9 @@ back to it rather than to the scene file.
 
 **What a snapshot restores:** every entity with every component — positions, rotations,
 scales, names, parents, script paths, whatever a script wrote into a component.
+If a photo or folder request is still on its cooldown, the snapshot also
+keeps the number of steps left in `photo_wait`. Pictures and disk writes
+stay out of snapshots.
 **What it does not:** state the physics engine owns and no component holds — linear and
 angular **velocity**, a character's vertical velocity, contact and sleep state. A restored
 world starts at rest. Anything a test needs to survive a snapshot has to live in a
@@ -2428,6 +2435,12 @@ about a picture does one of two things:
    values at most and by 24 at most, and with something hidden a few come out another shade every time,
    58 values at most. A film with TAA takes each of them along, onto the pixels beside it and fainter
    with every frame. Never another surface.
+   A Radeon with RDNA 3 repeats itself because the tests ask its driver to. Mesa's compiler leaves out a wait there
+   (26.2.4 and 26.3.2 do), and while other programs use the card too, one frame in a hundred or so has a few pixels
+   at the edge of a shadow in another shade. `driver_waits.zig` sets
+   `ACO_DEBUG=force-waitdeps` in a process of tests unless it is set, and then none has. Mesa keeps no shaders on
+   the disk while it is set. To see it without, set `ACO_DEBUG=none`, a word Mesa does not know, and start ten
+   copies of a render test at once.
    Two *ways* of drawing one thing (a model's triangles in another order) go through
    `expectClose`, at the tolerance below: on the M5 1,422 to 1,441 of 230,400 pixels differ, by 19
    at most, and the count changes from run to run; on a Radeon none do.
@@ -2703,7 +2716,7 @@ tools/zig build test:engine -Dtest-filter=wire -Dtest-filter=server -Dtest-secon
 **A failing test names its shard:** its step is `run core tests, shard 3/8` (`run all
 tests, …` for `test:all`). The split depends only on the binary, `-Dtest-jobs` and the
 weights file, so shard 3 holds the same tests on every run: the same command again runs
-only the shards that failed (a passing shard's result is cached), and `-Dtest-shard=3` with
+only the shards that failed (a passing shard's result is cached for the same environment), and `-Dtest-shard=3` with
 the same `-Dtest-jobs` runs that one alone. `-Dtest-part=i/n` splits the shards between n
 machines, part i taking every n-th from shard i, so each part gets its share of the slowest
 tests (CI's GPU jobs: "CI" below). The binary runs by hand as well:
@@ -3450,6 +3463,17 @@ This is a preference. Check the adapter name in the log before comparing cards.
 fallback adapter (the CPU kind) even on a machine that has a GPU beside it, and turns "no
 adapter" from a skip into a failure of every GPU test, so a runner whose driver did not install
 fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`).
+
+**The other kind of card.** Fog, clouds, rain with its wet ground, and fur at `auto` draw more on a card of its own than
+on one inside the processor or in software (`adapter_class.isOwnCard`), and a test that names no quality tests only what
+its own machine is given: no machine of CI's is ever given a card's. `-Dtest-card=own` has the card count as one of its
+own, `-Dtest-card=shared` as one inside the processor, whatever it is; any other word stops the build. `ZIGAME_CARD=own`
+does the same for `zigame screenshot` and every other headless device. What a driver gets wrong still goes by the
+adapter there is. Run the tests of those four both ways, and name the quality in a test of what only one of them does:
+
+```
+tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clouds -Dtest-filter=downfall -Dtest-filter=wet_ground -Dtest-filter=fur_
+```
 
 - **Linux** runs all of `test:all` in six jobs that split the binary's 24 shards
   (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the

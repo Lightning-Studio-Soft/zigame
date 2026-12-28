@@ -13,6 +13,7 @@ const harness = @import("../harness/harness.zig");
 const inject_mod = harness.input;
 const run_tests_ops = @import("run_tests_ops.zig");
 const screen_ops = @import("screen_ops.zig");
+const shell_word = @import("../util/shell_word.zig");
 const screen_tests = harness.screen_tests;
 const sparse_set = @import("../ecs/sparse_set.zig");
 const ui = @import("../ui/mod.zig");
@@ -673,7 +674,7 @@ const Named = struct {
                     .left => "dpleft",
                     .right => "dpright",
                 },
-                .none => return self.refuse("no press of the d-pad leads from \"{s}\" to \"{s}\"; zigame screen <dir> check {s} says how to put that right", .{ self.focusName(found.instance), target.name, found.instance.name() }),
+                .none => return self.refuse("no press of the d-pad leads from \"{s}\" to \"{s}\"; zigame screen <dir> check {f} says how to put that right", .{ self.focusName(found.instance), target.name, shell_word.ofProject(found.instance.name(), "<screen>") }),
             };
             try self.tapPad(button);
             found = try self.must(target);

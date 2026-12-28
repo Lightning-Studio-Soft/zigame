@@ -17,6 +17,7 @@ const asset_render_ops = @import("asset_render_ops.zig");
 const png = @import("../image/png.zig");
 const file_name = @import("../package/name.zig");
 const log = @import("../util/log.zig").scoped(.effects);
+const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -491,7 +492,7 @@ pub fn opBakeEffect(ctx: *anyopaque, allocator: Allocator, request: api.BakeEffe
     errdefer api.freeArena(result.arena);
     const arena = result.arena.allocator();
     const renderer = session.renderer orelse return refuse(&result, "there is nothing here to run it on", .{});
-    const run = renderer.vtable.bakeFlow orelse return refuse(&result, "a sheet is baked in a terminal: `zigame effect <project> bake {s}`", .{request.name});
+    const run = renderer.vtable.bakeFlow orelse return refuse(&result, "a sheet is baked in a terminal: `zigame effect <project> bake {f}`", .{shell_word.ofProject(request.name, "<effect>")});
     var known = library.Library.init(session.allocator, session.project.root);
     known.quiet = true;
     defer known.deinit();

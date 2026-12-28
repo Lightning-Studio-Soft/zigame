@@ -26,6 +26,8 @@ pub fn draw(session: *Session, overlay: *HudOverlay, renderer: *WorldRenderer, v
 /// coordinate system; the window host owns ui_width/height.
 pub fn drawKept(session: *Session, overlay: *HudOverlay, renderer: *WorldRenderer, view: wgpu.WGPUTextureView, width: u32, height: u32) void {
     overlay.asset_root = session.project.root;
+    overlay.photos = &renderer.assets;
+    defer overlay.photos = null;
     overlay.turns_words = session.theme.draws_as_written;
     var nodes: std.ArrayList(layout.Node) = .empty;
     defer nodes.deinit(session.allocator);

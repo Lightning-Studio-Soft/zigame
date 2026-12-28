@@ -348,6 +348,7 @@ pub const ScriptRuntime = struct {
     /// Loaded glTF animation models (`zigame.animation.*`), borrowed from the session.
     animation_library: ?*core.animation.Library = null,
     fur_cache: @import("../fur/surface.zig").Cache = .{},
+    photo_hook: ?@import("photo_bindings.zig").Hook = null,
 
     /// The engine event bus (`components/event_bus.zig`), borrowed from the
     /// session: `zigame.emit` puts a `custom` event on it so a reaction row can

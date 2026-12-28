@@ -101,6 +101,24 @@ test "engine_commands: keep fetches nothing, says what to type, and then what it
     try expectSays(kept.text, try std.fmt.allocPrint(arena, "{d} bytes", .{bytes}));
 }
 
+test "engine_commands: whatever a project calls its engine, keep suggests a command with one word there" {
+    for ([_][2][]const u8{
+        .{ "1.0.0; echo met", "  zigame engine fetch \"1.0.0; echo met\"\n" },
+        .{ "1.0.0$(echo met)", "  zigame engine fetch <version>\n" },
+    }) |case| {
+        var fixture: testing.Fixture = undefined;
+        try fixture.init();
+        defer fixture.deinit();
+        const arena = fixture.arena.allocator();
+        const root = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "game" });
+        try testing.writeFile(try std.fs.path.join(arena, &.{ root, "project.json" }), try std.fmt.allocPrint(arena, "{{\"name\":\"Game\",\"engine\":\"{s}\"}}", .{case[0]}));
+        const absent = try runOn(&fixture, &.{ "engine", "keep", root });
+        defer allocator.free(absent.text);
+        try expectEqual(1, absent.code);
+        try expectSays(absent.text, case[1]);
+    }
+}
+
 test "engine_commands: where another version runs the project's own, fetch brings that one and keep names it, both saying why" {
     var fixture: testing.Fixture = undefined;
     try fixture.init();

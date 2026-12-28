@@ -177,6 +177,9 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
 /// A recording another zigame made is that version's to play when it is on
 /// this computer, unless `--this-engine` says otherwise (the op says who did).
 fn runReplay(init: std.process.Init, invocation: Invocation, session: *Session, replay_path: []const u8, out: *Writer) !u8 {
+    var camera = standalone.HeadlessCamera{ .host = session };
+    camera.attach();
+    defer camera.deinit();
     const arena = init.arena.allocator();
     const result = session.ops().replay(arena, .{
         .path = replay_path,
