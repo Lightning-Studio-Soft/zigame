@@ -508,6 +508,19 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
 
+    // Both colour targets write depth. Pair each with one of the two
+    // shadow shaders so every entry point is compiled once per mesh type.
+    for ([_]bool{ false, true }) |skin| {
+        for ([_]bool{ false, true }) |hdr| {
+            checker.open();
+            renderer.pipeline.fur.ask(&renderer.pipeline, skin, hdr, if (hdr) 6 else 2);
+            checker.close("fur colour, depth and shadows, skinned {}, hdr {}, detailed shadows {}", .{ skin, hdr, hdr });
+        }
+        checker.open();
+        velocity.askFur(&renderer.pipeline, skin);
+        checker.close("fur motion, skinned {}", .{skin});
+    }
+
     // What the effects have, kind by kind, onto a picture and onto light.
     inline for (comptime std.meta.fieldNames(effects_ahead.Needs)) |kind| {
         for ([_]wgpu.WGPUTextureFormat{ surface_format.offscreen_format, post_pipeline.hdr_format }) |format| {

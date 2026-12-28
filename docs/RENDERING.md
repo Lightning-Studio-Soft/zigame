@@ -751,6 +751,13 @@ one:
   it without a stop. What draws the kept shadow maps is made for every scene.
   So is, in a scene with bounced light, all that makes that light, for as long as a second at most; what
   takes longer comes in behind the frames ("Bounced light" → "Coming in behind the frames").
+- A mesh with `Fur` in the scene or a named prefab also prepares its shells
+  for each colour target the cameras and probes use. The shells write depth
+  in the same pass. The mesh's shadow switch and the coat's quality select
+  the shadow shader. With `rendering.resolution`, temporal upscaling, TAA or
+  motion blur also prepare motion for the hair. An animated model can have
+  rigid and skinned parts, so both are prepared even while the file loads.
+  A scene with no coats makes none of these pipelines.
 - **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
   bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
   if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.

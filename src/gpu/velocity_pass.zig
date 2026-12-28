@@ -15,6 +15,7 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -160,6 +161,8 @@ pub const Frame = struct {
     /// The outline hulls (docs/RENDERING.md → "Outlines").
     outlines: []const forward.DrawCommand = &.{},
     fur_layout: wgpu.WGPUBindGroupLayout = null,
+    /// A scene may have ordered the coat's motion before the mesh arrived.
+    builder: ?*pipeline_builder.Builder = null,
     /// A jittered view needs to recognise fur even when its pose holds.
     tag_still_fur: bool = false,
     instances: []const gpu_types.InstanceData,
@@ -193,13 +196,28 @@ pub const Frame = struct {
     height: u32,
 };
 
+/// Motion has its own vertex layout and samples the depth the shells wrote.
+pub const FurRecipe = struct {
+    device: wgpu.WGPUDevice,
+    layout: wgpu.WGPUBindGroupLayout,
+    maps: wgpu.WGPUBindGroupLayout,
+    joints: wgpu.WGPUBindGroupLayout,
+    stage: Stage,
+
+    /// Keep the same bindings on the worker and on first use.
+    pub fn make(self: *const FurRecipe) wgpu.WGPURenderPipeline {
+        const groups = [_]wgpu.WGPUBindGroupLayout{ self.layout, self.maps, self.joints, self.joints };
+        return createPipeline(self.device, self.stage, groups[0..if (self.stage.isSkinned()) @as(usize, 4) else 2]);
+    }
+};
+
 pub const VelocityPass = struct {
     allocator: std.mem.Allocator,
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     layout: wgpu.WGPUBindGroupLayout,
     uniform_buffer: wgpu.WGPUBuffer,
-    pipelines: [stage_count]?wgpu.WGPURenderPipeline = @splat(null),
+    pipelines: [stage_count]pipeline_builder.Slot = @splat(.{}),
     crowd_motion: crowd_motion_mod.CrowdMotion,
     sprites: sprite_motion.Stage = .{},
     /// Whether the last frame drew any vector at all: `view` has them until the next.
@@ -234,9 +252,7 @@ pub const VelocityPass = struct {
 
     pub fn deinit(self: *VelocityPass) void {
         self.releaseTarget();
-        for (self.pipelines) |pipeline| {
-            if (pipeline) |made| pipeline_share.releaseRenderPipeline(made);
-        }
+        for (&self.pipelines) |*slot| slot.release();
         self.crowd_motion.deinit();
         self.sprites.deinit();
         if (self.moved_buffer) |buffer| wgpu.wgpuBufferRelease(buffer);
@@ -338,6 +354,7 @@ pub const VelocityPass = struct {
         var bound: ?Stage = null;
         for (self.items.items) |item| {
             if (bound != item.stage) {
+                if (frame.builder) |builder| builder.require(&self.pipelines[@backingInt(item.stage)]);
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipelineFor(item.stage, frame.joints.layout, if (item.stage.isFur()) frame.fur_layout else if (frame.crowds) |crowds| crowds.render_layout else null));
                 bound = item.stage;
             }
@@ -497,9 +514,7 @@ pub const VelocityPass = struct {
         wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.main_offset);
     }
 
-    /// Every pipeline a frame can ask for, made now; a frame makes only the
-    /// ones it draws with. The layouts are the joints', the crowds' and a
-    /// material's.
+    /// The ordinary motion pipelines. Only a scene with a coat needs its maps.
     pub fn warmUp(self: *VelocityPass, joints: wgpu.WGPUBindGroupLayout, crowds: wgpu.WGPUBindGroupLayout, materials: wgpu.WGPUBindGroupLayout) void {
         self.crowd_motion.ensurePipeline();
         for (std.enums.values(Stage)) |stage| {
@@ -508,16 +523,28 @@ pub const VelocityPass = struct {
         self.sprites.ensurePipeline(self.device, common_source, self.layout, materials, format);
     }
 
+    /// Ask for one coat variant while the scene loads.
+    pub fn askFur(self: *VelocityPass, owner: *forward.ForwardPipeline, skin: bool) void {
+        const stage: Stage = if (skin) .skin_fur else .fur;
+        const slot = &self.pipelines[@backingInt(stage)];
+        if (slot.pipeline != null or slot.order != null) return;
+        _ = owner.builder.get(slot, .{ .fur_velocity = self.furRecipe(stage, owner.joint_bind_group_layout, owner.fur.layout(owner.device)) });
+    }
+
+    fn furRecipe(self: *const VelocityPass, stage: Stage, joints: wgpu.WGPUBindGroupLayout, maps: wgpu.WGPUBindGroupLayout) FurRecipe {
+        return .{ .device = self.device, .layout = self.layout, .stage = stage, .joints = joints, .maps = maps };
+    }
+
     fn pipelineFor(self: *VelocityPass, stage: Stage, joints: wgpu.WGPUBindGroupLayout, extra: ?wgpu.WGPUBindGroupLayout) wgpu.WGPURenderPipeline {
         const slot = &self.pipelines[@backingInt(stage)];
-        if (slot.* == null) slot.* = createPipeline(self.device, stage, switch (stage) {
-            .mesh, .leant, .hull => &.{self.layout},
-            .skin, .skin_hull => &.{ self.layout, joints, joints },
-            .fur => &.{ self.layout, extra.? },
-            .skin_fur => &.{ self.layout, extra.?, joints, joints },
-            else => &.{ self.layout, extra.?, self.crowd_motion.draw_layout.? },
-        });
-        return slot.*.?;
+        if (slot.pipeline == null) {
+            slot.pipeline = if (stage.isFur()) self.furRecipe(stage, joints, extra.?).make() else createPipeline(self.device, stage, switch (stage) {
+                .mesh, .leant, .hull => &.{self.layout},
+                .skin, .skin_hull => &.{ self.layout, joints, joints },
+                else => &.{ self.layout, extra.?, self.crowd_motion.draw_layout.? },
+            });
+        }
+        return slot.pipeline;
     }
 };
 

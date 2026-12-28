@@ -281,6 +281,84 @@ test "first use: a scene, what it hides, the prefabs it names and its other came
     }
 }
 
+test "first use: spawning a ball with fur asks for no pipelines, even for motion and shadows, with bounced light and without" {
+    for ([_]components.EnvironmentBouncedLight{ .off, .low }) |light| try spawnFur(light);
+}
+
+fn spawnFur(light: components.EnvironmentBouncedLight) !void {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const world = &window.slab.world;
+    const renderer = &window.slab.renderer;
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .taa = true });
+    try world.setComponent(try world.createNamedEntity("Sky"), components.Environment, .{ .bounced_light = light });
+    window.settings.resolution = .{ .scale = 1, .upscaler = .spatial };
+    const path = "prefabs/ball.json";
+    try window.prefabs.setText(path,
+        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Ball","parent":null,"components":{
+        \\  "Transform":{"position":[0,0.5,0]},
+        \\  "MeshRenderer":{"mesh":"sphere","material":"#ffffff"},
+        \\  "Fur":{"quality":"full","wind":[0.1,0,0]}}}]}
+    );
+    var spawner = components.Spawner{};
+    spawner.setPrefabPath(path);
+    try world.setComponent(try world.createNamedEntity("Maker"), components.Spawner, spawner);
+    try window.open();
+    try expectEqual(0, renderer.fur_draws.items.len);
+    try expectEqual(light != .off, renderer.pipeline.probes);
+    window.asked_compute = 0;
+    var diag = prefab.Diag{};
+    _ = wgpu.wgpuDevicePoll(renderer.device, @intFromBool(true), null);
+    const start = std.Io.Timestamp.now(io, .awake);
+    _ = try prefab.instantiate(allocator, &window.prefabs, world, path, null, null, &diag);
+    try window.frame();
+    const encoded: f64 = @floatFromInt(start.durationTo(.now(io, .awake)).toNanoseconds());
+    _ = wgpu.wgpuDevicePoll(renderer.device, @intFromBool(true), null);
+    const elapsed: f64 = @floatFromInt(start.durationTo(.now(io, .awake)).toNanoseconds());
+    std.debug.print("fur spawn frame, bounced light {t}: {d:.3} ms to submit, {d:.3} ms through GPU completion, {d} render and {d} compute pipelines requested\n", .{ light, encoded / std.time.ns_per_ms, elapsed / std.time.ns_per_ms, window.asked, window.asked_compute });
+    try expectEqual(1, renderer.fur_draws.items.len);
+    try expectEqual(6, renderer.fur_draws.items[0].fur_shadow_layers);
+    try expectEqual(0, window.asked);
+    try expectEqual(0, window.asked_compute);
+}
+
+test "first use: without spawning, only a scene with fur prepares the hidden skinned triangles" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    var plain = @import("../ecs/world.zig").World.init(allocator);
+    defer plain.deinit();
+    window.settings.resolution = .{ .scale = 1, .upscaler = .temporal };
+    renderer.warmScene(&plain, &window.prefabs, window.settings, true);
+    try expect(renderer.pipeline.fur.map_layout == null);
+    try expect(renderer.velocity == null);
+
+    const world = &window.slab.world;
+    const glb = try @import("../assets/anim_fixtures.zig").walkerGlb(allocator);
+    defer allocator.free(glb);
+    try window.slab.tmp.dir.writeFile(io, .{ .sub_path = "assets/triangles.glb", .data = glb });
+    const triangles = try world.createNamedEntity("Triangles");
+    try world.setComponent(triangles, Transform, Transform.ident.withScale(0.5));
+    var mesh = components.MeshRenderer{ .visible = false };
+    mesh.setMesh("assets/triangles.glb");
+    try world.setComponent(triangles, components.MeshRenderer, mesh);
+    var animator = components.Animator{};
+    animator.setClip("Idle");
+    try world.setComponent(triangles, components.Animator, animator);
+    try world.setComponent(triangles, components.Fur, .{});
+    try window.open();
+    try expect(renderer.pipeline.fur.map_layout != null);
+    world.getComponentMut(triangles, components.MeshRenderer).?.visible = true;
+    try window.settle();
+    try expect(renderer.fur_draws.items.len != 0);
+    try expect(renderer.fur_draws.items[0].skin_vertex_buffer != null);
+    try expectEqual(0, window.asked);
+}
+
 test "first use: a film's first blurred shot in a game without post-processing is drawn through what was made before the scene's first frame" {
     var window: Window = undefined;
     try window.init();

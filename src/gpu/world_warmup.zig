@@ -1,6 +1,6 @@
 //! **What a scene is drawn through, made before it is seen** (docs/RENDERING.md
 //! → "Spikes"): the pipelines of surfaces with depth, detail or wear, of lit
-//! decals, and of what a decal or a reflection has to know of a surface, for all
+//! decals, of fur and of what a decal or a reflection has to know of a surface, for all
 //! a world holds, shown or not, and for the prefabs it names. Where the driver
 //! takes seconds for one lit pipeline (`lit_ahead.zig`), the plain ones too: what
 //! the scene shows is waited for, the rest is made behind the frames.
@@ -131,6 +131,9 @@ const Pictures = struct {
     /// `[velocity]`: whether one asks where everything was in the frame before,
     /// as a camera's may and a probe's never does.
     moving: [2]bool,
+    /// Only the newer motion pass follows the individual shells. A temporal
+    /// upscaler needs it even when the camera has no post-processing.
+    fur_motion: bool = false,
     /// A reflection probe takes its own, with no post-processing, in which no
     /// decal knows what is under it.
     probes: bool,
@@ -149,6 +152,7 @@ const Pictures = struct {
         // A shot that blurs what is not in focus does that to a game without any
         // post-processing, from one frame to the next.
         if (world.entitiesWith(components.Timeline).len + world.entitiesWith(components.Talk).len > 0) out.add(.{ .depth_of_field = 1 });
+        if (settings.resolution) |resolution| out.fur_motion = out.moving[1] or resolution.upscaler == .temporal;
         return out;
     }
 
@@ -225,7 +229,10 @@ const Walk = struct {
     }
 
     fn go(self: *Walk) void {
-        for (self.worlds.items) |world| self.lookAtDecals(world);
+        for (self.worlds.items) |world| {
+            self.askForFur(world);
+            self.lookAtDecals(world);
+        }
         for (self.worlds.items, 0..) |world, index| {
             self.own = index == 0;
             self.askForMeshes(world);
@@ -233,6 +240,31 @@ const Walk = struct {
         for (self.worlds.items, 0..) |world, index| {
             self.own = index == 0;
             self.askForDecals(world);
+        }
+    }
+
+    // The model may still be loading. Even an animated model can have rigid
+    // parts or fall back to its rest pose, so ask for both in that case.
+    fn askForFur(self: *Walk, world: *const World) void {
+        const renderer = self.renderer;
+        const owner = &renderer.pipeline;
+        for (world.entitiesWith(components.Fur)) |entity| {
+            const coat = world.getComponent(entity, components.Fur).?;
+            const mesh = world.getComponent(entity, components.MeshRenderer) orelse continue;
+            const shadows = if (mesh.cast_shadows) coat.sampling(0, false).shadows else 0;
+            const poses = asset_path.isAssetRef(mesh.getMesh()) and
+                (world.getComponent(entity, components.Animator) != null or world.getComponent(entity, components.AnimationLayers) != null or
+                    world.getComponent(entity, components.PosedBones) != null or world.getComponent(entity, components.LimbIk) != null or
+                    world.getComponent(entity, components.Ragdoll) != null);
+            for ([_]bool{ false, true }) |skin| {
+                if (skin and !poses) continue;
+                for ([_]bool{ false, true }) |hdr| {
+                    if (self.pictures.has(hdr)) owner.fur.ask(owner, skin, hdr, shadows);
+                }
+                if (self.pictures.fur_motion) {
+                    renderer.velocityFor(renderer.measured or renderer.readback).askFur(owner, skin);
+                }
+            }
         }
     }
 

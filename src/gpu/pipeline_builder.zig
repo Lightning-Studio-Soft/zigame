@@ -44,6 +44,8 @@ pub const Recipe = union(enum) {
     crowd: crowd_draw.Recipe,
     contact: shadow_contact.Recipe,
     custom: custom_ahead.Recipe,
+    fur: @import("fur_pipeline.zig").Recipe,
+    fur_velocity: @import("velocity_pass.zig").FurRecipe,
     /// Of `lit_ahead.zig`: no frame has asked for it.
     lit: lit_ahead.Recipe,
 
