@@ -116,6 +116,35 @@ test "picture quality: the title's choice holds through scene loads and a resize
     try equal(.standard, trial.level);
 }
 
+test "picture quality: a gate that is open for a moment in the next scene changes nothing" {
+    for ([_]usize{ 1, 8, 20 }) |open_frames| {
+        var trial: QualityHold = .{};
+        var hold: ScaleHold = .{};
+        var scene = full_hd;
+        trial.begin(&hold, scene, true);
+        frames(&trial, &hold, 24, 60);
+        const level = trial.level;
+        const scale = hold.scale;
+        try expect(trial.fixed and level != .standard and scale < 1);
+
+        // The file of the next scene has the variable on. Its script shuts it.
+        scene.world += 1;
+        trial.begin(&hold, scene, true);
+        frames(&trial, &hold, 24, open_frames);
+        const late = hold.number;
+        trial.begin(&hold, scene, false);
+        try equal(level, trial.level);
+        try equal(scale, hold.scale);
+        trial.heardOf(&hold, 200, late);
+        try equal(scale, hold.scale);
+
+        // The next view that stays open is measured afresh.
+        trial.begin(&hold, scene, true);
+        try equal(.standard, trial.level);
+        try equal(full_hd.scale.start, hold.scale);
+    }
+}
+
 test "picture quality: five slow startup frames followed by a fast view keep Standard" {
     var trial: QualityHold = .{};
     var hold: ScaleHold = .{};

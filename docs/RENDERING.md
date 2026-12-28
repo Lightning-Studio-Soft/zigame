@@ -5571,7 +5571,8 @@ slow device straight to Minimum. There it starts at the smallest allowed size an
 30 frames a second.
 
 Give Auto time to measure a representative view before turning off `menu`. While it is off or
-missing, every scene you load keeps the chosen level and scale. Resizing the window keeps the same
+missing, every scene you load keeps the chosen level and scale, also when the scene's file has `menu`
+on and its script turns it off a moment later. Resizing the window keeps the same
 percentage of the new size. If the game starts with the gate closed, it uses Standard and the
 project's starting scale.
 

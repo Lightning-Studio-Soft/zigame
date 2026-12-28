@@ -26,9 +26,13 @@ fn sliderStep(ctx: *anyopaque, slider: *const components.Slider, now: f64, direc
     if (!std.mem.eql(u8, slider.getBind(), "setting.render_scale")) return null;
     const session: *Session = @ptrCast(@alignCast(ctx));
     if (!gameflow_ops.adaptivePicture(session)) return null;
-    // As in Slider.stepped, a continuous slider moves a twentieth per press.
-    const step = if (slider.step == 0) 0.05 else @abs(slider.step);
-    return gameflow_ops.pictureStep(session, @floatCast(now), step, direction);
+    // As in Slider.stepped, a continuous slider moves a twentieth of its
+    // way per press, a reversed one counts down and none leaves its ends.
+    const range = slider.max - slider.min;
+    if (range == 0) return null;
+    const step = if (slider.step == 0) @abs(range) / 20 else @abs(slider.step);
+    const next = gameflow_ops.pictureStep(session, @floatCast(now), step, if (range < 0) -direction else direction);
+    return std.math.clamp(next, @min(slider.min, slider.max), @max(slider.min, slider.max));
 }
 
 fn write(ctx: *anyopaque, screen: *const World, change: *const ui.values.Change) bool {
