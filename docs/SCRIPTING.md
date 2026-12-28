@@ -1469,6 +1469,8 @@ Except for the blade, strokes have soft edges, take `strength` (0 to 1,
 default 1) and return the number of changed texels. A cut can only shorten
 hair. A plain clip leaves the same length at each visible root within
 `radius` of the hit root, rounded up to the next step of `Fur.length / 255`.
+With `fade` (metres, default 0) the hair rises from the guard back to its own length over that
+far past `radius`, so a clipped patch has a soft border and no step.
 An explicitly positioned blade checks where it crosses each bent hair.
 Its default centre is the hit root raised by the guard along the normal.
 The guard sets a minimum length. Overlap strokes for a continuous path.

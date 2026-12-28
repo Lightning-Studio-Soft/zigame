@@ -4,6 +4,7 @@ const headless = @import("headless.zig");
 const renderer = @import("world_renderer.zig");
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
+const Quality = @import("../components/fur.zig").Quality;
 const math = @import("../math/vec.zig");
 const png = @import("../image/png.zig");
 const reference = @import("reference_picture.zig");
@@ -267,6 +268,7 @@ const CoatFilm = struct {
     ball: u32,
     tick: usize = 0,
     taa: bool = false,
+    reach: f32 = 1, // metres from the middle of the picture to its edge
 
     fn init() !CoatFilm {
         const device = try headless.sharedDevice();
@@ -305,7 +307,7 @@ const CoatFilm = struct {
     fn drawAt(self: *CoatFilm, offset: f32) ![]u8 {
         var camera = renderer.EntityCamera.lookingAt(math.vec3(0, 0, 3), math.vec3_zero);
         camera.mode = .orthographic;
-        camera.ortho_size = 1;
+        camera.ortho_size = self.reach;
         const shift = offset / 160;
         self.world.getComponentMut(self.ball, components.Transform).?.position = math.vec3(2 * shift, -shift, 0);
         self.tick += 1;
@@ -314,17 +316,52 @@ const CoatFilm = struct {
     }
 };
 
+test "Fur clipped to a few millimetres lies in strokes along its comb" {
+    // Evenly long and evenly coloured, clipped fur looks like felt. Three
+    // pixels aside is another stroke, three pixels along the comb is not.
+    for ([_]f32{ 0.003, 0.006 }) |length| {
+        var film = try CoatFilm.init();
+        defer film.deinit();
+        const sun = try film.world.createEntity();
+        try film.world.setComponent(sun, components.Transform, .{ .rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(0.8, -0.3, -0.5))) });
+        try film.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.5 });
+        film.world.getComponentMut(film.ball, components.Transform).?.scale = math.vec3(0.3, 0.3, 0.3);
+        const grey = math.vec3(0.3, 0.3, 0.3);
+        try film.world.setComponent(film.ball, components.Fur, .{ .length = length, .layers = 24, .quality = .full, .root_tint = grey, .tip_tint = grey });
+        film.reach = 0.04;
+        for (0..39) |_| allocator.free(try film.draw(0));
+        const pixels = try film.draw(0);
+        defer allocator.free(pixels);
+        var aside: f32 = 0;
+        var along: f32 = 0;
+        var light: f32 = 0;
+        for (side / 4..side * 3 / 4) |y| for (side / 4..side * 3 / 4) |x| {
+            const here: f32 = @floatFromInt(pixels[4 * (y * side + x)]);
+            light += here;
+            aside += @abs(here - @as(f32, @floatFromInt(pixels[4 * (y * side + x + 3)])));
+            along += @abs(here - @as(f32, @floatFromInt(pixels[4 * ((y + 3) * side + x)])));
+        };
+        if (@import("render_test_support.zig").printMode()) std.debug.print("Fur {d} mm: {d:.3} of the light aside, {d:.3} along the comb\n", .{ length * 1000, aside / light, along / light });
+        try std.testing.expect(aside > 0.03 * light);
+        try std.testing.expect(aside > 1.3 * along);
+    }
+}
+
 test "Fur temporal edge follows a moving ball across a light wall for 30 frames" {
-    try movingEdge(false);
+    // What is still on the wrong side of the outline is less than one pixel
+    // in ten frames, also in the fewer layers a game draws.
+    for ([_]Quality{ .full, .medium }) |quality| try std.testing.expect(try movingEdge(false, quality) <= 2);
 }
 
 test "Fur TAA follows a moving ball across a light wall for 30 frames" {
-    try movingEdge(true);
+    _ = try movingEdge(true, .full);
 }
 
-fn movingEdge(taa: bool) !void {
+/// How many of the pixels of 30 frames show the wall inside the coat or the coat outside it.
+fn movingEdge(taa: bool, quality: Quality) !usize {
     var film = try CoatFilm.init();
     defer film.deinit();
+    film.world.getComponentMut(film.ball, components.Fur).?.quality = quality;
     if (taa) {
         const camera = try film.world.createEntity();
         try film.world.setComponent(camera, components.CameraComponent, .{ .active = true });
@@ -359,11 +396,12 @@ fn movingEdge(taa: bool) !void {
             outside += @intFromBool(total > frames * 195 and sample < 110);
         }
     }
-    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur {s} 30 frames: {d} solid, {d} wall inside, {d} fur outside\n", .{ if (taa) "TAA" else "temporal", solid, inside, outside });
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur {s} {t} 30 frames: {d} solid, {d} wall inside, {d} fur outside\n", .{ if (taa) "TAA" else "temporal", quality, solid, inside, outside });
     // A bare sphere only fills about 20,100 pixels.
     try std.testing.expect(solid > 21000 and solid < 32000);
     try std.testing.expect(inside < 25);
     try std.testing.expect(outside < 20);
+    return inside + outside;
 }
 
 test "Fur temporal comes to rest on a pet that holds still or only breathes" {

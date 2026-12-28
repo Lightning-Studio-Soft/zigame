@@ -29,6 +29,9 @@ pub const Options = struct {
     radius: f32 = 0.04,
     strength: f32 = 1,
     guard: f32 = 0.005,
+    /// Clippers only: how far past `radius` the hair rises from the guard back to
+    /// its own length. Zero leaves a step.
+    fade: f32 = 0,
     amount: ?f32 = null,
     direction: Vec = math.vec3_down,
     color: Vec = math.vec3_one,
@@ -323,7 +326,7 @@ const Stroke = struct {
                 else
                     root - self.hit.root;
                 const reach = dot(offset, offset) / (opt.radius * opt.radius);
-                if (kind == .guard and dot(offset, offset) > opt.radius * opt.radius) continue;
+                if (kind == .guard and dot(offset, offset) > (opt.radius + opt.fade) * (opt.radius + opt.fade)) continue;
                 if ((kind == .roots or kind == .tips) and reach >= 1 and opt.stencil == null) continue;
                 const projection = blend(part.projected[ia], part.projected[ib], part.projected[ic], weights);
                 const normal = blend(ca.normal, cb.normal, cc.normal, weights);
@@ -354,6 +357,14 @@ const Stroke = struct {
                             const taper = 1 - reach;
                             const steps = @floor(amount * taper * taper / factor);
                             target = @intFromFloat(@max(guarded, float(shape[3]) - steps));
+                            keep = float(target) / float(authored);
+                        } else if (reach > 1) {
+                            // The slope depends on the place alone, so a second
+                            // pass takes nothing more. Its cube is flat at the
+                            // guard and steep where long hair begins.
+                            const out = (surface.norm(offset) - opt.radius) / opt.fade;
+                            const most = opt.guard + (pet.coat.length - opt.guard) * out * out * out;
+                            target = @intFromFloat(@min(255, @max(guarded, @ceil(most / factor - 0.0001))));
                             keep = float(target) / float(authored);
                         }
                     }
@@ -430,7 +441,8 @@ pub fn apply(world: *World, entity: u32, pet: *Pet, hit: Hit, options: Options) 
     const normal = opt.normal orelse hit.normal;
     const center = opt.center orelse hit.root + scale(normal, opt.guard);
     const reach_extra = if (opt.end) |end| surface.norm(end - center) else 0;
-    const footprint = opt.radius * (if (opt.stencil != null) @as(f32, 1.42) else 1) + reach_extra;
+    if (kind != .guard or opt.amount != null) opt.fade = 0;
+    const footprint = opt.radius * (if (opt.stencil != null) @as(f32, 1.42) else 1) + reach_extra + opt.fade;
     const total = footprint + if (kind == .blade or kind == .tips) pet.coat.length * 1.35 else 0;
     const view = surface.Ray.init(if (kind == .blade) center else if (opt.tool == .dye) hit.point else hit.root, hit.ray.direction);
     var stroke = Stroke{ .world = world, .entity = entity, .pet = pet, .hit = hit, .options = opt, .view = view, .cutter = .{ .center = center, .axis = normal, .radius = opt.radius, .guard = opt.guard, .end = opt.end, .depth = opt.depth }, .depth = .{ .factor = (Depth.size * 0.5 - 1) / total, .grid = @splat(std.math.inf(f32)) } };

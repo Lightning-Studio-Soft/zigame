@@ -5757,6 +5757,11 @@ frame, as a pet that breathes does, and less and less of them up to 2 pixels. Th
 has to be off by far more than chance before it moves the past, and a read between two pixels costs
 next to no samples. A dye, a cut or a turn still shows at once. Plain `taa` takes the same share of
 every frame, so its coats keep more grain: give a game with fur a `rendering.resolution` block.
+In a turn a pixel of the coat has few frames to average, so there the smoothing also takes this
+frame's nine samples around it, and gives the locks back the contrast the past had. Where the nine
+depths see past the coat, the pixel is on its rim: the picture on the screen is smoothed there while
+the coat moves, and the next frame gets the pixel as it was. ⚠ Smoothing the whole coat that wide
+costs a fifth of its detail, and a longer past leaves trails.
 
 A game's options screen can set `quality` on each coat. For example,
 `pet:set("Fur", { quality = "medium" })` changes the next picture without
@@ -5777,6 +5782,9 @@ of the coat bounds and respects orthographic cameras. The last sample moves
 through the skin as the view changes. Colour and motion use the same heights.
 Each sample covers more of the gap left by skipped layers to keep the
 coat from darkening. At most five samples combine into one.
+⚠ Where a sample stands for several layers, a cell of hair is as wide as the pixel sees it, not
+rounded to a power of two by chance: a cell that changes its size from frame to frame is another
+hair each time, and the coat boils in a turn. `full` and hair below 12 mm keep the old rule.
 At low counts the fine tips can look thinner, especially in a single still.
 Use `full` to compare a close cut at the authored count.
 
@@ -5787,7 +5795,8 @@ for one missed neighbourhood near a slow edge. A passing tool still uses
 its own motion and the usual limits on old colour.
 
 For pointed locks try `"clump":0.74`. Long hair gathers and tapers towards
-the tips. Very short fur stays plush without partings. To see where a cut
+the tips. Fur of a few millimetres has no locks: its hairs lie in fine strokes along the comb,
+some longer, paler or turned aside. Below 2 mm it is a smooth down. To see where a cut
 or bare spot starts, [check the creature](ASSETS.md#check-a-creature).
 
 Give `part` a model node name, as in `"Fur": {"part":"Pup"}`, to cover just
