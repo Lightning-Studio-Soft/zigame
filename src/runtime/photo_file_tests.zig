@@ -35,6 +35,13 @@ test "player photo: a computer or a program that cannot draw is named in words, 
     }
 }
 
+test "player photo: where nothing can draw, one sentence, whichever program plays the game" {
+    // Two processes of one play-test run may meet two of these.
+    for ([_]anyerror{ error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice }) |err| {
+        try testing.expectEqualStrings(files.reason(error.NoRenderer), files.reason(err));
+    }
+}
+
 test "player photo: only one safe game folder, including accented titles" {
     var buffer: [@import("../package/name.zig").max_len]u8 = undefined;
     try testing.expectEqualStrings("Café & Sea", files.gameFolder(&buffer, "Café & Sea"));

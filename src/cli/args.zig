@@ -927,8 +927,8 @@ pub const Invocation = struct {
     junit: ?[]const u8 = null,
     /// `test --update-golden`: rewrite golden PNGs instead of comparing.
     update_golden: bool = false,
-    /// `test --no-pictures`: start no GPU; picture assertions are skipped, as
-    /// `check` skips them.
+    /// `test --no-pictures`: picture assertions are skipped, as `check` skips
+    /// them. A photo that a script takes is taken, as `check` takes it.
     no_pictures: bool = false,
     /// `test --no-native`: neither build nor load the project's native code,
     /// trusted or not (what `ops/test_children.zig` starts its helpers with).

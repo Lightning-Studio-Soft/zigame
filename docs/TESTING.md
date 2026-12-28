@@ -499,9 +499,10 @@ zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json]
 ```
 
 `--scene` is the scene each file starts from (the project's start scene without it),
-`--no-pictures` starts no GPU, and `--no-native` neither builds nor loads the project's native
-code. Exit 1 on any failure. A failure prints the assertion, the frame it failed on, and **the
-last twenty events before it**:
+`--no-pictures` skips what the tests look at (`t.screenshot`, `t.expect_pixels`, `t.expect_golden`)
+as `zigame check` does, and opens the GPU only when a script takes a photo. `--no-native` neither
+builds nor loads the project's native code. Exit 1 on any failure. A failure prints the assertion,
+the frame it failed on, and **the last twenty events before it**:
 
 ```
   FAIL the player reaches the flag  (play.lua)
