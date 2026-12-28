@@ -131,6 +131,19 @@ fn fx_view_normal(pixel: vec2<i32>, center: vec3<f32>) -> vec3<f32> {
     return normalize(cross(along_x, -along_y));
 }
 
+/// How much of the occlusion `center` keeps: none where its radius is under two
+/// texels of the half-size distances, or where one step of the depth buffer is
+/// more than the bias. Past either the samples measure the buffer's steps, not
+/// the surface, and a hill kilometres away fills with specks and lines.
+fn ssao_reach(center: vec3<f32>, depth: f32, pixel: vec2<i32>) -> f32 {
+    let texels = fx.ssao.y * fx.proj[1][1] * fx.texel.w * 0.25 / max(-center.z, 1e-4);
+    let uv = (vec2<f32>(pixel) + 0.5) * fx.texel.xy;
+    // Two steps of a 32-bit float just under one, where nearly all distances are.
+    let nearer = fx.inv_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth - 1.2e-7, 1.0);
+    let step_size = abs(nearer.z / nearer.w - center.z);
+    return smoothstep(2.0, 4.0, texels) * (1.0 - smoothstep(0.25, 1.0, step_size / fx.ssao.z));
+}
+
 /// Ambient occlusion at the same one of every four pixels: 1 open, 0 hidden,
 /// and the pixel's distance, for `fs_ssao_apply` to know it by. 16
 /// samples in the hemisphere around the depth-rebuilt normal, turned per pixel
@@ -146,6 +159,10 @@ fn fs_ssao(in: FxVsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, SSAO_FARTHEST, 0.0, 0.0);
     }
     let center = fx_view_position(pixel);
+    let reach = ssao_reach(center, depth, pixel);
+    if (reach <= 0.0) {
+        return vec4<f32>(1.0, min(-center.z, SSAO_FARTHEST), 0.0, 0.0);
+    }
     let normal = fx_view_normal(pixel, center);
     // A tangent frame around the normal, turned by the pixel's noise.
     let angle = fx_noise(texel) * 6.2831853;
@@ -182,7 +199,7 @@ fn fs_ssao(in: FxVsOut) -> @location(0) vec4<f32> {
     }
     // Strength is an exponent, as most engines' "intensity": 0 leaves the
     // surface alone, 1 deepens a crease that is 10 % hidden to 23 % darker.
-    let open = 1.0 - occlusion / f32(SSAO_SAMPLES);
+    let open = 1.0 - reach * occlusion / f32(SSAO_SAMPLES);
     return vec4<f32>(pow(open, SSAO_POWER * fx.ssao.x), min(-center.z, SSAO_FARTHEST), 0.0, 0.0);
 }
 

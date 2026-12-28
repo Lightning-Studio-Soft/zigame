@@ -139,6 +139,46 @@ test "SSAO leaves no light line on the floor beside a cube's edge" {
     try std.testing.expect(lighter < 0.01);
 }
 
+test "SSAO leaves hills kilometres away as they are" {
+    // A camera that sees 100 km keeps metres, not centimetres, that far off:
+    // the steps between two depths read as creases, in specks and long lines.
+    const eye = blk: {
+        var view = world_renderer.EntityCamera.lookingAt(math.vec3(0, 200, 0), math.vec3(0, 200, -100));
+        view.near = 0.1;
+        view.far = 100_000;
+        break :blk view;
+    };
+    var pictures: [2][]u8 = undefined;
+    for (&pictures, [_]f32{ 0, 1 }) |*picture, ssao| {
+        var world = try cubeWorld(.{ .ssao = ssao, .ssao_radius = 1.0 });
+        defer world.deinit();
+        for ([_]f32{ 400, 1500, 6000 }, 0..) |away, i| {
+            const hill = try world.createEntity();
+            var place = Transform.ident.translate(math.vec3((@as(f32, @floatFromInt(i)) - 1) * away * 0.6, 0, -away)).withRotation(math.vec3_up, 0.6);
+            place.scale = math.vec3(away * 0.4, away * 0.4, away * 0.4);
+            try world.setComponent(hill, Transform, place);
+            var mesh = components.MeshRenderer{ .cast_shadows = false };
+            mesh.setMesh("cone");
+            mesh.setMaterial("white");
+            try world.setComponent(hill, components.MeshRenderer, mesh);
+        }
+        const device = try headless.sharedDevice();
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        picture.* = try headless.renderToPixels(allocator, &renderer, device.instance, &world, eye.camera(), width, height, 0, null);
+    }
+    defer for (pictures) |picture| allocator.free(picture);
+    var changed: usize = 0;
+    var most: u8 = 0;
+    for (pictures[0], pictures[1]) |before, after| {
+        const off = if (before > after) before - after else after - before;
+        most = @max(most, off);
+        if (off > 2) changed += 1;
+    }
+    std.debug.print("ssao: {d} of {d} values changed on far hills, the most by {d}\n", .{ changed, pictures[0].len, most });
+    try std.testing.expectEqual(@as(usize, 0), changed);
+}
+
 test "a PostProcess with ssao 0 renders exactly as one without the field" {
     var plain = try cubeWorld(.{});
     defer plain.deinit();
