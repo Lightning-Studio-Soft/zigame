@@ -96,6 +96,23 @@ pub fn reachForCustom(self: *WorldRenderer, world: *const World) void {
 }
 
 fn mayDrawCustom(self: *WorldRenderer, world: *const World) bool {
+    for (world.entitiesWith(components.Terrain)) |entity| {
+        const terrain = world.getComponent(entity, components.Terrain).?;
+        const material = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial()) orelse continue;
+        if (material.getShader().len > 0) return true;
+    }
+    for (world.entitiesWith(components.ModelScatter)) |entity| {
+        const material = world.getComponent(entity, components.MaterialComponent) orelse continue;
+        if (material.getShader().len > 0) return true;
+    }
+    for (world.entitiesWith(components.TerrainScatter)) |entity| {
+        const set = world.getComponent(entity, components.TerrainScatter).?;
+        for (set.used()) |*rule| {
+            if (!asset_path.isAssetRef(rule.getMesh())) continue;
+            const material = self.materialFileFor(rule.modelMaterial()) orelse continue;
+            if (material.getShader().len > 0) return true;
+        }
+    }
     // Counted as each was made.
     if (self.kept.ready) return self.kept.table.custom > 0;
     for (world.entitiesWith(components.MeshRenderer)) |entity| if (wearsCustom(self, world, entity)) return true;
@@ -196,9 +213,14 @@ pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow
 /// Where a draw bounded by `local_bounds` (null: never culled) placed by
 /// `model` goes this frame.
 pub fn visibilityOf(self: *WorldRenderer, local_bounds: ?culling.Box, model: Mat, casts: bool) culling.Visibility {
-    const view = self.cull_view orelse return .drawn;
+    if (self.cull_view == null) return .drawn;
     const bounds = local_bounds orelse return .drawn;
-    const box = culling.transformBox(bounds, model);
+    return worldVisibility(self, culling.transformBox(bounds, model), casts);
+}
+
+/// When the detail decision already required a box in world space.
+pub fn worldVisibility(self: *WorldRenderer, box: culling.Box, casts: bool) culling.Visibility {
+    const view = self.cull_view orelse return .drawn;
     const visibility = culling.classify(box, view, casts, self.cull_reach);
     if (visibility != .drawn or !self.occludedBox(box)) return visibility;
     // In the frustum but behind a wall: the shadow passes may still want it.
@@ -439,6 +461,7 @@ pub fn entityBox(self: *WorldRenderer, world: *const World, entity: Entity, rend
 /// A glTF primitive's box in its own frame (its vertices, before the
 /// node transform), measured once and kept until the asset cache changes.
 pub fn primitiveBounds(self: *WorldRenderer, primitive: *const gltf.Primitive) !?culling.Box {
+    if (primitive.local_bounds) |box| return .{ .min = box.min, .max = box.max };
     if (self.primitive_bounds_generation != self.assets.generation) {
         self.primitive_bounds.clearRetainingCapacity();
         self.primitive_bounds_generation = self.assets.generation;

@@ -116,6 +116,7 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
         // this clock's, and on this machine's keys once it is over.
         if (live.stopped) self.useLocalInput();
     }
+    if (self.play_state == .playing and self.renderer != null and @import("model_solid_ops.zig").loadingForPlay(self)) return 0;
     self.steps_owed += time_controls.stepsFor(real_seconds, stepScale(self));
     var steps: u32 = 0;
     while (self.steps_owed >= 1.0 - Session.step_epsilon) {

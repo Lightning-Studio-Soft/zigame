@@ -523,7 +523,7 @@ fn detailLevels(arena: Allocator, renderer: *WorldRenderer, world: *const World)
         for (asset.buffers) |*mesh| {
             const dense = trianglesOf(mesh.index_buffer != null, mesh.index_count, mesh.vertex_count) >= views.Detail.dense_triangles;
             try levels.put(arena, levelKey(mesh.index_buffer, mesh.vertex_buffer), if (mesh.level_count != 0) .finest else if (dense) .none_and_dense else .none);
-            for (mesh.levels[0..mesh.level_count], 1..) |level, index| try levels.put(arena, @intFromPtr(level.index_buffer), .at(index));
+            for (mesh.allLevels(), 1..) |level, index| try levels.put(arena, @intFromPtr(level.index_buffer), .at(index));
         }
     }
     // The ones somebody made by hand.

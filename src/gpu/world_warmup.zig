@@ -54,6 +54,8 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     const seen = self.warmed.world == epoch;
     if (seen and (self.warmed.whole or self.assets.pendingCount() > 0)) return;
     self.warmed = .{ .world = epoch, .whole = seen };
+    self.assets.prepare.scatter = @import("model_scatter.zig").inScene(world);
+    self.follows_all = settings.resolution != null or self.assets.prepare.scatter;
     // Which of them it asks for: a scene with a `Weather` has its own.
     world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
     // And one whose sun has a size.
@@ -264,12 +266,35 @@ const Walk = struct {
             defer self.counted = counted;
             for ([_][]const u8{ lod.getMesh1(), lod.getMesh2() }) |name| if (name.len > 0) self.askForMesh(&thing, mesh, name);
         }
+        for (world.entitiesWith(components.ModelScatter)) |entity| {
+            const set = world.getComponent(entity, components.ModelScatter).?;
+            const thing = Thing.of(self, world, entity, "", false);
+            self.askForMesh(&thing, &.{}, set.getMesh());
+        }
+        for (world.entitiesWith(components.TerrainScatter)) |entity| {
+            const set = world.getComponent(entity, components.TerrainScatter).?;
+            for (set.used()) |*rule| {
+                if (!asset_path.isAssetRef(rule.getMesh())) continue;
+                // The adjacent Material belongs to the ground, never to a rule.
+                const overrides = renderer.materialFileFor(rule.modelMaterial());
+                const thing = Thing{
+                    .choice = renderer.materialChoice(rule.modelMaterial()),
+                    .overrides = overrides,
+                    .face = null,
+                    .shaded = if (overrides) |file| file.getShader().len > 0 else false,
+                    .refuses = false,
+                    .animated = false,
+                };
+                self.askForMesh(&thing, &.{}, rule.getMesh());
+            }
+        }
         for (world.entitiesWith(components.Terrain)) |entity| {
             const thing = Thing.of(self, world, entity, world.getComponent(entity, components.Terrain).?.getMaterial(), false);
             var material = thing.own(self);
             // With materials of its own it is drawn by another shader.
             const ground = world.getComponent(entity, components.TerrainMaterials);
-            const several = ground != null and ground.?.material_count > 0;
+            const several = !thing.shaded and ground != null and ground.?.material_count > 0;
+            self.expectShader(&thing, false, material.double_sided);
             if (several) material.surface = .{} else world_surface.putWear(renderer, thing.overrides, &material);
             self.ask(&thing, &material, .{ .ground = several });
         }
@@ -288,7 +313,7 @@ const Walk = struct {
             if (renderer.meshBuffer(primitive)) |buffer| self.count(buffer) else |_| {}
             var material = thing.own(self);
             thing.stylize(self, &material, false);
-            self.expectShader(thing, false);
+            self.expectShader(thing, false, material.double_sided);
             return self.ask(thing, &material, .{ .styled = thing.isStyled() });
         }
         if (!asset_path.isAssetRef(name)) return;
@@ -301,7 +326,7 @@ const Walk = struct {
             const skinned = thing.animated and primitive.skin != null and buffer.skin_vertex_buffer != null;
             var material = renderer.modelMaterial(asset, primitive.wear(variant), thing.choice, thing.overrides);
             thing.stylize(self, &material, skinned);
-            self.expectShader(thing, skinned);
+            self.expectShader(thing, skinned, material.double_sided);
             self.ask(thing, &material, .{ .styled = thing.isStyled(), .skinned = skinned, .uv1 = buffer.uv_pair_buffer != null and material.readsSecondUv() });
         }
     }
@@ -386,7 +411,7 @@ const Walk = struct {
     /// Its own file may say more, which the frame that first shows it waits for.
     fn expectModel(self: *Walk, thing: *const Thing) void {
         const owner = &self.renderer.pipeline;
-        self.expectShader(thing, thing.animated);
+        if (thing.overrides) |own| self.expectShader(thing, thing.animated, own.double_sided);
         if (!owner.sparing or thing.shaded) return;
         var material = thing.own(self);
         thing.stylize(self, &material, thing.animated);
@@ -405,13 +430,13 @@ const Walk = struct {
 
     /// Note the shader of its own that a mesh is drawn through, when the first
     /// frame shows it. One that comes later is made as it comes.
-    fn expectShader(self: *Walk, thing: *const Thing, skinned: bool) void {
+    fn expectShader(self: *Walk, thing: *const Thing, skinned: bool, double_sided: bool) void {
         if (!thing.shaded or !self.own or !thing.is_shown or !self.renderer.pipeline.sparing) return;
         const path = thing.overrides.?.getShader();
-        for (self.shaders.items) |known| if (known.skinned == skinned and std.mem.eql(u8, known.path, path)) return;
+        for (self.shaders.items) |known| if (known.skinned == skinned and known.double_sided == double_sided and std.mem.eql(u8, known.path, path)) return;
         // The material's place may be another's by the time it is read.
         const kept = self.arena.dupe(u8, path) catch return;
-        self.shaders.append(self.arena, .{ .path = kept, .skinned = skinned }) catch return;
+        self.shaders.append(self.arena, .{ .path = kept, .skinned = skinned, .double_sided = double_sided }) catch return;
     }
 
     /// Have what the first frame shows there, all of it together.

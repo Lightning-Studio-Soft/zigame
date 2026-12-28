@@ -199,6 +199,10 @@ test "growth: what is not drawn, not named or too thin is not solid" {
     try expect(growth.Kind.of(&rule) != null);
     rule.solid = .none;
     try expect(growth.Kind.of(&rule) == null);
+    rule = ruleOf("assets/tree.glb#Crown");
+    try expect(growth.Kind.of(&rule) == null);
+    rule.solid = .trunk;
+    try expect(growth.Kind.of(&rule).?.trunk);
     rule = ruleOf("capsule");
     try expect(growth.Kind.of(&rule) == null);
     rule = ruleOf("cube");

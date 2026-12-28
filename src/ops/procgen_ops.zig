@@ -46,6 +46,7 @@ const ground_chunks = @import("ground_chunks.zig");
 const voxel_ground_ops = @import("voxel_ground_ops.zig");
 const held_ground_ops = @import("held_ground_ops.zig");
 const terrain_window_ops = @import("terrain_window_ops.zig");
+const model_solid_ops = @import("model_solid_ops.zig");
 const solid_growth_ops = @import("solid_growth_ops.zig");
 const physics = @import("../physics/physics.zig");
 const ComponentMeta = @import("../ecs/component_meta.zig").ComponentMeta;
@@ -87,6 +88,7 @@ pub const State = struct {
     windows: terrain_window_ops.State = .{},
     /// What grows on such terrains and stops a body.
     growth: solid_growth_ops.State = .{},
+    model_solids: model_solid_ops.State = .{},
     /// The physics world was reset: every body is gone, add them again.
     bodies_stale: bool = false,
 
@@ -97,6 +99,7 @@ pub const State = struct {
     pub fn deinit(self: *State) void {
         self.ground.deinit(self.registry.allocator);
         self.growth.deinit(self.registry.allocator);
+        self.model_solids.deinit(self.registry.allocator);
         self.terrain_bodies.deinit(self.registry.allocator);
         self.height_maps.deinit(self.registry.allocator);
         self.ground_masks.deinit(self.registry.allocator);
@@ -117,6 +120,7 @@ pub const State = struct {
 /// Owner thread, once per frame from `Session.pump`: match the instances to
 /// the components, stream each within its budget, mirror the physics.
 pub fn update(session: *Session) void {
+    _ = model_solid_ops.prepare(session);
     height_terrain_ops.prepare(session);
     terrain_ground_ops.update(session);
     syncInstances(session);
@@ -134,7 +138,7 @@ pub fn update(session: *Session) void {
 /// Whether the scene has any ground of its own making, which `tick` works on.
 pub fn hasGround(session: *const Session) bool {
     const world = &session.world;
-    return session.procgen.registry.count() != 0 or world.entitiesWith(components.Terrain).len != 0 or
+    return session.procgen.registry.count() != 0 or world.entitiesWith(components.ModelScatter).len != 0 or session.procgen.model_solids.active.count() != 0 or world.entitiesWith(components.Terrain).len != 0 or
         world.entitiesWith(components.Planet).len != 0 or world.entitiesWith(components.TerrainVolume).len != 0;
 }
 
@@ -183,7 +187,8 @@ pub fn tick(session: *Session) void {
     // Whatever asks from here on finds the ground, and what grows on it: between two ticks
     // too, for a sound or for whoever clicked.
     const simulation = session.physics orelse return;
-    simulation.setGroundHook(if (voxels or grown) .{ .ctx = session, .ask = askHook, .beforeStep = stepHook } else null);
+    const solids = model_solid_ops.prepare(session);
+    simulation.setGroundHook(if (voxels or grown or solids) .{ .ctx = session, .ask = askHook, .beforeStep = stepHook } else null);
 }
 
 fn askHook(ctx: *anyopaque, question: *physics.Question) void {
@@ -198,6 +203,7 @@ fn stepHook(ctx: *anyopaque, dt: f32) physics.Held {
     const session: *Session = @ptrCast(@alignCast(ctx));
     const held = voxel_ground_ops.beforeStep(session, dt);
     solid_growth_ops.beforeStep(session, dt);
+    model_solid_ops.beforeStep(session, dt);
     return held;
 }
 
@@ -390,6 +396,9 @@ pub fn onReset(session: *Session) void {
 /// A file under `assets/` changed on disk: a graph is re-read on the next
 /// frame, an edit log is reloaded unless it already holds what the file says.
 pub fn onAssetChanged(session: *Session, path: []const u8) void {
+    for (session.procgen.model_solids.work.items) |item| {
+        if (std.mem.eql(u8, item.path, path) or std.mem.eql(u8, @import("../assets/asset_path.zig").parseRef(item.mesh).path, path)) item.stale = true;
+    }
     height_terrain_ops.onAssetChanged(session, path);
     terrain_ground_ops.onAssetChanged(session, path);
     var instances = session.procgen.registry.iterator();
@@ -768,6 +777,7 @@ fn takeReset(session: *Session) void {
     state.terrain_bodies.clearRetainingCapacity();
     voxel_ground_ops.fell(session);
     solid_growth_ops.fell(session);
+    state.model_solids.active.clearRetainingCapacity();
 }
 
 /// The physics world is about to go for good, and its engine with it when it

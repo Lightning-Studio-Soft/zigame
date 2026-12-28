@@ -35,7 +35,7 @@ pub const ScatterSolid = enum(u8) {
 
 /// One kind of thing that grows, and where.
 pub const ScatterRule = struct {
-    /// A primitive: `cone`, `sphere`, `cube`, `cylinder`, `torus` or `plane`.
+    /// A glTF file under assets/ or a primitive: `cone`, `sphere`, `cube`, `cylinder`, `torus` or `plane`.
     mesh: [name_capacity]u8 = component_meta.fixedString(name_capacity, "cone"),
     mesh_len: u8 = 4,
     /// What it is drawn with: any name `MeshRenderer.material` takes.
@@ -94,6 +94,12 @@ pub const ScatterRule = struct {
         return self.material[0..@min(self.material_len, name_capacity - 1)];
     }
 
+    /// A model keeps its own materials when the rule has the primitive default.
+    pub fn modelMaterial(self: *const ScatterRule) []const u8 {
+        const name = self.getMaterial();
+        return if (std.mem.eql(u8, name, (ScatterRule{}).getMaterial())) "" else name;
+    }
+
     pub fn setMaterial(self: *ScatterRule, name: []const u8) void {
         setString(&self.material, &self.material_len, name);
     }
@@ -133,7 +139,7 @@ pub const TerrainScatter = struct {
 };
 
 pub const rule_fields = [_]FieldDescriptor{
-    .{ .name = "mesh", .display_name = "Mesh", .field_type = .string, .len_field = "mesh_len", .tooltip = "What it looks like: cone, sphere, cube, cylinder, torus or plane." },
+    .{ .name = "mesh", .display_name = "Mesh", .field_type = .string, .len_field = "mesh_len", .tooltip = "A glTF model under assets/ or cone, sphere, cube, cylinder, torus or plane." },
     .{ .name = "material", .display_name = "Material", .field_type = .string, .len_field = "material_len", .tooltip = "What it is drawn with: a preset, #rrggbb, a picture or a material file." },
     .{ .name = "density", .display_name = "Density", .field_type = .float, .min = 0, .max = 8, .speed = 0.001, .tooltip = "How many to a square metre where every rule allows it: 2 is grass, 0.01 a wood." },
     .{ .name = "spacing", .display_name = "Spacing", .field_type = .float, .min = 0, .max = 1000, .speed = 0.1, .tooltip = "Metres at least between two of this rule; it caps the density too." },

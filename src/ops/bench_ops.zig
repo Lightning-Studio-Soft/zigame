@@ -371,10 +371,14 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
         const run_waited = work.waited();
         var remaining = frames;
         while (remaining > 0) : (remaining -= 1) {
+            var encode: u64 = 0;
+            var gpu: ?u64 = null;
             // Rendered BEFORE the tick, so every render is billed to a
             // measured frame (`noteRender` bills the next tick to close).
             if (render_size) |size| {
                 const picture = try benchRender(self, size[0], size[1]);
+                encode = picture.cpu_ns;
+                gpu = picture.gpu_ns;
                 draws.add(picture.cpu_ns);
                 if (picture.gpu_ns) |ns| pictures.add(ns);
             }
@@ -383,7 +387,22 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
             tick_ops.tickSystems(self, Session.fixed_dt);
             // A level loaded in it has started the sum again.
             const ticked = self.timings.frame_total_ns -| ticked_before;
-            if (self.timings.frames != 0) ticks.add(ticked -| (work.waited() - waited_before));
+            const tick_work = ticked -| (work.waited() - waited_before);
+            if (self.timings.frames != 0) ticks.add(tick_work);
+            if (render_size != null) if (self.timings.spans) |ring| {
+                if (ring.count > 0) {
+                    const last = (ring.head + ring.count - 1) % ring.frames.len;
+                    ring.frames[last].picture = .{
+                        .tick_ns = tick_work,
+                        .render_ns = self.render_stats.ns,
+                        .encode_ns = encode,
+                        .gpu_ns = gpu,
+                        .triangles = self.render_stats.triangles,
+                        .mesh_bytes = self.render_stats.mesh_bytes,
+                        .texture_bytes = self.render_stats.texture_bytes,
+                    };
+                }
+            };
         }
         others_ns_best = @min(others_ns_best, work.waited() - run_waited);
         steady_best.keepBest(.{ .tick_ms = ticks.meanMs() orelse 0, .draw_ms = draws.meanMs(), .gpu_ms = pictures.meanMs() });

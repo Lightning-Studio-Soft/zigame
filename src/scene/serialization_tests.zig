@@ -228,6 +228,15 @@ fn populate(world: *World) !void {
     scree.setMask("assets/scree.png");
     _ = ground.add(.{ .height_min = 120 }).?;
     try world.setComponent(level, components.TerrainMaterials, ground);
+    try world.setComponent(level, components.ModelScatter, .{
+        .mesh = comptime @import("../ecs/component_meta.zig").fixedString(256, "assets/rock.glb"),
+        .mesh_len = 15,
+        .places = comptime @import("../ecs/component_meta.zig").fixedString(256, "assets/rock.places"),
+        .places_len = 18,
+        .draw_distance = 240,
+        .cast_shadows = false,
+        .solid = true,
+    });
     var growth = components.TerrainScatter{};
     const pines = growth.add(.{ .density = 0.02, .spacing = 3, .slope_max = 25, .height_min = 5, .mask_channel = .green, .on_material = 1, .scale = math.vec3(2, 7, 2), .scale_jitter = 0.4, .sink = 0.3, .tilt = 0.5, .seed = 11, .draw_distance = 400, .cast_shadows = false }).?;
     pines.setMesh("cone");

@@ -158,6 +158,66 @@ fn nearestMiddle(placed: []const scatter.Placed) scatter.Placed {
     return best;
 }
 
+test "ModelScatter: only a nearby copy stands, independently of the camera and draw distance" {
+    var fixture = try Fixture.init(try level(), straight, "");
+    defer fixture.deinit();
+    const session = fixture.session;
+    const mesh = try @import("../assets/fixtures.zig").boxGlb(allocator, .{ 2, 1, 2 });
+    defer allocator.free(mesh);
+    try session.project.writeFile("assets/rock.glb", mesh);
+    var records: [92]u8 = @splat(0);
+    @memcpy(records[0..12], "ZPLC\x01\x00\x00\x00\x02\x00\x00\x00");
+    for ([_]f32{ 20, 500 }, 0..) |x, index| {
+        for ([_]f32{ x, 12, 0, 0, 0, 0, 1, 1, 2, 1 }, 0..) |number, field| {
+            std.mem.writeInt(u32, records[12 + index * 40 + field * 4 ..][0..4], @bitCast(number), .little);
+        }
+    }
+    try session.project.writeFile("assets/rocks.places", &records);
+    const rocks = try session.ops().spawn(.{ .name = "Rocks", .components_json =
+        \\{"Transform":{"position":[5,0,0]},"ModelScatter":{"mesh":"assets/rock.glb","places":"assets/rocks.places","solid":true,"draw_distance":1}}
+    });
+    const walker = try session.ops().spawn(.{ .name = "Walker", .components_json =
+        \\{"Transform":{"position":[25,17,0]},"CharacterBody":{}}
+    });
+    const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+    _ = try session.ops().spawn(.{ .name = "Origin", .components_json =
+        \\{"FloatingOrigin":{"cell":64,"threshold":125}}
+    });
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(120);
+    try expectEqual(1, session.procgen.model_solids.active.count());
+    try expect(session.physics.?.isGrounded(walker) orelse false);
+    try std.testing.expectApproxEqAbs(@as(f32, 14.9), fixture.at(walker)[1], 0.12);
+    session.world.getComponentMut(camera, Transform).?.position = math.vec3(505, 15, 0);
+    try session.ops().step(60);
+    try std.testing.expectApproxEqAbs(@as(f32, 25 - 512), fixture.at(walker)[0], 0.02);
+    try std.testing.expectApproxEqAbs(@as(f32, 14.9), fixture.at(walker)[1], 0.12);
+    try expectEqual(1, session.procgen.model_solids.active.count());
+    try expect(session.physics.?.isGrounded(walker) orelse false);
+    session.world.getComponentMut(rocks, components.ModelScatter).?.solid = false;
+    try session.ops().step(100);
+    try expectEqual(0, session.procgen.model_solids.active.count());
+    try expect(fixture.at(walker)[1] < 8);
+}
+
+test "ModelScatter: a solid model rule uses its node offset at the generated place" {
+    var fixture = try Fixture.init(try level(), straight,
+        \\{"mesh":"assets/post.glb","density":0.004,"spacing":14,"scale":[1,2,1],"scale_jitter":0,"solid":"whole"}
+    );
+    defer fixture.deinit();
+    const session = fixture.session;
+    const model = try @import("../assets/fixtures.zig").boxGlbAt(allocator, .{ 1, 1, 1 }, .{ 0, 1, 0 });
+    defer allocator.free(model);
+    try session.project.writeFile("assets/post.glb", model);
+    const placed = try fixture.places(0);
+    defer allocator.free(placed);
+    const at = fixture.inWorld(nearestMiddle(placed).position);
+    const ball = try fixture.ball(.{ at[0], at[1] + 5, at[2] }, 0.4);
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(90);
+    try std.testing.expectApproxEqAbs(at[1] + 4.4, fixture.at(ball)[1], 0.03);
+}
+
 test "solid_growth: a ball stops at a trunk, and rolls through what is not solid" {
     for ([_][]const u8{ "\"solid\":\"trunk\",\"trunk_width\":0.8", "\"solid\":\"none\"" }, [_]bool{ true, false }) |solid, stops| {
         var buffer: [256]u8 = undefined;

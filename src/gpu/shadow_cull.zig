@@ -171,6 +171,9 @@ pub const Work = struct {
     sun_moving: [constants.MAX_SUN_CASCADES][]const shadow_keep.Rect = @splat(&.{}),
 
     pub const Mover = struct {
+        /// A gathered scatter batch uses a direct draw too, but belongs to
+        /// the still layer until its caster footprint changes.
+        still: bool = false,
         draw: DrawCommand,
         box: ?culling.Box,
     };
@@ -616,9 +619,9 @@ pub const Drawer = struct {
             var offset = place.slot * slot_stride;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.lights_group, 1, &offset);
             if (place.ranges.len > 0) self.drawSection(pass, self.sectionOf(piece).?, place, rows_group, pipeline, planned.from_above);
-            if (piece.layer != .moving) continue;
             var current: wgpu.WGPURenderPipeline = null;
             for (movers) |*mover| {
+                if (mover.still != (piece.layer == .still)) continue;
                 if (if (planned.from_above) !downfall.stopsRain(&mover.draw) else mover.draw.lets_light) continue;
                 if (mover.box) |box| if (shadow_keep.rectOf(box, piece.matrix, piece.side, piece.rect) == null) continue;
                 pipeline.encodeShadowDraw(pass, &mover.draw, planned.target.list, &current);

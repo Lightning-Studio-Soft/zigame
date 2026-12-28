@@ -146,6 +146,91 @@ test "height_scatter: what is drawn is the shape that stops a body, corner for c
     }
 }
 
+test "terrain_shader: full-map UV, white colour, normal and bound texture on height tiles and noise" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &root);
+    try tmp.dir.createDirPath(std.testing.io, "assets/shaders");
+    const shader = "assets/shaders/soil.wgsl";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = shader, .data =
+        \\fn surface(s: Surface) -> vec4<f32> {
+        \\    let uv = s.world_position.xz / 256.0 + vec2<f32>(0.5);
+        \\    let correct = all(abs(s.uv - uv) < vec2<f32>(0.003)) && all(s.color > vec4<f32>(0.99))
+        \\        && s.normal.y > 0.99 && s.base_color.g > 0.3 && s.base_color.r < 0.05;
+        \\    return select(vec4<f32>(0.0,0.0,1.0,1.0), vec4<f32>(1.0,0.0,0.0,1.0), correct);
+        \\}
+    });
+    const green = try png.encodeRgba(allocator, 1, 1, &.{ 0, 255, 0, 255 });
+    defer allocator.free(green);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/green.png", .data = green });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/soil.json", .data =
+        \\{"shader":"assets/shaders/soil.wgsl","base_color_texture":"assets/green.png"}
+    });
+    const samples = try allocator.alloc(u16, side * side);
+    @memset(samples, @intFromFloat(ground / 40 * 65535));
+    var map = try HeightMap.init(allocator, side, samples);
+    defer map.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try flatWorld(&world, &map);
+    const land = world.entitiesWith(components.TerrainScatter)[0];
+    world.getComponentMut(land, components.TerrainScatter).?.rule_count = 0;
+    const terrain = world.getComponentMut(land, components.Terrain).?;
+    terrain.setMaterial("assets/soil.json");
+    var rows = components.TerrainMaterials{};
+    _ = rows.add(.{});
+    try world.setComponent(land, components.TerrainMaterials, rows);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(root[0..length]);
+    renderer.setInstance(device.instance);
+    // The view crosses tile boundaries in both directions.
+    for (0..3) |pass| {
+        if (pass == 1) {
+            terrain.setMaterial("white");
+            var material = components.MaterialComponent{};
+            material.setShader(shader);
+            material.setBaseColorTexture("assets/green.png");
+            try world.setComponent(land, components.MaterialComponent, material);
+        } else if (pass == 2) {
+            terrain.setHeightmap("");
+            terrain.height = 0;
+        }
+        const seen = try look(device, &renderer, &world, .{ 0, 110, 0 }, .{ 0, 0, 0 }, "terrain_shader.png");
+        try expect(seen.red > width * height * 9 / 10);
+    }
+}
+
+test "ModelScatter: a TerrainScatter glTF rule draws the model on the height map" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &root);
+    try tmp.dir.createDirPath(std.testing.io, "assets");
+    const model = try @import("../assets/fixtures.zig").boxGlbAt(allocator, .{ 0.5, 0.5, 0.5 }, .{ 0, 0.5, 0 });
+    defer allocator.free(model);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/stone.glb", .data = model });
+    const samples = try allocator.alloc(u16, side * side);
+    @memset(samples, @intFromFloat(ground / 40 * 65535));
+    var map = try HeightMap.init(allocator, side, samples);
+    defer map.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try flatWorld(&world, &map);
+    const land = world.entitiesWith(components.TerrainScatter)[0];
+    world.getComponentMut(land, components.TerrainScatter).?.rules[0].setMesh("assets/stone.glb");
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(root[0..length]);
+    renderer.setInstance(device.instance);
+    const seen = try look(device, &renderer, &world, .{ 0, ground + 5, 12 }, .{ 0, ground, 0 }, "model-rule.png");
+    try expect(seen.red > 100);
+    try expect(renderer.assets.mesh("assets/stone.glb") != null);
+}
+
 test "height_scatter: the growth is drawn near the eye, thinned farther off and gone past its draw distance" {
     const device = try headless.sharedDevice();
     const samples = try allocator.alloc(u16, side * side);

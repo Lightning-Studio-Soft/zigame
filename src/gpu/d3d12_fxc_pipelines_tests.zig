@@ -338,7 +338,7 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         renderer.pipeline.weathered = weathered;
         renderer.pipeline.soft_sun = weathered == .plain;
         checker.open();
-        var build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, gpu.instance);
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, skinned, false, gpu.instance);
         defer build.deinit();
         checker.close("custom material, skinned {}, weather {t}", .{ skinned, weathered });
         if (build.answer.problem()) |text| {
@@ -352,7 +352,7 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         renderer.pipeline.weathered = .none;
         renderer.pipeline.soft_sun = !skinned;
         checker.open();
-        var build = try renderer.pipeline.buildCustomPipelines(allocator, asking_surface, skinned, gpu.instance);
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, asking_surface, skinned, false, gpu.instance);
         defer build.deinit();
         checker.close("custom material that asks for another place, skinned {}", .{skinned});
         if (build.answer.problem()) |text| {

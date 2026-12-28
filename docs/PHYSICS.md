@@ -2059,6 +2059,24 @@ read the map itself.
 Tests: `physics/height_field_tests.zig`, `ops/height_terrain_ops_tests.zig`,
 `ops/terrain_window_ops_tests.zig`.
 
+## Solid copies of a model
+
+Turn on `ModelScatter.solid` or set `solid` to `whole` on a model rule of
+`TerrainScatter`. A load worker reads the model and import transform and joins
+vertices in a 16 × 16 × 16 grid over the model. The remaining triangles make a
+coarse surface a character can stand on. A thin or very small feature may disappear.
+A file of positions is read into cells, independently of the renderer.
+A model rule with `solid` set to `trunk` uses the same post as a primitive
+rule, with its height from the rule's vertical scale.
+
+Before each 3D physics step, only copies overlapping the swept boxes of moving
+bodies and characters plus a 2 m margin have static mesh bodies. They report
+the scatter entity. Rays away from those bodies do not see the other copies.
+The camera, detail levels, draw distance and thinning never affect collision.
+A window keeps drawing while collision loads, holding the simulation clock
+when bodies need ground. An explicit step waits for unfinished data. Up to
+4,096 copies may stand at once across all model sets.
+
 ## What grows, solid
 
 A `TerrainScatter` rule (docs/RENDERING.md → "What grows on the ground") stops bodies when it says

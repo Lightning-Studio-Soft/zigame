@@ -1453,6 +1453,11 @@ well. The last column is the same with `keep_draws` off and `hiding.mode` at `ne
 
 ### A timeline: the Chrome trace
 
+For a rendered bench, each frame event also carries `tick_ns` and `encode_ns`
+(CPU work), `render_ns` (wall time including the device wait), and `gpu_ns`
+when device timestamps are available. `triangles`, `mesh_bytes` and `texture_bytes`
+are the renderer's counts for that frame. The trace records the first run.
+
 ```bash
 zigame bench <dir> --frames 600 --chrome-trace perf/bench.json                # every measured frame
 zigame run <dir> --headless --seconds 10 --chrome-trace perf/run.json          # a real run, in real time
@@ -3091,6 +3096,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `scene` | `scene/serialization.zig` — scenes, screens, snapshots | saved, loaded, saved again: the same bytes **and** the same state digest |
 | `prefab_scene` | `scene/prefab.zig` — a scene holding instances (plain, overridden, nested, a cycle, a missing file) | collapsed, expanded, collapsed again: the same bytes and digest |
 | `prefab_file` | the same passes over a prefab FILE, instanced twice by a fixed scene | as above |
+| `places` | `assets/places.zig` | every transform indexed by cell |
 | `tilemap` | `assets/tilemap.zig` | auto-tiled |
 | `update_manifest` | `package/update.zig` — `latest.json`, parsed before its signature is checked | the signature check, the targets table, the version compare |
 | `replay` | `harness/replay.zig` | written back and read again: the same bytes; the zigame it was made on, read alone, is the same one |

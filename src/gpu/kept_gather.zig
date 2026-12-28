@@ -103,6 +103,10 @@ pub const Gather = struct {
     changed: Growing = .{},
     places: Growing = .{},
     picks: Growing = .{},
+    /// File placements often choose exactly the same rows for many frames.
+    /// This buffer receives only queue writes, including the optional run tail.
+    last_picks: ?u64 = null,
+    pick_uploads: u64 = 0,
     /// What the passes draw from.
     gathered: Growing = .{},
     gathered_before: Growing = .{},
@@ -267,9 +271,17 @@ pub const Gather = struct {
         const held = if (input.rows) |rows| @max(rows.len, 1) else self.rows.capacity;
         // Behind the picks: where each block of them is among the runs.
         const first_runs = try self.firstRuns(allocator, input);
-        _ = self.picks.ensure(self.device, "kept_picks", wgpu.WGPUBufferUsage_Storage, @sizeOf(u32), count + first_runs.len);
-        self.picks.write(self.queue, std.mem.sliceAsBytes(input.picks));
-        if (first_runs.len > 0) wgpu.wgpuQueueWriteBuffer(self.queue, self.picks.handle, count * @sizeOf(u32), first_runs.ptr, first_runs.len * @sizeOf(u32));
+        const replaced = self.picks.ensure(self.device, "kept_picks", wgpu.WGPUBufferUsage_Storage, @sizeOf(u32), count + first_runs.len);
+        const stamp = if (input.rows == null) std.hash.Wyhash.hash(
+            std.hash.Wyhash.hash(0x5343, std.mem.sliceAsBytes(input.picks)),
+            std.mem.sliceAsBytes(first_runs),
+        ) else null;
+        if (replaced or stamp == null or self.last_picks != stamp) {
+            self.picks.write(self.queue, std.mem.sliceAsBytes(input.picks));
+            if (first_runs.len > 0) wgpu.wgpuQueueWriteBuffer(self.queue, self.picks.handle, count * @sizeOf(u32), first_runs.ptr, first_runs.len * @sizeOf(u32));
+            self.pick_uploads += 1;
+            self.last_picks = stamp;
+        }
         writeSizes(self.queue, self.gather_sizes, .{
             .count = @intCast(count),
             .runs = if (input.hide) |hide| @intCast(hide.runs.len) else 0,

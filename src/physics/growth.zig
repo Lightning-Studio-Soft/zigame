@@ -100,7 +100,13 @@ pub const Kind = struct {
     pub fn of(rule: *const ScatterRule) ?Kind {
         if (rule.solid == .none or scatter.pitchOf(rule) == null) return null;
         if (!(rule.draw_distance > 0) or !std.math.isFinite(rule.draw_distance)) return null;
-        const mesh = std.meta.stringToEnum(Mesh, rule.getMesh()) orelse return null;
+        // A trunk is the rule's post, independent of the crown's geometry.
+        // A whole model gets its own coarse triangles in model_solid_ops.
+        const mesh = std.meta.stringToEnum(Mesh, rule.getMesh()) orelse blk: {
+            const path = @import("../assets/asset_path.zig");
+            if (rule.solid != .trunk or path.kindOf(path.parseRef(rule.getMesh()).path) != .gltf) return null;
+            break :blk Mesh.cylinder;
+        };
         const height = @abs(rule.scale[1]);
         const trunk = rule.solid == .trunk;
         if (trunk and !(height > thinnest and rule.trunk_width > thinnest and std.math.isFinite(rule.trunk_width))) return null;

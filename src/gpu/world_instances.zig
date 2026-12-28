@@ -237,6 +237,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     // Ground from noise and moving water (docs/RENDERING.md → "Terrain
     // and water"): meshes the renderer builds itself, drawn like any other.
     try self.collectTerrains(world, camera_pos);
+    try @import("model_scatter.zig").collect(self, world, camera_pos);
     try self.collectWaters(world, camera_pos);
     // Live XPBD cloth meshes (`cloth.Handle`).
     try self.collectCloths(world, camera_pos);
@@ -656,7 +657,7 @@ pub fn depthStep(depth: f32) u8 {
 /// How far along the view the far side of a mesh is. The far side and not the
 /// middle: a floor reaches past all that stands on it, so it is drawn after
 /// it, and whatever is wholly in front of another is drawn before it.
-fn farDepth(self: *const WorldRenderer, local_bounds: ?culling.Box, model: Mat) f32 {
+pub fn farDepth(self: *const WorldRenderer, local_bounds: ?culling.Box, model: Mat) f32 {
     const row = self.view_depth;
     var along: [3]f32 = undefined;
     for (&along, 0..) |*value, axis| value.* = model[axis][0] * row[0] + model[axis][1] * row[1] + model[axis][2] * row[2];
@@ -1068,6 +1069,26 @@ pub fn pushDrawWithin(
     mesh_bounds: ?culling.Box,
     within: ?culling.Box,
 ) !culling.Visibility {
+    return pushWithVisibility(self, mesh, model, previous_model, material, flags, cast_shadows, camera_pos, skin_vertex_buffer, joint_offset, mesh_bounds, within, null);
+}
+
+/// A model scatter has already tested the box once for the whole copy,
+/// including both meshes of a fade. Reuse that result for each draw.
+pub fn pushWithVisibility(
+    self: *WorldRenderer,
+    mesh: *const forward.MeshBuffer,
+    model: Mat,
+    previous_model: Mat,
+    material: ResolvedMaterial,
+    flags: InstanceData.Flags,
+    cast_shadows: bool,
+    camera_pos: Vec,
+    skin_vertex_buffer: ?wgpu.WGPUBuffer,
+    joint_offset: u32,
+    mesh_bounds: ?culling.Box,
+    within: ?culling.Box,
+    known: ?culling.Visibility,
+) !culling.Visibility {
     if (self.kept.recorder) |into| {
         try into.note(self, mesh, model, material, flags, cast_shadows, mesh_bounds);
         // Not in this picture: nothing else is to be drawn over it.
@@ -1076,7 +1097,7 @@ pub fn pushDrawWithin(
     const translucent = material.isTranslucent();
     // The same rule `DrawCommand.cast_shadows` is built from.
     const casts = cast_shadows and !translucent and !material.params.unlit;
-    const visibility = self.visibilityOf(within, model, casts);
+    const visibility = known orelse self.visibilityOf(within, model, casts);
     self.askTextures(mesh, &material, model, within, visibility == .drawn);
     switch (visibility) {
         .drawn => self.noteReceiver(within, model),

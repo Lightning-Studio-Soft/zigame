@@ -182,7 +182,7 @@ export fn render_check_shader(address: usize, len: usize) u32 {
     const source: [*]const u8 = @ptrFromInt(address);
     if (shader) |*old| old.deinit();
     shader = null;
-    shader = renderer.?.pipeline.buildCustomPipelines(allocator, source[0..len], false, null) catch return 0;
+    shader = renderer.?.pipeline.buildCustomPipelines(allocator, source[0..len], false, false, null) catch return 0;
     return 1;
 }
 

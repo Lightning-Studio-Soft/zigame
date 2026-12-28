@@ -303,6 +303,7 @@ pub const CustomPipelines = struct {
     /// (`ForwardPipeline.sparing`) while no picture of that kind was drawn.
     kinds: [2]wgpu.WGPURenderPipeline,
     skinned: bool,
+    double_sided: bool,
     /// What the kind that is not there is made from.
     rest: ?Rest = null,
 
@@ -336,6 +337,7 @@ pub const CustomBuild = struct {
 /// The most detail levels a mesh keeps beside the full one (docs/ASSETS.md →
 /// "Detail levels").
 pub const most_levels = 6;
+pub const most_scatter_levels = most_levels + @import("../assets/scatter_levels.zig").most;
 
 /// A detail level on the GPU: fewer triangles over the mesh's own vertices.
 pub const MeshLevel = struct {
@@ -370,8 +372,10 @@ pub const MeshBuffer = struct {
     /// morph, water, cloth); not owned (`gpu/world_motion.zig`).
     previous_vertex_buffer: ?wgpu.WGPUBuffer = null,
     /// Its detail levels, finest first: `levels[0..level_count]`.
-    levels: [most_levels]MeshLevel = undefined,
+    levels: [most_scatter_levels]MeshLevel = undefined,
     level_count: u8 = 0,
+    /// Ordinary draws stop at level_count. Scattered copies can go further.
+    extra_count: u8 = 0,
     /// Pictures a unit of each UV layout (`assets/uv_density.zig`): what says
     /// which levels of its textures it needs. 0: all of them.
     uv_density: [2]f32 = .{ 0, 0 },
@@ -387,8 +391,12 @@ pub const MeshBuffer = struct {
     /// is much to move (`gpu/morph_pass.zig`).
     shapes: ?morph_pass.Moves = null,
 
+    pub fn allLevels(self: *const MeshBuffer) []const MeshLevel {
+        return self.levels[0 .. self.level_count + self.extra_count];
+    }
+
     pub fn deinit(self: *MeshBuffer) void {
-        for (self.levels[0..self.level_count]) |level| wgpu.wgpuBufferRelease(level.index_buffer);
+        for (self.allLevels()) |level| wgpu.wgpuBufferRelease(level.index_buffer);
         wgpu.wgpuBufferRelease(self.vertex_buffer);
         if (self.index_buffer) |ib| {
             wgpu.wgpuBufferRelease(ib);
@@ -2157,6 +2165,7 @@ pub const ForwardPipeline = struct {
         allocator: std.mem.Allocator,
         source: []const u8,
         skinned: bool,
+        double_sided: bool,
         instance: ?wgpu.WGPUInstance,
     ) error{OutOfMemory}!CustomBuild {
         const answer = try ShaderAnswer.create(allocator);
@@ -2166,11 +2175,11 @@ pub const ForwardPipeline = struct {
             answer.release();
             return err;
         };
-        var pipelines = CustomPipelines{ .kinds = @splat(null), .skinned = skinned };
+        var pipelines = CustomPipelines{ .kinds = @splat(null), .skinned = skinned, .double_sided = double_sided };
         for (&pipelines.kinds, [_]bool{ false, true }) |*kind, hdr| {
             // What takes seconds is made for the picture that is drawn now.
             if (self.sparing and hdr != self.picture_hdr) continue;
-            kind.* = self.createCustomKind(shader, skinned, hdr);
+            kind.* = self.createCustomKind(shader, skinned, double_sided, hdr);
         }
         answer.pop(self.device, instance);
         if (self.sparing) {
@@ -2189,9 +2198,9 @@ pub const ForwardPipeline = struct {
     }
 
     /// The pipeline of such a module for one kind of picture, on whatever thread.
-    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, skinned: bool, hdr: bool) wgpu.WGPURenderPipeline {
+    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, skinned: bool, double_sided: bool, hdr: bool) wgpu.WGPURenderPipeline {
         const format = if (hdr) self.hdr_format else self.surface_format;
-        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, self.weathered, self.soft_sun, if (hdr) "fs_custom_hdr" else "fs_custom");
+        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, double_sided, self.weathered, self.soft_sun, if (hdr) "fs_custom_hdr" else "fs_custom");
     }
 
     /// Have the kind of a custom material there that this picture asks for. The
@@ -2209,7 +2218,7 @@ pub const ForwardPipeline = struct {
         const answer = ShaderAnswer.create(rest.allocator) catch return;
         defer answer.release();
         ShaderAnswer.push(self.device);
-        const made = self.createCustomKind(rest.module, custom.skinned, hdr);
+        const made = self.createCustomKind(rest.module, custom.skinned, custom.double_sided, hdr);
         answer.pop(self.device, rest.instance);
         if (answer.isIn() and answer.problem() == null) {
             kind.* = made;
@@ -2713,6 +2722,7 @@ fn createCustomPipeline(
     joint_bgl: wgpu.WGPUBindGroupLayout,
     color_format: wgpu.WGPUTextureFormat,
     skinned: bool,
+    double_sided: bool,
     weather: Weathering,
     soft_sun: bool,
     fragment_entry: []const u8,
@@ -2802,7 +2812,7 @@ fn createCustomPipeline(
             .topology = wgpu.WGPUPrimitiveTopology_TriangleList,
             .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined,
             .frontFace = wgpu.WGPUFrontFace_CCW,
-            .cullMode = wgpu.WGPUCullMode_Back,
+            .cullMode = if (double_sided) wgpu.WGPUCullMode_None else wgpu.WGPUCullMode_Back,
             .unclippedDepth = @intFromBool(false),
         },
         .depthStencil = &depth_stencil,

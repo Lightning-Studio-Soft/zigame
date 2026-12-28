@@ -361,7 +361,7 @@ pub const FrameStats = struct {
 /// Bytes a mesh's vertex and index buffers hold on the GPU.
 fn meshBytes(mesh: *const forward.MeshBuffer) u64 {
     var indices: u64 = if (mesh.index_buffer != null) @as(u64, mesh.index_count) * @sizeOf(u32) else 0;
-    for (mesh.levels[0..mesh.level_count]) |level| indices += @as(u64, level.index_count) * @sizeOf(u32);
+    for (mesh.allLevels()) |level| indices += @as(u64, level.index_count) * @sizeOf(u32);
     const uv_pairs: u64 = if (mesh.uv_pair_buffer != null) @as(u64, mesh.vertex_count) * forward.uv_pair_stride else 0;
     return @as(u64, mesh.vertex_count) * @sizeOf(mesh_mod.Vertex) + uv_pairs + indices;
 }
@@ -624,7 +624,7 @@ pub const WorldRenderer = struct {
     /// draws motion vectors (`PostParams.wantsVelocity`).
     velocity_frame: bool = false,
     /// Whether they follow everything that moves (`velocity_pass.zig`), as in a
-    /// project with a `rendering.resolution` block, or are 1.0's (`mesh_velocity.zig`).
+    /// project with render scale or scattered models, or use 1.0 motion vectors.
     follows_all: bool = false,
     /// One previous model matrix per entry of `instances`, in step with it,
     /// on velocity frames only.
@@ -1272,7 +1272,8 @@ pub const WorldRenderer = struct {
     /// `warmUp` for a host that has its first scene: one with a `Weather`, or a
     /// sun that has a size, is drawn by other pipelines, built in the place of those it never asks for.
     pub fn warmUpFor(self: *WorldRenderer, world: *const World, settings: rendering_settings.Settings) void {
-        self.follows_all = settings.resolution != null;
+        self.assets.prepare.scatter = @import("model_scatter.zig").inScene(world);
+        self.follows_all = settings.resolution != null or self.assets.prepare.scatter;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
         const sun = world_lighting.castingSun(world);
         self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
@@ -1296,15 +1297,16 @@ pub const WorldRenderer = struct {
         // A window that holds a frame rate chooses this frame's scale itself.
         const settings = self.frame_rate.begin(self, asked);
         defer self.frame_rate.end(self);
-        // **A project without a `rendering.resolution` block is drawn as 1.0
-        // drew it, to the byte**: one line of frames for the window and the
-        // pictures asked for, and motion vectors for whole meshes alone
-        // (docs/RENDERING.md → "Motion vectors").
-        const follows_all = settings.resolution != null;
+        // 1.0 games keep their motion and TAA. A scene with scattered models
+        // already needs the newer renderer. Let it reuse main depth and draw
+        // only what moved, even when the project requests no render scale.
+        self.assets.prepare.scatter = @import("model_scatter.zig").inScene(world);
+        const follows_all = settings.resolution != null or self.assets.prepare.scatter;
         self.follows_all = follows_all;
-        // With one, a picture somebody asks for is of its moment alone, unless
-        // it is the next of a film.
-        const alone = follows_all and self.readback and !self.film;
+        // Only the resolution setting asks for independent stills. Taking
+        // camera motion from depth for scatter must not turn off TAA between
+        // successive screenshots in a project without that setting.
+        const alone = settings.resolution != null and self.readback and !self.film;
         const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
         if (alone and !self.capturing) frame_past.startAfresh(self);
         // Before anything is drawn, the probes' pictures too.

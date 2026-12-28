@@ -363,7 +363,7 @@ test "a shader that the browser refuses is magenta once it has said so, and is t
     defer allocator.free(before);
     try std.testing.expect(!isMagenta(pixelAt(&camera, before, point)));
     // For a skinned mesh too: one file, whoever says it first.
-    try std.testing.expect(renderer.customFor(path, true) == .waiting);
+    try std.testing.expect(renderer.customFor(path, true, false) == .waiting);
     try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
 
     _ = log.last.take(&line_buffer);
@@ -375,7 +375,7 @@ test "a shader that the browser refuses is magenta once it has said so, and is t
     errdefer std.debug.print("\n[custom] logged: {s}\n", .{line});
     try std.testing.expect(std.mem.startsWith(u8, line, path ++ ":2: "));
     try std.testing.expect(std.mem.endsWith(u8, line, "; drawing magenta"));
-    try std.testing.expect(renderer.customFor(path, true) == .failed);
+    try std.testing.expect(renderer.customFor(path, true, false) == .failed);
     try std.testing.expectEqual(@as(u32, 1), renderer.custom_failures);
     try std.testing.expect(!renderer.shaders_waiting);
 
@@ -429,6 +429,247 @@ fn renderBody(renderer: *world_renderer.WorldRenderer, device: *headless.Headles
     try world.setComponent(body, components.Animator, animator);
     const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1.2, 3), math.vec3(0, 1.0, 0));
     return headless.renderToPixels(allocator, renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+}
+
+test "double_sided: a custom shader draws the inside of a sphere only when requested" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    const file = "assets/shaders/inside.wgsl";
+    try shaders.write(file, "fn surface(s: Surface) -> vec4<f32> { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }\n");
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const globe = try world.createEntity();
+    try world.setComponent(globe, Transform, .{ .position = floorCamera().pos, .scale = math.vec3(8, 8, 8) });
+    var mesh = components.MeshRenderer{ .cast_shadows = false };
+    mesh.setMesh("sphere");
+    try world.setComponent(globe, components.MeshRenderer, mesh);
+    var material = components.MaterialComponent{};
+    material.setShader(file);
+    for ([_]bool{ false, true, false }) |both| {
+        material.double_sided = both;
+        try world.setComponent(globe, components.MaterialComponent, material);
+        const pixels = try render(&renderer, device, &world);
+        defer allocator.free(pixels);
+        const pixel = render_test_support.pixelAt(pixels, width, width / 2, height / 2);
+        try std.testing.expectEqual(both, pixel[1] > 170 and pixel[0] < 40 and pixel[2] < 40);
+    }
+}
+
+test "ModelScatter: a custom shader sees COLOR_0 on both copies of a model" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    try shaders.write("assets/shaders/paint.wgsl",
+        \\fn surface(s: Surface) -> vec4<f32> {
+        \\    return vec4<f32>(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), s.color.b > s.color.r + 0.4), 1.0);
+        \\}
+    );
+    var records: [92]u8 = @splat(0);
+    @memcpy(records[0..12], "ZPLC\x01\x00\x00\x00\x02\x00\x00\x00");
+    for ([_]f32{ -0.65, 0.65 }, 0..) |x, index| {
+        for ([_]f32{ x, 0, 0, 0, 0, 0, 1, 1, 1, 1 }, 0..) |number, field| {
+            std.mem.writeInt(u32, records[12 + index * 40 + field * 4 ..][0..4], @bitCast(number), .little);
+        }
+    }
+    try shaders.write("assets/two.places", &records);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const body = try world.createEntity();
+    try world.setComponent(body, Transform, Transform.ident);
+    const name = "assets/humanoid.glb#" ++ toon_fixtures.body_node;
+    const path = "assets/two.places";
+    const fixed = @import("../ecs/component_meta.zig").fixedString;
+    try world.setComponent(body, components.ModelScatter, .{
+        .mesh = comptime fixed(256, name),
+        .mesh_len = name.len,
+        .places = comptime fixed(256, path),
+        .places_len = path.len,
+    });
+    var material = components.MaterialComponent{};
+    material.setShader("assets/shaders/paint.wgsl");
+    try world.setComponent(body, components.MaterialComponent, material);
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1.2, 3), math.vec3(0, 1.0, 0));
+    const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+    defer allocator.free(pixels);
+    var green = [2]usize{ 0, 0 };
+    var red: usize = 0;
+    for (std.mem.bytesAsSlice([4]u8, pixels), 0..) |pixel, index| {
+        if (pixel[1] > 200 and pixel[0] < 30) green[(index % width) / (width / 2)] += 1;
+        if (pixel[0] > 200 and pixel[1] < 30) red += 1;
+    }
+    try std.testing.expect(green[0] > 50 and green[1] > 50 and red > 100);
+    try std.testing.expectEqual(0, renderer.custom_failures);
+
+    // Camera motion comes from main depth. Moving the scatter owner still
+    // draws vectors for both copies, even in a project with no render scale.
+    const eye = try world.createEntity();
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .taa = true });
+    var target = try world_renderer.ColorTarget.create(device.device, width, height);
+    defer target.deinit();
+    try renderer.render(&world, camera.camera(), &target, 0);
+    const aside = world_renderer.EntityCamera.lookingAt(math.vec3(0.1, 1.2, 3), math.vec3(0.1, 1.0, 0));
+    try renderer.render(&world, aside.camera(), &target, 0.1);
+    try std.testing.expect(renderer.mesh_velocity == null);
+    try std.testing.expect(renderer.velocity != null and !renderer.velocity.?.drew);
+    world.getComponentMut(body, Transform).?.position = math.vec3(0.25, 0, 0);
+    try renderer.render(&world, aside.camera(), &target, 0.2);
+    try std.testing.expect(renderer.velocity.?.drew);
+    try std.testing.expectEqual(2, renderer.velocity.?.moved.items.len);
+}
+
+test "ModelScatter: an unchanged view keeps the instances and selection across a cell sweep" {
+    try checkKeptModels(.still);
+}
+
+test "ModelScatter: replacing a places file or a model rewrites its rows" {
+    try checkKeptModels(.reload);
+}
+
+test "ModelScatter: a moving owner uses ordinary draw submission with previous matrices" {
+    try checkKeptModels(.moving);
+}
+
+test "ModelScatter: a full gather falls back and draws the same mirrored copy" {
+    try checkKeptModels(.full);
+}
+
+test "ModelScatter: repeated screenshots keep temporal anti-aliasing without a resolution override" {
+    try checkKeptModels(.shots);
+}
+
+test "ModelScatter: an animated material returns to kept rows once it settles" {
+    try checkKeptModels(.animated);
+}
+
+fn checkKeptModels(which: enum { still, reload, moving, full, shots, animated }) !void {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    const path = "assets/two.places";
+    const name = "assets/humanoid.glb#" ++ toon_fixtures.body_node;
+    var records: [92]u8 = @splat(0);
+    @memcpy(records[0..12], "ZPLC\x01\x00\x00\x00\x02\x00\x00\x00");
+    for ([_]f32{ -0.65, 0.65 }, 0..) |x, index| {
+        for ([_]f32{ x, 0, 0, 0, 0, 0, 1, if (index == 0) -1 else 1, 1, 1 }, 0..) |number, field| {
+            std.mem.writeInt(u32, records[12 + index * 40 + field * 4 ..][0..4], @bitCast(number), .little);
+        }
+    }
+    try shaders.write(path, &records);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    renderer.setAssetUse(.measured);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const body = try world.createEntity();
+    try world.setComponent(body, Transform, Transform.ident);
+    const fixed = @import("../ecs/component_meta.zig").fixedString;
+    try world.setComponent(body, components.ModelScatter, .{
+        .mesh = comptime fixed(256, name),
+        .mesh_len = name.len,
+        .places = comptime fixed(256, path),
+        .places_len = path.len,
+    });
+    var material = components.MaterialComponent{ .double_sided = true };
+    material.setShader("assets/shaders/stripes.wgsl");
+    try world.setComponent(body, components.MaterialComponent, material);
+    if (which == .moving or which == .shots) {
+        const eye = try world.createEntity();
+        try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try world.setComponent(eye, components.PostProcess, .{ .taa = true });
+    }
+    var target = try world_renderer.ColorTarget.create(device.device, width, height);
+    defer target.deinit();
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1.2, 3), math.vec3(0, 1, 0));
+    if (which == .shots) {
+        const first = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+        defer allocator.free(first);
+        const next = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+        defer allocator.free(next);
+        try std.testing.expect(renderer.velocity != null);
+        try std.testing.expect(!std.mem.eql(u8, first, next));
+        return;
+    }
+    const cache = &renderer.height_scatter.models;
+    const pool = &renderer.height_scatter.growth;
+    // Sweep on the third frame. The model rows survive without any terrain.
+    if (which == .still) renderer.height_scatter.frame = 61;
+    try renderer.render(&world, camera.camera(), &target, 0);
+    try renderer.render(&world, camera.camera(), &target, 0);
+    try std.testing.expectEqual(2, cache.written);
+    try std.testing.expect(pool.picks.items.len >= 2);
+    switch (which) {
+        .shots => unreachable,
+        .still => {
+            try renderer.render(&world, camera.camera(), &target, 0);
+            const selected = cache.selected;
+            const uploads = pool.gather.?.pick_uploads;
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try std.testing.expectEqual(uploads, pool.gather.?.pick_uploads);
+            try std.testing.expectEqual(2, cache.written);
+            try std.testing.expectEqual(selected, cache.selected);
+            try std.testing.expect(cache.reused > 0);
+        },
+        .reload => {
+            std.mem.writeInt(u32, records[12..16], @bitCast(@as(f32, -60)), .little);
+            try shaders.write(path, &records);
+            renderer.invalidateAsset(path);
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try std.testing.expectEqual(4, cache.written);
+            renderer.invalidateAsset("assets/humanoid.glb");
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try std.testing.expectEqual(6, cache.written);
+        },
+        .moving => {
+            const selected = cache.selected;
+            const aside = world_renderer.EntityCamera.lookingAt(math.vec3(0.1, 1.2, 3), math.vec3(0.1, 1, 0));
+            try renderer.render(&world, aside.camera(), &target, 0.1);
+            try std.testing.expect(cache.selected > selected);
+            try std.testing.expectEqual(2, cache.written);
+            try std.testing.expect(renderer.velocity != null and !renderer.velocity.?.drew);
+            world.getComponentMut(body, Transform).?.position = math.vec3(0.25, 0, 0);
+            try renderer.render(&world, aside.camera(), &target, 0.2);
+            try std.testing.expectEqual(0, pool.picks.items.len);
+            try std.testing.expect(renderer.velocity.?.drew);
+            try std.testing.expectEqual(2, renderer.velocity.?.moved.items.len);
+            try renderer.render(&world, aside.camera(), &target, 0.3);
+            try std.testing.expectEqual(4, cache.written);
+        },
+        .animated => {
+            for ([_]f32{ 0.25, 0.75, 0.125 }) |red| {
+                world.getComponentMut(body, components.MaterialComponent).?.base_color = .{ red, 1, 1, 1 };
+                try renderer.render(&world, camera.camera(), &target, 0);
+            }
+            try std.testing.expectEqual(0, pool.picks.items.len);
+            try std.testing.expectEqual(4, cache.written);
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try std.testing.expect(pool.picks.items.len >= 2);
+            try std.testing.expectEqual(6, cache.written);
+        },
+        .full => {
+            const before = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+            defer allocator.free(before);
+            pool.most_picks = 1;
+            try renderer.render(&world, camera.camera(), &target, 0);
+            try std.testing.expectEqual(0, pool.picks.items.len);
+            const after = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+            defer allocator.free(after);
+            try std.testing.expectEqualSlices(u8, before, after);
+        },
+    }
 }
 
 test "a skinned mesh wears a custom material" {
@@ -554,7 +795,7 @@ fn expectCompiles(renderer: *world_renderer.WorldRenderer, device: *headless.Hea
     renderer.pipeline.sparing = false;
     defer renderer.pipeline.sparing = sparing;
     for ([_]bool{ false, true }) |skinned| {
-        var build = try renderer.pipeline.buildCustomPipelines(allocator, source, skinned, device.instance);
+        var build = try renderer.pipeline.buildCustomPipelines(allocator, source, skinned, false, device.instance);
         defer build.deinit();
         try std.testing.expect(build.answer.isIn());
         const text = build.answer.problem() orelse continue;

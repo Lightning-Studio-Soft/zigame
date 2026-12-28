@@ -49,13 +49,7 @@ pub const Making = struct {
     share: f32 = 0,
 
     pub fn matrixOf(self: *const Making, place: *const scatter.Placed) Mat {
-        const local = Mat{
-            math.vec4(place.axis_x[0], place.axis_x[1], place.axis_x[2], 0),
-            math.vec4(place.axis_y[0], place.axis_y[1], place.axis_y[2], 0),
-            math.vec4(place.axis_z[0], place.axis_z[1], place.axis_z[2], 0),
-            math.vec4(place.position[0] + place.axis_y[0] * self.lift, place.position[1] + place.axis_y[1] * self.lift, place.position[2] + place.axis_y[2] * self.lift, 1),
-        };
-        return math.mul(local, self.model);
+        return math.mul(scatter.matrixOf(place, self.lift), self.model);
     }
 
     /// `matrix` leant by `air` about its foot, half its height under its middle.
@@ -259,7 +253,7 @@ pub const Growth = struct {
         return first;
     }
 
-    fn room(self: *Growth, renderer: *WorldRenderer, count: u32) !?u32 {
+    pub fn room(self: *Growth, renderer: *WorldRenderer, count: u32) !?u32 {
         const allocator = renderer.allocator;
         if (try self.ranges.take(allocator, count)) |first| return first;
         const wanted = @max(std.math.ceilPowerOfTwoAssert(usize, @as(usize, self.ranges.size) + count), least_rows);

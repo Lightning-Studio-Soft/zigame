@@ -207,7 +207,7 @@ test "a convex or mesh Collider with no file and no model its entity draws is na
     try std.testing.expect(!mentions(diagnostics, .warn, "\"Island\" (id 3): Collider"));
 }
 
-test "a ground mask that is missing, growth on a material slot the terrain has not and a scatter mesh that is no primitive are named; good ones are not" {
+test "a ground mask that is missing, growth on a material slot the terrain has not and a missing scatter model are named; good ones are not" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
@@ -232,12 +232,60 @@ test "a ground mask that is missing, growth on a material slot the terrain has n
     defer validate.freeDiagnostics(allocator, diagnostics);
     try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainMaterials row 0's mask \"assets/gone.png\" does not exist"));
     try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainScatter rule 0 grows on material 3, but the terrain has only its own (0) and 2 TerrainMaterials row(s)"));
-    try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainScatter rule 1 grows \"tree.glb\", which is no primitive"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainScatter rule 1: mesh \"tree.glb\""));
     try std.testing.expect(mentions(diagnostics, .warn, "\"Alone\" (id 2): TerrainScatter without a Terrain grows nothing"));
     for (diagnostics) |diagnostic| {
         try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "row 1's mask") == null);
         try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "rule 2") == null);
     }
+}
+
+test "terrain_shader: check names TerrainMaterials overridden by a file or an adjacent Material" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    try project.writeFile("assets/land.r16", &@as([3 * 3 * 2]u8, @splat(0)));
+    try project.writeFile("assets/shaders/soil.wgsl", "fn surface(s: Surface) -> vec4<f32> { return vec4<f32>(s.base_color,1.0); }\n");
+    try project.writeFile("assets/soil.json",
+        \\{"shader":"assets/shaders/soil.wgsl"}
+    );
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene":1,"entities":[
+        \\{"id":0,"components":{"Camera":{},"Transform":{}}},
+        \\{"id":1,"name":"File","components":{"Terrain":{"heightmap":"land.r16","material":"assets/soil.json"},"TerrainMaterials":{"materials":[{}]}}},
+        \\{"id":2,"name":"Beside","components":{"Terrain":{"heightmap":"land.r16"},"Material":{"shader":"assets/shaders/soil.wgsl"},"TerrainMaterials":{"materials":[{}]}}}]}
+    );
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"File\" (id 1): the terrain shader overrides TerrainMaterials"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Beside\" (id 2): the terrain shader overrides TerrainMaterials"));
+}
+
+test "ModelScatter check identifies a missing file and a truncated file without refusing the scene" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    try project.writeFile("assets/cut.places", "ZPLC");
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene":1,"entities":[
+        \\{"id":0,"components":{"Camera":{},"Transform":{}}},
+        \\{"id":1,"components":{"ModelScatter":{"mesh":"assets/tree.glb","places":"assets/cut.places"}}},
+        \\{"id":2,"components":{"ModelScatter":{"mesh":"assets/tree.glb","places":"assets/missing.places"}}}]}
+    );
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "cannot read ModelScatter.places \"assets/missing.places\""));
+    try std.testing.expect(mentions(diagnostics, .err, "invalid ModelScatter.places \"assets/cut.places\" (ShortHeader)"));
 }
 
 test "Fur reports missing, unsafe and differently sized maps by field" {
