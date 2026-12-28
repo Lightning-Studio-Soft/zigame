@@ -46,3 +46,19 @@ pub fn waitFor(done: *std.Io.Event) void {
         return;
     }
 }
+
+/// `waitFor`, but no longer than `most_ms`: whether `done` is set.
+pub fn waitAtMost(done: *std.Io.Event, most_ms: u32) bool {
+    if (done.isSet()) return true;
+    if (most_ms == 0) return false;
+    const io = blocking_io.io();
+    const ends = std.Io.Timestamp.now(io, .awake).toMilliseconds() + most_ms;
+    while (true) {
+        done.waitTimeout(io, pace) catch {
+            if (hook) |answer| answer();
+            if (std.Io.Timestamp.now(io, .awake).toMilliseconds() < ends) continue;
+            return done.isSet();
+        };
+        return true;
+    }
+}

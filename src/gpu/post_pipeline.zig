@@ -3,10 +3,9 @@
 //! full-screen composite pass that turns the world's linear HDR intermediate
 //! into the final display-referred image `WorldRenderer` hands the caller.
 //!
-//! Fully self-contained: no shared bind groups with `ForwardPipeline` (the
-//! shaders never read `scene_uniforms.wgsl` — a full-screen pass has no
-//! per-instance geometry, camera or lights to look up), so this file only
-//! needs a device, a queue and the two colour formats involved.
+//! The built-in passes only need a device, a queue and the two colour formats.
+//! A project's optional display pass brings its own scene bindings and scratch
+//! picture. It sits between the composite and FXAA.
 //!
 //! **The dynamic-offset uniform scheme.** The bloom chain is up to 7 draws
 //! (threshold, 3 downsamples, 3 upsamples) recorded into ONE encoder and
@@ -247,13 +246,14 @@ pub const LutTexture = struct {
 /// A single-format, single-mip 2D texture + view: the HDR intermediate and
 /// each bloom mip. Sampled (`TextureBinding`) and rendered into
 /// (`RenderAttachment`); never copied to a CPU buffer.
-const Surface = struct {
+pub const Surface = struct {
     texture: wgpu.WGPUTexture,
     view: wgpu.WGPUTextureView,
     width: u32,
     height: u32,
 
-    fn create(device: wgpu.WGPUDevice, width: u32, height: u32, format: wgpu.WGPUTextureFormat, label: []const u8) Surface {
+    /// A sampleable intermediate for a full-screen pass.
+    pub fn create(device: wgpu.WGPUDevice, width: u32, height: u32, format: wgpu.WGPUTextureFormat, label: []const u8) Surface {
         const desc = wgpu.WGPUTextureDescriptor{
             .nextInChain = null,
             .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
@@ -278,7 +278,7 @@ const Surface = struct {
     /// window drag resizes the HDR intermediate and four bloom mips per size
     /// step, so the missing release leaked five texture objects per pixel of
     /// drag; `post_pipeline_tests.zig` watches `wgpuGenerateReport`.
-    fn deinit(self: *Surface) void {
+    pub fn deinit(self: *Surface) void {
         wgpu.wgpuTextureViewRelease(self.view);
         wgpu.wgpuTextureDestroy(self.texture);
         wgpu.wgpuTextureRelease(self.texture);
@@ -548,7 +548,7 @@ pub const PostPipeline = struct {
     /// intermediate and to fill `PostUniforms.texel_size`).
     pub fn render(self: *PostPipeline, target_view: wgpu.WGPUTextureView, params: Params, width: u32, height: u32) void {
         self.ensureSize(width, height);
-        self.renderFrom(target_view, params, width, height, self.hdr.?.view, null);
+        self.renderFrom(target_view, params, width, height, self.hdr.?.view, null, null);
     }
 
     /// `render`, with bloom and the composite reading `source` instead of the
@@ -559,7 +559,7 @@ pub const PostPipeline = struct {
     /// `lut` when the frame has one (docs/RENDERING.md → "Stylized post"). For
     /// any other view than `hdrView()`, or with a LUT, the bind groups that
     /// read them are made for this frame and released after the submit.
-    pub fn renderFrom(self: *PostPipeline, target_view: wgpu.WGPUTextureView, params: Params, width: u32, height: u32, source: wgpu.WGPUTextureView, lut: ?*const LutTexture) void {
+    pub fn renderFrom(self: *PostPipeline, target_view: wgpu.WGPUTextureView, params: Params, width: u32, height: u32, source: wgpu.WGPUTextureView, lut: ?*const LutTexture, screen: ?@import("screen_shader.zig").Pass) void {
         if (self.hdr == null or self.width != width or self.height != height) self.ensureSize(width, height);
         const own_source = source == self.hdr.?.view;
         const threshold_bg = if (own_source) self.threshold_bg.? else self.createBlurBindGroup(source);
@@ -571,7 +571,8 @@ pub const PostPipeline = struct {
         // FXAA reads the composite's output, so the composite writes `ldr`
         // first; without it, straight into the target as always.
         if (params.fxaa) self.ensureLdr();
-        const composite_view = if (params.fxaa) self.ldr.?.view else target_view;
+        const graded = if (params.fxaa) self.ldr.?.view else target_view;
+        const composite_view = if (screen) |pass| pass.scratch else graded;
         const encoder_desc = wgpu.WGPUCommandEncoderDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "postprocess", .length = 11 } };
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &encoder_desc);
 
@@ -587,7 +588,9 @@ pub const PostPipeline = struct {
             runFullscreenPass(encoder, "bloom_up0", self.upsample_pipeline, self.upsample_bg[0].?, mips[0].view, .load, 6 * blur_slot_stride);
         }
 
-        self.uploadCompositeUniforms(params, width, height, if (lut) |table| table.size else 0);
+        var composite = params;
+        if (screen != null) composite.film_grain = 0; // the screen pass adds it last
+        self.uploadCompositeUniforms(composite, width, height, if (lut) |table| table.size else 0);
         {
             const color_attachment = wgpu.WGPURenderPassColorAttachment{
                 .view = composite_view,
@@ -612,6 +615,8 @@ pub const PostPipeline = struct {
             wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
             passes.endRender(pass);
         }
+
+        if (screen) |pass| pass.draw(encoder, composite_view, graded);
 
         if (params.fxaa) {
             const defaults = fxaa_reference.Settings{};
@@ -653,7 +658,7 @@ pub const PostPipeline = struct {
         if (self.fxaa_pipeline != null) return;
         const shader = createShaderModule(self.device, "fxaa_shader", @embedFile("../shaders/fxaa.wgsl"));
         defer pipeline_share.releaseShaderModule(shader);
-        self.fxaa_pipeline = createFullscreenPipelineWith(self.device, shader, self.fxaa_bind_group_layout, self.ldr_format, "vs_fxaa", "fs_fxaa", null);
+        self.fxaa_pipeline = createFullscreenPipelineWith(self.device, shader, &.{self.fxaa_bind_group_layout}, self.ldr_format, "vs_fxaa", "fs_fxaa", null);
     }
 
     /// The FXAA pass's input at the current size, and its bind group; kept
@@ -861,25 +866,24 @@ fn createFullscreenPipeline(
     fragment_entry: []const u8,
     blend: ?*const wgpu.WGPUBlendState,
 ) wgpu.WGPURenderPipeline {
-    return createFullscreenPipelineWith(device, shader, bind_group_layout, color_format, "vs_main", fragment_entry, blend);
+    return createFullscreenPipelineWith(device, shader, &.{bind_group_layout}, color_format, "vs_main", fragment_entry, blend);
 }
 
 /// A full-screen-triangle pipeline with a named vertex entry point too.
-fn createFullscreenPipelineWith(
+pub fn createFullscreenPipelineWith(
     device: wgpu.WGPUDevice,
     shader: wgpu.WGPUShaderModule,
-    bind_group_layout: wgpu.WGPUBindGroupLayout,
+    bind_group_layouts: []const wgpu.WGPUBindGroupLayout,
     color_format: wgpu.WGPUTextureFormat,
     vertex_entry: []const u8,
     fragment_entry: []const u8,
     blend: ?*const wgpu.WGPUBlendState,
 ) wgpu.WGPURenderPipeline {
-    const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{bind_group_layout};
     const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "post_pl", .length = 7 },
         .bindGroupLayoutCount = bind_group_layouts.len,
-        .bindGroupLayouts = &bind_group_layouts,
+        .bindGroupLayouts = bind_group_layouts.ptr,
     };
     const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
     defer pipeline_share.releasePipelineLayout(pipeline_layout);
@@ -927,7 +931,8 @@ fn createFullscreenPipelineWith(
     return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
-fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
+/// Compile the WGSL of a full-screen pass.
+pub fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
     var wgsl = wgpu.WGPUShaderSourceWGSL{
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = wgpu.WGPUStringView{ .data = source.ptr, .length = source.len },
@@ -939,7 +944,8 @@ fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []cons
     return pipeline_share.shaderModule(device, &desc);
 }
 
-fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {
+/// Allocate a buffer for a post effect.
+pub fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {
     const desc = wgpu.WGPUBufferDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },

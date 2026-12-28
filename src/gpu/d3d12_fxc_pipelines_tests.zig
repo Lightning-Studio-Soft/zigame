@@ -39,6 +39,8 @@ const temporal_upscaler = @import("temporal_upscaler.zig");
 const window_corners = @import("window_corners.zig");
 const overlay_surface = @import("overlay_surface.zig");
 const surface_present = @import("surface_present.zig");
+const screen_shader = @import("screen_shader.zig");
+const pipeline_share = @import("pipeline_share.zig");
 const surface_format = @import("surface_format.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const sdf_compute = @import("../procgen/gpu/sdf_compute.zig");
@@ -240,6 +242,20 @@ fn frameWorld(world: *World) !void {
     try world.setComponent(sparks, components.ParticleEmitter, .{ .simulation = .gpu, .rate = 60, .lifetime = 0.5, .max_particles = 64 });
 }
 
+/// All that a screen shader can read, a loop of few steps with a derivative in it, which this compiler unrolls, and one
+/// that counts its steps (`shader_steps.zig`).
+const screen_look =
+    \\fn screen(in: Screen) -> vec3<f32> {
+    \\    var sum = in.color + screen_color(in.uv + in.pixel_size) + screen_normal(in.uv) * in.normal;
+    \\    for (var i = 0; i < 4; i++) { sum += dpdx(sum) * f32(i) + textureSample(shader_texture1, shader_sampler, in.uv * f32(i + 1)).rgb; }
+    \\    var along = in.distance;
+    \\    while (along < screen_distance(in.uv * 0.5)) { along += max(in.values[3], 0.1); }
+    \\    if (in.sky) { sum += in.ray * in.sun_direction + in.sun_light; }
+    \\    sum += textureSampleLevel(shader_texture2, shader_sampler, in.world_position.xz, 0.0).rgb * sin(in.time);
+    \\    return mix(sum, in.fog_color.rgb, saturate(along * in.fog_params.z)) + in.camera_position * in.fog_params2.x;
+    \\}
+;
+
 const custom_surface = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in) + in.emissive, in.alpha); }\n";
 const asking_surface =
     \\fn surface(in: Surface) -> vec4<f32> {
@@ -346,6 +362,12 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
             std.debug.print("FXC: custom material, skinned {}, weather {t}: {s}\n", .{ skinned, weathered, text });
         }
     }
+
+    // A camera's screen shader, for the display and for linear light.
+    checker.open();
+    const screens = try screen_shader.makeBoth(&renderer, screen_look);
+    defer for (screens) |made| if (made != null) pipeline_share.releaseRenderPipeline(made);
+    checker.close("screen shader", .{});
 
     // And one that asks how much sun comes to another place than it draws, which has the rays once more (`sun_asks.zig`).
     for ([_]bool{ false, true }) |skinned| {

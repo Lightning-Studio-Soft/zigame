@@ -37,7 +37,7 @@ test "the descriptors cover every exposed field and carry their ranges" {
     const meta = components.post_process_meta;
     try std.testing.expectEqualStrings("PostProcess", meta.name);
     try std.testing.expectEqualStrings("Rendering", meta.category);
-    try std.testing.expectEqual(@as(usize, 42), meta.fields.len);
+    try std.testing.expectEqual(@as(usize, 46), meta.fields.len);
     try std.testing.expectEqual(@sizeOf(PostProcess), meta.size);
 
     for (meta.fields) |descriptor| {
@@ -77,4 +77,28 @@ test "a PostProcess added by meta gets the struct defaults and writes through a 
 
     try field_access.writeEnumName(bytes, meta.field("tonemap").?, "none");
     try std.testing.expectEqual(components.Tonemap.none, world.getComponent(entity, PostProcess).?.tonemap);
+}
+
+test "screen shader values round trip as a flat list of numbers" {
+    const serialization = @import("../scene/serialization.zig");
+    const allocator = std.testing.allocator;
+    const meta = &components.post_process_meta;
+    var post: PostProcess = .{};
+    var diag: serialization.Diag = .{};
+    const bytes = std.mem.asBytes(&post);
+    try serialization.applyComponentJsonText(allocator, meta, bytes,
+        \\{"shader":"assets/shaders/a.wgsl","shader_stage":"before_tonemap","shader_values":[0.25,-2,1]}
+    , &diag);
+    try std.testing.expectEqualStrings("assets/shaders/a.wgsl", post.getShader());
+    try std.testing.expectEqual(.before_tonemap, post.shader_stage);
+    const text = try serialization.componentToJson(allocator, meta, bytes);
+    defer allocator.free(text);
+    var back: PostProcess = .{};
+    try serialization.applyComponentJsonText(allocator, meta, std.mem.asBytes(&back), text, &diag);
+    try std.testing.expectEqual(3, back.shader_value_count);
+    try std.testing.expectEqual(-2, back.shader_values[1].value);
+    try std.testing.expectError(error.InvalidValue, serialization.applyComponentJsonText(allocator, meta, bytes,
+        \\{"shader_values":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]}
+    , &diag));
+    try std.testing.expectEqual(3, post.shader_value_count);
 }

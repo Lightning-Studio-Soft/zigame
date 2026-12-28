@@ -52,7 +52,16 @@ pub fn apply(
     try rows.ensureTotalCapacity(count);
     for (1..count + 1) |position| {
         defer lua.pop(1);
-        if (lua.getIndexRaw(list, @intCast(position)) != .table) {
+        const kind = lua.getIndexRaw(list, @intCast(position));
+        if (table.numbers) {
+            if (kind != .number) {
+                diag.set("{s}.{s}[{d}] must be a number", .{ meta.name, table.name, position });
+                return error.Refused;
+            }
+            rows.appendAssumeCapacity(try valueOf(arena, lua, table, &table.fields[0]));
+            continue;
+        }
+        if (kind != .table) {
             diag.set("{s}.{s}[{d}] must be a table of that row's fields", .{ meta.name, table.name, position });
             return error.Refused;
         }

@@ -248,7 +248,9 @@ browser answers an error scope in a later task of the page (`wgpuInstanceProcess
 do here), so the engine keeps the place for its answer with the material and draws the surface without
 the shader until it is in; then with it, or magenta, with the browser's words in the log
 (docs/RENDERING.md → "Custom materials"). An `Internal` scope lies round the `Validation` one, for what
-the graphics driver's compiler refuses.
+the graphics driver's compiler refuses. A camera's `PostProcess.shader` waits for the
+same answer. While waiting or on refusal the rest of the picture is drawn as usual
+(docs/RENDERING.md → "Screen shaders").
 
 ### What the check does, and what it measured
 

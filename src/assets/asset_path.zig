@@ -15,7 +15,7 @@ pub const Kind = enum {
     /// only ever be a material where an asset reference is expected — a scene
     /// is named in `project.json`, never from a component.
     material,
-    /// `.wgsl`: a custom material shader (`Material.shader`,
+    /// `.wgsl`: a material or screen shader (`Material.shader` or `PostProcess.shader`,
     /// docs/RENDERING.md → "Custom materials").
     shader,
     /// `.cube`: a colour grading LUT (`PostProcess.lut`, `assets/cube_lut.zig`).

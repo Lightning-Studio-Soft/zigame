@@ -1760,6 +1760,15 @@ pub const AssetCache = struct {
         };
     }
 
+    /// Read a text asset whose caller reports the error once with a source line.
+    pub fn readTextQuiet(self: *AssetCache, allocator: Allocator, name: []const u8, limit: usize) ?[]u8 {
+        var buffer: [asset_path.max_path_len]u8 = undefined;
+        const key = keyOf(&buffer, name) orelse return null;
+        const absolute = self.absolutePathQuiet(key) orelse return null;
+        defer self.allocator.free(absolute);
+        return self.reader.read(blocking_io.io(), allocator, absolute, limit) catch null;
+    }
+
     /// `absolutePath` without the log lines — for a file that is *expected* to
     /// be missing most of the time (a sidecar).
     fn absolutePathQuiet(self: *AssetCache, key: []const u8) ?[]u8 {

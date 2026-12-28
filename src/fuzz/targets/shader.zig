@@ -49,6 +49,9 @@ fn runShader(allocator: Allocator, input: []const u8) anyerror!void {
     if (rest.len != 0) return common.oracle("shader: the module goes on past its last part", "", rest);
     if (try timesRepeated(arena, module) > try timesRepeated(arena, file)) return common.oracle("shader: a name of the file's is the engine's too", input, module);
 
+    if (shader_check.checkScreen(input)) |finding| {
+        if (finding.line > wgsl.lineAt(input, input.len)) return common.oracle("screen shader: a breach is past the last line", input, finding.message);
+    }
     const finding = shader_check.check(input) orelse return;
     if (finding.line > wgsl.lineAt(input, input.len)) return common.oracle("shader: a breach is said to be past the file's last line", input, finding.message);
     return error.Refused;

@@ -6066,6 +6066,79 @@ two tables are 8 pixels larger than the picture and cost 133 MB at 3840x2160 and
 1920x1080, made the first time a picture of that size is painted.
 Tried: building the windows in the last pass saves one table and costs 5 % more time.
 
+## Screen shaders
+
+Give a camera's `PostProcess` a `shader` such as `assets/shaders/ink.wgsl`.
+It shades the whole picture, including the sky, people, sprites and particles.
+The file defines one function and may include helpers and constants. The engine
+owns the bindings and entry points. This example inks the nearer side of a
+depth break and fades the line out by 100 metres.
+
+```wgsl
+fn screen(in: Screen) -> vec3<f32> {
+    if (in.sky) { return in.color; }
+    let other = screen_distance(in.uv + vec2<f32>(in.pixel_size.x, 0.0));
+    let edge = smoothstep(0.01, 0.08, (other - in.distance) / max(1.0, in.distance));
+    let weight = edge * (1.0 - smoothstep(30.0, 100.0, in.distance));
+    return mix(in.color, vec3<f32>(0.02), weight);
+}
+```
+
+`shader_stage` chooses what `in.color` holds and what the function returns.
+
+- `after_tonemap` (default) sees display RGB after grading, gamma encoding and
+  the stylized composite, before film grain, FXAA and the game's UI.
+- `before_tonemap` sees linear HDR light before bloom, exposure and the tone
+  curve. Values above one can bloom.
+
+Both stages follow the camera's depth effects, TAA and any upscaling. TAA
+keeps the scene before the project shader, so new lines and changes to the
+shader's numbers take effect in that frame. A screenshot and `zigame capture`
+use the same pass. A camera without a shader allocates nothing for it.
+
+| `Screen` field | What it holds |
+| --- | --- |
+| `color`, `uv`, `pixel_size` | RGB here, UV from the top left and one output pixel in UV units |
+| `distance`, `sky`, `world_position` | Metres from the eye, a bool for clear depth, world XYZ in metres. On the sky the position is at the far plane. |
+| `ray`, `normal` | Unit world direction into the picture and a world normal rebuilt from neighbouring depths (zero on sky) |
+| `time`, `camera_position` | Scene seconds and world XYZ of the eye |
+| `sun_direction`, `sun_light` | Direction towards the first directional light and its linear RGB times intensity. Both zero without one. |
+| `fog_color`, `fog_params`, `fog_params2` | The three `env` vectors. Colour RGB and mode (0 off, 1 linear, 2 exponential), then start, end, density and height falloff. `fog_params2.x` is the reference height. |
+| `values` | `array<f32, 16>` from `PostProcess.shader_values`, in order starting at index 0, padded with zeros |
+
+`screen_color(uv)`, `screen_distance(uv)` and `screen_normal(uv)` read the
+input picture, clamped at its edges. Depth is the closest depth-writing surface.
+A translucent layer can change colour while the depth and normal still belong to
+what is behind it. At a render scale below one, the pass follows the local depth slope between
+samples to keep a receding floor smooth. The frame's `scene` and `env` are available as in a
+material shader.
+
+`shader_texture1` and `shader_texture2` each name a PNG or JPEG under `assets/`.
+They default to white. Read either in linear light with the repeating sampler,
+for example `textureSampleLevel(shader_texture1, shader_sampler, in.uv * 4.0, 0.0).rgb`.
+Set the numbers from Lua with `self:set("PostProcess", {shader_values = {0.5, 2}})`.
+
+`zigame check` catches a missing file, a wrong signature, bindings and entry
+points. A compiler error leaves the picture alone and logs the file and line
+once. Editing the file retries it. See "Custom materials" for browser uniformity.
+
+**No frame compiles it** (`gpu/screen_shader.zig`). The shaders of all of a scene's
+cameras are made before its first frame, each on a thread of its own, and that frame
+waits for the active camera's for up to 3 seconds. One that a script names later, or
+that a file change brings, is made while the frames go on without it, and so is one
+that a slow driver needs longer for: after 10 seconds the log names the file. A
+screenshot waits until a minute after it was begun, and a checkpoint's own picture is
+taken once it is there. A browser shows the original picture until its
+compiler accepts the pass.
+
+**No loop goes on for ever** (`gpu/shader_steps.zig`). A card that is held for
+seconds is lost to the whole program, so the loops of one pixel take 16,384 steps
+together, and then each is left. A `for` from a number to a number that takes at most
+1024 steps, the loops inside it included, always runs to its end and may read a texture
+with a derivative. It must not change its own variable or call a function of the file,
+its numbers lie within 65,536 of zero, and a `const` among them has a name that nothing
+else in the file has. In a browser nothing is counted: that has a guard of its own.
+
 ## Custom materials
 
 A project may carry **WGSL material shaders as assets**, `assets/shaders/<name>.wgsl`, named

@@ -45,6 +45,11 @@ pub const Tonemap = enum(u8) {
     none = 2,
 };
 
+/// Which picture the project sees after temporal anti-aliasing.
+pub const ShaderStage = enum(u8) { after_tonemap, before_tonemap };
+
+const ShaderValue = struct { value: f32 = 0 };
+
 pub const PostProcess = struct {
     /// Master switch. Off (or no component at all): the frame renders through
     /// exactly the path that existed before this component — no HDR
@@ -172,6 +177,29 @@ pub const PostProcess = struct {
     /// What an impact frame looks like.
     impact_style: ImpactStyle = .invert,
 
+    shader: [128]u8 = @splat(0),
+    shader_len: u8 = 0,
+    shader_stage: ShaderStage = .after_tonemap,
+    shader_texture1: [128]u8 = @splat(0),
+    shader_texture1_len: u8 = 0,
+    shader_texture2: [128]u8 = @splat(0),
+    shader_texture2_len: u8 = 0,
+    shader_values: [16]ShaderValue = @splat(.{}),
+    shader_value_count: u8 = 0,
+
+    /// Project-relative WGSL path, empty to leave the picture alone.
+    pub fn getShader(self: *const PostProcess) []const u8 {
+        return self.shader[0..self.shader_len];
+    }
+
+    /// Change the screen shader without touching its inputs.
+    pub fn setShader(self: *PostProcess, path: []const u8) void {
+        const len = @min(path.len, self.shader.len - 1);
+        @memcpy(self.shader[0..len], path[0..len]);
+        self.shader[len] = 0;
+        self.shader_len = @intCast(len);
+    }
+
     pub fn setLut(self: *PostProcess, path: []const u8) void {
         const copy_len = @min(path.len, lut_path_capacity - 1);
         @memcpy(self.lut[0..copy_len], path[0..copy_len]);
@@ -240,11 +268,27 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "speed_lines", .display_name = "Speed Lines", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .tooltip = "Radial streaks racing outward from the centre, animated. 0 = off." },
     .{ .name = "impact_frames", .display_name = "Impact Frames", .field_type = .int, .min = 0.0, .max = 600.0, .tooltip = "Frames left of the impact look (counted down one per tick). Set to 3 on a heavy hit." },
     .{ .name = "impact_style", .display_name = "Impact Style", .field_type = .enum_field, .tooltip = "invert, posterize (black and white) or invert_posterize (the manga flash)." },
+    .{ .name = "shader", .display_name = "Shader", .field_type = .string, .len_field = "shader_len", .section = "Screen shader", .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "A WGSL file under assets/shaders/ defining fn screen(in: Screen) -> vec3<f32>. Empty skips this pass." },
+    .{ .name = "shader_stage", .display_name = "Shader Stage", .field_type = .enum_field, .section = "Screen shader", .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "after_tonemap sees display colour before grain and FXAA. before_tonemap sees linear light." },
+    .{ .name = "shader_texture1", .display_name = "Shader Texture 1", .field_type = .string, .len_field = "shader_texture1_len", .section = "Screen shader", .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "First repeating picture for the screen shader (PNG or JPEG under assets/). Empty is white." },
+    .{ .name = "shader_texture2", .display_name = "Shader Texture 2", .field_type = .string, .len_field = "shader_texture2_len", .section = "Screen shader", .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Second repeating picture for the screen shader (PNG or JPEG under assets/). Empty is white." },
 };
 
-pub const meta = component_meta.describe(PostProcess, .{
+const rows = [_]component_meta.RowsDescriptor{.{
+    .name = "shader_values",
+    .count_field = "shader_value_count",
+    .display_name = "Shader Values",
+    .tooltip = "Numbers read as in.values[0] through in.values[15]. Missing values are zero.",
+    .row_name = "Value",
+    .numbers = true,
+    .omit_default = true,
+    .since = "1.1.0",
+    .fields = &.{.{ .name = "value", .display_name = "Value", .field_type = .float, .presentation = true, .tooltip = "One number for the screen shader." }},
+}};
+
+pub const meta = component_meta.describeWithRows(PostProcess, .{
     .name = "PostProcess",
     .category = "Rendering",
-    .description = "Screen-space post-processing on a camera: exposure, tone mapping, bloom, colour grading, vignette, chromatic aberration, film grain, FXAA, TAA, ambient occlusion, screen-space reflections, depth of field, motion blur, and the stylized set (edges, LUT, pixelate, posterize, halftone, painterly, CRT, god rays, speed lines, impact frames).",
+    .description = "Screen-space post-processing on a camera: exposure, tone mapping, bloom, colour grading, vignette, chromatic aberration, film grain, FXAA, TAA, ambient occlusion, screen-space reflections, depth of field, motion blur, a custom WGSL screen shader and the stylized set (edges, LUT, pixelate, posterize, halftone, painterly, CRT, god rays, speed lines, impact frames).",
     .also = "effect filter glow blur vignette film",
-}, &fields);
+}, &fields, &rows);

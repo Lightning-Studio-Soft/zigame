@@ -190,3 +190,22 @@ test "a PostProcess LUT that is missing, not .cube or malformed is named with it
     try std.testing.expect(mentionsAt(diagnostics, "broken.cube", 3, "not a number"));
     try std.testing.expect(!mentions(diagnostics, .err, "\"Fine\" (id 4)"));
 }
+
+test "screen shader check names the WGSL line and missing pictures even when a material uses the file" {
+    const diagnostics = try checkScene(
+        \\{"id":1,"name":"Both","components":{"MeshRenderer":{"mesh":"cube"},"Material":{"shader":"assets/shaders/shared.wgsl"}}},
+        \\{"id":2,"name":"Lens","components":{"Camera":{},"PostProcess":{"shader":"assets/shaders/shared.wgsl","shader_texture1":"assets/a.png","shader_texture2":"assets/b.txt"}}},
+        \\{"id":3,"name":"Other","components":{"Camera":{},"PostProcess":{"shader":"assets/shaders/bad.wgsl"}}},
+        \\{"id":4,"name":"Good","components":{"Camera":{},"PostProcess":{"shader":"assets/shaders/good.wgsl","shader_values":[0.25,3]}}}
+    , &.{
+        .{ .path = "assets/shaders/shared.wgsl", .data = toon_fixtures.stripes_wgsl },
+        .{ .path = "assets/shaders/bad.wgsl", .data = "\n@group (0) @binding(9) var mine: texture_2d<f32>;\n" },
+        .{ .path = "assets/shaders/good.wgsl", .data = "fn screen(in: Screen) -> vec3f { return in.color; }" },
+    });
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentionsAt(diagnostics, "shared.wgsl", 1, "no screen function"));
+    try std.testing.expect(mentionsAt(diagnostics, "bad.wgsl", 2, "engine binds"));
+    try std.testing.expect(mentions(diagnostics, .err, "PostProcess.shader_texture1"));
+    try std.testing.expect(mentions(diagnostics, .err, "PostProcess.shader_texture2"));
+    try std.testing.expect(!mentions(diagnostics, .err, "good.wgsl"));
+}

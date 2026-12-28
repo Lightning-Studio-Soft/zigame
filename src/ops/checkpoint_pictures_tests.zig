@@ -23,8 +23,14 @@ const Shade = struct {
     shade: u8 = 0x40,
     camera: ?api.CameraChoice = null,
     pose: ?api.CameraPose = null,
+    is_making: bool = false,
 
-    const vtable: ops_mod.Renderer.VTable = .{ .render = render, .renderPose = renderPose };
+    const vtable: ops_mod.Renderer.VTable = .{ .render = render, .renderPose = renderPose, .isMaking = isMaking };
+
+    fn isMaking(ctx: *anyopaque, _: *const World) bool {
+        const self: *Shade = @ptrCast(@alignCast(ctx));
+        return self.is_making;
+    }
 
     fn fill(self: *Shade, into: std.mem.Allocator, width: u32, height: u32) ![]u8 {
         self.renders += 1;
@@ -145,6 +151,21 @@ test "every checkpoint gets a picture, and the ones made in one frame share a re
     _ = fixture.session.pump();
     _ = fixture.session.pump();
     try expectEqual(@as(u32, 1), fixture.shade.renders);
+}
+
+test "a picture waits for a shader that is being made, and no frame waits for the picture" {
+    var fixture = try Fixture.init(true);
+    defer fixture.deinit();
+    fixture.shade.is_making = true;
+    try fixture.spawn("Crate", .{ 0, 0, 0 });
+    const sha = try fixture.checkpoint("a crate");
+    defer allocator.free(sha);
+    for (0..3) |_| _ = fixture.session.pump();
+    try expectEqual(@as(u32, 0), fixture.shade.renders);
+    fixture.shade.is_making = false;
+    _ = fixture.session.pump();
+    try expectEqual(@as(u32, 1), fixture.shade.renders);
+    try expectEqual(@as(?u8, 0x40), try fixture.shadeOf(sha));
 }
 
 test "a commit another process made gets one too, once the session hears of it" {
