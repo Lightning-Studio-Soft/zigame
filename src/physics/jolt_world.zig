@@ -786,9 +786,12 @@ const BodyShapeSignature = struct {
     /// Everything a `Tilemap`'s colliders depend on, in one number; 0 when the
     /// body is an ordinary `Collider` (`tile_colliders.signature`).
     tiles: u64 = 0,
+    /// Whether a thin box is a body (`JoltWorld.thin_boxes`).
+    thin_boxes: bool,
 
-    fn of(rigid: RigidBody, collider: Collider, scale: [3]f32, object_layer: u16) BodyShapeSignature {
+    fn of(rigid: RigidBody, collider: Collider, scale: [3]f32, object_layer: u16, thin_boxes: bool) BodyShapeSignature {
         return .{
+            .thin_boxes = thin_boxes,
             .motion = rigid.motion,
             .shape = collider.shape,
             .size = .{ collider.size[0], collider.size[1], collider.size[2] },
@@ -1014,6 +1017,8 @@ pub const JoltWorld = struct {
     /// a level of eight islands from one model builds its hull once, and a
     /// Stop, a Retry or a level change builds nothing again.
     built_shapes: BuiltShapes = .{},
+    /// `World.thin_boxes_are_solid`, as the last `sync` read it.
+    thin_boxes: bool = true,
     /// Tile maps loaded for their solid cells, one entry per path.
     tiles: tile_colliders.Cache,
     bodies: std.AutoHashMapUnmanaged(Entity, BodyRecord) = .empty,
@@ -1996,6 +2001,7 @@ pub const JoltWorld = struct {
     /// values, move static and kinematic bodies onto their `Transform`, and drop
     /// bodies whose entity or components are gone.
     pub fn sync(self: *JoltWorld, world: *World) void {
+        self.thin_boxes = world.thin_boxes_are_solid;
         // Who falls and who gets up, first: it says which capsules are there.
         jolt_skeletons.prepare(self, world);
         var iterator = self.bodies.valueIterator();
@@ -2104,7 +2110,7 @@ pub const JoltWorld = struct {
         const kind: u32 = if (rigid.motion == .static) ObjectLayer.non_moving else ObjectLayer.moving;
         const user_layer = self.layer_matrix.indexOrDefault(collider.getLayer());
         const object_layer = ObjectLayer.pack(kind, user_layer);
-        const signature = BodyShapeSignature.of(rigid, collider, scale, object_layer);
+        const signature = BodyShapeSignature.of(rigid, collider, scale, object_layer, self.thin_boxes);
         if (self.bodies.getPtr(entity)) |record| {
             if (std.meta.eql(record.signature, signature)) {
                 record.seen = true;
@@ -2127,7 +2133,7 @@ pub const JoltWorld = struct {
     /// One static body per tile map, rebuilt only when the map, the rule, runtime
     /// tile edits (`edit_revision`), or the cell size changed.
     fn syncTilemap(self: *JoltWorld, world: *const World, entity: Entity, tilemap: components.Tilemap, transform: Transform) void {
-        var signature = BodyShapeSignature.of(.{ .motion = .static }, .{}, .{ 1, 1, 1 }, ObjectLayer.pack(ObjectLayer.non_moving, 0));
+        var signature = BodyShapeSignature.of(.{ .motion = .static }, .{}, .{ 1, 1, 1 }, ObjectLayer.pack(ObjectLayer.non_moving, 0), self.thin_boxes);
         signature.tiles = tile_colliders.signature(tilemap);
         if (self.bodies.getPtr(entity)) |record| {
             if (std.meta.eql(record.signature, signature)) {
@@ -2163,11 +2169,7 @@ pub const JoltWorld = struct {
         const compound = try zphy.CompoundShapeSettings.createStatic();
         defer compound.asShapeSettings().release();
         for (boxes[0..count]) |box| {
-            const settings = try zphy.BoxShapeSettings.create(.{
-                @max(box.half[0], min_extent),
-                @max(box.half[1], min_extent),
-                @max(box.half[2], min_extent),
-            });
+            const settings = try boxSettings(box.half, self.thin_boxes);
             defer settings.asShapeSettings().release();
             compound.addShape(box.centre, .{ 0, 0, 0, 1 }, settings.asShapeSettings(), 0);
         }
@@ -2238,7 +2240,7 @@ pub const JoltWorld = struct {
         const object_layer = ObjectLayer.pack(kind, self.layer_matrix.indexOrDefault(collider.getLayer()));
         // Said once per build, never a silent 1 m box under a big model.
         if (collider.needsModel()) log.warn("entity {d}: a {s} collider with no mesh, on an entity that draws no model, is the box its size describes", .{ entity, @tagName(collider.shape) });
-        const shape = try makeShapeScaled(&self.meshes, &self.built_shapes, collider, scale);
+        const shape = try makeShapeScaled(&self.meshes, &self.built_shapes, collider, scale, self.thin_boxes);
         errdefer shape.release();
 
         const centre = bodyCentre(collider, transform);
@@ -2298,7 +2300,7 @@ pub const JoltWorld = struct {
             .id = body_id,
             .body = body,
             .shape = shape,
-            .signature = BodyShapeSignature.of(rigid, collider, scale, object_layer),
+            .signature = BodyShapeSignature.of(rigid, collider, scale, object_layer, self.thin_boxes),
             .motion = rigid.motion,
             .tuning = rigid,
             .parent_origin = parent_origin orelse math.vec3_zero,
@@ -4401,8 +4403,8 @@ const Outside = struct {
     }
 };
 
-fn makeShapeScaled(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Collider, scale: [3]f32) !*zphy.Shape {
-    const settings = try makeSettings(meshes, built, collider);
+fn makeShapeScaled(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Collider, scale: [3]f32, thin_boxes: bool) !*zphy.Shape {
+    const settings = try makeSettings(meshes, built, collider, thin_boxes);
     defer settings.release();
     const uniform = @abs(scale[0] - 1) < shape_scale_epsilon and
         @abs(scale[1] - 1) < shape_scale_epsilon and
@@ -4415,17 +4417,25 @@ fn makeShapeScaled(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Co
     return scaled.asShapeSettings().createShape();
 }
 
+/// A box of these half extents. The caller owns one reference.
+///
+/// ⚠ Jolt rounds a box by 5 cm and refuses one that is thinner than that to a
+/// side: no body, and all falls through the door or the table top it was. So a
+/// thin one is rounded by as much as it is thick, and every other as ever: a
+/// recorded game stands on that. `thin_boxes` off leaves a thin one refused, as
+/// in 1.0 (`thin_boxes_are_solid` in `project/behaviour.zig`).
+pub fn boxSettings(half: [3]f32, thin_boxes: bool) !*zphy.BoxShapeSettings {
+    const kept = [3]f32{ @max(half[0], min_extent), @max(half[1], min_extent), @max(half[2], min_extent) };
+    const settings = try zphy.BoxShapeSettings.create(kept);
+    const thinnest = @min(kept[0], kept[1], kept[2]);
+    if (thin_boxes and thinnest < settings.getConvexRadius()) settings.setConvexRadius(thinnest);
+    return settings;
+}
+
 /// The settings object for one collider. The caller owns one reference.
-fn makeSettings(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Collider) !*zphy.ShapeSettings {
+fn makeSettings(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Collider, thin_boxes: bool) !*zphy.ShapeSettings {
     switch (collider.shape) {
-        .box => {
-            const settings = try zphy.BoxShapeSettings.create(.{
-                @max(collider.size[0], min_extent),
-                @max(collider.size[1], min_extent),
-                @max(collider.size[2], min_extent),
-            });
-            return settings.asShapeSettings();
-        },
+        .box => return (try boxSettings(.{ collider.size[0], collider.size[1], collider.size[2] }, thin_boxes)).asShapeSettings(),
         .sphere => {
             const settings = try zphy.SphereShapeSettings.create(@max(collider.radius, min_extent));
             return settings.asShapeSettings();
@@ -4449,7 +4459,7 @@ fn makeSettings(meshes: *mesh_shapes.Cache, built: *BuiltShapes, collider: Colli
         .mesh, .convex => {
             // A file that cannot be had is one warning and a box, so a level
             // with one bad asset is still playable and still solid.
-            const geometry = meshes.get(collider.getMesh()) orelse return makeSettings(meshes, built, boxFallback(collider));
+            const geometry = meshes.get(collider.getMesh()) orelse return makeSettings(meshes, built, boxFallback(collider), thin_boxes);
             var key_buffer: [2 + 256]u8 = undefined;
             const spec = collider.getMesh();
             const key: ?[]const u8 = if (spec.len + 2 <= key_buffer.len) blk: {

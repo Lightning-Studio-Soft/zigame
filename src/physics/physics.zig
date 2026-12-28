@@ -102,6 +102,7 @@ test {
     _ = @import("jolt_glue.zig");
     _ = @import("joints_tests.zig");
     _ = @import("upgrades_tests.zig");
+    _ = @import("thin_box_tests.zig");
     _ = @import("water.zig");
     _ = @import("buoyancy_tests.zig");
     _ = @import("crouch_tests.zig");
