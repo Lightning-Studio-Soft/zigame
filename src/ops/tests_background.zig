@@ -93,6 +93,7 @@ const Work = struct {
             .filter = self.request.filter,
             .scene = if (session.scene_path) |open| try arena.dupe(u8, open) else null,
             .no_pictures = !run_tests_ops.hasPictures(session),
+            .make_golden = request.make_golden,
             .environ = session.play_tests.environ,
         };
         return self;

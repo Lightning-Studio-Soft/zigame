@@ -136,7 +136,7 @@ pub const CaseResult = struct {
     /// Project-relative test file.
     file: []const u8,
     outcome: Outcome = .passed,
-    /// The failing assertion (or the reason it was skipped); "" when passed.
+    /// The failing assertion, or the picture nobody looked at (`skipped`); "" when passed.
     message: []const u8 = "",
     /// Simulation frame the failure happened on.
     frame: u64 = 0,
@@ -398,8 +398,8 @@ pub const FileRunner = struct {
     failure: ?[]u8 = null,
     /// Frame the failure happened on.
     failure_frame: u64 = 0,
-    /// Deepest reason a case could not run at all.
-    skip_reason: ?[]u8 = null,
+    /// The first picture this case asks about that nobody looked at: it can fail, but not pass.
+    unseen: ?[]u8 = null,
     /// The clock of whatever Lua is running now (the file's top level, then
     /// each case): the instruction hook stops Lua code that outlives it.
     watch: guards.Watchdog,
@@ -437,6 +437,11 @@ pub const FileRunner = struct {
     fn compileNs(self: *const FileRunner) u64 {
         const ask = self.host.vtable.compileNs orelse return 0;
         return ask(self.host.ctx);
+    }
+
+    /// A question about a picture stays open here. The case goes on, for its other questions still count.
+    fn leaveUnseen(self: *FileRunner, comptime format: []const u8, args: anytype) error{OutOfMemory}!void {
+        if (self.unseen == null) self.unseen = try std.fmt.allocPrint(self.allocator, format, args);
     }
 
     fn setFailure(self: *FileRunner, text: []const u8) void {
@@ -485,7 +490,7 @@ fn runFile(
         for (runner.cases.items) |case| allocator.free(case.name);
         runner.cases.deinit(allocator);
         if (runner.failure) |text| allocator.free(text);
-        if (runner.skip_reason) |text| allocator.free(text);
+        if (runner.unseen) |text| allocator.free(text);
     }
     runner.stash();
     openSandbox(lua);
@@ -508,6 +513,11 @@ fn runFile(
         try appendLoadFailure(allocator, &cases, result, label, "test file failed to load", text);
         return;
     };
+    // A picture asked about outside every test belongs to none of them: the file itself says that nobody looked.
+    if (runner.unseen) |text| {
+        runner.unseen = null;
+        try appendForFile(allocator, &cases, result, label, .skipped, text);
+    }
 
     host.vtable.beginFile(host.ctx) catch |err| {
         try appendLoadFailure(allocator, &cases, result, label, "the starting scene did not load", @errorName(err));
@@ -543,15 +553,31 @@ fn appendLoadFailure(
     detail: []const u8,
 ) Error!void {
     const message = std.fmt.allocPrint(allocator, "{s}: {s}", .{ what, firstLine(detail) }) catch return error.OutOfMemory;
-    const case = CaseResult{
-        .name = allocator.dupe(u8, label) catch return error.OutOfMemory,
-        .file = allocator.dupe(u8, label) catch return error.OutOfMemory,
-        .outcome = .failed,
-        .message = message,
-        .events_json = allocator.dupe(u8, "[]") catch return error.OutOfMemory,
-    };
-    cases.append(allocator, case) catch return error.OutOfMemory;
-    result.failed += 1;
+    try appendForFile(allocator, cases, result, label, .failed, message);
+}
+
+/// What there is to say about a file and none of its tests, as a case with the file's name. `message` is the case's from here on.
+fn appendForFile(
+    allocator: Allocator,
+    cases: *std.ArrayList(CaseResult),
+    result: *FileResult,
+    label: []const u8,
+    outcome: Outcome,
+    message: []u8,
+) Error!void {
+    errdefer allocator.free(message);
+    const name = try allocator.dupe(u8, label);
+    errdefer allocator.free(name);
+    const file = try allocator.dupe(u8, label);
+    errdefer allocator.free(file);
+    const events = try allocator.dupe(u8, "[]");
+    errdefer allocator.free(events);
+    try cases.append(allocator, .{ .name = name, .file = file, .outcome = outcome, .message = message, .events_json = events });
+    switch (outcome) {
+        .passed => result.passed += 1,
+        .failed => result.failed += 1,
+        .skipped => result.skipped += 1,
+    }
 }
 
 fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
@@ -559,6 +585,10 @@ fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
     if (runner.failure) |text| {
         allocator.free(text);
         runner.failure = null;
+    }
+    if (runner.unseen) |text| {
+        allocator.free(text);
+        runner.unseen = null;
     }
     runner.startWatch();
 
@@ -586,12 +616,15 @@ fn runCase(runner: *FileRunner, case: Case) Error!CaseResult {
     var result = CaseResult{
         .name = allocator.dupe(u8, case.name) catch return error.OutOfMemory,
         .file = allocator.dupe(u8, runner.label) catch return error.OutOfMemory,
-        .outcome = if (passed) .passed else .failed,
+        .outcome = if (!passed) .failed else if (runner.unseen != null) .skipped else .passed,
         .frame = runner.host.vtable.frame(runner.host.ctx),
         .duration_ms = runner.watch.elapsedSeconds() * 1000,
         .events_json = allocator.dupe(u8, "[]") catch return error.OutOfMemory,
     };
-    if (!passed) {
+    if (passed) {
+        result.message = runner.unseen orelse "";
+        runner.unseen = null;
+    } else {
         result.message = runner.failure.?;
         runner.failure = null;
         result.frame = runner.failure_frame;
@@ -1210,10 +1243,10 @@ fn luaExpectEvent(lua: *Lua) i32 {
     fail(runner, lua, "no \"{s}\" event happened (now frame {d})", .{ kind_text, now });
 }
 
-/// `t.screenshot(name)` — evidence, not an assertion: a host with no GPU (the
-/// command line's `zigame check`) skips it like the pixel and golden checks,
-/// rather than failing a test whose logic passed (run 4 of the dogfood game
-/// switched its tour pictures off to keep `check` green).
+/// `t.screenshot(name)` — evidence, not an assertion: where nothing draws (no
+/// graphics card, or `--no-pictures`) there is no picture, and a test whose logic
+/// passed still passes (run 4 of the dogfood game switched its tour pictures off to
+/// keep `check` green).
 fn luaScreenshot(lua: *Lua) i32 {
     const runner = FileRunner.fromState(lua);
     const name = lua.checkString(1);
@@ -1225,7 +1258,7 @@ fn luaScreenshot(lua: *Lua) i32 {
 }
 
 /// `t.expect_pixels({x=0,y=0,w=64,h=64}, {luma_min=0.1, luma_max=0.9})` —
-/// "verify by numbers, not by eye". A host with no GPU skips it.
+/// "verify by numbers, not by eye". Where nothing draws, the case counts as skipped.
 fn luaExpectPixels(lua: *Lua) i32 {
     const runner = FileRunner.fromState(lua);
     var rect = golden_mod.Rect{};
@@ -1237,7 +1270,7 @@ fn luaExpectPixels(lua: *Lua) i32 {
         rect.height = readRectField(lua, 1, "h");
     }
     const stats = runner.host.vtable.probe(runner.host.ctx, rect) catch |err| {
-        if (err == error.NotSupported) return 0; // no GPU here: not a failure
+        if (err == error.NotSupported) return leaveUnseen(runner, lua, "t.expect_pixels: " ++ nothing_draws, .{});
         fail(runner, lua, "t.expect_pixels could not render ({s})", .{@errorName(err)});
     };
     if (lua.isNoneOrNil(2)) return 0;
@@ -1246,6 +1279,13 @@ fn luaExpectPixels(lua: *Lua) i32 {
     checkRange(runner, lua, stats.red_mean, 2, "red_min", "red_max", "mean red");
     checkRange(runner, lua, stats.green_mean, 2, "green_min", "green_max", "mean green");
     checkRange(runner, lua, stats.blue_mean, 2, "blue_min", "blue_max", "mean blue");
+    return 0;
+}
+
+const nothing_draws = "nobody looked at the picture, for nothing draws here (no graphics card, or --no-pictures)";
+
+fn leaveUnseen(runner: *FileRunner, lua: *Lua, comptime format: []const u8, args: anytype) i32 {
+    runner.leaveUnseen(format, args) catch fail(runner, lua, "out of memory", .{});
     return 0;
 }
 
@@ -1282,7 +1322,8 @@ fn luaExpectGolden(lua: *Lua) i32 {
     const name = lua.checkString(1);
     const tolerance = lua.optNumber(2) orelse golden_mod.default_tolerance;
     const difference = runner.host.vtable.goldenCompare(runner.host.ctx, name, tolerance, runner.options.update_golden) catch |err| {
-        if (err == error.NotSupported) return 0; // no GPU here: not a failure
+        if (err == error.NotSupported) return leaveUnseen(runner, lua, "t.expect_golden(\"{s}\"): " ++ nothing_draws, .{name});
+        if (err == error.NoGolden) return leaveUnseen(runner, lua, "t.expect_golden(\"{s}\"): there is no {s}/{s}.png yet to compare with, and `zigame test` makes it", .{ name, golden_mod.golden_dir, name });
         fail(runner, lua, "t.expect_golden(\"{s}\") could not render ({s})", .{ name, @errorName(err) });
     };
     if (difference.ok) return 0;

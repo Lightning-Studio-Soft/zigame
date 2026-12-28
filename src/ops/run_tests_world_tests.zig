@@ -5,6 +5,7 @@
 //! leave the last test's scene where the person's (or the agent's unsaved,
 //! mid-turn) world was: the turn's checkpoint would commit a world nobody made.
 const std = @import("std");
+const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 
 const Session = ops_mod.Session;
@@ -195,4 +196,70 @@ test "the GPU a host holds back is started by the first test that looks at a pic
     try expectEqual(@as(u32, 1), gpu_starts);
     try expectEqual(@as(usize, 2), result.cases.len);
     try expectEqual(@as(u32, 0), result.failed);
+    // The first takes a picture, and asks nothing about it.
+    try expectEqual(.passed, result.cases[0].outcome);
+    try expectEqual(.skipped, result.cases[1].outcome);
+    try expectEqual(1, result.notLookedAt());
+}
+
+/// A renderer whose whole picture has one brightness.
+const Flat = struct {
+    light: u8 = 0,
+
+    fn renderer(self: *Flat) ops_mod.Renderer {
+        return .{ .ctx = self, .vtable = &.{ .render = render, .renderSession = renderSession } };
+    }
+
+    fn picture(ctx: *anyopaque, gpa: std.mem.Allocator, width: u32, height: u32) ![]u8 {
+        const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
+        @memset(pixels, @as(*Flat, @ptrCast(@alignCast(ctx))).light);
+        return pixels;
+    }
+
+    fn render(ctx: *anyopaque, gpa: std.mem.Allocator, _: *const @import("../ecs/world.zig").World, _: api.CameraChoice, width: u32, height: u32, _: f32) anyerror![]u8 {
+        return picture(ctx, gpa, width, height);
+    }
+
+    fn renderSession(ctx: *anyopaque, gpa: std.mem.Allocator, _: *Session, _: api.CameraChoice, width: u32, height: u32) anyerror![]u8 {
+        return picture(ctx, gpa, width, height);
+    }
+};
+
+test "a check looks at the pictures of a project it can't write to" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    var flat: Flat = .{};
+    session.setRenderer(flat.renderer());
+    defer session.setRenderer(null);
+    try writeFile(fixture.root, "looks/pictures.lua",
+        \\test("evidence", function(t) t.step(1) t.screenshot("tour") end)
+        \\test("golden", function(t) t.step(1) t.expect_golden("start") end)
+    );
+    const makes = try session.ops().runTests(allocator, .{ .dir = "looks" });
+    defer Session.freeTestRunResult(allocator, makes);
+    try expectEqual(@as(u32, 2), makes.passed);
+
+    // Where the pictures are kept there is a file in the way, for a folder's permissions say nothing to an administrator.
+    const kept = try std.fs.path.join(allocator, &.{ fixture.root, ".zigame/test-out" });
+    defer allocator.free(kept);
+    try std.Io.Dir.cwd().deleteTree(std.testing.io, kept);
+    try writeFile(fixture.root, ".zigame/test-out", "");
+    const checked = try session.ops().runTests(allocator, .{ .dir = "looks", .make_golden = false });
+    defer Session.freeTestRunResult(allocator, checked);
+    for (checked.cases) |case| try expectEqualStrings("", case.message);
+    try expectEqual(@as(u32, 2), checked.passed);
+
+    // Who asks for the pictures themselves is told that there are none.
+    const tested = try session.ops().runTests(allocator, .{ .dir = "looks" });
+    defer Session.freeTestRunResult(allocator, tested);
+    try expectEqualStrings("t.screenshot failed: IoFailed", tested.cases[0].message);
+    try expectEqual(.passed, tested.cases[1].outcome);
+
+    // And it does look: another picture still fails.
+    flat.light = 200;
+    const wrong = try session.ops().runTests(allocator, .{ .dir = "looks", .make_golden = false });
+    defer Session.freeTestRunResult(allocator, wrong);
+    try expectEqual(.passed, wrong.cases[0].outcome);
+    try expect(std.mem.startsWith(u8, wrong.cases[1].message, "golden \"start\" differs"));
 }

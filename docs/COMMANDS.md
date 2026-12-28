@@ -140,11 +140,15 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # clicks (Enter, the question card, Allow once/Deny, Stop, a window picture), run on the
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
-zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
+zig-out/bin/zigame check <dir> [--no-pictures]   # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
                                                # is used, worn without its smaller sizes or in the wrong color space (docs/ASSETS.md ->
                                                # "Pictures that cost more than they show"), and of a game past its download budget
                                                # (perf.download_budget_mb). `info` lines at the end say what the game lacks for the
                                                # people who play it (docs/CONTROLS.md -> "What a game lacks")
+                                               # It plays the project's tests/*.lua too, and looks at their pictures once a test asks about
+                                               # one. --no-pictures leaves the pictures out, as a machine with no graphics card does: tests
+                                               # that ask about one are skipped, the last line says how many, and the exit code stays 0
+                                               # (docs/TESTING.md -> "Play tests")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -758,8 +762,8 @@ zig-out/bin/zigame planet <dir> stats [--json]              # every Planet / Ter
                                                # cost, edits, collision bodies, the digest (docs/PROCGEN.md)
 zig-out/bin/zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R]   # drop the generated chunks (in a region, or all) and build them again
 zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved; exit 1 when it could not be
-zig-out/bin/zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit p] [--update-golden] [--no-pictures] [--no-native]   # the project's tests/*.lua play tests,
-                                               # a long suite's files side by side; --scene: the scene each file starts from; --no-pictures: picture assertions are skipped; --no-native: no native code
+zig-out/bin/zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit p] [--update-golden] [--no-new-golden] [--no-pictures] [--no-native]   # the project's tests/*.lua play tests,
+                                               # a long suite's files side by side; --scene: the scene each file starts from; --no-pictures: a test that asks about a picture is skipped, never passed; --no-new-golden: so is one whose golden is not there yet; --no-native: no native code
 zig-out/bin/zigame play-look <dir> "<moment>"... [--size WxH] [--sheet] [--out p] [--json]      # play a list of moments from the start and picture each (docs/TESTING.md ->
                                                # "Play and look in one call"): "90 up:hold", "25 jump", "jump until=landed look=game,editor
                                                # read=Hero.Transform.position name=landed perf"; look=none needs no GPU; --sheet: one labelled

@@ -159,6 +159,7 @@ pub fn writeHeadline(writer: *std.Io.Writer, result: api.TestRunResult, filter: 
         try writer.print("{d} passed", .{result.passed});
         if (result.failed > 0) try writer.print(" · {d} failed", .{result.failed});
         if (result.skipped > 0) try writer.print(" · {d} skipped", .{result.skipped});
+        if (result.notLookedAt() > 0) try writer.print(" ({d} for a picture nobody looked at)", .{result.notLookedAt()});
         try writer.print(" in {d:.1} s", .{result.duration_ms / 1000.0});
     }
     if (filter.len > 0) try writer.print(" (filter: {s})", .{filter});

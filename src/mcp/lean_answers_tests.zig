@@ -507,6 +507,28 @@ test "run_tests answers the failures in full and the passes as a count, and ever
     }
 }
 
+test "run_tests says how many tests asked about a picture that nobody looked at, and what looks at it" {
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+    try fixture.session.project.writeFile("tests/play.lua",
+        \\test("a picture that can never be right", function(t)
+        \\  t.expect_pixels({}, { luma_min = 0.999, luma_max = 0.001 })
+        \\end)
+        \\test("no picture", function(t) t.step(1) end)
+    );
+    const lean = try fixture.json((try fixture.call("run_tests", "{}")).text);
+    try expectEqual(@as(i64, 1), integer(lean, "passed"));
+    try expectEqual(@as(i64, 1), integer(lean, "skipped"));
+    try expectEqual(@as(i64, 1), integer(lean, "not_looked_at"));
+    try expect(contains(lean.get("next").?.string, "1 test asks about a picture that nobody looked at: run `zigame test`"));
+
+    const cases = rows(try fixture.json((try fixture.call("run_tests", "{\"detail\":true}")).text), "cases");
+    try expectEqual(@as(usize, 2), cases.len);
+    try expect(std.mem.eql(u8, cases[0].object.get("outcome").?.string, "skipped"));
+    try expect(contains(cases[0].object.get("message").?.string, "nobody looked at the picture"));
+    try expect(cases[1].object.get("message") == null);
+}
+
 test "run_lua answers a chunk that touched 300 entities and returned them all as a capped value and counts, and all of it on request" {
     var fixture = try Fixture.init("platformer");
     defer fixture.deinit();

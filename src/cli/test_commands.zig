@@ -79,39 +79,57 @@ pub fn runCheck(init: std.process.Init, invocation: Invocation, out: *Writer) !u
     // …and the project's own play tests, when it has any. `check` is what the
     // agent is told to run before it says "done", so it has to be the thing
     // that notices a broken GAME, not only a broken file (docs/TESTING.md).
-    var failed_tests: u32 = 0;
-    if (try runCheckTests(init, session, out)) |tests| {
-        failed_tests = tests.failed;
-        try out.print("tests: {d} passed, {d} failed, {d} skipped\n", .{ tests.passed, tests.failed, tests.skipped });
-    }
+    const tests = try runCheckTests(init, session, invocation.no_pictures, out);
+    const failed_tests = if (tests) |run| run.failed else 0;
+    if (tests) |run| try out.print("tests: {d} passed, {d} failed, {d} skipped\n", .{ run.passed, run.failed, run.skipped });
     const ok = result.ok and failed_tests == 0;
-    try out.print("{s}: {d} errors, {d} warnings\n", .{ if (ok) "ok" else "failed", errors + failed_tests, warnings });
+    try out.print("{s}: {d} errors, {d} warnings", .{ if (ok) "ok" else "failed", errors + failed_tests, warnings });
+    // In the last line, which is the one that gets read.
+    if (tests) |run| try run.writeNotLookedAt(", but ", out);
+    try out.writeByte('\n');
     return if (ok) exit_ok else exit_failure;
 }
 
 /// Run the project's `tests/` as part of `check`, printing only the failures.
 /// Null when the project has no tests directory (every project, at first).
-fn runCheckTests(init: std.process.Init, session: *Session, out: *Writer) !?api.TestRunResult {
+fn runCheckTests(init: std.process.Init, session: *Session, no_pictures: bool, out: *Writer) !?api.TestRunResult {
+    // As `zigame test` does: opened by the first test that asks for a picture, or the first script that takes a photo.
+    var gpu: if (standalone.windowless) void else LateGpu = if (comptime standalone.windowless) {} else .{ .allocator = init.gpa, .root = session.project.root, .out = out };
+    // Without the tests' pictures a script's photo is still taken, as in `runTests`.
     var camera = standalone.HeadlessCamera{ .host = session };
-    camera.attach();
     defer camera.deinit();
-    if (comptime standalone.windowless) session.play_tests.late_renderer = .{ .ctx = out, .start = sayNoPictures };
+    if (comptime standalone.windowless) {
+        session.play_tests.late_renderer = .{ .ctx = out, .start = sayNoPictures };
+    } else if (no_pictures) {
+        camera.attach();
+    } else {
+        session.play_tests.late_renderer = .{ .ctx = &gpu, .start = LateGpu.start };
+    }
+    defer if (comptime !standalone.windowless) {
+        session.setRenderer(null);
+        gpu.deinit();
+    };
     const arena = init.arena.allocator();
     if (session.scene_path == null) session.loadDefaultScene() catch return null;
     session.play_tests.allowHelpers(init.io);
-    const result = session.ops().runTests(arena, .{}) catch |err| switch (err) {
+    const result = session.ops().runTests(arena, .{ .make_golden = false }) catch |err| switch (err) {
         // No tests/ directory is not a failure: a project earns its tests.
         error.NotFound, error.NotSupported => return null,
         else => return err,
     };
-    for (result.cases) |case| {
-        if (case.outcome != .failed) continue;
-        try printDiagnostic(out, .{
+    for (result.cases) |case| switch (case.outcome) {
+        .passed => {},
+        .failed => try printDiagnostic(out, .{
             .severity = .err,
             .message = try std.fmt.allocPrint(arena, "test \"{s}\" failed at frame {d}: {s}", .{ case.name, case.frame, case.message }),
             .path = try std.fmt.allocPrint(arena, "tests/{s}", .{case.file}),
-        });
-    }
+        }),
+        .skipped => try printDiagnostic(out, .{
+            .severity = .info,
+            .message = try std.fmt.allocPrint(arena, "test \"{s}\" is skipped: {s}", .{ case.name, case.message }),
+            .path = try std.fmt.allocPrint(arena, "tests/{s}", .{case.file}),
+        }),
+    };
     return result;
 }
 
@@ -119,7 +137,7 @@ fn runCheckTests(init: std.process.Init, session: *Session, out: *Writer) !?api.
 /// program has no graphics code, so the tests run without their pictures.
 pub fn sayNoPictures(ctx: *anyopaque) ?Renderer {
     const out: *Writer = @ptrCast(@alignCast(ctx));
-    out.writeAll("note: this program has no graphics, so it takes no pictures: screenshot, pixel and golden assertions are skipped (the full zigame runs them: `zigame test`)\n") catch {};
+    out.writeAll("note: this program has no graphics, so it takes no pictures, and a test that asks about one is skipped (the full zigame looks at them: `zigame test`)\n") catch {};
     return null;
 }
 
@@ -134,7 +152,7 @@ const LateGpu = struct {
     fn start(ctx: *anyopaque) ?Renderer {
         const self: *LateGpu = @ptrCast(@alignCast(ctx));
         self.renderer = headless.SessionRenderer.init(self.allocator, self.root) catch {
-            if (self.out) |out| out.writeAll("note: no GPU here; screenshot, pixel and golden assertions are skipped\n") catch {};
+            if (self.out) |out| out.writeAll("note: no graphics card here, so no pictures are taken, and a test that asks about one is skipped\n") catch {};
             return null;
         };
         return self.renderer.?.renderer();
@@ -153,9 +171,9 @@ pub fn runTests(init: std.process.Init, invocation: Invocation, out: *Writer) !u
     if (invocation.scene) |scene| session.ops().loadScene(scene) catch |err| return describeOpsError(err, out);
     session.play_tests.allowHelpers(init.io);
 
-    // A test may take a screenshot or assert on pixels; without a GPU those
-    // assertions SKIP rather than fail, so a headless CI runner still runs the
-    // logic half of every test (docs/TESTING.md → "CI").
+    // A test may take a screenshot or assert on pixels; without a GPU a test
+    // that asks about a picture is skipped unless its logic fails, so a headless
+    // CI runner still checks that half of it (docs/TESTING.md → "CI").
     // Started by the first test that asks for a picture: opening a GPU takes
     // longer than most suites run.
     var gpu: LateGpu = .{ .allocator = init.gpa, .root = session.project.root, .out = if (invocation.json) null else out };
@@ -171,6 +189,7 @@ pub fn runTests(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         .dir = if (invocation.rest().len > 0) invocation.rest()[0] else "tests",
         .filter = invocation.filter orelse "",
         .update_golden = invocation.update_golden,
+        .make_golden = !invocation.no_new_golden,
     };
     const result = session.ops().runTests(arena, request) catch |err| switch (err) {
         error.NotFound => {
@@ -187,20 +206,22 @@ pub fn runTests(init: std.process.Init, invocation: Invocation, out: *Writer) !u
     for (result.cases) |case| {
         switch (case.outcome) {
             .passed => try out.print("  ok   {s}  ({s}, {d:.0} ms)\n", .{ case.name, case.file, case.duration_ms }),
-            .skipped => try out.print("  skip {s}  ({s})\n", .{ case.name, case.file }),
+            .skipped => try out.print("  skip {s}  ({s})\n    {s}\n", .{ case.name, case.file, case.message }),
             .failed => {
                 try out.print("  FAIL {s}  ({s})\n    {s}\n    at frame {d}\n", .{ case.name, case.file, case.message, case.frame });
                 try printTailEvents(out, arena, case.events_json);
             },
         }
     }
-    try out.print("{s}: {d} passed, {d} failed, {d} skipped in {d:.0} ms\n", .{
+    try out.print("{s}: {d} passed, {d} failed, {d} skipped in {d:.0} ms", .{
         if (result.ok()) "ok" else "failed",
         result.passed,
         result.failed,
         result.skipped,
         result.duration_ms,
     });
+    try result.writeNotLookedAt(", but ", out);
+    try out.writeByte('\n');
     return if (result.ok()) exit_ok else exit_failure;
 }
 
@@ -235,6 +256,8 @@ fn writeTestJson(out: *Writer, result: api.TestRunResult) !void {
     try json.write(result.failed);
     try json.objectField("skipped");
     try json.write(result.skipped);
+    try json.objectField("not_looked_at");
+    try json.write(result.notLookedAt());
     try json.objectField("duration_ms");
     try json.write(result.duration_ms);
     try json.objectField("cases");
@@ -288,7 +311,7 @@ fn writeJUnit(init: std.process.Init, project_root: []const u8, relative: []cons
         });
         switch (case.outcome) {
             .passed => {},
-            .skipped => try writer.writeAll("<skipped/>"),
+            .skipped => try writer.print("<skipped message=\"{f}\"/>", .{escapeXml(case.message)}),
             .failed => try writer.print("<failure message=\"{f}\">frame {d}</failure>", .{ escapeXml(case.message), case.frame }),
         }
         try writer.writeAll("</testcase>\n");

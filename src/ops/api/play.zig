@@ -335,6 +335,8 @@ pub const TestRunRequest = struct {
     filter: []const u8 = "",
     /// Rewrite golden PNGs instead of comparing against them.
     update_golden: bool = false,
+    /// Whether `t.expect_golden` makes a golden that is not there yet. `zigame check` makes none: it changes no file of the project.
+    make_golden: bool = true,
 };
 
 pub const TestOutcome = enum { passed, failed, skipped };
@@ -344,7 +346,7 @@ pub const TestCaseResult = struct {
     /// The test file it came from.
     file: []const u8,
     outcome: TestOutcome,
-    /// The failing assertion; "" when it passed.
+    /// The failing assertion, or the picture nobody looked at (`skipped`); "" when it passed.
     message: []const u8,
     /// Simulation frame the failure happened on.
     frame: u64,
@@ -362,6 +364,21 @@ pub const TestRunResult = struct {
 
     pub fn ok(self: TestRunResult) bool {
         return self.failed == 0;
+    }
+
+    /// The tests that ask about a picture nobody looked at, and whose other questions passed. They are among the `skipped`; one that a
+    /// filter leaves out is too, but has no case.
+    pub fn notLookedAt(self: TestRunResult) u32 {
+        var count: u32 = 0;
+        for (self.cases) |case| count += @intFromBool(case.outcome == .skipped);
+        return count;
+    }
+
+    /// Says so in words, with what to do about it; nothing when every picture was looked at.
+    pub fn writeNotLookedAt(self: TestRunResult, before: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const count = self.notLookedAt();
+        if (count == 0) return;
+        try writer.print("{s}{d} test{s} a picture that nobody looked at: run `zigame test` where there is a graphics card", .{ before, count, if (count == 1) " asks about" else "s ask about" });
     }
 };
 
