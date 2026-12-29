@@ -503,7 +503,7 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     defer light.deinit();
     // Windows' software driver draws without some of them, and they have to compile there as well.
     light.finds_far = true;
-    light.ensurePipelines(&renderer.pipeline, true);
+    for ([_]bool{ false, true }) |apart| light.ensurePipelines(&renderer.pipeline, true, apart);
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});

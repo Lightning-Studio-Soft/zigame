@@ -443,8 +443,8 @@ test "first use: all that makes a scene's bounced light is there before its firs
     const without = try askedByFrames(.off, .off);
     const with = try askedByFrames(.low, .high);
     std.debug.print("first use: a scene and its frames asked for {any} pipelines without bounced light and {any} with it\n", .{ without, with });
-    // The probes' and the picture's, and the lit ones that know of them.
-    const left_out: usize = if (light_picture.findsFar(adapter_class.current())) 0 else light_picture.far_count;
+    // The probes' and the picture's, and the lit ones that know of them. Of the two pairs that ask the probes only the one for how far apart they stand.
+    const left_out: usize = if (light_picture.findsFar(adapter_class.current())) 2 else 2 + light_picture.far_count;
     try expect(with[0] >= without[0] + light_picture.LightPicture.pipeline_count - left_out + light_probes.LightProbes.pipeline_count);
     try std.testing.expectEqualSlices(usize, without[1..], with[1..]);
 }

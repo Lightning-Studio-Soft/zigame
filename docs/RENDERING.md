@@ -4766,6 +4766,18 @@ the camera's side of it. It takes the eight probes around the point, each by how
   (`PROBE_SHADED_SPACING`): at `low` a desk's whole shade is known to one of them at most, and in an office with four lamps it would be
   gone. All of it is more than twenty lookups a probe, so the cheap questions come first, and one that has next to no say isn't asked
   (`gpu/light_table_tests.zig`).
+- **Behind a desk that stands off the wall there is no dark patch.** The lamp shines down the gap on that wall, but where a window's
+  sill or a board hangs over the gap the probe above doesn't see the wall there, and the one under the desk had all the say: at `high`
+  the strip between sill and desk had down to half of the light of the wall beside it. Now the one above only has to see the lamp's way
+  to the wall half a metre before that (`PROBE_SHADED_OUT`), wherever the one below sees the wall over the desk's top. It looks for that
+  the higher up the farther below the top it stands. A board close under a ceiling, a tall bookcase or a hung panel leaves such a gap as
+  well, and a lamp in the room above would light the dark one there. So two things more are asked. The one above looks straight down, and
+  has no say here if a floor lies there, higher than the board: thick things on the desk count as one too, and there the patch stays. And
+  the one below has to see light on the wall over the desk's top, a part of what the one above has (`PROBE_GAP_LIT`): how high a panel is
+  that hangs a hand's breadth under a thin ceiling it can't tell, but the wall over it is dark. The first alone left a speck there, and the
+  second alone lit rooms with a weak lamp of their own. Against the wall a desk leaves no gap, and nothing changes. The shade of the sill
+  itself is finer than the probes know: the strip is as light as the wall beside it. That is for `high` alone (`PROBE_GAP_SPACING`): with
+  the probes of `medium` the strip has no such patch, and this made it too light.
 - **Where that finds none either it lies in a gap**, and gets the light of the probes it is least
   hidden from: half of it a tenth of a step behind what is in the way, a fifth however far in it is.
   The darkest of them are believed first, since the bright ones are the likeliest to stand behind
@@ -4792,6 +4804,14 @@ the camera's side of it. It takes the eight probes around the point, each by how
   seeing that wall, but not where a texel held the sill alone; and the probes below, which had the say there, stand in the
   shade of a desk. Where they stand less than 0.9 metres apart, one that is in doubt counts in the picture as seeing a
   place on a wall after all where it sees the same wall to both sides of it, a texel away or two (`probe_sees_there`).
+- **At `low` that wall gets the light of both probes, over the desk and under it.** A metre apart the one over the desk had all the say
+  there, and the strip under the sill was a ragged pale patch with up to 1.4 times the light of the wall beside it. The one below sees
+  the strip as well, but has the desk's edge in the same texel. So it counts as seeing it where the one above has two things in its
+  texel and that wall alone neither a texel higher nor lower, and it has the wall itself a texel lower (`probe_has_there`). It takes none
+  of its say from the other: with that the rooms beside this one got blotches. What is left is 1.2 times as light, without an edge. All
+  of these questions go over wide ranges, and its say grows evenly with them (`after_all`): beside somebody who walks past the probes
+  measure anew, and with narrow ranges the wall got 10 of 255 darker from one picture to the next. The two shaders that ask the probes
+  are made once more for this (`PROBE_APART`, `Asks.apart`): in those of the other qualities it cost up to 0.1 ms and was never used.
 - **Farther off a probe has to be sure.** Where they stand more than a metre apart a texel of their
   distances is as wide as that. One outdoors that looks past the edge of a shed with half of a texel
   takes the back wall in there for one it sees: white clouds along the roof and in the corners, from ten

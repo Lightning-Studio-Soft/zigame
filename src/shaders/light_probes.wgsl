@@ -147,6 +147,13 @@ const PROBE_SHADED: vec2<f32> = vec2<f32>(1.2, 2.0);
 const PROBE_LAMP_STEPS: vec2<f32> = vec2<f32>(6.0, 9.0);
 // And only where they stand closer than this, in metres: farther apart they know a desk's shade by one of them at most, and it would be gone.
 const PROBE_SHADED_SPACING: f32 = 0.9;
+// How many metres before a wall the way to the lamp has to be free, behind a table that doesn't touch it. And only where the probes stand
+// closer than this: a wider row leaves no such patch there, and got a pale one.
+const PROBE_SHADED_OUT: f32 = 0.5;
+const PROBE_GAP_SPACING: f32 = 0.6;
+// From which part of the light that the probe over the table has the one under it has to see on the wall over its top: under a desk by a wall
+// that is a sixth and more, in a dark room under a lit one less than a fiftieth.
+const PROBE_GAP_LIT: vec2<f32> = vec2<f32>(0.04, 0.12);
 // Past the last probe it is as it is at the last ones where those have a roof over them: this share of
 // open sky straight up, or less. Where they have twice as much the sky's light is all there is.
 const PROBE_ROOFED: f32 = 0.2;
@@ -384,6 +391,22 @@ fn probe_sees_there(reach_at: vec2<f32>, second: bool, to: vec3<f32>) -> f32 {
     let past = max(near.x - inverseSqrt(max(dot(to, to), 1.0e-4)), 0.0);
     let varies = max(near.y, near.x * near.x * 4.0e-4) + 1.0e-12;
     return varies / (varies + past * past);
+}
+
+// What a probe has where it looks `to` a place on a wall: how far that texel of its distances holds two things, and how far it holds that wall alone.
+// Both go over wide ranges: beside somebody who walks past, the probe measures anew, and what turned from no to yes there made the light jump.
+fn probe_has_there(reach_at: vec2<f32>, second: bool, to: vec3<f32>) -> vec2<f32> {
+    let ends = textureSampleLevel(env_brdf_lut, env_sampler, reach_at + probe_inside(probe_fold(to), PROBE_REACH_TEXELS) * env.probe_flags.yz, 0.0);
+    let near = select(ends.xy, ends.zw, second);
+    let times = near.x * length(to);
+    let apart = sqrt(max(near.y, 0.0)) / max(near.x, 1.0e-6);
+    let is_it = smoothstep(0.65, 0.95, times) * (1.0 - smoothstep(1.1, 1.5, times));
+    return vec2<f32>(smoothstep(0.03, 0.12, apart), is_it * (1.0 - smoothstep(0.1, 0.3, apart)));
+}
+
+// A texel of distances up or down a wall from where one looks `to`.
+fn probe_texel_up(to: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(0.0, 0.21 * dot(to, to) / max(length(to.xz), 1.0e-4), 0.0);
 }
 
 // One of the eight probes around a place, by its corner: where it is kept, and how far from the place in steps.
@@ -749,6 +772,24 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                 let right = max(probe_sees_there(reach_at, second, away + one), probe_sees_there(reach_at, second, away + 2.0 * one));
                 sees = max(sees, min(left, right) * saturate(2.5 - 5.0 * abs(face.y)));
             }
+            // A metre apart one probe over a desk and one under it are all there is before the wall behind it. To the one above a window's sill
+            // and the night over that are as far off as the wall they hide, and the one below has the desk's edge in the same texel as the wall:
+            // the first had all the say, and under the sill lay a ragged pale patch. Where the one above has two things there and the wall alone
+            // neither a texel higher nor lower, and the one below does have it a texel lower, that one sees the place as well.
+            var after_all = 0.0;
+            if (PROBE_APART && !nearer && !beyond && !on_way && upper.y < 0.5 && away.y > 0.0 && abs(face.y) < 0.5 && before > 0.0 && sees < 0.98) {
+                after_all = saturate(2.5 - 5.0 * abs(face.y)) * saturate(8.0 * away.y) * smoothstep(0.0, 0.6, probe_has_there(reach_at, second, away).x * probe_has_there(reach_at, second, away - probe_texel_up(away)).y);
+                if (after_all > 0.0) {
+                    let over = select(place.y + 1.0, 0.0, place.y + 1.5 >= env.probe_size.y);
+                    let over_state = textureLoad(env_brdf_lut, vec2<i32>(vec2<f32>(PROBE_TABLE + place.x + env.probe_size.x * over, row)), 0);
+                    let over_reach = vec2<f32>(couple + env.probe_size.x * 0.5 * over, row) * reach_step + vec2<f32>(0.0, reach_top) * texel;
+                    let down = away - vec3<f32>(0.0, 1.0, 0.0) + state.xyz - over_state.xyz;
+                    let alone = max(probe_has_there(over_reach, second, down + probe_texel_up(down)).y, probe_has_there(over_reach, second, down - probe_texel_up(down)).y);
+                    after_all *= smoothstep(0.0, 0.8, probe_has_there(over_reach, second, down).x * (1.0 - alone)) * saturate(over_state.w);
+                }
+                // Its say goes by the third power of this, and shall grow evenly.
+                sees = max(sees, pow(max(after_all, 1.0e-6), 1.0 / 3.0));
+            }
             let faces = saturate(before / PROBE_LIFT);
             // Where none of them sees the surface it lies in a gap: under a ball on the
             // floor, or a car. How much light finds its way in there says the one that
@@ -760,7 +801,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             let joins = saturate(min((before + PROBE_BESIDE) * 3.0, 8.0 * min(min(between.x, between.y), between.z)));
             let plainly = joins * smoothstep(0.05, 0.5, sees);
             let hidden = PROBE_HIDDEN * min(1.0, 0.75 / spacing);
-            let shown = 1.0 - smoothstep(hidden.x, hidden.y, behind);
+            let shown = max(1.0 - smoothstep(hidden.x, hidden.y, behind), after_all);
             // At the edge of a thing a texel holds the thing and what lies beyond it: the
             // surface may be behind the nearer of the two.
             let apart = max(sqrt(varies), varies / max(nearness.x, 1.0e-6));
@@ -791,7 +832,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             // goes by the narrow one there, for the side of a window is often lit by one that isn't sure.
             let widest = nearness.x + apart * (1.0 + select(edge, far * split, PROBE_PICTURE && !beyond));
             let at_least = max(widest - from_there, 0.0) / (from_there * max(widest, from_there));
-            let holds = max(saturate(4.0 - 4.0 * smoothstep(hidden.x, hidden.y, at_least)), indoors);
+            let holds = max(max(saturate(4.0 - 4.0 * smoothstep(hidden.x, hidden.y, at_least)), indoors), after_all);
             let believed = 1.0 - (1.0 - holds) * strict;
             let past_it = select(edge * (1.0 - saturate(4.0 * surely) * smoothstep(PROBE_PAST.x, PROBE_PAST.y, nearness.x / from_there)), 0.0, nearer || beyond);
             // One squeezed into a gap knows the gap, and the floor beside it less well.
@@ -931,7 +972,28 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                         let through = saturate(height / max(lamp.y, 1.0e-3));
                         // Where the way from the place to the lamp comes through that height the one above has to see past it. None does
                         // through a floor or a roof: a dark room under a lit one stays dark to the last bit.
-                        let from_over = lamp * (through - 1.0) + its_way - vec3<f32>(0.0, 0.08, 0.0);
+                        // Before a wall it can't where a window's sill hangs over the gap behind the table. What comes down that gap comes in under the
+                        // sill, so it only has to see the way a little before it comes to the wall. There is a gap where the one below sees the wall
+                        // over the table's top, and that the higher up the farther below the top it stands: right over it a ceiling would seem to have one too.
+                        // Over that top itself nothing of the table is in the way, and nobody asks.
+                        let out_by = PROBE_SHADED_OUT / (spacing * max(length(lamp), 1.0e-3));
+                        var gap = select(0.0, saturate(2.5 - 5.0 * abs(face.y)) * saturate(3.0 - 3.0 * through / out_by), spacing < PROBE_GAP_SPACING);
+                        if (gap > 0.0) {
+                            // Not where the one above stands in another room: over a board close under a ceiling it has that room's floor below it, higher than
+                            // the board, and a lamp there lit the dark room. Straight down is the middle of the last texel of its map.
+                            let below = textureSampleLevel(env_brdf_lut, env_sampler, over_reach + (PROBE_REACH_TEXELS - 0.5) * texel, 0.0);
+                            gap *= 1.0 - smoothstep(0.1, 0.16, lamp.y - its_way.y - 1.0 / max(select(below.x, below.z, second), 1.0e-3) - height);
+                        }
+                        if (gap > 0.0) {
+                            let right_over = vec3<f32>(0.0, max(height, 0.0) + max(0.1, 0.35 * (max(height, 0.0) - stands.y)), 0.0) - stands;
+                            let looks = textureSampleLevel(env_brdf_lut, env_sampler, reach_at + probe_inside(probe_fold(right_over), PROBE_REACH_TEXELS) * texel, 0.0);
+                            gap *= select(1.0, 1.0 - smoothstep(1.05, 1.25, select(looks.x, looks.z, second) * length(right_over)), height > 0.0);
+                            // And there it sees light. Over a board close under a ceiling, or a cupboard, it sees none in a dark room, however thin that ceiling is:
+                            // then the one above stands in another room, and a lamp there would light this one.
+                            let sees_lit = probe_lit((probe_inside(probe_fold(right_over), PROBE_LIGHT_TEXELS) + vec2<f32>(0.0, light_top + probe_shine_below())) * texel + corner_at);
+                            gap *= smoothstep(PROBE_GAP_LIT.x, PROBE_GAP_LIT.y, dot(sees_lit.rgb, vec3<f32>(1.0)) / max(dot(lit.rgb, vec3<f32>(1.0)), 1.0e-20));
+                        }
+                        let from_over = lamp * (max(through, min(out_by, 1.0) * gap) - 1.0) + its_way - vec3<f32>(0.0, 0.08, 0.0);
                         let seen = textureSampleLevel(env_brdf_lut, env_sampler, over_reach + probe_inside(probe_fold(from_over), PROBE_REACH_TEXELS) * texel, 0.0);
                         let met = select(seen.xy, seen.zw, second);
                         from_lamp *= smoothstep(0.93, 1.0, 1.0 / max((met.x + 0.5 * sqrt(max(met.y, 0.0))) * length(from_over), 1.0e-3));
@@ -947,7 +1009,10 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                             let holds_it = select(held.xy, held.zw, second);
                             let times = holds_it.x * length(from_under);
                             let above = smoothstep(0.0, 0.1, height);
-                            let hides = above * smoothstep(0.6, 1.0, times) * (1.0 - smoothstep(0.4, 0.7, sqrt(max(holds_it.y, 0.0)) / max(holds_it.x, 1.0e-6)));
+                            // In such a gap what ends its look there is the wall behind, as long as it is no nearer than that.
+                            let to_wall = times * dot(stands, face) / max(-dot(from_under, face), 1.0e-3);
+                            let ends_there = mix(smoothstep(0.6, 1.0, times), smoothstep(1.1, 1.5, to_wall), gap);
+                            let hides = above * ends_there * (1.0 - smoothstep(0.4, 0.7, sqrt(max(holds_it.y, 0.0)) / max(holds_it.x, 1.0e-6)));
                             // By how far off the lamp is from the place, and how much that faces it.
                             let farther = min(dot(its_way, its_way) / max(dot(lamp, lamp), 1.0e-6), 1.0) * min(max(dot(normal, lamp), 0.0) * inverseSqrt(max(dot(lamp, lamp), 1.0e-12)) / max(dot(normal, its_way) * inverseSqrt(max(dot(its_way, its_way), 1.0e-12)), 0.1), 1.0);
                             light += max(lit - light, vec4<f32>(0.0)) * (from_lamp * (1.0 - hides) * farther);

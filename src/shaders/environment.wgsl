@@ -33,6 +33,9 @@ override PROBE_PICTURE: bool = false;
 // more of them fit side by side. A texel that would ask on says so (`probe_asks_on`), and a shader with all of it asks
 // for that one later.
 override PROBE_PLAIN: bool = false;
+// The probes stand a metre apart, as at `low`: then a place under a window's sill asks a little more (light_probes.wgsl). In shaders of its own,
+// for the others were slower with it though they never came there.
+override PROBE_APART: bool = false;
 // Texels along a side of the split sum's table.
 const PROBE_TABLE: f32 = 32.0;
 

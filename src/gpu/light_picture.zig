@@ -69,6 +69,9 @@ pub const Step = enum {
     shows,
     show_few,
     airs,
+    /// `asks` and `few` for probes that stand a metre apart (`Asks.apart`).
+    asks_apart,
+    few_apart,
 
     /// Whether it is one of those for what is far away.
     fn isFar(self: Step) bool {
@@ -250,6 +253,8 @@ pub const Asks = struct {
     every_other: bool = false,
     /// On how many ways one looks around itself that has nobody to share with.
     ways: u32 = 8,
+    /// The probes stand so far apart that a place under a window's sill asks a little more (`PROBE_APART`).
+    apart: bool = false,
 };
 
 /// What a frame's picture is made from.
@@ -606,18 +611,22 @@ pub const LightPicture = struct {
     pub const pipeline_count = step_count + light_depth.LightDepth.pipeline_count;
 
     /// Whether the one at `place` is there, or none is asked for: a picture without the light
-    /// in the air (`air`) does without what makes that, and one without rays for what is far
-    /// away (`finds_far`) without theirs.
-    pub fn hasPipeline(self: *const LightPicture, air: bool, place: usize) bool {
+    /// in the air (`air`) does without what makes that, one without rays for what is far
+    /// away (`finds_far`) without theirs, and one asks its probes as far apart as they stand (`Asks.apart`).
+    pub fn hasPipeline(self: *const LightPicture, air: bool, apart: bool, place: usize) bool {
         if (place >= step_count) return self.drawer.pipelines[place - step_count] != null;
         const step: Step = @fromBackingInt(@intCast(place));
-        return self.pipelines.get(step) != null or (step == .airs and !air) or (step.isFar() and !self.finds_far);
+        return self.pipelines.get(step) != null or (step == .airs and !air) or (step.isFar() and !self.finds_far) or switch (step) {
+            .asks, .few => apart,
+            .asks_apart, .few_apart => !apart,
+            else => false,
+        };
     }
 
     /// What asks for every texel: with the plain looks alone (`PROBE_PLAIN`), as the light is made, or with all of them at
     /// once, which finds the same and takes longer.
-    pub fn askPipeline(self: *const LightPicture, plain: bool) wgpu.WGPUComputePipeline {
-        const constants = [_]trace_pass.Constant{ .{ .name = "PROBE_LIT", .value = 1 }, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_PLAIN", .value = @floatFromInt(@intFromBool(plain)) } };
+    pub fn askPipeline(self: *const LightPicture, plain: bool, apart: bool) wgpu.WGPUComputePipeline {
+        const constants = [_]trace_pass.Constant{ .{ .name = "PROBE_LIT", .value = 1 }, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_PLAIN", .value = @floatFromInt(@intFromBool(plain)) }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(apart)) } };
         return trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_picture", &.{ self.probes_layout, self.asks_layout }, &constants);
     }
 
@@ -627,9 +636,9 @@ pub const LightPicture = struct {
         const step: Step = @fromBackingInt(@intCast(place));
         const lit = trace_pass.Constant{ .name = "PROBE_LIT", .value = 1 };
         self.pipelines.set(step, switch (step) {
-            .asks => self.askPipeline(true),
+            .asks, .asks_apart => self.askPipeline(true, step == .asks_apart),
             .groups => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few_groups", &.{ self.told_layout, self.groups_layout }, &.{}),
-            .few => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few", &.{ self.probes_layout, self.few_layout }, &.{ lit, .{ .name = "PROBE_PICTURE", .value = 1 } }),
+            .few, .few_apart => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few", &.{ self.probes_layout, self.few_layout }, &.{ lit, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(step == .few_apart)) } }),
             .far_test => trace_pass.pipeline(self.device, "light_far", far_source, "cs_probe_far_test", &.{ self.sky_layout, self.rays_layout, self.far_test_layout }, &.{}),
             .far_pick => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_far_pick", &.{ self.told_layout, self.far_pick_layout }, &.{}),
             .far_groups => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_far_groups", &.{ self.told_layout, self.far_groups_layout }, &.{}),
@@ -647,21 +656,22 @@ pub const LightPicture = struct {
 
     /// Have those there that a picture needs, where nobody had them made before
     /// (`bounced_light.warmUp`).
-    pub fn ensurePipelines(self: *LightPicture, scene: *const forward.ForwardPipeline, air: bool) void {
+    pub fn ensurePipelines(self: *LightPicture, scene: *const forward.ForwardPipeline, air: bool, apart: bool) void {
         const Work = struct {
             picture: *LightPicture,
             base: forward.PipelineBase,
             air: bool,
+            apart: bool,
 
             pub fn has(work: @This(), place: usize) bool {
-                return work.picture.hasPipeline(work.air, place);
+                return work.picture.hasPipeline(work.air, work.apart, place);
             }
 
             pub fn make(work: @This(), place: usize) void {
                 work.picture.makePipeline(work.base, place);
             }
         };
-        together.ensure(pipeline_count, Work{ .picture = self, .base = scene.base(), .air = air });
+        together.ensure(pipeline_count, Work{ .picture = self, .base = scene.base(), .air = air, .apart = apart });
     }
 
     /// A photo is taken: what it was made in is as large as the photo.
@@ -693,7 +703,7 @@ pub const LightPicture = struct {
     /// Room for a frame's picture, which `record` then makes. Nothing may fail after it.
     pub fn prepare(self: *LightPicture, scene: *const forward.ForwardPipeline, now: Now) !void {
         self.now = null;
-        self.ensurePipelines(scene, now.air);
+        self.ensurePipelines(scene, now.air, now.asks.apart);
         const room = now.room;
         const held = &self.held[Held.whose(now.photo, now.captured)];
         if (!std.meta.eql(held.room, room) or held.every_other != now.asks.every_other) {
@@ -822,9 +832,9 @@ pub const LightPicture = struct {
         defer wgpu.wgpuBindGroupRelease(coarse);
         run(encoder, "light_coarse", self.pipelines.get(.coarse).?, .{ where, coarse }, .{ (now.room.width + 1) / 2, (now.room.height + 1) / 2 });
         wgpu.wgpuCommandEncoderClearBuffer(encoder, held.few.?, 0, few_counts * @sizeOf(u32));
-        run(encoder, "light_asks", self.pipelines.get(.asks).?, .{ probes, asks }, asks_for);
+        run(encoder, "light_asks", self.pipelines.get(if (now.asks.apart) .asks_apart else .asks).?, .{ probes, asks }, asks_for);
         if (self.counted) |into| wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, held.few.?, 0, into, 0, few_counts * @sizeOf(u32));
-        self.runFew(encoder, "light_few", .few, .{ where, groups }, .{ probes, few }, held.few_groups.?);
+        self.runFew(encoder, "light_few", if (now.asks.apart) .few_apart else .few, .{ where, groups }, .{ probes, few }, held.few_groups.?);
         if (self.finds_far) self.recordFar(frame, now, held, where, camera, reads[0..3].*, .{ asked[4], asked[5] }, asks_for);
         const after = frame.encoder;
         run(after, "light_gathers", self.pipelines.get(.gathers).?, .{ where, gathers }, asks_for);

@@ -75,7 +75,10 @@ fn look(live: *world_renderer.WorldRenderer, eye: [3]f32, target: [3]f32, asks: 
     });
     defer pipeline_share.releaseBindGroupLayout(layout);
     const scene = &field.collector.scene;
-    const looker = trace_pass.pipeline(device.device, "even_look", looking_source, "cs_even", &.{ layout, scene.layout }, &.{.{ .name = "PROBE_PICTURE", .value = if (asks == .picture) 1 else 0 }});
+    const looker = trace_pass.pipeline(device.device, "even_look", looking_source, "cs_even", &.{ layout, scene.layout }, &.{
+        .{ .name = "PROBE_PICTURE", .value = if (asks == .picture) 1 else 0 },
+        .{ .name = "PROBE_APART", .value = if (asks == .picture and field.probes.shape.asks.apart) 1 else 0 },
+    });
     defer pipeline_share.releaseComputePipeline(looker);
     const Looking = extern struct { to_world: [16]f32, eye: [3]f32, side: u32 };
     const looking = Looking{ .to_world = @bitCast(support.Stage.toWorld(eye, target, 1.4)), .eye = eye, .side = side };

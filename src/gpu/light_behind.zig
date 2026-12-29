@@ -123,7 +123,10 @@ pub const Coming = struct {
     }
 
     fn make(self: *Coming, place: usize) void {
-        if (place < pictures) return self.picture.makePipeline(self.base, place);
+        if (place < pictures) {
+            if (!self.picture.hasPipeline(true, self.field.probes.shape.asks.apart, place)) self.picture.makePipeline(self.base, place);
+            return;
+        }
         self.field.probes.makePipeline(self.field.collector.scene.layout, place - pictures);
     }
 

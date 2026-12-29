@@ -118,7 +118,7 @@ pub const Quality = enum {
 
     pub fn shape(self: Quality) Shape {
         return switch (self) {
-            .low => .{ .size = .{ 16, 8, 16 }, .levels = 4, .spacing = 1, .groups = 512, .rush = 2048, .coarse = 3, .asks = .{ .every_other = true, .ways = 4 } },
+            .low => .{ .size = .{ 16, 8, 16 }, .levels = 4, .spacing = 1, .groups = 512, .rush = 2048, .coarse = 3, .asks = .{ .every_other = true, .ways = 4, .apart = true } },
             .medium => .{ .size = .{ 20, 10, 20 }, .levels = 5, .spacing = 0.75, .groups = 1024, .rush = 3072, .asks = .{ .every_other = true } },
             .high => .{ .size = .{ 24, 12, 24 }, .levels = 5, .spacing = 0.5, .groups = 2048, .rush = 4096, .cut = 16384, .coarsest = 2 },
         };

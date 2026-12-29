@@ -1131,11 +1131,13 @@ const InTwo = struct {
         const plain = try headless.renderToPixels(allocator, renderer, device.instance, world, camera.camera(), sides[0], sides[1], 0, null);
         defer allocator.free(plain);
         light.counted = null;
-        const made = light.pipelines.get(.asks);
-        const all_looks = light.askPipeline(false);
+        const apart = world.getComponent(world.entitiesWith(components.Environment)[0], components.Environment).?.bounced_light == .low;
+        const asks: light_picture.Step = if (apart) .asks_apart else .asks;
+        const made = light.pipelines.get(asks).?;
+        const all_looks = light.askPipeline(false, apart);
         defer pipeline_share.releaseComputePipeline(all_looks);
-        light.pipelines.set(.asks, all_looks);
-        defer light.pipelines.set(.asks, made);
+        light.pipelines.set(asks, all_looks);
+        defer light.pipelines.set(asks, made);
         const whole = try headless.renderToPixels(allocator, renderer, device.instance, world, camera.camera(), sides[0], sides[1], 0, null);
         defer allocator.free(whole);
         try lab.showPictures(name, sides[0], sides[1], &.{ plain, whole });
