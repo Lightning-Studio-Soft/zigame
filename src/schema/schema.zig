@@ -186,14 +186,7 @@ pub fn writeFieldSchema(jws: *Stringify, descriptor: *const FieldDescriptor, def
         .float => {
             try jws.objectField("type");
             try jws.write("number");
-            if (std.math.isFinite(descriptor.min)) {
-                try jws.objectField("minimum");
-                try jws.print("{d}", .{descriptor.min});
-            }
-            if (std.math.isFinite(descriptor.max)) {
-                try jws.objectField("maximum");
-                try jws.print("{d}", .{descriptor.max});
-            }
+            try writeBounds(jws, descriptor);
         },
         .int => {
             const bounds = intBounds(descriptor);
@@ -216,6 +209,7 @@ pub fn writeFieldSchema(jws: *Stringify, descriptor: *const FieldDescriptor, def
             try jws.beginObject();
             try jws.objectField("type");
             try jws.write("number");
+            if (descriptor.bounded_lanes) try writeBounds(jws, descriptor);
             try jws.endObject();
             try jws.objectField("minItems");
             try jws.write(if (descriptor.field_type == .color) @as(usize, 3) else lanes);
@@ -253,6 +247,17 @@ pub fn writeFieldSchema(jws: *Stringify, descriptor: *const FieldDescriptor, def
         try serialization.writeField(jws, descriptor, bytes.ptr);
     }
     try jws.endObject();
+}
+
+fn writeBounds(jws: *Stringify, descriptor: *const FieldDescriptor) Stringify.Error!void {
+    if (std.math.isFinite(descriptor.min)) {
+        try jws.objectField("minimum");
+        try jws.print("{d}", .{descriptor.min});
+    }
+    if (std.math.isFinite(descriptor.max)) {
+        try jws.objectField("maximum");
+        try jws.print("{d}", .{descriptor.max});
+    }
 }
 
 fn writeSceneDocument(jws: *Stringify, registry: *const ComponentRegistry) Stringify.Error!void {

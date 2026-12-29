@@ -47,11 +47,11 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     host.world.chunk_source = &session.procgen.registry;
     host.world.chunk_stream_on_render = true;
     const settings: rendering_settings.Settings = session.project.manifest().rendering orelse .{};
-    // The first picture of a scene has this to do in a game's window too.
-    host.world.warmScene(&session.world, &session.prefabs, settings, true);
     const measured = host.world.measured;
     host.world.measured = true;
     defer host.world.measured = measured;
+    // Warm the same motion history that will draw this picture.
+    host.world.warmScene(&session.world, &session.prefabs, settings, true);
     try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, settings);
     if (host.overlay) |live| @import("screen_overlay.zig").draw(session, live, host.world, target.view, width, height);
     timers.end();

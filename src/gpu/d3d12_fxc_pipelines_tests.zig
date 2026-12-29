@@ -658,3 +658,52 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     std.debug.print("FXC: {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(@as(usize, 0), checker.failures);
 }
+
+/// A compiler that hangs never gives the test back, so this ends the process instead.
+fn endAfter(seconds: i64) void {
+    std.testing.io.sleep(.fromSeconds(seconds), .awake) catch return;
+    std.debug.panic("FXC has not come back for {d} seconds", .{seconds});
+}
+
+// The fur's pipelines are here and not in the test above, so that a change to a
+// hair has its answer in minutes. Pipelines are made and nothing is submitted: the
+// card draws nothing.
+test "on Direct3D 12 through FXC a coat of fur compiles, with bounced light and without" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var limit = try std.testing.io.concurrent(endAfter, .{20 * 60});
+    defer limit.cancel(std.testing.io);
+    var recorder: Recorder = .{};
+    var gpu = openFxcDevice(&recorder) orelse {
+        std.debug.print("no Direct3D 12 adapter; skipping\n", .{});
+        return error.SkipZigTest;
+    };
+    defer gpu.deinit();
+    var checker = Checker{ .recorder = &recorder, .instance = gpu.instance };
+    checker.open();
+    var pipeline = forward.ForwardPipeline.init(gpu.device, gpu.queue, world_renderer.target_format, post_pipeline.hdr_format, 16, 16, .{});
+    defer pipeline.deinit();
+    var velocity = velocity_pass.VelocityPass.init(allocator, gpu.device, gpu.queue);
+    defer velocity.deinit();
+    checker.close("what a coat stands on", .{});
+    // Both colour targets write depth. Pair each with one of the two
+    // shadow shaders so every entry point is compiled once per mesh type.
+    for ([_]bool{ false, true }) |bounces| {
+        pipeline.probes = bounces;
+        for ([_]bool{ false, true }) |skin| for ([_]bool{ false, true }) |hdr| {
+            checker.open();
+            pipeline.fur.ask(&pipeline, skin, hdr, if (hdr) 6 else 2);
+            checker.close("fur colour, depth and shadows, bounced light {}, skinned {}, hdr {}, detailed shadows {}", .{ bounces, skin, hdr, hdr });
+        };
+    }
+    for ([_]bool{ false, true }) |skin| {
+        checker.open();
+        velocity.askFur(&pipeline, skin);
+        checker.close("fur motion, skinned {}", .{skin});
+    }
+    // Nothing was put off: each of them is there. A shadow has no bounced light.
+    for (pipeline.fur.variants, 0..) |lit, bounces| for (lit) |row| for (row, 0..) |slot, pass| {
+        try std.testing.expectEqual(bounces == 0 or pass < 2, slot.pipeline != null);
+    };
+    std.debug.print("FXC: the fur in {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
+    try std.testing.expectEqual(0, checker.failures);
+}

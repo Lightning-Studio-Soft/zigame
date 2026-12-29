@@ -751,6 +751,13 @@ one:
   it without a stop. What draws the kept shadow maps is made for every scene.
   So is, in a scene with bounced light, all that makes that light, for as long as a second at most; what
   takes longer comes in behind the frames ("Bounced light" → "Coming in behind the frames").
+- A mesh with `Fur` in the scene or a named prefab also prepares its shells
+  for each colour target the cameras and probes use. The shells write depth
+  in the same pass. The mesh's shadow switch and the coat's quality select
+  the shadow shader. With `rendering.resolution`, temporal upscaling, TAA or
+  motion blur also prepare motion for the hair. An animated model can have
+  rigid and skinned parts, so both are prepared even while the file loads.
+  A scene with no coats makes none of these pipelines.
 - **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
   bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
   if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.
@@ -7054,6 +7061,12 @@ Where light bounces (`bounced_light`), a hair has the light that arrives at the 
 (`fur_around` in `fur_light.wgsl`), so an animal in a dark room has none of the sky's. What bounces off the
 animal does so off its skin: rays meet the body and no hair. Without it the coat has the sky's light
 everywhere, as before. The water on a soaked lock mirrors the same light.
+
+`wind` is a breeze along the three world axes, in hair lengths. Each value can
+be **−32 to 32**. The dry curve limits the turn to eight, so this leaves room
+for gusts and keeps the squared wind length finite. Scene files, tool edits
+and Lua writes (including `set_many`) reject values outside that range.
+When restoring live state, each axis is held to the nearest limit.
 
 Each picture draws the hair by chance, and smoothing over time (`taa`, or the `temporal`
 upscaler) makes strands of it. While an animal turns, `coat_past` of `temporal.wgsl` and

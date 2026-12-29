@@ -28,6 +28,7 @@ pub fn build(arena: std.mem.Allocator, mesh: Mesh) ![][4]u32 {
 }
 
 fn packUv(u: f32, v: f32) u32 {
+    if (!std.math.isFinite(u) or !std.math.isFinite(v)) return 0;
     const x: u32 = @intFromFloat(@round(@min(1, @max(0, u)) * 65535));
     const y: u32 = @intFromFloat(@round(@min(1, @max(0, v)) * 65535));
     return x | (y << 16);

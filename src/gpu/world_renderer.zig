@@ -2006,14 +2006,11 @@ pub const WorldRenderer = struct {
         if (self.drawsAllMotion()) {
             velocity_view = self.meshVelocity().render(self.draws.items, view_proj, previous_view_proj, size.width, size.height);
         } else if (self.velocity_frame) {
-            if (self.velocity == null) {
-                self.velocity = velocity_pass_mod.VelocityPass.init(self.allocator, self.device, self.queue);
-                self.velocity.?.crowd_motion.line = @intFromBool(self.past_of_readbacks);
-            }
-            velocity_view = try self.velocity.?.render(.{
+            velocity_view = try self.velocityFor(self.past_of_readbacks).render(.{
                 .draws = self.draws.items[0..self.opaque_count],
                 .outlines = self.outline_draws.items,
                 .fur_layout = self.pipeline.fur.map_layout,
+                .builder = &self.pipeline.builder,
                 .tag_still_fur = jitters,
                 .instances = self.instances.items,
                 .previous = self.instance_previous.items,
@@ -2208,6 +2205,17 @@ pub const WorldRenderer = struct {
     /// the past of another picture is not this one's.
     fn shotOf(world: *const World) u64 {
         return (world.write_revision >> 40) | @as(u64, film_lens.cutsIn(world)) << 24;
+    }
+
+    /// A scene can be warmed between two pictures that keep separate motion
+    /// histories. Prepare the pass the next frame will draw with.
+    pub fn velocityFor(self: *WorldRenderer, readbacks: bool) *velocity_pass_mod.VelocityPass {
+        const slot = if (readbacks == self.past_of_readbacks) &self.velocity else &self.past_aside.velocity;
+        if (slot.* == null) {
+            slot.* = .init(self.allocator, self.device, self.queue);
+            slot.*.?.crowd_motion.line = @intFromBool(readbacks);
+        }
+        return &slot.*.?;
     }
 
     /// 1.0's motion vectors.

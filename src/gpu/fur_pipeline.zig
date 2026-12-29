@@ -3,14 +3,19 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const forward = @import("forward_pipeline.zig");
 const share = @import("pipeline_share.zig");
+const Slot = @import("pipeline_builder.zig").Slot;
 const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
 const Skin = @import("../assets/gltf.zig").SkinVertex;
 const Instance = @import("gpu_types.zig").InstanceData;
 const Pipeline = forward.ForwardPipeline;
 const Pass = enum(u8) { ldr, hdr, shadow, detailed_shadow };
 
-fn shadowPass(draw: *const forward.DrawCommand) Pass {
-    return if (draw.fur_shadow_layers > 2) .detailed_shadow else .shadow;
+fn shadowPass(layers: u8) Pass {
+    return if (layers > 2) .detailed_shadow else .shadow;
+}
+
+fn isShadow(kind: Pass) bool {
+    return kind == .shadow or kind == .detailed_shadow;
 }
 
 fn label(s: []const u8) wgpu.WGPUStringView {
@@ -21,7 +26,7 @@ fn label(s: []const u8) wgpu.WGPUStringView {
 pub const Pipelines = struct {
     map_layout: wgpu.WGPUBindGroupLayout = null,
     /// By whether light bounces (`ForwardPipeline.probes`), the mesh and the pass. A shadow is the same in both.
-    variants: [2][2][4]wgpu.WGPURenderPipeline = @splat(@splat(@splat(null))),
+    variants: [2][2][4]Slot = @splat(@splat(@splat(.{}))),
 
     /// Shared only by coat passes. The shape and state maps are read in both stages.
     pub fn layout(self: *Pipelines, device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
@@ -42,22 +47,47 @@ pub const Pipelines = struct {
     /// Release only the variants actually used.
     pub fn deinit(self: *Pipelines) void {
         if (self.map_layout != null) share.releaseBindGroupLayout(self.map_layout);
-        for (self.variants) |lit| for (lit) |row| for (row) |pipe| if (pipe != null) share.releaseRenderPipeline(pipe);
+        for (&self.variants) |*lit| for (lit) |*row| for (row) |*slot| slot.release();
     }
 
-    /// Build colour and shadow variants before either pass begins.
+    /// Have the scene's workers make the same variants a draw will need.
+    pub fn ask(self: *Pipelines, pipeline: *Pipeline, skin: bool, hdr: bool, shadows: u8) void {
+        self.ensure(pipeline, skin, if (hdr) .hdr else .ldr, true);
+        if (shadows != 0) self.ensure(pipeline, skin, shadowPass(shadows), true);
+    }
+
+    /// A draw needs its exact colour and depth, even if it was never seen ahead.
     pub fn prepare(self: *Pipelines, pipeline: *Pipeline, draw: *const forward.DrawCommand, hdr: bool) void {
         const skin = draw.skin_vertex_buffer != null;
-        const slot = &self.variants[@intFromBool(pipeline.probes)][@intFromBool(skin)][@intFromBool(hdr)];
-        if (slot.* == null) slot.* = make(pipeline, skin, if (hdr) .hdr else .ldr);
-        const shadow = &self.variants[0][@intFromBool(skin)][@backingInt(shadowPass(draw))];
-        if (draw.cast_shadows and shadow.* == null) shadow.* = make(pipeline, skin, shadowPass(draw));
+        self.ensure(pipeline, skin, if (hdr) .hdr else .ldr, false);
+        if (draw.cast_shadows) self.ensure(pipeline, skin, shadowPass(draw.fur_shadow_layers), false);
+    }
+
+    fn ensure(self: *Pipelines, pipeline: *Pipeline, skin: bool, kind: Pass, ahead: bool) void {
+        const probes = pipeline.probes and !isShadow(kind);
+        const slot = &self.variants[@intFromBool(probes)][@intFromBool(skin)][@backingInt(kind)];
+        if (slot.pipeline != null) return;
+        if (slot.order != null) {
+            if (!ahead) pipeline.builder.require(slot);
+            return;
+        }
+        const recipe = Recipe{
+            .base = pipeline.base(),
+            .maps = self.layout(pipeline.device),
+            .light = pipeline.shadow_bind_group_layout,
+            .skin = skin,
+            .kind = kind,
+            .probes = probes,
+        };
+        if (ahead) {
+            _ = pipeline.builder.get(slot, .{ .fur = recipe });
+        } else slot.pipeline = recipe.make();
     }
 
     /// Group zero already holds either the scene or the light.
     pub fn encode(self: *const Pipelines, pipeline: *const Pipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const forward.DrawCommand, kind: Pass) wgpu.WGPURenderPipeline {
-        const variant = if (kind == .shadow) shadowPass(draw) else kind;
-        const pipe = self.variants[@intFromBool(kind != .shadow and pipeline.probes)][@intFromBool(draw.skin_vertex_buffer != null)][@backingInt(variant)];
+        const variant = if (kind == .shadow) shadowPass(draw.fur_shadow_layers) else kind;
+        const pipe = self.variants[@intFromBool(kind != .shadow and pipeline.probes)][@intFromBool(draw.skin_vertex_buffer != null)][@backingInt(variant)].pipeline;
         wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipe);
         wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
         wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.outline_normal_buffer.?, 0, @as(u64, draw.vertex_count) * 12);
@@ -78,12 +108,31 @@ pub const Pipelines = struct {
     }
 };
 
-fn make(pipeline: *Pipeline, skin: bool, kind: Pass) wgpu.WGPURenderPipeline {
-    const shadow = kind == .shadow or kind == .detailed_shadow;
+/// A worker holds GPU handles by value. The renderer can move while it runs.
+pub const Recipe = struct {
+    base: forward.PipelineBase,
+    maps: wgpu.WGPUBindGroupLayout,
+    light: wgpu.WGPUBindGroupLayout,
+    skin: bool,
+    kind: Pass,
+    /// Its light from around bounces. Never for a shadow.
+    probes: bool,
+
+    /// Build the shell or shadow pipeline.
+    pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
+        return create(self);
+    }
+};
+
+fn create(recipe: *const Recipe) wgpu.WGPURenderPipeline {
+    const skin = recipe.skin;
+    const kind = recipe.kind;
+    const pipeline = &recipe.base;
+    const shadow = isShadow(kind);
     const source: []const u8 = if (shadow) @embedFile("../shaders/fur_shadow.wgsl") ++ common else forward.main_shader_src ++ common ++ @embedFile("../shaders/fur_light.wgsl");
     const shader = forward.createShaderModule(pipeline.device, "fur", source);
     defer share.releaseShaderModule(shader);
-    const groups = [_]wgpu.WGPUBindGroupLayout{ if (shadow) pipeline.shadow_bind_group_layout else pipeline.scene_bind_group_layout, pipeline.fur.map_layout, pipeline.joint_bind_group_layout };
+    const groups = [_]wgpu.WGPUBindGroupLayout{ if (shadow) recipe.light else pipeline.scene, recipe.maps, pipeline.joints };
     const layout = share.pipelineLayout(pipeline.device, &.{ .nextInChain = null, .label = label("fur"), .bindGroupLayoutCount = if (skin) 3 else 2, .bindGroupLayouts = &groups });
     defer share.releasePipelineLayout(layout);
     const vertex = [_]wgpu.WGPUVertexAttribute{
@@ -119,8 +168,8 @@ fn make(pipeline: *Pipeline, skin: bool, kind: Pass) wgpu.WGPURenderPipeline {
         .depthBiasSlopeScale = 0,
         .depthBiasClamp = 0,
     };
-    const constants = forward.probeConstants(pipeline.probes, false);
-    const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = if (kind == .hdr) pipeline.hdr_format else pipeline.surface_format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
+    const constants = forward.probeConstants(recipe.probes, false);
+    const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = pipeline.formats[@intFromBool(kind == .hdr)], .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
     return share.renderPipeline(pipeline.device, &.{
         .nextInChain = null,
         .label = label("fur"),
