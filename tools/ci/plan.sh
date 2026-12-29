@@ -47,12 +47,13 @@ fi
 # The test files that hold a budget or a whole list over a table the engine is made of (recipes, the
 # guide, features, components and their fields, reactions, settings, tools, commands). A row added
 # anywhere can break one of them, and by imports they are far from it, so every change under src/ runs
-# them: all together a few seconds. A slow test file does not belong here: give its table test a file
-# of its own.
+# them: these take a few seconds together. A slow test file does not belong here: give its table test
+# a file of its own.
 #
 # The second half reads all of src/ (every string is a glyph the fonts have, every submit is named, no
 # file of a test is out of reach). Any file can break one, no import leads there, and the nearest tests
-# fill the time before them. tools/ci/plan_test.sh looks that a new one is in the list.
+# fill the time before them: about 16 seconds of a job. tools/ci/plan_test.sh looks that a new one is in
+# the list. `shell_word_tests` reads seven folders of src/, which is nearly as wide.
 tables='
 src/agent/allowlist_tests.zig
 src/cli/args_new_commands_tests.zig
@@ -88,6 +89,7 @@ src/util/copy_file_tests.zig
 src/util/folder_walk_tests.zig
 src/util/libc_environ_tests.zig
 src/util/shared_file_tests.zig
+src/util/shell_word_tests.zig
 src/util/staged_file_tests.zig
 src/util/steady_memory_tests.zig
 '

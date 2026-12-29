@@ -223,7 +223,7 @@ jobs:
     name: runtime ${{ matrix.target }}
     # After the browser module: its pin entry is built into every runtime (below).
     needs: [release, web]
-    if: always() && needs.release.result == 'success'
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ${{ matrix.os }}
     outputs:
       # The Mac's unsigned runtime and app, for the `mac` job. The other platforms leave it empty.
@@ -1327,7 +1327,7 @@ jobs:
     name: runtimes.json
     needs: [release, runtime, web, mac, windows-files]
     # Whatever built: a platform that failed is simply not pinned.
-    if: always() && needs.release.result == 'success'
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       # The numbers of the entries. A job that failed, or had none to give, leaves its place empty.
