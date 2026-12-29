@@ -2347,17 +2347,21 @@ const state_max_depth: u32 = 16;
 /// Table entries one save looks at, over every script's state. A table kept
 /// under several keys is written once per key, so `t = {a = t, b = t, …}` a
 /// few levels deep is millions of rows from three lines of Lua; this and the
-/// save file's own cap (`save.format.max_bytes`) end it.
+/// save file's own cap (`save.format.max_plain_bytes`) end it.
 const state_max_steps: usize = 1 << 22;
 
 /// Why `exportPersistStatesJson` refused the scripts' state, or the slot was
 /// not written over, for `zigame.save.write` to hand back
 /// (docs/SCRIPTING.md -> "Saving the game").
-pub const StateRefusal = enum {
+pub const StateRefusal = union(enum) {
     none,
     cycle,
     too_large,
     newer_save,
+    save_over: core.save.format.Over,
+    disk_full,
+    held,
+    not_written,
 
     pub fn describe(self: StateRefusal) ?[]const u8 {
         return switch (self) {
@@ -2365,9 +2369,13 @@ pub const StateRefusal = enum {
             .cycle => "self.state holds itself (a table in it leads back to one around it); a save keeps plain data",
             .too_large => std.fmt.comptimePrint(
                 "self.state is larger than a save holds ({d} MiB)",
-                .{core.save.format.max_bytes / (1024 * 1024)},
+                .{core.save.format.max_plain_bytes / (1024 * 1024)},
             ),
             .newer_save => "a newer version wrote the save in this slot, and it is left as it is",
+            .save_over => |how| how.describe(),
+            .disk_full => "the disk is full; the save before is as it was",
+            .held => "another program has the save open; it is as it was",
+            .not_written => "the save could not be written; the one before is as it was",
         };
     }
 };
@@ -2384,7 +2392,7 @@ const StateWriter = struct {
 
     fn step(self: *StateWriter) LuaJsonError!void {
         self.steps += 1;
-        if (self.steps > state_max_steps or self.out.written().len > core.save.format.max_bytes) return error.StateTooLarge;
+        if (self.steps > state_max_steps or self.out.written().len > core.save.format.max_plain_bytes) return error.StateTooLarge;
     }
 };
 

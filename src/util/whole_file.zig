@@ -12,6 +12,7 @@
 //! try whole_file.replace(io, path, list.encode(), .{});
 //! ```
 const std = @import("std");
+const builtin = @import("builtin");
 const held_file = @import("held_file.zig");
 const shared_file = @import("shared_file.zig");
 const staged_file = @import("staged_file.zig");
@@ -42,32 +43,41 @@ pub const private_file: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permi
 /// permissions of the one before: a script stays a program.
 pub fn replace(io: std.Io, path: []const u8, bytes: []const u8, options: Options) !void {
     const cwd = Dir.cwd();
-    if (options.in_place) if (cwd.statFile(io, path, .{ .follow_symlinks = false })) |there| {
-        if (there.kind == .sym_link) return cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
-        try mayWrite(io, path);
-    } else |_| {};
-    const permissions: std.Io.File.Permissions = if (options.private)
-        private_file
-    else if (cwd.statFile(io, path, .{})) |there| there.permissions else |_| .default_file;
+    // Windows' library asks four seconds for a file that another program keeps shut, each time somebody opens it.
+    var held = false;
+    const there: ?std.Io.File.Stat = if (options.private and !options.in_place) null else cwd.statFile(io, path, .{ .follow_symlinks = !options.in_place }) catch |err| blk: {
+        held = err == error.FileBusy;
+        break :blk null;
+    };
+    if (options.in_place) if (there) |stat| {
+        if (stat.kind == .sym_link) return cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
+        held = try isHeld(io, path);
+    };
+    const permissions: std.Io.File.Permissions = if (options.private) private_file else if (there) |stat| stat.permissions else .default_file;
     put(io, path, bytes, permissions, options.flushed) catch |err| switch (err) {
         error.AccessDenied, error.PermissionDenied, error.FileBusy => {
             if (!options.in_place) return err;
+            // Whoever keeps everybody from writing it does so here too.
+            if (held) return error.FileBusy;
             try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
         },
         else => return err,
     };
 }
 
-/// Taking its place asks only whether the folder may be written.
-fn mayWrite(io: std.Io, path: []const u8) error{ AccessDenied, PermissionDenied }!void {
+/// Whether another program keeps everybody from writing the file; an error when nobody may. Taking its place asks only
+/// whether the folder may be written.
+fn isHeld(io: std.Io, path: []const u8) error{ AccessDenied, PermissionDenied }!bool {
     var tries: held_file.Tries = .{};
     while (true) {
         const file = Dir.cwd().openFile(io, path, .{ .mode = .write_only }) catch |err| switch (err) {
             error.AccessDenied, error.PermissionDenied => |refused| if (tries.again(io, err)) continue else return refused,
+            error.FileBusy => return true,
             // Whatever else it is, the write says it.
-            else => return,
+            else => return false,
         };
-        return file.close(io);
+        file.close(io);
+        return false;
     }
 }
 
@@ -87,7 +97,11 @@ fn put(io: std.Io, path: []const u8, bytes: []const u8, permissions: std.Io.File
     if (flushed) try flush(io, staged.file);
     var tries: held_file.Tries = .{};
     while (true) {
-        staged.replace(io) catch |err| if (tries.again(io, err)) continue else return err;
+        staged.replace(io) catch |err| if (tries.again(io, err)) continue else return switch (err) {
+            // What the library makes of Windows' word for a file that somebody has open and lets nobody replace.
+            error.Unexpected => if (builtin.os.tag == .windows) error.FileBusy else err,
+            else => err,
+        };
         return;
     }
 }

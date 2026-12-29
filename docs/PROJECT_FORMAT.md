@@ -2908,6 +2908,17 @@ lives).
   0 when it plays backwards); a snapshot, and an entity a host sends, are read the
   same way. A scene file, which a person writes, is refused with the reason
   (`serialization.Diag.hold_range`).
+- **What is written can be read again.** A save takes at most 64 MiB, and all of it but
+  changed fur at most 8 MiB. A game with more is not saved: the file in the slot stays as it is,
+  and the script hears `false` and why (`save.over`, which a load asks too).
+- **A save is replaced whole, but for one case.** It is written beside the one in the slot and takes
+  its place once it is on the disk, so a full disk, a crash or a power cut leaves the one before;
+  the script hears `false` and why. On Windows another program, such as a backup, can have the
+  save open. If it lets nobody write it, it is waited for once, about four seconds, and then
+  stays as it was. **The one case:** if it lets others write it and not replace it, or the folder
+  takes no new file, the save is written where it is, and a crash in that moment costs it. What
+  a crash leaves behind elsewhere has a name of sixteen digits, is no slot, and goes at the next
+  save that comes a minute later. (The browser: docs/WEB.md → "Saves".)
 - **A stranger's save is refused, never crashed on.** A file nested deeper than
   64 arrays and objects is not a save (`util/json_depth.zig`; a script's state
   stops at 32 tables): std's JSON writer, which writes `script_states` back
@@ -2940,10 +2951,15 @@ two game templates ship one (Continue and a list of three on the title, Save on 
 pause menu); the top-down game persists its pickups (the `coins` variable comes with
 every save), the platformer its player.
 
-A saved entity with edited `Fur` carries an optional `fur` string beside
-`components`. It holds compressed, base64-encoded tiles for the mesh and
-map paths on that entity. The usual `Persist.key` matching applies. A save
-without tiles restores the authored pictures. See [Changing fur](SCRIPTING.md#changing-fur-while-a-game-runs).
+A saved entity with edited `Fur` carries an optional `fur` string beside `components`. It
+holds the changed tiles, packed without loss (`fur/pack.zig`) and in base64, for the mesh
+and map paths on that entity. Fur changed all over takes about 3 MB with maps of 1024 by
+1024, so about twenty such entities have room in one save, and about 0.5 MB at 512 by 512
+without maps. All of it together may be 256 MiB once unpacked, and one that turns out
+damaged counts as well. The usual `Persist.key` matching applies. A save without tiles
+restores the authored pictures. So does one whose tiles can't be read, have no room left or
+are of other maps: the log says it, and the rest of the save loads.
+See [Changing fur](SCRIPTING.md#changing-fur-while-a-game-runs).
 
 ## Sample saves
 

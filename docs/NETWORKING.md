@@ -480,6 +480,11 @@ it, and a tick that is run again does not move it. So a rule may push a garment 
 that asks where one is gets no answer: `zigame.cloth.stats` and `.particle` give nil, `.impulse` and
 `.grab` give 0, the same on every machine, and the log says so once.
 
+**No script changes fur in a rollback match**: it stays as it was when the match began. To take one stroke
+back, every picture of that mesh is read from its files again, about a tenth of a second for maps of 1024 by
+1024. So the tools of `zigame.fur` change nothing (they answer 0, a cut `changed` 0, `restore` `false`), the
+same on every machine, and the log says it once. Lockstep and state sync have them all.
+
 Measured (debug build, the gate's two-player scene): a save is 3,548 bytes, taken in 0.2 ms
 typically and 2 ms at worst; a restore is the same; the ten-minute rollback gate re-simulated
 27,000 ticks in 66 s of wall time. The event trace and the perf timings are not in a save (the
@@ -541,7 +546,8 @@ A component (category *Network*) that puts an entity into the shared state:
 `fields` can't name what a script declares (`zigame.fields`). A client has those values as the
 scene has them, or as they were when the thing was told of, and hears of no change after that
 (`player:set("Script", { speed = 9 })`). Make such a change in an action ("Predicted actions"),
-which the player's own machine runs too, or keep the number in a component and name that.
+which the player's own machine runs too, or keep the number in a component and name that. The same goes for
+fur that a script changed (`zigame.fur`): nobody is sent it, so change it on every machine.
 
 An entity's `Effect` is best sent as `Effect.playing` when it ends by itself: 45 bytes a hit for the ready
 `hit_stone`. The number of its starts goes along, so everybody sees and hears a hit that comes while the
@@ -951,7 +957,7 @@ player}`; it returns `false` and a reason to refuse, and anything else is yes.
 **A refusal puts everything back**: components and their fields, names and parents, what was
 spawned and what was destroyed, as it was before the action, bodies' motion and what pushed them,
 how a character stands or lies and what rocked it (docs/PHYSICS.md → "A character that falls"),
-gravity, the time scale, the mixer's levels, game variables, the script's `self`, its globals and
+fur that a script changed, gravity, the time scale, the mixer's levels, game variables, the script's `self`, its globals and
 the locals its functions share, timers, listeners, events not yet delivered, and the sounds and
 effects it began. The reaction rows that answer what it said — `zigame.emit`, a variable it wrote — run in the
 action, on every machine, and are a part of it; what they ask the program for (another scene or
@@ -960,7 +966,7 @@ handler itself, the game is bit for bit as if nobody had asked, but for this: bo
 used up numbers of the physics engine, so the pieces of the next wall may lie otherwise in their last
 digits (in lockstep and rollback on every machine alike). Refused later by the host, only what
 the action did goes: a number by what it added, so a coin found meanwhile stays; anything else unless
-something has set it since. Whatever has the id of something the action made or was about by then is
+something has set it since (of fur, each point of its pictures by itself). Whatever has the id of something the action made or was about by then is
 another thing, and is left alone.
 
 What stays: a save, a message and a change of scene that the handler itself asks for; a planet that was

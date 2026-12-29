@@ -65,6 +65,10 @@ const log = @import("../util/log.zig").scoped(.save);
 /// changed does.
 pub const version: u32 = formats.released(.save);
 const fur_codec = @import("../fur/codec.zig");
+const fur_edits = @import("../fur/edits.zig");
+const fur_pack = @import("../fur/pack.zig");
+const jobs = @import("../util/jobs.zig");
+const blocking_io = @import("../util/blocking_io.zig");
 
 /// Longest slot name. It is a file name, so it stays short and boring.
 pub const max_slot_len: usize = 48;
@@ -76,8 +80,83 @@ pub const dir_name = "saves";
 /// (`progress.zig` holds the same name as `progress.reserved_slot`).
 pub const reserved_slot = "progress";
 
-/// Largest save file `read` accepts.
-pub const max_bytes: usize = 8 * 1024 * 1024;
+/// Largest save file there is. All of it but the changed coats has to fit in `max_plain_bytes`: what is read of a file
+/// becomes many times as large in memory, and a coat's text doesn't.
+pub const max_bytes: usize = 64 * 1024 * 1024;
+pub const max_plain_bytes: usize = 8 * 1024 * 1024;
+/// What the changed coats of one save may take once they are unpacked.
+pub const max_coat_bytes: usize = 256 * 1024 * 1024;
+
+/// How a save is larger than one may be.
+pub const Over = enum {
+    in_all,
+    without_coats,
+    coats,
+
+    pub fn describe(self: Over) []const u8 {
+        return switch (self) {
+            .in_all => comptime words("the save", max_bytes),
+            .without_coats => comptime words("the save without its changed fur", max_plain_bytes),
+            .coats => comptime words("the changed fur in the save, unpacked,", max_coat_bytes),
+        };
+    }
+
+    fn words(comptime what: []const u8, comptime limit: usize) []const u8 {
+        return std.fmt.comptimePrint("{s} would take more than {d} MiB, and no such save can be loaded", .{ what, limit / (1024 * 1024) });
+    }
+};
+
+/// How `text` is larger than a save may be; null for one that isn't. Whoever writes a save asks before it takes the
+/// place of another, and `read` asks before it parses one: what one writes, the other reads.
+pub fn over(text: []const u8) ?Over {
+    if (text.len > max_bytes) return .in_all;
+    var coats: usize = 0;
+    var unpacked: usize = 0;
+    var strings: Strings = .{ .text = text };
+    while (strings.next()) |found| {
+        if (!std.mem.eql(u8, found.key, "fur")) continue;
+        coats += found.value.len;
+        unpacked +|= fur_codec.unpackedBytes(found.value);
+    }
+    if (text.len - coats > max_plain_bytes) return .without_coats;
+    return if (unpacked > max_coat_bytes) .coats else null;
+}
+
+/// The strings that stand behind a key, without parsing the rest.
+const Strings = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    const Found = struct { key: []const u8, value: []const u8 };
+
+    fn next(self: *Strings) ?Found {
+        var key: ?[]const u8 = null;
+        while (std.mem.indexOfScalarPos(u8, self.text, self.at, '"')) |quote| {
+            // Between a key and its string there is nothing but the colon.
+            if (key != null and std.mem.trim(u8, self.text[self.at..quote], " \t\r\n:").len > 0) key = null;
+            const end = self.endOf(quote + 1) orelse break;
+            const string = self.text[quote + 1 .. end];
+            self.at = end + 1;
+            if (key) |name| return .{ .key = name, .value = string };
+            const behind = std.mem.indexOfNonePos(u8, self.text, self.at, " \t\r\n") orelse break;
+            key = if (self.text[behind] == ':') string else null;
+        }
+        self.at = self.text.len;
+        return null;
+    }
+
+    /// Where the string that starts at `from` ends.
+    fn endOf(self: *const Strings, from: usize) ?usize {
+        var start = from;
+        while (true) {
+            const quote = std.mem.indexOfScalarPos(u8, self.text, start, '"') orelse return null;
+            var slashes: usize = 0;
+            while (quote - slashes > from and self.text[quote - slashes - 1] == '\\') slashes += 1;
+            if (slashes % 2 == 0) return quote;
+            start = quote + 1;
+        }
+    }
+};
 
 pub const Error = error{
     /// The slot name is empty, too long, or is a path rather than a name.
@@ -88,6 +167,8 @@ pub const Error = error{
     UnsupportedVersion,
     /// A row is not what the format says it is.
     Malformed,
+    /// Larger than a save may be (`over`).
+    TooLarge,
     OutOfMemory,
 };
 
@@ -236,13 +317,84 @@ pub fn writeWith(
     }
     std.mem.sort(Entity, marked.items, {}, lessThanEntity);
 
+    var coats = try Coats.of(allocator, world, marked.items);
+    defer coats.deinit(allocator);
+
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
+    try out.ensureUnusedCapacity(coats.bytes + 4096);
     var jws: Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
-    writeDocument(&jws, world, registry, header, marked.items, extras) catch return error.OutOfMemory;
+    writeDocument(&jws, world, registry, header, marked.items, &coats, extras) catch return error.OutOfMemory;
     out.writer.writeByte('\n') catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
+
+/// The text of every changed coat among those that are saved. Packing one takes as long as all the rest of a save, so
+/// several are packed side by side.
+const Coats = struct {
+    rows: []Row = &.{},
+    bytes: usize = 0,
+
+    const Row = struct {
+        entity: Entity,
+        patch: *const fur_edits.Patch,
+        text: error{OutOfMemory}![]u8 = &.{},
+    };
+    /// The workers don't share the caller's.
+    const worker_allocator = std.heap.page_allocator;
+
+    fn of(allocator: std.mem.Allocator, world: *const World, marked: []const Entity) error{OutOfMemory}!Coats {
+        if (world.fur_edits.by_entity.count() == 0) return .{};
+        var rows: std.ArrayList(Row) = .empty;
+        errdefer rows.deinit(allocator);
+        for (marked) |entity| {
+            const patch = world.fur_edits.by_entity.getPtr(entity) orelse continue;
+            // One of other pictures than it wears now is not on it.
+            if (fur_codec.layout(world, entity) != patch.key or fur_pack.countOf(patch) == 0) continue;
+            try rows.append(allocator, .{ .entity = entity, .patch = patch });
+        }
+        var self: Coats = .{ .rows = try rows.toOwnedSlice(allocator) };
+        errdefer self.deinit(allocator);
+        self.pack(allocator);
+        for (self.rows) |*row| self.bytes += (try row.text).len + 32;
+        return self;
+    }
+
+    fn pack(self: *Coats, allocator: std.mem.Allocator) void {
+        const count = self.rows.len;
+        if (count > 1) {
+            const threads: u32 = @min(count, jobs.defaultThreadCount());
+            if (jobs.Pool.init(allocator, blocking_io.io(), threads)) |made| {
+                var pool = made;
+                defer pool.deinit();
+                return pool.run(count, @intCast(@min(count, std.math.maxInt(u32))), self, packSome);
+            } else |_| {}
+        }
+        self.packSome(0, 0, count);
+    }
+
+    fn packSome(self: *Coats, _: u32, start: usize, end: usize) void {
+        for (self.rows[start..end]) |*row| row.text = fur_codec.encode(worker_allocator, row.patch);
+    }
+
+    /// In the order of `marked`, which is by id.
+    fn get(self: *const Coats, entity: Entity) ?[]const u8 {
+        const at = std.sort.binarySearch(Row, self.rows, entity, struct {
+            fn compare(wanted: Entity, row: Row) std.math.Order {
+                return std.math.order(wanted, row.entity);
+            }
+        }.compare) orelse return null;
+        return self.rows[at].text catch null;
+    }
+
+    fn deinit(self: *Coats, allocator: std.mem.Allocator) void {
+        for (self.rows) |*row| {
+            const text = row.text catch continue;
+            if (text.len > 0) worker_allocator.free(text);
+        }
+        allocator.free(self.rows);
+    }
+};
 
 fn lessThanEntity(_: void, left: Entity, right: Entity) bool {
     return left < right;
@@ -254,6 +406,7 @@ fn writeDocument(
     registry: *const ComponentRegistry,
     header: Header,
     marked: []const Entity,
+    coats: *const Coats,
     extras: Extras,
 ) Stringify.Error!void {
     try jws.beginObject();
@@ -303,13 +456,11 @@ fn writeDocument(
         try jws.write(world.getParent(entity));
         try jws.objectField("components");
         try serialization.writeComponents(jws, world, registry, entity);
-        if (world.fur_edits.by_entity.getPtr(entity)) |patch| {
-            if (fur_codec.layout(world, entity) == patch.key) {
-                const text = fur_codec.encode(world.allocator, patch) catch return error.WriteFailed;
-                defer world.allocator.free(text);
-                try jws.objectField("fur");
-                try jws.write(text);
-            }
+        if (coats.get(entity)) |text| {
+            try jws.objectField("fur");
+            try jws.beginWriteRaw();
+            try jws.writer.print("\"{s}\"", .{text});
+            jws.endWriteRaw();
         }
         try jws.endObject();
     }
@@ -383,6 +534,7 @@ pub const Summary = struct {
 /// A save as this zigame would have written it: parsed, and brought forward
 /// from an older format. Lives in `arena`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Value {
+    if (over(text)) |how| if (how != .coats) return error.TooLarge;
     if (json_depth.exceeds(text, json_depth.max_depth)) return error.NotASave;
     const written = std.json.parseFromSliceLeaky(Value, arena, text, .{ .allocate = .alloc_always }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -394,7 +546,8 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Value {
 /// Read the header and the counts, without touching the world. The returned
 /// strings point INTO `text`, so keep it alive (or copy them).
 pub fn summarize(allocator: std.mem.Allocator, text: []const u8) Error!Summary {
-    // The same depth door as `readWith`: what load refuses, the list says.
+    // The same doors as `readWith`: what load refuses, the list says.
+    if (over(text)) |how| if (how != .coats) return error.TooLarge;
     if (json_depth.exceeds(text, json_depth.max_depth)) return error.NotASave;
     var parsed = std.json.parseFromSlice(Value, allocator, text, .{ .allocate = .alloc_always }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -550,6 +703,7 @@ pub fn readBy(
     // and recurses in every build: a stranger's 300-deep save took the
     // process down. No save this engine writes nests past `max_depth` (a
     // script's state stops at 32 tables), so a deeper one is not a save.
+    if (over(text)) |how| if (how != .coats) return error.TooLarge;
     if (json_depth.exceeds(text, json_depth.max_depth)) return error.NotASave;
     var parsed = std.json.parseFromSlice(Value, allocator, text, .{ .allocate = .alloc_always }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -625,7 +779,7 @@ pub fn readBy(
     var parent_links: std.ArrayList(ParentLink) = .empty;
     defer parent_links.deinit(allocator);
 
-    var fur_budget: usize = 256 * 1024 * 1024;
+    var fur_budget: usize = max_coat_bytes;
     for (entities) |entity_value| {
         const entity_object = switch (entity_value) {
             .object => |entity_object| entity_object,
@@ -687,15 +841,13 @@ pub fn readBy(
 
         applied.restored += 1;
         try applyComponents(world, registry, live_id, entity_object, saved_id, options.lost);
-        if (entity_object.get("fur")) |encoded| {
-            if (encoded != .string) return error.Malformed;
-            const key = fur_codec.layout(world, live_id) orelse return error.Malformed;
-            var patch = fur_codec.decode(world.allocator, encoded.string, key, &fur_budget) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed;
-            _ = world.fur_edits.put(world.allocator, live_id, patch) catch {
-                patch.deinit(world.allocator);
-                return error.OutOfMemory;
-            };
-        } else world.fur_edits.remove(world.allocator, live_id);
+        world.fur_edits.remove(world.allocator, live_id);
+        if (entity_object.get("fur")) |encoded| furOf(world, live_id, encoded, &fur_budget) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            // The rest of the save is worth having without it.
+            log.warn("load: the changed fur of {s} (entity {d}) is left out, it has the one of its files ({s})", .{ world.getName(live_id) orelse "an entity", live_id, @errorName(err) });
+            if (options.lost) |lost| try lost.tell(saved_id, world.getName(live_id), sample.changed_fur, @errorName(err));
+        };
         // Every row's entity ends the load as an active `Persist` carrying
         // the row's `key`: that is what the row was matched by, and what the
         // writer writes the row from. A file whose `Persist` says another
@@ -866,6 +1018,15 @@ fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: En
             }
         };
     }
+}
+
+/// What scripts had made of an entity's fur, as the save has it.
+fn furOf(world: *World, entity: Entity, saved: Value, budget: *usize) !void {
+    if (saved != .string) return error.Malformed;
+    const key = fur_codec.layout(world, entity) orelse return error.NoFur;
+    var patch = try fur_codec.decode(world.allocator, saved.string, key, budget);
+    errdefer patch.deinit(world.allocator);
+    _ = try world.fur_edits.put(world.allocator, entity, patch);
 }
 
 /// The row's own id when it is free, else an id no entity has had yet. Not a
@@ -1146,5 +1307,6 @@ test {
     _ = sample;
     _ = @import("save_tests.zig");
     _ = @import("review_save_tests.zig");
+    _ = @import("fur_save_tests.zig");
     _ = @import("paths.zig");
 }

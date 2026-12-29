@@ -330,6 +330,14 @@ pub const folders = [_]Folder{
         seed("garment", "triangle.gltf"),
         seed("garment", "two-nodes.gltf"),
     } },
+    .{ .target = "saved_coat", .seeds = &.{
+        seed("saved_coat", "a-hole-in-the-middle.bin"),
+        seed("saved_coat", "nothing-left-to-say.bin"),
+        seed("saved_coat", "one-texel.bin"),
+        seed("saved_coat", "refused-more-squares-than-its-bytes-can-hold.bin"),
+        seed("saved_coat", "refused-more-squares-than-there-are.bin"),
+        seed("saved_coat", "three-pictures.bin"),
+    } },
     .{ .target = "crowd_state", .seeds = &.{
         seed("crowd_state", "refused-slot-past-capacity.bin"),
         seed("crowd_state", "repro-counters-at-max.bin"),

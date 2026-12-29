@@ -344,6 +344,35 @@ test "a scene's bodies go back with it and step on to the digests of the first t
     }
 }
 
+test "no script changes fur in a rollback match, and each may again after it" {
+    var played = try Played.init("empty");
+    defer played.deinit();
+    const session = played.session;
+    _ = try session.ops().spawn(.{ .name = "Mat", .components_json = "{\"Transform\":{\"position\":[0,5,0]},\"MeshRenderer\":{\"mesh\":\"sphere\"},\"Fur\":{}}" });
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(2);
+    const cut =
+        \\local mat = zigame.world.find("Mat")
+        \\local x, y, z = mat:position()
+        \\local hit = zigame.fur.raycast(mat, {x, y, z + 3}, {0, 0, -1})
+        \\local before = zigame.fur.snapshot(mat)
+        \\local changed = zigame.fur.cut(mat, hit, {radius = 0.2, guard = 0.01}).changed + zigame.fur.wet(mat, hit)
+        \\return (changed > 0) == MAY and (zigame.fur.snapshot(mat) ~= before) == MAY and zigame.fur.restore(mat, before) == MAY
+    ;
+    for ([_]bool{ true, false, true }) |may| {
+        if (!may) try state_snapshot.begin(session);
+        defer if (!may) state_snapshot.end(session);
+        const before = session.stateDigest();
+        const source = try std.mem.replaceOwned(u8, allocator, cut, "MAY", if (may) "true" else "false");
+        defer allocator.free(source);
+        var result = try session.ops().runLua(allocator, .{ .source = source });
+        defer result.deinit();
+        errdefer std.debug.print("may {}: {s}\n", .{ may, result.err });
+        try std.testing.expectEqualStrings("true", result.value_json);
+        try expectEqual(before, session.stateDigest());
+    }
+}
+
 test "a scene without a body copies none of the simulation, and one that comes late is right after going back" {
     var played = try Played.init("empty");
     defer played.deinit();

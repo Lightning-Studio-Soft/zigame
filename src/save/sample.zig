@@ -378,6 +378,7 @@ pub fn compare(losses: *Losses, registry: *const ComponentRegistry, live: *const
 /// What `Loss.what` calls a procedural world's saved edits, and the crowds.
 pub const ground_edits = "the edits of its ground";
 pub const the_crowds = "the crowds";
+pub const changed_fur = "what scripts made of its fur";
 
 /// **The same for a player's progress** (`progress.zig`): `has` is what the
 /// game keeps of the file. A record of a scene `scenes.has` does not know is
